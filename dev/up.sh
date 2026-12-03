@@ -16,9 +16,9 @@ if [[ -n "${KBL_QUICKSTART:-}" && -n "${KBL_IMAGE_TAG:-}" ]]; then
     echo "Check out v$tag, or unset KBL_IMAGE_TAG to build from this checkout." >&2
     exit 1
   fi
-  echo "quick start: pulling ghcr.io/getfelix/kbl-tracker:$tag and kbl-dashboard:$tag (no build)"
+  echo "quick start: pulling ghcr.io/getfelix/kbl-tracker:$tag (tracker and ingest) and kbl-dashboard:$tag (no build)"
 elif [[ -n "${KBL_QUICKSTART:-}" ]]; then
-  echo "quick start: building the tracker and dashboard from this checkout"
+  echo "quick start: building the tracker (with ingest) and dashboard from this checkout"
 fi
 
 "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
@@ -26,6 +26,7 @@ rm -rf state
 mkdir -p state
 if [[ -n "${KBL_QUICKSTART:-}" ]]; then
   ./quickstart-tokens.sh
+  node ./quickstart-ingest.mjs
 fi
 up=(up --detach)
 if [[ -n "${KBL_QUICKSTART:-}" ]]; then
@@ -73,6 +74,7 @@ for _ in $(seq 1 "$tries"); do
     echo "  broker:         127.0.0.1:5000 (QUIC), certificate at dev/state/broker-cert.pem"
     echo "  gateway:        ws://127.0.0.1:8787/ws, scope file dev/scope.toml"
     echo "  identity:       http://127.0.0.1:9400, mint a token with /token?sub=<name>&aud=kbl"
+    if [[ -n "${KBL_QUICKSTART:-}" ]]; then node ./quickstart-ingest.mjs --summary; fi
     echo "  stop:           dev/down.sh"
     exit 0
   fi

@@ -6,7 +6,7 @@ import { delimiter, join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { binaryCandidates, findBinary, notFoundMessage } from "./binaries.mjs";
-import { buildRule } from "./ingest-rule.mjs";
+import { buildRule, buildRules } from "./ingest-rule.mjs";
 
 const scratch = () => mkdtempSync(join(tmpdir(), "binaries-"));
 const touch = (path) => (mkdirSync(join(path, ".."), { recursive: true }), writeFileSync(path, "#!/bin/sh\n"), chmodSync(path, 0o755), path);
@@ -67,4 +67,12 @@ test("an explicit empty --labels means no label filter, and the repo names the r
   const r = buildRule({ repo: "o/r", labels: "" });
   assert.deepEqual(r.labels_all, []);
   assert.equal(r.name, "o/r");
+});
+
+test("the quick start's repos get one rule each, named apart, with the shared labels", () => {
+  const rules = buildRules({ repos: " o/a, o/b ,o/a,", labels: undefined });
+  assert.deepEqual(rules.map((r) => r.name), ["o/a agent-ok", "o/b agent-ok"]);
+  assert.equal(buildRules({ repos: "o/a", labels: "" })[0].name, "o/a");
+  assert.deepEqual(buildRules({ repos: undefined }), []);
+  assert.throws(() => buildRules({ repos: "o/a,nope" }), /not OWNER\/NAME: nope/);
 });

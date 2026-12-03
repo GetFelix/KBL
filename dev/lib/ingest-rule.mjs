@@ -1,5 +1,12 @@
-// The rule dev/ingest.mjs writes for one repository, built from its flags.
+// The ingest config the dev scripts write: dev/ingest.mjs for a worker on the
+// host, and dev/quickstart-ingest.mjs for the quick start's ingest container.
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+
 const list = (text) => (text ?? "").split(",").map((l) => l.trim()).filter(Boolean);
+
+/** A GitHub repository name, OWNER/NAME. */
+export const REPO_PATTERN = /^[\w.-]+\/[\w.-]+$/;
 
 /**
  * `labels` is the --labels (or old --label) text, undefined when not given. With no
@@ -19,4 +26,43 @@ export function buildRule({ repo, labels, excludeLabel, milestone, cap, mode = "
   if (milestone) rule.milestone = milestone;
   if (cap !== undefined) rule.cap = cap;
   return rule;
+}
+
+/**
+ * One rule per repository in `repos` (comma-separated OWNER/NAME), each with
+ * the same labels. Rule names must differ, so each starts with its repo.
+ * Throws on a name that is not OWNER/NAME.
+ */
+export function buildRules({ repos, labels }) {
+  const names = [...new Set(list(repos))];
+  const bad = names.filter((r) => !REPO_PATTERN.test(r));
+  if (bad.length) throw new Error(`not OWNER/NAME: ${bad.join(", ")}`);
+  return names.map((repo) => {
+    const rule = buildRule({ repo, labels });
+    if (rule.name !== repo) rule.name = `${repo} ${rule.name}`;
+    return rule;
+  });
+}
+
+/** The whole config. It holds no secret: `github` names a token file or variable. */
+export function ingestConfig({ trackerUrl, github, rules }) {
+  return { tracker: { url: trackerUrl, token_env: "KBL_INGEST_TOKEN" }, github, rules };
+}
+
+/** The ingest worker's tracker token from the quick start's token file, or undefined. */
+export function ingestTrackerToken(tokensPath) {
+  if (!existsSync(tokensPath)) return undefined;
+  return Object.keys(JSON.parse(readFileSync(tokensPath, "utf8")).ingest ?? {})[0];
+}
+
+/**
+ * A GitHub token from this machine: $GITHUB_TOKEN, else `gh auth token` when gh
+ * is installed and signed in. Returns `{ token, from }`, or `{}` when neither has one.
+ */
+export function hostGithubToken(env = process.env) {
+  const fromEnv = env.GITHUB_TOKEN?.trim();
+  if (fromEnv) return { token: fromEnv, from: "GITHUB_TOKEN" };
+  const gh = spawnSync("gh", ["auth", "token"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const fromGh = gh.status === 0 ? gh.stdout.trim() : "";
+  return fromGh ? { token: fromGh, from: "gh auth token" } : {};
 }

@@ -47,8 +47,8 @@ fixtures. The [quick start](#quick-start) runs the real thing.</sub>
 
 ## Quick start
 
-This runs KBL on one machine: Felix, felix-gateway, the work tracker and the dashboard, each in a container built from
-this checkout. It is a local, single-user stack, **not a deployment**: the stand-in identity provider signs in anyone
+This runs KBL on one machine: Felix, felix-gateway, the work tracker, the ingest worker and the dashboard, each in a
+container built from this checkout. It is a local, single-user stack, **not a deployment**: the stand-in identity provider signs in anyone
 who asks, the tracker speaks plain HTTP, and nothing keeps its data between starts. Every port is bound to `127.0.0.1`.
 Self-hosting with a real identity provider is tracked in [issue 316](https://github.com/GetFelix/KBL/issues/316).
 
@@ -61,8 +61,23 @@ cd KBL
 dev/quickstart.sh
 ```
 
+**Following GitHub issues from the start.** Name the repositories, and the stack runs ingest beside the tracker:
+
+```bash
+KBL_INGEST_REPOS=OWNER/NAME,OWNER/OTHER dev/quickstart.sh
+```
+
+Each repository's open issues carrying every label in `KBL_INGEST_LABELS` (default `agent-ok`; set it empty for no
+label filter) arrive on the dashboard. The GitHub token is `GITHUB_TOKEN` when it is set, else `gh auth token` when
+the GitHub CLI is signed in; it needs read access to those issues. The script copies it to `dev/state/github-token`
+(mode 600, never printed, deleted by `dev/down.sh`) and mounts it read-only into the ingest container. Ingest runs
+`kbl-ingest check` first, then polls; `dev/logs.sh ingest` shows both. Without `KBL_INGEST_REPOS`, or without a token,
+the stack starts as usual and the ingest container exits at once, saying how to turn it on; the end of the script's
+output says the same. A Sources view in the dashboard will replace these variables
+([design](docs/design/sources.md)).
+
 **Without building (no npm needed).** Once a release is tagged, its tracker and dashboard images are on ghcr.io, and
-the stack can pull them instead of building:
+the stack can pull them instead of building (ingest runs from the tracker's image):
 
 ```bash
 KBL_IMAGE_TAG=v0.2.2 dev/quickstart.sh
@@ -117,7 +132,9 @@ gets the one command to raise it, as in [upgrading](docs/upgrades.md#upgrade).
    `--fixed-token` writes a Felix token into the config as `KBL_FELIX_TOKEN` instead; that one is not renewed, so after
    24 hours run `connect.mjs` again and restart the host.
 The view link works once: the page removes the token from the address and keeps the session in that tab only (sessionStorage, cleared on sign-out and when the tab closes). A reload keeps it; a new tab needs a new link from `node dev/open-dashboard.mjs`. `.mcp.json` holds tokens and is in `.gitignore`.
-4. **Bring in GitHub issues (optional).** Ingest turns the issues carrying one label in one repository into work. Build it, then point it at a repository and a token file (or export `GITHUB_TOKEN`). The token needs read access to that repository's issues:
+4. **Bring in GitHub issues (optional).** If you started the stack with `KBL_INGEST_REPOS`, ingest is already running
+   in a container. To run it on the host instead, with more filters, start the stack without `KBL_INGEST_REPOS` (two
+   workers would poll the same repositories). Ingest turns the issues carrying one label in one repository into work. Build it, then point it at a repository and a token file (or export `GITHUB_TOKEN`). The token needs read access to that repository's issues:
    ```bash
    cargo build --release -p kbl-ingest
    node dev/ingest.mjs --repo OWNER/NAME --token-file ~/.github-token --labels agent-ok
@@ -153,8 +170,12 @@ The view link works once: the page removes the token from the address and keeps 
   `target/debug`, `~/.kbl/bin`, `dev/state/bin` and your `PATH`, in that order. Build the binary or put it in one of them.
 - **A port is taken.** 8081, 8788 and 8790 must be free; `dev/down.sh` then `dev/quickstart.sh` starts clean.
 
-The tracker and the dashboard run as unprivileged users inside their containers, under both Docker and Podman. The
-tracker starts as root only long enough to read the token file the host owns, then drops to its own user.
+- **Ingest imports nothing.** `dev/logs.sh ingest` shows its check. "not started, no repositories to follow" means
+  `KBL_INGEST_REPOS` was unset or there was no GitHub token; a failed check names the repository or the token. Fix it
+  and run `dev/quickstart.sh` again.
+
+The tracker, ingest and the dashboard run as unprivileged users inside their containers, under both Docker and Podman.
+The tracker and ingest start as root only long enough to read the token files the host owns, then drop to their own user.
 
 ## What it shows about Felix
 
