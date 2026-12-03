@@ -54,6 +54,9 @@ test('properties list tier, source and the pull request with its checks', () => 
   assert.deepEqual(properties({ ...root, pr: 'GetFelix/felix#2300', pr_phase: 'open', pr_checks: 'green', merge_ready: true }), ['github', 'PR #2300, checks pass', 'KBL review and checks clear']);
   assert.deepEqual(properties({ ...root, pr: 'GetFelix/felix#2300', pr_phase: 'open', pr_checks: 'green', merge_ready: false }), ['github', 'PR #2300, checks pass']);
   assert.deepEqual(properties({ id: 'a', title: 'a', stage: 'ready' }), []);
+  assert.deepEqual(properties({ ...root, pr: 'GetFelix/felix#2300', pr_phase: 'open', pr_checks: 'green', pr_mergeable: 'conflicting' }), ['github', 'PR #2300, checks pass, conflicts']);
+  assert.deepEqual(properties({ ...root, pr: 'GetFelix/felix#2300', pr_phase: 'merged', pr_mergeable: 'conflicting' }), ['github', 'PR #2300, merged']);
+  assert.deepEqual(properties({ id: 'f', title: 'f', stage: 'ready', work: 'fix_check', semantic_conflict: true }), ['Semantic conflict']);
   assert.deepEqual(properties({ id: 'a', title: 'a', stage: 'ready', tier: 1, milestone: '0.8', class: { item_type: { value: 'bug', by: 'triage' }, size: { value: 'M', by: 'person' } } }), ['Tier 1', '0.8', 'bug', 'M']);
   assert.deepEqual(properties({ id: 'a', title: 'a', stage: 'ready', class: { needs: { values: ['gpu', 'azure'], by: 'person' } } }), ['Needs gpu, azure']);
   assert.deepEqual(properties({ id: 'a', title: 'a', stage: 'ready', class: { needs: { values: [], by: 'person' } } }), []);

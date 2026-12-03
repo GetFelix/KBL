@@ -120,6 +120,7 @@ async fn reviews_are_still_claimable_at_the_limit() {
                 review: kbl_core::work::PrReview::Unreviewed,
                 checks: kbl_core::work::PrChecks::Green,
                 failing: None,
+                mergeable: None,
             },
         },
     )
@@ -193,6 +194,7 @@ async fn a_fix_a_review_asked_for_is_claimed_at_the_limit() {
                 review: kbl_core::work::PrReview::Unreviewed,
                 checks: kbl_core::work::PrChecks::Green,
                 failing: None,
+                mergeable: None,
             },
         },
     )

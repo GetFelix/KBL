@@ -845,6 +845,7 @@ impl<T: Transport> Source for Gitlab<T> {
             review: PrReview::Unreviewed,
             checks: PrChecks::NoChecks,
             failing: None,
+            mergeable: None,
         };
         if phase != PrPhase::Open {
             // Without the merge time no release can be placed after it.

@@ -66,6 +66,7 @@ fn reviewed() -> Log {
             review: PrReview::Unreviewed,
             checks: PrChecks::Green,
             failing: None,
+            mergeable: None,
         },
     });
     l.tracker(review_rec("v1", ReviewPass::First, "fast"));
@@ -397,6 +398,7 @@ fn a_merge_recommendation_is_not_ready_without_green_checks_on_the_open_pr() {
                 review: PrReview::Unreviewed,
                 checks,
                 failing,
+                mergeable: None,
             },
         });
         assert!(

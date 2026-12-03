@@ -1820,3 +1820,38 @@ fn the_twenty_eighth_format_stamps_main_status_and_opens_one_fix_main() {
     assert_eq!(s.mains[0].state, MainState::Green);
     assert!(s.mains[0].merged.is_empty());
 }
+
+/// A log at format 29: the request turns conflicting and opens one
+/// `update_branch`; a red on the merge with the head green before is reported
+/// as a `semantic_conflict` and opens a tagged `fix_check`; an agent's status
+/// is refused, and mergeable and green closes both. Its folded state is
+/// pinned in `wasm/golden/format_29.state.json`.
+const FORMAT_29_LOG: &str = include_str!("work_format_29.jsonl");
+
+#[test]
+fn the_twenty_ninth_format_stamps_mergeable_and_opens_one_update_branch() {
+    use kbl_core::work::WorkKind;
+    use kbl_core::work_fold::Closure;
+    assert_eq!(kbl_core::work::FORMAT_V29, 29);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V29) };
+    let log = entries(FORMAT_29_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    assert_eq!(log[7].1.min_format(), 29);
+    assert_eq!(log[9].1.min_format(), 29);
+    let s = fold(&log);
+    let why: Vec<_> = s.rejections.iter().map(|r| (r.offset, r.why)).collect();
+    assert_eq!(why, [(10, Reject::ActorNotAllowed)]);
+    let updates: Vec<_> = s
+        .items
+        .values()
+        .filter(|i| i.work == WorkKind::UpdateBranch)
+        .collect();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].closed, Some(Closure::Completed));
+    let root = &s.items[&kbl_core::names::ItemId::new("r1").unwrap()];
+    let fix = &s.items[root.check_failures[0].fix.as_ref().unwrap()];
+    assert!(fix.fix_check.as_ref().unwrap().semantic_conflict);
+    assert_eq!(fix.closed, Some(Closure::Completed));
+}

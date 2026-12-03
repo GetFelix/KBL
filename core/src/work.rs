@@ -158,8 +158,16 @@ pub const MAX_MAIN_REPOS: usize = 64;
 /// Most merges kept as suspects for one repo's red default branch.
 pub const MAX_MAIN_SUSPECTS: usize = 50;
 
+/// The format that added a pull request's `mergeable` to `pr_status`, which
+/// opens and closes `update_branch` work, and `semantic_conflict` on
+/// `check_failed`.
+pub const FORMAT_V29: u32 = 29;
+
+/// Most `update_branch` items one root may have, across its pull requests.
+pub const MAX_BRANCH_UPDATES: usize = 16;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V28;
+pub const FORMAT: u32 = FORMAT_V29;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -448,6 +456,10 @@ pub enum WorkKind {
     /// Make a repo's red default branch green again. A root only the fold
     /// creates, from a red `main_status`. Format 28.
     FixMain,
+    /// Merge the default branch into an item's conflicting pull request and
+    /// push to the same request. Only the fold creates it, from a `pr_status`
+    /// that shows the request conflicting. Format 29.
+    UpdateBranch,
 }
 
 impl WorkKind {
@@ -704,6 +716,15 @@ pub enum MainState {
     Red,
 }
 
+/// Whether a pull request merges into its base branch without conflicts, as
+/// upstream last computed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mergeable {
+    Clean,
+    Conflicting,
+}
+
 /// The check results on a pull request's head commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -739,6 +760,10 @@ pub struct PrSnapshot {
     /// Set exactly when `checks` is red.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failing: Option<FailedCheck>,
+    /// Whether an open request merges cleanly. None while upstream has not
+    /// computed it, for a request that is not open, and below format 29.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mergeable: Option<Mergeable>,
 }
 
 impl PrSnapshot {
@@ -1321,6 +1346,8 @@ pub enum WorkRecord {
     /// request `pr`, after any flake re-run. `log` is a bounded excerpt of the
     /// job's log. With `fix` the fold opens a `fix_check` child for it; the
     /// tracker sets it under the team's `auto_fix_tries`. Format 23.
+    /// `semantic_conflict` says the same head was green before the default
+    /// branch moved, so the failure comes from what main changed (format 29).
     CheckFailed {
         item: ItemId,
         pr: String,
@@ -1330,6 +1357,8 @@ pub enum WorkRecord {
         log: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         fix: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        semantic_conflict: bool,
     },
     /// Ingest saw the checks on the head commit `head` of `repo`'s default
     /// branch settle `state`. A red one names the first failing `check`, its
@@ -1644,6 +1673,15 @@ impl WorkRecord {
                 admitted_by: Some(_),
                 ..
             } => FORMAT_V25,
+            WorkRecord::CheckFailed {
+                semantic_conflict: true,
+                ..
+            } => FORMAT_V29,
+            WorkRecord::PrStatus { status, .. } if status.mergeable.is_some() => FORMAT_V29,
+            WorkRecord::Proposed {
+                work: WorkKind::UpdateBranch,
+                ..
+            } => FORMAT_V29,
             WorkRecord::CheckFailed { .. } => FORMAT_V23,
             WorkRecord::MainStatus { .. } => FORMAT_V28,
             WorkRecord::WorkerStarted { .. } | WorkRecord::WorkerStopped { .. } => FORMAT_V21,

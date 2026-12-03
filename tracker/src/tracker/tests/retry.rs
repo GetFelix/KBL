@@ -21,6 +21,7 @@ fn status(checks: PrChecks) -> WorkRecord {
                 name: "test".into(),
                 url: "https://ci.example/1".into(),
             }),
+            mergeable: None,
         },
     }
 }
@@ -330,6 +331,7 @@ fn check_failed(head: &str) -> WorkRecord {
         head: head.into(),
         log: "assertion failed".into(),
         fix: false,
+        semantic_conflict: false,
     }
 }
 

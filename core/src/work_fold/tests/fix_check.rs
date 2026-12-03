@@ -12,6 +12,7 @@ fn failed(head: &str, fix: bool) -> WorkRecord {
         head: head.into(),
         log: "error: unused import".into(),
         fix,
+        semantic_conflict: false,
     }
 }
 

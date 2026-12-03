@@ -70,6 +70,11 @@ pub(crate) struct Tracked {
     /// head commit, so a re-poll of the same red does not fetch its log again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) check_reported: Option<(String, String, String)>,
+    /// The last time the request's checks were seen green: request, head
+    /// commit and test merge commit. A red on the same head after the merge
+    /// commit moved is a `semantic_conflict`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) green_on: Option<(String, String, String)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

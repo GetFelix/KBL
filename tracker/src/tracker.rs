@@ -3641,8 +3641,25 @@ fn purpose(work: WorkKind) -> Option<&'static str> {
         WorkKind::FixMain => Some(
             "Fix main: make the failing check pass on the repo's default branch and open a pull request with the fix. Read context main_log for the job's log; fix_main.suspects are the roots merged since it was last green.",
         ),
+        WorkKind::UpdateBranch => Some(
+            "Update branch: merge the default branch into the root's pull request, resolve the conflicts keeping the intent of both sides, and push to that request. Name in your report every hunk where you had to choose one behaviour over another. Read context branch_conflict for the request's state.",
+        ),
         _ => None,
     }
+}
+
+/// What a fix whose head was green before the default branch moved adds to its purpose.
+const SEMANTIC_CONFLICT: &str = " Semantic conflict: the head was green before the default branch moved, so look first at what the default branch changed since.";
+
+/// `purpose` for `item`, with the semantic conflict note on a fix it applies to.
+fn purpose_of(item: &kbl_core::work_fold::Item) -> Option<String> {
+    let p = purpose(item.work)?;
+    let semantic = item.fix_check.as_ref().is_some_and(|f| f.semantic_conflict);
+    Some(if semantic {
+        format!("{p}{SEMANTIC_CONFLICT}")
+    } else {
+        p.to_owned()
+    })
 }
 
 fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
@@ -3651,7 +3668,12 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
     // A review reads its root's request. A fix a review asked for lands on that
     // request's branch, so its author goes on from there.
     let owner = item
-        .filter(|i| i.review.is_some() || i.finding.is_some() || i.fix_check.is_some())
+        .filter(|i| {
+            i.review.is_some()
+                || i.finding.is_some()
+                || i.fix_check.is_some()
+                || i.update_branch.is_some()
+        })
         .and_then(|i| i.parent.as_ref())
         .and_then(|p| state.items.get(p));
     let pr_branch = match owner {
@@ -3681,8 +3703,10 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
             "fix_check": item.and_then(|i| i.fix_check.as_ref()),
             // The red default branch to make green; its log excerpt is context `main_log`.
             "fix_main": item.and_then(|i| i.fix_main.as_ref()),
+            // The conflicting request to bring up to date; its state is context `branch_conflict`.
+            "update_branch": item.and_then(|i| i.update_branch.as_ref()),
             "context": item.map(|i| i.context.keys().collect::<Vec<_>>()),
-            "purpose": item.and_then(|i| purpose(i.work)),
+            "purpose": item.and_then(purpose_of),
         },
         "deadline_ms": item.and_then(|i| i.hold.as_ref()).map(|h| h.deadline_ms),
         // Read-only for the agent: only a person's `rules_set` changes it.

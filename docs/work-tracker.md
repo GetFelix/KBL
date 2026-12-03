@@ -1239,6 +1239,10 @@ What it does with GitHub:
   the end of the job's log, once per request, check and head commit, and may
   become `fix_check` work ([below](#failed-checks-become-fix-work)). Reading
   an Actions job's log needs Actions: read.
+- **Conflicts.** The pull request's `mergeable` goes on `pr_status` from
+  format 29, which can open `update_branch` work, and a red on a head that was
+  green before the base moved is reported as a `semantic_conflict`
+  ([below](#a-stalled-pull-request-becomes-update-work)).
 - **Default branch.** Each poll reads the checks on every followed repo's
   default branch head and reports `main_status` when it turns red or green,
   which can open `fix_main` work ([below](#a-red-default-branch-becomes-fix-work)).
@@ -1670,6 +1674,47 @@ The dashboard's header shows each red default branch with its failing check,
 and counts the merges made while it was red. It shows nothing while every
 branch is green.
 
+### A stalled pull request becomes update work
+
+A pull request that conflicts with its base after other merges, or that still
+merges but no longer builds against the default branch, would otherwise sit
+open with nobody on it. From [format 29](upgrades.md#formats) the GitHub
+worker puts the request's `mergeable` on `pr_status`: `clean`, `conflicting`,
+or nothing while GitHub has not computed it (GitHub starts computing on the
+first read after the base moved). A read while it computes keeps the value
+the log already holds for that open request, so it writes nothing new. A
+request that is not open carries none.
+
+A tracker-written status that shows the root's open request `conflicting`
+opens one `update_branch` child when none is open for that request: accepted,
+ready at once, handed out like a fix, and paid from the root's budget, at most
+16 per root. Its claim reply names the request in `pr` and `update_branch`,
+gives the root's `pr_branch`, and context entry `branch_conflict` reads back
+the status that showed the conflict. The agent merges the default branch into
+the request, resolves the conflicts keeping both sides' intent, pushes to the
+same request, and names in its report every hunk where it had to choose one
+behaviour over another. A repeated conflict opens nothing more. A status that
+shows the request `clean` with green checks (or none), or not open, or a
+different request on the root, closes every open `update_branch` nobody holds.
+A held one ends with its agent's `work_complete`, or, when its agent lets go
+after the request became mergeable and green, it closes then. While the
+request conflicts, green checks do not close a `fix_check`: they ran on a
+merge that no longer exists.
+
+A request can merge cleanly and still fail against the new default branch.
+The worker remembers the request, head commit and GitHub's test merge commit
+(`merge_commit_sha`) the last time the checks were green. When a check fails on
+that same head after the merge commit moved, which means the base moved and
+the checks ran again on the new merge, `check_failed` carries
+`semantic_conflict`. The tag goes on the failure and on the `fix_check` it
+opens: the claim reply's `fix_check.semantic_conflict` and its purpose tell
+the agent to look first at what the default branch changed, the context
+`check_log` says so too, and its dashboard card shows "Semantic conflict"; a
+card whose open request conflicts adds "conflicts" to its pull request. A
+log below 29 refuses both fields; the worker then writes the status without
+`mergeable` for the rest of the poll and the failure without the tag. Only
+GitHub is read for this; the GitLab worker writes no `mergeable`.
+
 ### Prerequisites become upstream issues
 
 A new prerequisite lives only in the tracker until someone files it in the
@@ -2005,6 +2050,7 @@ the operator's job.
 | `review` | An agent that names the reviewer tier, and did not work on the request | Findings, and for a final review a verdict. Only the tracker creates it. See [Review as work](#review-as-work) |
 | `fix_check` | A coding agent | A push to the root's pull request that makes the failed check pass. Only the tracker creates it, from a failed check. See [Failed checks become fix work](#failed-checks-become-fix-work) |
 | `fix_main` | A coding agent | A pull request that makes the repo's default branch green. Only the tracker creates it, from a red `main_status`. See [A red default branch becomes fix work](#a-red-default-branch-becomes-fix-work) |
+| `update_branch` | A coding agent | A push to the root's pull request that merges the default branch in and resolves the conflicts. Only the tracker creates it, from a `pr_status` that shows the request conflicting. See [A stalled pull request becomes update work](#a-stalled-pull-request-becomes-update-work) |
 
 Root-shaping changes (a tier, or a split of a root at triage) and out-of-scope
 work are proposals that a person accepts. Children under a held item are live.

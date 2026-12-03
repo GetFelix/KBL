@@ -2013,6 +2013,7 @@ fn snapshot(pr: &str, checks: PrChecks, review: PrReview) -> PrSnapshot {
         review,
         checks,
         failing,
+        mergeable: None,
     }
 }
 
@@ -3214,6 +3215,7 @@ mod review_actions;
 mod snapshots;
 mod spend;
 mod trust;
+mod update_branch;
 mod waits;
 mod workers;
 

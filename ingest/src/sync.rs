@@ -80,6 +80,9 @@ struct Poll {
     flakes: Vec<Flake>,
     /// The saved state's version, moved on by a save mid-poll.
     version: Option<u64>,
+    /// The log refused a status with `mergeable` (below format 29), so the
+    /// rest of the poll leaves it out.
+    no_mergeable: bool,
 }
 
 impl<S: Source, T: Tracker> Ingest<S, T> {
@@ -151,6 +154,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                 .collect(),
             flakes: listed.flakes,
             version,
+            no_mergeable: false,
         };
         let done = self.run(&mut poll, reconcile).await;
         // Saved on failure too, so imports already made are remembered. The
@@ -1003,24 +1007,48 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             else {
                 continue;
             };
-            if root.pr_status.as_ref() == Some(&status) {
-                continue;
-            }
-            let record = WorkRecord::PrStatus {
-                item: root.item.clone(),
-                status,
-            };
-            match self.tracker.append(&record).await? {
-                Appended::Written => {}
-                Appended::Refused(why) if why == "duplicate" => {}
-                Appended::Refused(why) => {
-                    eprintln!(
-                        "kbl-ingest: the state of the pull request for {label} was refused: {why}"
-                    );
-                }
+            let status = mergeable_as_before(p, root.pr_status.as_ref(), status);
+            if let Err(why) = self
+                .write_status(p, &root.item, root.pr_status.as_ref(), status)
+                .await?
+            {
+                eprintln!(
+                    "kbl-ingest: the state of the pull request for {label} was refused: {why}"
+                );
             }
         }
         Ok(())
+    }
+
+    /// Writes `status` for `item` unless the fold already holds it (`held`),
+    /// and returns the status the log holds after. A log below format 29
+    /// refuses `mergeable`: the status is written without it, and the rest of
+    /// the poll leaves it out.
+    async fn write_status(
+        &self,
+        p: &mut Poll,
+        item: &ItemId,
+        held: Option<&PrSnapshot>,
+        mut status: PrSnapshot,
+    ) -> Result<Result<PrSnapshot, String>, SourceError> {
+        loop {
+            if held == Some(&status) {
+                return Ok(Ok(status));
+            }
+            let record = WorkRecord::PrStatus {
+                item: item.clone(),
+                status: status.clone(),
+            };
+            match self.tracker.append(&record).await? {
+                Appended::Written => return Ok(Ok(status)),
+                Appended::Refused(why) if why == "duplicate" => return Ok(Ok(status)),
+                Appended::Refused(why) if why == "format" && status.mergeable.is_some() => {
+                    p.no_mergeable = true;
+                    status.mergeable = None;
+                }
+                Appended::Refused(why) => return Ok(Err(why)),
+            }
+        }
     }
 
     async fn on_pull_request(
@@ -1038,26 +1066,31 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         // red would be recorded and become work first.
         let status = self.flake_rerun(p, key, &item, status, &failure).await?;
         // Compared with what the fold holds, which a change of `pr` clears.
-        if p.roots.get(key).and_then(|r| r.pr_status.as_ref()) != Some(&status) {
-            let record = WorkRecord::PrStatus {
-                item: item.clone(),
-                status: status.clone(),
-            };
-            match self.tracker.append(&record).await? {
-                Appended::Written => {}
-                Appended::Refused(why) if why == "duplicate" => {}
-                Appended::Refused(why) => {
-                    eprintln!(
-                        "kbl-ingest: the state of the pull request for {key} was refused: {why}"
-                    );
-                    return Ok(());
-                }
+        let held = p.roots.get(key).and_then(|r| r.pr_status.clone());
+        let status = mergeable_as_before(p, held.as_ref(), status);
+        let status = match self.write_status(p, &item, held.as_ref(), status).await? {
+            Ok(status) => status,
+            Err(why) => {
+                eprintln!("kbl-ingest: the state of the pull request for {key} was refused: {why}");
+                return Ok(());
             }
-            if let Some(r) = p.roots.get_mut(key) {
-                r.pr_status = Some(status.clone());
-            }
+        };
+        if let Some(r) = p.roots.get_mut(key) {
+            r.pr_status = Some(status.clone());
         }
         self.report_check(p, key, &item, &status, &failure).await?;
+        if status.phase == PrPhase::Open
+            && status.checks == PrChecks::Green
+            && !failure.head.is_empty()
+            && !failure.merge.is_empty()
+            && let Some(t) = p.state.items.get_mut(key)
+        {
+            t.green_on = Some((
+                status.pr.clone(),
+                failure.head.clone(),
+                failure.merge.clone(),
+            ));
+        }
         // A merge is the work done; the tracker records it and never merges.
         if status.phase == PrPhase::Merged && p.roots.get(key).is_some_and(|r| !r.closed) {
             self.write(&WorkRecord::Closed {
@@ -1104,7 +1137,13 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         };
         // Without the job's log, the check's own output is the best evidence.
         let log = log.unwrap_or_else(|| tail(&failure.output, MAX_CHECK_LOG));
-        let record = WorkRecord::CheckFailed {
+        // The same head was green on an older merge with the base: what the
+        // base changed since is the likely cause.
+        let semantic_conflict = !failure.merge.is_empty()
+            && t.green_on.as_ref().is_some_and(|(pr, head, merge)| {
+                *pr == status.pr && *head == failure.head && *merge != failure.merge
+            });
+        let mut record = WorkRecord::CheckFailed {
             item: item.clone(),
             pr: status.pr.clone(),
             check: f.name.clone(),
@@ -1112,8 +1151,20 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             head: failure.head.clone(),
             log,
             fix: false,
+            semantic_conflict,
         };
-        match self.tracker.append(&record).await? {
+        let mut appended = self.tracker.append(&record).await?;
+        // A log below format 29 takes the failure without the tag.
+        if matches!(&appended, Appended::Refused(why) if why == "format")
+            && let WorkRecord::CheckFailed {
+                semantic_conflict: tag @ true,
+                ..
+            } = &mut record
+        {
+            *tag = false;
+            appended = self.tracker.append(&record).await?;
+        }
+        match appended {
             Appended::Written => {}
             Appended::Refused(why) if why == "duplicate" => {}
             // Only `format` can pass later, after the raise; any other refusal
@@ -2058,6 +2109,7 @@ fn tracked_as(item: &ItemId, rule: &str, issue: &Issue) -> Tracked {
         moved_to: None,
         prerequisite: false,
         check_reported: None,
+        green_on: None,
     }
 }
 
@@ -2265,6 +2317,21 @@ fn next_slice(open: &[String], after: Option<&str>, polls: usize) -> (Vec<String
         .map(|i| open[(start + i) % open.len()].clone())
         .collect();
     (keys, start + take >= open.len())
+}
+
+/// `status` with the `mergeable` the log already holds for the same open
+/// request when upstream has not computed it yet, so a read while it computes
+/// does not write a status, and with none on a log below format 29.
+fn mergeable_as_before(p: &Poll, held: Option<&PrSnapshot>, mut status: PrSnapshot) -> PrSnapshot {
+    if p.no_mergeable {
+        status.mergeable = None;
+    } else if status.phase == PrPhase::Open
+        && status.mergeable.is_none()
+        && let Some(h) = held.filter(|h| h.pr == status.pr && h.phase == PrPhase::Open)
+    {
+        status.mergeable = h.mergeable;
+    }
+    status
 }
 
 #[cfg(test)]
