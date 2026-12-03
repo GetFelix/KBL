@@ -1793,10 +1793,17 @@ impl State {
     }
 
     /// Whether the root's final review recommends a merge of the request it
-    /// still reports and no fix a review asked for is open. A person merges.
+    /// still reports, its checks are green, and no review fix is open. A person merges.
     pub fn merge_ready(&self, root: &ItemId) -> bool {
         self.items.get(root).is_some_and(|r| {
             r.closed.is_none()
+                && r.pr_status.as_ref().is_some_and(|status| {
+                    r.pr.as_deref().is_some_and(|pr| {
+                        status.pr == pr
+                            && status.phase == PrPhase::Open
+                            && status.checks == PrChecks::Green
+                    })
+                })
                 && r.review_verdict.as_ref().is_some_and(|v| {
                     v.verdict == MergeVerdict::Merge && r.pr.as_deref() == Some(v.pr.as_str())
                 })

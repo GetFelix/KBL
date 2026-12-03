@@ -370,6 +370,42 @@ fn the_final_review_ends_with_a_verdict_a_person_acts_on() {
     assert_eq!(s.stage(&id("r1")), Some(Stage::InReview));
 }
 
+#[test]
+fn a_merge_recommendation_is_not_ready_without_green_checks_on_the_open_pr() {
+    for (phase, checks, failing) in [
+        (PrPhase::Open, PrChecks::NoChecks, None),
+        (PrPhase::Open, PrChecks::Pending, None),
+        (
+            PrPhase::Open,
+            PrChecks::Red,
+            Some(crate::work::FailedCheck {
+                name: "ci".into(),
+                url: "https://example.test/checks/1".into(),
+            }),
+        ),
+        (PrPhase::Closed, PrChecks::Green, None),
+    ] {
+        let mut l = at_final();
+        l.agent("w3", claimed("v2", 1));
+        l.agent("w3", verdict("v2", MergeVerdict::Merge));
+        l.agent("w3", done("v2", 1, 0));
+        l.tracker(WorkRecord::PrStatus {
+            item: id("r1"),
+            status: PrSnapshot {
+                pr: PR.into(),
+                phase,
+                review: PrReview::Unreviewed,
+                checks,
+                failing,
+            },
+        });
+        assert!(
+            !state(&l).merge_ready(&id("r1")),
+            "phase={phase:?}, checks={checks:?}"
+        );
+    }
+}
+
 /// The id of the fix the finding at `offset` of `review` makes.
 fn fix_of(l: &Log, review: &str) -> ItemId {
     let s = state(l);

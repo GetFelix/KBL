@@ -67,6 +67,8 @@ export interface ItemRow {
   admitted_by?: string | null;
   /** True for an item with no parent. */
   root?: boolean;
+  /** The root's open PR has green checks, a final merge recommendation, and no open review fixes. */
+  merge_ready?: boolean;
   /** A person accepted it. Only an accepted item can be flagged. */
   accepted?: boolean;
   /** A person flagged it for a person, whatever else it waits on. */

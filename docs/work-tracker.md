@@ -325,7 +325,7 @@ Each session needs a token of its own; `kbl-tool agent add` makes one
 | `POST /v1/work/give_up` `{item, claim?, attempt?, reason, usage}` | agent | Writes `gave_up`, then hands the delivery back, or acks it when the item is out of tries. Answers with the record's `offset` |
 | `POST /v1/work/records` `{record}` | person | Appends a record a person may write, if the fold accepts it |
 | `POST /v1/ingest/records` `{record}` | ingest | Appends an upstream sync record (`imported`, `accepted`, `context`, `linked`, `unlinked` of an edge ingest made, `updated`, `left_scope`, `returned_to_scope`, `reopened`, a `triage` or `augment` `proposed`, a `closed` as completed or upstream) as the tracker's role under ingest's name, if the fold accepts it. A `context` with the same text as the entry already holds, on an entry no agent wrote, logs nothing and answers `unchanged: true` with the entry's offset, so an ingest that lost its saved state and writes every open root's entries again does not grow the log |
-| `GET /v1/ingest/roots` | ingest | Every imported root: item, source, upstream id, stage, whether it is closed, whether upstream sync (not a person) closed it (and whether that close was a merge) or last reopened it, whether upstream sync took it out of scope (`left_scope_by_sync`), whether it has children, whether an agent holds it, its pull request, when it was first claimed and its pull request status |
+| `GET /v1/ingest/roots` | ingest | Every imported root: item, source, upstream id, stage, whether it is closed, whether upstream sync (not a person) closed it (and whether that close was a merge) or last reopened it, whether upstream sync took it out of scope (`left_scope_by_sync`), whether it has children, whether an agent holds it, its pull request, when it was first claimed, its pull request status, and whether its current open request has a merge recommendation, green checks, and no open review fixes (`merge_ready`) |
 | `GET`, `PUT /v1/ingest/state/{source}` | ingest | Ingest's saved state (cursor and bookkeeping), kept in the `work.tracker` cache. A `PUT` names the version it read and is refused with `stale_state` if another save came first |
 | `GET`, `PUT /v1/ingest/backoff/{pool}` | ingest | A budget pool's shared backoff, kept in the org's cache. `PUT {"wait_s": 120}` holds every worker of the pool off for that long (the later time wins, at most an hour); both answer `{"remaining_ms"}`. Refused with 403 unless one of the caller's team's connections spends the pool |
 | `GET /v1/me` | person | The person's teams and role in each. A person in the token file is an org admin: `{"person": "gabriel", "org_admin": true, "current_format": 24, "teams": [{"team": "default", "role": "admin", "review_limit": 3, "log_format": 24}]}`. `log_format` is the format the team's log is at, null while the team is not serving; `current_format` is the highest this build writes ([formats](upgrades.md#formats)) |
@@ -1934,8 +1934,9 @@ flowchart LR
   and a reason, and cannot complete without one. A merge is refused while a
   fix a review asked for is open. The verdict sits on the root with the
   request it was about, and goes stale if the root reports another. The
-  dashboard shows it; merging stays a person's action, and nothing in this
-  flow closes the root.
+  dashboard shows it; `merge_ready` is true only while that same request is
+  open with green checks and no review fix open. Merging stays a person's
+  action, and nothing in this flow closes the root.
 
 Threat model: a reviewer is an agent, so everything it writes is bounded and
 attributed to its token. It can fail to find a bug or recommend a merge it

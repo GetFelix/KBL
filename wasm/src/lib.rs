@@ -139,8 +139,11 @@ impl Folder {
     /// `waiting_at` is the offset where it began waiting for that reason, or null.
     /// `question` is the offset of its open question, with that question's `options`
     /// and `default`, and `unclear` (`scope`, `repo` or `acceptance`) when it is
-    /// triage's. `root` is true for an item with no parent. `accepted` and `flagged` say
-    /// whether a person accepted it and whether one flagged it for a person.
+    /// triage's. `root` is true for an item with no parent. `merge_ready` is true
+    /// only when a root's reported open PR has green checks, its final review
+    /// recommends merging, and no review fixes remain open; a person still merges it.
+    /// `accepted` and `flagged` say whether a person accepted it and whether one
+    /// flagged it for a person.
     /// `triage` is the stage of a root's triage child, or null.
     /// `block` is what a person blocked it on (`until_ms`, `resource`, `reason`, `at_ms`),
     /// or null; one with an `until_ms` in the past no longer holds, which the page checks
@@ -208,6 +211,7 @@ impl Folder {
                     "default": i.open_question.and(i.ask.as_ref()).and_then(|a| a.default.as_ref()),
                     "unclear": i.open_question.and(i.ask.as_ref()).and_then(|a| a.unclear),
                     "root": i.parent.is_none(),
+                    "merge_ready": self.state.merge_ready(&i.id),
                     "accepted": i.accepted,
                     "flagged": i.flagged,
                     "block": i.block,
