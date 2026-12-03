@@ -107,6 +107,16 @@ register `public_url` in the Felix tenant's `idp_issuers` with the
 `jwks_url` `<public_url>/.well-known/jwks.json` (the dashboard forwards it),
 and grant the people's principals the viewer role.
 
+For Entra ID, add the optional claims `email` and `xms_edov` to the app's ID
+token and set `"email_verified_claim": "xms_edov"`, as the example does. Entra
+never sends `email_verified`, so without that setting every sign-in fails.
+
+Serve the dashboard from a host whose parent domain only you control. Its
+cookies are host-only, but a sibling host such as `other.example.com` can set
+a cookie for all of `example.com` that the browser then sends to the
+dashboard: a planted login cookie can sign a person in as someone else. See
+[deployment risks](design/sign-in.md#deployment-risks).
+
 ### The dashboard and its gateway
 
 The dashboard reads `work.events` through a felix-gateway, from the browser. The
@@ -115,6 +125,13 @@ for the `work.events` stream (the quick start's `dev/scope-work.toml` is an
 example), expose it over TLS, and open the dashboard with its address:
 `?gateway=wss://<gateway>/ws&room=...&token=<ID token>`. The dashboard's own
 nginx forwards `/v1` to the tracker.
+
+The page connects only to the gateways its Content-Security-Policy allows. Set
+`dashboard.gatewayOrigins` to the gateway's origin, for example
+`[wss://gateway.example.com]`; left empty, the page cannot reach any gateway.
+Running the image on its own, set `KBL_GATEWAY_ORIGINS` (space separated) the
+same way. The policy also stops the page being framed and allows scripts,
+styles and fonts only from the page's own origin and Google Fonts.
 
 The page sends the ID token only to the gateway its own link named. A link with
 `?gateway=` and no token keeps the gateway the tab signed in with, and a gateway

@@ -14,6 +14,9 @@ data:
       root /usr/share/nginx/html;
       index index.html;
 
+      # Keep in step with dashboard/nginx.conf.template (scripts/lint.mjs).
+      add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' {{ join " " .Values.dashboard.gatewayOrigins }}; frame-ancestors 'none'; base-uri 'none'; object-src 'none'" always;
+
       location /v1/ {
         proxy_pass http://{{ include "kbl.fullname" . }}-tracker:{{ .Values.tracker.service.port }};
         # The tracker answers a work_next that waits, so give it room.

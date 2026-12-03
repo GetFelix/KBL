@@ -17,6 +17,9 @@ const CACHE_SECS: u64 = 3600;
 /// The least time between two JWKS fetches for a `kid` the cache lacks, so
 /// tokens naming made-up keys cannot make the tracker hammer the IdP.
 const REFETCH_SECS: u64 = 30;
+/// How long a failed discovery is remembered, so logins while the IdP is
+/// down fail at once instead of each waiting on its own fetch.
+pub(crate) const FAILED_SECS: u64 = 30;
 /// Clock skew allowed on `exp` and `iat`.
 pub(crate) const SKEW_SECS: u64 = 60;
 /// The largest answer read from an IdP.
@@ -31,7 +34,10 @@ struct Meta {
 pub(crate) struct Provider {
     pub(crate) s: ProviderSettings,
     http: reqwest::Client,
-    meta: Mutex<Option<(u64, Arc<Meta>)>>,
+    /// The last discovery, or its failure, and when.
+    meta: Mutex<Option<(u64, Option<Arc<Meta>>)>>,
+    /// Held while discovery is fetched, so only one fetch is in flight.
+    fetching: tokio::sync::Mutex<()>,
     jwks: Mutex<Option<(u64, Arc<Value>)>>,
 }
 
@@ -47,6 +53,7 @@ impl Provider {
             s,
             http,
             meta: Mutex::new(None),
+            fetching: tokio::sync::Mutex::new(()),
             jwks: Mutex::new(None),
         }
     }
@@ -261,11 +268,28 @@ impl Provider {
     }
 
     async fn meta(&self, now: u64) -> Result<Arc<Meta>, Fail> {
-        if let Some((at, meta)) = &*self.meta.lock().expect("meta lock")
-            && now < at + CACHE_SECS
-        {
-            return Ok(meta.clone());
+        if let Some(known) = self.cached_meta(now) {
+            return known;
         }
+        let _one = self.fetching.lock().await;
+        if let Some(known) = self.cached_meta(now) {
+            return known;
+        }
+        let fetched = self.fetch_meta().await;
+        *self.meta.lock().expect("meta lock") = Some((now, fetched.as_ref().ok().cloned()));
+        fetched
+    }
+
+    /// Discovery, or its failure, while still fresh.
+    fn cached_meta(&self, now: u64) -> Option<Result<Arc<Meta>, Fail>> {
+        match &*self.meta.lock().expect("meta lock") {
+            Some((at, Some(meta))) if now < at + CACHE_SECS => Some(Ok(meta.clone())),
+            Some((at, None)) if now < at + FAILED_SECS => Some(Err(Fail::Idp)),
+            _ => None,
+        }
+    }
+
+    async fn fetch_meta(&self) -> Result<Arc<Meta>, Fail> {
         let url = Url::parse(&format!(
             "{}/.well-known/openid-configuration",
             self.s.issuer
@@ -300,7 +324,6 @@ impl Provider {
             token: self.back(endpoint("token_endpoint")?),
             jwks: self.back(endpoint("jwks_uri")?),
         });
-        *self.meta.lock().expect("meta lock") = Some((now, meta.clone()));
         Ok(meta)
     }
 

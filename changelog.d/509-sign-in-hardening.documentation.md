@@ -1,0 +1,1 @@
+The sign-in design now states what an access token's use checks (a live session, and the person still in the team's token file; the email only at refresh), that `allow_token_paste: false` only hides the paste box while static person tokens keep working, and two deployment risks: cookies planted from a sibling host, and a GitHub verified email that outlives the job.

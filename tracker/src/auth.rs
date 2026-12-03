@@ -4,7 +4,8 @@
 //! tracker and an ID token for felix-gateway, which the Felix control plane
 //! checks against `/.well-known/jwks.json`. Docs: docs/design/sign-in.md.
 //!
-//! Pending logins and sessions live in memory only: a restart signs
+//! Starting a login keeps nothing on the tracker: it is sealed into the
+//! browser's login cookie. Sessions live in memory only: a restart signs
 //! everyone out.
 
 use std::collections::HashMap;
@@ -16,25 +17,27 @@ use kbl_core::org::TokenHash;
 use serde_json::{Value, json};
 
 pub(crate) mod jwt;
+mod login;
 mod provider;
 pub(crate) mod settings;
 
 use jwt::Keys;
+use login::{Login, Sealer};
 use provider::Provider;
 pub(crate) use settings::Settings;
 use settings::TRACKER_AUDIENCE;
 
 /// How long a login may take between `/login` and the callback.
 pub(crate) const PENDING_SECS: u64 = 600;
-/// Logins waiting at once, so the map cannot grow unbounded.
-pub(crate) const MAX_PENDING: usize = 1024;
 /// Sessions at once; past it the oldest ends.
 pub(crate) const MAX_SESSIONS: usize = 10_000;
 /// Sessions per person; past it their oldest ends.
 pub(crate) const MAX_PER_PERSON: usize = 16;
 /// How long the refresh token before the current one is still taken without
-/// ending the session: two tabs share the cookie and may refresh at once.
-pub(crate) const REUSE_GRACE_SECS: u64 = 30;
+/// ending the session: two tabs share the cookie and may refresh at once, and
+/// a response can be lost. Short, because within it the old cookie gets the
+/// current one back.
+pub(crate) const REUSE_GRACE_SECS: u64 = 5;
 /// How long an agent ID token lasts.
 pub(crate) const AGENT_TOKEN_SECS: u64 = 300;
 
@@ -68,7 +71,7 @@ pub(crate) enum Fail {
     Domain,
     /// The email names no person.
     UnknownPerson,
-    /// Too many logins at once.
+    /// The tracker could not draw randomness.
     Busy,
     /// The IdP sent the browser back with an error (the person cancelled).
     Cancelled,
@@ -90,16 +93,6 @@ impl Fail {
     }
 }
 
-struct Pending {
-    provider: String,
-    nonce: String,
-    verifier: String,
-    /// The hash of the browser's binding cookie.
-    binding: String,
-    return_to: String,
-    until: u64,
-}
-
 struct Session {
     person: Key,
     email: String,
@@ -111,10 +104,10 @@ struct Session {
     until: u64,
 }
 
-/// A started login: where to send the browser, and the binding cookie.
+/// A started login: where to send the browser, and the sealed login cookie.
 pub(crate) struct Started {
     pub(crate) location: String,
-    pub(crate) binding: String,
+    pub(crate) cookie: String,
 }
 
 /// A refresh's answer.
@@ -124,17 +117,24 @@ pub(crate) struct Issued {
     pub(crate) access_token: String,
     pub(crate) id_token: Option<String>,
     pub(crate) expires_in: u64,
-    /// The new refresh cookie, or none when a tab refreshed with the one
-    /// just replaced and the browser already holds the new one.
-    pub(crate) refresh: Option<String>,
+    /// The refresh cookie to hold from now on: a new one, or the current one
+    /// again when the browser sent the one just replaced.
+    pub(crate) refresh: String,
 }
 
 pub(crate) struct SignIn {
     pub(crate) settings: Settings,
     keys: Keys,
     providers: Vec<Provider>,
-    pending: Mutex<HashMap<String, Pending>>,
+    sealer: Sealer,
+    /// Hashes of states whose code the IdP has traded, until they expire.
+    /// Only a finished code exchange adds one, so a caller without an IdP
+    /// sign-in cannot grow it.
+    used: Mutex<HashMap<String, u64>>,
     sessions: Mutex<HashMap<String, Session>>,
+    /// Derives each refresh token from the one before it, so a retry with
+    /// the replaced token can be given the current one without storing it.
+    rotation: ring::hmac::Key,
     clock: Clock,
 }
 
@@ -151,12 +151,17 @@ impl SignIn {
             .into_iter()
             .map(Provider::new)
             .collect();
+        let rotation =
+            ring::hmac::Key::generate(ring::hmac::HMAC_SHA256, &ring::rand::SystemRandom::new())
+                .map_err(|_| anyhow::anyhow!("draw a refresh rotation key"))?;
         Ok(Self {
             settings,
+            sealer: Sealer::new(&keys),
             keys,
             providers,
-            pending: Mutex::new(HashMap::new()),
+            used: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
+            rotation,
             clock,
         })
     }
@@ -204,11 +209,12 @@ impl SignIn {
     }
 
     /// Starts a login with `provider`: a new single-use state, nonce and PKCE
-    /// verifier, bound to the browser by a cookie.
+    /// verifier, sealed into the cookie that binds them to the browser. Keeps
+    /// nothing on the tracker, so no number of starts can refuse a sign-in.
     pub(crate) async fn start(&self, provider: &str, return_to: &str) -> Result<Started, Fail> {
         let p = self.provider(provider).ok_or(Fail::Provider)?;
         let now = self.now();
-        let (state, nonce, verifier, binding) = (draw()?, draw()?, draw()?, draw()?);
+        let (state, nonce, verifier) = (draw()?, draw()?, draw()?);
         let challenge =
             jwt::b64(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref());
         let location = p
@@ -220,48 +226,62 @@ impl SignIn {
                 &challenge,
             )
             .await?;
-        let mut pending = self.pending.lock().expect("pending lock");
-        pending.retain(|_, p| p.until > now);
-        if pending.len() >= MAX_PENDING {
-            return Err(Fail::Busy);
-        }
-        pending.insert(
-            hash(&state),
-            Pending {
+        let cookie = self
+            .sealer
+            .seal(&Login {
                 provider: provider.to_owned(),
+                state,
                 nonce,
                 verifier,
-                binding: hash(&binding),
                 return_to: safe_return(return_to),
                 until: now + PENDING_SECS,
-            },
-        );
-        Ok(Started { location, binding })
+            })
+            .ok_or(Fail::Busy)?;
+        Ok(Started { location, cookie })
     }
 
-    /// Takes the pending login `state` names, once: it is gone after this
-    /// whether the rest succeeds or not.
-    fn take(&self, provider: &str, state: &str, binding: Option<&str>) -> Result<Pending, Fail> {
-        let now = self.now();
-        let p = self
-            .pending
-            .lock()
-            .expect("pending lock")
-            .remove(&hash(state))
+    /// The login the browser's cookie holds, if `state` is its state, it is
+    /// for `provider`, in time, and its code has not been traded yet.
+    fn take(&self, provider: &str, state: &str, cookie: Option<&str>) -> Result<Login, Fail> {
+        let login = cookie
+            .and_then(|c| self.sealer.open(c))
             .ok_or(Fail::State)?;
-        let bound = binding.is_some_and(|b| provider::same(&hash(b), &p.binding));
-        if p.until <= now || p.provider != provider || !bound {
+        let used = self
+            .used
+            .lock()
+            .expect("used lock")
+            .contains_key(&hash(state));
+        if !provider::same(&login.state, state)
+            || login.provider != provider
+            || login.until <= self.now()
+            || used
+        {
             return Err(Fail::State);
         }
-        Ok(p)
+        Ok(login)
     }
 
-    /// The return path of a login the IdP ended with an error, which also
-    /// uses its state up.
-    pub(crate) fn cancel(&self, provider: &str, state: &str, binding: Option<&str>) -> String {
-        self.take(provider, state, binding)
+    /// The return path of a login the IdP ended with an error.
+    pub(crate) fn cancel(&self, provider: &str, state: &str, cookie: Option<&str>) -> String {
+        self.take(provider, state, cookie)
             .map(|p| p.return_to)
             .unwrap_or_else(|_| "/".into())
+    }
+
+    /// Marks `state` used once the IdP has traded its code, until the login
+    /// would have expired anyway.
+    fn spend(&self, state: &str, until: u64) {
+        let now = self.now();
+        let mut used = self.used.lock().expect("used lock");
+        used.retain(|_, u| *u > now);
+        used.insert(hash(state), until);
+    }
+
+    /// States held as used: what sign-in keeps between `/login` and the
+    /// callback.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.used.lock().expect("used lock").len()
     }
 
     /// Finishes a login: the verified email and where to send the browser.
@@ -270,12 +290,12 @@ impl SignIn {
         provider: &str,
         code: &str,
         state: &str,
-        binding: Option<&str>,
+        cookie: Option<&str>,
     ) -> Result<(String, String), (Fail, String)> {
-        let pending = self
-            .take(provider, state, binding)
+        let login = self
+            .take(provider, state, cookie)
             .map_err(|f| (f, "/".to_owned()))?;
-        let back = pending.return_to.clone();
+        let back = login.return_to.clone();
         let p = self
             .provider(provider)
             .ok_or((Fail::Provider, back.clone()))?;
@@ -283,13 +303,16 @@ impl SignIn {
             .email(
                 self.now(),
                 code,
-                &pending.verifier,
+                &login.verifier,
                 &self.redirect_uri(provider),
-                &pending.nonce,
+                &login.nonce,
             )
-            .await
-            .map_err(|f| (f, back.clone()))?;
-        Ok((email, back))
+            .await;
+        // Any answer but `Idp` means the IdP traded the code.
+        if !matches!(email, Err(Fail::Idp)) {
+            self.spend(state, login.until);
+        }
+        Ok((email.map_err(|f| (f, back.clone()))?, back))
     }
 
     /// A new session for `person`; answers its refresh cookie value.
@@ -331,9 +354,9 @@ impl SignIn {
     }
 
     /// Trades a refresh cookie for new tokens, if `still_in` says the person
-    /// is still someone the tracker knows by that email. A cookie used again
-    /// after the grace period ends the session: one of its holders is not
-    /// its owner.
+    /// is still someone the tracker knows by that email. The cookie just
+    /// replaced gets the current one back within the grace period; used
+    /// after it, it ends the session: one of its holders is not its owner.
     pub(crate) fn refresh(
         &self,
         cookie: &str,
@@ -354,14 +377,15 @@ impl SignIn {
             sessions.remove(sid);
             return None;
         }
-        let refresh = if current {
-            let secret = draw().ok()?;
-            s.previous = Some(std::mem::replace(&mut s.refresh, hash(&secret)));
+        let next = self.next_secret(sid, secret);
+        if current {
+            s.previous = Some(std::mem::replace(&mut s.refresh, hash(&next)));
             s.rotated = now;
-            Some(format!("{sid}.{secret}"))
-        } else {
-            None
-        };
+        } else if !provider::same(&hash(&next), &s.refresh) {
+            sessions.remove(sid);
+            return None;
+        }
+        let refresh = format!("{sid}.{next}");
         let (person, email) = (s.person.clone(), s.email.clone());
         drop(sessions);
         let ttl = self.settings.access_ttl;
@@ -405,6 +429,13 @@ impl SignIn {
         {
             sessions.remove(sid);
         }
+    }
+
+    /// The refresh secret that follows `secret`: the same for every request
+    /// that presents `secret`, so a retry gets the cookie it missed.
+    fn next_secret(&self, sid: &str, secret: &str) -> String {
+        let tag = ring::hmac::sign(&self.rotation, format!("{sid}.{secret}").as_bytes());
+        jwt::b64(tag.as_ref())
     }
 
     /// The person an access token names, when it is the tracker's own, for

@@ -23,7 +23,7 @@ export function findChrome() {
   return found;
 }
 
-export async function serve(root) {
+export async function serve(root, headers = {}) {
   const base = resolve(root);
   const server = createServer(async (req, res) => {
     const path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname));
@@ -32,7 +32,7 @@ export async function serve(root) {
     if (path === '/favicon.ico') { res.writeHead(204).end(); return; }
     try {
       const body = await readFile(file);
-      res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream' }).end(body);
+      res.writeHead(200, { ...headers, 'content-type': TYPES[extname(file)] || 'application/octet-stream' }).end(body);
     } catch {
       res.writeHead(404).end();
     }

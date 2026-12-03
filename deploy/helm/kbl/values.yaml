@@ -56,9 +56,13 @@ tracker:
   #    "providers": [
   #      {"name": "entra", "label": "Microsoft", "kind": "oidc",
   #       "issuer": "https://login.microsoftonline.com/<tenant-id>/v2.0",
-  #       "client_id": "<app id>", "client_secret_file": "entra-secret"},
+  #       "client_id": "<app id>", "client_secret_file": "entra-secret",
+  #       "email_verified_claim": "xms_edov", "allowed_domains": ["example.com"]},
   #      {"name": "github", "label": "GitHub", "kind": "github",
   #       "client_id": "<client id>", "client_secret_file": "github-secret"}]}
+  # Entra sends no email_verified: add the optional claims email and xms_edov
+  # to the app's ID token, as docs/design/sign-in.md says.
+  # Set dashboard.gatewayOrigins to the gateway's origin too.
   # With networkPolicy.egress on, add the identity providers to felixCidrs.
   signIn:
     secretName: ""
@@ -81,6 +85,10 @@ tracker:
 dashboard:
   enabled: true
   replicas: 1
+  # The gateways the page may connect to, for its Content-Security-Policy:
+  # the origin of sign-in.json's gateway.url, e.g. wss://gateway.example.com.
+  # Empty lets the page talk to its own origin only, so it cannot reach a gateway.
+  gatewayOrigins: []
   resources:
     requests: { cpu: 25m, memory: 32Mi, ephemeral-storage: 64Mi }
     limits: { memory: 128Mi, ephemeral-storage: 256Mi }

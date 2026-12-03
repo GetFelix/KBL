@@ -143,3 +143,65 @@ fn sessions_are_capped_per_person() {
         .unwrap();
     assert_eq!(sign_in.sessions.lock().unwrap().len(), MAX_PER_PERSON + 1);
 }
+
+#[test]
+fn a_sealed_login_opens_only_unchanged_and_under_a_known_key() {
+    let old = Keys::generate_pem().unwrap();
+    let new = Keys::generate_pem().unwrap();
+    let before = login::Sealer::new(&Keys::from_pems(&old, &[]).unwrap());
+    let login = login::Login {
+        provider: "entra".into(),
+        state: "st".into(),
+        nonce: "no".into(),
+        verifier: "ve".into(),
+        return_to: "/items".into(),
+        until: 42,
+    };
+    let sealed = before.seal(&login).unwrap();
+    assert!(!sealed.contains("items") && !sealed.contains("entra"));
+    assert_eq!(before.open(&sealed).unwrap().verifier, "ve");
+    // A fresh nonce each time.
+    assert_ne!(before.seal(&login).unwrap(), sealed);
+    // Any changed byte fails.
+    let mut raw =
+        base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, &sealed).unwrap();
+    let last = raw.len() - 1;
+    raw[last] ^= 1;
+    assert!(before.open(&jwt::b64(&raw)).is_none());
+    assert!(before.open("").is_none() && before.open("!!").is_none());
+    // After a rotation it still opens while the old key is a previous one.
+    let after = login::Sealer::new(&Keys::from_pems(&new, std::slice::from_ref(&old)).unwrap());
+    assert_eq!(after.open(&sealed).unwrap().state, "st");
+    let dropped = login::Sealer::new(&Keys::from_pems(&new, &[]).unwrap());
+    assert!(dropped.open(&sealed).is_none());
+}
+
+#[tokio::test]
+async fn a_failed_discovery_is_remembered_for_a_while() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counted = hits.clone();
+    let app = axum::Router::new().route(
+        "/.well-known/openid-configuration",
+        axum::routing::get(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async { axum::http::StatusCode::SERVICE_UNAVAILABLE }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut file = base();
+    file["providers"][0]["issuer"] = json!(issuer);
+    let p = Provider::new(settings(file).unwrap().providers.remove(0));
+    let start = |now| p.authorize_url(now, "https://kbl.example.com/cb", "s", "n", "c");
+    let (a, b) = tokio::join!(start(1000), start(1000));
+    assert_eq!((a.unwrap_err(), b.unwrap_err()), (Fail::Idp, Fail::Idp));
+    assert_eq!(
+        start(1000 + provider::FAILED_SECS - 1).await,
+        Err(Fail::Idp)
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(start(1000 + provider::FAILED_SECS).await, Err(Fail::Idp));
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
