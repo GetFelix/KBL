@@ -296,8 +296,25 @@ worker per connection until per-source state ships.
 
 ## Quick start
 
-The development stack's [quick start](../README.md#quick-start) has the tracker
-and its ingest token ready. From the checkout:
+The development stack's [quick start](../README.md#quick-start) can run ingest
+for you. Name the GitHub repositories when you start it:
+
+```bash
+KBL_INGEST_REPOS=OWNER/NAME,OWNER/OTHER dev/quickstart.sh
+```
+
+`dev/quickstart-ingest.mjs` writes one rule per repository, each taking the
+issues that carry every label in `KBL_INGEST_LABELS` (default `agent-ok`; empty
+means no label filter), into `dev/state/ingest-quickstart.json`. The GitHub
+token is `GITHUB_TOKEN`, else `gh auth token`; it is written to
+`dev/state/github-token` with mode 600 and never printed. The ingest container
+runs from the tracker's image, as the Helm chart does: it runs `kbl-ingest
+check`, then polls. `dev/logs.sh ingest` shows its output. With no repositories
+or no token the container exits at once and says so, and the rest of the stack
+runs.
+
+To run the worker on the host instead, with the filters below, start the stack
+without `KBL_INGEST_REPOS` (two workers would poll the same repositories), then:
 
 ```bash
 cargo build --release -p kbl-ingest

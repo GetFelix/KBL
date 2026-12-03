@@ -22,13 +22,13 @@
 //
 // Without --token-file the GitHub token is read from $GITHUB_TOKEN.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { findBinary, notFoundMessage } from "./lib/binaries.mjs";
-import { buildRule } from "./lib/ingest-rule.mjs";
+import { REPO_PATTERN, buildRule, ingestConfig, ingestTrackerToken } from "./lib/ingest-rule.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -77,7 +77,7 @@ if (cap !== undefined && !(Number.isInteger(cap) && cap > 0)) fail("--cap is a w
 const config = join(here, "state", "ingest.json");
 if (values["keep-config"] && !existsSync(config)) fail(`--keep-config needs ${config}; run once without it to write one`);
 
-if (!values["keep-config"] && !/^[\w.-]+\/[\w.-]+$/.test(values.repo ?? "")) fail("pass --repo OWNER/NAME, the GitHub repository to read issues from");
+if (!values["keep-config"] && !REPO_PATTERN.test(values.repo ?? "")) fail("pass --repo OWNER/NAME, the GitHub repository to read issues from");
 if (!values["keep-config"] && !values["token-file"] && !process.env.GITHUB_TOKEN) {
   fail("give a GitHub token: --token-file FILE, or export GITHUB_TOKEN");
 }
@@ -85,7 +85,7 @@ if (values["token-file"] && !existsSync(values["token-file"])) fail(`token file 
 
 const tokensPath = join(here, "state", "tracker-tokens.json");
 if (!existsSync(tokensPath)) fail("the quick start is not running: start it with dev/quickstart.sh");
-const ingestToken = Object.keys(JSON.parse(readFileSync(tokensPath, "utf8")).ingest ?? {})[0];
+const ingestToken = ingestTrackerToken(tokensPath);
 if (!ingestToken) fail("the tracker's token file has no ingest token: restart the stack with dev/quickstart.sh");
 
 const bin = findBinary("kbl-ingest", { given: values.ingest, envValue: process.env.KBL_INGEST });
@@ -100,15 +100,7 @@ if (!values["keep-config"]) {
   console.log(`rule: ${JSON.stringify(rule)}`);
   writeFileSync(
     config,
-    `${JSON.stringify(
-      {
-        tracker: { url: process.env.KBL_TRACKER_URL ?? "http://127.0.0.1:8790", token_env: "KBL_INGEST_TOKEN" },
-        github,
-        rules: [rule],
-      },
-      null,
-      2,
-    )}\n`,
+    `${JSON.stringify(ingestConfig({ trackerUrl: process.env.KBL_TRACKER_URL ?? "http://127.0.0.1:8790", github, rules: [rule] }), null, 2)}\n`,
   );
 }
 

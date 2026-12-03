@@ -123,8 +123,8 @@ services:
       finalize:
         condition: service_completed_successfully
 
-  # The quick start (`dev/quickstart.sh`): the work tracker, the dashboard and a
-  # gateway for it, built from this checkout. Published on loopback only.
+  # The quick start (`dev/quickstart.sh`): the work tracker, the ingest worker,
+  # the dashboard and a gateway for it, built from this checkout. Published on loopback only.
   tracker:
     profiles: [quickstart]
     # KBL_IMAGE_TAG (dev/up.sh) swaps in the published image; unset, this builds.
@@ -165,6 +165,26 @@ services:
     depends_on:
       finalize:
         condition: service_completed_successfully
+
+  # The ingest worker, from the tracker's image (which carries kbl-ingest, as
+  # deploy/helm/kbl runs it). dev/quickstart-ingest.mjs writes its config and
+  # token files into dev/state; with none it exits 0 at once, so the stack runs
+  # without it. A failed check exits 1 and is retried a few times, not forever.
+  ingest:
+    profiles: [quickstart]
+    # The tracker service builds or pulls it; building it here too would build it twice.
+    image: ${KBL_TRACKER_IMAGE:-kbl-tracker}
+    pull_policy: never
+    entrypoint: ["/bin/sh", "/app/ingest-entrypoint.sh"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETUID, SETGID]
+    volumes:
+      - ./ingest-entrypoint.sh:/app/ingest-entrypoint.sh:ro,z
+      - ./state:/state:ro,z
+    restart: on-failure:3
+    depends_on:
+      tracker:
+        condition: service_healthy
 
   dashboard:
     profiles: [quickstart]
