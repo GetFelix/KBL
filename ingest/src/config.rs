@@ -7,6 +7,8 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
+pub(crate) use kbl_core::intake::{Mode, Rule, Triage};
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
@@ -181,27 +183,6 @@ fn default_authority() -> String {
     "https://login.microsoftonline.com".into()
 }
 
-/// Whether JQL has an ORDER BY outside its quoted strings. Ingest appends
-/// its own, and Jira rejects a search with two.
-fn has_order_by(jql: &str) -> bool {
-    let mut quote = None;
-    let mut out = String::new();
-    for c in jql.chars() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None if c == '"' || c == '\'' => quote = Some(c),
-            None => out.push(c),
-        }
-    }
-    let words: Vec<String> = out
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|w| !w.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect();
-    words.windows(2).any(|w| w[0] == "order" && w[1] == "by")
-}
-
 fn default_pr_base() -> String {
     "https://github.com".into()
 }
@@ -284,122 +265,6 @@ fn default_api() -> String {
     "https://api.github.com".into()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Mode {
-    /// A matching issue becomes a root at once.
-    Admit,
-    /// A matching issue waits in Triage until a person accepts it.
-    Propose,
-}
-
-/// What an admitted root does before it can be fixed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Triage {
-    /// The root starts with a triage item and an augment item.
-    #[default]
-    Run,
-    /// The issue is already specified: the root goes straight to Ready to fix
-    /// with no children.
-    Skip,
-}
-
-/// One intake rule: GitHub's filter, combined with AND, plus what to do with a match.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Rule {
-    pub(crate) name: String,
-    pub(crate) repo: String,
-    /// Every one of these labels.
-    #[serde(default)]
-    pub(crate) labels_all: Vec<String>,
-    /// At least one of these, when any are listed.
-    #[serde(default)]
-    pub(crate) labels_any: Vec<String>,
-    #[serde(default)]
-    pub(crate) labels_excluded: Vec<String>,
-    pub(crate) milestone: Option<String>,
-    pub(crate) assignee: Option<String>,
-    #[serde(rename = "type")]
-    pub(crate) issue_type: Option<String>,
-    pub(crate) mode: Mode,
-    /// `skip` admits a match with no triage or augment item. Only with `admit`.
-    #[serde(default)]
-    pub(crate) triage: Triage,
-    /// Jira: the JQL filter, combined with the project in `repo`
-    /// (`site/PROJ`).
-    pub(crate) jql: Option<String>,
-    /// Jira: component name to the repository agents work in. The first
-    /// listed component with a mapping wins; `target_repo` is the fallback.
-    #[serde(default)]
-    pub(crate) components: BTreeMap<String, String>,
-    /// Azure DevOps: a saved query, by id or path (`Shared Queries/Agent`),
-    /// that picks the work items. Without it the tag filters above decide.
-    pub(crate) ado_query: Option<String>,
-    /// Azure DevOps: area path to the repository agents work in. An item
-    /// takes the longest listed path that is its area or an ancestor of it;
-    /// `target_repo` is the fallback.
-    #[serde(default)]
-    pub(crate) area_paths: BTreeMap<String, String>,
-    /// Set when the worker's source is Azure DevOps.
-    #[serde(skip)]
-    pub(crate) ado: bool,
-    /// Set when the worker's source is GitLab.
-    #[serde(skip)]
-    pub(crate) gitlab: bool,
-    /// Jira, Azure DevOps and GitLab: comment on the issue when an agent's pull
-    /// request is linked.
-    #[serde(default)]
-    pub(crate) comment: bool,
-    /// Jira and Azure DevOps: add the pull request as a link on the issue.
-    #[serde(default)]
-    pub(crate) link_pr: bool,
-    /// Jira: the workflow transition to apply when a pull request is linked
-    /// (for example "In Review") and when it merges (for example "Done").
-    /// Skipped when the workflow does not offer it. Azure DevOps: the state
-    /// to set, skipped when the work item's process refuses it.
-    pub(crate) transition_on_pr: Option<String>,
-    pub(crate) transition_on_merge: Option<String>,
-    /// Open roots this rule may have at once.
-    pub(crate) cap: Option<u32>,
-    #[serde(default = "default_tier")]
-    pub(crate) default_tier: u8,
-    /// Label to tier. The lowest tier among an issue's labels wins.
-    #[serde(default)]
-    pub(crate) priority_labels: BTreeMap<String, u8>,
-    /// Milestone (fix version, iteration) to tier. With `priority_labels`
-    /// the lowest tier wins.
-    #[serde(default)]
-    pub(crate) milestone_tiers: BTreeMap<String, u8>,
-    /// Label (tag) to the item's type or area, set when the issue is taken
-    /// and again when its labels change. The value must be in the team's
-    /// vocabulary or the tracker refuses it. A person's or triage's choice is kept.
-    #[serde(default)]
-    pub(crate) label_types: BTreeMap<String, String>,
-    #[serde(default)]
-    pub(crate) label_areas: BTreeMap<String, String>,
-    /// Label (tag) to something the work needs, such as `azure` or `gpu`. An
-    /// issue with several mapped labels needs all of them. The values must be
-    /// in the team's vocabulary's `needs`, or the tracker refuses the set.
-    #[serde(default)]
-    pub(crate) label_needs: BTreeMap<String, String>,
-    /// The repository agents work in; the issue's own when unset.
-    pub(crate) target_repo: Option<String>,
-    /// Ingest opens an issue in `repo` for a prerequisite that targets it,
-    /// once a person accepts the prerequisite. Needs issues: write there.
-    #[serde(default)]
-    pub(crate) open_prerequisites: bool,
-    /// The opened issue names the issue waiting on it. Off by default, so a
-    /// private repo's issue is never named in a public one.
-    #[serde(default)]
-    pub(crate) link_waiter: bool,
-}
-
-fn default_tier() -> u8 {
-    2
-}
-
 impl Config {
     /// The source's vendor word, as its sources' ids start: `github` in
     /// `github:o/r`. The same as the adapter's `Source::name`.
@@ -470,59 +335,24 @@ impl Config {
             (None, None, None, Some(g)) => cfg.check_gitlab(g)?,
             _ => anyhow::bail!("set exactly one of github, jira, ado and gitlab"),
         }
-        let (is_ado, is_gitlab) = (cfg.ado.is_some(), cfg.gitlab.is_some());
-        for r in &mut cfg.rules {
+        let mut rules = std::mem::take(&mut cfg.rules);
+        cfg.check_rules(&mut rules)?;
+        cfg.rules = rules;
+        Ok(cfg)
+    }
+
+    /// Checks a rule list for this worker, from the file or from the
+    /// tracker, and marks each rule with the worker's vendor. The checks
+    /// every vendor's rules share are core's; the ones that need this
+    /// worker's own settings are here.
+    pub(crate) fn check_rules(&self, rules: &mut [Rule]) -> Result<()> {
+        let (is_ado, is_gitlab) = (self.ado.is_some(), self.gitlab.is_some());
+        for r in rules.iter_mut() {
             r.ado = is_ado;
             r.gitlab = is_gitlab;
         }
-        let mut seen = std::collections::HashSet::new();
-        for r in &cfg.rules {
-            ensure!(seen.insert(&r.name), "rule {:?} is listed twice", r.name);
-            // The tracker keeps the name as the reason triage was skipped and
-            // refuses a longer one, which would leave the root unaccepted.
-            ensure!(
-                r.triage == Triage::Run || r.name.len() <= 120,
-                "rule {:?}: a name over 120 bytes cannot be used with triage \"skip\"",
-                r.name
-            );
-            ensure!(
-                r.triage == Triage::Run || r.mode == Mode::Admit,
-                "rule {:?}: triage \"skip\" is for mode \"admit\"; a proposed issue waits for a person",
-                r.name
-            );
-            let write_back = r.comment
-                || r.link_pr
-                || r.transition_on_pr.is_some()
-                || r.transition_on_merge.is_some();
-            ensure!(
-                cfg.jira.is_some() || (r.jql.is_none() && r.components.is_empty()),
-                "rule {:?}: jql and components are for jira",
-                r.name
-            );
-            ensure!(
-                cfg.ado.is_some() || (r.ado_query.is_none() && r.area_paths.is_empty()),
-                "rule {:?}: ado_query and area_paths are for ado",
-                r.name
-            );
-            ensure!(
-                cfg.github.is_none() || !write_back,
-                "rule {:?}: comment, link_pr and transitions are for jira, ado and gitlab",
-                r.name
-            );
-            if let Some(g) = &cfg.gitlab {
-                ensure!(
-                    !r.link_pr,
-                    "rule {:?}: link_pr is not for gitlab; the comment names the merge request",
-                    r.name
-                );
-                ensure!(
-                    [&r.transition_on_pr, &r.transition_on_merge]
-                        .into_iter()
-                        .flatten()
-                        .all(|t| matches!(t.as_str(), "close" | "reopen")),
-                    "rule {:?}: a gitlab transition is close or reopen",
-                    r.name
-                );
+        for r in rules.iter() {
+            if let Some(g) = &self.gitlab {
                 ensure!(
                     crate::source::IssueRef::parse(&format!("{}#1", r.repo)).is_some()
                         && crate::gitlab::project_path(&g.projects, &r.repo).is_some(),
@@ -531,19 +361,7 @@ impl Config {
                     r.name
                 );
             }
-            if let Some(j) = &cfg.jira {
-                ensure!(
-                    r.jql.is_some(),
-                    "rule {:?}: a jira rule needs a jql filter",
-                    r.name
-                );
-                if let Some(jql) = &r.jql {
-                    ensure!(
-                        !has_order_by(jql),
-                        "rule {:?}: jql must not have ORDER BY; ingest orders the search itself",
-                        r.name
-                    );
-                }
+            if let Some(j) = &self.jira {
                 let project = r.repo.strip_prefix(&format!("{}/", j.site));
                 ensure!(
                     project.is_some_and(|p| !p.is_empty() && !p.contains('/')),
@@ -552,7 +370,7 @@ impl Config {
                     j.site
                 );
             }
-            if let Some(a) = &cfg.ado {
+            if let Some(a) = &self.ado {
                 let project = r.repo.strip_prefix(&format!("{}/", a.organization));
                 ensure!(
                     project.is_some_and(|p| !p.is_empty() && !p.contains('/')),
@@ -560,39 +378,9 @@ impl Config {
                     r.name,
                     a.organization
                 );
-                if let Some(q) = &r.ado_query {
-                    ensure!(
-                        !q.trim().is_empty()
-                            && !q.chars().any(char::is_control)
-                            && !q.split('/').any(|seg| seg == ".." || seg == "."),
-                        "rule {:?}: ado_query is a query id or a path such as Shared Queries/Agent",
-                        r.name
-                    );
-                }
-                ensure!(
-                    r.area_paths
-                        .keys()
-                        .all(|k| !k.trim().is_empty() && !k.chars().any(char::is_control)),
-                    "rule {:?}: an area path is not empty",
-                    r.name
-                );
             }
-            ensure!(
-                r.repo.contains('/'),
-                "rule {:?}: repo is owner/name",
-                r.name
-            );
-            ensure!(
-                r.default_tier < kbl_core::work::TIERS
-                    && r.priority_labels
-                        .values()
-                        .chain(r.milestone_tiers.values())
-                        .all(|t| *t < kbl_core::work::TIERS),
-                "rule {:?}: a tier is 0 to 3",
-                r.name
-            );
         }
-        Ok(cfg)
+        kbl_core::intake::check_rules(self.vendor(), rules).map_err(anyhow::Error::msg)
     }
 
     fn check_jira(&self, j: &JiraConfig) -> Result<()> {
