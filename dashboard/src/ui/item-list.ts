@@ -192,6 +192,20 @@ export function itemList(
       // After a failed first attempt the retry view stays up until the socket is joined.
       const again = c.kind === 'loading' && !c.linked && (shown.startsWith('retrying') || shown === 'again');
       el.toggleAttribute('aria-busy', !s.synced && s.items.length === 0 && c.kind === 'loading' && !again);
+      if (c.kind === 'sign-in') {
+        return show(`sign-in|${c.error}|${c.providers.map((p) => p.name).join(',')}`,
+          h('div', { class: 'empty sign-in-screen' },
+            h('h2', {}, 'Sign in to KBL'),
+            c.error ? h('p', { class: 'field-error', role: 'alert' }, c.error) : null,
+            h('p', {}, 'Sign in with your work account to see your team’s work and act on it.'),
+            h('div', { class: 'sign-in-providers' },
+              ...c.providers.map((p) => h('a', { class: 'button primary', href: p.href }, `Sign in with ${p.label}`))),
+            h('details', { class: 'sign-in-other' },
+              h('summary', {}, 'Other ways in'),
+              h('p', { class: 'muted small' }, 'A view link from ', code('node dev/open-dashboard.mjs'), ' still works: open it and the page reads with it. Scripts and agents keep their own tokens.')),
+          ),
+        );
+      }
       if (c.kind === 'setup') {
         return show('setup',
           emptyState(

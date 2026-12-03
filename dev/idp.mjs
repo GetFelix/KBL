@@ -32,6 +32,9 @@ function mint(subject, audience, nonce) {
       sub: subject,
       aud: audience,
       name: subject.charAt(0).toUpperCase() + subject.slice(1),
+      // The tracker's sign-in maps people by a verified email (docs/design/sign-in.md).
+      email: `${subject}@example.com`,
+      email_verified: true,
       iat: now,
       exp: now + TOKEN_TTL_SECONDS,
       ...(nonce ? { nonce } : {}),
@@ -57,7 +60,7 @@ const discovery = {
   subject_types_supported: ["public"],
   id_token_signing_alg_values_supported: ["ES256"],
   code_challenge_methods_supported: ["S256"],
-  scopes_supported: ["openid", "profile"],
+  scopes_supported: ["openid", "profile", "email"],
 };
 
 const escape = (text) => text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);

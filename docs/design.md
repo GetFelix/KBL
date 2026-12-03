@@ -538,9 +538,11 @@ prerequisite exists: the old build reads the same `work.events` and ignores
 - Several orgs in one instance. Each org runs its own instance and tenant.
 - Moving an item or a tree from one team to another. A person closes it in one
   team and files it in the other.
-- Signing people in to the tracker with OIDC. Person tokens stay tracker
-  tokens ([#121](https://github.com/GetFelix/KBL/issues/121) covers their
-  lifetime).
+- Signing in with SAML natively, or provisioning people with SCIM. The
+  tracker signs people in with OIDC or GitHub and issues its own short-lived
+  tokens ([sign-in](design/sign-in.md)); SAML goes through an IdP's OIDC
+  bridge. Person tokens stay for scripts
+  ([#121](https://github.com/GetFelix/KBL/issues/121) covers their lifetime).
 - Quotas per team on Felix storage or subscriptions, which Felix does not
   have yet.
 - Running several trackers at once (#124). The per-team leases make it
@@ -606,7 +608,7 @@ before anything was built behind it.
 Checked against Felix at `97ef3827` (paths in Felix unless marked) and felix-gateway 0.6.0 (`84dfa11`).
 
 1. **Max attempts is broker-wide.** `FELIX_GROUP_MAX_ATTEMPTS` (default 5, `services/felix-broker-service/src/config/defaults.rs:48`) applies to every group; `GroupPoll` has no attempts setting (`crates/protocol/felix-wire/src/client/message.rs:898-936`). Expensive tasks want two. Workers count attempts themselves until a group can say so.
-2. **No agent identities without an outside issuer.** A principal comes from an upstream OIDC token (`services/felix-controlplane-service/src/auth/exchange.rs:1-7`), and delegation keeps the delegating subject (`auth/delegate.rs:8-11`). A run's agents need their own subjects, so `kbl-tool` has to run an issuer. A way to mint narrower tokens for named sub-principals would remove it.
+2. **No agent identities without an outside issuer.** A principal comes from an upstream OIDC token (`services/felix-controlplane-service/src/auth/exchange.rs:1-7`), and delegation keeps the delegating subject (`auth/delegate.rs:8-11`). A run's agents need their own subjects, so `kbl-tool` has to run an issuer. A way to mint narrower tokens for named sub-principals would remove it. The tracker is now that issuer: it mints ID tokens for `agent:<team>/<name>` and `worker:<team>/<name>` at `POST /v1/auth/agent-token` ([sign-in](design/sign-in.md#agent-id-tokens)); `kbl-mcp` asking for them and the per-agent grants are next.
 3. **No request/reply.** Not needed: asking is question work in the tracker ([decision-replay.md](decision-replay.md)), which needs no reply routing.
 4. **No bounded counter add.** `CounterAdd` is an unconditional signed delta (`message.rs:814-820`), and a retried add counts twice (`docs/projections.md:164-170`). A budget needs reserve, check and refund, and a refund that is retried undercounts. An add that applies only below a limit, with a dedupe id, would make it one safe call. Counters with a TTL would retire rate-limit windows.
 5. **felix-gateway's client cannot read a range.** The gateway relays `read` (`crates/felix-gateway/src/protocol.rs:122-137`), but `felix-gateway-client` has no method for it and ignores `records` (`packages/gateway-client/src/index.ts:195`). The dashboard needs it to scrub.

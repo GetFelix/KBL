@@ -10,6 +10,8 @@ services:
     environment:
       # Browsers sign in on the host, so the issuer is the host's address.
       IDP_ISSUER: http://127.0.0.1:9400
+      # The chooser's names; "me" is the quick start's person (dev/quickstart-tokens.sh).
+      IDP_USERS: me,viewer
     ports:
       - "127.0.0.1:9400:9400"
     volumes:
@@ -138,6 +140,8 @@ services:
     cap_add: [CHOWN, DAC_OVERRIDE, SETUID, SETGID]
     environment:
       KBL_TOKENS_SRC: /state/tracker-tokens.json
+      # Sign-in through the stand-in IdP; the tracker issues the dashboard's tokens.
+      KBL_SIGN_IN_SRC: /state/sign-in
       KBL_FELIX_CONTROL_PLANE: http://controlplane:8443
       KBL_IDP: http://idp:9400
       KBL_FELIX_BROKER: broker:5000
@@ -211,7 +215,11 @@ services:
       GATEWAY_FELIX_CA_FILE: /state/broker-cert.pem
       GATEWAY_FELIX_CONTROL_PLANE: http://controlplane:8443
       GATEWAY_TENANT: agents
-      GATEWAY_OIDC_ISSUER: http://127.0.0.1:9400
+      # People sign in through the tracker, which issues their ID tokens
+      # (docs/design/sign-in.md). The gateway only advertises this; the control
+      # plane checks each token against the tenant's issuers, so a view link
+      # from the stand-in IdP still works.
+      GATEWAY_OIDC_ISSUER: http://127.0.0.1:8081
       GATEWAY_OIDC_CLIENT_ID: kbl
       RUST_LOG: info
     ports:

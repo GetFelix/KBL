@@ -1,4 +1,4 @@
-// The tracker's REST routes, called with the viewer's own person token. The page only
+// The tracker's REST routes, called with the viewer's own person token or session token. The page only
 // talks to the tracker at its own origin (`/v1/...`): it never sends the token to an
 // address taken from the link, and needs no CORS on the tracker.
 import { parseTrust, type Trust } from './trust.ts';
@@ -20,26 +20,29 @@ export interface Me {
 
 export class Tracker {
   private readonly fetch: Fetch;
-  private readonly token: string;
+  private readonly token: () => string | null;
   private readonly team: string | null;
 
   private readonly timeoutMs: number;
 
-  constructor(fetch: Fetch, token: string, team: string | null, timeoutMs = REQUEST_TIMEOUT_MS) {
+  /** `token` is a person token, or reads the current session token when the page signed in through the tracker. */
+  constructor(fetch: Fetch, token: string | (() => string | null), team: string | null, timeoutMs = REQUEST_TIMEOUT_MS) {
     this.timeoutMs = timeoutMs;
     this.fetch = fetch;
-    this.token = token;
+    this.token = typeof token === 'string' ? () => token : token;
     this.team = team;
   }
 
   private async send(method: string, path: string, body?: unknown): Promise<{ status: number | null; body: unknown; network: string }> {
     // A hung request would hold every later write in the batch, and `pending` would block the item until reload.
+    const token = this.token();
+    if (token === null) return { status: null, body: null, network: 'Not signed in to the tracker.' };
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), this.timeoutMs);
     try {
       const res = await this.fetch(path, {
         method,
-        headers: { authorization: `Bearer ${this.token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+        headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: abort.signal,
       });

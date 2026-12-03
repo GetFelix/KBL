@@ -1,5 +1,5 @@
-// Seeds a Felix for local work: a tenant that trusts idp.mjs, a namespace, and
-// the broker's credential. Runs and their agents are created later by
+// Seeds a Felix for local work: a tenant that trusts idp.mjs and the work
+// tracker's own issuer, a namespace, and the broker's credential. Runs and their agents are created later by
 // `kbl-tool`, which signs in as `agents-admin`. Safe to run again.
 import { createHash } from "node:crypto";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
@@ -15,6 +15,12 @@ const TENANT = env("KBL_TENANT", "agents");
 const NAMESPACE = env("KBL_NAMESPACE", "default");
 // The viewer's OIDC client id, and the audience of every ID token.
 const AUDIENCE = "kbl";
+// The quick start's tracker issues ID tokens for people who sign in to the
+// dashboard (docs/design/sign-in.md). Its issuer is the dashboard's address; the
+// control plane reads its keys over the compose network, and only once the first
+// token arrives, so the tracker need not be up yet.
+const TRACKER_ISSUER = env("KBL_TRACKER_ISSUER", "http://127.0.0.1:8081");
+const TRACKER_JWKS = env("KBL_TRACKER_JWKS", "http://tracker:8790/.well-known/jwks.json");
 
 async function request(method, url, { token, headers = {}, body } = {}) {
   const response = await fetch(url, {
@@ -37,7 +43,7 @@ async function request(method, url, { token, headers = {}, body } = {}) {
 
 const { issuer } = await request("GET", `${IDP}/.well-known/openid-configuration`);
 // Felix keys RBAC on sha256(issuer|subject), not on the subject itself.
-const principal = (subject) => createHash("sha256").update(`${issuer}|${subject}`).digest("hex");
+const principal = (subject, from = issuer) => createHash("sha256").update(`${from}|${subject}`).digest("hex");
 
 async function exchangeFull(subject, body) {
   const { id_token } = await request("GET", `${IDP}/token?sub=${subject}&aud=${AUDIENCE}`);
@@ -58,13 +64,26 @@ await request("POST", `${BOOTSTRAP}/internal/bootstrap/tenants/${TENANT}/initial
         jwks_url: `${IDP}/jwks.json`,
         claim_mappings: { subject_claim: "sub" },
       },
+      {
+        issuer: TRACKER_ISSUER,
+        audiences: [AUDIENCE],
+        jwks_url: TRACKER_JWKS,
+        claim_mappings: { subject_claim: "sub" },
+      },
     ],
     initial_admin_principals: [principal("agents-admin")],
     policies: [
       { subject: "role:broker", object: "cluster:*", action: "node.view" },
       { subject: "role:broker", object: "cluster:*", action: "node.manage" },
+      // What the dashboard's gateway asks of a person who signed in: reading the work log.
+      { subject: "role:kbl-viewer", object: `stream:${TENANT}/${NAMESPACE}/work.events`, action: "stream.subscribe" },
     ],
-    groupings: [{ user: principal("agents-broker"), role: "role:broker" }],
+    groupings: [
+      { user: principal("agents-broker"), role: "role:broker" },
+      // The quick start's person, signed in through the tracker. A grant names one
+      // issuer, so the stand-in IdP's "me" is not this principal.
+      { user: principal("person:me", TRACKER_ISSUER), role: "role:kbl-viewer" },
+    ],
   },
 });
 

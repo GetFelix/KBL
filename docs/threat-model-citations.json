@@ -837,5 +837,79 @@
  ],
  "tracker/src/tracker/workers.rs#stop_workers": [
   "released.extend(self.release_held(&mut core, &worker).await?);"
+ ],
+ "tracker/src/http/auth.rs#not_configured": [
+  "denied((StatusCode::NOT_FOUND, \"sign-in is not configured\"))"
+ ],
+ "tracker/src/auth.rs#SignIn::providers": [
+  ".map(|p| json!({ \"name\": p.s.name, \"label\": p.s.label }))"
+ ],
+ "tracker/src/auth.rs#safe_return": [
+  "let ok = path.starts_with('/')",
+  "&& !path.starts_with(\"//\")",
+  "&& !path.contains('\\\\')"
+ ],
+ "tracker/src/auth.rs#SignIn::start": [
+  "let (state, nonce, verifier, binding) = (draw()?, draw()?, draw()?, draw()?);",
+  "if pending.len() >= MAX_PENDING {"
+ ],
+ "tracker/src/auth.rs#SignIn::take": [
+  ".remove(&hash(state))",
+  "if p.until <= now || p.provider != provider || !bound {"
+ ],
+ "tracker/src/auth/jwt.rs#Parts::signed_by": [
+  ".find(|k| k.get(\"kid\").and_then(Value::as_str) == Some(kid)),"
+ ],
+ "tracker/src/auth/provider.rs#Provider::check_claims": [
+  "if str_of(\"iss\") != Some(self.s.issuer.as_str()) {",
+  "if !audiences.contains(&client) {",
+  "Some(azp) if azp != client => return Err(Fail::Token),",
+  "if exp + SKEW_SECS <= now || iat > now + SKEW_SECS {",
+  "if !same(str_of(\"nonce\").unwrap_or(\"\"), nonce) {"
+ ],
+ "tracker/src/auth/provider.rs#Provider::email": [
+  "if !self.s.allowed_domains.is_empty() && !self.s.allowed_domains.iter().any(|d| d == domain)"
+ ],
+ "tracker/src/http/auth.rs#callback": [
+  "Ok((email, back)) => match app.teams.person_by_email(&email) {",
+  "None => back_with(&back, Fail::UnknownPerson),"
+ ],
+ "tracker/src/http/auth.rs#same_site": [
+  ".is_none_or(|o| o.to_str().is_ok_and(|o| o == s.settings.public_url));"
+ ],
+ "tracker/src/auth.rs#SignIn::refresh": [
+  "&& now < s.rotated + REUSE_GRACE_SECS;",
+  "if s.until <= now || (!current && !grace) || !still_in(&s.person, &s.email) {"
+ ],
+ "tracker/src/teams.rs#Teams::still_has": [
+  "self.person_by_email(email).as_ref() == Some(person)"
+ ],
+ "tracker/src/auth.rs#SignIn::logout": [
+  "&& (provider::same(&presented, &s.refresh)"
+ ],
+ "tracker/src/http/auth.rs#agent_token": [
+  "let Caller::Agent(agent) = caller else {"
+ ],
+ "tracker/src/auth.rs#SignIn::agent_token": [
+  "\"iat\": now, \"exp\": now + AGENT_TOKEN_SECS, \"jti\": draw().ok()?, \"team\": team,"
+ ],
+ "tracker/src/auth.rs#SignIn::discovery": [
+  "\"jwks_uri\": format!(\"{}/.well-known/jwks.json\", self.settings.public_url),"
+ ],
+ "tracker/src/auth/jwt.rs#Keys::jwks": [
+  ".map(Signer::jwk)"
+ ],
+ "tracker/src/auth.rs#SignIn::person": [
+  "|| str_of(\"aud\") != Some(TRACKER_AUDIENCE)",
+  "(s.person == person && s.until > self.now()).then_some(person)"
+ ],
+ "tracker/src/auth/jwt.rs#Keys::verify": [
+  "if parts.alg() != Some(\"ES256\") {"
+ ],
+ "tracker/src/teams.rs#Teams::who": [
+  "if team.tokens.has_person(&person) {"
+ ],
+ "tracker/src/auth/settings.rs#read_secret": [
+  "mode == 0o600 || mode == 0o400,"
  ]
 }

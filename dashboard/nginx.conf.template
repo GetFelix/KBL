@@ -14,4 +14,11 @@ server {
     # The tracker answers a work_next that waits, so give it room.
     proxy_read_timeout 60s;
   }
+
+  # The tracker's issuer documents (docs/design/sign-in.md): the Felix control
+  # plane and felix-gateway read the signing keys from here.
+  location /.well-known/ {
+    set $tracker http://tracker:8790;
+    proxy_pass $tracker;
+  }
 }

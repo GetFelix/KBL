@@ -2,6 +2,7 @@
 //! items to `work.ready.p0` to `p3`, and serves the claim path to agents over
 //! REST. It makes no model calls. See docs/work-tracker.md.
 
+mod auth;
 mod config;
 mod felix;
 mod http;
@@ -55,6 +56,10 @@ struct Cli {
     /// {"agents": {"<token>": "w1"}, "people": {"<token>": "gabriel"}}.
     #[arg(long, env = "KBL_TRACKER_TOKENS_FILE")]
     tokens_file: PathBuf,
+    /// JSON file that turns on sign-in: the issuer, its signing key, the
+    /// gateway and the identity providers. See docs/design/sign-in.md.
+    #[arg(long, env = "KBL_SIGN_IN_FILE")]
+    sign_in_file: Option<PathBuf>,
     #[arg(long, env = "KBL_TENANT", default_value = "agents")]
     tenant: String,
     /// The team's Felix namespace, which is also the team's name. With teams
@@ -210,6 +215,11 @@ async fn serve() -> Result<()> {
         );
     }
     let tokens = Tokens::load(&cli.tokens_file)?;
+    // Read before any team starts, so a bad file stops the start at once.
+    let sign_in = match &cli.sign_in_file {
+        Some(path) => Some(Arc::new(auth::SignIn::new(auth::Settings::load(path)?)?)),
+        None => None,
+    };
     let ttl = Duration::from_millis(cli.lease_ttl_ms);
     let policy = match &cli.triage_policy_file {
         Some(path) => TriagePolicy::load(path)?,
@@ -228,7 +238,10 @@ async fn serve() -> Result<()> {
         .await
         .with_context(|| format!("listen on {}", cli.listen))?;
     eprintln!("kbl-tracker: listening on {}", listener.local_addr()?);
-    let teams = Arc::new(teams);
+    let teams = Arc::new(match sign_in {
+        Some(s) => teams.with_sign_in(s),
+        None => teams,
+    });
     let maintain = teams.clone();
     tokio::select! {
         served = axum::serve(listener, http::router(teams)) => served.context("serve"),

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// Prints where the quick start stack is and the dashboard link, which carries a
-// fresh gateway token, and the person token for actions. Both are for this machine only.
+// Prints where the quick start stack is: the dashboard's address, where "me"
+// signs in through the stand-in IdP, and the older ways in as fallbacks: a view
+// link that carries a fresh gateway token, and the person token for scripts.
+// All are for this machine only.
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,9 +38,12 @@ const note = await formatNote();
 
 console.log(`
 KBL is up. Everything listens on 127.0.0.1 only.
-  view link (read-only, works once; a reload in the same tab keeps it):
-    http://127.0.0.1:8081/?gateway=${gateway}&room=kbl&token=${id_token}
-  person token for actions (paste into "Sign in to act"):
-    ${me}
+  dashboard:  http://127.0.0.1:8081/
+    Sign in with the development IdP and continue as "me".
+  fallbacks, for scripts and debugging:
+    view link (read-only, works once; a reload in the same tab keeps it):
+      http://127.0.0.1:8081/?gateway=${gateway}&room=kbl&token=${id_token}
+    person token (curl, or "Advanced" under "Sign in to act"):
+      ${me}
   tracker:    http://127.0.0.1:8790 (REST)${note ? `\n${note}` : ""}
 Stop it with dev/down.sh. Connect Claude Code with: node dev/connect.mjs`);

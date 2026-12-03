@@ -17,11 +17,13 @@ import { putWrite, type Write, type Writes } from './writes.ts';
 export type TrackerState =
   | { kind: 'signed-out' }
   | { kind: 'checking' }
-  | { kind: 'signed-in'; person: string; /** Agent PRs in In review at which agents pause; 0 is no limit. */ reviewLimit: number }
+  | { kind: 'signed-in'; person: string; /** Agent PRs in In review at which agents pause; 0 is no limit. */ reviewLimit: number; /** Set when the person signed in through an identity provider rather than with a pasted token. */ email?: string }
   | { kind: 'refused'; reason: string };
 
 export type Connection =
   | { kind: 'setup' }
+  /** The tracker offers single sign-on and nobody is signed in. `error` is why the last sign-in failed. */
+  | { kind: 'sign-in'; providers: { name: string; label: string; href: string }[]; error: string | null }
   | { kind: 'loading'; what: 'history' | 'reconnecting'; /** The socket is joined and the log is being read. */ linked?: boolean }
   | { kind: 'live'; refused: number }
   | { kind: 'retrying'; reason: string; seconds: number }
@@ -115,6 +117,8 @@ export type Action =
   | { type: 'marks'; ids: string[] }
   | { type: 'write'; write: Write }
   | { type: 'tracker'; tracker: TrackerState }
+  /** The gateway host a single sign-on session follows. */
+  | { type: 'gateway'; gateway: string }
   | { type: 'view'; view: View }
   | { type: 'query'; query: string }
   | { type: 'select'; id: string | null }
@@ -177,6 +181,8 @@ export function reduce(s: ViewState, a: Action): ViewState {
       return { ...s, writes: putWrite(s.writes, a.write) };
     case 'tracker':
       return { ...s, tracker: a.tracker };
+    case 'gateway':
+      return { ...s, gateway: a.gateway };
     case 'view':
       return settled({ ...s, view: a.view });
     case 'kind':
@@ -276,6 +282,8 @@ export function describe(c: Connection, count: number): { text: string; tone: 'o
   switch (c.kind) {
     case 'setup':
       return { text: 'Not connected', tone: 'warn' };
+    case 'sign-in':
+      return { text: 'Not signed in', tone: 'warn' };
     case 'loading':
       return { text: c.what === 'history' ? 'Reading history' : 'Reconnecting', tone: 'busy' };
     case 'live': {

@@ -120,7 +120,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
   const who = h('p', { class: 'account-who muted small' });
   let signedIn = false;
   // The link reads the board; acting needs the person token, a separate sign-in.
-  const hint = h('p', { class: 'account-hint muted small' }, 'Your link only reads. Signing in with your person token lets you accept, reject, assign and close work.');
+  const hint = h('p', { class: 'account-hint muted small' }, 'Reading only. Signing in lets you accept, reject, assign and close work.');
   const account = h('button', { type: 'button', class: 'button ghost account-button', onclick: () => (setMenu(false), signedIn ? on.signOut() : on.signIn()) }, 'Sign in to act');
   const heading = h('h1', {}, 'All work');
   // Below 720 px the sidebar is a drawer behind this button, so Commands and
@@ -254,7 +254,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
     render(s: ViewState) {
       renderSaved(s.saved);
       signedIn = s.tracker.kind === 'signed-in';
-      const whoText = s.tracker.kind === 'signed-in' ? `Signed in as ${s.tracker.person}` : s.tracker.kind === 'checking' ? 'Checking the token…' : 'Viewing (read-only)';
+      const whoText = s.tracker.kind === 'signed-in' ? `Signed in as ${s.tracker.person}${s.tracker.email ? ` (${s.tracker.email})` : ''}` : s.tracker.kind === 'checking' ? 'Checking the token…' : 'Viewing (read-only)';
       if (who.textContent !== whoText) who.textContent = whoText;
       const label = signedIn ? 'Sign out' : 'Sign in to act';
       hint.hidden = signedIn || s.tracker.kind === 'checking';
