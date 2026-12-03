@@ -3040,17 +3040,22 @@ The stages, left to right. An item sits in exactly one and moves right as
 - **Needs you** groups failures by cause (tests red, timeout, claim lost, gave
   up) under the agent's last message, next to questions.
 - **Blocked** leads with the root blockers: the unfinished items that hold the
-  rest, each with "holds up N". Selecting any item draws its dependency chain
+  rest, each with "Root blocker, holds up N". Any other blocker says "Holds up
+  N". N counts every open item the blocker holds, directly or through a chain,
+  and comes from the fold (`holds_up` and `root_blocker` on each item). Selecting any item draws its dependency chain
   across the columns.
 - **Ready** is grouped by tier.
 - **Held** names the agent and links to its run. You can stop it, send it a
   note, reassign it or take the item.
 - **In review** is an agent PR waiting on a person. A card shows the PR, its
-  size (lines and files), CI state, review rounds, who it waits on and for how
-  long. Two states have their own badge and a one-click action on the card:
-  "CI green, no reviewer" (Request review) and "approved, not merged" (Open to
-  merge). Both come
-  from the `pr_status` ingest records. A failed required check moves the item
+  CI state, who it waits on ("waiting on the reviewer", or "changes requested,
+  waiting on the author") and how long it has been in the stage. Two states
+  have their own badge: "CI green, no reviewer" and "Approved, not merged".
+  Both come from the `pr_status` ingest records, through the fold's
+  `pr_waits`, so the badge and the tracker cannot disagree. The PR's size,
+  its review rounds, and one-click Request review and Open to merge actions
+  are not shown yet: `pr_status` does not carry the size or the rounds, and
+  the dashboard has no write for a review request or a merge. A failed required check moves the item
   to Needs you with the check's name and a link, unless an agent holds it. A
   redo from there needs a note written since the failure, and from format 4
   ([upgrades](upgrades.md#formats)) it is handed out while the check is
@@ -3061,13 +3066,18 @@ The stages, left to right. An item sits in exactly one and moves right as
   reviewer can mark the summary accurate or not.
 - **Done** is the last day's merges.
 
-Each column shows its count, its oldest item, and the team's own p50 and p85
-for that stage. An age turns amber past the p50 and red past the p85 of
-finished visits to that stage. Until a stage has five of them, a fixed
-fallback is used and the column says it has no history.
+Each board column shows its count and a line with its oldest item and the
+team's own p50 and p85 for that stage, over finished stays in the last 30
+days. Every card shows how long it has been in its stage. The age gets an
+amber edge and the words "past p50" past the p50, and a red edge and "past
+p85" past the p85. Until a stage has five finished stays, ages are not
+coloured and the column says "no history yet". Done has no age.
 
-Where the items come from is a chip in the header: arrivals in the last day,
-and per source on click.
+Where the items come from is a chip in the header: "Sources: 3 new today",
+counting the items imported in the last day. Opening it lists each source
+with its open items and the last day's arrivals, then each repository a
+source cannot read, with its HTTP status; the chip gets an amber edge while
+there is one.
 
 ### The review limit
 
@@ -3103,11 +3113,17 @@ is not serving). The dashboard reads it once you sign in, so a viewer who has no
 
 ### The footer names the constraint
 
-One sentence names the stage that is slowest to move and why, for example
-"review: 6 PRs waiting, oldest 31h". It picks the stage whose oldest item is
-furthest past its own p85, and it never blames agents in general. Idle agents
-with work ready is reported as a claim path problem, since that is a defect
-and not a lack of capacity. The in and out rates sit beside it.
+One sentence at the foot of the page names the stage that is slowest to move
+and why, for example "Slowest to move: In review, 6 PRs waiting, 2 with no
+reviewer. Oldest 1d 7h, past the team's p85 of 10h." It picks the stage whose
+oldest item is furthest past its own p85, and it never blames agents in
+general. In Ready it says when review is full and agents are paused. With no
+stage past its p85 it says so, and with too little history it says that
+instead of guessing.
+
+Not shown yet: the in and out rates beside it, and reporting idle agents with
+work ready as a claim path problem. Both need facts the dashboard's fold does
+not have.
 
 ### Metrics
 

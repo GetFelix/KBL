@@ -1969,6 +1969,33 @@ impl State {
             .collect()
     }
 
+    /// How many open items each item holds back now, directly or through
+    /// the items it holds. Only an item that holds at least one is listed.
+    /// One with no [`State::blockers`] of its own is a root blocker: the
+    /// item to finish first.
+    pub fn holds_up(&self) -> BTreeMap<&ItemId, usize> {
+        let mut held: BTreeMap<&ItemId, Vec<&ItemId>> = BTreeMap::new();
+        for (from, to) in &self.edges {
+            if !self.is_closed(from) && self.waits_on(from, to) {
+                held.entry(to).or_default().push(from);
+            }
+        }
+        held.keys()
+            .map(|&b| {
+                let mut seen = BTreeSet::new();
+                let mut stack = vec![b];
+                while let Some(x) = stack.pop() {
+                    for &y in held.get(x).into_iter().flatten() {
+                        if y != b && seen.insert(y) {
+                            stack.push(y);
+                        }
+                    }
+                }
+                (b, seen.len())
+            })
+            .collect()
+    }
+
     /// The repo an item's work lands in: its own target (a prerequisite's),
     /// else its root's. A GitHub or GitLab target names a repo; an ADO target is an
     /// `org/project` that drives rules and spend but is not shown as a repo.

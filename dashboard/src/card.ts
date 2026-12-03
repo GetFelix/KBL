@@ -140,8 +140,23 @@ export function parsePr(pr: string): { label: string; url: string | null } {
 export function prText(i: ItemRow): string | null {
   if (!i.pr) return null;
   const n = parsePr(i.pr).label;
+  // The badge says these two, so the line does not say them again.
+  if (prWaitsText(i)) return `PR ${n}`;
   const state = i.pr_phase === 'merged' ? 'merged' : i.pr_phase === 'closed' ? 'closed' : i.pr_checks === 'green' ? 'checks pass' : i.pr_checks === 'red' ? 'checks fail' : i.pr_checks === 'pending' ? 'checks running' : '';
-  return state ? `PR ${n}, ${state}` : `PR ${n}`;
+  const who = i.pr_review === 'requested' ? 'waiting on the reviewer' : i.pr_review === 'changes_requested' ? 'changes requested, waiting on the author' : '';
+  return [`PR ${n}`, state, who].filter(Boolean).join(', ');
+}
+
+/** The two open-request states the board badges, from core's `pr_waits`. Null for any other. */
+export function prWaitsText(i: Pick<ItemRow, 'pr_waits'>): string | null {
+  return i.pr_waits === 'ci_green_no_reviewer' ? 'CI green, no reviewer' : i.pr_waits === 'approved_not_merged' ? 'Approved, not merged' : null;
+}
+
+/** What a blocker holds back, such as `Root blocker, holds up 3`. Null when it holds nothing. */
+export function holdsUpText(i: Pick<ItemRow, 'holds_up' | 'root_blocker'>): string | null {
+  const n = i.holds_up ?? 0;
+  if (n <= 0) return null;
+  return `${i.root_blocker ? 'Root blocker, holds' : 'Holds'} up ${n}`;
 }
 
 /** What a person blocked the item on, such as `Blocked on azure-vms until 21 Nov: no credit`. Null when it has no block that still holds. */

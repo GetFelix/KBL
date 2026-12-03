@@ -14,10 +14,12 @@ use kbl_core::content::Content;
 use kbl_core::names::ItemId;
 use kbl_core::overlap::{FILES_ENTRY, files_offset, overlaps};
 use kbl_core::story::{Kept, accepted, has_story, story};
-use kbl_core::work::{ReadError, WorkKind, WorkLogged, WorkRecord, read};
+use kbl_core::work::{PrPhase, ReadError, WorkKind, WorkLogged, WorkRecord, read};
 use kbl_core::work_fold::{Stage, State};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
+
+const DAY_MS: u64 = 86_400_000;
 
 /// A fold in progress. Offsets are numbers, exact up to 2^53 like the gateway's.
 #[wasm_bindgen]
@@ -48,6 +50,8 @@ pub struct Folder {
     activity: activity::Activity,
     /// Flow, rework, cost and supervision, read from the accepted records.
     metrics: metrics::Metrics,
+    /// When each root an `imported` record made arrived, in the tracker's clock.
+    arrived: BTreeMap<ItemId, u64>,
 }
 
 #[wasm_bindgen]
@@ -76,7 +80,16 @@ impl Folder {
                         .map_or(0, |i| i.cost_micros)
                 };
                 let cost_before = spent(&self.state);
+                let new_import = match &rec.record {
+                    WorkRecord::Imported { item, .. } => {
+                        (!self.state.items.contains_key(item)).then(|| item.clone())
+                    }
+                    _ => None,
+                };
                 self.state.apply(offset, &rec);
+                if let Some(item) = new_import.filter(|i| self.state.items.contains_key(i)) {
+                    self.arrived.insert(item, rec.at_ms);
+                }
                 let charged = spent(&self.state).saturating_sub(cost_before);
                 // `apply` notes a refusal in `rejections` at this offset; the panel reads the same verdict.
                 let refused = self
@@ -156,12 +169,19 @@ impl Folder {
     /// let a card nest and describe itself. `hold_deadline_ms` is when the hold lapses
     /// unless the holder renews it. `check_tries` lists a root's failed checks, oldest first,
     /// as `{offset, check, head, url, fix, log}`: the fix item it opened and the log excerpt.
+    /// `pr_review` is upstream's review state of the open request (`unreviewed`, `requested`,
+    /// `approved`, `changes_requested`), and `pr_waits` is `ci_green_no_reviewer` or
+    /// `approved_not_merged` where the board words the request specially (`State::pr_waits`).
+    /// `holds_up` is how many open items it holds back through links, directly or not
+    /// (`State::holds_up`), and `root_blocker` is true when it holds some and waits on nothing.
+    /// `stage_since_ms` is when it entered its present stage, in the tracker's clock, or null.
     pub fn items_json(&self) -> String {
         let imported = self.state.imported_sources();
         let mut upstreams = std::collections::BTreeMap::new();
         for (_, id, root) in self.state.imported() {
             upstreams.entry(root).or_insert(id);
         }
+        let holds = self.state.holds_up();
         let items: Vec<_> = self
             .state
             .items
@@ -181,7 +201,9 @@ impl Folder {
                     .filter_map(|c| self.state.items.get(c))
                     .find(|c| c.work == WorkKind::Triage)
                     .map(|c| self.state.stage(&c.id));
-                json!({
+                let held = holds.get(&i.id).copied().unwrap_or(0);
+                let stage = self.state.stage(&i.id);
+                let mut row = json!({
                     "id": i.id,
                     "title": i.title,
                     "parent": i.parent,
@@ -199,7 +221,7 @@ impl Folder {
                         .filter(|w| w.stopped_ms.is_none())
                         .and_then(|w| w.alive_ms),
                     "active_ms": i.hold.as_ref().map(|h| h.active_ms),
-                    "stage": self.state.stage(&i.id),
+                    "stage": stage,
                     "tier": i.tier,
                     "proposed_tier": i.proposal.as_ref().map(|p| p.tier),
                     "source": source,
@@ -233,7 +255,14 @@ impl Folder {
                     "triage_skipped": i.triage_skipped,
                     "admitted_by": i.admitted_by,
                     "check_tries": self.check_tries(i),
-                })
+                });
+                // Set apart: one more field in the macro above overflows its recursion limit.
+                row["pr_review"] = json!(pr.filter(|p| p.phase == PrPhase::Open).map(|p| p.review));
+                row["pr_waits"] = json!(self.state.pr_waits(&i.id));
+                row["holds_up"] = json!(held);
+                row["root_blocker"] = json!(held > 0 && self.state.blockers(&i.id).is_empty());
+                row["stage_since_ms"] = json!(stage.and_then(|st| self.metrics.since(&i.id, st)));
+                row
             })
             .collect();
         serde_json::to_string(&items).expect("plain data serializes")
@@ -292,6 +321,44 @@ impl Folder {
             })
             .collect();
         serde_json::to_string(&blocked).expect("plain data serializes")
+    }
+
+    /// Where the work comes from, for the header's sources chip, as `{sources, stalled}`.
+    /// `sources` lists each source with an import as `{source, open, arrived}`: `open` is
+    /// its roots not closed, `arrived` the roots it imported in the day before `now_ms`.
+    /// `stalled` lists the repositories a source cannot read, as `{source, repo, status}`.
+    pub fn sources_json(&self, now_ms: f64) -> String {
+        let now = now_ms as u64;
+        let from = now.saturating_sub(DAY_MS);
+        let mut by: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+        for (root, source) in self.state.imported_sources() {
+            let e = by.entry(source).or_default();
+            if self
+                .state
+                .items
+                .get(root)
+                .is_some_and(|r| r.closed.is_none())
+            {
+                e.0 += 1;
+            }
+            if self
+                .arrived
+                .get(root)
+                .is_some_and(|&t| t > from && t <= now)
+            {
+                e.1 += 1;
+            }
+        }
+        let sources: Vec<_> = by
+            .into_iter()
+            .map(|(source, (open, arrived))| json!({ "source": source, "open": open, "arrived": arrived }))
+            .collect();
+        let stalled: Vec<_> = self
+            .state
+            .stalled_sources()
+            .map(|(source, repo, status)| json!({ "source": source, "repo": repo, "status": status }))
+            .collect();
+        json!({ "sources": sources, "stalled": stalled }).to_string()
     }
 
     /// Open items that expect to touch the same files, as

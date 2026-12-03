@@ -27,6 +27,8 @@ export interface Fold {
   workersJson(): string;
   /** Each followed repo's default branch, red or green, with the merges since it was last green. */
   mainsJson(): string;
+  /** Each source's open roots and arrivals in the day before `nowMs`, and the repositories a source cannot read. */
+  sourcesJson(nowMs: number): string;
 }
 
 export interface CheckTry {
@@ -122,6 +124,16 @@ export interface ItemRow {
   pr_phase?: string | null;
   pr_checks?: string | null;
   failing_check?: string | null;
+  /** Upstream's review state of the open request: `unreviewed`, `requested`, `approved` or `changes_requested`. */
+  pr_review?: string | null;
+  /** Where the board words the open request specially: `ci_green_no_reviewer` or `approved_not_merged`. From core's `State::pr_waits`. */
+  pr_waits?: string | null;
+  /** How many open items it holds back through links, directly or through other held items. */
+  holds_up?: number;
+  /** It holds some back and waits on nothing itself: the item to finish first. */
+  root_blocker?: boolean;
+  /** When it entered its present stage, in the tracker's clock (ms), or null. */
+  stage_since_ms?: number | null;
   /** A root's failed checks, oldest first, with the log excerpt each try saw and the fix it opened. */
   check_tries?: CheckTry[];
   /** The log's format when the page read it, the same for every row. A log below 7 refuses flags. */
@@ -257,4 +269,38 @@ export function mainLine(rows: readonly MainRow[]): string | null {
 export function reviewLoad(fold: Pick<Fold, 'reviewLoadJson'>): ReviewLoad {
   const r = JSON.parse(fold.reviewLoadJson()) as { load: number; in_review: number };
   return { load: r.load, inReview: r.in_review };
+}
+
+/** One upstream source in the header chip: its open roots and the roots it brought in the last day. */
+export interface SourceCount {
+  source: string;
+  open: number;
+  arrived: number;
+}
+
+export interface Sources {
+  sources: SourceCount[];
+  /** Repositories a source cannot read, with the HTTP status it got. */
+  stalled: { source: string; repo: string; status: number }[];
+}
+
+export function sources(fold: Pick<Fold, 'sourcesJson'>, nowMs: number): Sources {
+  const r = JSON.parse(fold.sourcesJson(nowMs)) as Sources;
+  return { sources: r.sources ?? [], stalled: r.stalled ?? [] };
+}
+
+/** The header chip: `Sources: 3 new today`, with the stalled repositories counted when there are any. Null with no source yet. */
+export function sourcesChip(s: Sources): string | null {
+  if (!s.sources.length && !s.stalled.length) return null;
+  const arrived = s.sources.reduce((n, x) => n + x.arrived, 0);
+  const stalled = s.stalled.length ? `, ${s.stalled.length} cannot be read` : '';
+  return `Sources: ${arrived} new today${stalled}`;
+}
+
+/** One line per source for the chip's list: `github: 12 open, 3 new in the last day`, then each stalled repository. */
+export function sourceLines(s: Sources): string[] {
+  return [
+    ...s.sources.map((x) => `${x.source}: ${x.open} open, ${x.arrived} new in the last day`),
+    ...s.stalled.map((x) => `${x.source} cannot read ${x.repo} (HTTP ${x.status})`),
+  ];
 }

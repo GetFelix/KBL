@@ -1,7 +1,7 @@
 // The list view: items grouped by stage, one link per row, or the state that
 // explains why there are none. A Blocked row also says what it waits on. Rows are links, so Tab, Enter and middle-click work
 // natively; j and k move the selection and the focus together.
-import { childIndex, lead, nameOf, properties, reasonLine, summarize, workingLine } from '../card.ts';
+import { childIndex, holdsUpText, lead, nameOf, prWaitsText, properties, reasonLine, summarize, workingLine } from '../card.ts';
 import { waitsOn } from '../fold.ts';
 import { inScope, neighbour, visible, type Group } from '../list.ts';
 import { flagText } from '../overlap.ts';
@@ -165,7 +165,7 @@ export function itemList(
           e.preventDefault();
           on.open(id);
         },
-      }, h('span', { class: 'row-id row-lead' }, id), h('span', { class: 'row-title' }), h('span', { class: 'row-waits muted' }), h('span', { class: 'row-props muted' }), h('span', { class: 'row-flag', hidden: true }), h('span', { class: 'triage-chip', hidden: true }), h('span', { class: 'assignee', hidden: true }));
+      }, h('span', { class: 'row-id row-lead' }, id), h('span', { class: 'row-title' }), h('span', { class: 'row-waits muted' }), h('span', { class: 'row-props muted' }), h('span', { class: 'pr-badge', hidden: true }), h('span', { class: 'holds-chip', hidden: true }), h('span', { class: 'row-flag', hidden: true }), h('span', { class: 'triage-chip', hidden: true }), h('span', { class: 'assignee', hidden: true }));
       rows.set(id, a);
     }
     const t = a.querySelector('.row-title')!;
@@ -351,6 +351,11 @@ export function itemList(
         if (leadEl.textContent !== text2) leadEl.textContent = text2;
         const pe = a.querySelector<HTMLElement>('.row-props')!;
         if (pe.textContent !== props) pe.textContent = props;
+        for (const [sel, text] of [['.pr-badge', item ? prWaitsText(item) : null], ['.holds-chip', item ? holdsUpText(item) : null]] as const) {
+          const n = a.querySelector<HTMLElement>(sel)!;
+          if (n.textContent !== (text ?? '')) n.textContent = text ?? '';
+          n.hidden = !text;
+        }
         paintTriage(a, item, open.has(id) && !!kids.get(id)?.some((k) => k.work === 'triage'));
         if (id === s.open) a.setAttribute('aria-current', 'true');
         else a.removeAttribute('aria-current');

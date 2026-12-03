@@ -7,7 +7,7 @@ import './ui/tokens.css';
 import './ui/app.css';
 import init, { Folder } from './wasm/kbl_wasm.js';
 import { trackWaiting } from './inbox.ts';
-import { blocked, items, mains, questionText, reviewLoad, type Fold, type ItemRow } from './fold.ts';
+import { blocked, items, mains, questionText, reviewLoad, sources, type Fold, type ItemRow } from './fold.ts';
 import { overlapNotes } from './overlap.ts';
 import { activities, type Activities } from './activity.ts';
 import { handoffs } from './handoff.ts';
@@ -23,7 +23,7 @@ import { deleteView, parseSaved, renameView, saveView, type SavedView } from './
 import { helpView } from './ui/help-view.ts';
 import { paletteView } from './ui/palette-view.ts';
 import { shell } from './ui/shell.ts';
-import { metrics } from './metrics.ts';
+import { BASELINE_DAYS, metrics } from './metrics.ts';
 import { metricsView } from './ui/metrics-view.ts';
 import { spendView } from './ui/spend-view.ts';
 import { workersView } from './ui/workers-view.ts';
@@ -674,6 +674,7 @@ async function main() {
     metricsJson: (nowMs, days) => fold.metrics_json(nowMs, days),
     workersJson: () => fold.workers_json(),
     mainsJson: () => fold.mains_json(),
+    sourcesJson: (nowMs) => fold.sources_json(nowMs),
   };
   readSpend = () => spend(sink);
   readWorkers = () => ({ rows: workers(sink), items: items(sink) });
@@ -681,7 +682,7 @@ async function main() {
   readActivity = () => openActivity(sink);
   const snapshot = () => {
     const rows = items(sink);
-    return { type: 'items' as const, items: rows, blocked: blocked(sink), overlaps: overlapNotes(sink), stories: stories(sink), handoffs: handoffs(sink), reviewLoad: reviewLoad(sink), mains: mains(sink), questions: new Map(questions), waiting: trackWaiting(store.get().waiting, rows, sink.at()), activity: openActivity(sink) };
+    return { type: 'items' as const, items: rows, blocked: blocked(sink), overlaps: overlapNotes(sink), stories: stories(sink), handoffs: handoffs(sink), reviewLoad: reviewLoad(sink), mains: mains(sink), stageTimes: metrics(sink, Date.now(), BASELINE_DAYS)?.stages, sources: sources(sink, Date.now()), questions: new Map(questions), waiting: trackWaiting(store.get().waiting, rows, sink.at()), activity: openActivity(sink) };
   };
   // Redraw once per frame however many records arrive.
   let queued = false;

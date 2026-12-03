@@ -609,3 +609,127 @@ fn items_list_what_they_are_related_to_on_both_sides() {
     assert_eq!(related("p1"), serde_json::json!(["p0"]));
     assert_eq!(related("p0"), serde_json::json!(["p1"]));
 }
+
+fn row(f: &Folder, id: &str) -> serde_json::Value {
+    let items: serde_json::Value = serde_json::from_str(&f.items_json()).unwrap();
+    items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == id)
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn items_say_what_an_open_request_waits_for_and_since_when() {
+    let mut f = Folder::new();
+    let mut at = 0.0;
+    feed(
+        &mut f,
+        &mut at,
+        &[
+            r#"{"at_ms":1,"by":"ingest","actor":"tracker","kind":"imported","item":"r1","source":"github","upstream_id":"a/b#1","title":"r1"}"#,
+            r#"{"at_ms":2,"by":"gabriel","actor":"person","kind":"accepted","item":"r1"}"#,
+            r#"{"at_ms":3,"by":"w1","actor":"agent","kind":"claimed","item":"r1","attempt":1,"deadline_ms":1800000090000}"#,
+            r#"{"at_ms":4,"by":"w1","actor":"agent","kind":"progress","item":"r1","attempt":1,"note":{"text":"opened"},"pr":"a/b#9"}"#,
+            r#"{"at_ms":5,"by":"w1","actor":"agent","kind":"done","item":"r1","attempt":1}"#,
+            r#"{"at_ms":6,"by":"ingest","actor":"tracker","kind":"pr_status","item":"r1","status":{"pr":"a/b#9","phase":"open","review":"unreviewed","checks":"green"}}"#,
+        ],
+    );
+    let r = row(&f, "r1");
+    assert_eq!(r["stage"], "in_review");
+    assert_eq!(r["stage_since_ms"], 5);
+    assert_eq!(r["pr_review"], "unreviewed");
+    assert_eq!(r["pr_waits"], "ci_green_no_reviewer");
+    feed(
+        &mut f,
+        &mut at,
+        &[
+            r#"{"at_ms":7,"by":"ingest","actor":"tracker","kind":"pr_status","item":"r1","status":{"pr":"a/b#9","phase":"open","review":"approved","checks":"pending"}}"#,
+        ],
+    );
+    let r = row(&f, "r1");
+    assert_eq!(r["pr_waits"], "approved_not_merged");
+    // Still In review, so the stay did not restart.
+    assert_eq!(r["stage_since_ms"], 5);
+}
+
+#[test]
+fn items_count_what_a_root_blocker_holds_up() {
+    let mut f = Folder::new();
+    let mut at = 0.0;
+    let mut recs = Vec::new();
+    for (n, i) in ["a", "b", "c"].iter().enumerate() {
+        recs.push(format!(
+            r#"{{"at_ms":{n},"by":"ingest","actor":"tracker","kind":"imported","item":"{i}","source":"github","upstream_id":"a/b#{n}","title":"{i}"}}"#
+        ));
+        recs.push(format!(
+            r#"{{"at_ms":{n},"by":"gabriel","actor":"person","kind":"accepted","item":"{i}"}}"#
+        ));
+    }
+    recs.push(
+        r#"{"at_ms":9,"by":"gabriel","actor":"person","kind":"linked","item":"a","to":"b"}"#.into(),
+    );
+    recs.push(
+        r#"{"at_ms":9,"by":"gabriel","actor":"person","kind":"linked","item":"b","to":"c"}"#.into(),
+    );
+    feed(
+        &mut f,
+        &mut at,
+        &recs.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let held = |id: &str| {
+        let r = row(&f, id);
+        (
+            r["holds_up"].as_u64().unwrap(),
+            r["root_blocker"].as_bool().unwrap(),
+        )
+    };
+    assert_eq!(held("c"), (2, true));
+    assert_eq!(held("b"), (1, false));
+    assert_eq!(held("a"), (0, false));
+}
+
+#[test]
+fn sources_count_open_roots_and_the_last_day_s_arrivals() {
+    let mut f = Folder::new();
+    let mut at = 0.0;
+    let day = 86_400_000u64;
+    let recs = [
+        r#"{"at_ms":1,"by":"ingest","actor":"tracker","kind":"imported","item":"old","source":"github","upstream_id":"a/b#1","title":"old"}"#
+            .to_string(),
+        format!(
+            r#"{{"at_ms":{},"by":"ingest","actor":"tracker","kind":"imported","item":"new","source":"github","upstream_id":"a/b#2","title":"new"}}"#,
+            day + 5
+        ),
+        format!(
+            r#"{{"at_ms":{},"by":"ingest","actor":"tracker","kind":"imported","item":"j1","source":"jira","upstream_id":"FEL-1","title":"j"}}"#,
+            day + 6
+        ),
+        format!(
+            r#"{{"at_ms":{},"by":"gabriel","actor":"person","kind":"closed","item":"j1","why":"dismissed"}}"#,
+            day + 7
+        ),
+        format!(
+            r#"{{"at_ms":{},"by":"ingest","actor":"tracker","kind":"source_stalled","source":"github","repo":"a/gone","status":404}}"#,
+            day + 8
+        ),
+    ];
+    feed(
+        &mut f,
+        &mut at,
+        &recs.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let got: serde_json::Value = serde_json::from_str(&f.sources_json((day + 10) as f64)).unwrap();
+    assert_eq!(
+        got,
+        serde_json::json!({
+            "sources": [
+                { "source": "github", "open": 2, "arrived": 1 },
+                { "source": "jira", "open": 0, "arrived": 1 },
+            ],
+            "stalled": [{ "source": "github", "repo": "a/gone", "status": 404 }],
+        })
+    );
+}

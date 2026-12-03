@@ -3,9 +3,10 @@
 import { chordFor, displayChord } from '../keys.ts';
 import { decodeView, encodeView, sameView, summary, type SavedView, type ViewSpec } from '../views.ts';
 import { INBOX_KINDS, inboxFor, kindCounts, type InboxKind } from '../inbox.ts';
-import { scopeCounts } from '../list.ts';
+import { myQueue, scopeCounts } from '../list.ts';
+import { mainLine, sourceLines, sourcesChip } from '../fold.ts';
+import { baselines, bindingStage } from '../metrics.ts';
 import { reviewFull, toAddress, type View, type ViewState } from '../state.ts';
-import { mainLine } from '../fold.ts';
 import { boardView } from './board-view.ts';
 import { h, kbd } from './dom.ts';
 import { filterBar, type FilterHandlers } from './filter-bar.ts';
@@ -73,6 +74,13 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
   // A red default branch, said once when it turns red.
   const red = h('p', { class: 'review-full main-red', role: 'status', 'aria-live': 'polite' });
   red.hidden = true;
+  // Where the work comes from: a disclosure, so it opens with Enter or a click and needs no key of its own.
+  const sourcesSummary = h('summary', { class: 'chip' });
+  const sourcesList = h('ul', { class: 'sources-list' });
+  const sourcesBox = h('details', { class: 'sources-chip', hidden: true }, sourcesSummary, sourcesList);
+  let sourcesShown = '';
+  // The stage that is slowest to move and why. Not live: it changes with every record.
+  const flow = h('p', { class: 'flow-footer muted small' });
   const search = h('input', {
     id: 'search',
     type: 'search',
@@ -167,6 +175,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
       heading,
       h('label', { class: 'search' }, search, kbd(displayChord(chordFor('search'), mac))),
       red,
+      sourcesBox,
       full,
       status.el,
     ),
@@ -174,6 +183,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
       main,
       panel.el,
     ),
+    h('footer', { class: 'flow' }, flow),
   );
   root.replaceChildren(skip, h('div', { class: 'shell' }, sidebar, backdrop, page));
   sidebar.append(
@@ -290,6 +300,24 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
       const redLine = mainLine(s.mains ?? []);
       red.hidden = !redLine;
       if (redLine && red.textContent !== `■${redLine}`) red.replaceChildren(h('span', { class: 'status-icon', 'aria-hidden': 'true' }, '■'), redLine);
+      const src = s.sources ?? { sources: [], stalled: [] };
+      const chip = sourcesChip(src);
+      const srcKey = JSON.stringify(src);
+      if (srcKey !== sourcesShown) {
+        sourcesShown = srcKey;
+        sourcesBox.hidden = chip === null;
+        sourcesBox.toggleAttribute('data-stalled', src.stalled.length > 0);
+        sourcesSummary.textContent = chip ?? '';
+        sourcesList.replaceChildren(...sourceLines(src).map((l) => h('li', {}, l)));
+      }
+      const paused = s.tracker.kind === 'signed-in' && reviewFull(s.reviewLoad, s.tracker.reviewLimit) !== null;
+      const flowText = s.items.length ? bindingStage(s.items, Date.now(), baselines(s.stageTimes ?? []), paused) : '';
+      if (flow.textContent !== flowText) flow.textContent = flowText;
+      flow.hidden = flowText === '';
+      // The queue's count in the tab title, so it shows without opening the tab.
+      const queued = myQueue(s.items, s.tracker.kind === 'signed-in' ? s.tracker.person : null).length;
+      const tabTitle = queued ? `(${queued}) KBL` : 'KBL';
+      if (document.title !== tabTitle) document.title = tabTitle;
       list.render(s);
       panel.render(s);
     },

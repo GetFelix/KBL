@@ -391,3 +391,24 @@ kbd { min-width: 20px; padding: 1px var(--space-1); border: 1px solid var(--line
   /* A bordered Stop lines its edge up with the text above; a ghost one looked indented by its padding. */
   .workers-table .button.ghost { border-color: var(--line-strong); }
 }
+/* Review states, root blockers and stage ages (#74). The words carry the meaning; the edge colour only repeats it. */
+.pr-badge, .holds-chip { margin-left: var(--space-2); flex-shrink: 0; padding: 0 var(--space-2); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); font-size: var(--text-xs); color: var(--text); }
+.pr-badge { border-color: var(--accent); }
+.holds-chip { border-color: var(--warn); }
+.card :is(.pr-badge, .holds-chip) { margin-left: 0; align-self: flex-start; }
+.pr-badge[hidden], .holds-chip[hidden], .card-age[hidden], .column-stats[hidden], .sources-chip[hidden], .flow-footer[hidden] { display: none; }
+.card-age { font-size: var(--text-xs); color: var(--muted); }
+.card-age[data-tone] { color: var(--text); border-left: 3px solid var(--warn); padding-left: var(--space-2); }
+.card-age[data-tone='p85'] { border-left-color: var(--danger); }
+.column-stats { margin: calc(var(--space-1) * -1) 0 var(--space-2); padding: 0 var(--space-2); font-size: var(--text-xs); }
+.sources-chip { position: relative; font-size: var(--text-sm); }
+.sources-chip summary { list-style: none; }
+.sources-chip summary::-webkit-details-marker { display: none; }
+.sources-chip[data-stalled] summary { border-color: var(--warn); }
+.sources-list { position: absolute; top: calc(100% + var(--space-1)); right: 0; z-index: 2; min-width: 16rem; margin: 0; padding: var(--space-2) var(--space-3); list-style: none; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius-md); box-shadow: var(--shadow); display: grid; gap: var(--space-1); }
+.flow { border-top: 1px solid var(--line); padding: var(--space-2) var(--space-5); background: var(--panel); }
+.flow-footer { margin: 0; }
+@media (max-width: 720px) {
+  .pr-badge, .holds-chip { grid-column: 2; justify-self: start; margin-left: 0; }
+  .flow { padding: var(--space-2) var(--space-4); }
+}
