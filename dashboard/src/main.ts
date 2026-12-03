@@ -5,7 +5,7 @@
 // The views under ui/ only render the store.
 import './ui/tokens.css';
 import './ui/app.css';
-import init, { Folder } from './wasm/kbl_wasm.js';
+import init, { Folder, check_source_rules, check_template_rules, source_id_problem } from './wasm/kbl_wasm.js';
 import { trackWaiting } from './inbox.ts';
 import { blocked, items, mains, questionText, reviewLoad, sources, type Fold, type ItemRow } from './fold.ts';
 import { overlapNotes } from './overlap.ts';
@@ -29,6 +29,8 @@ import { spendView } from './ui/spend-view.ts';
 import { workersView } from './ui/workers-view.ts';
 import { stopEach, workers, type WorkerRow } from './workers.ts';
 import { pricesView } from './ui/prices-view.ts';
+import { sourcesView } from './ui/sources-view.ts';
+import { parsePlaces, type Place, type Stalled } from './sources.ts';
 import { viewDialog } from './ui/view-dialog.ts';
 import { assignDialog, confirmDialog, needsDialog, redoDialog, signInDialog, type ConfirmKind } from './ui/write-dialogs.ts';
 import { forgetGateway, forgetPerson, loadGateway, loadPerson, saveGateway, savePerson } from './session.ts';
@@ -116,6 +118,9 @@ let ssoOffer: Offer | null = null;
 let keeper: Keeper | null = null;
 const back = () => `${location.pathname}${location.search}${location.hash}`;
 const team = q.get('team');
+// The team the Sources view manages, and whether the person may connect sources there; set on sign-in.
+let trackerTeam: string | null = null;
+let orgAdmin = false;
 let batches = 0;
 let writeIds = 0;
 
@@ -207,6 +212,8 @@ const signIn = async (personToken: string): Promise<string | null> => {
       return reason;
     }
     tracker = t;
+    trackerTeam = team ?? me.teams[0] ?? null;
+    orgAdmin = me.orgAdmin;
     savePerson(personToken);
     store.dispatch({ type: 'tracker', tracker: { kind: 'signed-in', person: me.person, reviewLimit: me.limits[team ?? me.teams[0] ?? ''] ?? 0 } });
     return null;
@@ -243,6 +250,8 @@ const signInSso = async (s: Signed) => {
 // which drops the gateway connection made with it.
 const signOut = () => {
   tracker = null;
+  trackerTeam = null;
+  orgAdmin = false;
   forgetPerson();
   store.dispatch({ type: 'tracker', tracker: { kind: 'signed-out' } });
   if (keeper?.current) void keeper.signOut().finally(() => location.reload());
@@ -335,6 +344,8 @@ const run = (id: CommandId): void => {
       return metricsBox.open();
     case 'prices':
       return showPrices();
+    case 'sources':
+      return void sourcesBox.open();
     case 'search':
       ui.search.focus();
       return ui.search.select();
@@ -482,6 +493,7 @@ const ui = shell(
     spend: () => run('spend'),
     workers: () => run('workers'),
     metrics: () => run('metrics'),
+    sources: () => run('sources'),
     mark: (id) => store.dispatch({ type: 'mark', id }),
     signIn: () => signInBox.open(),
     signOut,
@@ -572,6 +584,31 @@ const metricsBox = metricsView({
   },
   signIn: () => signInBox.open(),
 });
+let readHealth: (() => { places: Place[]; stalled: Stalled[] }) | null = null;
+const sourcesBox = sourcesView({
+  call: (method, path, body) => {
+    const t = tracker;
+    if (!t || !trackerTeam) return null;
+    return t.teamCall(method, trackerTeam, path, body).then((r) => {
+      if (r.outcome.status === 'refused' && r.outcome.signedOut && tracker === t) {
+        tracker = null;
+        store.dispatch({ type: 'tracker', tracker: { kind: 'refused', reason: r.outcome.reason } });
+      }
+      return r;
+    });
+  },
+  signedIn: () => tracker !== null && trackerTeam !== null,
+  orgAdmin: () => orgAdmin,
+  signIn: () => signInBox.open(),
+  // Status from a log still being read would undercount, so it shows once live.
+  health: () => (store.get().connection.kind === 'live' && readHealth ? readHealth() : null),
+  core: async () => {
+    await init();
+    return { checkSource: check_source_rules, checkTemplate: check_template_rules, sourceProblem: source_id_problem };
+  },
+  openSpend: () => run('spend'),
+  now: () => Date.now(),
+});
 const pricesBox = pricesView({ canSetPrice: () => tracker !== null, setPrice, now: () => Date.now() });
 // Spend of a log still being read would be a partial total, so the dialog waits for live and fills in then.
 const showPrices = () => {
@@ -622,7 +659,7 @@ const redoBox = redoDialog(write);
 const signInBox = signInDialog(signIn, () =>
   ssoOffer && ssoOffer.providers.length ? { providers: ssoOffer.providers.map((p) => ({ label: p.label, href: loginUrl(p.name, back()) })), paste: ssoOffer.allowTokenPaste } : null,
 );
-document.body.append(palette.el, help.el, spendBox.el, workersBox.el, metricsBox.el, pricesBox.el, views.el, confirm.el, assignBox.el, needsBox.el, redoBox.el, signInBox.el);
+document.body.append(palette.el, help.el, spendBox.el, workersBox.el, metricsBox.el, pricesBox.el, sourcesBox.el, ...sourcesBox.extra, views.el, confirm.el, assignBox.el, needsBox.el, redoBox.el, signInBox.el);
 
 // Browsers rate-limit replaceState, and typing a search would hit the limit: write the
 // address at most every 250 ms, always ending on the latest state.
@@ -661,7 +698,7 @@ paint(initial);
 
 document.addEventListener('keydown', (e) => {
   // Open dialogs handle their own keys; the native <dialog> closes itself on Escape.
-  if (palette.isOpen() || help.isOpen() || spendBox.isOpen() || workersBox.isOpen() || metricsBox.isOpen() || pricesBox.isOpen() || views.isOpen() || confirm.isOpen() || assignBox.isOpen() || needsBox.isOpen() || redoBox.isOpen() || signInBox.isOpen() || e.defaultPrevented || e.isComposing) return;
+  if (palette.isOpen() || help.isOpen() || spendBox.isOpen() || workersBox.isOpen() || metricsBox.isOpen() || pricesBox.isOpen() || sourcesBox.isOpen() || views.isOpen() || confirm.isOpen() || assignBox.isOpen() || needsBox.isOpen() || redoBox.isOpen() || signInBox.isOpen() || e.defaultPrevented || e.isComposing) return;
   const t = e.target as HTMLElement;
   // A select owns its arrows and letters; Escape and Mod chords still work there.
   if (t instanceof HTMLSelectElement && e.key !== 'Escape' && !(mac ? e.metaKey : e.ctrlKey)) return;
@@ -719,6 +756,7 @@ async function main(url: string, room: string, token: () => string | null, sso: 
   readWorkers = () => ({ rows: workers(sink), items: items(sink) });
   readMetrics = (days) => metrics(sink, Date.now(), days);
   readActivity = () => openActivity(sink);
+  readHealth = () => ({ places: parsePlaces(fold.places_json(Date.now())), stalled: sources(sink, Date.now()).stalled });
   const snapshot = () => {
     const rows = items(sink);
     const m = metrics(sink, Date.now(), BASELINE_DAYS);
@@ -738,6 +776,7 @@ async function main(url: string, room: string, token: () => string | null, sso: 
       if (spendBox.isOpen()) showSpend();
       if (workersBox.isOpen()) showWorkers();
       if (readSpend) pricesBox.refresh(readSpend());
+      sourcesBox.refresh();
     }), wait);
   };
   let cursor = 0;

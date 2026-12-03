@@ -30,6 +30,8 @@ export interface ShellHandlers extends ListHandlers, FilterHandlers, WriteHandle
   spend(): void;
   workers(): void;
   metrics(): void;
+  /** Settings › Sources. */
+  sources(): void;
   /** Forgets the tracker token in this tab. */
   signOut(): void;
 }
@@ -80,6 +82,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
   // Where the work comes from: a disclosure, so it opens with Enter or a click and needs no key of its own.
   const sourcesSummary = h('summary', { class: 'chip' });
   const sourcesList = h('ul', { class: 'sources-list' });
+  const sourcesManage = h('button', { type: 'button', class: 'button small', onclick: () => { sourcesBox.open = false; on.sources(); } }, 'Manage sources');
   const sourcesBox = h('details', { class: 'sources-chip', hidden: true }, sourcesSummary, sourcesList);
   let sourcesShown = '';
   // The stage that is slowest to move and why. Not live: it changes with every record.
@@ -209,6 +212,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
       h('button', { type: 'button', class: 'button ghost', onclick: () => (setMenu(false), on.spend()) }, 'Spend'),
       h('button', { type: 'button', class: 'button ghost', onclick: () => (setMenu(false), on.workers()) }, 'Workers'),
       h('button', { type: 'button', class: 'button ghost', onclick: () => (setMenu(false), on.metrics()) }, 'Metrics'),
+      h('button', { type: 'button', class: 'button ghost', onclick: () => (setMenu(false), on.sources()) }, 'Sources'),
       h('button', { type: 'button', class: 'button ghost', onclick: () => (setMenu(false), on.palette()) }, 'Commands', kbd(displayChord(chordFor('palette'), mac))),
       h('button', { type: 'button', class: 'button ghost', onclick: () => (setMenu(false), on.help()) }, 'Shortcuts', kbd(displayChord(chordFor('help'), mac))),
     ),
@@ -323,7 +327,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
         sourcesBox.hidden = chip === null;
         sourcesBox.toggleAttribute('data-stalled', src.stalled.length > 0);
         sourcesSummary.textContent = chip ?? '';
-        sourcesList.replaceChildren(...sourceLines(src).map((l) => h('li', {}, l)));
+        sourcesList.replaceChildren(...sourceLines(src).map((l) => h('li', {}, l)), h('li', {}, sourcesManage));
       }
       const paused = s.tracker.kind === 'signed-in' && reviewFull(s.reviewLoad, s.tracker.reviewLimit) !== null;
       const flowText = s.items.length ? bindingStage(s.items, Date.now(), baselines(s.stageTimes ?? []), paused) : '';
