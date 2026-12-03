@@ -23,12 +23,15 @@ pub(crate) mod settings;
 
 use jwt::Keys;
 use login::{Login, Sealer};
-use provider::Provider;
+use provider::{Failed, Provider};
 pub(crate) use settings::Settings;
 use settings::TRACKER_AUDIENCE;
 
 /// How long a login may take between `/login` and the callback.
 pub(crate) const PENDING_SECS: u64 = 600;
+/// States whose code was traded, kept until their logins expire. Past it the
+/// one closest to expiry goes; the IdP's single-use code is the backstop.
+pub(crate) const MAX_USED: usize = 16_384;
 /// Sessions at once; past it the oldest ends.
 pub(crate) const MAX_SESSIONS: usize = 10_000;
 /// Sessions per person; past it their oldest ends.
@@ -241,40 +244,55 @@ impl SignIn {
     }
 
     /// The login the browser's cookie holds, if `state` is its state, it is
-    /// for `provider`, in time, and its code has not been traded yet.
-    fn take(&self, provider: &str, state: &str, cookie: Option<&str>) -> Result<Login, Fail> {
+    /// for `provider` and in time. Claims nothing.
+    fn opened(&self, provider: &str, state: &str, cookie: Option<&str>) -> Result<Login, Fail> {
         let login = cookie
             .and_then(|c| self.sealer.open(c))
             .ok_or(Fail::State)?;
-        let used = self
-            .used
-            .lock()
-            .expect("used lock")
-            .contains_key(&hash(state));
         if !provider::same(&login.state, state)
             || login.provider != provider
             || login.until <= self.now()
-            || used
         {
             return Err(Fail::State);
         }
         Ok(login)
     }
 
-    /// The return path of a login the IdP ended with an error.
+    /// The return path of a login the IdP ended with an error. It claims no
+    /// state: any caller can get a sealed login from `/login`, so a cancel
+    /// must not grow the used set.
     pub(crate) fn cancel(&self, provider: &str, state: &str, cookie: Option<&str>) -> String {
-        self.take(provider, state, cookie)
+        self.opened(provider, state, cookie)
             .map(|p| p.return_to)
             .unwrap_or_else(|_| "/".into())
     }
 
-    /// Marks `state` used once the IdP has traded its code, until the login
-    /// would have expired anyway.
-    fn spend(&self, state: &str, until: u64) {
+    /// Marks `state` used, atomically, so of two callbacks with the same
+    /// state only one reaches the IdP. Refused when it is used already.
+    /// Never refused for a fresh state: when the set is full the entry
+    /// closest to expiry goes. That only reopens a replay of a login nearly
+    /// ten minutes old, and the IdP still refuses its code a second time.
+    fn claim(&self, state: &str, until: u64) -> Result<(), Fail> {
         let now = self.now();
+        let key = hash(state);
         let mut used = self.used.lock().expect("used lock");
+        if used.contains_key(&key) {
+            return Err(Fail::State);
+        }
         used.retain(|_, u| *u > now);
-        used.insert(hash(state), until);
+        if used.len() >= MAX_USED
+            && let Some(oldest) = used.iter().min_by_key(|(_, u)| **u).map(|(k, _)| k.clone())
+        {
+            used.remove(&oldest);
+        }
+        used.insert(key, until);
+        Ok(())
+    }
+
+    /// Gives a claimed state back when the IdP refused its code before any
+    /// trade, so callbacks with made-up codes cannot fill the used set.
+    fn release(&self, state: &str) {
+        self.used.lock().expect("used lock").remove(&hash(state));
     }
 
     /// States held as used: what sign-in keeps between `/login` and the
@@ -293,12 +311,14 @@ impl SignIn {
         cookie: Option<&str>,
     ) -> Result<(String, String), (Fail, String)> {
         let login = self
-            .take(provider, state, cookie)
+            .opened(provider, state, cookie)
             .map_err(|f| (f, "/".to_owned()))?;
         let back = login.return_to.clone();
         let p = self
             .provider(provider)
             .ok_or((Fail::Provider, back.clone()))?;
+        self.claim(state, login.until)
+            .map_err(|f| (f, back.clone()))?;
         let email = p
             .email(
                 self.now(),
@@ -308,11 +328,14 @@ impl SignIn {
                 &login.nonce,
             )
             .await;
-        // Any answer but `Idp` means the IdP traded the code.
-        if !matches!(email, Err(Fail::Idp)) {
-            self.spend(state, login.until);
+        match email {
+            Ok(email) => Ok((email, back)),
+            Err(Failed::Untraded) => {
+                self.release(state);
+                Err((Fail::Idp, back))
+            }
+            Err(Failed::Traded(fail)) => Err((fail, back)),
         }
-        Ok((email.map_err(|f| (f, back.clone()))?, back))
     }
 
     /// A new session for `person`; answers its refresh cookie value.

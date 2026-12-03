@@ -85,9 +85,10 @@ tracker:
 dashboard:
   enabled: true
   replicas: 1
-  # The gateways the page may connect to, for its Content-Security-Policy:
-  # the origin of sign-in.json's gateway.url, e.g. wss://gateway.example.com.
-  # Empty lets the page talk to its own origin only, so it cannot reach a gateway.
+  # Gateways the page may connect to, for its Content-Security-Policy, on top
+  # of the one in sign-in.json's gateway.url: list the gateways view links
+  # name, as origins like wss://gateway.example.com. With none here and no
+  # sign-in, the page may connect to any wss: gateway.
   gatewayOrigins: []
   resources:
     requests: { cpu: 25m, memory: 32Mi, ephemeral-storage: 64Mi }

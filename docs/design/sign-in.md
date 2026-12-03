@@ -89,7 +89,7 @@ sequenceDiagram
   B->>I: sign in
   I-->>B: 302 /v1/auth/callback/{provider}?code&state
   B->>T: GET /v1/auth/callback/{provider} (kbl_login cookie)
-  Note over T: open the login cookie, check its state, provider and age,<br/>and that no code was traded for this state yet
+  Note over T: open the login cookie, check its state, provider and age,<br/>and claim the state (refused if already claimed)
   T->>I: POST token endpoint: code, PKCE verifier, exact redirect URI, client secret
   I-->>T: ID token (OIDC) or access token (GitHub)
   Note over T: OIDC: verify the ID token with the IdP's JWKS: alg, kid, iss, aud, azp, exp, iat, nonce<br/>GitHub: GET /user/emails, take the primary verified email
@@ -173,10 +173,10 @@ key, `typ: JWT`, and these claims:
   refresh, within `access_ttl_secs`. The token file is read at start, so a
   removal takes effect with the restart that loads it, which also drops
   sessions.
-- **Bounded**: starting a login stores nothing (see below). The tracker holds
-  the state of each login whose code the IdP traded, until that login's 10
-  minutes are up, so a replayed callback is refused; only a finished IdP
-  sign-in adds one. At most 10,000 sessions (the oldest is ended when full),
+- **Bounded**: starting a login stores nothing (see below). The used set of
+  states is capped at 16,384 and pruned as its logins expire; at the cap the
+  entry closest to expiry goes, so a fresh login is never refused. At most
+  10,000 sessions (the oldest is ended when full),
   16 per person (the oldest of theirs is ended). Bodies of the auth routes are
   empty or tiny.
 
@@ -196,12 +196,21 @@ The callback still checks everything a table of logins would:
   sealed in that browser's cookie. Another browser has no such cookie.
 - **No mix-up**: the provider in the callback must be the one sealed in.
 - **10 minutes**: the sealed expiry.
-- **Single use**: every callback answer clears the cookie, and once the IdP
-  has traded a code, the tracker remembers its state until the login would
-  have expired. Only a traded code adds a state, so no caller can fill that
-  set without signing in at the IdP each time. The code itself is single use
-  at the IdP, and PKCE ties it to the verifier sealed in this browser's
-  cookie.
+- **Single use**: every callback answer clears the cookie, and the callback
+  claims the state in a used set before it sends the code to the IdP, so of
+  two callbacks with the same login only one reaches the IdP. The claim is
+  given back only when the IdP refuses the code, which costs a caller a
+  round trip to the IdP and leaves nothing behind. A failure after the IdP
+  traded the code (no ID token in its answer, a JWKS that cannot be fetched,
+  GitHub's `/user/emails` failing, a check on the token) keeps the state
+  used until the login would have expired.
+
+The used set is in memory. After a restart it is empty, and within a
+login's 10 minutes only the IdP's single-use code stops a replay of its
+callback: OIDC requires a code to be used once, and GitHub answers
+`bad_verification_code` to a second use. PKCE ties the code to the
+verifier sealed in this browser's cookie, so a replay also needs that
+cookie. The same holds for a state evicted at the cap.
 
 The cookie key is derived from the signing key with HKDF, one per signing key.
 The current key seals; it and every key in `previous_key_files` can open, so
@@ -407,14 +416,14 @@ The rows are in [threat-model.md](../threat-model.md#sign-in-routes). In short:
 | Attack | Check |
 |---|---|
 | Login CSRF: the victim's browser finishes the attacker's login | `state` is sealed into the login cookie set at `/login`, and must match at the callback; see [deployment risks](#deployment-risks) for cookies planted from a sibling host |
-| Replay a callback, or its code | Each callback clears the login cookie; a state whose code was traded is refused until it expires; the IdP refuses a second use of a code; PKCE ties the code to the verifier sealed in the cookie |
+| Replay a callback, or its code | Each callback clears the login cookie; the state is claimed before the code goes to the IdP, so a second callback with it is refused until it expires; the IdP refuses a second use of a code, which also covers a restart; PKCE ties the code to the verifier sealed in the cookie |
 | Token substitution or an ID token from another client | `nonce` from the login cookie must match; `iss`, `aud`, `azp`, `exp`, `iat` checked; only ES256 and RS256, key type must match `alg` |
 | An open redirect through `return` | Only a path on the dashboard's own origin: starts with one `/`, no `//`, no `\`, no control characters; anything else becomes `/` |
 | Redirect URI swap | Built from `public_url` and the provider name only, sent identically to the authorize and token endpoints |
 | An unverified or foreign email | `email_verified` (or the configured claim) must be true; GitHub's primary address must be verified; `allowed_domains` |
 | CSRF on refresh and logout | `SameSite=Strict` cookie, the `x-kbl-auth` header (a cross-site form cannot set it; CORS preflight is never answered), and the `Origin`, when sent, must be the public URL's |
 | A token in a URL or a log | Tokens travel in bodies, headers and cookies only; errors redirect with a fixed code; no token, code or email is logged |
-| Fill memory, or refuse every sign-in by flooding `/login` | Starting a login stores nothing; only a code the IdP traded is remembered, for 10 minutes; caps on sessions |
+| Fill memory, or refuse every sign-in by flooding `/login` | Starting a login stores nothing; a claimed state is given back when the IdP refuses its code; the used set is capped and evicts, never refuses; caps on sessions |
 | Hang logins on a down IdP | A failed discovery is remembered for 30 s, and only one fetch runs at a time |
 | A tampered or foreign JWT used as a person token | Signature by a current or previous key, `iss`, `aud` `kbl-tracker`, `exp`, and a live `sid` for a person still in the token file |
 
@@ -453,8 +462,9 @@ The rows are in [threat-model.md](../threat-model.md#sign-in-routes). In short:
 - The sidebar names who is signed in and has **Sign out**, which calls
   `/v1/auth/logout` and drops the tokens from memory.
 - The page is served with a Content-Security-Policy: scripts, styles and
-  fonts from its own origin and Google Fonts only, connections to its own
-  origin and the configured gateways only, and no framing
+  fonts from its own origin only, connections to its own
+  origin, the sign-in file's gateway and any listed gateways only, and no
+  framing
   ([deploy](../deploy.md#the-dashboard-and-its-gateway)).
 - The view link and person token paste still work. Paste sits under
   "Advanced" in the sign-in dialog, shown only when `allow_token_paste` is true

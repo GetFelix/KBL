@@ -53,7 +53,7 @@ export function metricsView(on: MetricsHandlers) {
       section('metrics-throughput', 'Throughput',
         h('p', {}, x.throughput.summary),
         h('div', { class: 'metrics-bars', role: 'img', 'aria-label': x.throughput.dayLabel },
-          ...x.throughput.perDay.map((n) => h('span', { class: 'metrics-bar', style: `height:${Math.round((n / peak) * 100)}%` }))),
+          ...x.throughput.perDay.map((n) => bar(Math.round((n / peak) * 100)))),
         table('Items done per week', ['Week', 'Done'], x.throughput.weeks, 'Nothing done.')),
       section('metrics-rework', 'Rework',
         h('p', { class: 'muted small' }, 'Of the items done in this window. A redo forks an attempt, reopened is a closed item opened again, a failed attempt is one an agent gave up or released as failed.'),
@@ -120,4 +120,11 @@ export function metricsView(on: MetricsHandlers) {
       close.focus();
     },
   };
+}
+
+/** One day's bar. Its height is set through the CSSOM: the page's CSP refuses inline style attributes. */
+function bar(percent: number): HTMLElement {
+  const el = h('span', { class: 'metrics-bar' });
+  el.style.height = `${percent}%`;
+  return el;
 }

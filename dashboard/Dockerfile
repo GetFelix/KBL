@@ -35,9 +35,9 @@ FROM docker.io/nginxinc/nginx-unprivileged:1-alpine@sha256:b5047b9b76845eac12435
 # The base image renders templates into conf.d at start, after it has read the
 # container's resolvers into NGINX_LOCAL_RESOLVERS.
 ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
-# The gateways the page may connect to, space separated, for its Content-Security-Policy.
-# The default is the local one the page falls back to; set the real one in a deployment.
-ENV KBL_GATEWAY_ORIGINS=ws://127.0.0.1:8787
+# Writes the page's Content-Security-Policy before nginx starts (KBL_GATEWAY_ORIGINS,
+# KBL_SIGN_IN_FILE; see the script).
+COPY --chmod=755 dashboard/kbl-csp.sh /docker-entrypoint.d/15-kbl-csp.sh
 COPY dashboard/nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=build /src/dashboard/dist /usr/share/nginx/html
 USER 101

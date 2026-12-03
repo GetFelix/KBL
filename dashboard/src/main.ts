@@ -3,6 +3,7 @@
 // ?gateway=ws://127.0.0.1:8787/ws&room=kbl&token=<ID token>&stream=events
 // This file owns the side effects: the gateway loop, the address and the keys.
 // The views under ui/ only render the store.
+import './ui/fonts.css';
 import './ui/tokens.css';
 import './ui/app.css';
 import init, { Folder, check_source_rules, check_template_rules, source_id_problem } from './wasm/kbl_wasm.js';

@@ -889,14 +889,24 @@
   "let _one = self.fetching.lock().await;",
   "*self.meta.lock().expect(\"meta lock\") = Some((now, fetched.as_ref().ok().cloned()));"
  ],
- "tracker/src/auth.rs#SignIn::take": [
+ "tracker/src/auth.rs#SignIn::opened": [
   "if !provider::same(&login.state, state)",
   "|| login.provider != provider",
   "|| login.until <= self.now()"
  ],
+ "tracker/src/auth.rs#SignIn::claim": [
+  "if used.contains_key(&key) {",
+  "used.retain(|_, u| *u > now);",
+  "if used.len() >= MAX_USED"
+ ],
+ "tracker/src/auth/provider.rs#Provider::trade": [
+  "if !res.status().is_success() {",
+  "return Err(Failed::Untraded);"
+ ],
  "tracker/src/auth.rs#SignIn::finish": [
-  "if !matches!(email, Err(Fail::Idp)) {",
-  "self.spend(state, login.until);"
+  "self.claim(state, login.until)",
+  "Err(Failed::Untraded) => {",
+  "self.release(state);"
  ],
  "tracker/src/auth/jwt.rs#Parts::signed_by": [
   ".find(|k| k.get(\"kid\").and_then(Value::as_str) == Some(kid)),"

@@ -2,6 +2,7 @@
 // checks keyboard flows and runs axe-core in both themes. Exits non-zero on a failed
 // flow or any serious or critical axe violation.
 // Usage: node check/browser.mjs [screenshot-dir]   (after `npm run build`)
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -20,6 +21,8 @@ const axeSource = readFileSync(createRequire(import.meta.url).resolve('axe-core/
 // handler is left to surface as a page exception, which fails the check.
 const encode = (r) => btoa(unescape(encodeURIComponent(JSON.stringify(r))));
 const fakeGateway = (log, mode, pageSize = 20) => `(() => {
+  // Chrome does not report every CSP refusal (an inline style attribute, say) as a console error.
+  document.addEventListener('securitypolicyviolation', (e) => console.error(\`Content Security Policy: \${e.violatedDirective} blocked \${e.blockedURI || 'inline'}\`));
   const encode = ${encode};
   const log = ${JSON.stringify(log.map(encode))};
   const mode = ${JSON.stringify(mode)};
@@ -222,10 +225,11 @@ async function press(page, key, modifiers = 0) {
 }
 
 // Served under the image's Content-Security-Policy, so anything it would block shows up as a
-// page error. The fake gateway replaces WebSocket, so no gateway origin is needed.
-const csp = readFileSync(fileURLToPath(new URL('../nginx.conf.template', import.meta.url)), 'utf8')
-  .match(/add_header Content-Security-Policy "(.*)" always;/)[1]
-  .replace('${KBL_GATEWAY_ORIGINS}', '');
+// page error. The fake gateway replaces WebSocket, so the gateway list does not matter.
+const csp = execFileSync('sh', [fileURLToPath(new URL('../kbl-csp.sh', import.meta.url)), '--print'], {
+  encoding: 'utf8',
+  env: { PATH: process.env.PATH, KBL_SIGN_IN_FILE: '/nonexistent' },
+}).trim();
 const server = await serve(fileURLToPath(new URL('../dist', import.meta.url)), { 'content-security-policy': csp });
 const page = await launch();
 let script = null;
@@ -369,6 +373,10 @@ try {
     const flowText = await page.eval(`document.querySelector('.metrics-flow').innerText.replace(/\\s+/g, ' ').trim()`);
     console.log(`${theme}: metrics flow section reads: ${flowText.slice(0, 400)}`);
     check(/Time in each stage|still loading/.test(flowText), `${theme}: metrics shows its flow numbers or says the log is loading`);
+    // The day bars' heights are inline styles, which the CSP allows only when set through the CSSOM.
+    check(await page.eval(`(() => { const bars = [...document.querySelectorAll('.metrics-bar')]; return bars.length > 0 && bars.every((b) => /^\\d+%$/.test(b.style.height)); })()`), `${theme}: metrics draws its day bars with their heights`);
+    const blocked = page.problems.filter((p) => /Content Security Policy/i.test(p));
+    check(blocked.length === 0, `${theme}: the Metrics card breaks no Content-Security-Policy rule${blocked.length ? ` (${blocked[0]})` : ''}`);
     await axe(`metrics ${theme}`);
     await press(page, 'Escape');
   }

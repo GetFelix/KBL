@@ -1,7 +1,9 @@
 // A tiny element builder, so views are short and never build HTML from strings
 // (titles come from upstream issues and must not be parsed as markup).
 
-type Attrs = Record<string, string | boolean | undefined | ((e: Event) => void)>;
+// No `style`: the page's Content-Security-Policy refuses inline style attributes, so set
+// `el.style` properties instead.
+type Attrs = Record<string, string | boolean | undefined | ((e: Event) => void)> & { style?: never };
 type Child = Node | string | null | undefined | false;
 
 export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ...children: Child[]): HTMLElementTagNameMap[K] {

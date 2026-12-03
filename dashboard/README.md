@@ -158,11 +158,12 @@ Where the token goes is fixed by the link that carried it:
 
 Still treat a link with a token from someone else as untrusted: it signs you in to the gateway it names.
 
-The image serves the page with a Content-Security-Policy (`nginx.conf.template`) that lets it connect only to its
-own origin and the gateways in `KBL_GATEWAY_ORIGINS`, space separated. The image defaults to `ws://127.0.0.1:8787`;
-set the real gateway's origin, such as `wss://gateway.example.com`, when you run it, or the page cannot reach the
-gateway. The Helm chart takes the same list as `dashboard.gatewayOrigins`. `npm run check` serves `dist/` under the
-same policy, so anything it would block fails the check.
+The image serves the page with a Content-Security-Policy that `kbl-csp.sh` writes at start. The page may connect to
+its own origin, the gateway in the sign-in file (`KBL_SIGN_IN_FILE`, default `/run/kbl/sign-in.json`) and the origins
+in `KBL_GATEWAY_ORIGINS`, space separated, such as `wss://views.example.com` for view links to another gateway. With
+neither, it may connect to any `wss:` gateway and to `ws:` on this machine. A value that is not a `ws`, `wss`, `http`
+or `https` origin stops the container. The Helm chart takes the list as `dashboard.gatewayOrigins`. `npm run check`
+serves `dist/` under the same policy and fails on anything it blocks, and `check/csp.test.mjs` tests the script.
 
 An expired or rejected token (`signed_out`, `forbidden`) or an error a retry cannot fix (`trimmed`, `bad_request`,
 `past_end`) stops the page with a message, and for a token it adds that a new sign-in link fixes it. A record of
