@@ -414,14 +414,36 @@ async fn findings_become_children_and_proposals_and_a_verdict_ends_the_final_rev
     t.complete(&agent("w3"), &last, None, Vec::new())
         .await
         .unwrap();
-    let core = t.0.core.lock().await;
-    let v = core.state.items[&item("a1")]
-        .review_verdict
-        .clone()
-        .unwrap();
-    assert_eq!(v.verdict, MergeVerdict::Merge);
-    assert!(core.state.merge_ready(&item("a1")));
+    {
+        let core = t.0.core.lock().await;
+        let v = core.state.items[&item("a1")]
+            .review_verdict
+            .clone()
+            .unwrap();
+        assert_eq!(v.verdict, MergeVerdict::Merge);
+        assert!(core.state.merge_ready(&item("a1")));
+    }
+    let roots = t.ingest_roots(None).await.unwrap();
+    assert_eq!(roots["roots"][0]["merge_ready"], true);
+    t.ingest_record(
+        key("ingest-gh"),
+        WorkRecord::PrStatus {
+            item: item("a1"),
+            status: PrSnapshot {
+                pr: PR.into(),
+                phase: PrPhase::Open,
+                review: PrReview::Unreviewed,
+                checks: PrChecks::Pending,
+                failing: None,
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let roots = t.ingest_roots(None).await.unwrap();
+    assert_eq!(roots["roots"][0]["merge_ready"], false);
     // Merging stays a person's action: nothing here closed the root.
+    let core = t.0.core.lock().await;
     assert!(core.state.items[&item("a1")].closed.is_none());
     assert!(!fake.kinds().contains(&"closed".to_owned()));
 }

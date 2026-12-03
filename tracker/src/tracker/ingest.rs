@@ -391,6 +391,7 @@ impl<B: Broker> Tracker<B> {
                         "pr": it.pr,
                         "claimed_at_ms": it.first_claim_ms,
                         "pr_status": it.pr_status,
+                        "merge_ready": core.state.merge_ready(item),
                         "release": it.release,
                         "awaits_release": core.state.awaits_release(item),
                     }))

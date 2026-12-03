@@ -164,5 +164,5 @@ function classText(i: ItemRow): string[] {
 export function properties(i: ItemRow, now?: number): string[] {
   const tier = i.tier ?? i.proposed_tier;
   const block = now != null ? blockText(i, now) : null;
-  return [tier != null ? `Tier ${tier}` : null, i.source ?? null, ...classText(i), prText(i), block].filter((x): x is string => !!x);
+  return [tier != null ? `Tier ${tier}` : null, i.source ?? null, ...classText(i), prText(i), i.merge_ready ? 'KBL review and checks clear' : null, block].filter((x): x is string => !!x);
 }
