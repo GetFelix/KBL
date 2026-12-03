@@ -99,9 +99,9 @@ export function move(rows: readonly ItemRow[], current: string | null, step: num
 /** What waits on `viewer`, in the fold's order: see `inboxFor`. */
 export const myQueue = (items: readonly ItemRow[], viewer: string | null): ItemRow[] => inboxFor(items, viewer);
 
-/** The items the view covers, before filters and search: every item, or only the Blocked ones. */
+/** The items the view covers, before filters and search: every item (Home's too, for the palette), or only the Blocked ones. */
 export function inScope(s: Pick<ViewState, 'items' | 'blocked' | 'view'> & { tracker?: ViewState['tracker']; kind?: ViewState['kind'] }): ItemRow[] {
-  if (s.view === 'all') return s.items;
+  if (s.view === 'all' || s.view === 'home') return s.items;
   if (s.view === 'inbox') return inboxFor(s.items, s.tracker?.kind === 'signed-in' ? s.tracker.person : null, s.kind ?? null);
   const blocked = new Set(s.blocked.map((b) => b.id));
   return s.items.filter((i) => blocked.has(i.id));
@@ -127,6 +127,8 @@ type Shown = Pick<ViewState, 'items' | 'blocked' | 'view' | 'query' | 'filters'>
  * collapsed group stays, with its items, marked `collapsed`.
  */
 export function visible(s: Shown): Group[] {
+  // Home lists no items, so there is nothing to walk, select or mark.
+  if (s.view === 'home') return [];
   const { shown, by, board } = placed(s);
   if (s.view === 'inbox' && by === NO_GROUP) return shown.length ? [{ stage: 'inbox', label: 'Waiting on you', items: shown }] : [];
   if (by === NO_GROUP && !board) return shown.length ? [{ stage: NO_GROUP, label: '', items: shown }] : [];
@@ -155,6 +157,7 @@ function placed(s: Shown) {
  * each split into the same stage columns. Null when the columns stand alone.
  */
 export function swimlanes(s: Shown): Lane[] | null {
+  if (s.view === 'home') return null;
   const { shown, by, board } = placed(s);
   if (!board || by === NO_GROUP || by === 'stage') return null;
   const columns = group(shown);

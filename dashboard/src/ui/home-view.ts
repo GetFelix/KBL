@@ -1,0 +1,348 @@
+// Home: where the work stands and what to do about it, on one screen. The flow strip
+// across the stages, the viewer's own queue with the Needs-you strip's one-click actions,
+// the agents working now, and what holds the most back. Every figure is one the board,
+// the inbox or the Workers dialog already shows; nothing ranks a person or an agent.
+import { ago, holdsUpText, lead } from '../card.ts';
+import type { MainRow } from '../fold.ts';
+import { FLEET_TOP, FLOW, fleet, flowSegments, nextUp, queueTop, redMains, rootBlockers, WAITS, waitSummary, type FleetLine, type Segment } from '../home.ts';
+import { inboxKind, kindLabel } from '../inbox.ts';
+import { baselines, bindingStage, duration } from '../metrics.ts';
+import { reviewFull, toAddress, type ViewState } from '../state.ts';
+import { stageLabel } from '../stages.ts';
+import { decodeView, encodeView } from '../views.ts';
+import { byFocus, h } from './dom.ts';
+import { inboxActions, type InboxHandlers } from './inbox-actions.ts';
+import { itemHref } from './item-list.ts';
+
+export interface HomeHandlers extends InboxHandlers {
+  open(id: string): void;
+  openView(search: string): void;
+  /** Stops each named worker in turn; resolves to why one was refused, or null once all stopped. */
+  stop(workers: string[]): Promise<string | null>;
+  /** Opens the Workers dialog, which lists every worker. */
+  workers(): void;
+}
+
+/** All work filtered to one stage, as a query string. */
+export const stageSearch = (stage: string): string => encodeView('', { view: 'all', layout: 'list', query: '', filters: { stage } });
+
+const NEEDS_YOU = encodeView('', { view: 'inbox', layout: 'list', query: '', filters: {} });
+
+/** The address of a view, keeping the page's own parameters such as the gateway. */
+const viewHref = (search: string): string => toAddress(location.search, { ...decodeView(search), open: null }) || '?';
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** A link that opens in place with a plain click and in a new tab with a modified one. */
+function go(href: string, onclick: () => void, attrs: Record<string, string> = {}, ...children: (Node | string | null)[]): HTMLAnchorElement {
+  return h('a', {
+    href,
+    ...attrs,
+    onclick: (e) => {
+      const m = e as MouseEvent;
+      if (m.metaKey || m.ctrlKey || m.shiftKey || m.button !== 0) return;
+      e.preventDefault();
+      onclick();
+    },
+  }, ...children);
+}
+
+/** What a segment says to a screen reader and in its tooltip: the count, the oldest, and the team's own times. */
+function segmentText(g: Segment): string {
+  const age = g.oldest === null ? '' : `, oldest ${duration(g.oldest)}${g.tone ? `, past the team's p${g.tone.slice(1)}` : ''}`;
+  const team = g.base ? `. Team p50 ${duration(g.base.p50)}, p85 ${duration(g.base.p85)}` : g.count ? '. No history yet' : '';
+  return `${g.label}: ${plural(g.count, 'item', 'items')}${age}${team}${g.binding ? '. Slowest to move' : ''}`;
+}
+
+export function homeView(on: HomeHandlers) {
+  const el = h('section', { class: 'home', 'aria-label': 'Home' });
+  const inbox = inboxActions(on);
+  // A digit presses the numbered button of the card's strip, as in Needs you.
+  el.addEventListener('keydown', (e) => {
+    if (!/^[1-9]$/.test(e.key) || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('input, textarea, select')) return;
+    if (target.closest('button') && !target.closest('.inbox-act')) return;
+    const press = target.closest('.inbox-item')?.querySelector<HTMLElement>(`.inbox-act [data-key="${e.key}"]`);
+    if (!press) return;
+    e.preventDefault();
+    press.click();
+  });
+
+  // The flow strip: one link per stage, built once so a changed count can move.
+  const segs = new Map<string, { a: HTMLAnchorElement; count: HTMLElement; age: HTMLElement; fill: HTMLElement; n: number }>();
+  const seg = (stage: string): HTMLLIElement => {
+    const count = h('span', { class: 'flow-count' });
+    const age = h('span', { class: 'flow-age muted' });
+    const fill = h('span', { class: 'flow-fill' });
+    const a = go(viewHref(stageSearch(stage)), () => on.openView(stageSearch(stage)), { class: 'flow-seg', 'data-stage': stage },
+      h('span', { class: 'flow-label' }, stageLabel(stage)), count, age, h('span', { class: 'flow-bar', 'aria-hidden': 'true' }, fill));
+    segs.set(stage, { a, count, age, fill, n: 0 });
+    return h('li', {}, a);
+  };
+  const pipe = h('ol', { class: 'flow-pipe' }, ...FLOW.map(seg));
+  const waits = h('ul', { class: 'flow-waits', 'aria-label': 'Waiting' }, ...WAITS.map(seg));
+  const binding = h('p', { class: 'flow-binding muted small' });
+  const flow = h('section', { class: 'home-flow', 'aria-labelledby': 'home-flow-title' },
+    h('div', { class: 'home-head' },
+      h('h2', { id: 'home-flow-title' }, 'Flow'),
+      h('p', { class: 'muted small' }, 'Each stage’s count and oldest item against the team’s own p50 and p85. Open a stage to see its work.'),
+    ),
+    h('div', { class: 'flow-strip' }, pipe, waits),
+    binding,
+  );
+  const segment = (g: Segment, live: boolean) => {
+    const s = segs.get(g.stage);
+    if (!s) return;
+    const href = viewHref(stageSearch(g.stage));
+    if (s.a.getAttribute('href') !== href) s.a.setAttribute('href', href);
+    const countText = String(g.count);
+    if (s.count.textContent !== countText) {
+      // A count that moved while live says so once; the animation restarts on each change and is off under reduced motion.
+      if (s.count.textContent && live) {
+        s.a.dataset.moved = g.count > s.n ? 'up' : 'down';
+        s.a.classList.remove('flow-moved');
+        void s.a.offsetWidth;
+        s.a.classList.add('flow-moved');
+      }
+      s.count.textContent = countText;
+      s.n = g.count;
+    }
+    const ageText = g.oldest === null ? (g.count ? 'no age' : 'empty') : `oldest ${duration(g.oldest)}`;
+    if (s.age.textContent !== ageText) s.age.textContent = ageText;
+    s.fill.style.width = `${Math.round((g.fill ?? 0) * 100)}%`;
+    s.a.toggleAttribute('data-binding', g.binding);
+    s.a.toggleAttribute('data-empty', g.count === 0);
+    if (g.tone) s.a.dataset.tone = g.tone;
+    else delete s.a.dataset.tone;
+    s.a.toggleAttribute('data-nobase', g.fill === null);
+    const label = segmentText(g);
+    if (s.a.getAttribute('aria-label') !== label) {
+      s.a.setAttribute('aria-label', label);
+      s.a.title = label;
+    }
+  };
+
+  // The queue: the viewer's own top few, or the team's waits when nobody is signed in.
+  const queue = h('section', { class: 'home-queue home-card', 'aria-labelledby': 'home-queue-title' });
+  const cards = new Map<string, HTMLLIElement>();
+  let queueKey = '';
+
+  // The fleet: rebuilt when what it shows changes, with the focus put back on the same control.
+  const fleetBox = h('section', { class: 'home-fleet home-card', 'aria-labelledby': 'home-fleet-title' });
+  let fleetKey = '';
+  const stopping = new Set<string>();
+  let fleetNote = '';
+
+  const alerts = h('section', { class: 'home-alerts', 'aria-labelledby': 'home-alerts-title' });
+  let alertsKey = '';
+
+  el.append(alerts, flow, h('div', { class: 'home-grid' }, queue, fleetBox));
+
+  let latest!: ViewState;
+
+  const queueCard = (id: string, s: ViewState): HTMLLIElement => {
+    let li = cards.get(id);
+    if (!li) {
+      li = h('li', { class: 'row-item inbox-item home-queue-item' },
+        go('?', () => on.open(id), { class: 'row', 'data-id': id }, h('span', { class: 'row-id row-lead' }), h('span', { class: 'row-title' }), h('span', { class: 'row-waits muted' })));
+      cards.set(id, li);
+    }
+    const item = s.items.find((i) => i.id === id)!;
+    const a = li.querySelector<HTMLAnchorElement>('.row')!;
+    const href = itemHref(id, s);
+    if (a.getAttribute('href') !== href) a.setAttribute('href', href);
+    const set = (sel: string, text: string) => {
+      const x = li!.querySelector(sel)!;
+      if (x.textContent !== text) x.textContent = text;
+    };
+    set('.row-id', lead(item));
+    set('.row-title', item.title);
+    const kind = inboxKind(item);
+    set('.row-waits', kind ? kindLabel(kind).replace(/s$/, '') : '');
+    if (s.open === id) a.setAttribute('aria-current', 'true');
+    else a.removeAttribute('aria-current');
+    const strip = inbox.strip(item, s);
+    const old = li.querySelector('.inbox-act');
+    if (old !== strip) {
+      const had = old?.contains(document.activeElement);
+      const focused = had ? (document.activeElement as HTMLElement).dataset.focus : undefined;
+      old ? old.replaceWith(strip) : li.append(strip);
+      if (had) ((focused ? byFocus(strip, focused) : null) ?? strip.querySelector<HTMLElement>('[data-focus]'))?.focus({ preventScroll: true });
+    }
+    return li;
+  };
+
+  const renderQueue = (s: ViewState, now: number) => {
+    const viewer = s.tracker.kind === 'signed-in' ? s.tracker.person : null;
+    if (viewer) {
+      const q = queueTop(s.items, viewer, s.waiting);
+      const next = q.total ? null : nextUp(s.items, viewer, now);
+      const key = JSON.stringify(['in', q.top.map((i) => i.id), q.more, next && [next.item.id, next.item.title, next.why], location.search]);
+      if (key !== queueKey) {
+        queueKey = key;
+        const title = h('h2', { id: 'home-queue-title' }, 'Needs you', q.total ? h('span', { class: 'count muted' }, ` ${q.total}`) : null);
+        if (!q.total) {
+          queue.replaceChildren(h('div', { class: 'home-head' }, title),
+            h('div', { class: 'home-clear' },
+              h('span', { class: 'home-clear-mark', 'aria-hidden': 'true' }, '✓'),
+              h('div', {},
+                h('p', { class: 'home-clear-title' }, 'You’re clear.'),
+                next
+                  ? h('p', { class: 'muted small' }, 'Next likely to need you: ', go(itemHref(next.item.id, s), () => on.open(next.item.id), { class: 'home-link' }, `${lead(next.item)} ${next.item.title}`), `. ${next.why}.`)
+                  : h('p', { class: 'muted small' }, 'Nothing is heading your way yet.'),
+              )));
+        } else {
+          const list = h('ul', { class: 'home-queue-list' });
+          queue.replaceChildren(
+            h('div', { class: 'home-head' }, title, h('p', { class: 'muted small' }, 'Oldest first. Number keys press a card’s buttons.')),
+            list,
+            go(viewHref(NEEDS_YOU), () => on.openView(NEEDS_YOU), { class: 'home-more' }, q.more ? `${q.more} more → Needs you` : 'Open Needs you →'),
+          );
+        }
+      }
+      const list = queue.querySelector('.home-queue-list');
+      if (list) {
+        const want = q.top.map((i) => queueCard(i.id, s));
+        // Only a changed order moves rows, so a live record does not blur a half-typed answer.
+        if (want.length !== list.children.length || want.some((li, at) => list.children[at] !== li)) list.replaceChildren(...want);
+      }
+      const ids = new Set(q.top.map((i) => i.id));
+      for (const id of cards.keys()) if (!ids.has(id)) cards.delete(id);
+      inbox.keep(ids);
+      return;
+    }
+    // Signed out: no one's queue to show, so the team's waits, and the way to act.
+    const w = waitSummary(s.items, s.waiting);
+    const wait = s.waitOnPerson;
+    const key = JSON.stringify(['out', w.waiting, w.oldest?.id, w.oldest?.title, w.inReview, w.noReviewer, w.unmerged, s.reviewLoad, wait, s.tracker.kind, location.search]);
+    if (key === queueKey) return;
+    queueKey = key;
+    cards.clear();
+    inbox.keep(new Set());
+    const review = [w.noReviewer ? `${w.noReviewer} with no reviewer` : '', w.unmerged ? `${w.unmerged} approved upstream and not merged` : ''].filter(Boolean).join(', ');
+    queue.replaceChildren(
+      h('div', { class: 'home-head' }, h('h2', { id: 'home-queue-title' }, 'Waiting on people')),
+      h('dl', { class: 'home-stats' },
+        h('div', {}, h('dt', {}, 'Waiting on a person'), h('dd', {}, h('strong', {}, String(w.waiting)), w.oldest ? h('span', { class: 'muted small' }, ' oldest ', go(itemHref(w.oldest.id, s), () => on.open(w.oldest!.id), { class: 'home-link' }, lead(w.oldest))) : null)),
+        h('div', {}, h('dt', {}, 'In review'), h('dd', {}, h('strong', {}, String(w.inReview)), review ? h('span', { class: 'muted small' }, ` ${review}`) : null)),
+        h('div', {}, h('dt', {}, 'Review load'), h('dd', {}, h('strong', {}, String(s.reviewLoad.load)), h('span', { class: 'muted small' }, ` ${s.reviewLoad.inReview} in review, ${s.reviewLoad.load - s.reviewLoad.inReview} fixes held`))),
+        h('div', {}, h('dt', {}, 'Time waiting on a person, per done item'),
+          wait && wait.n
+            ? h('dd', {}, h('strong', {}, duration(wait.p50_ms)), h('span', { class: 'muted small' }, ' p50 · '), h('strong', {}, duration(wait.p85_ms)), h('span', { class: 'muted small' }, ' p85'))
+            : h('dd', {}, h('span', { class: 'muted small' }, 'Too little history yet'))),
+      ),
+      s.tracker.kind === 'checking'
+        ? h('p', { class: 'muted small' }, 'Checking the token…')
+        : h('p', { class: 'home-signin small' }, 'Sign in to see what waits on you and act on it here. ', h('button', { type: 'button', class: 'button primary small', onclick: () => on.signIn() }, 'Sign in')),
+    );
+  };
+
+  const fleetLine = (l: FleetLine, s: ViewState, now: number): HTMLElement => {
+    const signedIn = s.tracker.kind === 'signed-in';
+    const quiet = l.hold?.active_ms ? `last tracker write ${ago(l.hold.active_ms, now)}` : '';
+    const life = l.beat ? l.beat.text : 'no heartbeat recorded';
+    const hold = l.hold;
+    return h('li', { class: 'fleet-line', 'data-state': l.state, 'data-silent': l.beat?.silent ? 'true' : undefined },
+      h('span', { class: 'live-dot', 'aria-hidden': 'true' }),
+      h('div', { class: 'fleet-main' },
+        h('p', { class: 'fleet-name' },
+          h('strong', {}, l.name),
+          h('span', { class: 'muted small' }, l.state === 'working' ? ' working' : ' idle', l.supervisor ? `, started by ${l.supervisor}` : ', not started by a supervisor'),
+        ),
+        hold
+          ? h('p', { class: 'fleet-hold small' },
+              go(itemHref(hold.item, s), () => on.open(hold.item), { class: 'home-link', 'data-focus': `hold:${l.name}` }, `${hold.item}${hold.title ? ` ${hold.title}` : ''}`),
+              h('span', { class: 'muted' }, ` · attempt ${hold.attempt}${hold.stage && hold.stage !== 'held' ? ` · ${stageLabel(hold.stage)}` : ''}`))
+          : null,
+        h('p', { class: 'fleet-beat muted small' }, [quiet, life].filter(Boolean).join(' · ')),
+      ),
+      h('div', { class: 'fleet-actions' },
+        hold ? h('button', { type: 'button', class: 'button ghost small', 'data-focus': `steer:${l.name}`, 'aria-label': `Steer ${l.name} on ${hold.item}`, onclick: () => steer(hold.item) }, 'Steer') : null,
+        l.stoppable && signedIn
+          ? h('button', { type: 'button', class: 'button ghost small danger', 'data-focus': `stop:${l.name}`, 'aria-label': `Stop ${l.name}`, disabled: stopping.has(l.name), onclick: () => void stop(l.name) }, stopping.has(l.name) ? 'Stopping…' : 'Stop')
+          : null,
+      ),
+    );
+  };
+
+  // Steering lives in the item's panel: open it there, on the steer box.
+  const steer = (item: string) => {
+    on.open(item);
+    requestAnimationFrame(() => document.getElementById('steer-text')?.focus());
+  };
+
+  const stop = async (name: string) => {
+    stopping.add(name);
+    fleetNote = '';
+    render(latest);
+    const why = await on.stop([name]);
+    stopping.delete(name);
+    fleetNote = why ? `Could not stop ${name}: ${why}` : `Stopped ${name}. What it held goes back.`;
+    render(latest);
+  };
+
+  const renderFleet = (s: ViewState, now: number) => {
+    const all = fleet(s.workers ?? [], s.items, now);
+    const lines = all.slice(0, FLEET_TOP);
+    const working = all.filter((l) => l.state === 'working').length;
+    const key = JSON.stringify([lines, all.length, working, s.tracker.kind, [...stopping], fleetNote, Math.floor(now / 15_000), location.search]);
+    if (key === fleetKey) return;
+    fleetKey = key;
+    const focused = fleetBox.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
+    const counts = [working ? `${working} working` : '', all.length - working ? `${all.length - working} idle` : ''].filter(Boolean).join(', ');
+    fleetBox.replaceChildren(...[
+      h('div', { class: 'home-head' },
+        h('h2', { id: 'home-fleet-title' }, 'Agents now', counts ? h('span', { class: 'count muted' }, ` ${counts}`) : null),
+        h('p', { class: 'muted small' }, 'What each holds and its last sign of life. Steer opens the item; Stop ends the worker and gives its item back.'),
+      ),
+      lines.length ? h('ul', { class: 'fleet-list' }, ...lines.map((l) => fleetLine(l, s, now))) : h('p', { class: 'muted home-empty' }, 'No agent is working now.'),
+      all.length > lines.length ? h('button', { type: 'button', class: 'home-more', 'data-focus': 'fleet-more', onclick: () => on.workers() }, `${all.length - lines.length} more → Workers`) : null,
+      fleetNote ? h('p', { class: 'small', role: 'status' }, fleetNote) : null,
+      s.tracker.kind !== 'signed-in' && lines.some((l) => l.stoppable) ? h('p', { class: 'muted small' }, 'Sign in to stop a worker.') : null,
+    ].filter((n) => n !== null));
+    if (focused) byFocus(fleetBox, focused)?.focus({ preventScroll: true });
+  };
+
+  const renderAlerts = (s: ViewState) => {
+    const red: MainRow[] = redMains(s.mains);
+    const roots = rootBlockers(s.items);
+    const byId = new Map(s.items.map((i) => [i.id, i]));
+    const key = JSON.stringify([red, roots.map((i) => [i.id, i.title, i.holds_up]), location.search]);
+    if (key === alertsKey) return;
+    alertsKey = key;
+    alerts.hidden = !red.length && !roots.length;
+    alerts.replaceChildren(...[
+      h('h2', { id: 'home-alerts-title', class: 'sr-only' }, 'What holds the most back'),
+      ...red.map((m) =>
+        h('p', { class: 'home-red' },
+          h('span', { class: 'status-icon', 'aria-hidden': 'true' }, '■'),
+          h('span', {}, h('strong', {}, `main red on ${m.repo}`), m.check ? ` (${m.check})` : '', '. Every merge into it waits.'),
+          m.url ? h('a', { class: 'home-link small', href: m.url, target: '_blank', rel: 'noopener' }, 'Failing run') : null,
+          m.fix ? go(itemHref(m.fix, s), () => on.open(m.fix!), { class: 'home-link small' }, `Fix: ${byId.get(m.fix) ? lead(byId.get(m.fix)!) : m.fix}`) : null,
+        )),
+      roots.length
+        ? h('div', { class: 'home-roots' },
+            h('span', { class: 'muted small' }, 'Finish first:'),
+            h('ul', {}, ...roots.map((i) => h('li', {}, go(itemHref(i.id, s), () => on.open(i.id), { class: 'holds-chip home-root' }, h('span', { class: 'row-id' }, lead(i)), ` ${i.title}`, h('span', { class: 'muted' }, ` · ${holdsUpText(i)?.replace(/^Root blocker, holds/, 'holds')}`))))),
+          )
+        : null,
+    ].filter((n) => n !== null));
+  };
+
+  function render(s: ViewState) {
+    latest = s;
+    const now = Date.now();
+    const base = baselines(s.stageTimes ?? []);
+    for (const g of flowSegments(s.items, now, base)) segment(g, s.connection.kind === 'live');
+    const paused = s.tracker.kind === 'signed-in' && reviewFull(s.reviewLoad, s.tracker.reviewLimit) !== null;
+    const text = s.items.length ? bindingStage(s.items, now, base, paused) : '';
+    if (binding.textContent !== text) binding.textContent = text;
+    binding.hidden = !text;
+    renderAlerts(s);
+    renderQueue(s, now);
+    renderFleet(s, now);
+  }
+
+  return { el, render };
+}

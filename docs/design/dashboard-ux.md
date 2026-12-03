@@ -61,8 +61,21 @@ page does and checks a message gets through, and CI runs the page itself in Chro
   Working column is the fold's Held stage: its cards name the agent, the attempt and when it last wrote
   (`active_ms`, the time of the holder's last record). A card says what holds it back: the item it waits on, the
   failed check, or the person decision. Properties are tier, source and the pull request with its checks.
-- **Views.** The sidebar lists All work and Blocked, and the palette has a command for each. The view is in the
-  address (`?view=blocked`). A sidebar link opens its view plain (no filters or search, as a list); the palette's
+- **Home.** The landing view, built for "what should I do now" rather than a list to scan: route, don't broadcast.
+  A flow strip shows each stage's count and how old its oldest item is against the stage's p50 and p85; the
+  stage the footer names as slowest to move gets a soft glow (still under reduced motion), and a stage opens All
+  work filtered to it. Signed in, the viewer's queue comes first: the five oldest Needs you items with the same
+  one-click actions as the inbox, then "N more". An empty queue says "You're clear" and names the review or merge
+  most likely to want them next. Signed out, the queue's place shows the team's time waiting on a person (p50,
+  p85, never a mean), the review load and Sign in. "Agents now" lists each worker and what it holds, with its last
+  sign of life and Steer and Stop; there is no busy percentage and nothing is ranked. A red main and the root
+  blockers that hold up the most work sit above the strip, because they hold everything else back. An approval
+  never counts as review on Home; "Approved, not merged" is only a PR state. A count that changes on a live
+  update bumps once; nothing loops but the live dot and the slowest-stage glow, and both stop under
+  `prefers-reduced-motion`.
+- **Views.** The sidebar lists Home, All work, Needs you and Blocked, and the palette has a command for each. The view is in the
+  address (`?view=blocked`). A bare address opens Home; an older link with a search, filter, grouping, layout or
+  item but no `view=` opens All work, as it did. A sidebar link opens its view plain (no filters or search, as a list); the palette's
   Show commands change only the view, so Blocked composes with filters, search, the board and saved views. The
   sidebar counts every item in each view. Blocked lists only the items a link or prerequisite holds back; on those
   rows and board cards, in either view, the list says what each waits on, with the blocker's repo (or its source

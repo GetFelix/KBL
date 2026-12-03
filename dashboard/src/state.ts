@@ -3,6 +3,7 @@
 // a link opens the same view for someone else.
 import type { BlockedRow, ItemRow, MainRow, ReviewLoad, Sources } from './fold.ts';
 import type { StageTime } from './metrics.ts';
+import type { WorkerRow } from './workers.ts';
 import { defaultGroup } from './group-by.ts';
 import { selectionFor, settleSelection, visible } from './list.ts';
 import { decodeView, encodeView, type Facet, type Filters, type Layout, type SavedView, setFilter, type View } from './views.ts';
@@ -67,6 +68,10 @@ export interface ViewState {
   mains?: MainRow[];
   /** The team's time in each stage over the last `BASELINE_DAYS`, which the board's ages and footer compare to. */
   stageTimes?: StageTime[];
+  /** The team's time waiting on a person per done item over the same window, for Home when signed out. */
+  waitOnPerson?: WaitOnPerson;
+  /** Every agent session the log recorded, from the same fold as `items`, for Home's fleet. */
+  workers?: WorkerRow[];
   /** What each source brought in and which repositories it cannot read, for the header chip. */
   sources?: Sources;
   /** What happened on the open item and its children, from the same fold as `items`. */
@@ -104,9 +109,16 @@ export interface ViewState {
 
 export type Density = 'comfortable' | 'compact';
 
+/** How long finished work waited on a person, as the fold's metrics measure it. */
+export interface WaitOnPerson {
+  n: number;
+  p50_ms: number | null;
+  p85_ms: number | null;
+}
+
 export type Action =
   | { type: 'connection'; connection: Connection }
-  | { type: 'items'; items: ItemRow[]; blocked: BlockedRow[]; overlaps: Overlaps; stories?: Stories; handoffs?: Handoffs; reviewLoad?: ReviewLoad; mains?: MainRow[]; stageTimes?: StageTime[]; sources?: Sources; questions?: ReadonlyMap<number, string>; waiting?: ReadonlyMap<string, Waiting>; activity?: Activities }
+  | { type: 'items'; items: ItemRow[]; blocked: BlockedRow[]; overlaps: Overlaps; stories?: Stories; handoffs?: Handoffs; reviewLoad?: ReviewLoad; mains?: MainRow[]; stageTimes?: StageTime[]; waitOnPerson?: WaitOnPerson; workers?: WorkerRow[]; sources?: Sources; questions?: ReadonlyMap<number, string>; waiting?: ReadonlyMap<string, Waiting>; activity?: Activities }
   | { type: 'kind'; kind: InboxKind | null }
   /** What happened on the open item, read when it opens or the log moves. */
   | { type: 'activity'; activity: Activities }
@@ -140,6 +152,9 @@ export type Action =
 /** The state with its selection moved off any row the groups hide. */
 const settled = (s: ViewState): ViewState => ({ ...s, selected: settleSelection(s) });
 
+/** Home lists nothing, so asking it to search, filter or lay out the list goes to All work. */
+const listing = (s: ViewState): ViewState => (s.view === 'home' ? { ...s, view: 'all' } : s);
+
 export function reduce(s: ViewState, a: Action): ViewState {
   switch (a.type) {
     case 'connection':
@@ -157,6 +172,8 @@ export function reduce(s: ViewState, a: Action): ViewState {
         reviewLoad: a.reviewLoad ?? s.reviewLoad,
         mains: a.mains ?? s.mains,
         stageTimes: a.stageTimes ?? s.stageTimes,
+        waitOnPerson: a.waitOnPerson ?? s.waitOnPerson,
+        workers: a.workers ?? s.workers,
         sources: a.sources ?? s.sources,
         questions: a.questions ?? s.questions,
         activity: a.activity ?? s.activity,
@@ -182,7 +199,7 @@ export function reduce(s: ViewState, a: Action): ViewState {
     case 'kind':
       return { ...s, kind: a.kind };
     case 'query':
-      return { ...s, query: a.query };
+      return a.query ? settled({ ...listing(s), query: a.query }) : { ...s, query: a.query };
     case 'select':
       return { ...s, selected: a.id };
     case 'open':
@@ -191,9 +208,9 @@ export function reduce(s: ViewState, a: Action): ViewState {
     case 'theme':
       return { ...s, theme: a.theme };
     case 'layout':
-      return settled({ ...s, layout: a.layout });
+      return settled({ ...listing(s), layout: a.layout });
     case 'filter':
-      return { ...s, filters: setFilter(s.filters, a.facet, a.value) };
+      return settled({ ...(a.value === null ? s : listing(s)), filters: setFilter(s.filters, a.facet, a.value) });
     case 'clearFilters':
       return { ...s, filters: {} };
     case 'group': {
@@ -249,9 +266,15 @@ export function createStore(initial: ViewState): Store {
 
 export type AddressState = Pick<ViewState, 'view' | 'query' | 'open' | 'layout' | 'filters' | 'group'>;
 
-/** Reads the view (`view`, `layout`, `q`, filters) and `item` from a query string. */
+/**
+ * Reads the view (`view`, `layout`, `q`, filters) and `item` from a query string. A link to an item from before Home
+ * was the bare address has no view, and still opens the item over All work.
+ */
 export function fromAddress(search: string): AddressState {
-  return { ...decodeView(search), open: new URLSearchParams(search).get('item') };
+  const q = new URLSearchParams(search);
+  const open = q.get('item');
+  const spec = decodeView(search);
+  return { ...spec, view: open && !q.get('view') ? 'all' : spec.view, open };
 }
 
 /** Writes the view into a query string, keeping every other parameter as it was. */
@@ -259,6 +282,8 @@ export function toAddress(search: string, s: AddressState): string {
   const q = new URLSearchParams(encodeView(search, s));
   if (s.open) q.set('item', s.open);
   else q.delete('item');
+  // A bare address with an item opens All work (see `fromAddress`), so Home names itself here.
+  if (s.open && s.view === 'home' && !q.has('view')) q.set('view', 'home');
   const out = q.toString();
   return out ? `?${out}` : '';
 }

@@ -136,6 +136,8 @@ async function open(query, { mode = 'live', theme = 'dark', width = 1280, height
   await page.eval(`document.fonts.ready.then(() => true)`);
 }
 const connected = 'room=kbl&token=t&gateway=ws://127.0.0.1:9/ws';
+// A bare address opens Home; the checks that read the work list ask for All work.
+const listed = `${connected}&view=all`;
 const live = `document.querySelector('.status')?.textContent.includes('Live')`;
 const focused = (sel) => page.eval(`document.activeElement?.matches(${JSON.stringify(sel)}) ?? false`);
 // With SHOT_MATRIX=1 every screenshot is taken light and dark at 1280 and 390 px wide, full page,
@@ -179,7 +181,20 @@ async function axe(name) {
 
 try {
   for (const theme of ['dark', 'light']) {
+    // Home is the landing view: the flow strip, the queue (signed out: the team's waits) and the agents now.
     await open(connected, { theme });
+    await page.waitFor(live);
+    await page.waitFor(`!!document.querySelector('.home .flow-seg')`);
+    check(await page.eval(`document.querySelector('.nav a[data-view=home]').getAttribute('aria-current') === 'page' && document.querySelector('.topbar h1').textContent === 'Home' && !document.querySelector('.list')`), `${theme}: a bare address opens Home, current in the sidebar`);
+    const segs = await page.eval(`[...document.querySelectorAll('.flow-seg')].map((a) => a.dataset.stage).join(' ')`);
+    check(segs === 'triage proposed ready held in_review needs_you blocked', `${theme}: the flow strip shows every stage in order (${segs})`);
+    check(await page.eval(`document.querySelectorAll('.flow-seg[data-binding]').length <= 1`), `${theme}: at most one stage is marked the slowest`);
+    check(await page.eval(`!!document.querySelector('.home-stats') && !!document.querySelector('.home-signin button')`), `${theme}: signed out, Home shows the team's waits and a Sign in button`);
+    check(await page.eval(`!!document.querySelector('.home-fleet h2')`), `${theme}: Home has the agents panel`);
+    await axe(`home ${theme}`);
+    await shoot(`home-${theme}`);
+
+    await open(listed, { theme });
     await page.waitFor(live);
     const line = await status();
     check(/^. ?Live, \d+ items( · [\w.:\[\]-]+)?$/.test(line), `${theme}: the fixture folds with nothing refused (${line})`);
@@ -238,7 +253,18 @@ try {
     await press(page, 'Escape');
   }
 
+  // A stage on the flow strip opens All work filtered to it; O comes back home.
   await open(connected);
+  await page.waitFor(`!!document.querySelector('.flow-seg[data-stage=in_review]')`);
+  await page.eval(`document.querySelector('.flow-seg[data-stage=in_review]').click(); true`);
+  await page.waitFor(`location.search.includes('stage=in_review')`);
+  check(await page.eval(`!!document.querySelector('.list') && [...document.querySelectorAll('.filters .filter select')].some((s) => s.dataset.facet === 'stage' && s.value === 'in_review')`), 'a flow stage opens All work filtered to that stage');
+  await page.eval(`document.activeElement?.blur(); true`);
+  await press(page, 'o');
+  await page.waitFor(`!!document.querySelector('.home') && !location.search.includes('stage=')`);
+  check(true, 'O goes back to Home');
+
+  await open(listed);
   await page.waitFor(live);
   await press(page, 'j');
   await press(page, 'j');
@@ -287,7 +313,7 @@ try {
   check(await page.eval(`document.querySelectorAll('.row').length > 0`), 'Esc clears the search');
 
   // Board: V switches, j/k move in a column, l/h across, Enter opens; one Tab stop per column.
-  await open(connected);
+  await open(listed);
   await page.waitFor(live);
   await press(page, 'j');
   await press(page, 'v');
@@ -405,12 +431,12 @@ try {
   await page.eval(`[...document.querySelectorAll('.filter-bar button')].find((b) => b.textContent.startsWith('Child cards')).click(); true`);
   await page.waitFor(`!document.querySelector('.card[data-id=rev-2300]')`);
   check(await page.eval(`(() => { const a = document.querySelector('.nav a[data-view=all]'); const sub = a.querySelector('.sub-count'); return !!sub && /^\\+\\d+$/.test(sub.textContent) && sub.title.includes('sub-task'); })()`), 'with Child cards off the All work count shows the sub-tasks beside it');
-  await open(connected);
+  await open(listed);
   await page.waitFor(live);
   check(await page.eval(`!document.querySelector('.row[data-id=rev-2300]') && !!document.querySelector('.row[data-id=gh-2300] ~ .child-strip, li:has(.row[data-id=gh-2300]) .child-strip')`), 'the list nests children under their root too');
 
   // A filter that takes the focused row away hands the focus to the next row still shown.
-  await open(connected);
+  await open(listed);
   await page.waitFor(live);
   await page.eval(`document.querySelector('.row[data-id=gh-2204]').focus(); true`);
   await press(page, 'k', MOD);
@@ -426,18 +452,18 @@ try {
     await axe(`board ${theme} ${density}`);
     await shoot(`board-${theme}-${density}`);
   }
-  await open(connected, { storage: { 'kbl.dashboard.density': 'compact' } });
+  await open(listed, { storage: { 'kbl.dashboard.density': 'compact' } });
   await page.waitFor(live);
   await axe('list compact');
   await shoot('list-dark-compact');
 
   // Filters: a select per recorded facet, a summary, Clear filters, and palette commands.
-  await open(connected);
+  await open(listed);
   await page.waitFor(live);
   const offered = await page.eval(`[...document.querySelectorAll('.filters .filter select')].map((s) => s.dataset.facet).join(' ')`);
-  check(offered === 'source tier repo', `filters offer the recorded facets (${offered})`);
+  check(offered === 'source tier repo stage', `filters offer the recorded facets (${offered})`);
   const shownValues = await page.eval(`[...document.querySelectorAll('.filters .filter select')].map((s) => s.selectedOptions[0]?.textContent ?? '').join(',')`);
-  check(shownValues === 'Any,Any,Any', `every filter with no value shows Any, not a blank (${shownValues})`);
+  check(shownValues === 'Any,Any,Any,Any', `every filter with no value shows Any, not a blank (${shownValues})`);
   await press(page, 'f');
   check(await focused('#filter-source'), 'F focuses the first filter');
   await page.eval(`(() => { const s = document.querySelector('#filter-repo'); s.value = 'GetFelix/felix'; s.dispatchEvent(new Event('change')); return true; })()`);
@@ -483,9 +509,9 @@ try {
   await press(page, 'Enter');
   await page.waitFor(`document.querySelector('.saved-row a')?.textContent === 'Urgent GitHub'`);
   check(await focused('.saved-row button[aria-label="Edit view Urgent GitHub"]'), 'Edit renames a view and the focus is back on its Edit button');
-  await page.eval(`document.querySelector('.nav a').click(); true`);
+  await page.eval(`document.querySelector('.nav a[data-view=all]').click(); true`);
   await page.waitFor(`document.querySelectorAll('.row').length === 17`);
-  check(await page.eval(`document.querySelector('.nav a').getAttribute('aria-current') === 'page' && !document.querySelector('.saved-row a').hasAttribute('aria-current')`), 'All work resets the view');
+  check(await page.eval(`document.querySelector('.nav a[data-view=all]').getAttribute('aria-current') === 'page' && !document.querySelector('.saved-row a').hasAttribute('aria-current')`), 'All work resets the view');
   await page.eval(`document.querySelector('.saved-row a').click(); true`);
   await page.waitFor(`document.querySelectorAll('.card').length === 6`);
   check(true, 'a saved view opens from the sidebar');
@@ -494,7 +520,7 @@ try {
   await page.waitFor(`!document.querySelector('.saved-row a')`);
   check((await page.eval(`localStorage.getItem('kbl.dashboard.views')`)) === '[]', 'Delete removes the view from the sidebar and storage');
   check(await page.eval(`document.activeElement?.textContent === 'Save view'`), 'deleting the last view leaves the focus on Save view');
-  await open(connected, { storage: { 'kbl.dashboard.views': '[{"name":"Tier 1","search":"tier=1"},{"name":"Tier 2","search":"tier=2"}]' } });
+  await open(listed, { storage: { 'kbl.dashboard.views': '[{"name":"Tier 1","search":"tier=1"},{"name":"Tier 2","search":"tier=2"}]' } });
   await page.waitFor(live);
   // Another tab adds a view: this one shows it, and its own next write keeps it.
   await page.eval(`(() => { const v = '[{"name":"Tier 1","search":"tier=1"},{"name":"Tier 2","search":"tier=2"},{"name":"Other tab","search":"source=jira"}]'; localStorage.setItem('kbl.dashboard.views', v); dispatchEvent(new StorageEvent('storage', { key: 'kbl.dashboard.views', newValue: v })); return true; })()`);
@@ -505,15 +531,15 @@ try {
   await page.waitFor(`document.querySelectorAll('.saved-row').length === 2`);
   check(await focused('.saved-row a') && (await page.eval(`document.activeElement.textContent`)) === 'Tier 2', 'deleting a view moves the focus to the next saved view');
   check(JSON.parse(await page.eval(`localStorage.getItem('kbl.dashboard.views')`)).map((v) => v.name).join(',') === 'Tier 2,Other tab', 'a write keeps the view the other tab saved');
-  await open(connected, { storage: { 'kbl.dashboard.views': '[{"name":"Tier 2","search":"tier=2"}]' } });
+  await open(listed, { storage: { 'kbl.dashboard.views': '[{"name":"Tier 2","search":"tier=2"}]' } });
   await page.waitFor(live);
   check((await page.eval(`document.querySelector('.saved-row a')?.textContent`)) === 'Tier 2', 'saved views come back on the next visit');
-  await open(connected, { storage: { 'kbl.dashboard.views': '[{"name":"Old board","search":"view=board&tier=1"}]' } });
+  await open(listed, { storage: { 'kbl.dashboard.views': '[{"name":"Old board","search":"view=board&tier=1"}]' } });
   await page.waitFor(live);
   await page.eval(`document.querySelector('.saved-row a').click(); true`);
   await page.waitFor(`location.search.includes('layout=board')`);
   check(await page.eval(`!!document.querySelector('.board .column') && document.querySelector('.saved-row a').getAttribute('aria-current') === 'page'`), 'a stored legacy view opens the board and is current in the sidebar');
-  await open(connected, { storage: { 'kbl.dashboard.views': 'not json' } });
+  await open(listed, { storage: { 'kbl.dashboard.views': 'not json' } });
   await page.waitFor(live);
   check(await page.eval(`!!document.querySelector('.nav-empty')`), 'unreadable storage leaves the sidebar empty, not broken');
   // The Blocked view: reached from the palette, left from the sidebar.
@@ -550,7 +576,7 @@ try {
   check(await page.eval(`document.querySelector('.panel .row-id').textContent === 'gw-31'`), 'a blocker link opens that blocker in the panel');
   await press(page, 'Escape');
   await page.eval(`document.querySelector('.nav a[data-view=all]').click()`);
-  await page.waitFor(`!location.search.includes('view=')`);
+  await page.waitFor(`location.search.includes('view=all') && !location.search.includes('item=')`);
   check((await page.eval(`document.querySelectorAll('.row').length`)) > 2, 'the sidebar goes back to all work');
 
   // Blocked composes with filters and the board; the palette keeps the filters, and cards say what they wait on.
@@ -740,7 +766,7 @@ try {
   await shoot('unreachable-dark');
 
   // The same sub-task rows in the list.
-  await open(connected);
+  await open(listed);
   await page.waitFor(live);
   await page.eval(`document.querySelector('[data-chip=gh-2300]').click(); true`);
   await page.waitFor(`!document.querySelector('#children-gh-2300').hidden`);
@@ -769,7 +795,7 @@ try {
   await shoot('board-panel-dark');
   clean();
 
-  await open(connected, { width: 390, height: 844 });
+  await open(listed, { width: 390, height: 844 });
   await page.waitFor(live);
   const phoneFilters = await page.eval(`JSON.stringify((() => { const t = document.querySelector('.filter-toggle'); return { toggle: getComputedStyle(t).display, expanded: t.getAttribute('aria-expanded'), filters: getComputedStyle(document.querySelector('.filters')).display, save: document.querySelector('.save-view').getClientRects().length, rowTop: Math.round(document.querySelector('.row').getBoundingClientRect().top) }; })())`);
   const pf = JSON.parse(phoneFilters);
@@ -1256,7 +1282,7 @@ try {
 
   // Performance budget: a log of ITEMS items (check/budget.mjs). The fold time is the page's own, from the
   // wasm; the first useful paint is the first list row on screen. Numbers go in the log so a budget is set from them.
-  await open(`${connected}`, { log: bigLog(ITEMS), pageSize: 500 });
+  await open(listed, { log: bigLog(ITEMS), pageSize: 500 });
   await page.eval(`(() => {
     window.__firstRow = null;
     const mark = () => { if (!document.querySelector('.row')) return false; window.__firstRow = performance.now(); return true; };

@@ -26,10 +26,11 @@ const items: ItemRow[] = [
 
 test('facets offer only recorded values, with counts, and leave out facets nobody recorded', () => {
   const f = facets(items);
-  assert.deepEqual(f.map((x) => x.facet), ['source', 'tier', 'repo']);
+  assert.deepEqual(f.map((x) => x.facet), ['source', 'tier', 'repo', 'stage']);
   assert.deepEqual(f[0].values, [['github', 2], ['jira', 1]]);
   assert.deepEqual(f[1].values, [['1', 1], ['2', 1]]);
-  assert.deepEqual(facets([items[3]]), []);
+  assert.deepEqual(facets([items[3]]).map((x) => x.facet), ['stage'], 'every item has a stage');
+  assert.deepEqual(facets([{ ...items[3], stage: '' }]), []);
 });
 
 test('filters match recorded values only, and combine', () => {
@@ -39,6 +40,7 @@ test('filters match recorded values only, and combine', () => {
   assert.deepEqual(applyFilters(items, { repo: 'GetFelix/KBL', tier: '1' }), [], 'an item without a value never matches it');
   const f = setFilter(setFilter({}, 'tier', '1'), 'source', 'github');
   assert.equal(summary(f), 'Source github, Tier 1');
+  assert.equal(summary({ stage: 'in_review' }), 'Stage In review', 'a stage reads by its name');
   assert.equal(activeCount(f), 2);
   assert.deepEqual(setFilter(f, 'tier', null), { source: 'github' });
 });
@@ -48,7 +50,12 @@ test('the view round-trips through the address and keeps other parameters', () =
   const search = encodeView('room=kbl&gateway=wss%3A%2F%2Fg&item=a', v);
   assert.deepEqual(decodeView(search), v);
   assert.ok(search.includes('room=kbl') && search.includes('item=a'));
-  assert.equal(encodeView('view=blocked&layout=board&q=x&tier=1', { view: 'all', layout: 'list', query: '', filters: {} }), '', 'defaults leave nothing behind');
+  assert.equal(encodeView('view=blocked&layout=board&q=x&tier=1', { view: 'home', layout: 'list', query: '', filters: {} }), '', 'defaults leave nothing behind');
+  assert.equal(encodeView('', { view: 'all', layout: 'list', query: '', filters: {} }), 'view=all', 'plain All work names itself, since bare is Home');
+  assert.equal(encodeView('', { view: 'all', layout: 'list', query: '', filters: { stage: 'ready' } }), 'stage=ready', 'a filter already says All work');
+  assert.equal(encodeView('', { view: 'home', layout: 'board', query: '', filters: { stage: 'in_review' } }), '', 'Home reads no list parameters, so it is always the bare address');
+  assert.equal(decodeView('').view, 'home');
+  assert.equal(decodeView('view=home&layout=board').view, 'home');
   assert.equal(decodeView('layout=grid').layout, 'list');
   assert.equal(decodeView('view=grid').view, 'all');
   assert.ok(sameView(decodeView('tier=1&q=x'), decodeView('q=x&tier=1')));

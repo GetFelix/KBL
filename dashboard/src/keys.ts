@@ -28,6 +28,7 @@ export type CommandId =
   | 'density'
   | 'children'
   | 'theme'
+  | 'view-home'
   | 'view-all'
   | 'view-inbox'
   | 'view-blocked'
@@ -69,6 +70,7 @@ export const COMMANDS: readonly Command[] = [
   { id: 'workers', label: 'Show supervisors and their workers', group: 'View', keys: [] },
   { id: 'metrics', label: 'Show metrics', group: 'View', keys: [] },
   { id: 'prices', label: 'Models and prices', group: 'View', keys: [] },
+  { id: 'view-home', label: 'Go home: the flow, your queue and the agents working', group: 'View', keys: ['O'] },
   { id: 'view-all', label: 'Show all work', group: 'View', keys: [] },
   { id: 'view-inbox', label: 'Show what needs you', group: 'View', keys: [] },
   { id: 'view-blocked', label: 'Show blocked work', group: 'View', keys: [] },
