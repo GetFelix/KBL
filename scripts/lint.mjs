@@ -41,17 +41,9 @@ for (const f of ['README.md', 'CONTRIBUTING.md', ...readdirSync(join(root, 'docs
   }
 }
 
-// The image and the chart serve the dashboard under one Content-Security-Policy; only the
-// gateway list differs.
-{
-  const policy = (file, gateways) => {
-    const found = readFileSync(join(root, file), 'utf8').match(/add_header Content-Security-Policy "([^"]*(?:"[^"]*"[^"]*)*?)" always;/)?.[1];
-    if (!found) failures.push(`${file}: no Content-Security-Policy`);
-    return found?.replace(gateways, 'GATEWAYS');
-  };
-  const image = policy('dashboard/nginx.conf.template', '${KBL_GATEWAY_ORIGINS}');
-  const chart = policy('deploy/helm/kbl/templates/dashboard.yaml', '{{ join " " .Values.dashboard.gatewayOrigins }}');
-  if (image && chart && image !== chart) failures.push('the dashboard\'s Content-Security-Policy differs between dashboard/nginx.conf.template and the chart');
+// The image and the chart both serve the dashboard under the policy kbl-csp.sh writes.
+for (const f of ['dashboard/nginx.conf.template', 'deploy/helm/kbl/templates/dashboard.yaml']) {
+  if (!readFileSync(join(root, f), 'utf8').includes('include /tmp/kbl-csp.conf;')) failures.push(`${f}: does not include the Content-Security-Policy (/tmp/kbl-csp.conf)`);
 }
 
 if (failures.length) { failures.forEach((f) => console.error('FAIL', f)); process.exit(1); }

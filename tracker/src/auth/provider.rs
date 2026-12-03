@@ -31,6 +31,22 @@ struct Meta {
     jwks: Url,
 }
 
+/// Why a sign-in failed at the IdP, split by whether the code was spent: a
+/// state may be given back only when its code never was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Failed {
+    /// The IdP refused the code, or was never asked to trade it.
+    Untraded,
+    /// The IdP traded the code, or may have, and then this went wrong.
+    Traded(Fail),
+}
+
+impl From<Fail> for Failed {
+    fn from(f: Fail) -> Self {
+        Failed::Traded(f)
+    }
+}
+
 pub(crate) struct Provider {
     pub(crate) s: ProviderSettings,
     http: reqwest::Client,
@@ -96,7 +112,7 @@ impl Provider {
         verifier: &str,
         redirect_uri: &str,
         nonce: &str,
-    ) -> Result<String, Fail> {
+    ) -> Result<String, Failed> {
         let email = match self.s.kind {
             Kind::Oidc => {
                 self.oidc_email(now, code, verifier, redirect_uri, nonce)
@@ -106,14 +122,14 @@ impl Provider {
         };
         let email = email.trim().to_ascii_lowercase();
         let Some((local, domain)) = email.rsplit_once('@') else {
-            return Err(Fail::Unverified);
+            return Err(Fail::Unverified.into());
         };
         if local.is_empty() || domain.is_empty() {
-            return Err(Fail::Unverified);
+            return Err(Fail::Unverified.into());
         }
         if !self.s.allowed_domains.is_empty() && !self.s.allowed_domains.iter().any(|d| d == domain)
         {
-            return Err(Fail::Domain);
+            return Err(Fail::Domain.into());
         }
         Ok(email)
     }
@@ -125,10 +141,10 @@ impl Provider {
         verifier: &str,
         redirect_uri: &str,
         nonce: &str,
-    ) -> Result<String, Fail> {
-        let meta = self.meta(now).await?;
+    ) -> Result<String, Failed> {
+        let meta = self.meta(now).await.map_err(|_| Failed::Untraded)?;
         let answer = self
-            .post_form(
+            .trade(
                 meta.token.clone(),
                 &[
                     ("grant_type", "authorization_code"),
@@ -149,7 +165,7 @@ impl Provider {
         if !parts.signed_by(&jwks) {
             jwks = self.jwks(now, &meta, true).await?;
             if !parts.signed_by(&jwks) {
-                return Err(Fail::Token);
+                return Err(Fail::Token.into());
             }
         }
         let claims = &parts.claims;
@@ -165,7 +181,7 @@ impl Provider {
                 _ => false,
             };
             if !verified {
-                return Err(Fail::Unverified);
+                return Err(Fail::Unverified.into());
             }
         }
         Ok(email.to_owned())
@@ -207,11 +223,11 @@ impl Provider {
         code: &str,
         verifier: &str,
         redirect_uri: &str,
-    ) -> Result<String, Fail> {
+    ) -> Result<String, Failed> {
         let token_url = Url::parse(&format!("{}/login/oauth/access_token", self.s.issuer))
-            .map_err(|_| Fail::Idp)?;
+            .map_err(|_| Failed::Untraded)?;
         let answer = self
-            .post_form(
+            .trade(
                 self.back(token_url),
                 &[
                     ("client_id", &self.s.client_id),
@@ -222,10 +238,12 @@ impl Provider {
                 ],
             )
             .await?;
+        // GitHub refuses a code with a 200 and an `error`, such as
+        // `bad_verification_code` for one already used.
         let access = answer
             .get("access_token")
             .and_then(Value::as_str)
-            .ok_or(Fail::Idp)?;
+            .ok_or(Failed::Untraded)?;
         let url = Url::parse(&format!("{}/user/emails", self.s.api_url)).map_err(|_| Fail::Idp)?;
         let res = self
             .http
@@ -243,16 +261,18 @@ impl Provider {
             .find(|e| e.get("primary").and_then(Value::as_bool) == Some(true))
             .ok_or(Fail::Unverified)?;
         if primary.get("verified").and_then(Value::as_bool) != Some(true) {
-            return Err(Fail::Unverified);
+            return Err(Fail::Unverified.into());
         }
-        primary
+        Ok(primary
             .get("email")
             .and_then(Value::as_str)
             .map(str::to_owned)
-            .ok_or(Fail::Unverified)
+            .ok_or(Fail::Unverified)?)
     }
 
-    async fn post_form(&self, url: Url, form: &[(&str, &str)]) -> Result<Value, Fail> {
+    /// Posts the code to the token endpoint. An error status is a refusal;
+    /// a lost answer may have traded the code, so it counts as traded.
+    async fn trade(&self, url: Url, form: &[(&str, &str)]) -> Result<Value, Failed> {
         let res = self
             .http
             .post(url)
@@ -262,9 +282,9 @@ impl Provider {
             .await
             .map_err(|_| Fail::Idp)?;
         if !res.status().is_success() {
-            return Err(Fail::Idp);
+            return Err(Failed::Untraded);
         }
-        read_json(res).await
+        Ok(read_json(res).await?)
     }
 
     async fn meta(&self, now: u64) -> Result<Arc<Meta>, Fail> {

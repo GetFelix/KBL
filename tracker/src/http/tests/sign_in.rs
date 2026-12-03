@@ -23,11 +23,16 @@ struct Idp {
     keys: Keys,
     codes: StdMutex<HashMap<String, Grant>>,
     emails: StdMutex<Value>,
+    /// Codes posted to the token endpoint, and how long it takes to answer.
+    trades: AtomicU64,
+    token_delay_ms: AtomicU64,
 }
 
 struct Grant {
     /// Signed with a key the IdP's JWKS does not have.
     forged: bool,
+    /// Traded, but answered without an ID token.
+    bare: bool,
     challenge: String,
     redirect_uri: String,
     claims: Value,
@@ -63,6 +68,8 @@ async fn serve_idp() -> Arc<Idp> {
         keys: Keys::from_pems(&Keys::generate_pem().unwrap(), &[]).unwrap(),
         codes: StdMutex::new(HashMap::new()),
         emails: StdMutex::new(json!([])),
+        trades: AtomicU64::new(0),
+        token_delay_ms: AtomicU64::new(0),
     });
     let (a, b, c, d) = (idp.clone(), idp.clone(), idp.clone(), idp.clone());
     let app = Router::new()
@@ -90,7 +97,11 @@ async fn serve_idp() -> Arc<Idp> {
             post(move |RawForm(body): RawForm| {
                 let idp = b.clone();
                 async move {
+                    idp.trades.fetch_add(1, Ordering::SeqCst);
+                    let delay = idp.token_delay_ms.load(Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
                     match redeem(&idp, &form(&body)) {
+                        Some(g) if g.bare => Json(json!({ "access_token": "at" })).into_response(),
                         Some(g) => {
                             let token = if g.forged {
                                 let other = Keys::from_pems(&Keys::generate_pem().unwrap(), &[]).unwrap();
@@ -269,6 +280,7 @@ fn approve(r: &Rig, login: &Login, code: &str, claims: Value) {
         code.to_owned(),
         Grant {
             forged: false,
+            bare: false,
             challenge: login.q("code_challenge").to_owned(),
             redirect_uri: login.q("redirect_uri").to_owned(),
             claims: all,
@@ -631,6 +643,85 @@ async fn login_starts_keep_nothing_on_the_tracker_and_are_never_refused() {
         .fetch_add(crate::auth::PENDING_SECS + 1, Ordering::SeqCst);
     sign_in(&r, json!({})).await;
     assert_eq!(r.sign_in.held(), 1);
+}
+
+#[tokio::test]
+async fn of_two_callbacks_at_once_with_one_login_only_one_reaches_the_idp() {
+    let r = rig().await;
+    let login = start(&r, "fake", "/").await;
+    approve(&r, &login, "code-1", json!({}));
+    r.idp.token_delay_ms.store(200, Ordering::SeqCst);
+    let (a, b) = tokio::join!(
+        callback(&r, "fake", "code-1", login.q("state"), Some(&login.binding)),
+        callback(&r, "fake", "code-1", login.q("state"), Some(&login.binding)),
+    );
+    assert_eq!(r.idp.trades.load(Ordering::SeqCst), 1);
+    let mut errors = [error_of(&a), error_of(&b)];
+    errors.sort();
+    assert_eq!(errors, ["".to_owned(), "state".to_owned()]);
+    assert_eq!(
+        [&a, &b]
+            .iter()
+            .filter(|res| set_cookie(res, "kbl_refresh").is_some())
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_state_stays_spent_when_sign_in_fails_after_the_trade() {
+    let r = rig().await;
+    // No ID token in the answer, and one signed by a key the IdP does not
+    // publish: both fail after the IdP traded the code.
+    for (spoil, why) in [("bare", "idp"), ("forged", "token")] {
+        let login = start(&r, "fake", "/").await;
+        approve(&r, &login, "code-1", json!({}));
+        {
+            let mut codes = r.idp.codes.lock().unwrap();
+            let grant = codes.get_mut("code-1").unwrap();
+            grant.bare = spoil == "bare";
+            grant.forged = spoil == "forged";
+        }
+        let res = callback(&r, "fake", "code-1", login.q("state"), Some(&login.binding)).await;
+        assert_eq!(error_of(&res), why, "{spoil}");
+        // A good code for the same login is refused before it reaches the IdP.
+        approve(&r, &login, "code-2", json!({}));
+        let trades = r.idp.trades.load(Ordering::SeqCst);
+        let res = callback(&r, "fake", "code-2", login.q("state"), Some(&login.binding)).await;
+        assert_eq!(error_of(&res), "state", "{spoil}");
+        assert_eq!(r.idp.trades.load(Ordering::SeqCst), trades, "{spoil}");
+    }
+}
+
+#[tokio::test]
+async fn a_code_the_idp_refuses_gives_the_state_back() {
+    let r = rig().await;
+    let login = start(&r, "fake", "/items").await;
+    let res = callback(
+        &r,
+        "fake",
+        "made-up",
+        login.q("state"),
+        Some(&login.binding),
+    )
+    .await;
+    assert_eq!(error_of(&res), "idp");
+    assert_eq!(r.sign_in.held(), 0);
+    // A cancel claims nothing either.
+    let res = raw(
+        &r.app,
+        Request::get(format!(
+            "/v1/auth/callback/fake?state={}&error=access_denied",
+            login.q("state")
+        ))
+        .header(header::COOKIE, &login.binding),
+    )
+    .await;
+    assert_eq!(error_of(&res), "cancelled");
+    assert_eq!(r.sign_in.held(), 0);
+    approve(&r, &login, "code-1", json!({}));
+    let res = callback(&r, "fake", "code-1", login.q("state"), Some(&login.binding)).await;
+    assert_eq!(location(&res), "/items");
 }
 
 #[tokio::test]

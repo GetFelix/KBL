@@ -8,10 +8,8 @@ server {
   # tracker's name is looked up again after it restarts with a new address.
   resolver ${NGINX_LOCAL_RESOLVERS} valid=5s;
 
-  # The page loads only its own files, Google Fonts and the wasm fold, and
-  # talks only to its own origin and the gateways in KBL_GATEWAY_ORIGINS.
-  # Keep in step with deploy/helm/kbl/templates/dashboard.yaml (scripts/lint.mjs).
-  add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' ${KBL_GATEWAY_ORIGINS}; frame-ancestors 'none'; base-uri 'none'; object-src 'none'" always;
+  # The Content-Security-Policy, written at start by kbl-csp.sh.
+  include /tmp/kbl-csp.conf;
 
   location /v1/ {
     set $tracker http://tracker:8790;

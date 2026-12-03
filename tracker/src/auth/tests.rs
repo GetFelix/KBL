@@ -205,3 +205,19 @@ async fn a_failed_discovery_is_remembered_for_a_while() {
     assert_eq!(start(1000 + provider::FAILED_SECS).await, Err(Fail::Idp));
     assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn the_used_set_is_capped_and_never_refuses_a_fresh_state() {
+    let sign_in = SignIn::new(settings(base()).unwrap()).unwrap();
+    let until = sign_in.now() + PENDING_SECS;
+    for i in 0..MAX_USED + 10 {
+        let at = until + u64::try_from(i).unwrap();
+        sign_in.claim(&format!("s{i}"), at).unwrap();
+    }
+    assert_eq!(sign_in.held(), MAX_USED);
+    // The ones closest to expiry went; the newest are still refused.
+    sign_in.claim("s0", until).unwrap();
+    let last = format!("s{}", MAX_USED + 9);
+    assert_eq!(sign_in.claim(&last, until), Err(Fail::State));
+    assert_eq!(sign_in.held(), MAX_USED);
+}

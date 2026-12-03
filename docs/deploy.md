@@ -126,11 +126,17 @@ example), expose it over TLS, and open the dashboard with its address:
 `?gateway=wss://<gateway>/ws&room=...&token=<ID token>`. The dashboard's own
 nginx forwards `/v1` to the tracker.
 
-The page connects only to the gateways its Content-Security-Policy allows. Set
-`dashboard.gatewayOrigins` to the gateway's origin, for example
-`[wss://gateway.example.com]`; left empty, the page cannot reach any gateway.
-Running the image on its own, set `KBL_GATEWAY_ORIGINS` (space separated) the
-same way. The policy also stops the page being framed and allows scripts,
+The page connects only to the gateways its Content-Security-Policy allows.
+With sign-in, that is the gateway in `sign-in.json`: the chart gives the
+dashboard that one file from the sign-in Secret, not the keys, and the image
+reads `gateway.url` from it at start. View links that name another gateway
+need it listed in `dashboard.gatewayOrigins`, as origins such as
+`[wss://views.example.com]`. Without sign-in and with no list, the page may
+connect to any `wss:` gateway. Running the image
+on its own, set `KBL_GATEWAY_ORIGINS` (space separated) and mount the file at
+`/run/kbl/sign-in.json` or name it in `KBL_SIGN_IN_FILE`. A value that is not
+a `ws`, `wss`, `http` or `https` origin fails the chart's render and stops the
+container. The policy also stops the page being framed and allows scripts,
 styles and fonts only from the page's own origin and Google Fonts.
 
 The page sends the ID token only to the gateway its own link named. A link with
