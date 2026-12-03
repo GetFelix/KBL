@@ -1,1 +1,0 @@
-The Helm chart's example Entra ID provider now sets `"email_verified_claim": "xms_edov"`. Without it the tracker looked for `email_verified`, which Entra never sends, so every sign-in through the example failed.
