@@ -84,7 +84,7 @@ pub(crate) struct Report {
 }
 
 impl Report {
-    fn finish(mut self) -> Self {
+    pub(crate) fn finish(mut self) -> Self {
         self.ok = !self.findings.iter().any(|f| f.level == Level::Error);
         self
     }
@@ -180,15 +180,23 @@ async fn report_for(path: &Path) -> Report {
             source_name(&cfg)
         ),
     ));
-    report
-        .findings
-        .extend(static_findings(&cfg, &|n| std::env::var(n).ok()));
-
     let budget = Budget::new(
         Vendor::named(source_name(&cfg)),
         cfg.budget_per_hour,
         cfg.budget_share,
     );
+    report_of(&cfg, &budget, report).await
+}
+
+/// Adds the static findings, the vendor checks and the dry run of `cfg` to
+/// `report`, spending `budget`. A worker running a check the tracker queued
+/// passes its own budget, so the check spends from the same pool.
+pub(crate) async fn report_of(cfg: &Config, budget: &Arc<Budget>, mut report: Report) -> Report {
+    let cfg = cfg.clone();
+    let budget = budget.clone();
+    report
+        .findings
+        .extend(static_findings(&cfg, &|n| std::env::var(n).ok()));
     let tracker = match std::env::var(&cfg.tracker.token_env) {
         Ok(token) if !token.is_empty() => Http::new(&cfg.tracker.url, token).ok(),
         _ => None,

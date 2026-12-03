@@ -30,6 +30,8 @@ use super::{App, Caller, bearer, denied, refused};
 use crate::felix::Broker;
 use crate::org::Org;
 
+pub(super) mod checks;
+
 /// How long a file-managed worker's config call keeps its team from being
 /// made tracker-managed. Past it the worker is taken to be gone.
 pub(super) const FILE_MANAGED_HOLD: Duration = Duration::from_secs(3600);
@@ -83,6 +85,18 @@ pub(super) async fn route<B: Broker>(
         ("sources", None, Method::POST) => connect(&app, team, req).await,
         ("sources", Some(verb @ ("pause" | "resume" | "remove")), Method::POST) => {
             bulk(&app, team, verb, req).await
+        }
+        ("sources", Some(tail), Method::POST) if tail.ends_with("/check") => {
+            let source = tail.strip_suffix("/check").unwrap_or(tail);
+            checks::ask(&app, team, &decode(source), req).await
+        }
+        ("sources", Some(tail), Method::GET) if tail.contains("/check/") => {
+            match tail.rsplit_once("/check/") {
+                Some((source, id)) if !id.contains('/') => {
+                    checks::read(&app, team, &decode(source), id, req.headers()).await
+                }
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
         }
         ("sources", Some(tail), Method::PUT) => match tail.strip_suffix("/rules") {
             Some(source) => set_rules(&app, team, &decode(source), req).await,

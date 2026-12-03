@@ -322,6 +322,14 @@ Entra client secret, a GitLab token), and only if `allowed_secrets` lists the
 name; otherwise it refuses the whole config and keeps the last good one. With
 `none` it uses the credential in its own file.
 
+A team admin can ask for a check of a source from the dashboard, with its saved
+rules or a draft. The config route hands it to the worker holding the source
+(or, for a paused one, to the worker that would), which runs `kbl-ingest
+check`'s checks and dry run for those rules behind the same read-only
+transport, apart from its poll loop, and writes the report back with
+`PUT /v1/ingest/checks/{id}`. A report holds the findings and, per rule, up to
+10 of the issues it would import with the totals.
+
 A worker whose file still has `rules` says so on each config call. The tracker
 answers it `409` with `config_conflict` once its team has connected sources,
 and the worker polls nothing until the rules are taken out of the file.

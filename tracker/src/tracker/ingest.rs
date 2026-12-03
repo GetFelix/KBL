@@ -582,6 +582,32 @@ impl<B: Broker> Tracker<B> {
         }
     }
 
+    /// The team's source checks and the version to write them back at.
+    pub(crate) async fn source_checks<T: serde::de::DeserializeOwned>(
+        &self,
+    ) -> Result<Option<(T, u64)>, Error> {
+        match self.0.broker.source_checks_get().await {
+            Ok(Some((bytes, version))) => serde_json::from_slice(&bytes)
+                .map(|m| Some((m, version)))
+                .map_err(|e| Error::Felix(anyhow::anyhow!("the source checks are not JSON: {e}"))),
+            Ok(None) => Ok(None),
+            Err(e) => Err(Error::Felix(e)),
+        }
+    }
+
+    /// Writes the team's source checks if nobody wrote them since `version`.
+    pub(crate) async fn put_source_checks<T: serde::Serialize>(
+        &self,
+        checks: &T,
+        version: Option<u64>,
+    ) -> Result<bool, Error> {
+        let bytes = serde_json::to_vec(checks).map_err(|_| refused("invalid"))?;
+        match self.0.broker.source_checks_put(bytes, version).await {
+            Ok(put) => Ok(put.is_some()),
+            Err(e) => Err(Error::Felix(e)),
+        }
+    }
+
     pub(crate) async fn ingest_state(&self, source: &str) -> Result<Value, Error> {
         let name = state_name(source)?;
         match self.0.broker.cursor_get(&name).await {

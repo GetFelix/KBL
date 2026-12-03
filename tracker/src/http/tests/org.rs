@@ -17,8 +17,11 @@ mod sources;
 /// A tracker with teams on: `default` adopted, `tok-ops` its org admin and
 /// `tok-w1` an agent of `default`. Each team gets its own Felix, made on its
 /// first start and kept, so a test can break one team's.
+#[derive(Clone)]
 struct OrgApp {
     app: Router,
+    /// The lease view the router keeps, to move its clock in a test.
+    leases: Arc<crate::http::ingest::leases::Groups>,
     teams: Arc<Teams<Quiet>>,
     org: Quiet,
     brokers: Arc<StdMutex<HashMap<String, Quiet>>>,
@@ -87,8 +90,10 @@ async fn org_app() -> OrgApp {
         )
         .unwrap(),
     );
+    let leases = Arc::<crate::http::ingest::leases::Groups>::default();
     OrgApp {
-        app: router(teams.clone()),
+        app: router_with(teams.clone(), leases.clone()),
+        leases,
         teams,
         org: org_broker,
         brokers,
@@ -1242,12 +1247,7 @@ async fn a_held_config_poll_answers_on_change_or_at_the_wait() {
     );
     // Another team's record does not answer the poll.
     let held = {
-        let o2 = OrgApp {
-            app: o.app.clone(),
-            teams: o.teams.clone(),
-            org: o.org.clone(),
-            brokers: o.brokers.clone(),
-        };
+        let o2 = o.clone();
         let etag = etag.clone();
         tokio::spawn(async move { config(&o2, "group=g1&wait=30", Some(&etag)).await })
     };

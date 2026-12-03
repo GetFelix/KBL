@@ -13,6 +13,7 @@ mod jira;
 mod lease;
 mod managed;
 mod metrics;
+mod queued;
 mod rules;
 mod source;
 mod state;
@@ -157,6 +158,10 @@ async fn serve() -> Result<()> {
     let managed = cfg
         .tracker_managed()
         .then(|| managed::Managed::new(cfg.clone()));
+    if let Some(m) = &managed {
+        let http = tracker_api::Http::new(&cfg.tracker.url, token.clone())?;
+        tokio::spawn(queued::task(m.clone(), http, budget.clone()));
+    }
     let leasing = match cfg.tracker.group.clone() {
         Some(group) => {
             let instance = lease::instance()?;
