@@ -33,3 +33,114 @@ fn writes_back_counts_opened_prerequisites() {
     );
     assert!(r.writes_back());
 }
+
+#[test]
+fn each_vendor_names_its_sources_in_its_own_shape() {
+    assert_eq!(source_repo("github", "github:o/r"), Ok("o/r"));
+    assert_eq!(source_repo("gitlab", "gitlab:g/sub/p"), Ok("g/sub/p"));
+    assert_eq!(source_repo("jira", "jira:acme/PROJ"), Ok("acme/PROJ"));
+    assert_eq!(
+        source_repo("ado", "ado:org/My Project"),
+        Ok("org/My Project")
+    );
+    for (vendor, bad) in [
+        ("github", "github:o/r/x"),
+        ("github", "gitlab:o/r"),
+        ("jira", "jira:acme/PROJ/x"),
+        ("ado", "ado:org"),
+        ("gitlab", "gitlab:g//p"),
+        ("github", "github:o/.."),
+        ("svn", "svn:o/r"),
+    ] {
+        assert!(source_repo(vendor, bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn every_vendors_full_rule_schema_resolves_for_a_source() {
+    let none = serde_json::Map::new();
+    let cases = [
+        (
+            "jira",
+            "jira:acme/PROJ",
+            serde_json::json!({"name": "j", "mode": "propose", "jql": "labels = agent",
+                "components": {"api": "o/api"}, "transition_on_pr": "In Review",
+                "comment": true, "link_pr": true, "milestone_tiers": {"1.0": 0}}),
+        ),
+        (
+            "ado",
+            "ado:org/Proj",
+            serde_json::json!({"name": "a", "mode": "admit", "ado_query": "Shared Queries/Agent",
+                "area_paths": {"Proj\\Api": "o/api"}, "labels_any": ["agent"],
+                "transition_on_merge": "Closed"}),
+        ),
+        (
+            "gitlab",
+            "gitlab:g/sub/p",
+            serde_json::json!({"name": "g", "mode": "admit", "labels_all": ["bug"],
+                "labels_excluded": ["wontfix"], "transition_on_merge": "close", "comment": true}),
+        ),
+        (
+            "github",
+            "github:o/r",
+            serde_json::json!({"name": "h", "mode": "admit", "labels_all": ["bug"],
+                "priority_labels": {"p0": 0}, "label_types": {"bug": "bug"}, "cap": 5}),
+        ),
+    ];
+    for (vendor, source, rule) in cases {
+        let (out, parsed) = resolve_rules(vendor, source, None, &none, &[rule]).unwrap();
+        let repo = source.split_once(':').unwrap().1;
+        assert_eq!(out[0]["repo"], repo);
+        assert_eq!(parsed[0].repo, repo);
+        assert!(parsed[0].name.ends_with(&format!("@{repo}")));
+    }
+}
+
+#[test]
+fn source_rules_are_refused_with_the_reason() {
+    let none = serde_json::Map::new();
+    let jql = serde_json::json!({"name": "a", "mode": "admit", "jql": "x"});
+    let err = resolve_rules("github", "github:o/r", None, &none, &[jql.clone()]).unwrap_err();
+    assert!(err.contains("jql and components are for jira"), "{err}");
+    let order = serde_json::json!({"name": "a", "mode": "admit", "jql": "x ORDER BY key"});
+    let err = resolve_rules("jira", "jira:s/P", None, &none, &[order]).unwrap_err();
+    assert!(err.contains("ORDER BY"), "{err}");
+    let other = serde_json::json!({"name": "a", "mode": "admit", "repo": "o/other"});
+    let err = resolve_rules("github", "github:o/r", None, &none, &[other]).unwrap_err();
+    assert!(err.contains("the source's own"), "{err}");
+    let typo = serde_json::json!({"name": "a", "mode": "admit", "lables_all": []});
+    let err = resolve_rules("github", "github:o/r", None, &none, &[typo]).unwrap_err();
+    assert!(err.contains("lables_all"), "{err}");
+    let mut over = serde_json::Map::new();
+    over.insert("cap".into(), 3.into());
+    let err = resolve_rules("jira", "jira:s/P", None, &over, &[jql]).unwrap_err();
+    assert!(err.contains("template"), "{err}");
+}
+
+#[test]
+fn a_template_names_no_repo_and_takes_overrides() {
+    let t = vec![serde_json::json!({"name": "bugs", "mode": "propose", "labels_all": ["bug"]})];
+    assert!(check_template(&t).is_ok());
+    let with_repo = vec![serde_json::json!({"name": "b", "mode": "admit", "repo": "o/r"})];
+    assert!(
+        check_template(&with_repo)
+            .unwrap_err()
+            .contains("names no repo")
+    );
+    let mut over = serde_json::Map::new();
+    over.insert("cap".into(), 3.into());
+    let (out, parsed) = resolve_rules("gitlab", "gitlab:g/p", Some(&t), &over, &[]).unwrap();
+    assert_eq!(out[0]["cap"], 3);
+    assert_eq!(parsed[0].cap, Some(3));
+    let both = resolve_rules("gitlab", "gitlab:g/p", Some(&t), &over, &t).unwrap_err();
+    assert!(both.contains("not both"), "{both}");
+}
+
+#[test]
+fn a_read_only_source_runs_no_rule_that_writes_back() {
+    let r = rule(
+        serde_json::json!({"name": "a", "repo": "s/P", "mode": "admit", "jql": "x",
+        "link_pr": true}),
+    );
+    assert!(read_only_problem(&[r]).unwrap().contains("read only"));
+}

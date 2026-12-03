@@ -307,3 +307,47 @@ fn a_secret_is_a_reference_and_rotation_moves_on() {
         3
     );
 }
+
+#[test]
+fn every_vendor_connects_with_its_own_rules_checked() {
+    let mut s = v3();
+    let cases = [
+        (
+            "jira",
+            "jira:acme/PROJ",
+            json!([{"name": "j", "mode": "admit", "jql": "labels = a"}]),
+        ),
+        (
+            "ado",
+            "ado:org/Proj",
+            json!([{"name": "a", "mode": "admit", "ado_query": "Shared Queries/Agent"}]),
+        ),
+        (
+            "gitlab",
+            "gitlab:g/sub/p",
+            json!([{"name": "g", "mode": "admit", "labels_all": ["bug"]}]),
+        ),
+    ];
+    for (vendor, source, rules) in cases {
+        s.apply(&log(conn("a", vendor, vendor, Some("none"))))
+            .unwrap();
+        let r = connect("a", vendor, vec![with_rules(source, rules)]);
+        assert_eq!(s.apply(&log(r)), Ok(Applied::Changed), "{vendor}");
+        assert!(s.effective_rules(source).is_some());
+    }
+    // A Jira rule with no jql, or a source in the wrong shape, is refused.
+    let r = connect("a", "jira", vec![with_rules("jira:acme/OTHER", bugs())]);
+    assert_eq!(s.apply(&log(r)), Err(OrgRefusal::BadRules));
+    let r = connect("a", "ado", vec![with_rules("ado:org", bugs())]);
+    assert_eq!(s.apply(&log(r)), Err(OrgRefusal::UnknownSource));
+    let why = s
+        .explain_rules(
+            &team("a"),
+            &key("jira"),
+            "jira:acme/OTHER",
+            Access::Read,
+            &with_rules("jira:acme/OTHER", bugs()).choice(),
+        )
+        .unwrap();
+    assert!(why.contains("jql"), "{why}");
+}

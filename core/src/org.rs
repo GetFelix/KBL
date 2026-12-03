@@ -367,11 +367,20 @@ pub enum OrgRecord {
         rules: Vec<serde_json::Value>,
     },
     /// Connected sources ingest stops reading until they are resumed.
-    SourcePaused { team: TeamName, sources: Vec<String> },
-    SourceResumed { team: TeamName, sources: Vec<String> },
+    SourcePaused {
+        team: TeamName,
+        sources: Vec<String>,
+    },
+    SourceResumed {
+        team: TeamName,
+        sources: Vec<String>,
+    },
     /// Sources the team gives up: ingest stops reading them, the tracker
     /// refuses ingest records for their roots, and another team may add them.
-    SourceRemoved { team: TeamName, sources: Vec<String> },
+    SourceRemoved {
+        team: TeamName,
+        sources: Vec<String>,
+    },
     /// The connection's secret has a new value, which workers read again.
     ConnectionRotated {
         team: TeamName,
@@ -423,7 +432,9 @@ impl OrgRecord {
             | OrgRecord::IngestAdded { .. }
             | OrgRecord::GrantAdded { .. } => ORG_FORMAT_V1,
             OrgRecord::FormatRaised { to } => (*to).max(ORG_FORMAT_V2),
-            OrgRecord::ConnectionSet { secret: Some(_), .. } => ORG_FORMAT_V3,
+            OrgRecord::ConnectionSet {
+                secret: Some(_), ..
+            } => ORG_FORMAT_V3,
             OrgRecord::ConnectionSet { secret: None, .. } | OrgRecord::BudgetSet { .. } => {
                 ORG_FORMAT_V2
             }

@@ -253,6 +253,154 @@ pub fn check_rule(vendor: &str, r: &Rule) -> Result<(), String> {
     Ok(())
 }
 
+/// The vendors a source can be connected for.
+pub const VENDORS: [&str; 4] = ["github", "gitlab", "jira", "ado"];
+
+/// The repo part of a source id (`github:owner/name`, `gitlab:group/sub/project`,
+/// `jira:site/PROJ`, `ado:organization/Project`), checked for its vendor's shape.
+/// Whether a Jira site, Azure DevOps organization or GitLab group is the one
+/// a worker serves is checked by that worker, which knows its own settings.
+pub fn source_repo<'a>(vendor: &str, source: &'a str) -> Result<&'a str, String> {
+    if !VENDORS.contains(&vendor) {
+        return Err(format!(
+            "{vendor:?} is not a vendor: github, gitlab, jira or ado"
+        ));
+    }
+    let Some(repo) = source
+        .strip_prefix(vendor)
+        .and_then(|r| r.strip_prefix(':'))
+    else {
+        return Err(format!("source {source:?} is not {vendor}:..."));
+    };
+    let segments: Vec<&str> = repo.split('/').collect();
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.trim() == s
+            && !s.chars().any(|c| c.is_control() || c == '#' || c == '\\')
+            && s != "."
+            && s != ".."
+    };
+    let (shape, ok) = match vendor {
+        "gitlab" => (
+            "group/project, or group/subgroup/project",
+            segments.len() >= 2,
+        ),
+        "jira" => ("site/PROJECT", segments.len() == 2),
+        "ado" => ("organization/project", segments.len() == 2),
+        _ => ("owner/name", segments.len() == 2),
+    };
+    if !ok || !segments.iter().all(|s| plain(s)) {
+        return Err(format!(
+            "source {source:?}: a {vendor} source is {vendor}:{shape}"
+        ));
+    }
+    Ok(repo)
+}
+
+/// A rule list saved as a template: each rule a full rule but for `repo`,
+/// which is the repo of each source that names the template. Its vendor's
+/// checks run when a source names it.
+pub fn check_template(rules: &[serde_json::Value]) -> Result<(), String> {
+    let mut names = HashSet::new();
+    for (i, r) in rules.iter().enumerate() {
+        let serde_json::Value::Object(map) = r else {
+            return Err(format!("rule {i} is not an object"));
+        };
+        let name = map.get("name").and_then(|n| n.as_str()).unwrap_or("");
+        if map.contains_key("repo") {
+            return Err(format!(
+                "rule {name:?}: a template names no repo; each source fills in its own"
+            ));
+        }
+        let mut placed = map.clone();
+        placed.insert("repo".into(), "template/rules".into());
+        let rule: Rule = serde_json::from_value(serde_json::Value::Object(placed))
+            .map_err(|e| format!("rule {name:?}: {e}"))?;
+        if !names.insert(rule.name) {
+            return Err(format!("rule {name:?} is listed twice"));
+        }
+    }
+    Ok(())
+}
+
+/// A source's rules as its worker reads them: `template` (the saved
+/// template's rules) with `overrides` set on each rule, or `rules` whole.
+/// `repo` is filled in with the source's own and may not name another,
+/// and each name gets `@repo` so the rules of many sources on one worker
+/// stay apart. Every rule then passes [`check_rules`] for `vendor`.
+pub fn resolve_rules(
+    vendor: &str,
+    source: &str,
+    template: Option<&[serde_json::Value]>,
+    overrides: &serde_json::Map<String, serde_json::Value>,
+    rules: &[serde_json::Value],
+) -> Result<(Vec<serde_json::Value>, Vec<Rule>), String> {
+    use serde_json::Value;
+    let repo = source_repo(vendor, source)?;
+    let base = match template {
+        Some(_) if !rules.is_empty() => {
+            return Err("a source takes a template or a rule list, not both".into());
+        }
+        Some(t) => t,
+        None if !overrides.is_empty() => {
+            return Err("overrides apply to a template's rules".into());
+        }
+        None => rules,
+    };
+    if overrides.contains_key("name") || overrides.contains_key("repo") {
+        return Err("overrides do not set name or repo".into());
+    }
+    let mut out = Vec::with_capacity(base.len());
+    for (i, rule) in base.iter().enumerate() {
+        let Value::Object(map) = rule else {
+            return Err(format!("rule {i} is not an object"));
+        };
+        let Some(Value::String(name)) = map.get("name") else {
+            return Err(format!("rule {i} has no name"));
+        };
+        let same_repo = |r: &str| match vendor {
+            "jira" => r == repo,
+            _ => r.eq_ignore_ascii_case(repo),
+        };
+        match map.get("repo") {
+            None => {}
+            Some(Value::String(r)) if same_repo(r) => {}
+            Some(_) => {
+                return Err(format!(
+                    "rule {name:?}: repo is the source's own, {repo}, or left out"
+                ));
+            }
+        }
+        let mut map = map.clone();
+        for (k, v) in overrides {
+            map.insert(k.clone(), v.clone());
+        }
+        map.insert("name".into(), Value::String(format!("{name}@{repo}")));
+        map.insert("repo".into(), Value::String(repo.to_owned()));
+        out.push(Value::Object(map));
+    }
+    let parsed: Vec<Rule> = out
+        .iter()
+        .map(|v| {
+            serde_json::from_value(v.clone())
+                .map_err(|e| format!("rule {:?}: {e}", v["name"].as_str().unwrap_or("")))
+        })
+        .collect::<Result<_, _>>()?;
+    check_rules(vendor, &parsed)?;
+    Ok((out, parsed))
+}
+
+/// Why rules may not run on a source proven read only: the first rule
+/// that writes back.
+pub fn read_only_problem(rules: &[Rule]) -> Option<String> {
+    rules.iter().find(|r| r.writes_back()).map(|r| {
+        format!(
+            "rule {:?} writes back (a comment, link, transition or opened issue), and the source is connected read only",
+            r.name
+        )
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {

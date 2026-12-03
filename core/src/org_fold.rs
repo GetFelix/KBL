@@ -409,7 +409,28 @@ impl OrgState {
     pub fn effective_rules(&self, source: &str) -> Option<Vec<Value>> {
         let c = self.connected.get(source)?;
         let vendor = &self.connection(&c.team, &c.connection)?.vendor;
-        self.resolve(&c.team, source, vendor, &c.rules, None).ok()
+        self.resolve(&c.team, source, vendor, &c.rules, None)
+            .ok()
+            .map(|(v, _)| v)
+    }
+
+    /// Why the fold would refuse these rules for `source` on `team`'s
+    /// `connection` at `level`, in words a person can act on; none when
+    /// it would take them. The tracker answers with it before it writes.
+    pub fn explain_rules(
+        &self,
+        team: &TeamName,
+        connection: &Key,
+        source: &str,
+        level: Access,
+        choice: &SourceRules,
+    ) -> Option<String> {
+        let Some(c) = self.connection(team, connection) else {
+            return Some(format!("no connection {connection} in team {team}"));
+        };
+        self.check_choice(team, source, &c.vendor, level, choice, None)
+            .err()
+            .map(|(_, why)| why)
     }
 
     /// A source's rules resolved, or why they cannot be. `template` stands in
@@ -421,48 +442,21 @@ impl OrgState {
         vendor: &str,
         choice: &SourceRules,
         template: Option<(&Key, &[Value])>,
-    ) -> Result<Vec<Value>, OrgRefusal> {
-        let repo = source
-            .strip_prefix(vendor)
-            .and_then(|r| r.strip_prefix(':'))
-            .ok_or(OrgRefusal::UnknownSource)?;
-        let base: Vec<Value> = match (&choice.template, choice.rules.is_empty()) {
-            (Some(_), false) => return Err(OrgRefusal::BadRules),
-            (None, _) if !choice.overrides.is_empty() => return Err(OrgRefusal::BadRules),
-            (Some(name), true) => match template {
-                Some((t, rules)) if t == name => rules.to_vec(),
-                _ => self
-                    .template(team, name)
-                    .ok_or(OrgRefusal::UnknownTemplate)?
-                    .to_vec(),
+    ) -> Result<(Vec<Value>, Vec<crate::intake::Rule>), (OrgRefusal, String)> {
+        let base = match &choice.template {
+            None => None,
+            Some(name) => match template {
+                Some((t, rules)) if t == name => Some(rules),
+                _ => Some(self.template(team, name).ok_or_else(|| {
+                    (
+                        OrgRefusal::UnknownTemplate,
+                        format!("no rule template {name} in team {team}"),
+                    )
+                })?),
             },
-            (None, _) => choice.rules.clone(),
         };
-        if choice.overrides.contains_key("name") || choice.overrides.contains_key("repo") {
-            return Err(OrgRefusal::BadRules);
-        }
-        let mut out = Vec::with_capacity(base.len());
-        for rule in base {
-            let Value::Object(mut map) = rule else {
-                return Err(OrgRefusal::BadRules);
-            };
-            match map.get("repo") {
-                None => {}
-                Some(Value::String(r)) if r.eq_ignore_ascii_case(repo) => {}
-                Some(_) => return Err(OrgRefusal::BadRules),
-            }
-            let Some(Value::String(name)) = map.get("name") else {
-                return Err(OrgRefusal::BadRules);
-            };
-            let name = format!("{name}@{repo}");
-            for (k, v) in &choice.overrides {
-                map.insert(k.clone(), v.clone());
-            }
-            map.insert("name".into(), Value::String(name));
-            map.insert("repo".into(), Value::String(repo.to_owned()));
-            out.push(Value::Object(map));
-        }
-        Ok(out)
+        crate::intake::resolve_rules(vendor, source, base, &choice.overrides, &choice.rules)
+            .map_err(|why| (OrgRefusal::BadRules, why))
     }
 
     /// A source's rules resolved and checked as ingest would check them,
@@ -475,16 +469,12 @@ impl OrgState {
         level: Access,
         choice: &SourceRules,
         template: Option<(&Key, &[Value])>,
-    ) -> Result<(), OrgRefusal> {
-        let resolved = self.resolve(team, source, vendor, choice, template)?;
-        let rules: Vec<crate::intake::Rule> = resolved
-            .into_iter()
-            .map(serde_json::from_value)
-            .collect::<Result<_, _>>()
-            .map_err(|_| OrgRefusal::BadRules)?;
-        crate::intake::check_rules(vendor, &rules).map_err(|_| OrgRefusal::BadRules)?;
-        if level == Access::Read && rules.iter().any(crate::intake::Rule::writes_back) {
-            return Err(OrgRefusal::ReadOnly);
+    ) -> Result<(), (OrgRefusal, String)> {
+        let (_, rules) = self.resolve(team, source, vendor, choice, template)?;
+        if level == Access::Read
+            && let Some(why) = crate::intake::read_only_problem(&rules)
+        {
+            return Err((OrgRefusal::ReadOnly, why));
         }
         Ok(())
     }
@@ -656,13 +646,15 @@ impl OrgState {
                 let c = self
                     .connection(team, connection)
                     .ok_or(OrgRefusal::UnknownConnection)?;
-                let prefix = format!("{}:", c.vendor);
                 let mut seen = BTreeSet::new();
                 let mut changed = false;
                 let mut added = 0;
                 for cs in sources {
                     let s = &cs.source;
-                    if !label_ok(s) || !s.starts_with(&prefix) || !seen.insert(s.as_str()) {
+                    if !label_ok(s)
+                        || crate::intake::source_repo(&c.vendor, s).is_err()
+                        || !seen.insert(s.as_str())
+                    {
                         return Err(OrgRefusal::UnknownSource);
                     }
                     if self.source_owner(s).is_some_and(|o| o != team) {
@@ -685,7 +677,8 @@ impl OrgState {
                     if !c.sources.contains(s) {
                         added += 1;
                     }
-                    self.check_choice(team, s, &c.vendor, cs.level, &choice, None)?;
+                    self.check_choice(team, s, &c.vendor, cs.level, &choice, None)
+                        .map_err(|(r, _)| r)?;
                 }
                 if c.sources.len() + added > MAX_CONNECTION_SOURCES {
                     return Err(OrgRefusal::TooMany);
@@ -698,22 +691,7 @@ impl OrgState {
                     return Err(OrgRefusal::TooBig);
                 }
                 // A template means the source that names it, never a repo of its own.
-                let mut names = BTreeSet::new();
-                for r in rules {
-                    let Value::Object(map) = r else {
-                        return Err(OrgRefusal::BadRules);
-                    };
-                    if map.contains_key("repo") {
-                        return Err(OrgRefusal::BadRules);
-                    }
-                    let mut placed = map.clone();
-                    placed.insert("repo".into(), Value::String("template/rules".into()));
-                    let rule: crate::intake::Rule = serde_json::from_value(Value::Object(placed))
-                        .map_err(|_| OrgRefusal::BadRules)?;
-                    if !names.insert(rule.name) {
-                        return Err(OrgRefusal::BadRules);
-                    }
-                }
+                crate::intake::check_template(rules).map_err(|_| OrgRefusal::BadRules)?;
                 // Every source naming it must still pass with the new list.
                 for (s, cs) in &self.connected {
                     if cs.team == *team && cs.rules.template.as_ref() == Some(name) {
@@ -722,7 +700,8 @@ impl OrgState {
                             .ok_or(OrgRefusal::UnknownConnection)?
                             .vendor;
                         let with = Some((name, rules.as_slice()));
-                        self.check_choice(team, s, vendor, cs.level, &cs.rules, with)?;
+                        self.check_choice(team, s, vendor, cs.level, &cs.rules, with)
+                            .map_err(|(r, _)| r)?;
                     }
                 }
                 match self.template(team, name) {
@@ -761,8 +740,13 @@ impl OrgState {
                     overrides: overrides.clone(),
                     rules: rules.clone(),
                 };
-                self.check_choice(team, source, vendor, cs.level, &choice, None)?;
-                Ok(if cs.rules == choice { Unchanged } else { Changed })
+                self.check_choice(team, source, vendor, cs.level, &choice, None)
+                    .map_err(|(r, _)| r)?;
+                Ok(if cs.rules == choice {
+                    Unchanged
+                } else {
+                    Changed
+                })
             }
             OrgRecord::SourcePaused { team, sources }
             | OrgRecord::SourceResumed { team, sources } => {
