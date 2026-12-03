@@ -4,7 +4,8 @@
 // list under the column's heading, so a screen reader hears "Ready, list, 3 items".
 // Grouped by something other than stage, each group is a swimlane: a folding header over
 // one cell per column. Folded lanes keep their header and count; their cards are not drawn.
-import { lead, nameOf, childIndex, properties, reasonLine, relatedLine, summarize, workingLine } from '../card.ts';
+import { holdsUpText, lead, nameOf, childIndex, prWaitsText, properties, reasonLine, relatedLine, summarize, workingLine } from '../card.ts';
+import { ageText, baselines, columnStats } from '../metrics.ts';
 import { waitsOn } from '../fold.ts';
 import { stageLabel, swimlanes, visible, type Group } from '../list.ts';
 import type { ViewState } from '../state.ts';
@@ -44,7 +45,7 @@ export function boardView(on: ListHandlers & StripHandlers, announce: Announce) 
           e.preventDefault();
           on.open(id);
         },
-      }, h('span', { class: 'row-id card-lead' }, id), h('span', { class: 'card-title' }), h('span', { class: 'card-working', hidden: true }), h('span', { class: 'card-props muted', hidden: true }), h('span', { class: 'card-waits muted', hidden: true }), h('span', { class: 'card-related muted', hidden: true }), h('span', { class: 'row-flag card-flag', hidden: true }), h('span', { class: 'triage-chip', hidden: true }), h('span', { class: 'card-mark', hidden: true }, 'Selected'), h('span', { class: 'assignee', hidden: true }));
+      }, h('span', { class: 'row-id card-lead' }, id), h('span', { class: 'card-title' }), h('span', { class: 'card-working', hidden: true }), h('span', { class: 'card-props muted', hidden: true }), h('span', { class: 'card-age', hidden: true }), h('span', { class: 'pr-badge', hidden: true }), h('span', { class: 'holds-chip', hidden: true }), h('span', { class: 'card-waits muted', hidden: true }), h('span', { class: 'card-related muted', hidden: true }), h('span', { class: 'row-flag card-flag', hidden: true }), h('span', { class: 'triage-chip', hidden: true }), h('span', { class: 'card-mark', hidden: true }, 'Selected'), h('span', { class: 'assignee', hidden: true }));
       cards.set(id, a);
     }
     const t = a.querySelector('.card-title')!;
@@ -79,6 +80,7 @@ export function boardView(on: ListHandlers & StripHandlers, announce: Announce) 
         const cell = (g: Group, title: string, id: string, lane = false) =>
           h('section', { class: 'column', 'aria-label': lane ? g.label : undefined, 'aria-labelledby': lane ? undefined : id, 'data-empty': g.items.length ? undefined : '' },
             h('h3', { id, class: 'group-title' }, title, h('span', { class: 'count' }, String(g.items.length))),
+            lane ? null : h('p', { class: 'column-stats muted', 'data-stage': g.stage, hidden: true }),
             g.items.length || !lane ? h('ul', {}, ...g.items.map((i) => h('li', {}, card(i.id, i.title), kids.has(i.id) && !s.childCards ? childStrip(i.id, summarize(kids.get(i.id)!), open.has(i.id), (id) => itemHref(id, s), on) : null))) : null,
           );
         const slug = (v: string) => v.replace(/[^a-zA-Z0-9-]/g, (c) => `_${c.charCodeAt(0).toString(16)}`);
@@ -113,6 +115,13 @@ export function boardView(on: ListHandlers & StripHandlers, announce: Announce) 
         for (const i of all) cards.get(i.id)?.setAttribute('tabindex', i.id === stop ? '0' : '-1');
       }
       const now = Date.now();
+      const base = baselines(s.stageTimes ?? []);
+      for (const p of Array.from(el.querySelectorAll<HTMLElement>('.column-stats'))) {
+        const stage = p.dataset.stage ?? '';
+        const text = columnStats(stage, columns.find((g) => g.stage === stage)?.items ?? [], now, base.get(stage)) ?? '';
+        if (p.textContent !== text) p.textContent = text;
+        p.hidden = text === '';
+      }
       const waits = new Map(s.blocked.map((b) => [b.id, waitsOn(b)]));
       const byId = new Map(s.items.map((i) => [i.id, i]));
       for (const [id, a] of cards) {
@@ -140,6 +149,13 @@ export function boardView(on: ListHandlers & StripHandlers, announce: Announce) 
           set('.card-working', workingLine(item, now) ?? '');
           set('.card-props', properties(item, now).join(' · '));
           set('.card-related', relatedLine(item, s.items) ?? '');
+          set('.pr-badge', prWaitsText(item) ?? '');
+          set('.holds-chip', holdsUpText(item) ?? '');
+          const age = ageText(item, now, base.get(item.stage));
+          set('.card-age', age?.text ?? '');
+          const ageEl = a.querySelector<HTMLElement>('.card-age')!;
+          if (age?.tone) ageEl.dataset.tone = age.tone;
+          else delete ageEl.dataset.tone;
         }
         paintTriage(a, item, open.has(id) && !!kids.get(id)?.some((k) => k.work === 'triage'));
         // Same "waits on" line as a Blocked row in the list.

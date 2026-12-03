@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
-import { blocked, mainLine, mains, reviewLoad, waitsOn, type Fold, type ItemRow } from '../src/fold.ts';
+import { blocked, mainLine, mains, reviewLoad, sourceLines, sources, sourcesChip, waitsOn, type Fold, type ItemRow } from '../src/fold.ts';
 import { MAX_FILES, MAX_NOTES, overlapNotes } from '../src/overlap.ts';
 import { activities, timeline } from '../src/activity.ts';
 import { attemptFlags, citedText, decisionCount, flagsFor, stories } from '../src/story.ts';
@@ -231,4 +231,27 @@ test('a red default branch shows in the header with the merges made while it was
   assert.equal(mainLine(rows), 'main red on GetFelix/felix (ci), 1 merged since');
   assert.ok(fold.apply(log.length, main('c3', 'green')));
   assert.equal(mainLine(mains({ mainsJson: () => fold.mains_json() })), null);
+});
+
+test("the sources chip counts the last day's arrivals from the wasm fold", () => {
+  const fold = new Folder();
+  fold.apply(0, rec(imp('r1', 'github', 'a#1')));
+  fold.apply(1, rec(imp('r2', 'github', 'a#2')));
+  const s = sources({ sourcesJson: (n: number) => fold.sources_json(n) }, 1 + 3_600_000);
+  assert.equal(sourcesChip(s), 'Sources: 2 new today');
+  assert.deepEqual(sourceLines(s), ['github: 2 open, 2 new in the last day']);
+  assert.equal(sourcesChip({ sources: [], stalled: [] }), null);
+  assert.equal(sourcesChip({ ...s, stalled: [{ source: 'github', repo: 'a/gone', status: 404 }] }), 'Sources: 2 new today, 1 cannot be read');
+});
+
+test('a root blocker row says how many items it holds up', () => {
+  const fold = new Folder();
+  fold.apply(0, rec(imp('r1', 'github', 'a#1')));
+  fold.apply(1, rec(imp('r2', 'github', 'a#2')));
+  fold.apply(2, rec({ kind: 'accepted', item: 'r2', tier: 1 }));
+  fold.apply(3, rec({ kind: 'linked', item: 'r2', to: 'r1' }));
+  const rows = JSON.parse(fold.items_json()) as ItemRow[];
+  const r1 = rows.find((r) => r.id === 'r1')!;
+  assert.equal(r1.holds_up, 1);
+  assert.equal(r1.root_blocker, true);
 });

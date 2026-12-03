@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ago, blockText, chipText, childIndex, lead, parsePr, properties, reasonLine, relatedLine, summarize, upstreamRef, upstreamUrl, workingLine } from '../src/card.ts';
+import { ago, blockText, chipText, childIndex, holdsUpText, lead, parsePr, prText, prWaitsText, properties, reasonLine, relatedLine, summarize, upstreamRef, upstreamUrl, workingLine } from '../src/card.ts';
 import type { ItemRow } from '../src/fold.ts';
 
 const root: ItemRow = { id: 'g0378517ddd9edf0f', title: 'Reads miss', stage: 'ready', upstream: 'GetFelix/felix#1694', source: 'github', root: true };
@@ -95,4 +95,21 @@ test('a pull request address reads owner/repo#N, never a URL after a hash', () =
   assert.deepEqual(parsePr('GetFelix/felix#2300'), { label: '#2300', url: 'https://github.com/GetFelix/felix/pull/2300' });
   assert.equal(parsePr('not a reference').url, null);
   assert.equal(properties({ ...root, pr: 'https://github.com/GetFelix/felix/pull/2859' }).at(-1), 'PR GetFelix/felix#2859');
+});
+
+test('an open request names its badge state once, and otherwise who it waits on', () => {
+  const pr: ItemRow = { id: 'r1', title: 't', stage: 'in_review', pr: 'GetFelix/felix#9', pr_phase: 'open', pr_checks: 'green', pr_review: 'unreviewed', pr_waits: 'ci_green_no_reviewer' };
+  assert.equal(prWaitsText(pr), 'CI green, no reviewer');
+  assert.equal(prText(pr), 'PR #9', 'the badge carries the state, so the line does not repeat it');
+  assert.equal(prWaitsText({ pr_waits: 'approved_not_merged' }), 'Approved, not merged');
+  assert.equal(prText({ ...pr, pr_waits: null, pr_review: 'requested', pr_checks: 'pending' }), 'PR #9, checks running, waiting on the reviewer');
+  assert.equal(prText({ ...pr, pr_waits: null, pr_review: 'changes_requested' }), 'PR #9, checks pass, changes requested, waiting on the author');
+  assert.equal(prWaitsText({}), null);
+});
+
+test('a blocker says how many items it holds up, and a root blocker says it is one', () => {
+  assert.equal(holdsUpText({ holds_up: 3, root_blocker: true }), 'Root blocker, holds up 3');
+  assert.equal(holdsUpText({ holds_up: 1, root_blocker: false }), 'Holds up 1');
+  assert.equal(holdsUpText({ holds_up: 0 }), null);
+  assert.equal(holdsUpText({}), null);
 });

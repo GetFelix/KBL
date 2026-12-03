@@ -1,7 +1,8 @@
 // Flow, rework, cost and supervision numbers for the Metrics dialog. The fold computes them
 // from accepted records (see docs/metrics.md); this file only checks the shape and words the
 // figures. A team figure: nothing here names an agent, a model's user or a person. No DOM here.
-import type { Fold } from './fold.ts';
+import { lead } from './card.ts';
+import type { Fold, ItemRow } from './fold.ts';
 import { dollars } from './spend.ts';
 
 export interface StageTime {
@@ -124,4 +125,102 @@ export function metricsText(r: MetricsReport): MetricsText {
       { label: 'Waiting on a person, per done item', cells: [`${duration(r.supervision.wait_on_person.p50_ms)} p50`, `${duration(r.supervision.wait_on_person.p85_ms)} p85`] },
     ],
   };
+}
+
+/** Finished stays a stage needs before its own p50 and p85 colour an age. */
+export const MIN_HISTORY = 5;
+
+/** How many days of finished stays the board's ages are measured against. */
+export const BASELINE_DAYS = 30;
+
+/** A stage's own p50 and p85, from enough finished stays to mean something. */
+export interface Baseline {
+  p50: number;
+  p85: number;
+}
+
+/** Each stage's p50 and p85, for the stages with at least `MIN_HISTORY` finished stays. */
+export function baselines(stages: readonly StageTime[]): Map<string, Baseline> {
+  const out = new Map<string, Baseline>();
+  for (const s of stages) if (s.n >= MIN_HISTORY && s.p50_ms !== null && s.p85_ms !== null) out.set(s.stage, { p50: s.p50_ms, p85: s.p85_ms });
+  return out;
+}
+
+/** How an age compares to its stage: past the p85, past the p50, or neither (or no history to say). */
+export type AgeTone = 'p85' | 'p50' | null;
+
+export function ageTone(ageMs: number, b: Baseline | undefined): AgeTone {
+  if (!b) return null;
+  if (ageMs > b.p85) return 'p85';
+  return ageMs > b.p50 ? 'p50' : null;
+}
+
+/** How long an item has sat in its stage. Done and Closed have no age. */
+export function stageAge(i: Pick<ItemRow, 'stage' | 'stage_since_ms'>, now: number): number | null {
+  if (i.stage_since_ms == null || !(i.stage in STAGE_NAMES)) return null;
+  // The tracker's clock can be ahead of this one.
+  return Math.max(0, now - i.stage_since_ms);
+}
+
+/** A card's age in its stage, such as `3h in stage, past p85`. The words carry the tone, so it does not rest on colour. */
+export function ageText(i: Pick<ItemRow, 'stage' | 'stage_since_ms'>, now: number, b: Baseline | undefined): { text: string; tone: AgeTone } | null {
+  const age = stageAge(i, now);
+  if (age === null) return null;
+  const tone = ageTone(age, b);
+  return { text: `${duration(age)} in stage${tone ? `, past p${tone.slice(1)}` : ''}`, tone };
+}
+
+/** What a column says under its title: its oldest item and the team's own p50 and p85, or that it has no history yet. */
+export function columnStats(stage: string, items: readonly ItemRow[], now: number, b: Baseline | undefined): string | null {
+  if (!(stage in STAGE_NAMES)) return null;
+  const ages = items.map((i) => stageAge(i, now)).filter((x): x is number => x !== null);
+  const oldest = ages.length ? `oldest ${duration(Math.max(...ages))}` : '';
+  const team = b ? `p50 ${duration(b.p50)} · p85 ${duration(b.p85)}` : 'no history yet';
+  return [oldest, team].filter(Boolean).join(' · ');
+}
+
+const plural2 = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** What holds one stage up, in its own terms. */
+function cause(stage: string, rows: readonly ItemRow[], all: readonly ItemRow[], paused: boolean): string {
+  const n = rows.length;
+  switch (stage) {
+    case 'in_review': {
+      const idle = rows.filter((i) => i.pr_waits === 'ci_green_no_reviewer').length;
+      const unmerged = rows.filter((i) => i.pr_waits === 'approved_not_merged').length;
+      const parts = [idle ? `${idle} with no reviewer` : '', unmerged ? `${unmerged} approved and not merged` : ''].filter(Boolean);
+      return `${plural2(n, 'PR', 'PRs')} waiting${parts.length ? `, ${parts.join(', ')}` : ''}`;
+    }
+    case 'needs_you':
+      return `${plural2(n, 'item waits', 'items wait')} on a person`;
+    case 'blocked': {
+      const top = all.filter((i) => i.root_blocker).sort((a, b) => (b.holds_up ?? 0) - (a.holds_up ?? 0) || a.id.localeCompare(b.id))[0];
+      return `${plural2(n, 'item', 'items')} held back${top ? `, ${lead(top)} holds up ${top.holds_up}` : ''}`;
+    }
+    case 'ready':
+      return `${plural2(n, 'item waits', 'items wait')} for an agent${paused ? ', and review is full so agents are paused' : ''}`;
+    case 'held':
+      return `${plural2(n, 'item', 'items')} with agents`;
+    default:
+      return `${plural2(n, 'item', 'items')} not accepted yet`;
+  }
+}
+
+/**
+ * The footer's sentence: the stage whose oldest item is furthest past that stage's own p85,
+ * and why it is slow. It names stages and items, never an agent or a person.
+ */
+export function bindingStage(items: readonly ItemRow[], now: number, base: ReadonlyMap<string, Baseline>, paused = false): string {
+  if (!base.size) return 'Too little history yet to name the slowest stage.';
+  let worst: { stage: string; over: number; oldest: number; p85: number } | null = null;
+  for (const [stage, b] of base) {
+    const ages = items.filter((i) => i.stage === stage).map((i) => stageAge(i, now)).filter((x): x is number => x !== null);
+    if (!ages.length || b.p85 <= 0) continue;
+    const oldest = Math.max(...ages);
+    const over = oldest / b.p85;
+    if (over > 1 && (!worst || over > worst.over)) worst = { stage, over, oldest, p85: b.p85 };
+  }
+  if (!worst) return 'No stage is past its usual time.';
+  const rows = items.filter((i) => i.stage === worst.stage);
+  return `Slowest to move: ${STAGE_NAMES[worst.stage]}, ${cause(worst.stage, rows, items, paused)}. Oldest ${duration(worst.oldest)}, past the team's p85 of ${duration(worst.p85)}.`;
 }

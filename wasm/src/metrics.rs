@@ -104,6 +104,15 @@ fn keeps_stage(r: &WorkRecord) -> bool {
 }
 
 impl Metrics {
+    /// When `id` entered `stage`, if that is the stage it is in now.
+    pub(crate) fn since(&self, id: &ItemId, stage: Stage) -> Option<u64> {
+        self.facts
+            .get(id)?
+            .now
+            .filter(|(s, _)| *s == stage)
+            .map(|(_, t)| t)
+    }
+
     /// Notes `rec`, applied to `state` just now. `refused` is the fold's verdict on it.
     pub(crate) fn note(&mut self, state: &State, rec: &WorkLogged, refused: bool) {
         if refused || matches!(rec.record, WorkRecord::Unknown) {

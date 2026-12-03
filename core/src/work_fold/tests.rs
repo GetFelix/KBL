@@ -3693,6 +3693,40 @@ fn linked_pair() -> Log {
 }
 
 #[test]
+fn holds_up_counts_what_a_blocker_holds_through_a_chain() {
+    let mut l = linked_pair();
+    for i in ["c", "d"] {
+        l.tracker(imported(i));
+        l.person(WorkRecord::Accepted {
+            item: id(i),
+            tier: None,
+            triage_skipped: None,
+            admitted_by: None,
+        });
+    }
+    // c waits on a, which waits on b; d waits on b too.
+    for (from, to) in [("c", "a"), ("d", "b")] {
+        l.person(WorkRecord::Linked {
+            item: id(from),
+            to: id(to),
+        });
+    }
+    let s = fold(&l.0);
+    let held: Vec<_> = s.holds_up().into_iter().collect();
+    assert_eq!(held, [(&id("a"), 1), (&id("b"), 3)]);
+    assert!(s.blockers(&id("b")).is_empty());
+
+    // A closed item holds nothing back, and is held by nothing.
+    l.person(WorkRecord::Closed {
+        item: id("c"),
+        why: CloseWhy::Dismissed,
+    });
+    let s = fold(&l.0);
+    let held: Vec<_> = s.holds_up().into_iter().collect();
+    assert_eq!(held, [(&id("b"), 2)]);
+}
+
+#[test]
 fn unlinking_frees_a_blocked_item() {
     let mut l = linked_pair();
     assert_eq!(fold(&l.0).stage(&id("a")), Some(Stage::Blocked));
