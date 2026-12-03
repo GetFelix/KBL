@@ -338,6 +338,12 @@ impl<T: Transport> Gitlab<T> {
         let mut rewind: Option<String> = None;
         let mut from = since.map(str::to_owned);
         let mut page = 1usize;
+        // The first group read by page number because a full page held
+        // nothing new (more issues share one time than a page holds). A shift
+        // there is caught by the rewind only if the listing is read to its
+        // end, so a listing the page cap cuts short revisits that group.
+        let mut tie: Option<String> = None;
+        let mut capped = true;
         for _ in 0..MAX_PAGES {
             let n = page.to_string();
             let mut q = vec![
@@ -390,6 +396,7 @@ impl<T: Transport> Gitlab<T> {
                 }
             }
             if !full {
+                capped = false;
                 break;
             }
             let last = items
@@ -401,8 +408,23 @@ impl<T: Transport> Gitlab<T> {
                     from = Some(t.to_owned());
                     page = 1;
                 }
-                _ => page += 1,
+                _ => {
+                    if tie.is_none() {
+                        tie = last.map(str::to_owned).or_else(|| from.clone());
+                    }
+                    page += 1;
+                }
             }
+        }
+        if capped
+            && let Some(t) = tie
+            && let Some(tie_ns) = utc_ns(&t)
+            && rewind
+                .as_deref()
+                .and_then(utc_ns)
+                .is_none_or(|rewind_ns| tie_ns < rewind_ns)
+        {
+            rewind = Some(t);
         }
         Ok(Ok((out, rewind)))
     }

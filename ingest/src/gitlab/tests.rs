@@ -421,6 +421,37 @@ async fn a_shifted_timestamp_tie_rewinds_the_cursor_for_the_next_poll() {
 }
 
 #[tokio::test]
+async fn a_listing_cut_short_by_the_page_cap_rewinds_to_a_tie_read_by_page_number() {
+    // 205 issues share one time, so after the first page that group is read
+    // by page number. Once page 1 is read again, issue 51 moves past where the
+    // page cap stops, so its return is never seen, and issue 101 slides into
+    // the page already read.
+    let rows = Arc::new(Mutex::new(
+        (1..=205)
+            .map(|i| at(i, 0))
+            .chain((1..=2000).map(|s| at(1000 + s, s)))
+            .collect::<Vec<_>>(),
+    ));
+    let lab = paged(rows, |n, all| {
+        if n == 2 {
+            all[50]["updated_at"] = json!("2026-11-10T13:00:00.000Z");
+        }
+    });
+
+    let first = gitlab(&lab).changed(&repos(), &none()).await.unwrap();
+    assert!(!first.issues.iter().any(|i| i.id.number == 101));
+    assert_eq!(
+        first.cursors["team/app"].issues_since.as_deref(),
+        Some("2026-11-10T12:00:00.000Z"),
+        "the cursor goes back to the tie, not past the issue it skipped"
+    );
+
+    let cursors = BTreeMap::from([("team/app".to_owned(), first.cursors["team/app"].clone())]);
+    let second = gitlab(&lab).changed(&repos(), &cursors).await.unwrap();
+    assert!(second.issues.iter().any(|i| i.id.number == 101));
+}
+
+#[tokio::test]
 async fn item_text_never_reaches_an_address() {
     let lab = listing(vec![raw(12, |v| {
         v["title"] = json!("../../../admin x?a=b#c");
