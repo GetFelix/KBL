@@ -316,6 +316,8 @@ in `check_sizes` (`tracker/src/tracker/tools.rs#check_sizes`).
 The dashboard's writes are the person routes above, called from the page with the
 signed-in person's own token: `proposals/accept`, `proposals/reject`, `tier`, `close`
 and `questions/answer`, plus `GET /v1/me` to check the token (`dashboard/src/tracker.ts`).
+Settings › Sources calls the team's sources routes the same way: connections, sources, rule
+templates, pause, resume, remove and checks (`dashboard/src/ui/sources-view.ts`).
 The page has no authority of its own; the tracker's checks are the only checks. A write the tracker does not answer within 30 s is shown as failed with its outcome unknown, because the record may have been appended.
 
 | Attack | Check |
@@ -325,6 +327,9 @@ The page has no authority of its own; the tracker's checks are the only checks. 
 | Another site makes writes as the person (CSRF) | The token goes in an `Authorization` header the page sets, not a cookie, so a request from another origin carries nothing |
 | An upstream title runs as script in the page | Views build elements with `dashboard/src/ui/dom.ts`, which never parses HTML |
 | A bulk action does more than the person could | Each item is its own call through the same route and checks, one after another within the action, and only on marked items the view shows (`dashboard/src/list.ts`) |
+| Rules typed in Settings › Sources reach a worker unchecked | The page runs `kbl-core`'s rule checks over WebAssembly only to explain a problem as it is typed; the tracker runs the same checks on every write and refuses what fails (`core/src/intake.rs#resolve_rules`) |
+| A bulk pause or remove of sources does more than shown | The confirm names each marked source with its open items, and the page sends only those, at most 100 to a call as the route allows (`dashboard/src/ui/sources-view.ts`) |
+| A dry-run report links somewhere else | Titles and findings are text through `dashboard/src/ui/dom.ts`; issue links are built from the vendor, the source's repo and a numeric issue, to the vendor's own `https` host (`dashboard/src/sources.ts`) |
 | An undo overwrites someone else's change | Only a tier change has an undo, a new `tier_changed`, and the page offers it only while its own view of the log shows the tier it set. The tier route itself is unconditional, so a change that lands between that look and the undo is overwritten; the log keeps both |
 
 ### Ingest routes and health

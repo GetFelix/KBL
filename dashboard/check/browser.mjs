@@ -63,6 +63,120 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
     '/v1/work/questions/answer': (b) => ({ kind: 'answer', item: b.item, question: b.question, text: b.text ?? { text: '' }, chosen: b.chosen, then: { then: 'resume' }, evidence: [] }),
   };
   window.__tracker = { calls: [], refuse: {}, delay: 0, token: 'person-token' };
+  // The Sources routes (docs/work-tracker.md): connections, sources, rule templates and
+  // dry runs, kept in the page. A check is done on its first read, as a worker would answer it.
+  const rule = (name, extra = {}) => ({ name, mode: 'propose', ...extra });
+  const S = window.__sources = {
+    connections: [
+      { name: 'github-main', vendor: 'github', group: 'default', pool: 'default', secret: 'file:github-token', secret_version: 1 },
+      { name: 'jira-cloud', vendor: 'jira', group: 'default', pool: 'default', secret: 'none', secret_version: 0 },
+    ],
+    sources: [
+      { source: 'github:GetFelix/felix', connection: 'github-main', level: 'read', paused: false, rules: { rules: [rule('bugs', { labels_any: ['bug', 'crash'], labels_excluded: ['wontfix'], priority_labels: { p0: 0, p1: 1 }, cap: 20 })] } },
+      { source: 'github:GetFelix/felix-blocks', connection: 'github-main', level: 'read', paused: true, rules: { template: 'triage-all', overrides: { cap: 5 } } },
+      { source: 'github:GetFelix/felix-gateway', connection: 'github-main', level: 'write', paused: false, rules: { rules: [rule('all')] } },
+      { source: 'jira:example.atlassian.net/OPS', connection: 'jira-cloud', level: 'read', paused: true, rules: { rules: [rule('ops', { jql: 'type = Bug', components: { API: 'GetFelix/felix' } })] } },
+    ],
+    templates: [{ name: 'triage-all', rules: [rule('all', { labels_excluded: ['wontfix'] })] }],
+    checks: {},
+    ids: 0,
+  };
+  const vendorOf = (source) => source.split(':')[0];
+  const row = (s) => ({ source: s.source, connection: s.connection, vendor: vendorOf(s.source), level: s.level, paused: s.paused, template: s.rules.template ?? null, rules: (s.rules.rules ?? []).length, changed_ms: Date.now() - 3_600_000 });
+  const effective = (s) => {
+    const repo = s.source.slice(s.source.indexOf(':') + 1);
+    const base = s.rules.template ? (S.templates.find((t) => t.name === s.rules.template)?.rules ?? []) : (s.rules.rules ?? []);
+    return base.map((r) => ({ ...r, ...(s.rules.overrides ?? {}), name: r.name + '@' + repo, repo }));
+  };
+  const page = (list, key, q) => {
+    const limit = Number(q.get('limit') ?? 50);
+    const after = q.get('after');
+    const from = after ? list.findIndex((x) => x[key] === after) + 1 : 0;
+    const rows = list.slice(from, from + limit);
+    return { rows, next: from + limit < list.length ? rows.at(-1)[key] : null };
+  };
+  const sources = (path, method, body, res) => {
+    const [route, query = ''] = path.split('?');
+    const q = new URLSearchParams(query);
+    const parts = route.split('/');
+    const find = (enc) => S.sources.find((s) => s.source === decodeURIComponent(enc));
+    if (route === 'connections' && method === 'GET') {
+      const p = page(S.connections, 'name', q);
+      return res(200, { connections: p.rows.map((c) => ({ ...c, sources: S.sources.filter((s) => s.connection === c.name).length, active_sources: S.sources.filter((s) => s.connection === c.name && !s.paused).length })), next: p.next, org_format: 2 });
+    }
+    if (route === 'connections' && method === 'POST') {
+      if (S.connections.some((c) => c.name === body.name)) return res(409, { error: 'that connection exists', why: 'exists' });
+      S.connections.push({ ...body, secret_version: 1 });
+      return res(200, { changed: true, offset: 1 });
+    }
+    if (parts[0] === 'connections' && method === 'DELETE') {
+      S.connections = S.connections.filter((c) => c.name !== decodeURIComponent(parts[1]));
+      return res(200, { changed: true, offset: 1 });
+    }
+    if (route === 'rule-templates' && method === 'GET') {
+      const p = page(S.templates, 'name', q);
+      return res(200, { templates: p.rows, next: p.next });
+    }
+    if (parts[0] === 'rule-templates' && method === 'PUT') {
+      const name = decodeURIComponent(parts[1]);
+      S.templates = [...S.templates.filter((t) => t.name !== name), { name, rules: body.rules }].sort((a, b) => a.name.localeCompare(b.name));
+      return res(200, { changed: true, offset: 1 });
+    }
+    if (route === 'sources' && method === 'GET') {
+      const p = page(S.sources, 'source', q);
+      return res(200, { sources: p.rows.map(row), next: p.next });
+    }
+    if (route === 'sources' && method === 'POST') {
+      for (const x of body.sources) {
+        const { source, level, ...rules } = x;
+        S.sources = S.sources.filter((s) => s.source !== source);
+        S.sources.push({ source, connection: body.connection, level: level ?? 'read', paused: true, rules });
+      }
+      S.sources.sort((a, b) => a.source.localeCompare(b.source));
+      return res(200, { changed: true, offset: 1 });
+    }
+    if (['sources/pause', 'sources/resume', 'sources/remove'].includes(route)) {
+      const verb = parts[1];
+      if (verb === 'remove') S.sources = S.sources.filter((s) => !body.sources.includes(s.source));
+      else for (const s of S.sources) if (body.sources.includes(s.source)) s.paused = verb === 'pause';
+      return res(200, { changed: true, offset: 1 });
+    }
+    if (parts[0] === 'sources' && parts[2] === 'rules' && method === 'PUT') {
+      const s = find(parts[1]);
+      if (!s) return res(404, { error: 'no such source', why: 'unknown_source' });
+      s.rules = body;
+      return res(200, { changed: true, offset: 1 });
+    }
+    if (parts[0] === 'sources' && parts[2] === 'check' && method === 'POST') {
+      const s = find(parts[1]);
+      if (!s) return res(404, { error: 'no such source', why: 'unknown_source' });
+      const id = 'chk-' + ++S.ids;
+      S.checks[id] = { id, source: s.source, state: 'pending', draft: !!body?.draft, by: 'maintainer', asked_ms: Date.now(), done_ms: null, expires_ms: Date.now() + 600_000, report: null };
+      return res(202, S.checks[id]);
+    }
+    if (parts[0] === 'sources' && parts[2] === 'check' && parts[3] && method === 'GET') {
+      const c = S.checks[decodeURIComponent(parts[3])];
+      if (!c) return res(404, { error: 'no such check', why: 'unknown_check' });
+      const repo = c.source.slice(c.source.indexOf(':') + 1);
+      Object.assign(c, { state: 'done', done_ms: Date.now(), report: {
+        ok: true,
+        findings: [{ level: 'warn', scope: 'rule bugs', message: 'labels_any lists crash, which no open issue has' }],
+        rules: [{ rule: 'bugs@' + repo, repo, mode: 'propose', skips_triage: false, cap: 20, open_now: 3, would_import: [
+          { issue: repo + '#2301', title: 'Retention drops a segment still being read', tier: 0, target: repo },
+          { issue: repo + '#2307', title: 'Lease renewal races a slow publish', tier: 1, target: repo },
+          { issue: repo + '#2311', title: 'Crash on an empty namespace list', tier: 2, target: repo },
+        ], would_import_total: 14, over_cap: [], over_cap_total: 0, already_imported: 6 }],
+        unmatched: 9,
+      } });
+      return res(200, c);
+    }
+    if (parts[0] === 'sources' && parts.length === 2 && method === 'GET') {
+      const s = find(parts[1]);
+      if (!s) return res(404, { error: 'no such source', why: 'unknown_source' });
+      return res(200, { ...row(s), rules: s.rules, effective: effective(s) });
+    }
+    return res(404, { error: 'no such route' });
+  };
   const realFetch = window.fetch.bind(window);
   window.fetch = async (url, init) => {
     // Only the tracker's routes are faked; the page's own assets (the WebAssembly) load as usual.
@@ -74,6 +188,7 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
     const res = (status, json) => ({ status, json: async () => json });
     if (init.headers.authorization !== 'Bearer ' + t.token) return res(401, { error: 'the tracker does not know this token' });
     if (url === '/v1/me') return res(200, { person: 'maintainer', org_admin: true, teams: [{ team: 'default', role: 'admin' }] });
+    if (url.startsWith('/v1/teams/default/')) return sources(url.slice('/v1/teams/default/'.length), init.method, body, res);
     if (t.refuse[body?.item]) return res(409, t.refuse[body.item]);
     // The real tracker reads an answer's text as content ({ text }) and refuses a bare string.
     if (body && 'text' in body && typeof body.text?.text !== 'string') return res(422, { error: 'text: expected content' });
@@ -1277,6 +1392,79 @@ try {
     await page.waitFor(`document.querySelector('${rowOf('adv-1')} .inbox-act')?.textContent.includes('Waits on adv-2')`);
     const after = await page.eval(`JSON.stringify([document.querySelector('${rowOf('adv-1')} .inbox-act').textContent.includes('Split into part one, part two'), document.querySelector('${rowOf('adv-1')} .inbox-advice').hidden])`);
     check(after === '[true,true]', `the row shows the adjusted advice and the editor closes (saw ${after})`);
+    clean();
+  }
+
+  // Settings › Sources: the list with status from the fold, a source's detail, its rules as a form and as
+  // JSON checked by core as it is typed, a dry run through the check route, and a bulk confirm naming open items.
+  for (const theme of ['light', 'dark']) {
+    await open(connected, { theme });
+    await page.waitFor(live);
+    await page.eval(`[...document.querySelectorAll('.sidebar-foot button')].find((b) => b.textContent === 'Sources').click(); true`);
+    await page.waitFor(`document.querySelector('dialog.sources-settings')?.open && /Sign in/.test(document.querySelector('dialog.sources-settings').textContent)`);
+    check(true, `${theme}: signed out, Sources asks to sign in`);
+    await page.eval(`[...document.querySelectorAll('dialog.sources-settings button')].find((b) => b.textContent === 'Sign in').click(); true`);
+    await page.waitFor(`document.querySelector('.sign-in-dialog')?.open`);
+    await page.eval(`document.querySelector('#tracker-token').value = 'person-token'; document.querySelector('.sign-in-dialog form').requestSubmit(); true`);
+    await page.waitFor(`!document.querySelector('.sign-in-dialog').open && document.querySelector('.account-button').textContent === 'Sign out'`);
+    // The chip's Manage sources opens the same view.
+    await page.eval(`document.querySelector('.sources-chip').open = true; [...document.querySelectorAll('.sources-chip button')].find((b) => b.textContent === 'Manage sources').click(); true`);
+    await page.waitFor(`document.querySelectorAll('dialog.sources-settings .src-table tbody tr').length === 4`);
+    check(await focused('dialog.sources-settings [role=tab][aria-selected=true]'), `${theme}: Manage sources in the chip opens Settings › Sources with focus on its tab`);
+    const states = await page.eval(`[...document.querySelectorAll('dialog.sources-settings .src-table tbody tr')].map((r) => r.querySelector('.src-open').textContent + '=' + r.querySelector('.src-state').textContent + ':' + r.querySelectorAll('td.num')[0].textContent).join(' ')`);
+    check(states === 'github:GetFelix/felix=Running:5 github:GetFelix/felix-blocks=Paused:2 github:GetFelix/felix-gateway=Running:2 jira:example.atlassian.net/OPS=Paused:0', `${theme}: each source shows its status and the open items the fold counts for it (${states})`);
+    await axe(`sources list ${theme}`);
+    await shoot(`sources-list-${theme}`, true);
+    // Arrow keys move between the tabs.
+    await press(page, 'ArrowRight');
+    await page.waitFor(`/github-main/.test(document.querySelector('dialog.sources-settings [role=tabpanel]')?.textContent ?? '')`);
+    check(await focused('dialog.sources-settings [role=tab][aria-selected=true]') && (await page.eval(`document.activeElement.textContent === 'Connections'`)), `${theme}: ArrowRight moves to Connections`);
+    await press(page, 'ArrowLeft');
+    await page.eval(`document.querySelector('dialog.sources-settings .src-open').click(); true`);
+    await page.waitFor(`document.querySelector('dialog.sources-settings .src-side h3')?.textContent === 'github:GetFelix/felix'`);
+    check(await page.eval(`/Rules\\s*1 of its own/.test(document.querySelector('.src-side .fields').textContent) && /Open items5/.test(document.querySelector('.src-side .fields').textContent)`), `${theme}: the detail names the rules and open items`);
+    await axe(`sources detail ${theme}`);
+    await shoot(`sources-detail-${theme}`, true);
+    await page.eval(`[...document.querySelectorAll('.src-side button')].find((b) => b.textContent === 'Edit rules').click(); true`);
+    await page.waitFor(`!!document.querySelector('.src-side [data-field=labelsAny]')`);
+    check(await page.eval(`document.querySelector('.src-side [data-field=labelsAny]').value === 'bug, crash' && !document.querySelector('.src-side [data-field=jql]') && /check out/.test(document.querySelector('.src-verdict').textContent)`), `${theme}: the GitHub rules form shows labels, no Jira fields, and core passes the saved rules`);
+    await axe(`sources rules form ${theme}`);
+    await shoot(`sources-rules-${theme}`, true);
+    // The JSON tab: core's check runs as it is typed, with the tracker's words.
+    await page.eval(`[...document.querySelectorAll('.src-side [role=tab]')].find((b) => b.textContent === 'JSON').click(); true`);
+    await page.eval(`(() => { const t = document.querySelector('.src-json'); t.value = JSON.stringify([{ name: 'bugs', mode: 'propose', jql: 'type = Bug' }], null, 2); t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    const refused = await page.eval(`document.querySelector('.src-verdict .field-error')?.textContent ?? ''`);
+    check(/jira/i.test(refused) && (await page.eval(`document.querySelector('.src-json').hasAttribute('aria-invalid') && document.querySelector('.src-side .button.primary').disabled`)), `${theme}: JSON naming a Jira field on GitHub is refused as typed and Save waits (${refused})`);
+    await axe(`sources json error ${theme}`);
+    await shoot(`sources-json-error-${theme}`, true);
+    await page.eval(`(() => { const t = document.querySelector('.src-json'); t.value = JSON.stringify([{ name: 'bugs', mode: 'propose', labels_any: ['bug'] }], null, 2); t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    await page.eval(`[...document.querySelectorAll('.src-side button')].find((b) => b.textContent === 'Dry run').click(); true`);
+    await page.waitFor(`!!document.querySelector('.src-side .src-report')`);
+    const ask = await page.eval(`JSON.stringify(window.__tracker.calls.find((c) => c.url.endsWith('/check')))`);
+    check(ask.includes('"url":"/v1/teams/default/sources/github%3AGetFelix%2Ffelix/check"') && ask.includes('"draft":{"rules":[{"name":"bugs","mode":"propose","labels_any":["bug"]}]}'), `${theme}: Dry run sends the unsaved rules as a draft (${ask})`);
+    check(await page.eval(`/14 would come in, 6 already in, 9 no rule takes, 1 warning/.test(document.querySelector('.src-report').textContent) && document.querySelector('.src-report a')?.href === 'https://github.com/GetFelix/felix/issues/2301'`), `${theme}: the dry run shows counts and links each sample issue`);
+    await axe(`sources dry run ${theme}`);
+    await shoot(`sources-dry-run-${theme}`, true);
+    await page.eval(`[...document.querySelectorAll('.src-side button')].find((b) => b.textContent === 'Save rules').click(); true`);
+    await page.waitFor(`window.__tracker.calls.some((c) => c.url.endsWith('/rules'))`);
+    check(await page.eval(`JSON.stringify(window.__tracker.calls.find((c) => c.url.endsWith('/rules')).body) === '{"rules":[{"name":"bugs","mode":"propose","labels_any":["bug"]}]}'`), `${theme}: Save puts the rules`);
+    // Select all, then Remove: the confirm names each source with its open items.
+    await page.waitFor(`!!document.querySelector('dialog.sources-settings thead input[type=checkbox]')`);
+    await page.eval(`document.querySelector('dialog.sources-settings thead input[type=checkbox]').click(); true`);
+    await page.eval(`[...document.querySelectorAll('dialog.sources-settings .src-toolbar button')].find((b) => b.textContent === 'Remove 4').click(); true`);
+    await page.waitFor(`document.querySelector('dialog.src-confirm')?.open`);
+    const lines = await page.eval(`[...document.querySelectorAll('dialog.src-confirm li')].map((l) => l.textContent).join(' | ')`);
+    check(lines.startsWith('github:GetFelix/felix: 5 open items | github:GetFelix/felix-blocks: 2 open items') && (await focused('dialog.src-confirm .button.danger-fill')), `${theme}: the bulk confirm names each source and its open items, with focus on the action (${lines})`);
+    await axe(`sources bulk confirm ${theme}`);
+    await shoot(`sources-bulk-confirm-${theme}`, true);
+    await press(page, 'Escape');
+    check(await page.eval(`!document.querySelector('dialog.src-confirm').open && document.querySelector('dialog.sources-settings').open && window.__sources.sources.length === 4`), `${theme}: Esc cancels the bulk remove and leaves Sources open`);
+    // Pausing one goes through and the list says so.
+    await page.eval(`[...document.querySelectorAll('dialog.sources-settings .src-toolbar button')].find((b) => b.textContent === 'Pause 4').click(); true`);
+    await page.waitFor(`document.querySelector('dialog.src-confirm')?.open`);
+    await page.eval(`document.querySelector('dialog.src-confirm form').requestSubmit(); true`);
+    await page.waitFor(`[...document.querySelectorAll('dialog.sources-settings .src-state')].every((s) => s.textContent === 'Paused')`);
+    check(await page.eval(`window.__sources.sources.every((s) => s.paused) && /Paused 4 sources/.test(document.querySelector('.src-status').textContent)`), `${theme}: bulk pause pauses each and the list shows it`);
     clean();
   }
 

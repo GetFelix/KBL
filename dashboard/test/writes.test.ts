@@ -115,7 +115,7 @@ test('the client sends the viewer’s token to the page’s own routes, and read
     return { status: 409, json: async () => ({ error: 'not the open question', why: 'not_open_question' }) };
   };
   const t = new Tracker(fake, 'tok', 'default');
-  assert.deepEqual(await t.me(), { person: 'sam', teams: ['default'], limits: {} });
+  assert.deepEqual(await t.me(), { person: 'sam', teams: ['default'], limits: {}, orgAdmin: false });
   const o = await t.write(request('q', { kind: 'answer', question: 3, text: 'yes', chosen: null }));
   assert.deepEqual(o, { status: 'refused', why: 'not_open_question', reason: 'not the open question' });
   assert.deepEqual(seen.map((x) => [x.url, x.auth]), [['/v1/me', 'Bearer tok'], ['/v1/teams/default/work/questions/answer', 'Bearer tok']]);

@@ -9,6 +9,7 @@ export type CommandId =
   | 'workers'
   | 'metrics'
   | 'prices'
+  | 'sources'
   | 'search'
   | 'next'
   | 'previous'
@@ -71,6 +72,7 @@ export const COMMANDS: readonly Command[] = [
   { id: 'metrics', label: 'Show metrics', group: 'View', keys: [] },
   { id: 'prices', label: 'Models and prices', group: 'View', keys: [] },
   { id: 'view-home', label: 'Go home: the flow, your queue and the agents working', group: 'View', keys: ['O'] },
+  { id: 'sources', label: 'Settings: Sources', group: 'View', keys: [] },
   { id: 'view-all', label: 'Show all work', group: 'View', keys: [] },
   { id: 'view-inbox', label: 'Show what needs you', group: 'View', keys: [] },
   { id: 'view-blocked', label: 'Show blocked work', group: 'View', keys: [] },

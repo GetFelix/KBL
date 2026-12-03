@@ -16,6 +16,8 @@ export interface Me {
   teams: string[];
   /** The review limit each team reported; a team that sent none, or none that applies, is left out. */
   limits: Record<string, number>;
+  /** An org admin may connect sources; the tracker refuses anyone else. */
+  orgAdmin: boolean;
 }
 
 export class Tracker {
@@ -66,14 +68,14 @@ export class Tracker {
     const r = await this.send('GET', '/v1/me');
     const o = outcome(r.status, r.body, r.network);
     if (o.status !== 'ok') return o;
-    const b = r.body as { person?: unknown; teams?: { team?: unknown; review_limit?: unknown }[] } | null;
+    const b = r.body as { person?: unknown; org_admin?: unknown; teams?: { team?: unknown; review_limit?: unknown }[] } | null;
     if (typeof b?.person !== 'string') return { status: 'failed', reason: 'The tracker answered /v1/me without a person.' };
     const teams = Array.isArray(b.teams) ? b.teams.map((t) => t.team).filter((t): t is string => typeof t === 'string') : [];
     const limits: Record<string, number> = {};
     for (const t of Array.isArray(b.teams) ? b.teams : []) {
       if (typeof t.team === 'string' && typeof t.review_limit === 'number' && t.review_limit > 0) limits[t.team] = t.review_limit;
     }
-    return { person: b.person, teams, limits };
+    return { person: b.person, teams, limits, orgAdmin: b.org_admin === true };
   }
 
   /** Summary marks over the last `days` days, or why the tracker would not say. */
@@ -94,6 +96,22 @@ export class Tracker {
     const list = (r.body as { agents?: unknown } | null)?.agents;
     if (!Array.isArray(list)) return { status: 'failed', reason: 'The tracker answered without a list of agents.' };
     return list.filter((a): a is string => typeof a === 'string');
+  }
+
+  /**
+   * A call under `/v1/teams/{team}/`, such as the Sources view's `sources` and
+   * `connections` routes: the answer's body, and the outcome. A 403 there is the
+   * person's role (`org_admin_required`), not a bad token, so only a 401 signs out.
+   */
+  async teamCall(method: string, team: string, path: string, body?: unknown): Promise<{ outcome: Outcome; body: unknown }> {
+    const r = await this.send(method, `/v1/teams/${encodeURIComponent(team)}/${path}`, body);
+    if (r.network === TIMED_OUT) return { outcome: { status: 'failed', reason: 'No answer from the tracker.' }, body: null };
+    const o = outcome(r.status, r.body, r.network);
+    if (o.status === 'refused' && r.status === 403) {
+      const b = r.body as { why?: unknown } | null;
+      return { outcome: { status: 'refused', why: typeof b?.why === 'string' ? b.why : 'forbidden', reason: o.reason }, body: r.body };
+    }
+    return { outcome: o, body: r.body };
   }
 
   async write(req: Request): Promise<Outcome> {

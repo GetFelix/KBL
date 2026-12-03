@@ -696,6 +696,15 @@ before it.
 8. **Dashboard Sources view.** List, detail, add (with an existing connection, no person proof yet: org admins
    only), templates, rules editor with validation and dry run, bulk pause, resume and remove, history, hook
    health and spend per team.
+   *Built in #348:* Settings › Sources in the dashboard, from the sidebar, the command palette and the
+   sources chip: the paged list with running, paused and failing (stalled) status, open items, arrivals and
+   last import from the fold, a detail pane, adding through a connection (org admins, saved paused, typed
+   ids or links checked by `kbl-core` over WASM), connections with `file:` or `none` secrets, templates with
+   per-source overrides, a rules form per vendor and a JSON tab checked as typed by the same `intake` checks
+   the tracker runs, dry run through #347, and bulk pause, resume and remove after a confirm naming open
+   items. *Not yet:* rules history and restore (no `org/history/{source}` index yet), per-source last poll
+   (the status milestone), hook health (webhooks), request spend per team (no read route), listing a
+   connection's repos (needs person proof), rotating a secret from the page, and sealed secrets.
 9. **Person proof for GitHub.** The connect routes, `state` handling, the App user authorization and levels
    read from the paginated installation listing; team admins may then connect.
 10. **Person proof for Azure DevOps.** The delegated Entra sign-in and the project access check.

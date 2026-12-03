@@ -3149,6 +3149,25 @@ with its open items and the last day's arrivals, then each repository a
 source cannot read, with its HTTP status; the chip gets an amber edge while
 there is one.
 
+**Settings › Sources** (from the sidebar, the command palette, or Manage
+sources in the chip) is where a signed-in person controls what comes in. The
+Sources tab lists the team's sources a page at a time with their status
+(running, paused, or failing when the source stalled), open items, the last
+day's arrivals and the last import, and a detail pane for one. Adding sources
+goes through an existing connection, is for org admins until person proof
+lands, and saves them paused; typed ids or links are checked by core as they
+are typed. Rules are a template with per-source overrides or rules of the
+source's own, edited in a form per vendor (labels, Jira JQL and components,
+Azure DevOps saved query and area paths, priority labels, milestone tiers and
+the rest) or as JSON, checked as it is typed by the same `kbl-core` checks the
+tracker runs on save. Dry run asks the worker for a check of the rules as they
+stand, saved or not, and shows the findings, counts and sample issues. Pause,
+resume and remove work on the marked sources after a confirm that names each
+with its open items. The Connections tab adds a connection with a `file:` or
+`none` secret reference and removes one no source uses; the Templates tab
+edits rule templates. Per-source poll times, hook health, a rules history and
+request spend per team are not shown yet.
+
 ### The review limit
 
 Agents open PRs faster than people review them, and a claim that only adds to
