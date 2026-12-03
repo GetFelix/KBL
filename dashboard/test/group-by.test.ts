@@ -96,7 +96,7 @@ test('collapse all keeps what other views and groupings folded', () => {
 
 test('a group is in the address and in a saved view, and the default is left out', () => {
   assert.equal(encodeView('', { view: 'all', layout: 'list', query: '', filters: {}, group: 'tier' }), 'group=tier');
-  assert.equal(encodeView('', { view: 'all', layout: 'list', query: '', filters: {}, group: 'stage' }), '');
+  assert.equal(encodeView('', { view: 'all', layout: 'list', query: '', filters: {}, group: 'stage' }), 'view=all', 'a bare address is Home, so plain All work names itself');
   assert.equal(encodeView('', { view: 'inbox', layout: 'list', query: '', filters: {}, group: 'none' }), 'view=inbox');
   assert.equal(encodeView('', { view: 'all', layout: 'list', query: '', filters: {}, group: 'none' }), 'group=none');
   assert.deepEqual(decodeView('group=repo'), { view: 'all', layout: 'list', query: '', filters: {}, group: 'repo' });

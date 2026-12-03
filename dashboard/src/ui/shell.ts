@@ -13,10 +13,11 @@ import { filterBar, type FilterHandlers } from './filter-bar.ts';
 import { itemList, type ListHandlers } from './item-list.ts';
 import { itemPanel } from './item-panel.ts';
 import { bulkBar } from './bulk-bar.ts';
+import { homeView, type HomeHandlers } from './home-view.ts';
 import type { WriteHandlers } from './item-actions.ts';
 import { statusBar } from './status-bar.ts';
 
-export interface ShellHandlers extends ListHandlers, FilterHandlers, WriteHandlers {
+export interface ShellHandlers extends ListHandlers, FilterHandlers, WriteHandlers, Pick<HomeHandlers, 'stop'> {
   query(text: string): void;
   /** Shows one kind of Needs-you item, or every kind with null. */
   kind(kind: InboxKind | null): void;
@@ -34,6 +35,7 @@ export interface ShellHandlers extends ListHandlers, FilterHandlers, WriteHandle
 }
 
 const VIEWS: readonly [View, string][] = [
+  ['home', 'Home'],
   ['all', 'All work'],
   ['inbox', 'Needs you'],
   ['blocked', 'Blocked'],
@@ -68,6 +70,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
   const filters = filterBar(on, mac);
   const panel = itemPanel(on);
   const writes = bulkBar(on);
+  const home = homeView(on);
   const status = statusBar();
   const full = h('p', { class: 'review-full', role: 'status', 'aria-live': 'polite' });
   full.hidden = true;
@@ -122,7 +125,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
   // The link reads the board; acting needs the person token, a separate sign-in.
   const hint = h('p', { class: 'account-hint muted small' }, 'Your link only reads. Signing in with your person token lets you accept, reject, assign and close work.');
   const account = h('button', { type: 'button', class: 'button ghost account-button', onclick: () => (setMenu(false), signedIn ? on.signOut() : on.signIn()) }, 'Sign in to act');
-  const heading = h('h1', {}, 'All work');
+  const heading = h('h1', {}, 'Home');
   // Below 720 px the sidebar is a drawer behind this button, so Commands and
   // Shortcuts stay in the same place on every screen (WCAG 3.2.6).
   const menu = h('button', {
@@ -134,7 +137,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
   }, 'Menu');
   const sidebar = h('nav', { id: 'sidebar', class: 'sidebar', 'aria-label': 'Views' });
   const backdrop = h('div', { class: 'drawer-backdrop', hidden: true });
-  const skip = h('a', { class: 'skip', href: '#work' }, 'Skip to the work list');
+  const skip = h('a', { class: 'skip', href: '#work' }, 'Skip to the work');
   const page = h('div', { class: 'main' });
   // While the drawer is open the page behind it is inert, as behind a modal: Tab stays
   // in the drawer and a screen reader does not wander into the list underneath.
@@ -167,7 +170,16 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
   document.addEventListener('click', (e) => {
     if (menu.getAttribute('aria-expanded') === 'true' && !sidebar.contains(e.target as Node) && e.target !== menu) setMenu(false);
   });
-  const main = h('main', { id: 'work', tabindex: '-1', 'aria-labelledby': 'work-title' }, h('h2', { id: 'work-title', class: 'sr-only' }, 'Work list'), filters.el, writes.el, list.el, announcer);
+  const workTitle = h('h2', { id: 'work-title', class: 'sr-only' }, 'Work list');
+  const main = h('main', { id: 'work', tabindex: '-1', 'aria-labelledby': 'work-title' }, workTitle, filters.el, writes.el, list.el, announcer);
+  // Home and the list take turns in the main region; only one is in the page, so their ids never clash.
+  let onHome: boolean | null = null;
+  const showHome = (yes: boolean) => {
+    if (yes === onHome) return;
+    onHome = yes;
+    workTitle.textContent = yes ? 'Home' : 'Work list';
+    main.replaceChildren(workTitle, ...(yes ? [home.el, writes.el] : [filters.el, writes.el, list.el]), announcer);
+  };
   let savedShown = '';
   page.append(
     h('header', { class: 'topbar' },
@@ -236,7 +248,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
     panel,
     filters,
     /** A starting name for Save view: the active filters and search in words. */
-    suggestName: (s: ViewState) => [s.view === 'blocked' ? 'Blocked' : s.view === 'inbox' ? 'Needs you' : '', summary(s.filters), s.query && `“${s.query}”`, s.layout === 'board' ? 'board' : ''].filter(Boolean).join(', '),
+    suggestName: (s: ViewState) => [s.view === 'blocked' ? 'Blocked' : s.view === 'inbox' ? 'Needs you' : s.view === 'home' ? 'Home' : '', summary(s.filters), s.query && `“${s.query}”`, s.layout === 'board' ? 'board' : ''].filter(Boolean).join(', '),
     menuOpen: () => menu.getAttribute('aria-expanded') === 'true',
     /**
      * After a saved-view change: focus `name`'s Edit button (`edit`) or its link, else Save
@@ -252,6 +264,8 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
     closeMenu: () => setMenu(false),
     main,
     render(s: ViewState) {
+      // Until there is work to show, or once the page has stopped, the list says why on Home too.
+      const homeNow = s.view === 'home' && s.items.length > 0 && s.connection.kind !== 'stopped';
       renderSaved(s.saved);
       signedIn = s.tracker.kind === 'signed-in';
       const whoText = s.tracker.kind === 'signed-in' ? `Signed in as ${s.tracker.person}` : s.tracker.kind === 'checking' ? 'Checking the token…' : 'Viewing (read-only)';
@@ -261,7 +275,8 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
       if (account.textContent !== label) account.textContent = label;
       const named = s.saved.find((v) => sameView(s, decodeView(v.search)));
       for (const n of nav) {
-        const { shown, children } = scopeCounts({ ...s, view: n.view, kind: null });
+        // Home is not a list of items, so it has no count of its own.
+        const { shown, children } = n.view === 'home' ? { shown: 0, children: 0 } : scopeCounts({ ...s, view: n.view, kind: null });
         n.count.textContent = shown ? String(shown) : '';
         if (children) {
           const sub = h('span', { class: 'sub-count', title: `${children} sub-task${children === 1 ? '' : 's'}, nested under their parents` }, `+${children}`);
@@ -282,7 +297,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
           button.setAttribute('aria-pressed', String((k === 'all' ? null : k) === s.kind));
         }
       }
-      const title = named?.name ?? VIEWS.find(([v]) => v === s.view)?.[1] ?? 'All work';
+      const title = named?.name ?? VIEWS.find(([v]) => v === s.view)?.[1] ?? 'Home';
       if (heading.textContent !== title) heading.textContent = title;
       for (const a of Array.from(savedList.querySelectorAll<HTMLAnchorElement>('a[data-search]'))) {
         const v = decodeView(a.dataset.search ?? '');
@@ -313,12 +328,15 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
       const paused = s.tracker.kind === 'signed-in' && reviewFull(s.reviewLoad, s.tracker.reviewLimit) !== null;
       const flowText = s.items.length ? bindingStage(s.items, Date.now(), baselines(s.stageTimes ?? []), paused) : '';
       if (flow.textContent !== flowText) flow.textContent = flowText;
-      flow.hidden = flowText === '';
+      // Home says it beside the flow strip.
+      flow.hidden = flowText === '' || homeNow;
       // The queue's count in the tab title, so it shows without opening the tab.
       const queued = myQueue(s.items, s.tracker.kind === 'signed-in' ? s.tracker.person : null).length;
       const tabTitle = queued ? `(${queued}) KBL` : 'KBL';
       if (document.title !== tabTitle) document.title = tabTitle;
-      list.render(s);
+      showHome(homeNow);
+      if (homeNow) home.render(s);
+      else list.render(s);
       panel.render(s);
     },
   };

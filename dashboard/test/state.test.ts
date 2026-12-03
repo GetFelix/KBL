@@ -21,7 +21,7 @@ test('the address round-trips the search and the open item and keeps other param
   const search = toAddress('?room=kbl&gateway=wss%3A%2F%2Fg', view);
   assert.deepEqual(fromAddress(search), view);
   assert.ok(search.includes('room=kbl'));
-  assert.equal(toAddress('?q=x&item=r1&view=blocked&layout=board&tier=1', { view: 'all', query: '', open: null, layout: 'list', filters: {} }), '');
+  assert.equal(toAddress('?q=x&item=r1&view=blocked&layout=board&tier=1', { view: 'home', query: '', open: null, layout: 'list', filters: {} }), '');
 });
 
 test('opening a saved view replaces the view, layout, search and filters, and keeps the open item', () => {
@@ -67,7 +67,31 @@ test('the address keeps the Blocked view and drops the default one', () => {
   const plain = { query: '', layout: 'list' as const, filters: {} };
   const search = toAddress('?room=kbl', { ...plain, view: 'blocked', open: 'r1' });
   assert.equal(fromAddress(search).view, 'blocked');
-  assert.equal(toAddress('?view=blocked', { ...plain, view: 'all', open: null }), '');
+  assert.equal(toAddress('?view=blocked', { ...plain, view: 'home', open: null }), '');
+  assert.equal(toAddress('?view=blocked', { ...plain, view: 'all', open: null }), '?view=all');
+});
+
+test('a bare address is Home, and links from when it was All work still open All work', () => {
+  const plain = { query: '', layout: 'list' as const, filters: {}, open: null };
+  assert.equal(fromAddress('').view, 'home');
+  assert.equal(fromAddress('?room=kbl').view, 'home', 'parameters the view does not own leave it Home');
+  for (const old of ['?q=cache', '?tier=1', '?layout=board', '?group=repo', '?view=grid']) assert.equal(fromAddress(old).view, 'all', old);
+  assert.deepEqual([fromAddress('?item=r1').view, fromAddress('?item=r1').open], ['all', 'r1'], 'an old item link opens over the list');
+  const home = toAddress('?room=kbl', { ...plain, view: 'home', open: 'r1' });
+  assert.equal(home, '?room=kbl&item=r1&view=home');
+  assert.deepEqual([fromAddress(home).view, fromAddress(home).open], ['home', 'r1'], 'an item opened on Home stays on Home');
+  assert.equal(toAddress('', { ...plain, view: 'all', query: 'x' }), '?q=x', 'a search already says All work');
+  assert.equal(fromAddress(toAddress('', { ...plain, view: 'all' })).view, 'all');
+});
+
+test('searching, filtering or switching the layout on Home goes to All work', () => {
+  const home = { ...base, view: 'home' as const };
+  assert.equal(reduce(home, { type: 'query', query: 'x' }).view, 'all');
+  assert.equal(reduce(home, { type: 'query', query: '' }).view, 'home', 'clearing a search stays');
+  assert.equal(reduce(home, { type: 'filter', facet: 'stage', value: 'ready' }).view, 'all');
+  assert.equal(reduce(home, { type: 'filter', facet: 'stage', value: null }).view, 'home');
+  assert.equal(reduce(home, { type: 'layout', layout: 'board' }).view, 'all');
+  assert.equal(reduce({ ...base, view: 'blocked' }, { type: 'query', query: 'x' }).view, 'blocked', 'other views keep their scope');
 });
 
 test('an old ?view=board link opens the board in all work, and the next write moves it to layout', () => {

@@ -349,7 +349,7 @@ const run = (id: CommandId): void => {
       return;
     }
     case 'filter': {
-      const first = ui.filters.first();
+      const first = s.view === 'home' ? null : ui.filters.first();
       // Nothing recorded a facet yet: the palette says so rather than the key doing nothing.
       return first ? first.focus() : palette.open('filter');
     }
@@ -370,6 +370,8 @@ const run = (id: CommandId): void => {
     case 'children':
       store_(CHILDREN_KEY, s.childCards ? 'nested' : 'cards');
       return store.dispatch({ type: 'childCards', on: !s.childCards });
+    case 'view-home':
+      return showView('home');
     case 'view-all':
     case 'view-inbox':
     case 'view-blocked':
@@ -459,6 +461,7 @@ const ui = shell(
     needs: needsItem,
     redo: (item, _attempt, at) => redoItem(item, at),
     steer: (item, attempt, text) => write([item], { kind: 'steer', attempt, text }),
+    stop: (names) => stopWorkers(names),
     rate: (item, attempt, accurate) => write([item], { kind: 'rate', attempt, accurate }),
     answer: (item, question, text, chosen) => write([item], { kind: 'answer', question, text, chosen }),
     undo: undoLast,
@@ -682,7 +685,8 @@ async function main() {
   readActivity = () => openActivity(sink);
   const snapshot = () => {
     const rows = items(sink);
-    return { type: 'items' as const, items: rows, blocked: blocked(sink), overlaps: overlapNotes(sink), stories: stories(sink), handoffs: handoffs(sink), reviewLoad: reviewLoad(sink), mains: mains(sink), stageTimes: metrics(sink, Date.now(), BASELINE_DAYS)?.stages, sources: sources(sink, Date.now()), questions: new Map(questions), waiting: trackWaiting(store.get().waiting, rows, sink.at()), activity: openActivity(sink) };
+    const m = metrics(sink, Date.now(), BASELINE_DAYS);
+    return { type: 'items' as const, items: rows, blocked: blocked(sink), overlaps: overlapNotes(sink), stories: stories(sink), handoffs: handoffs(sink), reviewLoad: reviewLoad(sink), mains: mains(sink), stageTimes: m?.stages, waitOnPerson: m?.supervision.wait_on_person, workers: workers(sink), sources: sources(sink, Date.now()), questions: new Map(questions), waiting: trackWaiting(store.get().waiting, rows, sink.at()), activity: openActivity(sink) };
   };
   // Redraw once per frame however many records arrive.
   let queued = false;

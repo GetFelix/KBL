@@ -9,6 +9,16 @@ and, when that blocker is in a different repo or source, where it lives
 is plain TypeScript built with Vite. The fold already holds the state, so there is no UI framework; a small store
 in `src/state.ts` holds only what the view adds (selection, search, open dialogs).
 
+The page opens on **Home**, the place to start a session. A flow strip shows each stage with its count and how
+old its oldest item is against that stage's p50 and p85; the slowest stage (the one the footer names on All work)
+glows, and a stage opens All work filtered to it. Signed in, "Needs you" lists the five oldest items that wait on
+you with their one-click actions and a link to the rest; with none it says you're clear and names the review or
+merge most likely to want you next. Signed out it shows what waits on any person (p50 and p85), the review load
+and a Sign in button. "Agents now" lists each worker and hand-started holder with what it holds and its last sign
+of life, with Steer and Stop. Above the strip, a red main and the root blockers that hold the most work back are
+named. Home never ranks people or agents and shows no busy percentage. All work, Needs you and Blocked stay in
+the sidebar; `O` comes back to Home.
+
 Two open items whose `files` context entries share a path each get a flag on their row and a "Same files"
 note in the panel, with the suggested link ([Files that overlap](../docs/work-tracker.md#files-that-overlap)).
 
@@ -236,6 +246,7 @@ in the status line.
 | `/` | Search |
 | `J` / `K`, `↓` / `↑` | Next and previous item (on the board, within the column) |
 | `H` / `L`, `←` / `→` | Previous and next column on the board |
+| `O` | Go to Home |
 | `V` | Switch list and board |
 | `C` | Show child work as cards, or nested under its root |
 | `F` | Go to the filters |
@@ -262,7 +273,7 @@ has one entry per filter value and per saved view.
   so `j` and `k` carry on from where the root is. A child that needs a person keeps its own card and is
   selected itself. Checkbox labels and the announcements above name an item by its upstream reference
   (`felix#1694`), as its card heading does, and by the KBL id when it has none.
-- **Filters.** Source, tier and repo, each offering only values the log recorded. A value's count is what picking
+- **Filters.** Source, tier, repo and stage, each offering only values the log recorded. A value's count is what picking
   it would show under the other filters. A facet no item recorded is not shown. The bar says how many items the
   search and filters leave, with Clear filters. A select is updated in place and left alone while it has focus.
 - **Group by.** The list groups by stage (the default), tier, repo, kind, milestone, label, type, area, size or assignee, or not at all. A card shows the milestone, type, area, size and what the work needs. An item with several labels is listed under its first label alphabetically. Each group has a
@@ -270,9 +281,10 @@ has one entry per filter value and per saved view.
   view and per grouping while the page is open. The palette has a `Group by: …` entry per key and Collapse or Expand
   all groups. On the board the columns stay stages and a grouping makes swimlanes, one folding row per group; `J` and `K` walk a column through the open lanes, `H` and `L` move along a lane, and the grouping is kept in saved views. Needs you stays one list, oldest
   first, until a grouping is picked.
-- **The address.** `view=blocked`, `view=inbox`, `layout=board`, `group=`, `q=`, `source=`, `tier=`, `repo=` and `item=` are in the
-  address, so a link opens the same view. An older `view=board` link still opens the board and is rewritten to
-  `layout=board`.
+- **The address.** `view=all`, `view=blocked`, `view=inbox`, `layout=board`, `group=`, `q=`, `source=`, `tier=`, `repo=`,
+  `stage=` and `item=` are in the address, so a link opens the same view. A bare address opens Home; an older link
+  with no `view=` but a search, filter, grouping, layout or item still opens All work, and All work alone is
+  written `view=all`. An older `view=board` link still opens the board and is rewritten to `layout=board`.
 - **Saved views.** Save view names the current view, layout, search, filters and grouping and puts it in the sidebar; Edit
   renames or deletes it, and a name another view has is refused. After a rename the focus is back on that view's
   Edit; after a delete, on the next saved view or Save view. Saved views and the density are kept in this
@@ -291,9 +303,11 @@ has one entry per filter value and per saved view.
 - `src/writes.ts`: what each item allows, the request for each write, how the tracker's answer reads, undo,
   and the write list. `src/tracker.ts`: the REST client. Both pure, tested in `test/writes.test.ts`.
 - `src/views.ts`: filters, the view in the address, and saved views. `src/group-by.ts`: the table of Group by keys.
+- `src/home.ts`: what Home shows (flow segments, the top of the queue, what's next, the team's waits, the agents
+  now, root blockers and red mains), pure and tested in `test/home.test.ts`. `src/ui/home-view.ts` draws it.
 - `src/keys.ts`, `src/palette.ts`, `src/list.ts`: the shortcut registry, palette ranking and stage grouping.
   All pure, tested in `test/`.
-- `src/ui/`: the views (shell, filter bar, list, board, panel, palette, shortcuts, saved-view dialog, status line), `tokens.css` for colour, space and
+- `src/ui/`: the views (shell, Home, filter bar, list, board, panel, palette, shortcuts, saved-view dialog, status line), `tokens.css` for colour, space and
   type, and `app.css`.
 - `check/`: the headless Chrome check and its fixture log.
 - `../wasm`: the Rust crate that wraps `core`'s fold for the page.

@@ -206,12 +206,8 @@ function cause(stage: string, rows: readonly ItemRow[], all: readonly ItemRow[],
   }
 }
 
-/**
- * The footer's sentence: the stage whose oldest item is furthest past that stage's own p85,
- * and why it is slow. It names stages and items, never an agent or a person.
- */
-export function bindingStage(items: readonly ItemRow[], now: number, base: ReadonlyMap<string, Baseline>, paused = false): string {
-  if (!base.size) return 'Too little history yet to name the slowest stage.';
+/** The stage whose oldest item is furthest past that stage's own p85, or null when none is past it. */
+export function slowestStage(items: readonly ItemRow[], now: number, base: ReadonlyMap<string, Baseline>): { stage: string; over: number; oldest: number; p85: number } | null {
   let worst: { stage: string; over: number; oldest: number; p85: number } | null = null;
   for (const [stage, b] of base) {
     const ages = items.filter((i) => i.stage === stage).map((i) => stageAge(i, now)).filter((x): x is number => x !== null);
@@ -220,6 +216,16 @@ export function bindingStage(items: readonly ItemRow[], now: number, base: Reado
     const over = oldest / b.p85;
     if (over > 1 && (!worst || over > worst.over)) worst = { stage, over, oldest, p85: b.p85 };
   }
+  return worst;
+}
+
+/**
+ * The footer's sentence: the slowest stage (see `slowestStage`) and why it is slow.
+ * It names stages and items, never an agent or a person.
+ */
+export function bindingStage(items: readonly ItemRow[], now: number, base: ReadonlyMap<string, Baseline>, paused = false): string {
+  if (!base.size) return 'Too little history yet to name the slowest stage.';
+  const worst = slowestStage(items, now, base);
   if (!worst) return 'No stage is past its usual time.';
   const rows = items.filter((i) => i.stage === worst.stage);
   return `Slowest to move: ${STAGE_NAMES[worst.stage]}, ${cause(worst.stage, rows, items, paused)}. Oldest ${duration(worst.oldest)}, past the team's p85 of ${duration(worst.p85)}.`;

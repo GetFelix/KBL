@@ -5,7 +5,7 @@ import { rank, type Entry } from '../palette.ts';
 import { inScope, stageLabel } from '../list.ts';
 import type { ViewState } from '../state.ts';
 import { FLAG_COMMANDS, logTakesAssignees, logTakesFlags, logTakesNeeds } from '../writes.ts';
-import { facets, type Facet } from '../views.ts';
+import { facetValueLabel, facets, type Facet } from '../views.ts';
 import { effectiveGroup, GROUP_KEYS, NO_GROUP } from '../group-by.ts';
 import { modal } from './dialog.ts';
 import { h, kbd } from './dom.ts';
@@ -27,7 +27,7 @@ export function entries(s: ViewState): Entry[] {
     ...facets(inScope(s), s.filters).flatMap(({ facet, label, values }) =>
       values.map(([v, n]) => ({
         key: `filter:${facet}:${v}`,
-        label: s.filters[facet] === v ? `Remove filter ${label.toLowerCase()} ${v}` : `Filter by ${label.toLowerCase()}: ${v}`,
+        label: s.filters[facet] === v ? `Remove filter ${label.toLowerCase()} ${facetValueLabel(facet, v)}` : `Filter by ${label.toLowerCase()}: ${facetValueLabel(facet, v)}`,
         hint: `${n} ${n === 1 ? 'item' : 'items'}`,
         section: 'Commands',
       })),

@@ -1,0 +1,176 @@
+// Home: the flow of work through its stages, what waits on the viewer, the agents working
+// now, and what holds the most back. Presentation over the fold's rows: every count, age
+// and baseline here is one the board or the inbox already shows. Nothing ranks a person or
+// an agent, and nothing says how busy an agent is. No DOM here.
+import { beat, type Beat } from './card.ts';
+import type { ItemRow, MainRow } from './fold.ts';
+import { inboxFor, inboxKind, oldestFirst, type Waiting } from './inbox.ts';
+import { nestedIds } from './list.ts';
+import { ageTone, slowestStage, stageAge, type AgeTone, type Baseline } from './metrics.ts';
+import { stageLabel } from './stages.ts';
+import { stateOf, type WorkerRow } from './workers.ts';
+import { assigneePerson } from './writes.ts';
+
+/** The stages work moves through, left to right, then the two where it waits on someone. */
+export const FLOW = ['triage', 'proposed', 'ready', 'held', 'in_review'] as const;
+export const WAITS = ['needs_you', 'blocked'] as const;
+
+/** One stage of the flow strip. */
+export interface Segment {
+  stage: string;
+  label: string;
+  /** What All work filtered to the stage shows: its cards, children nested under a root in the same stage not counted. */
+  count: number;
+  /** How long its oldest item has sat in the stage, or null when it is empty or has no ages. */
+  oldest: number | null;
+  /** The oldest item against the stage's own p50 and p85. */
+  tone: AgeTone;
+  base: Baseline | null;
+  /** The oldest item's age as a share of the stage's p85, at most 1; null with no history. */
+  fill: number | null;
+  /** The stage whose oldest item is furthest past its p85, the same one the footer names. */
+  binding: boolean;
+  /** True for the stages where work waits on a person or on other work. */
+  waits: boolean;
+}
+
+/** The flow strip, from the same items, baselines and slowest stage as the board and its footer. */
+export function flowSegments(items: readonly ItemRow[], now: number, base: ReadonlyMap<string, Baseline>): Segment[] {
+  const slow = slowestStage(items, now, base)?.stage ?? null;
+  return [...FLOW, ...WAITS].map((stage): Segment => {
+    const rows = items.filter((i) => i.stage === stage);
+    const ages = rows.map((i) => stageAge(i, now)).filter((x): x is number => x !== null);
+    const oldest = ages.length ? Math.max(...ages) : null;
+    const b = base.get(stage) ?? null;
+    return {
+      stage,
+      label: stageLabel(stage),
+      count: rows.length - nestedIds(rows).size,
+      oldest,
+      tone: oldest === null ? null : ageTone(oldest, b ?? undefined),
+      base: b,
+      fill: oldest === null || !b || b.p85 <= 0 ? null : Math.min(1, oldest / b.p85),
+      binding: stage === slow,
+      waits: (WAITS as readonly string[]).includes(stage),
+    };
+  });
+}
+
+/** How many queue items Home shows before it sends the viewer to Needs you. */
+export const QUEUE_TOP = 5;
+
+/** The top of the viewer's queue, oldest first as Needs you orders it, and how many more wait there. */
+export function queueTop(items: readonly ItemRow[], viewer: string | null, waiting: ReadonlyMap<string, Waiting>, n = QUEUE_TOP): { top: ItemRow[]; more: number; total: number } {
+  const rows = oldestFirst(inboxFor(items, viewer), waiting);
+  const top = rows.slice(0, n);
+  return { top, more: rows.length - top.length, total: rows.length };
+}
+
+const PR_WAITS: Readonly<Record<string, string>> = {
+  approved_not_merged: 'approved upstream and not merged',
+  ci_green_no_reviewer: 'CI green with no reviewer',
+};
+
+/**
+ * With nothing waiting on the viewer, what is likely to next: a pull request that waits on a
+ * person, then the longest-waiting review, then triage still working out a proposal to accept.
+ * Items assigned to another person are theirs. Null when nothing is coming.
+ */
+export function nextUp(items: readonly ItemRow[], viewer: string | null, now: number): { item: ItemRow; why: string } | null {
+  const mine = items.filter((i) => {
+    const who = assigneePerson(i);
+    return (who === null || who === viewer) && inboxKind(i) === null;
+  });
+  const age = (i: ItemRow) => stageAge(i, now) ?? 0;
+  const oldest = (rows: ItemRow[]) => [...rows].sort((a, b) => age(b) - age(a) || a.id.localeCompare(b.id))[0];
+  const review = mine.filter((i) => i.stage === 'in_review');
+  for (const waits of Object.keys(PR_WAITS)) {
+    const pick = oldest(review.filter((i) => i.pr_waits === waits));
+    if (pick) return { item: pick, why: `In review, ${PR_WAITS[waits]}` };
+  }
+  if (review.length) return { item: oldest(review), why: 'In review, the next to want a reviewer' };
+  const triage = mine.filter((i) => i.stage === 'triage');
+  if (triage.length) return { item: oldest(triage), why: 'Being triaged, then it asks for a tier' };
+  return null;
+}
+
+/** What waits on people, for a viewer who is not signed in: no one's queue, the team's. */
+export interface WaitSummary {
+  /** Items waiting on any person, and the one waiting longest. */
+  waiting: number;
+  oldest: ItemRow | null;
+  inReview: number;
+  noReviewer: number;
+  unmerged: number;
+}
+
+export function waitSummary(items: readonly ItemRow[], waiting: ReadonlyMap<string, Waiting>): WaitSummary {
+  const rows = oldestFirst(items.filter((i) => inboxKind(i) !== null), waiting);
+  const review = items.filter((i) => i.stage === 'in_review');
+  return {
+    waiting: rows.length,
+    oldest: rows[0] ?? null,
+    inReview: review.length,
+    noReviewer: review.filter((i) => i.pr_waits === 'ci_green_no_reviewer').length,
+    unmerged: review.filter((i) => i.pr_waits === 'approved_not_merged').length,
+  };
+}
+
+/** One agent on the fleet panel: what it holds and the last sign it is alive. */
+export interface FleetLine {
+  name: string;
+  /** Working holds an item; idle is running with nothing. */
+  state: 'working' | 'idle';
+  supervisor: string | null;
+  hold: { item: string; attempt: number; title: string | null; stage: string | null; active_ms: number | null } | null;
+  /** The supervisor's last record that the process runs, or null when none was ever kept. */
+  beat: Beat | null;
+  /** A supervisor started it, so a person can ask the tracker to stop it. */
+  stoppable: boolean;
+}
+
+/** How many agents Home lists; the Workers dialog has the rest. */
+export const FLEET_TOP = 8;
+
+/**
+ * The agents working now: every live worker a supervisor recorded, and every holder of an
+ * item no worker accounts for (an agent started by hand). Working first, then by name:
+ * the order says nothing about who is better or busier.
+ */
+export function fleet(rows: readonly WorkerRow[], items: readonly ItemRow[], now: number): FleetLine[] {
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const live = rows.filter((w) => {
+    const st = stateOf(w);
+    return st === 'working' || st === 'idle';
+  });
+  const hold = (item: string, attempt: number) => {
+    const i = byId.get(item);
+    return { item, attempt, title: i?.title ?? null, stage: i?.stage ?? null, active_ms: i?.active_ms ?? null };
+  };
+  const lines: FleetLine[] = live.map((w) => ({
+    name: w.worker,
+    state: w.holds ? 'working' : 'idle',
+    supervisor: w.supervisor,
+    hold: w.holds ? hold(w.holds.item, w.holds.attempt) : null,
+    beat: beat(w.alive_ms, now),
+    stoppable: true,
+  }));
+  // A worker that is over and still giving its hold back is ending, not working.
+  const held = new Set(rows.flatMap((w) => (w.holds ? [w.holds.item] : [])));
+  for (const i of items) {
+    if (!i.holder || !i.held_attempt || held.has(i.id)) continue;
+    lines.push({ name: i.holder, state: 'working', supervisor: null, hold: hold(i.id, i.held_attempt), beat: beat(i.holder_alive_ms, now), stoppable: false });
+  }
+  return lines.sort((a, b) => Number(a.state !== 'working') - Number(b.state !== 'working') || a.name.localeCompare(b.name) || (a.hold?.item ?? '').localeCompare(b.hold?.item ?? ''));
+}
+
+/** The open items that hold the most back and wait on nothing themselves: the ones to finish first. */
+export function rootBlockers(items: readonly ItemRow[], n = 3): ItemRow[] {
+  return items
+    .filter((i) => i.root_blocker && (i.holds_up ?? 0) > 0 && i.stage !== 'done' && i.stage !== 'closed')
+    .sort((a, b) => (b.holds_up ?? 0) - (a.holds_up ?? 0) || a.id.localeCompare(b.id))
+    .slice(0, n);
+}
+
+/** The default branches that are red: one blocks every merge into its repo. */
+export const redMains = (rows: readonly MainRow[] | undefined): MainRow[] => (rows ?? []).filter((m) => m.state === 'red');

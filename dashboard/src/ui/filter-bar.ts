@@ -5,7 +5,7 @@ import { chordFor, displayChord } from '../keys.ts';
 import { GROUP_KEYS, NO_GROUP, effectiveGroup } from '../group-by.ts';
 import { inScope, visible } from '../list.ts';
 import type { ViewState } from '../state.ts';
-import { activeCount, facets, summary, type Facet, type Layout } from '../views.ts';
+import { activeCount, facetValueLabel, facets, summary, type Facet, type Layout } from '../views.ts';
 import { h, kbd } from './dom.ts';
 
 export interface FilterHandlers {
@@ -109,9 +109,9 @@ export function filterBar(on: FilterHandlers, mac: boolean) {
       if (selects.children[i] !== c.label) selects.insertBefore(c.label, selects.children[i] ?? null);
       if (c.select === busy) return;
       const current = s.filters[facet];
-      const options: [string, string][] = [[ANY, 'Any'], ...values.map(([v, n]): [string, string] => [v, `${v} (${n})`])];
+      const options: [string, string][] = [[ANY, 'Any'], ...values.map(([v, n]): [string, string] => [v, `${facetValueLabel(facet, v)} (${n})`])];
       // A filter from a link may name a value no item has now; keep it visible so it can be cleared.
-      if (current !== undefined && !values.some(([v]) => v === current)) options.push([current, `${current} (0)`]);
+      if (current !== undefined && !values.some(([v]) => v === current)) options.push([current, `${facetValueLabel(facet, current)} (0)`]);
       setOptions(c.select, options, current ?? ANY);
     });
     const n = activeCount(s.filters);

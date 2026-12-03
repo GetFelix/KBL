@@ -2,11 +2,13 @@
 // log recorded, so a facet nobody recorded has nothing to pick and is not shown.
 import type { ItemRow } from './fold.ts';
 import { defaultGroup, isGroupBy } from './group-by.ts';
+import { stageLabel } from './stages.ts';
 
 export const FACETS = [
   ['source', 'Source'],
   ['tier', 'Tier'],
   ['repo', 'Repo'],
+  ['stage', 'Stage'],
 ] as const;
 
 export type Facet = (typeof FACETS)[number][0];
@@ -16,8 +18,8 @@ export type Filters = Partial<Record<Facet, string>>;
 
 export type Layout = 'list' | 'board';
 
-/** Which items are shown: all of them, or only the ones a link holds back. */
-export type View = 'all' | 'blocked' | 'inbox';
+/** Which items are shown: the home overview, all of them, only the ones a link holds back, or what needs the viewer. */
+export type View = 'home' | 'all' | 'blocked' | 'inbox';
 
 /** Everything a link or a saved view restores. */
 export interface ViewSpec {
@@ -72,10 +74,15 @@ export function activeCount(f: Filters): number {
   return FACETS.filter(([k]) => f[k] !== undefined).length;
 }
 
+/** A facet value as a person reads it: a stage by its name, anything else as recorded. */
+export function facetValueLabel(facet: Facet, value: string): string {
+  return facet === 'stage' ? stageLabel(value) : value;
+}
+
 /** The active filters in words, such as `Source github, Tier 1`, or empty. */
 export function summary(f: Filters): string {
   return FACETS.filter(([k]) => f[k] !== undefined)
-    .map(([k, label]) => `${label} ${f[k]}`)
+    .map(([k, label]) => `${label} ${facetValueLabel(k, f[k]!)}`)
     .join(', ');
 }
 
@@ -88,10 +95,17 @@ export function setFilter(f: Filters, facet: Facet, value: string | null): Filte
 
 const PARAMS = { view: 'view', layout: 'layout', query: 'q', group: 'group' } as const;
 
+/** True when the query string asks the list for something: a layout, a search, a grouping or a filter. */
+function listParams(q: URLSearchParams): boolean {
+  return [PARAMS.layout, PARAMS.query, PARAMS.group, ...FACETS.map(([k]) => k)].some((k) => q.get(k));
+}
+
 /**
- * Reads the view from a query string. Unknown values read as all work in a list. The board
- * was once `view=board`; links and saved views from then still open it, and the next write
- * moves it to `layout`.
+ * Reads the view from a query string. A bare address is Home. All work was once the bare
+ * address, so an address with no view that asks the list for something (a search, a filter,
+ * a layout or a grouping) still opens All work, and so does an unknown view. The board was
+ * once `view=board`; links and saved views from then still open it, and the next write moves
+ * it to `layout`.
  */
 export function decodeView(search: string): ViewSpec {
   const q = new URLSearchParams(search);
@@ -102,22 +116,28 @@ export function decodeView(search: string): ViewSpec {
   }
   const view = q.get(PARAMS.view);
   const board = q.get(PARAMS.layout) === 'board' || view === 'board';
-  const spec: ViewSpec = { view: view === 'blocked' || view === 'inbox' ? view : 'all', layout: board ? 'board' : 'list', query: q.get(PARAMS.query) ?? '', filters };
+  const named = view === 'home' || view === 'blocked' || view === 'inbox' ? view : view ? 'all' : null;
+  const spec: ViewSpec = { view: named ?? (listParams(q) ? 'all' : 'home'), layout: board ? 'board' : 'list', query: q.get(PARAMS.query) ?? '', filters };
   const group = q.get(PARAMS.group);
   // A group this build does not know reads as the default, and the next write drops it.
   if (isGroupBy(group)) spec.group = group;
   return spec;
 }
 
-/** Writes the view into `search`, keeping every other parameter. Defaults are left out, so a plain view has a plain address. */
+/**
+ * Writes the view into `search`, keeping every other parameter. Defaults are left out, so a plain view has a plain
+ * address: Home is the bare address, and All work names itself only when nothing else in the address says it.
+ */
 export function encodeView(search: string, v: ViewSpec): string {
   const q = new URLSearchParams(search);
   const set = (k: string, value: string | undefined) => (value ? q.set(k, value) : q.delete(k));
-  set(PARAMS.view, v.view === 'all' ? undefined : v.view);
+  const group = isGroupBy(v.group) && v.group !== defaultGroup(v.view) ? v.group : undefined;
+  const asks = v.layout === 'board' || !!v.query || !!group || activeCount(v.filters) > 0;
+  set(PARAMS.view, v.view === 'all' ? (asks ? undefined : 'all') : v.view === 'home' && !asks ? undefined : v.view);
   set(PARAMS.layout, v.layout === 'board' ? 'board' : undefined);
   set(PARAMS.query, v.query);
   // The default for the view is left out, so a plain view has a plain address.
-  set(PARAMS.group, isGroupBy(v.group) && v.group !== defaultGroup(v.view) ? v.group : undefined);
+  set(PARAMS.group, group);
   for (const [k] of FACETS) set(k, v.filters[k]);
   return q.toString();
 }
