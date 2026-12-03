@@ -238,6 +238,23 @@ async fn milestone_assignee_and_type_select_like_github() {
 }
 
 #[tokio::test]
+async fn cursor_keeps_the_latest_submillisecond_timestamp() {
+    let lab = listing(vec![
+        raw(12, |v| {
+            v["updated_at"] = json!("2026-11-10T12:00:05.123456Z")
+        }),
+        raw(13, |v| {
+            v["updated_at"] = json!("2026-11-10T12:00:05.123789Z")
+        }),
+    ]);
+    let changes = gitlab(&lab).changed(&repos(), &none()).await.unwrap();
+    assert_eq!(
+        changes.cursors["team/app"].issues_since.as_deref(),
+        Some("2026-11-10T12:00:05.123789Z")
+    );
+}
+
+#[tokio::test]
 async fn notes_are_read_only_for_a_wanted_issue_and_system_notes_are_left_out() {
     let lab = Lab::new(|req| {
         let p = path(req);
@@ -371,6 +388,36 @@ async fn an_issue_updated_mid_listing_hides_no_neighbour_and_repeats_none() {
     got.sort();
     got.dedup();
     assert_eq!(got.len(), 205);
+}
+
+#[tokio::test]
+async fn a_shifted_timestamp_tie_rewinds_the_cursor_for_the_next_poll() {
+    let rows = Arc::new(Mutex::new(
+        (1..=205)
+            .map(|i| at(i, 0))
+            .chain(std::iter::once(at(206, 3600)))
+            .collect::<Vec<_>>(),
+    ));
+    let lab = paged(rows, |n, all| {
+        if n == 1 {
+            all[50]["updated_at"] = json!("2026-11-10T13:00:00.000Z");
+        }
+    });
+
+    let first = gitlab(&lab).changed(&repos(), &none()).await.unwrap();
+    assert_eq!(
+        first.cursors["team/app"].issues_since.as_deref(),
+        Some("2026-11-10T12:00:00.000Z")
+    );
+
+    let cursors = BTreeMap::from([("team/app".to_owned(), first.cursors["team/app"].clone())]);
+    let second = gitlab(&lab).changed(&repos(), &cursors).await.unwrap();
+    assert!(
+        second.issues.iter().any(|issue| {
+            issue.id.number == 51 && issue.updated_at == "2026-11-10T13:00:00.000Z"
+        }),
+        "the re-read must include the issue after its timestamp moved"
+    );
 }
 
 #[tokio::test]
@@ -1364,6 +1411,14 @@ fn times_are_read_with_z_or_an_offset() {
     assert_eq!(utc_ms("2027-01-15T09:00:00+24:00"), None);
     assert_eq!(utc_ms("2027-01-15T08:00:00.Z"), None);
     assert_eq!(utc_ms("nonsense"), None);
+    assert_eq!(
+        utc_ns("2027-01-15T08:00:00.123456Z"),
+        Some(1_800_000_000_123_456_000)
+    );
+    assert_eq!(
+        utc_ns("2027-01-15T09:00:00.123456+01:00"),
+        Some(1_800_000_000_123_456_000)
+    );
 }
 
 // ---- the token ----

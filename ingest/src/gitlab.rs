@@ -7,7 +7,7 @@
 //! or query is ever built from issue text, and a page of a listing is asked
 //! for by number, never by following a link the server sends.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -324,16 +324,18 @@ impl<T: Transport> Gitlab<T> {
     /// updated mid-read cannot shift the pages and hide a neighbour. GitLab
     /// documents no `pagination=keyset` for the issues list, and
     /// `updated_after` is inclusive, so this does the same by hand. Ids seen
-    /// already are dropped. A full page of nothing new (one timestamp shared
-    /// by a page's worth of issues) moves to the next page number instead.
+    /// already are dropped. If an issue already read moves to a later
+    /// timestamp during paging, its previous timestamp is returned so the
+    /// caller can rewind and revisit that group on the next poll.
     async fn issues_since(
         &self,
         project: &str,
         state: &str,
         since: Option<&str>,
-    ) -> Result<Result<Vec<Value>, u16>, SourceError> {
+    ) -> Result<Result<(Vec<Value>, Option<String>), u16>, SourceError> {
         let mut out: Vec<Value> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashMap::new();
+        let mut rewind: Option<String> = None;
         let mut from = since.map(str::to_owned);
         let mut page = 1usize;
         for _ in 0..MAX_PAGES {
@@ -361,8 +363,30 @@ impl<T: Transport> Gitlab<T> {
             let full = items.len().to_string() == PER_PAGE;
             let before = out.len();
             for raw in &items {
-                if seen.insert(raw["id"].as_u64().unwrap_or(u64::MAX)) || raw["id"].is_null() {
+                let Some(id) = raw["id"].as_u64() else {
                     out.push(raw.clone());
+                    continue;
+                };
+                let updated_at = raw["updated_at"].as_str().unwrap_or_default();
+                match seen.entry(id) {
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(updated_at.to_owned());
+                        out.push(raw.clone());
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        let previous = entry.get();
+                        if let (Some(previous_ns), Some(updated_ns)) =
+                            (utc_ns(previous), utc_ns(updated_at))
+                            && updated_ns > previous_ns
+                            && rewind
+                                .as_deref()
+                                .and_then(utc_ns)
+                                .is_none_or(|rewind_ns| previous_ns < rewind_ns)
+                        {
+                            rewind = Some(previous.clone());
+                        }
+                        entry.insert(updated_at.to_owned());
+                    }
                 }
             }
             if !full {
@@ -380,7 +404,7 @@ impl<T: Transport> Gitlab<T> {
                 _ => page += 1,
             }
         }
-        Ok(Ok(out))
+        Ok(Ok((out, rewind)))
     }
 
     fn parse_issue(&self, repo: &str, raw: &Value) -> Option<Issue> {
@@ -596,9 +620,9 @@ impl<T: Transport> Gitlab<T> {
     }
 }
 
-/// Milliseconds since the epoch from an RFC 3339 time: `Z` or a `+hh:mm`
+/// Nanoseconds since the epoch from an RFC 3339 time: `Z` or a `+hh:mm`
 /// offset, with optional fractional seconds. Anything else is unknown.
-fn utc_ms(t: &str) -> Option<u64> {
+fn utc_ns(t: &str) -> Option<i128> {
     let head = t.get(..19)?;
     let rest = t.get(19..)?;
     let (fraction, offset_ms) = match rest.strip_suffix('Z') {
@@ -634,12 +658,20 @@ fn utc_ms(t: &str) -> Option<u64> {
     if !ok {
         return None;
     }
-    let ms: u64 = fraction
+    let ns: i128 = fraction
         .strip_prefix('.')
-        .map(|f| format!("{:0<3}", &f[..f.len().min(3)]))
-        .map_or(0, |f| f.parse().unwrap_or(0));
-    let utc = parse_utc_ms(&format!("{head}Z"))? + ms;
-    utc.checked_add_signed(-offset_ms)
+        .map(|f| {
+            let digits = &f[..f.len().min(9)];
+            format!("{digits:0<9}").parse().ok()
+        })
+        .unwrap_or(Some(0))?;
+    let utc = i128::from(parse_utc_ms(&format!("{head}Z"))?) * 1_000_000 + ns;
+    utc.checked_add(-i128::from(offset_ms) * 1_000_000)
+}
+
+/// Milliseconds since the epoch for release and pull-request timestamps.
+fn utc_ms(t: &str) -> Option<u64> {
+    u64::try_from(utc_ns(t)? / 1_000_000).ok()
 }
 
 impl<T: Transport> Source for Gitlab<T> {
@@ -670,7 +702,7 @@ impl<T: Transport> Source for Gitlab<T> {
             // The first poll reads open issues only; later ones read every
             // change, which includes a close.
             let state = if since.is_some() { "all" } else { "opened" };
-            let listed = match self.issues_since(project, state, since).await? {
+            let (listed, rewind) = match self.issues_since(project, state, since).await? {
                 Ok(l) => l,
                 Err(status) => {
                     eprintln!("kbl-ingest: {repo} answered {status}; skipping it this poll");
@@ -685,8 +717,8 @@ impl<T: Transport> Source for Gitlab<T> {
                     eprintln!("kbl-ingest: skipped a GitLab issue of {repo} that does not parse");
                     continue;
                 };
-                if let Some(at) = utc_ms(&issue.updated_at)
-                    && newest.as_deref().and_then(utc_ms).is_none_or(|n| at > n)
+                if let Some(at) = utc_ns(&issue.updated_at)
+                    && newest.as_deref().and_then(utc_ns).is_none_or(|n| at > n)
                 {
                     newest = Some(issue.updated_at.clone());
                 }
@@ -704,6 +736,15 @@ impl<T: Transport> Source for Gitlab<T> {
                 }
                 issues.push(issue);
             }
+            if let Some(rewind) = rewind
+                && let Some(rewind_ns) = utc_ns(&rewind)
+                && newest
+                    .as_deref()
+                    .and_then(utc_ns)
+                    .is_none_or(|newest_ns| rewind_ns < newest_ns)
+            {
+                newest = Some(rewind);
+            }
             changes.issues.extend(issues);
             changes.cursors.insert(
                 repo.clone(),
@@ -713,8 +754,8 @@ impl<T: Transport> Source for Gitlab<T> {
                 },
             );
         }
-        changes.issues.sort_by_key(|i| utc_ms(&i.updated_at));
-        changes.comments.sort_by_key(|c| utc_ms(&c.updated_at));
+        changes.issues.sort_by_key(|i| utc_ns(&i.updated_at));
+        changes.comments.sort_by_key(|c| utc_ns(&c.updated_at));
         Ok(changes)
     }
 
