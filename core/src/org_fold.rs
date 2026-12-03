@@ -414,6 +414,25 @@ impl OrgState {
             .map(|(v, _)| v)
     }
 
+    /// A connected source's rules as ingest would read them with `choice`
+    /// in place of its saved rules, checked as a `rules_set` would be. A
+    /// dry run of a draft runs these.
+    pub fn draft_rules(&self, source: &str, choice: &SourceRules) -> Result<Vec<Value>, String> {
+        let c = self
+            .connected
+            .get(source)
+            .ok_or_else(|| format!("{source} is not a connected source"))?;
+        let vendor = &self
+            .connection(&c.team, &c.connection)
+            .ok_or_else(|| format!("no connection {} in team {}", c.connection, c.team))?
+            .vendor;
+        self.check_choice(&c.team, source, vendor, c.level, choice, None)
+            .map_err(|(_, why)| why)?;
+        self.resolve(&c.team, source, vendor, choice, None)
+            .map(|(v, _)| v)
+            .map_err(|(_, why)| why)
+    }
+
     /// Why the fold would refuse these rules for `source` on `team`'s
     /// `connection` at `level`, in words a person can act on; none when
     /// it would take them. The tracker answers with it before it writes.

@@ -63,6 +63,8 @@ struct Quiet {
     group_members: Arc<StdMutex<std::collections::HashMap<String, Versioned>>>,
     /// Budget pools' shared backoffs by pool: value and version.
     pool_backoffs: Arc<StdMutex<std::collections::HashMap<String, Versioned>>>,
+    /// The team's source checks: value and version.
+    source_checks: Arc<StdMutex<Option<Versioned>>>,
     /// Membership writes fail.
     fail_members_put: Arc<AtomicBool>,
     /// This many membership writes lose the version check, as when other
@@ -250,6 +252,23 @@ impl Broker for Quiet {
         }
         let next = now.unwrap_or(0) + 1;
         all.insert(pool.to_owned(), (value, next));
+        Ok(Some(next))
+    }
+    async fn source_checks_get(&self) -> anyhow::Result<Option<(Vec<u8>, u64)>> {
+        Ok(self.source_checks.lock().unwrap().clone())
+    }
+    async fn source_checks_put(
+        &self,
+        value: Vec<u8>,
+        expect: Option<u64>,
+    ) -> anyhow::Result<Option<u64>> {
+        let mut entry = self.source_checks.lock().unwrap();
+        let now = entry.as_ref().map(|(_, v)| *v);
+        if now != expect {
+            return Ok(None);
+        }
+        let next = now.unwrap_or(0) + 1;
+        *entry = Some((value, next));
         Ok(Some(next))
     }
     async fn group_members_get(&self, group: &str) -> anyhow::Result<Option<(Vec<u8>, u64)>> {

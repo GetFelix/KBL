@@ -3,6 +3,7 @@
 //! a new source or a rotated secret file takes effect without a restart.
 //! See docs/design/sources.md "Records and pickup".
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -28,6 +29,33 @@ pub(crate) struct Managed {
     current: Mutex<(u64, Arc<Assigned>)>,
     /// Wakes the poll loop when the rules or the secret change.
     pub(crate) changed: Notify,
+    /// Checks the tracker queued for this worker, not yet run.
+    checks: Mutex<Queue>,
+    /// Wakes the check runner when a check is queued.
+    pub(crate) check_queued: Notify,
+}
+
+/// Checks the tracker handed over, waiting to run, and the ids already
+/// taken, so the same check in the next answer is not run twice.
+#[derive(Default)]
+struct Queue {
+    waiting: VecDeque<QueuedCheck>,
+    taken: VecDeque<String>,
+}
+
+/// Checks waiting on this worker at most; the tracker queues fewer.
+const MAX_WAITING: usize = 8;
+
+/// Ids remembered as taken: more than the tracker keeps.
+const MAX_TAKEN: usize = 64;
+
+/// A check the tracker asked this worker to run: the rules to check,
+/// resolved for one source.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct QueuedCheck {
+    pub(crate) id: String,
+    pub(crate) source: String,
+    pub(crate) rules: Value,
 }
 
 impl Managed {
@@ -36,6 +64,8 @@ impl Managed {
             cfg,
             current: Mutex::new((0, Arc::new(Assigned::default()))),
             changed: Notify::new(),
+            checks: Mutex::default(),
+            check_queued: Notify::new(),
         })
     }
 
@@ -55,6 +85,7 @@ impl Managed {
     /// rules fail this worker's checks is left out and named; the rest run.
     /// Answers whether anything changed.
     pub(crate) fn take(&self, answer: &Value) -> Result<bool> {
+        self.queue_checks(answer);
         let secret = match answer["connection"]["secret"].as_str() {
             Some(r) => self.cfg.secret_file(r)?,
             None => None,
@@ -87,6 +118,48 @@ impl Managed {
         drop(current);
         self.changed.notify_waiters();
         Ok(true)
+    }
+
+    /// Queues the answer's checks this worker has not taken yet.
+    fn queue_checks(&self, answer: &Value) {
+        let mut q = self.checks.lock().expect("checks lock");
+        let mut queued = false;
+        for c in answer["checks"].as_array().into_iter().flatten() {
+            let (Some(id), Some(source)) = (c["id"].as_str(), c["source"].as_str()) else {
+                continue;
+            };
+            if q.taken.iter().any(|t| t == id) || q.waiting.len() >= MAX_WAITING {
+                continue;
+            }
+            if q.taken.len() >= MAX_TAKEN {
+                q.taken.pop_front();
+            }
+            q.taken.push_back(id.to_owned());
+            q.waiting.push_back(QueuedCheck {
+                id: id.to_owned(),
+                source: source.to_owned(),
+                rules: c["rules"].clone(),
+            });
+            queued = true;
+        }
+        drop(q);
+        if queued {
+            self.check_queued.notify_one();
+        }
+    }
+
+    /// The next check to run, if one waits.
+    pub(crate) fn next_check(&self) -> Option<QueuedCheck> {
+        self.checks.lock().expect("checks lock").waiting.pop_front()
+    }
+
+    /// The config a check of `rules` runs with: this worker's file, the
+    /// connection's secret, and the rules checked as the poll would.
+    pub(crate) fn check_config(&self, rules: &Value) -> Result<Config> {
+        let (_, assigned) = self.current();
+        let mut cfg = self.config(&assigned);
+        cfg.rules = self.source_rules(rules)?;
+        Ok(cfg)
     }
 
     fn source_rules(&self, rules: &Value) -> Result<Vec<Rule>> {

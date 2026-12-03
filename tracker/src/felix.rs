@@ -56,6 +56,10 @@ fn group_members_key(group: &str) -> String {
     format!("ingest/members/{group}")
 }
 
+/// The key of the team's queued source checks and their reports. It has no
+/// `:` and is no group or pool key, so it meets none of the keys around it.
+const SOURCE_CHECKS_KEY: &str = "ingest/checks";
+
 /// The key of a budget pool's shared backoff, in the org's cache. A pool is a
 /// key, so it never meets the keys above.
 fn pool_backoff_key(pool: &str) -> String {
@@ -240,6 +244,20 @@ pub(crate) trait Broker: Clone + Send + Sync + 'static {
         _expect: Option<u64>,
     ) -> impl Future<Output = Result<Option<u64>>> + Send {
         async { bail!("this broker keeps no ingest leases") }
+    }
+
+    /// The team's source checks and their version.
+    fn source_checks_get(&self) -> impl Future<Output = Result<Option<(Vec<u8>, u64)>>> + Send {
+        async { bail!("this broker keeps no source checks") }
+    }
+
+    /// Writes the team's source checks if their version is still `expect`.
+    fn source_checks_put(
+        &self,
+        _value: Vec<u8>,
+        _expect: Option<u64>,
+    ) -> impl Future<Output = Result<Option<u64>>> + Send {
+        async { bail!("this broker keeps no source checks") }
     }
 
     /// A worker group's live members and their version.
@@ -919,6 +937,14 @@ impl Broker for Felix {
     ) -> Result<Option<u64>> {
         self.cache_put_key(&group_members_key(group), value, expect)
             .await
+    }
+
+    async fn source_checks_get(&self) -> Result<Option<(Vec<u8>, u64)>> {
+        self.cache_get_key(SOURCE_CHECKS_KEY).await
+    }
+
+    async fn source_checks_put(&self, value: Vec<u8>, expect: Option<u64>) -> Result<Option<u64>> {
+        self.cache_put_key(SOURCE_CHECKS_KEY, value, expect).await
     }
 
     async fn pool_backoff_get(&self, pool: &str) -> Result<Option<(Vec<u8>, u64)>> {

@@ -179,6 +179,27 @@ impl Groups {
         let answer = json!({ "assigned": view.assigned(sources, me), "leases": leases });
         (answer, g.changed.subscribe())
     }
+
+    /// The worker a check of `source` goes to, from this tracker's last
+    /// view: the one whose heartbeat here holds its lease, else (a paused
+    /// source has no lease) its rendezvous owner among the live members.
+    pub(super) fn check_runner(
+        &self,
+        team: &TeamName,
+        group: &Key,
+        source: &str,
+    ) -> Option<String> {
+        let g = self.group(team, group);
+        let view = g.view.lock().expect("lease view lock");
+        let holder = view
+            .held
+            .iter()
+            .find(|(_, held)| held.iter().any(|(s, _)| s == source))
+            .map(|(w, _)| w.clone());
+        holder.or_else(|| {
+            lease::owner(source, view.members.iter().map(String::as_str)).map(str::to_owned)
+        })
+    }
 }
 
 /// Why a membership write did not go through.

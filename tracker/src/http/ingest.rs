@@ -31,6 +31,10 @@ pub(super) fn routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/ingest/config", get(config::<B>))
         .route("/v1/ingest/leases", put(leases::heartbeat::<B>))
         .route(
+            "/v1/ingest/checks/{id}",
+            put(super::sources::checks::report::<B>),
+        )
+        .route(
             "/v1/ingest/backoff/{pool}",
             get(backoff_get::<B>).put(backoff_put::<B>),
         )
@@ -47,6 +51,10 @@ pub(super) const MAX_HELD_POLLS_PER_TEAM: usize = 256;
 
 /// The longest a config poll is held, as `wait` asks.
 const MAX_WAIT: Duration = Duration::from_secs(60);
+
+/// How often a held poll looks for checks queued on another tracker. One
+/// queued here wakes it at once.
+const CHECKS_RECHECK: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
 struct ConfigQuery {
@@ -87,7 +95,7 @@ const STATE_OF_OTHER: super::Denied = (
 );
 
 impl<B> Call<B> {
-    fn worker(&self) -> Result<Worker, super::Denied> {
+    pub(super) fn worker(&self) -> Result<Worker, super::Denied> {
         match &self.caller {
             Caller::Ingest(w) => Ok(w.clone()),
             _ => Err((StatusCode::FORBIDDEN, "this call is for an ingest token")),
@@ -300,6 +308,7 @@ async fn config<B: Broker>(
             Some(false) => {}
         }
     }
+    let tracker = call.tracker().clone();
     // A held poll must not keep one of the team's call slots for a minute.
     let Call { _slot, .. } = call;
     drop(_slot);
@@ -317,9 +326,12 @@ async fn config<B: Broker>(
         _ => None,
     };
     let mut changes = org.watch();
+    let mut queued = app.checks_changed.subscribe();
     let deadline = tokio::time::Instant::now() + wait;
     loop {
         changes.borrow_and_update();
+        queued.borrow_and_update();
+        let checks = super::sources::checks::pending(&tracker, app.leases.now_ms()).await;
         // Leases change without an org record, so a held poll also wakes on
         // the group's heartbeats.
         let Some((body, moved)) = org.with_view(|state, _| {
@@ -351,6 +363,22 @@ async fn config<B: Broker>(
             if let Some(sources) = &sources {
                 body["rules"] = json!(source_rules(state, sources, wanted.as_ref()));
             }
+            // A check goes to the worker holding its source, or for a paused
+            // source to the one that would; a worker that does not name its
+            // instance runs alone and gets them all.
+            if let Some((_, c)) = connection_for(state, &team, &group, worker.source.as_deref()) {
+                let mine: Vec<Value> = checks
+                    .iter()
+                    .filter(|k| c.sources.contains(&k.source))
+                    .filter(|k| {
+                        me.as_ref().is_none_or(|me| {
+                            app.leases.check_runner(&team, &group, &k.source).as_ref() == Some(me)
+                        })
+                    })
+                    .map(|k| json!({ "id": k.id, "source": k.source, "rules": k.rules }))
+                    .collect();
+                body["checks"] = json!(mine);
+            }
             (body, moved)
         }) else {
             return super::org_unavailable();
@@ -365,14 +393,17 @@ async fn config<B: Broker>(
             return res;
         }
         let woke = async {
-            match moved.as_mut() {
-                Some(rx) => {
-                    tokio::select! {
-                        r = changes.changed() => r.is_ok(),
-                        r = rx.changed() => r.is_ok(),
-                    }
+            let moved = async {
+                match moved.as_mut() {
+                    Some(rx) => rx.changed().await.is_ok(),
+                    None => std::future::pending().await,
                 }
-                None => changes.changed().await.is_ok(),
+            };
+            tokio::select! {
+                r = changes.changed() => r.is_ok(),
+                r = moved => r,
+                r = queued.changed() => r.is_ok(),
+                () = tokio::time::sleep(CHECKS_RECHECK) => true,
             }
         };
         if held.is_none() || tokio::time::timeout_at(deadline, woke).await.is_err() {

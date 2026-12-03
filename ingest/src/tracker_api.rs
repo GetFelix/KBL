@@ -181,6 +181,17 @@ impl Http {
         .await
     }
 
+    /// `PUT /v1/ingest/checks/{id}`: the report of a check the tracker queued.
+    pub(crate) async fn put_check(&self, id: &str, report: &Value) -> Result<(u16, Value)> {
+        self.send(
+            "/v1/ingest/checks/{id}",
+            self.client
+                .put(format!("{}/v1/ingest/checks/{id}", self.base))
+                .json(&json!({ "report": report })),
+        )
+        .await
+    }
+
     /// `PUT /v1/ingest/backoff/{pool}`: holds the pool off for `wait_s`.
     pub(crate) async fn pool_backoff_put(&self, pool: &str, wait_s: u64) -> Result<(u16, Value)> {
         self.send(

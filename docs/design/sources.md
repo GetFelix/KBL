@@ -686,6 +686,13 @@ before it.
    the refusal for Jira roots, which carry no repo target.
 7. **Checks on request.** The check queue, ingest running #325's checks and dry run against draft rules,
    reports in the cache.
+   *Built in #347:* `POST /v1/teams/{team}/sources/{source}/check` with saved or draft rules (a draft is
+   resolved for that source alone and checked as `rules_set` is), one version-checked `ingest/checks` entry
+   in the team's cache holding at most 8 waiting and 16 kept, waiting 10 minutes and reports kept an hour;
+   the config answer's `checks`, each for the lease holder or a paused source's rendezvous owner, waking a
+   held poll at once on the same tracker and within 5 s across trackers; the worker's runner, which reuses
+   `kbl-ingest check` and caps the report at 64 KiB; `PUT /v1/ingest/checks/{id}` and the GET the
+   dashboard polls. *Not yet:* the check of a pending person proof, which comes with person proof.
 8. **Dashboard Sources view.** List, detail, add (with an existing connection, no person proof yet: org admins
    only), templates, rules editor with validation and dry run, bulk pause, resume and remove, history, hook
    health and spend per team.

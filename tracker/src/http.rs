@@ -73,6 +73,8 @@ struct App<B> {
     /// The lower-case ids of the sources each team may not write records
     /// for, as of an org offset.
     closed: std::sync::Mutex<std::collections::HashMap<kbl_core::org::TeamName, ClosedAt>>,
+    /// Bumped when a source check is queued here, to wake held config polls.
+    checks_changed: tokio::sync::watch::Sender<u64>,
 }
 
 /// An org offset and the source ids closed to a team as of it.
@@ -98,6 +100,7 @@ pub(crate) fn router_with<B: Broker>(
         codes: Default::default(),
         file_managed: Default::default(),
         closed: Default::default(),
+        checks_changed: tokio::sync::watch::Sender::new(0),
     });
     // `route_layer` sees the matched route template, so the metrics label is
     // `/v1/work/items/{item}`, never an item id. The team-scoped catch-all is added

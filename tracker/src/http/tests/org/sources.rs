@@ -267,3 +267,220 @@ async fn ingest_records_for_a_removed_or_another_teams_source_are_refused() {
         (StatusCode::CONFLICT, Some("source_closed"))
     );
 }
+
+async fn ask_check(o: &OrgApp, source: &str, body: Value) -> (StatusCode, Value) {
+    call(
+        &o.app,
+        &format!("{T}/sources/{source}/check"),
+        Some("tok-ops"),
+        body,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_check_is_handed_to_the_worker_and_its_report_read_back() {
+    let o = sourced().await;
+    assert_eq!(
+        connect(&o, vec![bugs("github:o/a")]).await.0,
+        StatusCode::OK
+    );
+    let (_, first, etag) = config(&o, "group=g1", None).await;
+    assert_eq!(first["checks"], json!([]));
+
+    // A worker's held poll returns as soon as a check is queued.
+    let held = {
+        let o = o.clone();
+        let etag = etag.clone();
+        tokio::spawn(async move { config(&o, "group=g1&wait=30", Some(&etag)).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let draft =
+        json!({ "draft": { "rules": [{ "name": "p0", "mode": "admit", "labels_any": ["p0"] }] } });
+    let (status, asked) = ask_check(&o, "github%3Ao%2Fa", draft.clone()).await;
+    assert_eq!(
+        (status, asked["state"].as_str()),
+        (StatusCode::ACCEPTED, Some("pending"))
+    );
+    assert_eq!(asked["draft"], true);
+    let id = asked["id"].as_str().unwrap().to_owned();
+    let (status, cfg, _) = tokio::time::timeout(std::time::Duration::from_secs(5), held)
+        .await
+        .expect("the held poll returns early")
+        .unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cfg["checks"][0]["id"], id.as_str());
+    // The draft is resolved for this source alone, as ingest reads rules.
+    assert_eq!(cfg["checks"][0]["rules"][0]["name"], "p0@o/a");
+    assert_eq!(cfg["checks"][0]["rules"][0]["repo"], "o/a");
+    // A paused source's saved rules are not served for polling.
+    assert_eq!(cfg["rules"], json!([]));
+
+    // Asking again while it waits answers the same check.
+    let (_, again) = ask_check(&o, "github:o/a", draft).await;
+    assert_eq!(again["id"], id.as_str());
+
+    let path = format!("{T}/sources/github%3Ao%2Fa/check/{id}");
+    let (_, read) = get_json(&o.app, &path, Some("tok-ops")).await;
+    assert_eq!(read["state"], "pending");
+
+    let report = json!({ "report": { "ok": true, "findings": [], "rules": [] } });
+    let put_report = |token: &'static str, body: Value| {
+        let app = o.app.clone();
+        let id = id.clone();
+        async move {
+            send(
+                &app,
+                Request::put(format!("{T}/ingest/checks/{id}")),
+                Some(token),
+                body,
+            )
+            .await
+        }
+    };
+    // Only an ingest token writes a report.
+    let (status, _) = put_report("tok-w1", report.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = put_report("tok-i1", report.clone()).await;
+    assert_eq!(
+        (status, body["stored"].as_bool()),
+        (StatusCode::OK, Some(true))
+    );
+    let (_, body) = put_report("tok-i1", json!({ "report": { "ok": false } })).await;
+    assert_eq!(body["stored"], false);
+
+    let (_, read) = get_json(&o.app, &path, Some("tok-ops")).await;
+    assert_eq!(read["state"], "done");
+    assert_eq!(read["report"]["ok"], true);
+    // Reported, it is no longer handed out.
+    let (_, cfg, _) = config(&o, "group=g1", None).await;
+    assert_eq!(cfg["checks"], json!([]));
+
+    let (status, body) = get_json(
+        &o.app,
+        &format!("{T}/sources/github%3Ao%2Fa/check/nope"),
+        Some("tok-ops"),
+    )
+    .await;
+    assert_eq!(
+        (status, why(&body)),
+        (StatusCode::NOT_FOUND, Some("unknown_check"))
+    );
+}
+
+#[tokio::test]
+async fn checks_are_bounded_and_checked_like_saved_rules() {
+    let o = sourced().await;
+    assert_eq!(
+        connect(&o, vec![bugs("github:o/a")]).await.0,
+        StatusCode::OK
+    );
+
+    // A draft the fold would refuse is refused with the same words.
+    let jira = json!({ "draft": { "rules": [{ "name": "j", "mode": "admit", "jql": "x" }] } });
+    let (status, body) = ask_check(&o, "github:o/a", jira).await;
+    assert_eq!(
+        (status, why(&body)),
+        (StatusCode::BAD_REQUEST, Some("bad_rules"))
+    );
+    assert!(body["error"].as_str().unwrap().contains("jql"), "{body}");
+    let (status, body) = ask_check(&o, "github:o/z", Value::Null).await;
+    assert_eq!(
+        (status, why(&body)),
+        (StatusCode::NOT_FOUND, Some("unknown_source"))
+    );
+
+    // An empty body checks the saved rules.
+    let (status, saved) = ask_check(&o, "github:o/a", Value::Null).await;
+    assert_eq!(
+        (status, saved["draft"].as_bool()),
+        (StatusCode::ACCEPTED, Some(false))
+    );
+
+    for cap in 1..crate::http::sources::checks::MAX_PENDING {
+        let draft = json!({ "draft": { "rules": [{ "name": "r", "mode": "propose", "labels_any": [format!("l{cap}")] }] } });
+        assert_eq!(
+            ask_check(&o, "github:o/a", draft).await.0,
+            StatusCode::ACCEPTED
+        );
+    }
+    let one_more = json!({ "draft": { "rules": [{ "name": "r", "mode": "propose", "labels_any": ["more"] }] } });
+    let (status, body) = ask_check(&o, "github:o/a", one_more).await;
+    assert_eq!(
+        (status, why(&body)),
+        (StatusCode::TOO_MANY_REQUESTS, Some("too_many_checks"))
+    );
+
+    // A report over its cap is refused.
+    let id = saved["id"].as_str().unwrap();
+    let big =
+        json!({ "report": { "pad": "x".repeat(crate::http::sources::checks::MAX_REPORT_BYTES) } });
+    let (status, body) = send(
+        &o.app,
+        Request::put(format!("/v1/ingest/checks/{id}")),
+        Some("tok-i1"),
+        big,
+    )
+    .await;
+    assert_eq!(
+        (status, why(&body)),
+        (StatusCode::PAYLOAD_TOO_LARGE, Some("too_big"))
+    );
+
+    // A check that waits past its time is dropped, which frees its slot.
+    let skew = crate::http::sources::checks::PENDING_TTL_MS + 1;
+    o.leases
+        .skew_ms
+        .store(skew, std::sync::atomic::Ordering::SeqCst);
+    let path = format!("{T}/sources/github%3Ao%2Fa/check/{id}");
+    let (status, _) = get_json(&o.app, &path, Some("tok-ops")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, cfg, _) = config(&o, "group=g1", None).await;
+    assert_eq!(cfg["checks"], json!([]));
+}
+
+#[tokio::test]
+async fn a_check_goes_to_the_one_worker_holding_its_source() {
+    let o = sourced().await;
+    let both = vec![bugs("github:o/a"), bugs("github:o/b")];
+    assert_eq!(connect(&o, both).await.0, StatusCode::OK);
+    assert_eq!(
+        bulk(&o, "resume", &["github:o/a", "github:o/b"]).await.0,
+        StatusCode::OK
+    );
+    let mut holder = None;
+    for _ in 0..3 {
+        for instance in ["a", "b"] {
+            let body = json!({ "group": "g1", "instance": instance, "held": [] });
+            let (status, beat) = send(
+                &o.app,
+                Request::put("/v1/ingest/leases"),
+                Some("tok-i1"),
+                body,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            if beat["leases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["source"] == "github:o/a")
+            {
+                holder = Some(instance);
+            }
+        }
+    }
+    let (status, _) = ask_check(&o, "github:o/a", Value::Null).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let mut got = Vec::new();
+    for instance in ["a", "b"] {
+        let (_, cfg, _) = config(&o, &format!("group=g1&instance={instance}"), None).await;
+        if !cfg["checks"].as_array().unwrap().is_empty() {
+            got.push(instance);
+        }
+    }
+    assert_eq!(got.len(), 1, "exactly one worker runs it: {got:?}");
+    if let Some(h) = holder {
+        assert_eq!(got, [h]);
+    }
+}

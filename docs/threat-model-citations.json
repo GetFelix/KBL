@@ -324,6 +324,9 @@
  "ingest/src/main.rs#check_listen": [
   "behind_tls_proxy || addr.ip().to_canonical().is_loopback(),"
  ],
+ "ingest/src/queued.rs#trim": [
+  "rule[\"would_import\"] = json!([]);"
+ ],
  "ingest/src/source.rs#mark": [
   "format!(\"<!-- kbl:{item}:{kind}:{key} -->\")"
  ],
@@ -566,7 +569,7 @@
   "Err(Box::new(denied(POOL_OF_OTHER)))"
  ],
  "tracker/src/http/ingest.rs#worker": [
-  "fn worker(&self) -> Result<Worker, super::Denied> {"
+  "pub(super) fn worker(&self) -> Result<Worker, super::Denied> {"
  ],
  "tracker/src/http/ingest/leases.rs#MAX_MEMBERS": [
   "pub(crate) const MAX_MEMBERS: usize = 256;"
@@ -577,6 +580,9 @@
  "tracker/src/http/ingest/leases.rs#heartbeat": [
   "super::connection_for(state, &team, &group, worker.source.as_deref())",
   "release_all(tracker, groups, &sources, &me).await;"
+ ],
+ "tracker/src/http/ingest/leases.rs#check_runner": [
+  "lease::owner(source, view.members.iter().map(String::as_str)).map(str::to_owned)"
  ],
  "tracker/src/http/ingest/leases.rs#join": [
   "match tracker.put_group_members(group, &m, version).await {"
@@ -615,6 +621,25 @@
  "tracker/src/http/sources.rs#who": [
   "let (by, power) = if let Some(person) = app.teams.org_admin(token) {",
   "Some(Role::Admin) => Power::TeamAdmin,"
+ ],
+ "tracker/src/http/sources/checks.rs#MAX_PENDING": [
+  "pub(crate) const MAX_PENDING: usize = 8;"
+ ],
+ "tracker/src/http/sources/checks.rs#REPORT_TTL_MS": [
+  "pub(crate) const REPORT_TTL_MS: u64 = 60 * 60_000;"
+ ],
+ "tracker/src/http/sources/checks.rs#ask": [
+  "let who = match who(app, team, req.headers(), Power::TeamAdmin) {",
+  "Some(choice) => s.draft_rules(source, choice),",
+  "if all.pending() >= MAX_PENDING {"
+ ],
+ "tracker/src/http/sources/checks.rs#read": [
+  "let who = match who(app, team, headers, Power::Viewer) {"
+ ],
+ "tracker/src/http/sources/checks.rs#report": [
+  "if body.len() > MAX_REPORT_BYTES {",
+  ".is_some_and(|c| worker.source.as_deref().is_none_or(|v| v == c.vendor))",
+  "if check.done_ms.is_some() {"
  ],
  "tracker/src/main.rs#check_listen": [
   "behind_tls_proxy || addr.ip().to_canonical().is_loopback(),"

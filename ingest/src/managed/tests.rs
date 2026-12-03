@@ -135,3 +135,23 @@ fn a_file_with_rules_is_file_managed_and_a_file_without_needs_a_group() {
     .unwrap_err();
     assert!(e.to_string().contains("secrets_dir"), "{e}");
 }
+
+#[test]
+fn queued_checks_are_taken_once_and_run_with_the_checked_rules() {
+    let m = github();
+    let mut a = answer("none", json!([]));
+    a["checks"] = json!([{ "id": "c1", "source": "github:o/one", "rules": [
+        { "name": "p0@o/one", "repo": "o/one", "labels_any": ["p0"], "mode": "admit" }
+    ] }]);
+    m.take(&a).unwrap();
+    // The same check in the next answer is not queued again.
+    m.take(&a).unwrap();
+    let c = m.next_check().unwrap();
+    assert_eq!((c.id.as_str(), c.source.as_str()), ("c1", "github:o/one"));
+    assert!(m.next_check().is_none());
+    let cfg = m.check_config(&c.rules).unwrap();
+    assert_eq!(cfg.rules[0].labels_any, vec!["p0".to_owned()]);
+    // Rules the worker's own checks refuse are reported, not run.
+    let jira = json!([{ "name": "j", "repo": "o/one", "jql": "x", "mode": "admit" }]);
+    assert!(m.check_config(&jira).is_err());
+}
