@@ -8,7 +8,10 @@
 #![recursion_limit = "256"]
 
 mod activity;
+mod intake;
 mod metrics;
+
+pub use intake::{check_source_rules, check_template_rules, source_id_problem};
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -55,6 +58,8 @@ pub struct Folder {
     metrics: metrics::Metrics,
     /// When each root an `imported` record made arrived, in the tracker's clock.
     arrived: BTreeMap<ItemId, u64>,
+    /// The vendor and place (`owner/name`, or a Jira project) each imported root came from.
+    places: BTreeMap<ItemId, (String, String)>,
 }
 
 #[wasm_bindgen]
@@ -84,14 +89,23 @@ impl Folder {
                 };
                 let cost_before = spent(&self.state);
                 let new_import = match &rec.record {
-                    WorkRecord::Imported { item, .. } => {
-                        (!self.state.items.contains_key(item)).then(|| item.clone())
-                    }
+                    WorkRecord::Imported {
+                        item,
+                        source,
+                        upstream_id,
+                        ..
+                    } => (!self.state.items.contains_key(item))
+                        .then(|| (item.clone(), source.clone(), place(upstream_id))),
                     _ => None,
                 };
                 self.state.apply(offset, &rec);
-                if let Some(item) = new_import.filter(|i| self.state.items.contains_key(i)) {
-                    self.arrived.insert(item, rec.at_ms);
+                if let Some((item, source, place)) =
+                    new_import.filter(|(i, ..)| self.state.items.contains_key(i))
+                {
+                    self.arrived.insert(item.clone(), rec.at_ms);
+                    if let Some(place) = place {
+                        self.places.insert(item, (source, place));
+                    }
                 }
                 let charged = spent(&self.state).saturating_sub(cost_before);
                 // `apply` notes a refusal in `rejections` at this offset; the panel reads the same verdict.
@@ -368,6 +382,40 @@ impl Folder {
         json!({ "sources": sources, "stalled": stalled }).to_string()
     }
 
+    /// What each place work came from holds, for the Sources view, as
+    /// `[{vendor, place, open, arrived, last_ms}]`: `place` is the repository
+    /// (`owner/name`) or Jira project of the issue, `open` its roots not
+    /// closed, `arrived` the roots imported in the day before `now_ms`, and
+    /// `last_ms` when the latest arrived.
+    pub fn places_json(&self, now_ms: f64) -> String {
+        let now = now_ms as u64;
+        let from = now.saturating_sub(DAY_MS);
+        let mut by: BTreeMap<(&str, &str), (u64, u64, u64)> = BTreeMap::new();
+        for (root, (vendor, place)) in &self.places {
+            let e = by.entry((vendor, place)).or_default();
+            if self
+                .state
+                .items
+                .get(root)
+                .is_some_and(|r| r.closed.is_none())
+            {
+                e.0 += 1;
+            }
+            let at = self.arrived.get(root).copied().unwrap_or(0);
+            if at > from && at <= now {
+                e.1 += 1;
+            }
+            e.2 = e.2.max(at);
+        }
+        let rows: Vec<_> = by
+            .into_iter()
+            .map(|((vendor, place), (open, arrived, last))| {
+                json!({ "vendor": vendor, "place": place, "open": open, "arrived": arrived, "last_ms": last })
+            })
+            .collect();
+        serde_json::Value::Array(rows).to_string()
+    }
+
     /// Open items that expect to touch the same files, as
     /// `[{first, then, files}]`: `then` is suggested to wait on `first`.
     pub fn overlaps_json(&self) -> String {
@@ -548,5 +596,18 @@ impl Folder {
         if let Content::Text(t) = text {
             self.files.insert(offset, t.clone());
         }
+    }
+}
+
+/// Where an upstream issue lives: `owner/name` of `owner/name#12`, or the
+/// project of a Jira key such as `PROJ-12`.
+fn place(upstream_id: &str) -> Option<String> {
+    match upstream_id.split_once('#') {
+        Some((repo, _)) if repo.contains('/') => Some(repo.to_owned()),
+        Some(_) => None,
+        None => upstream_id
+            .rsplit_once('-')
+            .filter(|(p, n)| !p.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .map(|(p, _)| p.to_owned()),
     }
 }
