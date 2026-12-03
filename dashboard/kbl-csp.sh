@@ -44,7 +44,7 @@ done
 origins=$(printf '%s' "$origins" | sed -E 's/^ +//')
 [ -n "$origins" ] || origins="wss: ws://127.0.0.1:* ws://localhost:*"
 
-policy="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' $origins; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+policy="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self' $origins; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
 
 if [ "${1:-}" = --print ]; then
   printf '%s\n' "$policy"

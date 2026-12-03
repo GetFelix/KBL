@@ -137,7 +137,9 @@ on its own, set `KBL_GATEWAY_ORIGINS` (space separated) and mount the file at
 `/run/kbl/sign-in.json` or name it in `KBL_SIGN_IN_FILE`. A value that is not
 a `ws`, `wss`, `http` or `https` origin fails the chart's render and stops the
 container. The policy also stops the page being framed and allows scripts,
-styles and fonts only from the page's own origin and Google Fonts.
+styles and fonts only from the page's own origin. The page carries its own
+copies of Inter and JetBrains Mono, so a browser opening it asks no other
+site for anything except the gateway.
 
 The page sends the ID token only to the gateway its own link named. A link with
 `?gateway=` and no token keeps the gateway the tab signed in with, and a gateway

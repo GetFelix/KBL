@@ -462,7 +462,7 @@ The rows are in [threat-model.md](../threat-model.md#sign-in-routes). In short:
 - The sidebar names who is signed in and has **Sign out**, which calls
   `/v1/auth/logout` and drops the tokens from memory.
 - The page is served with a Content-Security-Policy: scripts, styles and
-  fonts from its own origin and Google Fonts only, connections to its own
+  fonts from its own origin only, connections to its own
   origin, the sign-in file's gateway and any listed gateways only, and no
   framing
   ([deploy](../deploy.md#the-dashboard-and-its-gateway)).

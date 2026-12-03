@@ -47,5 +47,6 @@ test('the rest of the policy, written for nginx to include', () => {
   assert.equal(r.status, 0, r.stderr);
   const line = readFileSync(out, 'utf8');
   assert.match(line, /^add_header Content-Security-Policy "[^"\n]+" always;\n$/);
-  for (const part of ["default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", "frame-ancestors 'none'", "base-uri 'none'", "object-src 'none'"]) assert.ok(line.includes(part), part);
+  for (const part of ["default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", "frame-ancestors 'none'", "base-uri 'none'", "object-src 'none'", "style-src 'self';", "font-src 'self';"]) assert.ok(line.includes(part), part);
+  assert.ok(!/fonts\.(googleapis|gstatic)/.test(line), 'fonts are served with the page');
 });
