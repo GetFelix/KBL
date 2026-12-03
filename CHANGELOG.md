@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## [0.2.2] - 2026-12-02
+
+- Upgrading from 0.2.1: upgrade forward only. Logs created or written by 0.2.2 use log format 27 and cannot be opened by 0.2.1. A new work log starts at format 27; a log that already has records stays at its format until a person posts `format_raised` (see [upgrades](docs/upgrades.md)), and the raise cannot be undone, so back it up first. The worker heartbeat needs format 26 and the unclear-triage fix needs format 27. To start fresh with this release, check out `v0.2.2` and run `KBL_IMAGE_TAG=v0.2.2 dev/quickstart.sh`.
+- Added: `supervise_status` shows the last log line of a command worker that failed or exited within `min_run_seconds`, so a cause such as "Not logged in" is visible without finding the log.
+- Added: The supervisor records once a minute which command workers' processes are still running (`worker_alive`, format 26, `POST /v1/work/workers/alive`). The dashboard shows `process running` or `no heartbeat for 7 min` in the Workers dialog and next to a holder on cards, rows and the Now line, so a worker in a long quiet step is told from a stuck one. Raise the log to format 26 for the heartbeat to be written.
+- Changed: The dashboard calls a holder's last record "last tracker write" instead of "last active" or "last activity", since a long step with no tracker write is not inactivity.
+- Fixed: A `triaged` answer marked `unclear` on an item an agent already holds now ends that hold as a question does (format 27). A person can accept an item before its triage finishes, and until now the item was then both held and waiting on a person. The fault sweep covers it again.
+- Documentation: `wasm/golden` gains `format_26` (a worker's `alive_ms`); no earlier golden changed.
+- Documentation: `wasm/golden` gains `format_27` (an unclear triage answer on a held item); no earlier golden changed.
+
 ## [0.2.1] - 2026-11-19
 
 - Upgrading from 0.2.0: upgrade forward only. Logs created or written by 0.2.1 use log format 25 and cannot be opened by 0.2.0. A new work log starts at format 25; a log that already has records stays at its format until a person posts `format_raised` (see [upgrades](docs/upgrades.md)), and the raise cannot be undone, so back it up first. To start fresh with this release, check out `v0.2.1` and run `KBL_IMAGE_TAG=v0.2.1 dev/quickstart.sh`.
