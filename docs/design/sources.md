@@ -678,6 +678,12 @@ before it.
    and remove, with paged lists; org snapshots and the per-source history index; `kbl-tool source` verbs.
    The config route then also answers rules and paused flags, with pause and remove between repos, and
    file-managed versus tracker-managed teams.
+   *Built in #346:* the records at org format 3 with their caps, rule checks for every vendor in
+   `kbl-core` (`intake`), `file:`/`none` secret references with `allowed_secrets`, the tracker routes with
+   paged lists, the config route's rules, paused sources and `config_conflict`, tracker-managed workers that
+   pick up changes without a restart, and refusal of ingest records for removed or foreign sources' roots.
+   *Not yet:* `proof_added`, org snapshots, the `org/history/{source}` index, `kbl-tool source` verbs, and
+   the refusal for Jira roots, which carry no repo target.
 7. **Checks on request.** The check queue, ingest running #325's checks and dry run against draft rules,
    reports in the cache.
 8. **Dashboard Sources view.** List, detail, add (with an existing connection, no person proof yet: org admins
