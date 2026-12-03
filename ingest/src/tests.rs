@@ -39,11 +39,53 @@ async fn a_failed_poll_keeps_the_reconcile_flag() {
             &crate::budget::Budget::new(crate::budget::Vendor::Github, None, 0.5),
             Duration::ZERO,
             true,
+            None,
         )
         .await
         .is_err()
     );
     assert!(wake.reconcile.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn new_rules_from_the_tracker_stop_the_loop_to_rebuild_the_source() {
+    let cfg = Config::parse(
+        &serde_json::json!({
+            "tracker": { "url": "http://t", "token_env": "T", "group": "g1" },
+            "github": { "token_env": "G" },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let managed = managed::Managed::new(cfg);
+    let rules = serde_json::json!([{ "source": "github:o/r", "rules": [
+        { "name": "ok@o/r", "repo": "o/r", "labels_all": ["a"], "mode": "admit" }
+    ] }]);
+    managed
+        .take(&serde_json::json!({ "connection": null, "rules": rules }))
+        .unwrap();
+    let ingest = Ingest::new(
+        Github::new("https://api.github.com", Script::default(), vec![]),
+        Fake::default(),
+        Settings {
+            rules: Vec::new(),
+            repos: Vec::new(),
+            reconcile_period: None,
+            release_compares: 20,
+        },
+    );
+    let next = run(
+        &ingest,
+        &lease::Lessee::file_managed("github"),
+        &webhook::Wake::default(),
+        &crate::budget::Budget::new(crate::budget::Vendor::Github, None, 0.5),
+        Duration::ZERO,
+        false,
+        Some((&managed, 0)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(next, Next::Rebuild);
 }
 
 #[test]

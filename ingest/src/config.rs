@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 pub(crate) use kbl_core::intake::{Mode, Rule, Triage};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     pub(crate) tracker: TrackerConfig,
@@ -44,7 +44,18 @@ pub(crate) struct Config {
     /// that carries a merged root. The rest wait for the next poll.
     #[serde(default = "default_release_compares")]
     pub(crate) release_compares_per_poll: u32,
+    /// The intake rules. A worker with a `tracker.group` and no rules is
+    /// tracker-managed: it takes each source's rules from the config route.
+    #[serde(default)]
     pub(crate) rules: Vec<Rule>,
+    /// The folder holding the secret files a connection's `file:<name>`
+    /// reference may name.
+    #[serde(default)]
+    pub(crate) secrets_dir: Option<std::path::PathBuf>,
+    /// The `file:` names a connection may point this worker at. Any other
+    /// is refused, so a team admin cannot name another team's secret.
+    #[serde(default)]
+    pub(crate) allowed_secrets: Vec<String>,
 }
 
 fn default_poll() -> u64 {
@@ -68,7 +79,7 @@ fn default_release_compares() -> u32 {
     20
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TrackerConfig {
     pub(crate) url: String,
@@ -83,7 +94,7 @@ pub(crate) struct TrackerConfig {
 
 /// How ingest signs in to Jira. The secret is read from the environment or a
 /// file, never from this config, and only ingest holds it.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct JiraConfig {
     /// The name rule repos and upstream ids use for the site: `site/PROJ`.
@@ -111,7 +122,7 @@ pub(crate) struct JiraConfig {
 
 /// How ingest signs in to Azure DevOps. The secret is read from the
 /// environment or a file, never from this config, and only ingest holds it.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AdoConfig {
     /// The Azure DevOps organization. Rule repos are `<organization>/<project>`.
@@ -137,7 +148,7 @@ pub(crate) struct AdoConfig {
     pub(crate) pr_url_base: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EntraConfig {
     pub(crate) tenant_id: String,
@@ -151,7 +162,7 @@ pub(crate) struct EntraConfig {
 
 /// How ingest signs in to GitLab. The token is read from the environment or a
 /// file, never from this config, and only ingest holds it.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GitlabConfig {
     /// The instance's address. Set it for a self-managed GitLab. Plain http
@@ -187,7 +198,7 @@ fn default_pr_base() -> String {
     "https://github.com".into()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GithubConfig {
     #[serde(default = "default_api")]
@@ -295,7 +306,20 @@ impl Config {
 
     pub(crate) fn parse(text: &str) -> Result<Self> {
         let mut cfg: Config = serde_json::from_str(text)?;
-        ensure!(!cfg.rules.is_empty(), "there are no intake rules");
+        ensure!(
+            !cfg.rules.is_empty() || cfg.tracker.group.is_some(),
+            "there are no intake rules; a worker takes them from the tracker only with tracker.group set"
+        );
+        for name in &cfg.allowed_secrets {
+            ensure!(
+                is_secret_name(name),
+                "allowed_secrets: {name:?} is a plain file name"
+            );
+        }
+        ensure!(
+            cfg.allowed_secrets.is_empty() || cfg.secrets_dir.is_some(),
+            "allowed_secrets needs secrets_dir"
+        );
         ensure!(cfg.poll_seconds >= 1, "poll_seconds must be at least 1");
         if cfg.poll_seconds < MIN_POLL_SECONDS {
             eprintln!(
@@ -440,6 +464,68 @@ impl Config {
         Ok(())
     }
 
+    /// Whether the tracker hands this worker its rules: it serves a group
+    /// and its file has none.
+    pub(crate) fn tracker_managed(&self) -> bool {
+        self.tracker.group.is_some() && self.rules.is_empty()
+    }
+
+    /// The file a connection's secret reference names, or none for `none`.
+    /// A `file:` name must be in `allowed_secrets`.
+    pub(crate) fn secret_file(&self, reference: &str) -> Result<Option<std::path::PathBuf>> {
+        if reference == "none" {
+            return Ok(None);
+        }
+        let Some(name) = reference.strip_prefix("file:") else {
+            anyhow::bail!("this worker cannot read the secret reference {reference:?}");
+        };
+        ensure!(
+            is_secret_name(name) && self.allowed_secrets.iter().any(|a| a == name),
+            "the connection's secret file:{name} is not in this worker's allowed_secrets"
+        );
+        let dir = self
+            .secrets_dir
+            .as_ref()
+            .context("secrets_dir is not set")?;
+        Ok(Some(dir.join(name)))
+    }
+
+    /// Reads the vendor's credential from `file` in place of the file the
+    /// config names: a token, a GitHub App's private key, a Jira OAuth token,
+    /// an Azure DevOps PAT or Entra client secret, or a GitLab token.
+    pub(crate) fn use_secret(&mut self, file: std::path::PathBuf) {
+        if let Some(g) = &mut self.github {
+            match &mut g.app {
+                Some(app) => app.private_key_file = file,
+                None => {
+                    g.token_file = Some(file);
+                    g.token_env = None;
+                }
+            }
+        } else if let Some(j) = &mut self.jira {
+            if j.oauth_token_file.is_some() {
+                j.oauth_token_file = Some(file);
+            } else {
+                j.token_file = Some(file);
+                j.token_env = None;
+            }
+        } else if let Some(a) = &mut self.ado {
+            match &mut a.entra {
+                Some(e) => {
+                    e.client_secret_file = Some(file);
+                    e.client_secret_env = None;
+                }
+                None => {
+                    a.pat_file = Some(file);
+                    a.pat_env = None;
+                }
+            }
+        } else if let Some(g) = &mut self.gitlab {
+            g.token_file = Some(file);
+            g.token_env = None;
+        }
+    }
+
     /// The repositories the rules read.
     pub(crate) fn repos(&self) -> Vec<String> {
         let mut repos: Vec<String> = self.rules.iter().map(|r| r.repo.clone()).collect();
@@ -447,6 +533,15 @@ impl Config {
         repos.dedup();
         repos
     }
+}
+
+/// A file name inside the secrets folder: no path, nothing hidden.
+fn is_secret_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 #[cfg(test)]

@@ -100,7 +100,14 @@ fn every_vendors_full_rule_schema_resolves_for_a_source() {
 fn source_rules_are_refused_with_the_reason() {
     let none = serde_json::Map::new();
     let jql = serde_json::json!({"name": "a", "mode": "admit", "jql": "x"});
-    let err = resolve_rules("github", "github:o/r", None, &none, &[jql.clone()]).unwrap_err();
+    let err = resolve_rules(
+        "github",
+        "github:o/r",
+        None,
+        &none,
+        std::slice::from_ref(&jql),
+    )
+    .unwrap_err();
     assert!(err.contains("jql and components are for jira"), "{err}");
     let order = serde_json::json!({"name": "a", "mode": "admit", "jql": "x ORDER BY key"});
     let err = resolve_rules("jira", "jira:s/P", None, &none, &[order]).unwrap_err();

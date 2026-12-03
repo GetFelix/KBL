@@ -72,13 +72,11 @@ struct App<B> {
         std::sync::Mutex<std::collections::HashMap<kbl_core::org::TeamName, std::time::Instant>>,
     /// The lower-case ids of the sources each team may not write records
     /// for, as of an org offset.
-    closed: std::sync::Mutex<
-        std::collections::HashMap<
-            kbl_core::org::TeamName,
-            (u64, Arc<std::collections::BTreeSet<String>>),
-        >,
-    >,
+    closed: std::sync::Mutex<std::collections::HashMap<kbl_core::org::TeamName, ClosedAt>>,
 }
+
+/// An org offset and the source ids closed to a team as of it.
+type ClosedAt = (u64, Arc<std::collections::BTreeSet<String>>);
 
 /// The team named by a `/v1/teams/{team}/` path, set by [`in_team`] only.
 #[derive(Clone)]
