@@ -279,7 +279,7 @@ pub(super) async fn heartbeat<B: Broker>(
     let team = call.team.name().clone();
     let Some(found) = org.with_view(|state, _| {
         super::connection_for(state, &team, &group, worker.source.as_deref())
-            .map(|(_, c)| (c.sources.clone(), state.pool_sources(&c.pool)))
+            .map(|(_, c)| (state.active_sources(c), state.pool_sources(&c.pool)))
     }) else {
         return super::super::org_unavailable();
     };

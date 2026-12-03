@@ -433,6 +433,49 @@ impl OrgState {
             .map(|(_, why)| why)
     }
 
+    /// Why the fold would refuse `rules` as `team`'s template `name`: the
+    /// list itself, or a connected source naming it that would not pass.
+    pub fn explain_template(&self, team: &TeamName, name: &Key, rules: &[Value]) -> Option<String> {
+        if let Err(why) = crate::intake::check_template(rules) {
+            return Some(why);
+        }
+        for (s, cs) in &self.connected {
+            if cs.team != *team || cs.rules.template.as_ref() != Some(name) {
+                continue;
+            }
+            let Some(c) = self.connection(team, &cs.connection) else {
+                continue;
+            };
+            if let Err((_, why)) =
+                self.check_choice(team, s, &c.vendor, cs.level, &cs.rules, Some((name, rules)))
+            {
+                return Some(format!("source {s} names this template: {why}"));
+            }
+        }
+        None
+    }
+
+    /// Source ids, in lower case, whose upstream records `team` may not
+    /// write: each source another team owns, and each this team removed.
+    pub fn closed_to(&self, team: &TeamName) -> BTreeSet<String> {
+        let foreign = self.sources.iter().filter(|(_, t)| *t != team);
+        let removed = self.removed.iter().filter(|(_, t)| *t == team);
+        foreign
+            .chain(removed)
+            .map(|(s, _)| s.to_ascii_lowercase())
+            .collect()
+    }
+
+    /// The connection's sources that are not paused: the ones its workers
+    /// lease and poll.
+    pub fn active_sources(&self, c: &Connection) -> Vec<String> {
+        c.sources
+            .iter()
+            .filter(|s| !self.connected.get(s.as_str()).is_some_and(|cs| cs.paused))
+            .cloned()
+            .collect()
+    }
+
     /// A source's rules resolved, or why they cannot be. `template` stands in
     /// for the saved template of that name, to check a change to it.
     fn resolve(

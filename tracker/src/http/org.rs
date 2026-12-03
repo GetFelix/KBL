@@ -169,7 +169,7 @@ pub(super) async fn org_record<B: Broker>(
     }
 }
 
-fn org_error(e: OrgError) -> Response {
+pub(super) fn org_error(e: OrgError) -> Response {
     match e {
         OrgError::Refused(why) => {
             refused(StatusCode::CONFLICT, "the org log refused the record", why)

@@ -57,6 +57,10 @@ struct ConfigQuery {
     /// answer adds what the worker is assigned and the leases it holds.
     #[serde(default)]
     instance: Option<String>,
+    /// `file` from a worker whose `ingest.json` has rules. Its team cannot
+    /// also have sources connected on the tracker.
+    #[serde(default)]
+    managed: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -91,15 +95,50 @@ impl<B> Call<B> {
     }
 }
 
-async fn record<B: Broker>(call: Call<B>, Json(body): Json<RecordBody>) -> Response {
-    match call.worker() {
-        Ok(w) => reply(
-            call.tracker()
-                .ingest_record_in(w.key, w.source.as_deref(), body.record)
-                .await,
-        ),
-        Err(d) => denied(d),
+async fn record<B: Broker>(
+    State(app): State<Arc<App<B>>>,
+    call: Call<B>,
+    Json(body): Json<RecordBody>,
+) -> Response {
+    let w = match call.worker() {
+        Ok(w) => w,
+        Err(d) => return denied(d),
+    };
+    // With teams on, a record about another team's source or one this team
+    // removed is refused, whatever the worker's own config says.
+    let closed = match call.teams.org() {
+        None => None,
+        Some(o) => match closed_to(&app, &o.org, call.team.name()) {
+            Some(c) => Some(c),
+            None => return super::org_unavailable(),
+        },
+    };
+    reply(
+        call.tracker()
+            .ingest_record_checked(w.key, w.source.as_deref(), body.record, closed.as_deref())
+            .await,
+    )
+}
+
+/// The sources `team` may not write records for, kept per org offset so a
+/// burst of records folds the org once. None while the org view is not backed.
+fn closed_to<B: Broker>(
+    app: &App<B>,
+    org: &crate::org::Org<B>,
+    team: &TeamName,
+) -> Option<Arc<std::collections::BTreeSet<String>>> {
+    let offset = org.with_view(|_, at| at)?;
+    if let Some((at, set)) = app.closed.lock().expect("closed lock").get(team)
+        && *at == offset
+    {
+        return Some(set.clone());
     }
+    let (at, set) = org.with_view(|state, at| (at, Arc::new(state.closed_to(team))))?;
+    app.closed
+        .lock()
+        .expect("closed lock")
+        .insert(team.clone(), (at, set.clone()));
+    Some(set)
 }
 
 async fn roots<B: Broker>(call: Call<B>) -> Response {
@@ -247,6 +286,20 @@ async fn config<B: Broker>(
         );
     };
     let team = call.team.name().clone();
+    if q.managed.as_deref() == Some("file") {
+        super::sources::saw_file_managed(&app, &team);
+        match org.with_view(|state, _| state.has_connected(&team)) {
+            None => return super::org_unavailable(),
+            Some(true) => {
+                return refused(
+                    StatusCode::CONFLICT,
+                    "this team's sources are managed on the tracker; take the rules out of ingest.json",
+                    "config_conflict",
+                );
+            }
+            Some(false) => {}
+        }
+    }
     // A held poll must not keep one of the team's call slots for a minute.
     let Call { _slot, .. } = call;
     drop(_slot);
@@ -267,23 +320,42 @@ async fn config<B: Broker>(
     let deadline = tokio::time::Instant::now() + wait;
     loop {
         changes.borrow_and_update();
-        let Some((mut body, sources)) = org.with_view(|state, _| {
-            let body = config_answer(state, &team, &group, worker.source.as_deref());
+        // Leases change without an org record, so a held poll also wakes on
+        // the group's heartbeats.
+        let Some((body, moved)) = org.with_view(|state, _| {
+            let mut body = config_answer(state, &team, &group, worker.source.as_deref());
             let sources = connection_for(state, &team, &group, worker.source.as_deref())
-                .map(|(_, c)| c.sources.clone());
-            (body, sources)
+                .map(|(_, c)| state.active_sources(c));
+            let mut moved = None;
+            // A worker that names its instance gets the rules of the sources
+            // it is assigned or holds; one that does not, all of them.
+            let mut wanted: Option<std::collections::BTreeSet<String>> = None;
+            if let (Some(me), Some(sources)) = (&me, &sources) {
+                let (view, rx) = app.leases.view(&team, &group, me, sources);
+                let named = |v: &Value, key: &str| -> Vec<String> {
+                    v.as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|x| x.as_str().or_else(|| x[key].as_str()))
+                        .map(str::to_owned)
+                        .collect()
+                };
+                let mut w = std::collections::BTreeSet::new();
+                w.extend(named(&view["assigned"], "source"));
+                w.extend(named(&view["leases"], "source"));
+                wanted = Some(w);
+                body["assigned"] = view["assigned"].clone();
+                body["leases"] = view["leases"].clone();
+                moved = Some(rx);
+            }
+            if let Some(sources) = &sources {
+                body["rules"] = json!(source_rules(state, sources, wanted.as_ref()));
+            }
+            (body, moved)
         }) else {
             return super::org_unavailable();
         };
-        // Leases change without an org record, so a held poll also wakes on
-        // the group's heartbeats.
-        let mut moved = None;
-        if let (Some(me), Some(sources)) = (&me, &sources) {
-            let (view, rx) = app.leases.view(&team, &group, me, sources);
-            body["assigned"] = view["assigned"].clone();
-            body["leases"] = view["leases"].clone();
-            moved = Some(rx);
-        }
+        let mut moved = moved;
         let etag = etag_of(&body);
         if seen.as_deref() != Some(etag.as_str()) {
             let mut res = Json(body).into_response();
@@ -358,6 +430,11 @@ fn config_answer(state: &OrgState, team: &TeamName, group: &Key, tied: Option<&s
             "pool_sources": state.pool_sources(&c.pool),
         })
     });
+    // A paused source is left out, so no worker leases or polls it; the
+    // rules come with each connected source that runs.
+    let active = state.active_sources(c);
+    let running: std::collections::HashSet<&String> = active.iter().collect();
+    let paused: Vec<&String> = c.sources.iter().filter(|s| !running.contains(s)).collect();
     json!({
         "org_format": state.format(),
         "connection": {
@@ -365,10 +442,34 @@ fn config_answer(state: &OrgState, team: &TeamName, group: &Key, tied: Option<&s
             "vendor": c.vendor,
             "group": c.group,
             "pool": c.pool,
-            "sources": c.sources,
+            "sources": active,
+            "paused": paused,
+            "secret": c.secret,
+            "secret_version": c.secret_version,
         },
+        "managed": if state.has_connected(team) { "tracker" } else { "file" },
+        "rules": [],
         "budget": budget,
     })
+}
+
+/// The rules of each connected source in `sources`, or of those in `wanted`
+/// when given. A source with none (one `source_added` for a file-managed
+/// worker) is left out.
+fn source_rules(
+    state: &OrgState,
+    sources: &[String],
+    wanted: Option<&std::collections::BTreeSet<String>>,
+) -> Vec<Value> {
+    sources
+        .iter()
+        .filter(|s| wanted.is_none_or(|w| w.contains(*s)))
+        .filter_map(|s| {
+            state
+                .effective_rules(s)
+                .map(|r| json!({ "source": s, "rules": r }))
+        })
+        .collect()
 }
 
 /// The connection naming `group` in `team`. A token tied to a vendor sees

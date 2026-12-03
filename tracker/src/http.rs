@@ -48,6 +48,7 @@ mod agents;
 mod exchange;
 pub(crate) mod ingest;
 mod org;
+mod sources;
 
 /// A call the token does not allow: status and why.
 type Denied = (StatusCode, &'static str);
@@ -65,6 +66,18 @@ struct App<B> {
     leases: Arc<ingest::leases::Groups>,
     /// Worker tokens waiting behind a hook's one-time code.
     codes: exchange::Codes,
+    /// When each team last had a config call from a worker whose
+    /// `ingest.json` has rules, which keeps its sources file-managed.
+    file_managed:
+        std::sync::Mutex<std::collections::HashMap<kbl_core::org::TeamName, std::time::Instant>>,
+    /// The lower-case ids of the sources each team may not write records
+    /// for, as of an org offset.
+    closed: std::sync::Mutex<
+        std::collections::HashMap<
+            kbl_core::org::TeamName,
+            (u64, Arc<std::collections::BTreeSet<String>>),
+        >,
+    >,
 }
 
 /// The team named by a `/v1/teams/{team}/` path, set by [`in_team`] only.
@@ -85,6 +98,8 @@ pub(crate) fn router_with<B: Broker>(
         team_polls: Default::default(),
         leases,
         codes: Default::default(),
+        file_managed: Default::default(),
+        closed: Default::default(),
     });
     // `route_layer` sees the matched route template, so the metrics label is
     // `/v1/work/items/{item}`, never an item id. The team-scoped catch-all is added
@@ -289,6 +304,20 @@ async fn in_team<B: Broker>(work: Router, app: Arc<App<B>>, req: Request) -> Res
         let res = agents::route(app, &team, &rest, req).await;
         record_request(
             "/v1/teams/{team}/agents/{*rest}",
+            method.as_str(),
+            res.status(),
+            started.elapsed(),
+        );
+        return res;
+    }
+    let head = rest.split('/').next().unwrap_or("");
+    if matches!(head, "connections" | "sources" | "rule-templates") {
+        let (team, rest) = (team.to_owned(), rest.to_owned());
+        let method = req.method().clone();
+        let started = std::time::Instant::now();
+        let res = sources::route(app, &team, &rest, req).await;
+        record_request(
+            "/v1/teams/{team}/sources/{*rest}",
             method.as_str(),
             res.status(),
             started.elapsed(),
