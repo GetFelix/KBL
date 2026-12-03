@@ -1,1 +1,0 @@
-The tracker refuses ingest records for roots of a source another team owns or this team removed (`source_closed`). A connection's `file:` secret reference is read only when the worker's own `allowed_secrets` lists it, and a worker whose `ingest.json` has rules is refused (`409 config_conflict`) in a team whose sources the tracker manages.
