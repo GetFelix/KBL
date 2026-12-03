@@ -24,6 +24,7 @@
 pub mod artifact;
 pub mod codec;
 pub mod content;
+pub mod intake;
 pub mod lease;
 pub mod legacy_env;
 pub mod names;

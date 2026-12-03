@@ -1,4 +1,6 @@
 use super::*;
+
+mod sources;
 use crate::org::{OrgLogged, OrgRecord, Role, TeamName, TokenHash};
 
 fn key(s: &str) -> Key {
@@ -491,6 +493,7 @@ fn connection(t: &str, name: &str, group: &str, sources: &[&str]) -> OrgRecord {
         group: key(group),
         pool: key("gh-app"),
         sources: sources.iter().map(|s| s.to_string()).collect(),
+        secret: None,
     }
 }
 fn raised() -> OrgState {
@@ -524,7 +527,10 @@ fn format_2_records_wait_for_the_raise() {
     );
     assert_eq!(s.apply(&log(conn)), Ok(Applied::Changed));
     assert_eq!(
-        s.check(&at(3, OrgRecord::FormatRaised { to: 3 })),
+        s.check(&at(
+            ORG_FORMAT + 1,
+            OrgRecord::FormatRaised { to: ORG_FORMAT + 1 }
+        )),
         Err(OrgRefusal::Format),
         "a raise past this build would leave the log unreadable"
     );
@@ -532,12 +538,13 @@ fn format_2_records_wait_for_the_raise() {
 
 #[test]
 fn an_older_reader_stops_at_the_raise() {
-    let raise = OrgLogged::new(1, key("ana"), OrgRecord::FormatRaised { to: 3 });
-    assert_eq!(raise.v, 3);
+    let next = ORG_FORMAT + 1;
+    let raise = OrgLogged::new(1, key("ana"), OrgRecord::FormatRaised { to: next });
+    assert_eq!(raise.v, next);
     let payload = crate::codec::Codec::encode(&raise);
     assert!(matches!(
         crate::org::read(&payload),
-        Err(crate::org::OrgReadError::Newer { v: 3 })
+        Err(crate::org::OrgReadError::Newer { v }) if v == next
     ));
 }
 

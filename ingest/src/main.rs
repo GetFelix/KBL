@@ -11,6 +11,7 @@ mod github;
 mod gitlab;
 mod jira;
 mod lease;
+mod managed;
 mod metrics;
 mod rules;
 mod source;
@@ -137,36 +138,132 @@ async fn serve() -> Result<()> {
     }
     let token = std::env::var(&cfg.tracker.token_env)
         .with_context(|| format!("{} is not set", cfg.tracker.token_env))?;
-    let tracker = tracker_api::Http::new(&cfg.tracker.url, token.clone())?;
-    let lease_api = Arc::new(tracker_api::Http::new(&cfg.tracker.url, token)?);
+    let mut lease_http = tracker_api::Http::new(&cfg.tracker.url, token.clone())?;
+    if !cfg.tracker_managed() {
+        lease_http = lease_http.declaring_file_managed();
+    }
+    let lease_api = Arc::new(lease_http);
     let vendor = cfg.vendor();
     let lessee = match &cfg.tracker.group {
         None => lease::Lessee::file_managed(vendor),
         Some(_) => lease::Lessee::waiting(vendor, cfg.repos()),
     };
-    let lanes = (tracker, lease_api, lessee.clone());
     let budget = budget::Budget::new(
         budget::Vendor::named(vendor),
         cfg.budget_per_hour,
         cfg.budget_share,
     );
     lessee.attach(budget.clone());
+    let managed = cfg
+        .tracker_managed()
+        .then(|| managed::Managed::new(cfg.clone()));
+    let leasing = match cfg.tracker.group.clone() {
+        Some(group) => {
+            let instance = lease::instance()?;
+            tokio::spawn(lease::config_task(
+                lease_api.clone(),
+                lessee.clone(),
+                group.clone(),
+                instance.clone(),
+                managed.clone(),
+            ));
+            let beating = tokio::spawn(lease::heartbeat_task(
+                lease_api.clone(),
+                lessee.clone(),
+                group.clone(),
+                instance.clone(),
+            ));
+            tokio::spawn(backoff::task(lease_api.clone(), budget.clone()));
+            Some((group, instance, beating))
+        }
+        None => None,
+    };
+    let wake = webhook_wake(&cli).await?;
+    let lanes = Lanes {
+        url: cfg.tracker.url.clone(),
+        token,
+        lessee,
+        budget,
+        wake,
+        managed: managed.clone(),
+        once: cli.once,
+    };
+    let done = loop {
+        let (generation, now) = match &managed {
+            None => (0, cfg.clone()),
+            Some(m) => {
+                // Nothing to poll before the tracker's first answer.
+                while m.generation() == 0 {
+                    tokio::select! {
+                        () = m.changed.notified() => {}
+                        () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        _ = tokio::signal::ctrl_c() => return Ok(()),
+                    }
+                }
+                let (generation, assigned) = m.current();
+                let repos = assigned.rules.iter().map(|r| r.repo.as_str());
+                let repos: std::collections::BTreeSet<&str> = repos.collect();
+                eprintln!(
+                    "kbl-ingest: the tracker's rules {generation} are in: {} rules over {} sources",
+                    assigned.rules.len(),
+                    repos.len()
+                );
+                (generation, m.config(&assigned))
+            }
+        };
+        match build_and_drive(&now, &lanes, generation).await {
+            Ok(Next::Rebuild) => {}
+            other => break other.map(|_| ()),
+        }
+    };
+    // Released only once the poll loop has stopped, so the next holder never
+    // overlaps this one.
+    if let Some((group, instance, beating)) = leasing {
+        lease::leave(&*lease_api, beating, &group, &instance).await;
+    }
+    done
+}
+
+/// What every build of the source shares: the tracker, the lease, the budget
+/// and the webhook.
+struct Lanes {
+    url: String,
+    token: String,
+    lessee: Arc<lease::Lessee>,
+    budget: Arc<budget::Budget>,
+    wake: Arc<webhook::Wake>,
+    managed: Option<Arc<managed::Managed>>,
+    once: bool,
+}
+
+/// Why the poll loop stopped.
+#[derive(Debug, PartialEq)]
+enum Next {
+    Stop,
+    /// The tracker's rules or secret changed: build the source again.
+    Rebuild,
+}
+
+/// Builds the configured vendor's source with `cfg`'s rules and drives it
+/// until it stops or the tracker's rules move past `generation`.
+async fn build_and_drive(cfg: &Config, lanes: &Lanes, generation: u64) -> Result<Next> {
+    let (lessee, budget) = (&lanes.lessee, &lanes.budget);
     match (&cfg.github, &cfg.jira, &cfg.ado, &cfg.gitlab) {
         (Some(g), None, None, None) => {
-            let github = github_source(g, &lessee, &budget).await?;
-            drive(github, lanes, budget, cfg, cli).await
+            let github = github_source(g, lessee, budget).await?;
+            drive(github, cfg, lanes, generation).await
         }
         (None, Some(j), None, None) => {
-            let jira = jira_source(j, &cfg, &lessee, &budget).await?;
-            drive(jira, lanes, budget, cfg, cli).await
+            let jira = jira_source(j, cfg, lessee, budget).await?;
+            drive(jira, cfg, lanes, generation).await
         }
         (None, None, Some(a), None) => {
-            let ado = ado_source(a, &cfg, &lessee, &budget).await?;
-            drive(ado, lanes, budget, cfg, cli).await
+            let ado = ado_source(a, cfg, lessee, budget).await?;
+            drive(ado, cfg, lanes, generation).await
         }
         (None, None, None, Some(g)) => {
-            let gitlab = gitlab_source(g, &cfg, &lessee, &budget).await?;
-            drive(gitlab, lanes, budget, cfg, cli).await
+            let gitlab = gitlab_source(g, cfg, lessee, budget).await?;
+            drive(gitlab, cfg, lanes, generation).await
         }
         _ => unreachable!("the config checks for exactly one source"),
     }
@@ -376,56 +473,40 @@ async fn gitlab_source(
     Ok(gitlab)
 }
 
-async fn drive<S: Source>(
-    source: S,
-    (tracker, lease_api, lessee): (
-        tracker_api::Http,
-        Arc<tracker_api::Http>,
-        Arc<lease::Lessee>,
-    ),
-    budget: Arc<budget::Budget>,
-    cfg: Config,
-    cli: Cli,
-) -> Result<()> {
-    let repos = cfg.repos();
-    let poll_min = cfg.poll_floor();
-    let reconcile_period = cfg.reconcile_period();
-    let leasing = match cfg.tracker.group.clone() {
-        Some(group) => {
-            let instance = lease::instance()?;
-            tokio::spawn(lease::config_task(
-                lease_api.clone(),
-                lessee.clone(),
-                group.clone(),
-                instance.clone(),
-            ));
-            let beating = tokio::spawn(lease::heartbeat_task(
-                lease_api.clone(),
-                lessee.clone(),
-                group.clone(),
-                instance.clone(),
-            ));
-            tokio::spawn(backoff::task(lease_api.clone(), budget.clone()));
-            Some((group, instance, beating))
-        }
-        None => None,
-    };
+async fn drive<S: Source>(source: S, cfg: &Config, lanes: &Lanes, generation: u64) -> Result<Next> {
+    let tracker = tracker_api::Http::new(&lanes.url, lanes.token.clone())?;
     let ingest = Ingest::new(
-        lease::Fenced::new(source, lessee.clone()),
+        lease::Fenced::new(source, lanes.lessee.clone()),
         tracker,
         Settings {
-            rules: cfg.rules,
-            repos,
-            reconcile_period: Some(reconcile_period),
+            rules: cfg.rules.clone(),
+            repos: cfg.repos(),
+            reconcile_period: Some(cfg.reconcile_period()),
             release_compares: cfg.release_compares_per_poll,
         },
     );
+    let managed = lanes.managed.as_deref().map(|m| (m, generation));
+    run(
+        &ingest,
+        &lanes.lessee,
+        &lanes.wake,
+        &lanes.budget,
+        cfg.poll_floor(),
+        lanes.once,
+        managed,
+    )
+    .await
+}
 
+/// Starts the webhook endpoint when one is configured. Its wake outlives
+/// every build of the source.
+async fn webhook_wake(cli: &Cli) -> Result<Arc<webhook::Wake>> {
     let wake = Arc::new(webhook::Wake::default());
     if let Some(addr) = cli.webhook_listen {
         check_listen(addr, cli.webhook_behind_tls_proxy)?;
         let var = cli
             .webhook_secret_env
+            .clone()
             .context("a webhook secret variable")?;
         let secret = std::env::var(&var).with_context(|| format!("{var} is not set"))?;
         anyhow::ensure!(!secret.is_empty(), "{var} is empty");
@@ -445,13 +526,7 @@ async fn drive<S: Source>(
         });
     }
 
-    let done = run(&ingest, &lessee, &wake, &budget, poll_min, cli.once).await;
-    // Released only once the poll loop has stopped, so the next holder never
-    // overlaps this one.
-    if let Some((group, instance, beating)) = leasing {
-        lease::leave(&*lease_api, beating, &group, &instance).await;
-    }
-    done
+    Ok(wake)
 }
 
 async fn run<S: Source, T: tracker_api::Tracker>(
@@ -461,12 +536,18 @@ async fn run<S: Source, T: tracker_api::Tracker>(
     budget: &budget::Budget,
     min_every: Duration,
     once: bool,
-) -> Result<()> {
+    managed: Option<(&managed::Managed, u64)>,
+) -> Result<Next> {
     let mut every = min_every;
     ingest.set_interval(every);
     // The last sleep ended on a delivery, not the interval.
     let mut woken = false;
     loop {
+        if let Some((m, generation)) = managed
+            && m.generation() != generation
+        {
+            return Ok(Next::Rebuild);
+        }
         // Without a fresh lease the poll would make no vendor call anyway;
         // skipping it also spares the tracker.
         if !lessee.may_poll() {
@@ -475,7 +556,8 @@ async fn run<S: Source, T: tracker_api::Tracker>(
             tokio::select! {
                 () = changed => {}
                 () = tokio::time::sleep(every) => {}
-                _ = tokio::signal::ctrl_c() => return Ok(()),
+                () = rules_changed(managed) => {}
+                _ = tokio::signal::ctrl_c() => return Ok(Next::Stop),
             }
             continue;
         }
@@ -494,7 +576,7 @@ async fn run<S: Source, T: tracker_api::Tracker>(
             );
             tokio::select! {
                 () = tokio::time::sleep(hold) => {}
-                _ = tokio::signal::ctrl_c() => return Ok(()),
+                _ = tokio::signal::ctrl_c() => return Ok(Next::Stop),
             }
             continue;
         }
@@ -535,7 +617,7 @@ async fn run<S: Source, T: tracker_api::Tracker>(
             }
         };
         if once {
-            return Ok(());
+            return Ok(Next::Stop);
         }
         // A delivery cuts the wait short only while the wake share can pay
         // for the poll; otherwise it waits out the interval like any other.
@@ -543,15 +625,24 @@ async fn run<S: Source, T: tracker_api::Tracker>(
         loop {
             tokio::select! {
                 () = tokio::time::sleep_until(deadline) => break,
+                () = rules_changed(managed) => break,
                 () = wake.notify.notified() => {
                     if lessee.may_poll() && budget.wake_affordable() {
                         woken = true;
                         break;
                     }
                 }
-                _ = tokio::signal::ctrl_c() => return Ok(()),
+                _ = tokio::signal::ctrl_c() => return Ok(Next::Stop),
             }
         }
+    }
+}
+
+/// Resolves when the tracker's rules change; never without them.
+async fn rules_changed(managed: Option<(&managed::Managed, u64)>) {
+    match managed {
+        Some((m, _)) => m.changed.notified().await,
+        None => std::future::pending().await,
     }
 }
 

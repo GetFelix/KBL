@@ -172,8 +172,8 @@ fn a_log_holds_hashes_never_tokens() {
 
 #[test]
 fn a_newer_format_is_refused_not_skipped() {
-    let newer = br#"{"v":3,"at_ms":1,"by":"ana","kind":"team_created","team":"web"}"#;
-    assert!(matches!(read(newer), Err(OrgReadError::Newer { v: 3 })));
+    let newer = br#"{"v":4,"at_ms":1,"by":"ana","kind":"team_created","team":"web"}"#;
+    assert!(matches!(read(newer), Err(OrgReadError::Newer { v: 4 })));
     let unknown = br#"{"at_ms":1,"by":"ana","kind":"mystery"}"#;
     assert!(matches!(read(unknown), Err(OrgReadError::Malformed(_))));
     let bad_hash = br#"{"at_ms":1,"by":"ana","kind":"agent_added","team":"web","agent":"w1","token_sha256":"abc"}"#;
@@ -182,4 +182,71 @@ fn a_newer_format_is_refused_not_skipped() {
     assert!(matches!(read(far), Err(OrgReadError::Newer { .. })));
     let v1 = br#"{"v":1,"at_ms":1,"by":"ana","kind":"team_created","team":"web"}"#;
     assert!(read(v1).is_ok());
+}
+
+#[test]
+fn format_3_kinds_are_stamped_3_and_round_trip() {
+    let sources = vec!["github:o/r".to_string()];
+    let records = [
+        OrgRecord::ConnectionSet {
+            team: team("web"),
+            name: key("gh"),
+            vendor: "github".into(),
+            group: key("g1"),
+            pool: key("p"),
+            sources: vec![],
+            secret: Some("file:gh-token".into()),
+        },
+        OrgRecord::SourcesConnected {
+            team: team("web"),
+            connection: key("gh"),
+            sources: vec![ConnectedSource {
+                source: "github:o/r".into(),
+                level: Access::Write,
+                template: Some(key("std")),
+                overrides: serde_json::Map::new(),
+                rules: vec![],
+            }],
+        },
+        OrgRecord::RulesTemplateSet {
+            team: team("web"),
+            name: key("std"),
+            rules: vec![serde_json::json!({"name": "bugs", "mode": "propose"})],
+        },
+        OrgRecord::RulesSet {
+            team: team("web"),
+            source: "github:o/r".into(),
+            template: None,
+            overrides: serde_json::Map::new(),
+            rules: vec![serde_json::json!({"name": "bugs", "mode": "propose"})],
+        },
+        OrgRecord::SourcePaused {
+            team: team("web"),
+            sources: sources.clone(),
+        },
+        OrgRecord::SourceResumed {
+            team: team("web"),
+            sources: sources.clone(),
+        },
+        OrgRecord::SourceRemoved {
+            team: team("web"),
+            sources,
+        },
+        OrgRecord::ConnectionRotated {
+            team: team("web"),
+            name: key("gh"),
+            version: 2,
+        },
+        OrgRecord::ConnectionRemoved {
+            team: team("web"),
+            name: key("gh"),
+        },
+    ];
+    for r in records {
+        let logged = OrgLogged::new(1, key("ana"), r);
+        assert_eq!(logged.v, ORG_FORMAT_V3, "{}", logged.record.kind());
+        let line = String::from_utf8(logged.encode()).unwrap();
+        assert!(line.contains(&format!(r#""kind":"{}""#, logged.record.kind())));
+        assert_eq!(read(&logged.encode()).unwrap(), logged);
+    }
 }

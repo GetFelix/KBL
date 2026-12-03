@@ -1,4 +1,8 @@
 {
+ "core/src/intake.rs#resolve_rules": [
+  "return Err(\"a source takes a template or a rule list, not both\".into());",
+  "Some(Value::String(r)) if same_repo(r) => {}"
+ ],
  "core/src/lease.rs#Lease::free": [
   "self.expires_ms.saturating_add(TAKE_MARGIN_MS) <= now_ms"
  ],
@@ -11,9 +15,16 @@
  "core/src/names.rs#worker": [
   "if Self::new(suffix).is_ok() && is_valid_key(&s) {"
  ],
+ "core/src/org_fold.rs#active_sources": [
+  ".filter(|s| !self.connected.get(s.as_str()).is_some_and(|cs| cs.paused))"
+ ],
  "core/src/org_fold.rs#check": [
   "if logged.v > self.format {",
   "return Err(OrgRefusal::SourceServed);"
+ ],
+ "core/src/org_fold.rs#closed_to": [
+  "let foreign = self.sources.iter().filter(|(_, t)| *t != team);",
+  "let removed = self.removed.iter().filter(|(_, t)| *t == team);"
  ],
  "core/src/org_fold.rs#team_spends_pool": [
   ".any(|((t, _), c)| t == team && c.pool == *pool && tied.is_none_or(|v| v == c.vendor))"
@@ -240,6 +251,9 @@
  ],
  "ingest/src/check.rs#safe": [
   "kbl_core::redact::redact(&text.to_string()).into_owned()"
+ ],
+ "ingest/src/config.rs#Config::secret_file": [
+  "is_secret_name(name) && self.allowed_secrets.iter().any(|a| a == name),"
  ],
  "ingest/src/config.rs#check_ado": [
   "fn check_ado(&self, a: &AdoConfig) -> Result<()> {"
@@ -528,8 +542,14 @@
   "let p = codes.remove(TokenHash::of(code).as_str())?;",
   "(p.until > now).then_some((p.worker, p.token))"
  ],
+ "tracker/src/http/ingest.rs#closed_to": [
+  "let (at, set) = org.with_view(|state, at| (at, Arc::new(state.closed_to(team))))?;"
+ ],
  "tracker/src/http/ingest.rs#config": [
   "None => return busy(),"
+ ],
+ "tracker/src/http/ingest.rs#config_answer": [
+  "let paused: Vec<&String> = c.sources.iter().filter(|s| !running.contains(s)).collect();"
  ],
  "tracker/src/http/ingest.rs#connection_for": [
   ".connection_of_group(team, group)",
@@ -559,6 +579,38 @@
  ],
  "tracker/src/http/org.rs#org_record": [
   "let (org, by) = match org_admin(&app, req.headers()) {"
+ ],
+ "tracker/src/http/sources.rs#bulk": [
+  "let who = match who(app, team, req.headers(), Power::TeamAdmin) {",
+  "if b.sources.is_empty() || b.sources.len() > MAX_SOURCES_PER_RECORD {",
+  "if verb == \"resume\" && file_managed_lately(app, &who.team) {"
+ ],
+ "tracker/src/http/sources.rs#connect": [
+  "let who = match who(app, team, req.headers(), Power::OrgAdmin) {",
+  "if b.sources.is_empty() || b.sources.len() > MAX_SOURCES_PER_RECORD {",
+  "if file_managed_lately(app, &who.team) {"
+ ],
+ "tracker/src/http/sources.rs#list_connections": [
+  "let who = match who(app, team, req.headers(), Power::Viewer) {",
+  "\"secret\": c.secret,"
+ ],
+ "tracker/src/http/sources.rs#rotate": [
+  "let who = match who(app, team, req.headers(), Power::OrgAdmin) {"
+ ],
+ "tracker/src/http/sources.rs#set_connection": [
+  "let who = match who(app, team, req.headers(), Power::TeamAdmin) {"
+ ],
+ "tracker/src/http/sources.rs#set_rules": [
+  "let who = match who(app, team, req.headers(), Power::TeamAdmin) {",
+  "Some(s.explain_rules(&who.team, &cs.connection, source, cs.level, &choice))"
+ ],
+ "tracker/src/http/sources.rs#set_template": [
+  "let who = match who(app, team, req.headers(), Power::TeamAdmin) {",
+  "match view(&who, |s| s.explain_template(&who.team, &name, &b.rules)) {"
+ ],
+ "tracker/src/http/sources.rs#who": [
+  "let (by, power) = if let Some(person) = app.teams.org_admin(token) {",
+  "Some(Role::Admin) => Power::TeamAdmin,"
  ],
  "tracker/src/main.rs#check_listen": [
   "behind_tls_proxy || addr.ip().to_canonical().is_loopback(),"
@@ -646,7 +698,8 @@
  "tracker/src/tracker/ingest.rs#allowed": [
   "fn allowed(record: &WorkRecord) -> bool {"
  ],
- "tracker/src/tracker/ingest.rs#ingest_record_in": [
+ "tracker/src/tracker/ingest.rs#ingest_record_checked": [
+  ".any(|id| closed.contains(&id.to_ascii_lowercase()))",
   "&& text.len() > INLINE_LIMIT",
   "if !targets(&record).into_iter().all(reaches) {",
   "let reaches = |item: &ItemId| match (sources.get(item), source) {",

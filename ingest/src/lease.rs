@@ -593,6 +593,7 @@ pub(crate) async fn config_task<A: LeaseApi>(
     lessee: Arc<Lessee>,
     group: String,
     instance: String,
+    managed: Option<Arc<crate::managed::Managed>>,
 ) {
     let mut etag: Option<String> = None;
     loop {
@@ -601,6 +602,15 @@ pub(crate) async fn config_task<A: LeaseApi>(
             .await
         {
             Ok(Some((body, tag))) => {
+                // A tracker-managed worker takes the rules first: an answer
+                // it refuses leaves the last good one, leases and all.
+                if let Some(m) = &managed
+                    && let Err(e) = m.take(&body)
+                {
+                    eprintln!("kbl-ingest: the tracker's config is refused: {e:#}");
+                    etag = Some(tag);
+                    continue;
+                }
                 lessee.configure(&body["connection"]);
                 lessee.configure_budget(&body);
                 etag = Some(tag);

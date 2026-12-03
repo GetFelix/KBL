@@ -11,11 +11,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::names::Key;
+use serde_json::Value;
+
+use crate::names::{Key, is_valid_key};
 use crate::org::{
-    MAX_AGENTS_PER_TEAM, MAX_CONNECTION_SOURCES, MAX_CONNECTIONS_PER_TEAM, MAX_GRANT_AGENTS,
-    MAX_GRANTS_PER_TEAM, MAX_INGEST_PER_TEAM, MAX_LABEL_BYTES, MAX_ROLE_REPOS, ORG_FORMAT,
-    ORG_FORMAT_V1, OrgLogged, OrgRecord, Role, TeamName, TokenHash,
+    Access, MAX_AGENTS_PER_TEAM, MAX_CONNECT_RECORD_BYTES, MAX_CONNECTION_SOURCES,
+    MAX_CONNECTIONS_PER_TEAM, MAX_GRANT_AGENTS, MAX_GRANTS_PER_TEAM, MAX_INGEST_PER_TEAM,
+    MAX_LABEL_BYTES, MAX_ROLE_REPOS, MAX_RULES_RECORD_BYTES, MAX_SOURCES_PER_RECORD,
+    MAX_TEMPLATES_PER_TEAM, ORG_FORMAT, ORG_FORMAT_V1, OrgLogged, OrgRecord, Role, SourceRules,
+    TeamName, TokenHash,
 };
 
 #[cfg(test)]
@@ -53,6 +57,19 @@ pub enum OrgRefusal {
     /// A source another connection of the team already serves.
     SourceServed,
     BadBudget,
+    /// A secret reference other than `none` or `file:<name>`, or a rotation
+    /// that does not move the version on.
+    BadSecret,
+    /// Rules that do not parse or fail ingest's checks for the source's vendor.
+    BadRules,
+    /// A rule that writes back to a source proven read only.
+    ReadOnly,
+    UnknownTemplate,
+    UnknownConnection,
+    /// A connection that still serves a source.
+    ConnectionInUse,
+    /// A record over its size cap.
+    TooBig,
 }
 
 impl OrgRefusal {
@@ -75,6 +92,13 @@ impl OrgRefusal {
             OrgRefusal::Format => "format",
             OrgRefusal::SourceServed => "source_served",
             OrgRefusal::BadBudget => "bad_budget",
+            OrgRefusal::BadSecret => "bad_secret",
+            OrgRefusal::BadRules => "bad_rules",
+            OrgRefusal::ReadOnly => "read_only",
+            OrgRefusal::UnknownTemplate => "unknown_template",
+            OrgRefusal::UnknownConnection => "unknown_connection",
+            OrgRefusal::ConnectionInUse => "connection_in_use",
+            OrgRefusal::TooBig => "too_big",
         }
     }
 }
@@ -142,6 +166,23 @@ pub struct Connection {
     pub group: Key,
     pub pool: Key,
     pub sources: Vec<String>,
+    /// `none` or `file:<name>`; None for a connection set before format 3.
+    pub secret: Option<String>,
+    /// Moves on with each `connection_rotated`, so workers read the secret again.
+    pub secret_version: u64,
+}
+
+/// A source connected with `sources_connected`: its connection, level,
+/// rules as saved, and whether it is paused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectedSource {
+    pub team: TeamName,
+    pub connection: Key,
+    pub level: Access,
+    pub rules: SourceRules,
+    pub paused: bool,
+    /// When its rules or pause last changed.
+    pub changed_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +206,10 @@ pub struct OrgState {
     ingest: BTreeMap<(TeamName, Key), TokenHash>,
     sources: BTreeMap<String, TeamName>,
     grants: Vec<Grant>,
+    connected: BTreeMap<String, ConnectedSource>,
+    templates: BTreeMap<(TeamName, Key), Vec<Value>>,
+    /// Sources a team removed, until it or another team adds them again.
+    removed: BTreeMap<String, TeamName>,
 }
 
 /// The state after every record of `log` that the check accepts.
@@ -182,6 +227,9 @@ impl Default for OrgState {
             ingest: BTreeMap::new(),
             sources: BTreeMap::new(),
             grants: Vec::new(),
+            connected: BTreeMap::new(),
+            templates: BTreeMap::new(),
+            removed: BTreeMap::new(),
         }
     }
 }
@@ -293,6 +341,197 @@ impl OrgState {
         self.budgets.get(pool).copied()
     }
 
+    /// The team's connections, by name.
+    pub fn connections_in<'a>(
+        &'a self,
+        team: &'a TeamName,
+    ) -> impl Iterator<Item = (&'a Key, &'a Connection)> {
+        self.connections
+            .iter()
+            .filter(move |((t, _), _)| t == team)
+            .map(|((_, name), c)| (name, c))
+    }
+
+    pub fn connection(&self, team: &TeamName, name: &Key) -> Option<&Connection> {
+        self.connections.get(&(team.clone(), name.clone()))
+    }
+
+    /// The source's settings, if a team connected it.
+    pub fn connected(&self, source: &str) -> Option<&ConnectedSource> {
+        self.connected.get(source)
+    }
+
+    /// The team's connected sources in id order, from just after `after`.
+    pub fn connected_in<'a>(
+        &'a self,
+        team: &'a TeamName,
+        after: Option<&str>,
+    ) -> impl Iterator<Item = (&'a String, &'a ConnectedSource)> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let from = after.map_or(Unbounded, |a| Excluded(a.to_owned()));
+        self.connected
+            .range::<String, _>((from, Unbounded))
+            .filter(move |(_, c)| c.team == *team)
+    }
+
+    /// Whether any source of the team is connected, which makes the team's
+    /// rules tracker-managed.
+    pub fn has_connected(&self, team: &TeamName) -> bool {
+        self.connected.values().any(|c| c.team == *team)
+    }
+
+    pub fn template(&self, team: &TeamName, name: &Key) -> Option<&[Value]> {
+        self.templates
+            .get(&(team.clone(), name.clone()))
+            .map(Vec::as_slice)
+    }
+
+    /// The team's rule templates in name order, from just after `after`.
+    pub fn templates_in<'a>(
+        &'a self,
+        team: &'a TeamName,
+        after: Option<&'a Key>,
+    ) -> impl Iterator<Item = (&'a Key, &'a [Value])> {
+        self.templates
+            .iter()
+            .filter(move |((t, n), _)| t == team && after.is_none_or(|a| n > a))
+            .map(|((_, n), r)| (n, r.as_slice()))
+    }
+
+    /// Whether `team` removed `source` and nobody has added it since.
+    pub fn is_removed(&self, team: &TeamName, source: &str) -> bool {
+        self.removed.get(source) == Some(team)
+    }
+
+    /// The connected source's rules as ingest reads them: the template
+    /// resolved, overrides set, `repo` the source's own, and each name
+    /// suffixed `@repo` so rules of many sources on one worker stay apart.
+    pub fn effective_rules(&self, source: &str) -> Option<Vec<Value>> {
+        let c = self.connected.get(source)?;
+        let vendor = &self.connection(&c.team, &c.connection)?.vendor;
+        self.resolve(&c.team, source, vendor, &c.rules, None)
+            .ok()
+            .map(|(v, _)| v)
+    }
+
+    /// Why the fold would refuse these rules for `source` on `team`'s
+    /// `connection` at `level`, in words a person can act on; none when
+    /// it would take them. The tracker answers with it before it writes.
+    pub fn explain_rules(
+        &self,
+        team: &TeamName,
+        connection: &Key,
+        source: &str,
+        level: Access,
+        choice: &SourceRules,
+    ) -> Option<String> {
+        let Some(c) = self.connection(team, connection) else {
+            return Some(format!("no connection {connection} in team {team}"));
+        };
+        self.check_choice(team, source, &c.vendor, level, choice, None)
+            .err()
+            .map(|(_, why)| why)
+    }
+
+    /// Why the fold would refuse `rules` as `team`'s template `name`: the
+    /// list itself, or a connected source naming it that would not pass.
+    pub fn explain_template(&self, team: &TeamName, name: &Key, rules: &[Value]) -> Option<String> {
+        if let Err(why) = crate::intake::check_template(rules) {
+            return Some(why);
+        }
+        for (s, cs) in &self.connected {
+            if cs.team != *team || cs.rules.template.as_ref() != Some(name) {
+                continue;
+            }
+            let Some(c) = self.connection(team, &cs.connection) else {
+                continue;
+            };
+            if let Err((_, why)) =
+                self.check_choice(team, s, &c.vendor, cs.level, &cs.rules, Some((name, rules)))
+            {
+                return Some(format!("source {s} names this template: {why}"));
+            }
+        }
+        None
+    }
+
+    /// Source ids, in lower case, whose upstream records `team` may not
+    /// write: each source another team owns, and each this team removed.
+    pub fn closed_to(&self, team: &TeamName) -> BTreeSet<String> {
+        let foreign = self.sources.iter().filter(|(_, t)| *t != team);
+        let removed = self.removed.iter().filter(|(_, t)| *t == team);
+        foreign
+            .chain(removed)
+            .map(|(s, _)| s.to_ascii_lowercase())
+            .collect()
+    }
+
+    /// The connection's sources that are not paused: the ones its workers
+    /// lease and poll.
+    pub fn active_sources(&self, c: &Connection) -> Vec<String> {
+        c.sources
+            .iter()
+            .filter(|s| !self.connected.get(s.as_str()).is_some_and(|cs| cs.paused))
+            .cloned()
+            .collect()
+    }
+
+    /// A source's rules resolved, or why they cannot be. `template` stands in
+    /// for the saved template of that name, to check a change to it.
+    fn resolve(
+        &self,
+        team: &TeamName,
+        source: &str,
+        vendor: &str,
+        choice: &SourceRules,
+        template: Option<(&Key, &[Value])>,
+    ) -> Result<(Vec<Value>, Vec<crate::intake::Rule>), (OrgRefusal, String)> {
+        let base = match &choice.template {
+            None => None,
+            Some(name) => match template {
+                Some((t, rules)) if t == name => Some(rules),
+                _ => Some(self.template(team, name).ok_or_else(|| {
+                    (
+                        OrgRefusal::UnknownTemplate,
+                        format!("no rule template {name} in team {team}"),
+                    )
+                })?),
+            },
+        };
+        crate::intake::resolve_rules(vendor, source, base, &choice.overrides, &choice.rules)
+            .map_err(|why| (OrgRefusal::BadRules, why))
+    }
+
+    /// A source's rules resolved and checked as ingest would check them,
+    /// against its vendor and its proven level.
+    fn check_choice(
+        &self,
+        team: &TeamName,
+        source: &str,
+        vendor: &str,
+        level: Access,
+        choice: &SourceRules,
+        template: Option<(&Key, &[Value])>,
+    ) -> Result<(), (OrgRefusal, String)> {
+        let (_, rules) = self.resolve(team, source, vendor, choice, template)?;
+        if level == Access::Read
+            && let Some(why) = crate::intake::read_only_problem(&rules)
+        {
+            return Err((OrgRefusal::ReadOnly, why));
+        }
+        Ok(())
+    }
+
+    /// Whether every listed source is connected to `team`, and the list is
+    /// one batch long.
+    fn batch_of(&self, team: &TeamName, sources: &[String]) -> Result<(), OrgRefusal> {
+        self.need_team(team)?;
+        if sources.is_empty() || sources.len() > MAX_SOURCES_PER_RECORD {
+            return Err(OrgRefusal::TooMany);
+        }
+        Ok(())
+    }
+
     /// Whose token `token` is. Revoked agents have none. Every table is
     /// compared whatever the answer, so the time taken says nothing about
     /// which entry matched.
@@ -377,10 +616,14 @@ impl OrgState {
                 group,
                 pool,
                 sources,
+                secret,
             } => {
                 self.need_team(team)?;
                 if !label_ok(vendor) {
                     return Err(OrgRefusal::BadLabel);
+                }
+                if secret.as_deref().is_some_and(|s| !secret_ok(s)) {
+                    return Err(OrgRefusal::BadSecret);
                 }
                 // The vendor tie on an ingest token trusts this field, so it
                 // must name every source's own vendor.
@@ -410,13 +653,16 @@ impl OrgState {
                 {
                     return Err(OrgRefusal::NameTaken);
                 }
+                // A source connected through it stays on it until removed.
+                if self
+                    .connected
+                    .iter()
+                    .any(|(s, c)| c.team == *team && c.connection == *name && !seen.contains(s))
+                {
+                    return Err(OrgRefusal::ConnectionInUse);
+                }
                 let key = (team.clone(), name.clone());
-                let next = Connection {
-                    vendor: vendor.clone(),
-                    group: group.clone(),
-                    pool: pool.clone(),
-                    sources: sources.clone(),
-                };
+                let next = self.next_connection(&key, vendor, group, pool, sources, secret);
                 match self.connections.get(&key) {
                     Some(c) if *c == next => Ok(Unchanged),
                     Some(_) => Ok(Changed),
@@ -427,6 +673,183 @@ impl OrgState {
                     }
                     None => Ok(Changed),
                 }
+            }
+            OrgRecord::SourcesConnected {
+                team,
+                connection,
+                sources,
+            } => {
+                self.need_team(team)?;
+                if sources.is_empty() || sources.len() > MAX_SOURCES_PER_RECORD {
+                    return Err(OrgRefusal::TooMany);
+                }
+                if record_bytes(&logged.record) > MAX_CONNECT_RECORD_BYTES {
+                    return Err(OrgRefusal::TooBig);
+                }
+                let c = self
+                    .connection(team, connection)
+                    .ok_or(OrgRefusal::UnknownConnection)?;
+                let mut seen = BTreeSet::new();
+                let mut changed = false;
+                let mut added = 0;
+                for cs in sources {
+                    let s = &cs.source;
+                    if !label_ok(s)
+                        || crate::intake::source_repo(&c.vendor, s).is_err()
+                        || !seen.insert(s.as_str())
+                    {
+                        return Err(OrgRefusal::UnknownSource);
+                    }
+                    if self.source_owner(s).is_some_and(|o| o != team) {
+                        return Err(OrgRefusal::SourceOwned);
+                    }
+                    if self.connections.iter().any(|((t, n), other)| {
+                        t == team && n != connection && other.sources.contains(s)
+                    }) {
+                        return Err(OrgRefusal::SourceServed);
+                    }
+                    let choice = cs.choice();
+                    match self.connected.get(s.as_str()) {
+                        Some(old)
+                            if old.connection == *connection
+                                && old.level == cs.level
+                                && old.rules == choice => {}
+                        Some(_) => return Err(OrgRefusal::NameTaken),
+                        None => changed = true,
+                    }
+                    if !c.sources.contains(s) {
+                        added += 1;
+                    }
+                    self.check_choice(team, s, &c.vendor, cs.level, &choice, None)
+                        .map_err(|(r, _)| r)?;
+                }
+                if c.sources.len() + added > MAX_CONNECTION_SOURCES {
+                    return Err(OrgRefusal::TooMany);
+                }
+                Ok(if changed { Changed } else { Unchanged })
+            }
+            OrgRecord::RulesTemplateSet { team, name, rules } => {
+                self.need_team(team)?;
+                if record_bytes(&logged.record) > MAX_RULES_RECORD_BYTES {
+                    return Err(OrgRefusal::TooBig);
+                }
+                // A template means the source that names it, never a repo of its own.
+                crate::intake::check_template(rules).map_err(|_| OrgRefusal::BadRules)?;
+                // Every source naming it must still pass with the new list.
+                for (s, cs) in &self.connected {
+                    if cs.team == *team && cs.rules.template.as_ref() == Some(name) {
+                        let vendor = &self
+                            .connection(team, &cs.connection)
+                            .ok_or(OrgRefusal::UnknownConnection)?
+                            .vendor;
+                        let with = Some((name, rules.as_slice()));
+                        self.check_choice(team, s, vendor, cs.level, &cs.rules, with)
+                            .map_err(|(r, _)| r)?;
+                    }
+                }
+                match self.template(team, name) {
+                    Some(old) if old == rules.as_slice() => Ok(Unchanged),
+                    Some(_) => Ok(Changed),
+                    None if self.templates.keys().filter(|(t, _)| t == team).count()
+                        >= MAX_TEMPLATES_PER_TEAM =>
+                    {
+                        Err(OrgRefusal::TooMany)
+                    }
+                    None => Ok(Changed),
+                }
+            }
+            OrgRecord::RulesSet {
+                team,
+                source,
+                template,
+                overrides,
+                rules,
+            } => {
+                self.need_team(team)?;
+                if record_bytes(&logged.record) > MAX_RULES_RECORD_BYTES {
+                    return Err(OrgRefusal::TooBig);
+                }
+                let cs = self
+                    .connected
+                    .get(source.as_str())
+                    .filter(|c| c.team == *team)
+                    .ok_or(OrgRefusal::UnknownSource)?;
+                let vendor = &self
+                    .connection(team, &cs.connection)
+                    .ok_or(OrgRefusal::UnknownConnection)?
+                    .vendor;
+                let choice = SourceRules {
+                    template: template.clone(),
+                    overrides: overrides.clone(),
+                    rules: rules.clone(),
+                };
+                self.check_choice(team, source, vendor, cs.level, &choice, None)
+                    .map_err(|(r, _)| r)?;
+                Ok(if cs.rules == choice {
+                    Unchanged
+                } else {
+                    Changed
+                })
+            }
+            OrgRecord::SourcePaused { team, sources }
+            | OrgRecord::SourceResumed { team, sources } => {
+                self.batch_of(team, sources)?;
+                let pause = matches!(logged.record, OrgRecord::SourcePaused { .. });
+                let mut changed = false;
+                for s in sources {
+                    let cs = self
+                        .connected
+                        .get(s.as_str())
+                        .filter(|c| c.team == *team)
+                        .ok_or(OrgRefusal::UnknownSource)?;
+                    changed |= cs.paused != pause;
+                }
+                Ok(if changed { Changed } else { Unchanged })
+            }
+            OrgRecord::SourceRemoved { team, sources } => {
+                self.batch_of(team, sources)?;
+                let mut changed = false;
+                for s in sources {
+                    if self.source_owner(s) == Some(team) {
+                        changed = true;
+                    } else if !self.is_removed(team, s) {
+                        return Err(OrgRefusal::UnknownSource);
+                    }
+                }
+                Ok(if changed { Changed } else { Unchanged })
+            }
+            OrgRecord::ConnectionRotated {
+                team,
+                name,
+                version,
+            } => {
+                self.need_team(team)?;
+                let c = self
+                    .connection(team, name)
+                    .ok_or(OrgRefusal::UnknownConnection)?;
+                if c.secret.as_deref().is_none_or(|s| s == "none") {
+                    return Err(OrgRefusal::BadSecret);
+                }
+                match version.cmp(&c.secret_version) {
+                    std::cmp::Ordering::Greater => Ok(Changed),
+                    std::cmp::Ordering::Equal => Ok(Unchanged),
+                    std::cmp::Ordering::Less => Err(OrgRefusal::BadSecret),
+                }
+            }
+            OrgRecord::ConnectionRemoved { team, name } => {
+                self.need_team(team)?;
+                let Some(c) = self.connection(team, name) else {
+                    return Ok(Unchanged);
+                };
+                if !c.sources.is_empty()
+                    || self
+                        .connected
+                        .values()
+                        .any(|cs| cs.team == *team && cs.connection == *name)
+                {
+                    return Err(OrgRefusal::ConnectionInUse);
+                }
+                Ok(Changed)
             }
             OrgRecord::BudgetSet {
                 pool,
@@ -741,6 +1164,7 @@ impl OrgState {
             }
             OrgRecord::SourceAdded { team, source } => {
                 self.sources.insert(source.clone(), team.clone());
+                self.removed.remove(source);
             }
             OrgRecord::IngestAdded {
                 team,
@@ -771,16 +1195,99 @@ impl OrgState {
                 group,
                 pool,
                 sources,
+                secret,
             } => {
-                self.connections.insert(
-                    (team.clone(), name.clone()),
-                    Connection {
-                        vendor: vendor.clone(),
-                        group: group.clone(),
-                        pool: pool.clone(),
-                        sources: sources.clone(),
-                    },
-                );
+                let key = (team.clone(), name.clone());
+                let next = self.next_connection(&key, vendor, group, pool, sources, secret);
+                self.connections.insert(key, next);
+            }
+            OrgRecord::SourcesConnected {
+                team,
+                connection,
+                sources,
+            } => {
+                let key = (team.clone(), connection.clone());
+                for cs in sources {
+                    if self.connected.contains_key(&cs.source) {
+                        continue;
+                    }
+                    self.sources.insert(cs.source.clone(), team.clone());
+                    self.removed.remove(&cs.source);
+                    self.connected.insert(
+                        cs.source.clone(),
+                        ConnectedSource {
+                            team: team.clone(),
+                            connection: connection.clone(),
+                            level: cs.level,
+                            rules: cs.choice(),
+                            paused: true,
+                            changed_ms: logged.at_ms,
+                        },
+                    );
+                    if let Some(c) = self.connections.get_mut(&key)
+                        && !c.sources.contains(&cs.source)
+                    {
+                        c.sources.push(cs.source.clone());
+                    }
+                }
+            }
+            OrgRecord::RulesTemplateSet { team, name, rules } => {
+                self.templates
+                    .insert((team.clone(), name.clone()), rules.clone());
+            }
+            OrgRecord::RulesSet {
+                source,
+                template,
+                overrides,
+                rules,
+                ..
+            } => {
+                if let Some(cs) = self.connected.get_mut(source.as_str()) {
+                    cs.rules = SourceRules {
+                        template: template.clone(),
+                        overrides: overrides.clone(),
+                        rules: rules.clone(),
+                    };
+                    cs.changed_ms = logged.at_ms;
+                }
+            }
+            OrgRecord::SourcePaused { sources, .. } | OrgRecord::SourceResumed { sources, .. } => {
+                let pause = matches!(logged.record, OrgRecord::SourcePaused { .. });
+                for s in sources {
+                    if let Some(cs) = self.connected.get_mut(s.as_str())
+                        && cs.paused != pause
+                    {
+                        cs.paused = pause;
+                        cs.changed_ms = logged.at_ms;
+                    }
+                }
+            }
+            OrgRecord::SourceRemoved { team, sources } => {
+                for s in sources {
+                    if self.sources.get(s.as_str()) != Some(team) {
+                        continue;
+                    }
+                    self.sources.remove(s.as_str());
+                    self.connected.remove(s.as_str());
+                    self.removed.insert(s.clone(), team.clone());
+                    for ((t, _), c) in &mut self.connections {
+                        if t == team {
+                            c.sources.retain(|x| x != s);
+                        }
+                    }
+                }
+            }
+            OrgRecord::ConnectionRotated {
+                team,
+                name,
+                version,
+            } => {
+                if let Some(c) = self.connections.get_mut(&(team.clone(), name.clone())) {
+                    c.secret_version = *version;
+                }
+            }
+            OrgRecord::ConnectionRemoved { team, name } => {
+                self.connections.remove(&(team.clone(), name.clone()));
             }
             OrgRecord::BudgetSet {
                 pool,
@@ -800,6 +1307,47 @@ impl OrgState {
         }
         Ok(applied)
     }
+}
+
+impl OrgState {
+    /// The connection a `connection_set` leaves. The secret version starts
+    /// at 1 and moves on when the reference changes, as a rotation does.
+    fn next_connection(
+        &self,
+        key: &(TeamName, Key),
+        vendor: &str,
+        group: &Key,
+        pool: &Key,
+        sources: &[String],
+        secret: &Option<String>,
+    ) -> Connection {
+        let old = self.connections.get(key);
+        let secret_version = match old {
+            Some(c) if c.secret == *secret => c.secret_version,
+            Some(c) if secret.is_some() => c.secret_version + 1,
+            None if secret.is_some() => 1,
+            _ => 0,
+        };
+        Connection {
+            vendor: vendor.to_owned(),
+            group: group.clone(),
+            pool: pool.clone(),
+            sources: sources.to_vec(),
+            secret: secret.clone(),
+            secret_version,
+        }
+    }
+}
+
+/// `none`, or `file:<name>` naming a plain file in the worker's secrets
+/// folder. A sealed secret is a later format.
+fn secret_ok(s: &str) -> bool {
+    s == "none" || s.strip_prefix("file:").is_some_and(is_valid_key)
+}
+
+/// The record's size as the log stores it.
+fn record_bytes(record: &OrgRecord) -> usize {
+    serde_json::to_vec(record).map_or(usize::MAX, |v| v.len())
 }
 
 /// A source, display name or subject: 1 to [`MAX_LABEL_BYTES`] bytes, no control characters.

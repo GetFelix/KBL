@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::{Error, TextRead, Tracker};
 use crate::felix::Broker;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// Longest saved state: a cache value, not a log.
 const MAX_STATE_BYTES: usize = 4 << 20;
@@ -79,6 +79,35 @@ fn targets(record: &WorkRecord) -> Vec<&ItemId> {
         } => vec![parent],
         _ => Vec::new(),
     }
+}
+
+/// The org source ids (`github:o/r`) a record is about: its targets' roots'
+/// repos, an imported issue's repo, or a reported default branch's.
+fn source_ids(state: &kbl_core::work_fold::State, record: &WorkRecord) -> Vec<String> {
+    let mut ids: Vec<String> = targets(record)
+        .into_iter()
+        .filter_map(|item| {
+            let root = state.items.get(&state.items.get(item)?.root)?;
+            let t = root.target.as_ref()?;
+            Some(format!("{}:{}", t.source, t.repo))
+        })
+        .collect();
+    match record {
+        WorkRecord::Imported {
+            source,
+            upstream_id,
+            ..
+        } => {
+            if let Some((repo, _)) = upstream_id.split_once('#')
+                && repo.contains('/')
+            {
+                ids.push(format!("{source}:{repo}"));
+            }
+        }
+        WorkRecord::MainStatus { source, repo, .. } => ids.push(format!("{source}:{repo}")),
+        _ => {}
+    }
+    ids
 }
 
 /// The flake list as ingest and people read it.
@@ -155,14 +184,29 @@ impl<B: Broker> Tracker<B> {
         self.ingest_record_in(by, None, record).await
     }
 
-    /// Appends an upstream sync record if the fold accepts it. A worker tied
-    /// to a `source` acts only on that source's roots, except that the pull
-    /// request worker may also record the state of a request for any root.
+    /// [`Self::ingest_record_checked`] with no source closed.
+    #[cfg(test)]
     pub(crate) async fn ingest_record_in(
         &self,
         by: Key,
         source: Option<&str>,
+        record: WorkRecord,
+    ) -> Result<Value, Error> {
+        self.ingest_record_checked(by, source, record, None).await
+    }
+
+    /// Appends an upstream sync record if the fold accepts it. A worker tied
+    /// to a `source` acts only on that source's roots, except that the pull
+    /// request worker may also record the state of a request for any root.
+    /// A record about a source in `closed` (lower-case source ids) is
+    /// refused: one another team owns, or one this team removed. A root is
+    /// matched by its repo, so a Jira root, which has none, is not checked.
+    pub(crate) async fn ingest_record_checked(
+        &self,
+        by: Key,
+        source: Option<&str>,
         mut record: WorkRecord,
+        closed: Option<&BTreeSet<String>>,
     ) -> Result<Value, Error> {
         if !allowed(&record) {
             return Err(refused("not_allowed"));
@@ -213,6 +257,13 @@ impl<B: Broker> Tracker<B> {
                 return Err(refused("not_imported"));
             }
             drop(sources);
+            if let Some(closed) = closed
+                && source_ids(&core.state, &record)
+                    .iter()
+                    .any(|id| closed.contains(&id.to_ascii_lowercase()))
+            {
+                return Err(refused("source_closed"));
+            }
             if let WorkRecord::Closed {
                 item,
                 why: CloseWhy::Merged,

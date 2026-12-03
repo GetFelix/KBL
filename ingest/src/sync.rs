@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use tracing::Instrument as _;
 
 use crate::config::{Mode, Rule, Triage};
-use crate::rules::first_match;
+use crate::rules::{RuleExt as _, first_match};
 use crate::source::{
     Changes, Closed, Comment, Failure, Fetched, Issue, IssueRef, Releases, Source, SourceError,
     WriteBack,

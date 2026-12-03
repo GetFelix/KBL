@@ -5,17 +5,28 @@ use std::collections::BTreeMap;
 use crate::config::Rule;
 use crate::source::Issue;
 
-impl Rule {
+/// What ingest does with a rule and an upstream issue. A trait, as the
+/// rule's schema is core's ([`kbl_core::intake`]) and the issue is ingest's.
+pub(crate) trait RuleExt {
+    fn matches(&self, issue: &Issue) -> bool;
+    fn filter(&self, issue: &Issue) -> bool;
+    fn target_for(&self, issue: &Issue) -> Option<String>;
+    fn tier_for(&self, issue: &Issue) -> u8;
+    fn mapped_class(&self, issue: &Issue) -> (Option<String>, Option<String>);
+    fn mapped_needs(&self, issue: &Issue) -> Vec<String>;
+}
+
+impl RuleExt for Rule {
     /// Whether the issue passes this rule's filter. Everything listed must
     /// hold; labels compare without regard to case, as GitHub does.
-    pub(crate) fn matches(&self, issue: &Issue) -> bool {
+    fn matches(&self, issue: &Issue) -> bool {
         issue.id.repo.eq_ignore_ascii_case(&self.repo) && self.filter(issue)
     }
 
     /// The filter without the repository. An imported issue that is
     /// transferred keeps its item, so only the rest decides whether it stays
     /// in scope.
-    pub(crate) fn filter(&self, issue: &Issue) -> bool {
+    fn filter(&self, issue: &Issue) -> bool {
         // A JQL filter or saved query ran upstream, which says which rules
         // selected the issue.
         if self.jql.is_some() || self.ado_query.is_some() {
@@ -44,9 +55,9 @@ impl Rule {
     /// The repository agents work in. None only for a Jira or Azure DevOps
     /// issue whose components or area path map to nothing and whose rule
     /// names no `target_repo`: it goes to Needs you until a mapping exists.
-    pub(crate) fn target_for(&self, issue: &Issue) -> Option<String> {
+    fn target_for(&self, issue: &Issue) -> Option<String> {
         if self.ado {
-            return self.area_repo(issue).or_else(|| self.target_repo.clone());
+            return area_repo(self, issue).or_else(|| self.target_repo.clone());
         }
         if self.jql.is_none() {
             return Some(
@@ -67,31 +78,11 @@ impl Rule {
             .or_else(|| self.target_repo.clone())
     }
 
-    /// The repository of the longest listed area path that is the issue's
-    /// area or an ancestor of it. Paths compare without regard to case, and
-    /// `Proj\Team` is not an ancestor of `Proj\Teamster`.
-    fn area_repo(&self, issue: &Issue) -> Option<String> {
-        let area = |s: &str| s.trim_matches('\\').to_ascii_lowercase();
-        issue
-            .components
-            .iter()
-            .flat_map(|c| {
-                let c = area(c);
-                self.area_paths.iter().filter_map(move |(k, repo)| {
-                    let k = area(k);
-                    (c == k || c.strip_prefix(&k).is_some_and(|r| r.starts_with('\\')))
-                        .then(|| (k.len(), repo.clone()))
-                })
-            })
-            .max_by_key(|(len, _)| *len)
-            .map(|(_, repo)| repo)
-    }
-
     /// The tier the issue's priority labels ask for, or the rule's default.
     /// A Jira rule also maps the priority name, with Highest to Lowest as 0
     /// to 3 unless the rule's map says otherwise; an Azure DevOps rule maps
     /// Priority 1 to 4 to 0 to 3.
-    pub(crate) fn tier_for(&self, issue: &Issue) -> u8 {
+    fn tier_for(&self, issue: &Issue) -> u8 {
         let named = issue.priority.iter().filter_map(|p| {
             self.priority_labels
                 .iter()
@@ -122,7 +113,7 @@ impl Rule {
 
     /// The type and area the issue's labels map to: the first label, in the
     /// order upstream lists them, that the rule maps for each.
-    pub(crate) fn mapped_class(&self, issue: &Issue) -> (Option<String>, Option<String>) {
+    fn mapped_class(&self, issue: &Issue) -> (Option<String>, Option<String>) {
         let pick = |map: &BTreeMap<String, String>| {
             issue.labels.iter().find_map(|l| {
                 map.iter()
@@ -132,12 +123,10 @@ impl Rule {
         };
         (pick(&self.label_types), pick(&self.label_areas))
     }
-}
 
-impl Rule {
     /// What the issue's labels say its work needs, each once, in the order
     /// upstream lists the labels.
-    pub(crate) fn mapped_needs(&self, issue: &Issue) -> Vec<String> {
+    fn mapped_needs(&self, issue: &Issue) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for l in &issue.labels {
             let hit = self
@@ -154,6 +143,26 @@ impl Rule {
         }
         out
     }
+}
+
+/// The repository of the longest listed area path that is the issue's
+/// area or an ancestor of it. Paths compare without regard to case, and
+/// `Proj\Team` is not an ancestor of `Proj\Teamster`.
+fn area_repo(rule: &Rule, issue: &Issue) -> Option<String> {
+    let area = |s: &str| s.trim_matches('\\').to_ascii_lowercase();
+    issue
+        .components
+        .iter()
+        .flat_map(|c| {
+            let c = area(c);
+            rule.area_paths.iter().filter_map(move |(k, repo)| {
+                let k = area(k);
+                (c == k || c.strip_prefix(&k).is_some_and(|r| r.starts_with('\\')))
+                    .then(|| (k.len(), repo.clone()))
+            })
+        })
+        .max_by_key(|(len, _)| *len)
+        .map(|(_, repo)| repo)
 }
 
 fn default_tier_of(priority: &str) -> Option<u8> {

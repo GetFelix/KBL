@@ -11,6 +11,7 @@ use anyhow::{Context, anyhow};
 use serde_json::{Value, json};
 
 use crate::config::Rule;
+use crate::rules::RuleExt as _;
 use crate::source::{
     Changes, Closed, Comment, Cursor, Fetched, Issue, IssueRef, Links, PullRequest, Releases,
     Source, SourceError, WriteBack,

@@ -122,6 +122,9 @@ pub(crate) struct Http {
     base: String,
     token: String,
     client: reqwest::Client,
+    /// Says on the config call that this worker's file has rules, so the
+    /// tracker refuses it in a team whose sources it manages.
+    file_managed: bool,
 }
 
 impl Http {
@@ -132,7 +135,14 @@ impl Http {
             client: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
                 .build()?,
+            file_managed: false,
         })
+    }
+
+    /// Marks the config calls as from a worker whose file has rules.
+    pub(crate) fn declaring_file_managed(mut self) -> Self {
+        self.file_managed = true;
+        self
     }
 
     /// `route` is the tracker route template, so a source name in the URL never
@@ -206,6 +216,10 @@ impl Http {
             .get(format!("{}/v1/ingest/config", self.base))
             .query(&[("group", group), ("instance", instance)])
             .query(&[("wait", wait_s)])
+            .query(&[(
+                "managed",
+                if self.file_managed { "file" } else { "tracker" },
+            )])
             .timeout(std::time::Duration::from_secs(wait_s + 30))
             .bearer_auth(&self.token);
         if let Some(e) = etag {

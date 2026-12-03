@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::config::Config;
+use crate::rules::RuleExt as _;
 use crate::sync::{Ingest, Settings};
 use crate::testing::Fake;
 

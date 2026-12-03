@@ -294,6 +294,38 @@ every configured repo as before.
 Each worker still keeps one state per adapter in this release, so run one
 worker per connection until per-source state ships.
 
+### Rules from the tracker
+
+A worker with a `"group"` and no `"rules"` in its file is tracker-managed: it
+takes each source's rules from the config route, which the team edits through
+the `/v1/teams/{team}/sources` routes ([work-tracker.md](work-tracker.md)). The
+worker checks them as it would `ingest.json`, leaves out a source whose rules
+it cannot run (and says why), and rebuilds its adapter between polls when they
+change, so a rule edit, a new source, a pause or a removal needs no restart. A
+paused or removed source also leaves the connection's sources at once, so the
+lease fence stops its reads before the next repo.
+
+```json
+{
+  "tracker": { "url": "https://kbl.example", "token_env": "KBL_INGEST_TOKEN", "group": "gh-main" },
+  "github": { "token_env": "GITHUB_TOKEN" },
+  "secrets_dir": "/run/secrets/kbl",
+  "allowed_secrets": ["gh-main-token"]
+}
+```
+
+A connection's secret is a reference, `none` or `file:<name>`. With
+`file:<name>` the worker reads the vendor's credential from
+`<secrets_dir>/<name>` in place of the file its own config names (a token
+file, a GitHub App's private key, a Jira OAuth token, an Azure DevOps PAT or
+Entra client secret, a GitLab token), and only if `allowed_secrets` lists the
+name; otherwise it refuses the whole config and keeps the last good one. With
+`none` it uses the credential in its own file.
+
+A worker whose file still has `rules` says so on each config call. The tracker
+answers it `409` with `config_conflict` once its team has connected sources,
+and the worker polls nothing until the rules are taken out of the file.
+
 ## Quick start
 
 The development stack's [quick start](../README.md#quick-start) can run ingest

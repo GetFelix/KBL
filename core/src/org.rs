@@ -26,11 +26,17 @@ pub const ORG_TRACKER_CACHE: &str = "org.tracker";
 /// read differently. A record in this format is written without `v`.
 pub const ORG_FORMAT_V1: u32 = 1;
 
-/// The highest format this build reads and writes.
 /// Adds `format_raised`, `connection_set` and `budget_set`.
 pub const ORG_FORMAT_V2: u32 = 2;
 
-pub const ORG_FORMAT: u32 = ORG_FORMAT_V2;
+/// Adds the sources a team connects and their rules: `sources_connected`,
+/// `rules_template_set`, `rules_set`, `source_paused`, `source_resumed`,
+/// `source_removed`, `connection_rotated`, `connection_removed`, and a secret
+/// reference on `connection_set`.
+pub const ORG_FORMAT_V3: u32 = 3;
+
+/// The highest format this build reads and writes.
+pub const ORG_FORMAT: u32 = ORG_FORMAT_V3;
 
 /// Bounds one `connection_set`, so no single record makes the org fold slow.
 pub const MAX_CONNECTION_SOURCES: usize = 1000;
@@ -55,6 +61,68 @@ pub const MAX_ROLE_REPOS: usize = 64;
 
 /// Most agents one grant may list.
 pub const MAX_GRANT_AGENTS: usize = 64;
+
+/// Most sources one `sources_connected`, `source_paused`, `source_resumed`
+/// or `source_removed` may list. More take more records.
+pub const MAX_SOURCES_PER_RECORD: usize = 100;
+
+/// Most bytes one `rules_set` or `rules_template_set` may take, so no record
+/// makes the fold slow.
+pub const MAX_RULES_RECORD_BYTES: usize = 64 * 1024;
+
+/// Most bytes one `sources_connected` may take.
+pub const MAX_CONNECT_RECORD_BYTES: usize = 256 * 1024;
+
+/// Most rule templates one team may keep.
+pub const MAX_TEMPLATES_PER_TEAM: usize = 256;
+
+/// What a connected source's credential was shown to be allowed: `read`
+/// only, or `write` back as well. A rule that writes back needs `write`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    #[default]
+    Read,
+    Write,
+}
+
+/// One source in a `sources_connected`: its id, its level, and its rules as
+/// a `rules_set` would give them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectedSource {
+    pub source: String,
+    #[serde(default)]
+    pub level: Access,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<Key>,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub overrides: serde_json::Map<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<serde_json::Value>,
+}
+
+impl ConnectedSource {
+    pub fn choice(&self) -> SourceRules {
+        SourceRules {
+            template: self.template.clone(),
+            overrides: self.overrides.clone(),
+            rules: self.rules.clone(),
+        }
+    }
+}
+
+/// A source's rules: a template's, with `overrides` set on each of its
+/// rules, or a whole list. Each rule is ingest's schema
+/// ([`crate::intake::Rule`]); `repo` is the source's own and may be left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceRules {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<Key>,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub overrides: serde_json::Map<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<serde_json::Value>,
+}
 
 /// A team's name, which is also the name of its Felix namespace. It follows
 /// the key rule and is not [`ORG_NAMESPACE`].
@@ -256,6 +324,11 @@ pub enum OrgRecord {
         group: Key,
         pool: Key,
         sources: Vec<String>,
+        /// Where the worker finds the credential: `none`, or `file:<name>`,
+        /// a file in the worker's secrets folder that its `allowed_secrets`
+        /// must list. Never the secret itself. Set, the record is format 3.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret: Option<String>,
     },
     /// What a budget pool may spend an hour in the vendor's unit, the part of
     /// it kept back from polling, and the cap on wakes inside that part.
@@ -265,6 +338,57 @@ pub enum OrgRecord {
         kept_back: u64,
         wake_cap: u64,
     },
+    /// Sources a team connects through one of its connections, up to
+    /// [`MAX_SOURCES_PER_RECORD`], each with its rules and level, in one
+    /// record so a crash never leaves a source without its rules. Each
+    /// starts paused. Takes the place of `source_added`, with the same
+    /// one-team rule per source.
+    SourcesConnected {
+        team: TeamName,
+        connection: Key,
+        sources: Vec<ConnectedSource>,
+    },
+    /// A rule list a team's sources can name. Its rules have no `repo`: a
+    /// template always means the source that names it.
+    RulesTemplateSet {
+        team: TeamName,
+        name: Key,
+        rules: Vec<serde_json::Value>,
+    },
+    /// A connected source's rules, replacing the last ones.
+    RulesSet {
+        team: TeamName,
+        source: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        template: Option<Key>,
+        #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+        overrides: serde_json::Map<String, serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rules: Vec<serde_json::Value>,
+    },
+    /// Connected sources ingest stops reading until they are resumed.
+    SourcePaused {
+        team: TeamName,
+        sources: Vec<String>,
+    },
+    SourceResumed {
+        team: TeamName,
+        sources: Vec<String>,
+    },
+    /// Sources the team gives up: ingest stops reading them, the tracker
+    /// refuses ingest records for their roots, and another team may add them.
+    SourceRemoved {
+        team: TeamName,
+        sources: Vec<String>,
+    },
+    /// The connection's secret has a new value, which workers read again.
+    ConnectionRotated {
+        team: TeamName,
+        name: Key,
+        version: u64,
+    },
+    /// The connection is gone. Refused while it serves a source.
+    ConnectionRemoved { team: TeamName, name: Key },
 }
 
 impl OrgRecord {
@@ -283,6 +407,14 @@ impl OrgRecord {
             OrgRecord::FormatRaised { .. } => "format_raised",
             OrgRecord::ConnectionSet { .. } => "connection_set",
             OrgRecord::BudgetSet { .. } => "budget_set",
+            OrgRecord::SourcesConnected { .. } => "sources_connected",
+            OrgRecord::RulesTemplateSet { .. } => "rules_template_set",
+            OrgRecord::RulesSet { .. } => "rules_set",
+            OrgRecord::SourcePaused { .. } => "source_paused",
+            OrgRecord::SourceResumed { .. } => "source_resumed",
+            OrgRecord::SourceRemoved { .. } => "source_removed",
+            OrgRecord::ConnectionRotated { .. } => "connection_rotated",
+            OrgRecord::ConnectionRemoved { .. } => "connection_removed",
         }
     }
 
@@ -300,7 +432,20 @@ impl OrgRecord {
             | OrgRecord::IngestAdded { .. }
             | OrgRecord::GrantAdded { .. } => ORG_FORMAT_V1,
             OrgRecord::FormatRaised { to } => (*to).max(ORG_FORMAT_V2),
-            OrgRecord::ConnectionSet { .. } | OrgRecord::BudgetSet { .. } => ORG_FORMAT_V2,
+            OrgRecord::ConnectionSet {
+                secret: Some(_), ..
+            } => ORG_FORMAT_V3,
+            OrgRecord::ConnectionSet { secret: None, .. } | OrgRecord::BudgetSet { .. } => {
+                ORG_FORMAT_V2
+            }
+            OrgRecord::SourcesConnected { .. }
+            | OrgRecord::RulesTemplateSet { .. }
+            | OrgRecord::RulesSet { .. }
+            | OrgRecord::SourcePaused { .. }
+            | OrgRecord::SourceResumed { .. }
+            | OrgRecord::SourceRemoved { .. }
+            | OrgRecord::ConnectionRotated { .. }
+            | OrgRecord::ConnectionRemoved { .. } => ORG_FORMAT_V3,
         }
     }
 }

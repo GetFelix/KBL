@@ -27,7 +27,7 @@ use crate::github::{Github, Req, Res, Transport, parse_utc_ms};
 use crate::gitlab::Gitlab;
 use crate::jira::Jira;
 use crate::jira::transport::Reqwest as JiraHttp;
-use crate::rules::first_match;
+use crate::rules::{RuleExt as _, first_match};
 use crate::source::{Cursor, Source};
 use crate::state::State;
 use crate::tracker_api::{Http, Tracker};
@@ -45,31 +45,7 @@ pub(crate) struct Args {
     json: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Level {
-    Ok,
-    Warn,
-    Error,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct Finding {
-    pub(crate) level: Level,
-    /// What was checked: `config`, `tracker`, `github`, `repo owner/name`, `rule name`.
-    pub(crate) scope: String,
-    pub(crate) message: String,
-}
-
-impl Finding {
-    fn new(level: Level, scope: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            level,
-            scope: scope.into(),
-            message: message.into(),
-        }
-    }
-}
+pub(crate) use kbl_core::intake::{Finding, Level};
 
 /// An issue a rule would take, or hold back.
 #[derive(Debug, Clone, Serialize)]
@@ -524,33 +500,7 @@ pub(crate) fn static_findings(cfg: &Config, env: &dyn Fn(&str) -> Option<String>
             out.push(secret_file("gitlab", "token_file", f));
         }
     }
-    for r in &cfg.rules {
-        let scope = format!("rule {}", r.name);
-        if r.cap == Some(0) {
-            out.push(Finding::new(
-                Level::Warn,
-                &scope,
-                "cap is 0: nothing will be imported",
-            ));
-        }
-        if cfg.github.is_some() && is_open_filter(r) {
-            out.push(Finding::new(
-                Level::Warn,
-                &scope,
-                format!(
-                    "no label, milestone, assignee or type filter: it takes every open issue in {}",
-                    r.repo
-                ),
-            ));
-        }
-        if r.transition_on_merge.is_some() {
-            out.push(Finding::new(
-                Level::Warn,
-                &scope,
-                "transition_on_merge fires only when a merged pr_status comes from elsewhere; a Jira worker records no merges",
-            ));
-        }
-    }
+    out.extend(kbl_core::intake::rule_findings(cfg.vendor(), &cfg.rules));
     out
 }
 
@@ -580,14 +530,6 @@ fn ado_static(a: &AdoConfig, var: &dyn Fn(&str, &str) -> Finding) -> Vec<Finding
         }
     }
     out
-}
-
-fn is_open_filter(r: &Rule) -> bool {
-    r.labels_all.is_empty()
-        && r.labels_any.is_empty()
-        && r.milestone.is_none()
-        && r.assignee.is_none()
-        && r.issue_type.is_none()
 }
 
 /// A credential file: present, readable and not empty. Its contents are never shown.

@@ -21,6 +21,7 @@ use kbl_core::work::{
 
 use crate::config::Rule;
 use crate::github::{cut_bytes, parse_utc_ms, plain_ref};
+use crate::rules::RuleExt as _;
 use crate::source::{
     Changes, Closed, Comment, Cursor, Fetched, Issue, IssueRef, Links, PullRequest, Release,
     Releases, Source, SourceError, WriteBack,
