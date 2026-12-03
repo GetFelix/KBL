@@ -357,7 +357,7 @@ try {
   check(await focused('.card[data-id=gh-2219]'), 'a focused card re-triaged out of the filter hands the focus to its column, and the selection follows');
   check((await announced()) === 'felix#3001 is no longer in this view.', `the card leaving is announced (${await announced()})`);
   await page.eval(`window.__push({ kind: 'claimed', item: 'gh-2219', attempt: 1, deadline_ms: 1900000000000, actor: 'agent', by: 'agent-1', at_ms: 1800000000001 })`);
-  await page.waitFor(`!!document.querySelector('#column-held + ul .card[data-id=gh-2219]')`);
+  await page.waitFor(`!!document.querySelector('.column:has(#column-held) .card[data-id=gh-2219]')`);
   check(await focused('.card[data-id=gh-2219]'), 'a card a record moves to another column keeps the focus');
   check((await announced()) === 'felix#2219 moved to Working.', `the move is announced (${await announced()})`);
 
@@ -392,7 +392,7 @@ try {
   await axe('board nested');
   await shoot('board-nested-dark');
   check(await page.eval(`document.querySelector('#column-held').textContent.startsWith('Working')`), 'the held column is called Working');
-  const working = await page.eval(`document.querySelector('#column-held + ul .card-working')?.textContent ?? ''`);
+  const working = await page.eval(`document.querySelector('.column:has(#column-held) .card-working')?.textContent ?? ''`);
   check(/ working, attempt 1/.test(working), `a working card names the agent, attempt and last activity (${working})`);
   await shoot('board-working-dark');
   await page.eval(`[...document.querySelectorAll('.filter-bar button')].find((b) => b.textContent.startsWith('Child cards')).click(); true`);
