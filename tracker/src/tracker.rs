@@ -3638,6 +3638,9 @@ fn purpose(work: WorkKind) -> Option<&'static str> {
         WorkKind::FixCheck => Some(
             "Fix check: make the failed check pass on the root's pull request and push to that request. Read context check_log for the job's log.",
         ),
+        WorkKind::FixMain => Some(
+            "Fix main: make the failing check pass on the repo's default branch and open a pull request with the fix. Read context main_log for the job's log; fix_main.suspects are the roots merged since it was last green.",
+        ),
         _ => None,
     }
 }
@@ -3676,6 +3679,8 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
             "finding": item.and_then(|i| i.finding),
             // The failed check to make pass; its log excerpt is context `check_log`.
             "fix_check": item.and_then(|i| i.fix_check.as_ref()),
+            // The red default branch to make green; its log excerpt is context `main_log`.
+            "fix_main": item.and_then(|i| i.fix_main.as_ref()),
             "context": item.map(|i| i.context.keys().collect::<Vec<_>>()),
             "purpose": item.and_then(|i| purpose(i.work)),
         },

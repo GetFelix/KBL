@@ -401,6 +401,14 @@ impl Folder {
             .collect();
         serde_json::to_string(&list).expect("plain data serializes")
     }
+
+    /// Each followed repo's default branch as `{source, repo, state, head, check?, url?, since,
+    /// merged, fix?}`, in the order ingest first reported them. `state` is `green` or `red`;
+    /// `merged` lists `{item, pr, at, while_red?}` for the roots merged since it was last green,
+    /// and `while_red` marks one merged while it was red. `fix` is the `fix_main` item.
+    pub fn mains_json(&self) -> String {
+        serde_json::to_string(&self.state.mains).expect("plain data serializes")
+    }
 }
 
 impl Folder {

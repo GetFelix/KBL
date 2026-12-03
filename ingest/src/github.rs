@@ -14,12 +14,12 @@ use anyhow::{Context, anyhow};
 use serde_json::{Value, json};
 
 use kbl_core::work::{
-    FailedCheck, MAX_CHECK_NAME, MAX_CHECK_URL, PrChecks, PrPhase, PrReview, PrSnapshot,
+    FailedCheck, MAX_CHECK_NAME, MAX_CHECK_URL, MAX_HEAD, PrChecks, PrPhase, PrReview, PrSnapshot,
 };
 
 use crate::source::{
-    Changes, Closed, Comment, Cursor, Failure, Fetched, Issue, IssueRef, Links, PullRequest,
-    Release, Releases, Source, SourceError, WriteBack,
+    Changes, Closed, Comment, Cursor, Failure, Fetched, Issue, IssueRef, Links, MainRun,
+    PullRequest, Release, Releases, Source, SourceError, WriteBack,
 };
 use crate::sync::tail;
 
@@ -610,6 +610,65 @@ impl<T: Transport> Source for Github<T> {
             }
             s => Err(anyhow!("could not re-run {url}: {s}").into()),
         }
+    }
+
+    async fn main_run(
+        &self,
+        repo: &str,
+        settled: Option<&str>,
+    ) -> Result<Option<MainRun>, SourceError> {
+        let res = self
+            .call(Req::get(format!("{}/repos/{repo}", self.api)))
+            .await?;
+        if res.status != 200 {
+            return Ok(None);
+        }
+        let Some(branch) = res.body["default_branch"]
+            .as_str()
+            .filter(|b| plain_ref(b))
+            .map(str::to_owned)
+        else {
+            return Ok(None);
+        };
+        let res = self
+            .call(Req::get(format!(
+                "{}/repos/{repo}/branches/{branch}",
+                self.api
+            )))
+            .await?;
+        if res.status != 200 {
+            return Ok(None);
+        }
+        let Some(sha) = res.body["commit"]["sha"]
+            .as_str()
+            .filter(|s| plain_ref(s) && s.len() <= MAX_HEAD)
+            .map(str::to_owned)
+        else {
+            return Ok(None);
+        };
+        if settled == Some(sha.as_str()) {
+            return Ok(None);
+        }
+        let required = self.required_checks(repo, Some(&branch)).await?;
+        let runs = self
+            .call(Req::get(format!(
+                "{}/repos/{repo}/commits/{sha}/check-runs?per_page=100",
+                self.api
+            )))
+            .await?;
+        let statuses = self.commit_statuses(repo, &sha).await?;
+        let runs = (runs.status == 200).then_some(&runs.body);
+        let (checks, failing) = check_state(runs, statuses.as_ref(), &self.own, required.as_ref());
+        let output = failing
+            .as_ref()
+            .map(|f| failing_output(runs, statuses.as_ref(), f))
+            .unwrap_or_default();
+        Ok(Some(MainRun {
+            head: sha,
+            checks,
+            failing,
+            output,
+        }))
     }
 
     async fn check_log(

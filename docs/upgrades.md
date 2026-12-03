@@ -67,7 +67,7 @@ byte as before.
 
 Each build has one number, `FORMAT` in `core/src/work.rs`: the highest format
 it reads and writes. It reads every format from 1 up to that. Today `FORMAT`
-is 27.
+is 28.
 
 A log with no records starts at `FORMAT`: the tracker writes the raise as the
 log's first record when it starts on an empty log, so a new stack needs no
@@ -113,6 +113,7 @@ on it.
 | 25 | The triage policy ([work tracker](work-tracker.md#accepting-routine-triage-by-policy)): `accepted` with `admitted_by`, which only the tracker writes for a rule, `intake_tier`, the tracker's record of an intake rule's tier for an admitted root, and `admission_undone`, a person's take-back of such an acceptance. An `accepted` with `admitted_by` before the raise is refused (`format`), and so is `admission_undone` | Until the raise the tracker runs no rule, so every triage waits for a person as before, and `POST /v1/work/proposals/undo-admission` is refused with `format`. A reader below 25 stops at the raise |
 | 26 | `worker_alive`: a supervisor's note that the processes of some of its own live workers are running ([supervise](design/supervise.md#heartbeat)). Only the supervisor's agent token writes it. The fold sets the worker's `alive_ms` and refuses the whole note when a name is not a live worker of that supervisor, the list is empty or over 64, or a worker or a person wrote it (`bad_worker`, `actor_not_allowed`) | Until the raise, `POST /v1/work/workers/alive` is refused with `format`, a supervisor ignores that, and the dashboard shows no heartbeat. A reader below 26 stops at the raise |
 | 27 | No record or field: a `triaged` that marks an item `unclear` frees the agent that holds that item, as any question does. The hold ends, the claim it used is given back, and the item waits in Needs you. A person can accept an item before its triage ends, so an agent may already hold it ([work tracker](work-tracker.md#questions-and-waits-free-the-agent)) | Until the raise, the holder keeps the item while the question is open, so the item is both held and waiting on a person. A reader below 27 stops at the raise |
+| 28 | `main_status` (ingest): a repo's default branch turned `green` or `red`, with the head commit and, for red, the failing check, its link and the end of its log. A red with no open `fix_main` for the repo opens one accepted `fix_main` root with the roots merged since the last green as suspects; green closes it (a held one when its agent lets go). Only a change is kept (`no_change`) ([work tracker](work-tracker.md#a-red-default-branch-becomes-fix-work)) | Until the raise, `main_status` is refused with `format` and ingest tries again each poll, so no `fix_main` is opened and the dashboard shows no default branch. A reader below 28 stops at the raise |
 
 `org.events` ([teams](design.md#teams)) has its own number, `ORG_FORMAT` in `core/src/org.rs`, now 2. It follows the same rules. An org admin raises it with `POST /v1/org/records` and `{"record": {"kind": "format_raised", "to": 2}}`; a reader below the new format stops at the raise.
 

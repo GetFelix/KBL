@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
-import { blocked, reviewLoad, waitsOn, type Fold, type ItemRow } from '../src/fold.ts';
+import { blocked, mainLine, mains, reviewLoad, waitsOn, type Fold, type ItemRow } from '../src/fold.ts';
 import { MAX_FILES, MAX_NOTES, overlapNotes } from '../src/overlap.ts';
 import { activities, timeline } from '../src/activity.ts';
 import { attemptFlags, citedText, decisionCount, flagsFor, stories } from '../src/story.ts';
@@ -206,4 +206,29 @@ test('the wasm fold feeds the timeline from the records it applied', () => {
   const got = activities({ activityJson: (i) => fold.activity_json(i) }, ['r1']).get('r1')!;
   assert.deepEqual(got.map((e) => e.kind), ['accepted', 'claimed', 'step']);
   assert.equal(timeline(got)[0].title, 'Ran make');
+});
+
+test('a red default branch shows in the header with the merges made while it was red', () => {
+  const fold = new Folder();
+  const tracker = (o: object) => new TextEncoder().encode(JSON.stringify({ at_ms: 1, by: 'ingest', actor: 'tracker', ...o }));
+  const main = (head: string, state: string, more: object = {}) => tracker({ v: 28, kind: 'main_status', source: 'github', repo: 'GetFelix/felix', head, state, ...more });
+  const log = [
+    rec({ v: 28, kind: 'format_raised', to: 28 }),
+    tracker(imp('r1', 'github', 'GetFelix/felix#1')),
+    rec({ kind: 'accepted', item: 'r1' }),
+    agent({ kind: 'claimed', item: 'r1', attempt: 1, deadline_ms: 1800000090000 }),
+    agent({ kind: 'progress', item: 'r1', attempt: 1, note: { text: 'opened' }, pr: 'GetFelix/felix#9' }),
+    agent({ kind: 'done', item: 'r1', attempt: 1, cost_micros: 0 }),
+    main('a1', 'green'),
+    main('b2', 'red', { check: 'ci', url: 'https://example.test/ci', log: 'boom' }),
+    tracker({ kind: 'pr_status', item: 'r1', status: { pr: 'GetFelix/felix#9', phase: 'merged', review: 'approved', checks: 'green' } }),
+  ];
+  log.forEach((p, i) => assert.ok(fold.apply(i, p), `record ${i}`));
+  const rows = mains({ mainsJson: () => fold.mains_json() });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].state, 'red');
+  assert.ok(rows[0].fix);
+  assert.equal(mainLine(rows), 'main red on GetFelix/felix (ci), 1 merged since');
+  assert.ok(fold.apply(log.length, main('c3', 'green')));
+  assert.equal(mainLine(mains({ mainsJson: () => fold.mains_json() })), null);
 });

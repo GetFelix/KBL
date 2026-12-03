@@ -1787,3 +1787,36 @@ fn the_twenty_seventh_format_frees_the_holder_of_an_item_triage_finds_unclear() 
     let r1 = &fold(&old).items[&kbl_core::names::ItemId::new("r1").unwrap()];
     assert!(r1.open_question.is_some() && r1.hold.is_some());
 }
+
+/// A log at format 28: main goes red after a merge and opens one `fix_main`
+/// root with the merge as its suspect; a repeat red and an agent's report are
+/// refused, and green closes the fix. Its folded state is pinned in
+/// `wasm/golden/format_28.state.json`.
+const FORMAT_28_LOG: &str = include_str!("work_format_28.jsonl");
+
+#[test]
+fn the_twenty_eighth_format_stamps_main_status_and_opens_one_fix_main() {
+    use kbl_core::work::{MainState, WorkKind};
+    use kbl_core::work_fold::Closure;
+    assert_eq!(kbl_core::work::FORMAT_V28, 28);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V28) };
+    let log = entries(FORMAT_28_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    assert_eq!(log[8].1.min_format(), 28);
+    let s = fold(&log);
+    let why: Vec<_> = s.rejections.iter().map(|r| (r.offset, r.why)).collect();
+    assert_eq!(why, [(9, Reject::NoChange), (10, Reject::ActorNotAllowed)]);
+    let fixes: Vec<_> = s
+        .items
+        .values()
+        .filter(|i| i.work == WorkKind::FixMain)
+        .collect();
+    assert_eq!(fixes.len(), 1);
+    let r1 = kbl_core::names::ItemId::new("r1").unwrap();
+    assert_eq!(fixes[0].fix_main.as_ref().unwrap().suspects, [r1]);
+    assert_eq!(fixes[0].closed, Some(Closure::Completed));
+    assert_eq!(s.mains[0].state, MainState::Green);
+    assert!(s.mains[0].merged.is_empty());
+}

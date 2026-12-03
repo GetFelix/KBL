@@ -45,6 +45,10 @@
  "core/src/work_fold.rs#check_failed": [
   "if rec.actor != Actor::Tracker {"
  ],
+ "core/src/work_fold.rs#main_status": [
+  "if rec.actor != Actor::Tracker {",
+  "Some(i) if self.mains[i].state == state => return Err(Reject::NoChange),"
+ ],
  "core/src/work_fold.rs#check_new_review": [
   "if rec.actor != Actor::Tracker {",
   "if reviews >= MAX_REVIEWS_PER_ROOT {"

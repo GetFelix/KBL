@@ -38,6 +38,7 @@ fn allowed(record: &WorkRecord) -> bool {
         | WorkRecord::PrStatus { .. }
         | WorkRecord::FlakeRetried { .. }
         | WorkRecord::SourceStalled { .. }
+        | WorkRecord::MainStatus { .. }
         | WorkRecord::Reopened { .. }
         | WorkRecord::Shipped { .. } => true,
         // Whether it opens fix work is the tracker's call, under `auto_fix_tries`.
@@ -179,9 +180,12 @@ impl<B: Broker> Tracker<B> {
         if matches!(record, WorkRecord::Proposed { parent: None, .. }) {
             return Err(refused("not_allowed"));
         }
-        // A worker tied to a source imports only that source's issues.
+        // A worker tied to a source imports only that source's issues, and
+        // reports only that source's default branches.
         let imports = match &record {
-            WorkRecord::Imported { source, .. } => Some(source.as_str()),
+            WorkRecord::Imported { source, .. } | WorkRecord::MainStatus { source, .. } => {
+                Some(source.as_str())
+            }
             _ => None,
         };
         if source.is_some() && imports.is_some() && imports != source {

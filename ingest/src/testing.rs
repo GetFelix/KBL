@@ -77,6 +77,7 @@ pub(crate) struct Script(Arc<Mutex<Net>>);
 
 impl Script {
     /// Answers requests whose URL contains `contains`, replacing earlier answers for the same pair.
+    /// A `contains` ending in `$` matches only a URL that ends with the rest.
     pub(crate) fn on(&self, method: &'static str, contains: &str, answer: Res) {
         let mut net = self.0.lock().unwrap();
         net.routes
@@ -121,7 +122,13 @@ impl Transport for Script {
         let best = net
             .routes
             .iter_mut()
-            .filter(|r| r.method == req.method && req.url.contains(&r.contains))
+            .filter(|r| {
+                r.method == req.method
+                    && match r.contains.strip_suffix('$') {
+                        Some(end) => req.url.ends_with(end),
+                        None => req.url.contains(&r.contains),
+                    }
+            })
             .max_by_key(|r| r.contains.len());
         let res = match best {
             Some(r) if r.answers.len() > 1 => r.answers.pop_front().unwrap(),

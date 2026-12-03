@@ -2707,6 +2707,7 @@ mod assignee;
 mod blocks;
 mod facets;
 mod fix_check;
+mod fix_main;
 mod fresh_log;
 mod metrics;
 mod needs;

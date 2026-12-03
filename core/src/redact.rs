@@ -1174,6 +1174,13 @@ pub fn redact_record(record: &mut WorkRecord) {
             redact_in(url);
             redact_in(log);
         }
+        WorkRecord::MainStatus {
+            check, url, log, ..
+        } => {
+            redact_opt(check);
+            redact_opt(url);
+            redact_opt(log);
+        }
         WorkRecord::RulesSet { text, checks, .. } => {
             redact_opt(text);
             if let Some(c) = checks {

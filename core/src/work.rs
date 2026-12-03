@@ -148,8 +148,18 @@ pub const FORMAT_V26: u32 = 26;
 /// the item it opens a question on, as any question does. No new record.
 pub const FORMAT_V27: u32 = 27;
 
+/// The format that added `main_status`: ingest's report that a repo's
+/// default branch went red or green, which opens and closes `fix_main` work.
+pub const FORMAT_V28: u32 = 28;
+
+/// Most repos whose default branch the fold follows.
+pub const MAX_MAIN_REPOS: usize = 64;
+
+/// Most merges kept as suspects for one repo's red default branch.
+pub const MAX_MAIN_SUSPECTS: usize = 50;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V27;
+pub const FORMAT: u32 = FORMAT_V28;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -435,6 +445,9 @@ pub enum WorkKind {
     /// Make a failed check on an item's pull request pass, pushing to the
     /// same request. Only the fold creates it, from a `check_failed`. Format 23.
     FixCheck,
+    /// Make a repo's red default branch green again. A root only the fold
+    /// creates, from a red `main_status`. Format 28.
+    FixMain,
 }
 
 impl WorkKind {
@@ -681,6 +694,14 @@ pub enum PrReview {
     Requested,
     Approved,
     ChangesRequested,
+}
+
+/// How the checks on a default branch's head commit settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MainState {
+    Green,
+    Red,
 }
 
 /// The check results on a pull request's head commit.
@@ -1310,6 +1331,22 @@ pub enum WorkRecord {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         fix: bool,
     },
+    /// Ingest saw the checks on the head commit `head` of `repo`'s default
+    /// branch settle `state`. A red one names the first failing `check`, its
+    /// `url` and a bounded excerpt of its `log`. Written only when the state
+    /// changes. Format 28.
+    MainStatus {
+        source: String,
+        repo: String,
+        head: String,
+        state: MainState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        log: Option<String>,
+    },
     /// An operation the tracker refused and logged. Only the tracker writes it.
     Refused {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1391,6 +1428,7 @@ impl WorkRecord {
             WorkRecord::FlakeCleared { .. } => "flake_cleared",
             WorkRecord::FlakeRetried { .. } => "flake_retried",
             WorkRecord::CheckFailed { .. } => "check_failed",
+            WorkRecord::MainStatus { .. } => "main_status",
             WorkRecord::WorkerStopped { .. } => "worker_stopped",
             WorkRecord::WorkerFinished => "worker_finished",
             WorkRecord::WorkerAlive { .. } => "worker_alive",
@@ -1470,6 +1508,7 @@ impl WorkRecord {
             | WorkRecord::WorkerAlive { .. }
             | WorkRecord::FlakeSet { .. }
             | WorkRecord::FlakeCleared { .. }
+            | WorkRecord::MainStatus { .. }
             | WorkRecord::Unknown => None,
         }
     }
@@ -1606,6 +1645,7 @@ impl WorkRecord {
                 ..
             } => FORMAT_V25,
             WorkRecord::CheckFailed { .. } => FORMAT_V23,
+            WorkRecord::MainStatus { .. } => FORMAT_V28,
             WorkRecord::WorkerStarted { .. } | WorkRecord::WorkerStopped { .. } => FORMAT_V21,
             WorkRecord::Edited { needs: Some(_), .. }
             | WorkRecord::Triaged { needs: Some(_), .. }

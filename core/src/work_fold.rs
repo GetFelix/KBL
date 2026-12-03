@@ -16,12 +16,13 @@ use crate::work::{
     Actor, Assignee, CloseWhy, DoneWhen, Evidence, FORMAT, FORMAT_V1, FORMAT_V4, FORMAT_V5,
     FORMAT_V6, FORMAT_V8, FORMAT_V13, FORMAT_V14, FORMAT_V21, FORMAT_V25, FORMAT_V27,
     FindingVerdict, MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS, MAX_BLOCK_REASON, MAX_BLOCK_RESOURCE,
-    MAX_CHECK_BYTES, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_FINDINGS, MAX_PR_REF, MAX_RELATED,
-    MAX_REVERT_TEST, MAX_REVIEWER, MAX_REVIEWS_PER_ROOT, MAX_RULE_CHECKS, MAX_RULE_SCOPES,
-    MAX_RULES_TEXT, MAX_SCENARIO, MAX_TITLE, MAX_USAGE_ENTRIES, MAX_VERDICT_WHY,
-    MAX_WORKERS_PER_SUPERVISOR, MergeVerdict, NewPrerequisite, PrChecks, PrPhase, PrReview,
-    PrSnapshot, PriceUnit, RefusalReason, ReleaseWhy, ReviewPass, ReviewSpec, SUPERVISOR_GONE,
-    TIERS, Target, Then, Unclear, WORK_EVENTS, WorkKind, WorkLogged, WorkRecord, valid_review_tier,
+    MAX_CHECK_BYTES, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_FINDINGS, MAX_MAIN_REPOS,
+    MAX_MAIN_SUSPECTS, MAX_PR_REF, MAX_RELATED, MAX_REVERT_TEST, MAX_REVIEWER,
+    MAX_REVIEWS_PER_ROOT, MAX_RULE_CHECKS, MAX_RULE_SCOPES, MAX_RULES_TEXT, MAX_SCENARIO,
+    MAX_TITLE, MAX_USAGE_ENTRIES, MAX_VERDICT_WHY, MAX_WORKERS_PER_SUPERVISOR, MainState,
+    MergeVerdict, NewPrerequisite, PrChecks, PrPhase, PrReview, PrSnapshot, PriceUnit,
+    RefusalReason, ReleaseWhy, ReviewPass, ReviewSpec, SUPERVISOR_GONE, TIERS, Target, Then,
+    Unclear, WORK_EVENTS, WorkKind, WorkLogged, WorkRecord, valid_review_tier,
 };
 use crate::work::{
     ClassDim, DEFAULT_SIZES, MAX_CHECK_LOG, MAX_CHECK_NAME, MAX_CHECK_URL, MAX_FLAKE_ISSUE,
@@ -866,6 +867,9 @@ pub struct Item {
     /// On a `fix_check` item: the failure it was opened for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix_check: Option<CheckFailure>,
+    /// On a `fix_main` item: the red default branch it was opened for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_main: Option<MainFailure>,
     /// When the first claim on the item was logged, in the tracker's clock.
     #[serde(default)]
     pub first_claim_ms: Option<u64>,
@@ -1074,6 +1078,56 @@ pub struct CheckFailure {
     pub fix: Option<ItemId>,
 }
 
+/// A repo's default branch as the last `main_status` for it said. Format 28.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MainBranch {
+    pub source: String,
+    pub repo: String,
+    pub state: MainState,
+    pub head: String,
+    /// The failing check, while red.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The offset of the `main_status` that set `state`.
+    pub since: u64,
+    /// Roots whose pull request merged since the branch was last green,
+    /// oldest first, at most `MAX_MAIN_SUSPECTS`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merged: Vec<MainMerge>,
+    /// The `fix_main` item the last red opened or found still open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<ItemId>,
+}
+
+/// A root's pull request that merged into a followed repo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MainMerge {
+    pub item: ItemId,
+    pub pr: String,
+    /// The offset of the record that showed the merge.
+    pub at: u64,
+    /// The branch was red when it merged.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub while_red: bool,
+}
+
+/// The red default branch a `fix_main` item was opened for. The log excerpt
+/// stays in the `main_status` at `offset`; context `main_log` points at it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MainFailure {
+    pub source: String,
+    pub repo: String,
+    pub head: String,
+    pub check: String,
+    pub url: String,
+    pub offset: u64,
+    /// Roots whose pull request merged since the last green: the likely causes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suspects: Vec<ItemId>,
+}
+
 /// A failed check that passed when ingest re-ran it as a known flake.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlakeRetry {
@@ -1114,6 +1168,9 @@ pub struct State {
     /// The team's known flaky checks, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub flakes: BTreeMap<Key, Flake>,
+    /// Each followed repo's default branch, in the order first reported. Format 28.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mains: Vec<MainBranch>,
     pub rejections: Vec<Rejection>,
     upstream: BTreeMap<String, ItemId>,
     /// `(source, repo)` to the HTTP status that stopped it being read.
@@ -1645,7 +1702,11 @@ impl State {
         };
         if !matches!(
             it.work,
-            WorkKind::Fix | WorkKind::Test | WorkKind::Resume | WorkKind::FixCheck
+            WorkKind::Fix
+                | WorkKind::Test
+                | WorkKind::Resume
+                | WorkKind::FixCheck
+                | WorkKind::FixMain
         ) {
             return &[];
         }
@@ -2181,6 +2242,7 @@ impl State {
             flake_retried: None,
             check_failures: Vec::new(),
             fix_check: None,
+            fix_main: None,
             first_claim_ms: None,
             cost_micros: 0,
             usage: BTreeMap::new(),
@@ -2387,6 +2449,7 @@ impl State {
         self.track_waiting_since(offset, rec);
         if let Some(item) = rec.record.item() {
             self.settle_fix_check(item);
+            self.settle_fix_main(item);
             // Creating the item, and a person's own triage, leave it as the
             // policy found it; anything else a person writes is their say.
             let creating = matches!(
@@ -3644,11 +3707,15 @@ impl State {
                 if it.pr.is_none() || matches!(seen, Some(PrPhase::Open | PrPhase::Closed)) {
                     return Err(Reject::NoChange);
                 }
+                let pr = it.pr.clone();
                 self.close(item, Closure::Merged);
                 self.item_mut(item)?.merge_marked = Some(MergeMark {
                     by: rec.by.clone(),
                     offset,
                 });
+                if let Some(pr) = pr {
+                    self.note_merge(offset, item, &pr);
+                }
             }
             WorkRecord::SummaryRated {
                 item,
@@ -4090,8 +4157,16 @@ impl State {
                 }) {
                     it.changes_ask = None;
                 }
+                let merged_now = status.phase == PrPhase::Merged
+                    && !it
+                        .pr_status
+                        .as_ref()
+                        .is_some_and(|s| s.pr == status.pr && s.phase == PrPhase::Merged);
                 it.pr_status = Some(status.clone());
                 self.end_fix_checks(item, status);
+                if merged_now {
+                    self.note_merge(offset, item, &status.pr);
+                }
             }
             WorkRecord::CheckFailed {
                 item,
@@ -4102,6 +4177,21 @@ impl State {
                 log,
                 fix,
             } => self.check_failed(offset, rec, item, [pr, check, url, head, log], *fix)?,
+            WorkRecord::MainStatus {
+                source,
+                repo,
+                head,
+                state,
+                check,
+                url,
+                log,
+            } => self.main_status(
+                offset,
+                rec,
+                [source, repo, head],
+                *state,
+                [check.as_ref(), url.as_ref(), log.as_ref()],
+            )?,
             WorkRecord::SourceStalled {
                 source,
                 repo,
@@ -4506,6 +4596,168 @@ impl State {
         }
         self.item_mut(item)?.check_failures.push(failure);
         Ok(())
+    }
+
+    /// Records that `item`'s request `pr` merged, as a suspect on every
+    /// followed default branch of its repo.
+    fn note_merge(&mut self, offset: u64, item: &ItemId, pr: &str) {
+        let Some((repo, _)) = pr.split_once('#') else {
+            return;
+        };
+        for m in self.mains.iter_mut().filter(|m| m.repo == repo) {
+            if m.merged.len() >= MAX_MAIN_SUSPECTS
+                || m.merged.iter().any(|x| x.item == *item && x.pr == pr)
+            {
+                continue;
+            }
+            m.merged.push(MainMerge {
+                item: item.clone(),
+                pr: pr.to_owned(),
+                at: offset,
+                while_red: m.state == MainState::Red,
+            });
+        }
+    }
+
+    /// The `fix_main` item still open for `main`, if any.
+    fn open_fix_main(&self, main: &MainBranch) -> Option<&Item> {
+        let it = self.items.get(main.fix.as_ref()?)?;
+        it.closed.is_none().then_some(it)
+    }
+
+    /// Records a repo's default branch going red or green. Red with no open
+    /// `fix_main` for the repo opens one, with the roots merged since the
+    /// last green as suspects; a repeat state is refused, so one red opens one
+    /// item. Green closes the fix no agent holds; a held one closes when its
+    /// agent lets go (`settle_fix_main`).
+    fn main_status(
+        &mut self,
+        offset: u64,
+        rec: &WorkLogged,
+        [source, repo, head]: [&String; 3],
+        state: MainState,
+        [check, url, log]: [Option<&String>; 3],
+    ) -> Result<(), Reject> {
+        if rec.actor != Actor::Tracker {
+            return Err(Reject::ActorNotAllowed);
+        }
+        if source.is_empty() || repo.is_empty() || head.is_empty() {
+            return Err(Reject::MissingField);
+        }
+        if source.len() > MAX_PR_REF
+            || repo.len() > MAX_PR_REF
+            || head.len() > MAX_HEAD
+            || check.is_some_and(|c| c.len() > MAX_CHECK_NAME)
+            || url.is_some_and(|u| u.len() > MAX_CHECK_URL)
+            || log.is_some_and(|l| l.len() > MAX_CHECK_LOG)
+        {
+            return Err(Reject::TooLong);
+        }
+        // Red names its failing check; green names none.
+        let consistent = match state {
+            MainState::Red => check.is_some_and(|c| !c.is_empty()),
+            MainState::Green => check.is_none() && url.is_none() && log.is_none(),
+        };
+        if !consistent {
+            return Err(Reject::MissingField);
+        }
+        let at = self
+            .mains
+            .iter()
+            .position(|m| m.source == *source && m.repo == *repo);
+        match at {
+            Some(i) if self.mains[i].state == state => return Err(Reject::NoChange),
+            None if self.mains.len() >= MAX_MAIN_REPOS => return Err(Reject::LimitReached),
+            _ => {}
+        }
+        let id = fix_main_id(source, repo, head, offset);
+        if self.items.contains_key(&id) {
+            return Err(Reject::Duplicate);
+        }
+        let i = at.unwrap_or_else(|| {
+            self.mains.push(MainBranch {
+                source: source.clone(),
+                repo: repo.clone(),
+                state,
+                head: head.clone(),
+                check: None,
+                url: None,
+                since: offset,
+                merged: Vec::new(),
+                fix: None,
+            });
+            self.mains.len() - 1
+        });
+        let open = self.open_fix_main(&self.mains[i]).map(|f| f.id.clone());
+        let m = &mut self.mains[i];
+        m.state = state;
+        m.head.clone_from(head);
+        m.check = check.cloned();
+        m.url = url.cloned();
+        m.since = offset;
+        match state {
+            MainState::Green => {
+                m.merged.clear();
+                if let Some(id) = open
+                    && self.items.get(&id).is_some_and(|f| f.hold.is_none())
+                {
+                    self.close(&id, Closure::Completed);
+                }
+            }
+            MainState::Red if open.is_some() => {}
+            MainState::Red => {
+                let check = check.cloned().unwrap_or_default();
+                let failure = MainFailure {
+                    source: source.clone(),
+                    repo: repo.clone(),
+                    head: head.clone(),
+                    check: check.clone(),
+                    url: url.cloned().unwrap_or_default(),
+                    offset,
+                    suspects: m.merged.iter().map(|x| x.item.clone()).collect(),
+                };
+                m.fix = Some(id.clone());
+                let title: String = format!("Fix main: {check} on {repo}")
+                    .chars()
+                    .take(200)
+                    .collect();
+                let mut f = Self::blank(&id, WorkKind::FixMain, &title);
+                f.accepted = true;
+                // A red default branch holds every merge back: the first tier.
+                f.tier = Some(0);
+                f.target = Some(Target {
+                    source: source.clone(),
+                    repo: repo.clone(),
+                });
+                f.context.insert(main_log_entry(), offset);
+                f.fix_main = Some(failure);
+                self.budgets.insert(id.clone(), Budget::for_new_root());
+                self.new_item(f);
+            }
+        }
+        Ok(())
+    }
+
+    /// Closes a `fix_main` its agent let go of once its default branch is
+    /// green again. Ingest writes a state only when it changes, so no later
+    /// green would close it, and it would stay claimable.
+    fn settle_fix_main(&mut self, id: &ItemId) {
+        let Some(it) = self.items.get(id) else {
+            return;
+        };
+        let Some(f) = it.fix_main.as_ref() else {
+            return;
+        };
+        if it.hold.is_some() || it.closed.is_some() {
+            return;
+        }
+        let green = self
+            .mains
+            .iter()
+            .any(|m| m.source == f.source && m.repo == f.repo && m.state == MainState::Green);
+        if green {
+            self.close(id, Closure::Completed);
+        }
     }
 
     fn open_fixes(&self, root: &ItemId) -> bool {
@@ -5320,6 +5572,17 @@ fn fix_over(f: &CheckFailure, status: &PrSnapshot) -> bool {
 fn fix_check_id(root: &ItemId, pr: &str, check: &str, head: &str) -> ItemId {
     let hash = ArtifactId::of(format!("fix_check\n{root}\n{pr}\n{check}\n{head}").as_bytes());
     ItemId::new(format!("w{}", &hash.as_str()[2..22])).expect("hash characters are valid")
+}
+
+/// The id of the `fix_main` a red default branch opens: the same on every replay.
+fn fix_main_id(source: &str, repo: &str, head: &str, at: u64) -> ItemId {
+    let hash = ArtifactId::of(format!("fix_main\n{source}\n{repo}\n{head}\n{at}").as_bytes());
+    ItemId::new(format!("w{}", &hash.as_str()[2..22])).expect("hash characters are valid")
+}
+
+/// The context entry that points a `fix_main` at the red run's log excerpt.
+fn main_log_entry() -> Key {
+    Key::new("main_log").expect("a valid key")
 }
 
 /// The context entry that points a `fix_check` at its failure's log excerpt.

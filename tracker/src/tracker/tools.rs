@@ -1405,6 +1405,31 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
             }
             Ok(())
         }
+        WorkRecord::MainStatus {
+            source,
+            repo,
+            head,
+            check,
+            url,
+            log,
+            ..
+        } => {
+            bounded("source", source, kbl_core::work::MAX_PR_REF)?;
+            bounded("repo", repo, kbl_core::work::MAX_PR_REF)?;
+            bounded("head", head, kbl_core::work::MAX_HEAD)?;
+            for (name, v, max) in [
+                ("check", check, kbl_core::work::MAX_CHECK_NAME),
+                ("url", url, kbl_core::work::MAX_CHECK_URL),
+                ("log", log, kbl_core::work::MAX_CHECK_LOG),
+            ] {
+                if let Some(v) = v
+                    && v.len() > max
+                {
+                    return Err(Error::Invalid(format!("{name} is over {max} bytes")));
+                }
+            }
+            Ok(())
+        }
         WorkRecord::Shipped { release, .. } => {
             field("release", release)?;
             if release.is_empty() {

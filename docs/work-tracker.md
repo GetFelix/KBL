@@ -1239,6 +1239,9 @@ What it does with GitHub:
   the end of the job's log, once per request, check and head commit, and may
   become `fix_check` work ([below](#failed-checks-become-fix-work)). Reading
   an Actions job's log needs Actions: read.
+- **Default branch.** Each poll reads the checks on every followed repo's
+  default branch head and reports `main_status` when it turns red or green,
+  which can open `fix_main` work ([below](#a-red-default-branch-becomes-fix-work)).
 - **Releases.** A merged root that an open item's link waits on for a release
   (`awaits_release` in `GET /v1/ingest/roots`) gets a `shipped` record once a
   published release carries its merge commit. The worker records the oldest
@@ -1624,6 +1627,38 @@ each try as a row: the check, the short head commit, the fix item it opened
 saw. `dev/check-tracker-fix-check.mjs` drives a red check through the dev
 stack to a claimed fix and a green head.
 
+### A red default branch becomes fix work
+
+When a repo's default branch goes red, the merges since it was last green are
+the suspects, and one item fixes it. From [format 28](upgrades.md#formats) the
+GitHub worker reads, each poll and after it has recorded this poll's merges,
+the check runs and commit statuses on the head of each followed repo's
+default branch. It counts only the checks the branch's protection requires
+when the credential may read it, else every check, and skips its own App's
+runs and its own statuses as for a pull request. A pending or empty head
+reports nothing; a head already read to green or red is not read again. When
+the branch turns, it writes `main_status`: the repo, the head commit, `green`
+or `red`, and for red the first failing check by name, its link and the end
+of its job log (at most 4 KiB, or the check's own output). It writes only a
+change, so a red that stays red across new heads is one record. A report
+refused with `format` is tried again on the next poll.
+
+The fold keeps each repo's default branch (at most 64) and the roots whose
+pull request merged into that repo since it was last green (at most 50). A
+red with no open `fix_main` for the repo opens one: an accepted root at tier
+0 that targets the repo, ready at once, with its own budget. Its claim reply
+names the failure in `fix_main` (repo, head, check, link) with `suspects`,
+the roots merged since green, and context entry `main_log` reads back the log
+excerpt. A repeat of the state is refused as `no_change`, so one red opens one
+item. Green closes the open `fix_main` nobody holds; a held one ends with its
+agent's `work_complete`, or, when its agent lets go after the branch went
+green, it closes then. Only the tracker actor writes `main_status`; a worker
+tied to a source reports only that source's branches (`wrong_source`).
+
+The dashboard's header shows each red default branch with its failing check,
+and counts the merges made while it was red. It shows nothing while every
+branch is green.
+
 ### Prerequisites become upstream issues
 
 A new prerequisite lives only in the tracker until someone files it in the
@@ -1957,6 +1992,7 @@ the operator's job.
 | `test` | Any agent | Test follow-up for an item, as progress records |
 | `review` | An agent that names the reviewer tier, and did not work on the request | Findings, and for a final review a verdict. Only the tracker creates it. See [Review as work](#review-as-work) |
 | `fix_check` | A coding agent | A push to the root's pull request that makes the failed check pass. Only the tracker creates it, from a failed check. See [Failed checks become fix work](#failed-checks-become-fix-work) |
+| `fix_main` | A coding agent | A pull request that makes the repo's default branch green. Only the tracker creates it, from a red `main_status`. See [A red default branch becomes fix work](#a-red-default-branch-becomes-fix-work) |
 
 Root-shaping changes (a tier, or a split of a root at triage) and out-of-scope
 work are proposals that a person accepts. Children under a held item are live.
