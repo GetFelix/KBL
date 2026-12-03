@@ -194,6 +194,9 @@ async fn a_worker_gets_its_own_token_in_a_private_file_and_none_of_the_superviso
         .await
         .unwrap();
     assert_eq!(reply["started"], json!(["sup-w1", "sup-w2"]));
+    // Each reaping round also tops up: on a slow machine sup-w1 can end a round
+    // before sup-w2 and, with items still ready, a third worker would start.
+    fake.0.lock().unwrap().ready.clear();
     until_reaped(&sup, 2).await;
 
     let work = dir.join("work/sup-w1");
