@@ -20,14 +20,14 @@ use crate::work::{
     MAX_MAIN_SUSPECTS, MAX_PR_REF, MAX_RELATED, MAX_REVERT_TEST, MAX_REVIEWER,
     MAX_REVIEWS_PER_ROOT, MAX_RULE_CHECKS, MAX_RULE_SCOPES, MAX_RULES_TEXT, MAX_SCENARIO,
     MAX_TITLE, MAX_USAGE_ENTRIES, MAX_VERDICT_WHY, MAX_WORKERS_PER_SUPERVISOR, MainState,
-    MergeVerdict, NewPrerequisite, PrChecks, PrPhase, PrReview, PrSnapshot, PriceUnit,
+    MergeVerdict, Mergeable, NewPrerequisite, PrChecks, PrPhase, PrReview, PrSnapshot, PriceUnit,
     RefusalReason, ReleaseWhy, ReviewPass, ReviewSpec, SUPERVISOR_GONE, TIERS, Target, Then,
     Unclear, WORK_EVENTS, WorkKind, WorkLogged, WorkRecord, valid_review_tier,
 };
 use crate::work::{
-    ClassDim, DEFAULT_SIZES, MAX_CHECK_LOG, MAX_CHECK_NAME, MAX_CHECK_URL, MAX_FLAKE_ISSUE,
-    MAX_FLAKE_PATTERN, MAX_FLAKES, MAX_HEAD, MAX_LABEL_LEN, MAX_LABELS, MAX_MILESTONE_LEN,
-    MAX_NEEDS, Vocabulary, plain_class_value,
+    ClassDim, DEFAULT_SIZES, MAX_BRANCH_UPDATES, MAX_CHECK_LOG, MAX_CHECK_NAME, MAX_CHECK_URL,
+    MAX_FLAKE_ISSUE, MAX_FLAKE_PATTERN, MAX_FLAKES, MAX_HEAD, MAX_LABEL_LEN, MAX_LABELS,
+    MAX_MILESTONE_LEN, MAX_NEEDS, Vocabulary, plain_class_value,
 };
 
 mod human_wait;
@@ -870,6 +870,9 @@ pub struct Item {
     /// On a `fix_main` item: the red default branch it was opened for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix_main: Option<MainFailure>,
+    /// On an `update_branch` item: the conflicting request it was opened for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_branch: Option<BranchConflict>,
     /// When the first claim on the item was logged, in the tracker's clock.
     #[serde(default)]
     pub first_claim_ms: Option<u64>,
@@ -1076,6 +1079,19 @@ pub struct CheckFailure {
     /// The `fix_check` item it opened, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix: Option<ItemId>,
+    /// The head was green before the default branch moved: look at what main
+    /// changed first. Format 29.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub semantic_conflict: bool,
+}
+
+/// A root's pull request that upstream showed conflicting with its base
+/// branch. `offset` is the `pr_status` that showed it; context
+/// `branch_conflict` points at it. Format 29.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchConflict {
+    pub pr: String,
+    pub offset: u64,
 }
 
 /// A repo's default branch as the last `main_status` for it said. Format 28.
@@ -1707,6 +1723,7 @@ impl State {
                 | WorkKind::Resume
                 | WorkKind::FixCheck
                 | WorkKind::FixMain
+                | WorkKind::UpdateBranch
         ) {
             return &[];
         }
@@ -2277,6 +2294,7 @@ impl State {
             check_failures: Vec::new(),
             fix_check: None,
             fix_main: None,
+            update_branch: None,
             first_claim_ms: None,
             cost_micros: 0,
             usage: BTreeMap::new(),
@@ -2484,6 +2502,7 @@ impl State {
         if let Some(item) = rec.record.item() {
             self.settle_fix_check(item);
             self.settle_fix_main(item);
+            self.settle_branch_update(item);
             // Creating the item, and a person's own triage, leave it as the
             // policy found it; anything else a person writes is their say.
             let creating = matches!(
@@ -4198,6 +4217,10 @@ impl State {
                         .is_some_and(|s| s.pr == status.pr && s.phase == PrPhase::Merged);
                 it.pr_status = Some(status.clone());
                 self.end_fix_checks(item, status);
+                self.end_branch_updates(item, status);
+                if rec.actor == Actor::Tracker {
+                    self.branch_conflict(offset, item, status);
+                }
                 if merged_now {
                     self.note_merge(offset, item, &status.pr);
                 }
@@ -4210,7 +4233,14 @@ impl State {
                 head,
                 log,
                 fix,
-            } => self.check_failed(offset, rec, item, [pr, check, url, head, log], *fix)?,
+                semantic_conflict,
+            } => self.check_failed(
+                offset,
+                rec,
+                item,
+                [pr, check, url, head, log],
+                [*fix, *semantic_conflict],
+            )?,
             WorkRecord::MainStatus {
                 source,
                 repo,
@@ -4545,7 +4575,7 @@ impl State {
         rec: &WorkLogged,
         item: &ItemId,
         [pr, check, url, head, log]: [&String; 5],
-        fix: bool,
+        [fix, semantic_conflict]: [bool; 2],
     ) -> Result<(), Reject> {
         if rec.actor != Actor::Tracker {
             return Err(Reject::ActorNotAllowed);
@@ -4611,6 +4641,7 @@ impl State {
             head: head.clone(),
             offset,
             fix: None,
+            semantic_conflict,
         };
         if open {
             let title: String = format!("Fix check {check}: {pr}")
@@ -4630,6 +4661,116 @@ impl State {
         }
         self.item_mut(item)?.check_failures.push(failure);
         Ok(())
+    }
+
+    /// The open `update_branch` items under `root`.
+    fn open_branch_updates<'a>(&'a self, root: &ItemId) -> impl Iterator<Item = &'a Item> + 'a {
+        let children = self.items.get(root).map(|r| r.children.as_slice());
+        children
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|c| self.items.get(c))
+            .filter(|c| c.update_branch.is_some() && c.closed.is_none())
+    }
+
+    /// Opens an `update_branch` child when the tracker reports the root's open
+    /// request conflicting with its base and none is open for that request.
+    /// Ingest writes a status only when it changes, and a repeat conflict
+    /// finds the open item, so one conflict opens one item. Paid from the
+    /// root's budget; one the budget cannot pay for, or past
+    /// `MAX_BRANCH_UPDATES`, is not opened and the status stands.
+    fn branch_conflict(&mut self, offset: u64, root: &ItemId, status: &PrSnapshot) {
+        if status.phase != PrPhase::Open || status.mergeable != Some(Mergeable::Conflicting) {
+            return;
+        }
+        if self
+            .open_branch_updates(root)
+            .any(|c| c.update_branch.as_ref().is_some_and(|u| u.pr == status.pr))
+        {
+            return;
+        }
+        let Some(r) = self.items.get(root) else {
+            return;
+        };
+        let tries = r
+            .children
+            .iter()
+            .filter_map(|c| self.items.get(c))
+            .filter(|c| c.update_branch.is_some())
+            .count();
+        let (depth, tier) = (r.depth.saturating_add(1), r.tier);
+        let id = update_branch_id(root, &status.pr, offset);
+        if tries >= MAX_BRANCH_UPDATES || self.items.contains_key(&id) {
+            return;
+        }
+        let pays = self.budgets.get_mut(root).is_some_and(|b| {
+            let pays = depth <= b.max_depth && b.items_left > 0 && b.cost_left_micros > 0;
+            if pays {
+                b.items_left -= 1;
+            }
+            pays
+        });
+        if !pays {
+            return;
+        }
+        let title: String = format!("Update branch: {}", status.pr)
+            .chars()
+            .take(200)
+            .collect();
+        let mut u = Self::blank(&id, WorkKind::UpdateBranch, &title);
+        u.parent = Some(root.clone());
+        u.root = root.clone();
+        u.depth = depth;
+        u.accepted = true;
+        u.tier = tier;
+        u.context.insert(branch_conflict_entry(), offset);
+        u.update_branch = Some(BranchConflict {
+            pr: status.pr.clone(),
+            offset,
+        });
+        self.new_item(u);
+    }
+
+    /// Closes the open `update_branch` items no agent holds whose conflict
+    /// `status` shows is over. A held one ends with its agent's report, or
+    /// when its agent lets go (`settle_branch_update`).
+    fn end_branch_updates(&mut self, root: &ItemId, status: &PrSnapshot) {
+        let over: Vec<ItemId> = self
+            .open_branch_updates(root)
+            .filter(|c| c.hold.is_none())
+            .filter(|c| {
+                c.update_branch
+                    .as_ref()
+                    .is_some_and(|u| update_over(u, status))
+            })
+            .map(|c| c.id.clone())
+            .collect();
+        for id in over {
+            self.close(&id, Closure::Completed);
+        }
+    }
+
+    /// Closes an `update_branch` its agent let go of once the root's last
+    /// status shows the request mergeable and green. Ingest writes a status
+    /// only when it changes, so no later status would close it.
+    fn settle_branch_update(&mut self, id: &ItemId) {
+        let Some(it) = self.items.get(id) else {
+            return;
+        };
+        let Some(u) = it.update_branch.as_ref() else {
+            return;
+        };
+        if it.hold.is_some() || it.closed.is_some() {
+            return;
+        }
+        let over = self
+            .items
+            .get(&it.root)
+            .and_then(|r| r.pr_status.as_ref())
+            .is_some_and(|s| update_over(u, s));
+        if over {
+            self.close(id, Closure::Completed);
+        }
     }
 
     /// Records that `item`'s request `pr` merged, as a suspect on every
@@ -5596,10 +5737,34 @@ fn derived_id(tag: &str, item: &ItemId, at: u64) -> ItemId {
 }
 
 /// Whether `status` shows the failure a `fix_check` was opened for is over:
-/// its request is green, no longer open, or no longer the item's. A red status
-/// names one failing check, so it says nothing about the others.
+/// its request is green and not conflicting, no longer open, or no longer the
+/// item's. A red status names one failing check, so it says nothing about the
+/// others; a conflicting request's checks are on a merge that no longer exists.
 fn fix_over(f: &CheckFailure, status: &PrSnapshot) -> bool {
-    f.pr != status.pr || status.phase != PrPhase::Open || status.checks == PrChecks::Green
+    f.pr != status.pr
+        || status.phase != PrPhase::Open
+        || (status.checks == PrChecks::Green && status.mergeable != Some(Mergeable::Conflicting))
+}
+
+/// Whether `status` shows the conflict an `update_branch` was opened for is
+/// over: its request merges cleanly and its checks pass (or it has none), or
+/// it is no longer open or no longer the item's.
+fn update_over(u: &BranchConflict, status: &PrSnapshot) -> bool {
+    u.pr != status.pr
+        || status.phase != PrPhase::Open
+        || (status.mergeable == Some(Mergeable::Clean)
+            && matches!(status.checks, PrChecks::Green | PrChecks::NoChecks))
+}
+
+/// The id of the `update_branch` a conflict opens: the same on every replay.
+fn update_branch_id(root: &ItemId, pr: &str, at: u64) -> ItemId {
+    let hash = ArtifactId::of(format!("update_branch\n{root}\n{pr}\n{at}").as_bytes());
+    ItemId::new(format!("w{}", &hash.as_str()[2..22])).expect("hash characters are valid")
+}
+
+/// The context entry that points an `update_branch` at the status that showed the conflict.
+fn branch_conflict_entry() -> Key {
+    Key::new("branch_conflict").expect("a valid key")
 }
 
 /// The id of the `fix_check` for a failure: the same however often it is reported.

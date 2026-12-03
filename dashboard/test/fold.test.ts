@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
+import { properties } from '../src/card.ts';
 import { blocked, mainLine, mains, reviewLoad, sourceLines, sources, sourcesChip, waitsOn, type Fold, type ItemRow } from '../src/fold.ts';
 import { MAX_FILES, MAX_NOTES, overlapNotes } from '../src/overlap.ts';
 import { activities, timeline } from '../src/activity.ts';
@@ -254,4 +255,21 @@ test('a root blocker row says how many items it holds up', () => {
   const r1 = rows.find((r) => r.id === 'r1')!;
   assert.equal(r1.holds_up, 1);
   assert.equal(r1.root_blocker, true);
+});
+
+test('a conflicting request and a semantic conflict show on their cards', () => {
+  const fold = new Folder();
+  const log = readFileSync(new URL('format_29.jsonl', golden), 'utf8').trimEnd().split('\n');
+  // Up to the tagged failure, before mergeable and green close the work.
+  log.slice(0, 10).forEach((line, i) => assert.ok(fold.apply(i, new TextEncoder().encode(line)), `record ${i}`));
+  const rows: ItemRow[] = JSON.parse(fold.items_json());
+  const root = rows.find((r) => r.id === 'r1')!;
+  assert.equal(root.pr_mergeable, 'conflicting');
+  assert.ok(properties(root).includes('PR #9, checks fail, conflicts'));
+  const update = rows.find((r) => r.work === 'update_branch')!;
+  assert.equal(update.parent, 'r1');
+  const fix = rows.find((r) => r.work === 'fix_check')!;
+  assert.equal(fix.semantic_conflict, true);
+  assert.ok(properties(fix).includes('Semantic conflict'));
+  assert.equal(root.check_tries?.[0].semantic_conflict, true);
 });

@@ -56,6 +56,10 @@
  "core/src/work_fold.rs#check_failed": [
   "if rec.actor != Actor::Tracker {"
  ],
+ "core/src/work_fold.rs#branch_conflict": [
+  "if status.phase != PrPhase::Open || status.mergeable != Some(Mergeable::Conflicting) {",
+  "if tries >= MAX_BRANCH_UPDATES || self.items.contains_key(&id) {"
+ ],
  "core/src/work_fold.rs#main_status": [
   "if rec.actor != Actor::Tracker {",
   "Some(i) if self.mains[i].state == state => return Err(Reject::NoChange),"

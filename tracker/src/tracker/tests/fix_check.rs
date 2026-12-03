@@ -20,6 +20,7 @@ fn red() -> WorkRecord {
                 name: "lint".into(),
                 url: "https://github.com/GetFelix/felix/actions/runs/1/job/2".into(),
             }),
+            mergeable: None,
         },
     }
 }
@@ -33,6 +34,7 @@ fn failed(head: &str, fix: bool) -> WorkRecord {
         head: head.into(),
         log: "error: unused import `Foo`".into(),
         fix,
+        semantic_conflict: false,
     }
 }
 

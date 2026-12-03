@@ -4,6 +4,9 @@
 //! it returns. It adds no rules of its own: the state is the same fold the
 //! tracker runs, so the two cannot disagree about an item's stage.
 
+// `items_json` builds one large `json!` object per item.
+#![recursion_limit = "256"]
+
 mod activity;
 mod metrics;
 
@@ -165,10 +168,12 @@ impl Folder {
     /// agent and when it last wrote; `holder_alive_ms` is when its supervisor last recorded the
     /// holder's process as running, or null (no heartbeat, or the holder is not a live worker). `redos_left` is how many redos the item's budget still
     /// allows and `redo_pending` is true while a redo waits for an agent. `parent`, `work`, `upstream` (the root's
-    /// `owner/repo#number`), `pr`, `pr_phase`, `pr_checks` and `failing_check`
-    /// let a card nest and describe itself. `hold_deadline_ms` is when the hold lapses
+    /// `owner/repo#number`), `pr`, `pr_phase`, `pr_checks`, `pr_mergeable` (`clean`,
+    /// `conflicting`, or null while unknown) and `failing_check` let a card nest and
+    /// describe itself; `semantic_conflict` marks a `fix_check` whose head was green
+    /// before the default branch moved. `hold_deadline_ms` is when the hold lapses
     /// unless the holder renews it. `check_tries` lists a root's failed checks, oldest first,
-    /// as `{offset, check, head, url, fix, log}`: the fix item it opened and the log excerpt.
+    /// as `{offset, check, head, url, fix, semantic_conflict, log}`: the fix item it opened and the log excerpt.
     /// `pr_review` is upstream's review state of the open request (`unreviewed`, `requested`,
     /// `approved`, `changes_requested`), and `pr_waits` is `ci_green_no_reviewer` or
     /// `approved_not_merged` where the board words the request specially (`State::pr_waits`).
@@ -212,6 +217,8 @@ impl Folder {
                     "pr": i.pr,
                     "pr_phase": pr.map(|p| p.phase),
                     "pr_checks": pr.map(|p| p.checks),
+                    "pr_mergeable": pr.and_then(|p| p.mergeable),
+                    "semantic_conflict": i.fix_check.as_ref().is_some_and(|f| f.semantic_conflict),
                     "failing_check": pr.and_then(|p| p.failing.as_ref()).map(|f| &f.name),
                     "holder": i.hold.as_ref().map(|h| &h.by),
                     "holder_alive_ms": i
@@ -504,6 +511,7 @@ impl Folder {
                     "head": f.head,
                     "url": f.url,
                     "fix": f.fix,
+                    "semantic_conflict": f.semantic_conflict,
                     "log": self.check_logs.get(&f.offset),
                 })
             })

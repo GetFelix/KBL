@@ -246,6 +246,7 @@ fn every_record() -> Vec<WorkRecord> {
                     name: "lint".into(),
                     url: "https://github.com/GetFelix/felix/actions/runs/1".into(),
                 }),
+                mergeable: None,
             },
         },
         WorkRecord::SourceStalled {
@@ -408,6 +409,7 @@ fn every_record() -> Vec<WorkRecord> {
                 review: PrReview::Unreviewed,
                 checks: PrChecks::Green,
                 failing: None,
+                mergeable: None,
             },
         },
         WorkRecord::Proposed {

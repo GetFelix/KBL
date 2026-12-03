@@ -115,10 +115,32 @@ pub(super) fn text_of(record: &WorkRecord) -> Option<Content> {
             url,
             head,
             log,
+            semantic_conflict,
             ..
-        } => Some(Content::Text(format!(
-            "{check} failed on {head}: {url}\n\n{log}"
-        ))),
+        } => {
+            let semantic = if *semantic_conflict {
+                "\n\nThis head was green before the default branch moved: look first at what the default branch changed since."
+            } else {
+                ""
+            };
+            Some(Content::Text(format!(
+                "{check} failed on {head}: {url}{semantic}\n\n{log}"
+            )))
+        }
+        // The state an `update_branch` reads as context `branch_conflict`.
+        WorkRecord::PrStatus { status, .. }
+            if status.mergeable == Some(kbl_core::work::Mergeable::Conflicting) =>
+        {
+            let failing = status
+                .failing
+                .as_ref()
+                .map(|f| format!(" {} fails: {}", f.name, f.url))
+                .unwrap_or_default();
+            Some(Content::Text(format!(
+                "{} conflicts with its base branch.{failing}",
+                status.pr
+            )))
+        }
         WorkRecord::MainStatus {
             repo,
             head,

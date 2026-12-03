@@ -16,6 +16,7 @@ mod flakes;
 mod metrics;
 mod sweep;
 mod traces;
+mod update_branch;
 
 struct Rig {
     gh: Script,

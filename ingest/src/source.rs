@@ -152,6 +152,9 @@ pub(crate) struct Failure {
     pub(crate) output: String,
     /// The head commit the checks ran on.
     pub(crate) head: String,
+    /// The commit upstream made to test the head merged into its base branch,
+    /// recomputed when the base moves; empty when upstream does not say.
+    pub(crate) merge: String,
 }
 
 /// The checks on a repo's default branch head, as upstream reports them now.

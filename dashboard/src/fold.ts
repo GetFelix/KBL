@@ -37,6 +37,8 @@ export interface CheckTry {
   head: string;
   url: string;
   fix?: string | null;
+  /** The head was green before the default branch moved. */
+  semantic_conflict?: boolean;
   log?: string | null;
 }
 
@@ -123,6 +125,8 @@ export interface ItemRow {
   pr?: string | null;
   pr_phase?: string | null;
   pr_checks?: string | null;
+  /** `clean`, `conflicting`, or null while upstream has not computed it. */
+  pr_mergeable?: string | null;
   failing_check?: string | null;
   /** Upstream's review state of the open request: `unreviewed`, `requested`, `approved` or `changes_requested`. */
   pr_review?: string | null;
@@ -134,6 +138,8 @@ export interface ItemRow {
   root_blocker?: boolean;
   /** When it entered its present stage, in the tracker's clock (ms), or null. */
   stage_since_ms?: number | null;
+  /** A `fix_check` whose head was green before the default branch moved: what main changed is the first suspect. */
+  semantic_conflict?: boolean;
   /** A root's failed checks, oldest first, with the log excerpt each try saw and the fix it opened. */
   check_tries?: CheckTry[];
   /** The log's format when the page read it, the same for every row. A log below 7 refuses flags. */

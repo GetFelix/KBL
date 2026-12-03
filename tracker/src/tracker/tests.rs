@@ -1923,6 +1923,7 @@ fn pr_state(id: &str, pr: &str, phase: kbl_core::work::PrPhase) -> WorkRecord {
             review: PrReview::Unreviewed,
             checks: PrChecks::Green,
             failing: None,
+            mergeable: None,
         },
     }
 }
@@ -2235,6 +2236,7 @@ async fn ingest_cannot_touch_an_item_it_did_not_import() {
                 review: kbl_core::work::PrReview::Approved,
                 checks: kbl_core::work::PrChecks::Green,
                 failing: None,
+                mergeable: None,
             },
         },
         WorkRecord::Linked {
@@ -2443,6 +2445,7 @@ async fn a_person_works_a_pull_request_and_marks_the_summary() {
             review,
             checks: PrChecks::Green,
             failing: None,
+            mergeable: None,
         },
     };
     t.ingest_record(key("ingest-gh"), open(PrReview::Unreviewed))
@@ -2495,6 +2498,7 @@ async fn a_person_works_a_pull_request_and_marks_the_summary() {
                 review: PrReview::Approved,
                 checks: PrChecks::Green,
                 failing: None,
+                mergeable: None,
             },
         },
     )
@@ -2521,6 +2525,7 @@ async fn ingest_records_the_release_of_a_merged_root_once() {
             review: kbl_core::work::PrReview::Unreviewed,
             checks: kbl_core::work::PrChecks::Green,
             failing: None,
+            mergeable: None,
         },
     };
     t.ingest_record(key("ingest-gh"), merged).await.unwrap();
@@ -2724,6 +2729,7 @@ mod selection;
 mod sweep;
 mod texts;
 mod traces;
+mod update_branch;
 mod waits;
 mod workers;
 

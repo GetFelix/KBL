@@ -144,7 +144,8 @@ export function prText(i: ItemRow): string | null {
   if (prWaitsText(i)) return `PR ${n}`;
   const state = i.pr_phase === 'merged' ? 'merged' : i.pr_phase === 'closed' ? 'closed' : i.pr_checks === 'green' ? 'checks pass' : i.pr_checks === 'red' ? 'checks fail' : i.pr_checks === 'pending' ? 'checks running' : '';
   const who = i.pr_review === 'requested' ? 'waiting on the reviewer' : i.pr_review === 'changes_requested' ? 'changes requested, waiting on the author' : '';
-  return [`PR ${n}`, state, who].filter(Boolean).join(', ');
+  const conflicts = i.pr_phase === 'open' && i.pr_mergeable === 'conflicting' ? 'conflicts' : '';
+  return [`PR ${n}`, state, conflicts, who].filter(Boolean).join(', ');
 }
 
 /** The two open-request states the board badges, from core's `pr_waits`. Null for any other. */
@@ -179,5 +180,6 @@ function classText(i: ItemRow): string[] {
 export function properties(i: ItemRow, now?: number): string[] {
   const tier = i.tier ?? i.proposed_tier;
   const block = now != null ? blockText(i, now) : null;
-  return [tier != null ? `Tier ${tier}` : null, i.source ?? null, ...classText(i), prText(i), i.merge_ready ? 'KBL review and checks clear' : null, block].filter((x): x is string => !!x);
+  const semantic = i.semantic_conflict ? 'Semantic conflict' : null;
+  return [tier != null ? `Tier ${tier}` : null, i.source ?? null, ...classText(i), prText(i), semantic, i.merge_ready ? 'KBL review and checks clear' : null, block].filter((x): x is string => !!x);
 }

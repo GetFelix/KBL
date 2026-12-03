@@ -227,6 +227,7 @@ async fn a_failure_refused_at_the_cap_is_not_read_again() {
             head: format!("h{n}"),
             log: String::new(),
             fix: false,
+            semantic_conflict: false,
         });
     }
 

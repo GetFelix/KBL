@@ -14,7 +14,8 @@ use anyhow::{Context, anyhow};
 use serde_json::{Value, json};
 
 use kbl_core::work::{
-    FailedCheck, MAX_CHECK_NAME, MAX_CHECK_URL, MAX_HEAD, PrChecks, PrPhase, PrReview, PrSnapshot,
+    FailedCheck, MAX_CHECK_NAME, MAX_CHECK_URL, MAX_HEAD, Mergeable, PrChecks, PrPhase, PrReview,
+    PrSnapshot,
 };
 
 use crate::source::{
@@ -397,6 +398,7 @@ impl<T: Transport> Source for Github<T> {
             review: PrReview::Unreviewed,
             checks: PrChecks::NoChecks,
             failing: None,
+            mergeable: None,
         };
         if phase != PrPhase::Open {
             // Without the merge time no release can be placed after it.
@@ -430,7 +432,21 @@ impl<T: Transport> Source for Github<T> {
         } else {
             PrReview::Unreviewed
         };
-        let mut failure = Failure::default();
+        // Null while GitHub computes it, which a read after the base moved starts.
+        status.mergeable = pull["mergeable"].as_bool().map(|m| {
+            if m {
+                Mergeable::Clean
+            } else {
+                Mergeable::Conflicting
+            }
+        });
+        let mut failure = Failure {
+            merge: pull["merge_commit_sha"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            ..Failure::default()
+        };
         if let Some(sha) = pull["head"]["sha"].as_str() {
             let required = self
                 .required_checks(&id.repo, pull["base"]["ref"].as_str())
