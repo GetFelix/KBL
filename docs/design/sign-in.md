@@ -35,7 +35,10 @@ left for the next slices.
 5. **Static tokens stay** for agents, ingest workers and scripts. Pasting a
    person token in the dashboard stays as a fallback, shown only when the
    sign-in file allows it (`allow_token_paste`), or always when sign-in is not
-   configured at all. The view link keeps working.
+   configured at all. `allow_token_paste: false` only hides the paste box: a
+   static person token from the token file still works on every route, from
+   the dashboard or anywhere else. To stop them, take the people's tokens out
+   of the token file. The view link keeps working.
 
 ## How felix-gateway decides who someone is
 
@@ -81,12 +84,12 @@ sequenceDiagram
   B->>T: GET /v1/auth/providers
   T-->>B: providers, gateway URL and room, whether paste is allowed
   B->>T: GET /v1/auth/login/{provider}?return=/path
-  Note over T: new state, nonce, PKCE verifier (S256), one binding cookie<br/>pending entry: 10 min, single use
+  Note over T: new state, nonce, PKCE verifier (S256), sealed with the return path<br/>and a 10 min expiry into the login cookie; nothing kept on the tracker
   T-->>B: 302 to the IdP's authorize endpoint, Set-Cookie kbl_login (HttpOnly, Lax, Path=/v1/auth/callback)
   B->>I: sign in
   I-->>B: 302 /v1/auth/callback/{provider}?code&state
   B->>T: GET /v1/auth/callback/{provider} (kbl_login cookie)
-  Note over T: take the pending entry for state (gone after this),<br/>check the cookie, the provider and the age
+  Note over T: open the login cookie, check its state, provider and age,<br/>and that no code was traded for this state yet
   T->>I: POST token endpoint: code, PKCE verifier, exact redirect URI, client secret
   I-->>T: ID token (OIDC) or access token (GitHub)
   Note over T: OIDC: verify the ID token with the IdP's JWKS: alg, kid, iss, aud, azp, exp, iat, nonce<br/>GitHub: GET /user/emails, take the primary verified email
@@ -145,8 +148,13 @@ key, `typ: JWT`, and these claims:
   left off only for an `http://` public URL, which the tracker allows on
   loopback only.
 - **Rotation and reuse.** Each refresh swaps the refresh token for a new one.
-  Presenting the one before it again ends the session (a stolen cookie used
-  after its owner refreshed, or the other way round).
+  For 5 seconds after that, the one before it still works and gets the
+  current one back, so a second tab refreshing at the same moment, or a
+  browser retrying after a lost response, keeps the session. Presenting it
+  later ends the session (a stolen cookie used after its owner refreshed, or
+  the other way round). Each refresh token is derived from the one before it
+  with a key the tracker draws at start, which is how a retry can get the
+  current cookie back while the tracker keeps only hashes.
 
 ## Sessions
 
@@ -158,13 +166,48 @@ key, `typ: JWT`, and these claims:
 - **Ends on logout**: `POST /v1/auth/logout` removes it; access tokens carry
   `sid`, and every use checks the session is still there, so a logged-out
   access token stops at once, not at `exp`.
-- **Ends when the person is removed**: every use of an access token and every
-  refresh checks that the person is still in the token file and that their
-  email still maps to them; the token file is read at start, so a removal takes
-  effect with the restart that loads it, which also drops sessions.
-- **Bounded**: at most 1,024 pending logins (10 minutes each, swept on every
-  new one), 10,000 sessions (the oldest is ended when full), 16 per person (the
-  oldest of theirs is ended). Bodies of the auth routes are empty or tiny.
+- **Ends when the person is removed**: every use of an access token checks
+  that its session is live, and the tracker then acts as the person only in
+  the teams whose token file still names them. Every refresh also checks that
+  their email still maps to them, so an email change takes effect at the next
+  refresh, within `access_ttl_secs`. The token file is read at start, so a
+  removal takes effect with the restart that loads it, which also drops
+  sessions.
+- **Bounded**: starting a login stores nothing (see below). The tracker holds
+  the state of each login whose code the IdP traded, until that login's 10
+  minutes are up, so a replayed callback is refused; only a finished IdP
+  sign-in adds one. At most 10,000 sessions (the oldest is ended when full),
+  16 per person (the oldest of theirs is ended). Bodies of the auth routes are
+  empty or tiny.
+
+### Why starting a login keeps no state
+
+`GET /v1/auth/login/{provider}` needs no credentials, and a page anywhere can
+make a browser call it with an `<img>` tag. If each call kept an entry on the
+tracker, a table with any cap could be filled faster than its entries expire,
+and every real sign-in would then be refused. So the tracker keeps nothing:
+the provider, state, nonce, PKCE verifier, return path and expiry go into the
+`kbl_login` cookie, sealed with AES-256-GCM. The browser cannot read the
+verifier or nonce, and any change to the cookie makes it fail to open.
+
+The callback still checks everything a table of logins would:
+
+- **Bound to the browser**: the state in the callback must equal the one
+  sealed in that browser's cookie. Another browser has no such cookie.
+- **No mix-up**: the provider in the callback must be the one sealed in.
+- **10 minutes**: the sealed expiry.
+- **Single use**: every callback answer clears the cookie, and once the IdP
+  has traded a code, the tracker remembers its state until the login would
+  have expired. Only a traded code adds a state, so no caller can fill that
+  set without signing in at the IdP each time. The code itself is single use
+  at the IdP, and PKCE ties it to the verifier sealed in this browser's
+  cookie.
+
+The cookie key is derived from the signing key with HKDF, one per signing key.
+The current key seals; it and every key in `previous_key_files` can open, so
+rotating the signing key also rotates the cookie key, and a login started
+just before a rotation still finishes. Logins started under a key that is
+then dropped fail with `state`, and the person starts again.
 
 ## Configuration
 
@@ -363,16 +406,38 @@ The rows are in [threat-model.md](../threat-model.md#sign-in-routes). In short:
 
 | Attack | Check |
 |---|---|
-| Login CSRF: the victim's browser finishes the attacker's login | `state` is bound to a random cookie set at `/login`, checked at the callback |
-| Replay a callback, or its code | `state` is removed on first use, good or not; the IdP refuses a second use of a code; PKCE ties the code to the verifier only the tracker holds |
-| Token substitution or an ID token from another client | `nonce` from the pending login must match; `iss`, `aud`, `azp`, `exp`, `iat` checked; only ES256 and RS256, key type must match `alg` |
+| Login CSRF: the victim's browser finishes the attacker's login | `state` is sealed into the login cookie set at `/login`, and must match at the callback; see [deployment risks](#deployment-risks) for cookies planted from a sibling host |
+| Replay a callback, or its code | Each callback clears the login cookie; a state whose code was traded is refused until it expires; the IdP refuses a second use of a code; PKCE ties the code to the verifier sealed in the cookie |
+| Token substitution or an ID token from another client | `nonce` from the login cookie must match; `iss`, `aud`, `azp`, `exp`, `iat` checked; only ES256 and RS256, key type must match `alg` |
 | An open redirect through `return` | Only a path on the dashboard's own origin: starts with one `/`, no `//`, no `\`, no control characters; anything else becomes `/` |
 | Redirect URI swap | Built from `public_url` and the provider name only, sent identically to the authorize and token endpoints |
 | An unverified or foreign email | `email_verified` (or the configured claim) must be true; GitHub's primary address must be verified; `allowed_domains` |
 | CSRF on refresh and logout | `SameSite=Strict` cookie, the `x-kbl-auth` header (a cross-site form cannot set it; CORS preflight is never answered), and the `Origin`, when sent, must be the public URL's |
 | A token in a URL or a log | Tokens travel in bodies, headers and cookies only; errors redirect with a fixed code; no token, code or email is logged |
-| Fill memory | Caps and TTLs on pending logins and sessions |
+| Fill memory, or refuse every sign-in by flooding `/login` | Starting a login stores nothing; only a code the IdP traded is remembered, for 10 minutes; caps on sessions |
+| Hang logins on a down IdP | A failed discovery is remembered for 30 s, and only one fetch runs at a time |
 | A tampered or foreign JWT used as a person token | Signature by a current or previous key, `iss`, `aud` `kbl-tracker`, `exp`, and a live `sid` for a person still in the token file |
+
+## Deployment risks
+
+- **Cookies planted from a sibling host.** The cookies are host-only, but a
+  host such as `blog.example.com` can set a cookie with `Domain=example.com`,
+  which the browser then also sends to `kbl.example.com`. Whoever controls a
+  sibling host can plant their own login cookie and send a person through the
+  callback with their own code, signing that person in as themselves, or
+  plant a refresh cookie to the same end. Serve the dashboard from a host
+  whose parent domain only you control, or from a domain of its own. The
+  `__Host-` cookie prefix would block this, but it requires `Path=/`, and the
+  cookies are scoped to `/v1/auth` and `/v1/auth/callback` so that they never
+  reach the work routes or the gateway.
+- **A GitHub address outliving the job.** A GitHub account belongs to the
+  person, and its verified primary email stays verified after they leave, so GitHub sign-in proves only that the person once controlled
+  that address. Prefer the corporate IdP, which disables the account when
+  they leave. With GitHub, or as a backstop, take the person out of the token
+  file and restart the tracker, which ends their sessions. The gateway ID
+  token they already hold lasts up to `access_ttl_secs` (15 minutes by
+  default), and a gateway connection already joined lasts until it closes,
+  because the gateway renews its own Felix token after the join.
 
 ## Dashboard
 
@@ -387,6 +452,10 @@ The rows are in [threat-model.md](../threat-model.md#sign-in-routes). In short:
   newest ID token.
 - The sidebar names who is signed in and has **Sign out**, which calls
   `/v1/auth/logout` and drops the tokens from memory.
+- The page is served with a Content-Security-Policy: scripts, styles and
+  fonts from its own origin and Google Fonts only, connections to its own
+  origin and the configured gateways only, and no framing
+  ([deploy](../deploy.md#the-dashboard-and-its-gateway)).
 - The view link and person token paste still work. Paste sits under
   "Advanced" in the sign-in dialog, shown only when `allow_token_paste` is true
   or sign-in is not configured.

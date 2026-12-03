@@ -221,7 +221,12 @@ async function press(page, key, modifiers = 0) {
   await new Promise((ok) => setTimeout(ok, 60));
 }
 
-const server = await serve(fileURLToPath(new URL('../dist', import.meta.url)));
+// Served under the image's Content-Security-Policy, so anything it would block shows up as a
+// page error. The fake gateway replaces WebSocket, so no gateway origin is needed.
+const csp = readFileSync(fileURLToPath(new URL('../nginx.conf.template', import.meta.url)), 'utf8')
+  .match(/add_header Content-Security-Policy "(.*)" always;/)[1]
+  .replace('${KBL_GATEWAY_ORIGINS}', '');
+const server = await serve(fileURLToPath(new URL('../dist', import.meta.url)), { 'content-security-policy': csp });
 const page = await launch();
 let script = null;
 async function status() {

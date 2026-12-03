@@ -879,12 +879,24 @@
   "&& !path.contains('\\\\')"
  ],
  "tracker/src/auth.rs#SignIn::start": [
-  "let (state, nonce, verifier, binding) = (draw()?, draw()?, draw()?, draw()?);",
-  "if pending.len() >= MAX_PENDING {"
+  "let (state, nonce, verifier) = (draw()?, draw()?, draw()?);",
+  "until: now + PENDING_SECS,"
+ ],
+ "tracker/src/auth/login.rs#Sealer::open": [
+  "let plain = key.open_in_place(nonce, Aad::from(AAD), &mut data).ok()?;"
+ ],
+ "tracker/src/auth/provider.rs#Provider::meta": [
+  "let _one = self.fetching.lock().await;",
+  "*self.meta.lock().expect(\"meta lock\") = Some((now, fetched.as_ref().ok().cloned()));"
  ],
  "tracker/src/auth.rs#SignIn::take": [
-  ".remove(&hash(state))",
-  "if p.until <= now || p.provider != provider || !bound {"
+  "if !provider::same(&login.state, state)",
+  "|| login.provider != provider",
+  "|| login.until <= self.now()"
+ ],
+ "tracker/src/auth.rs#SignIn::finish": [
+  "if !matches!(email, Err(Fail::Idp)) {",
+  "self.spend(state, login.until);"
  ],
  "tracker/src/auth/jwt.rs#Parts::signed_by": [
   ".find(|k| k.get(\"kid\").and_then(Value::as_str) == Some(kid)),"
@@ -908,7 +920,8 @@
  ],
  "tracker/src/auth.rs#SignIn::refresh": [
   "&& now < s.rotated + REUSE_GRACE_SECS;",
-  "if s.until <= now || (!current && !grace) || !still_in(&s.person, &s.email) {"
+  "if s.until <= now || (!current && !grace) || !still_in(&s.person, &s.email) {",
+  "let refresh = format!(\"{sid}.{next}\");"
  ],
  "tracker/src/teams.rs#Teams::still_has": [
   "self.person_by_email(email).as_ref() == Some(person)"

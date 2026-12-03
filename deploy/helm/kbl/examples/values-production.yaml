@@ -17,6 +17,8 @@ ingest:
     - { env: KBL_INGEST_TOKEN, secretName: kbl-ingest, key: tracker-token }
   privateKey: { secretName: kbl-app-key }
   metrics: { enabled: true }
+dashboard:
+  gatewayOrigins: [wss://gateway.example.com]
 ingress:
   enabled: true
   className: nginx

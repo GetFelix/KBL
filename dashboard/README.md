@@ -158,6 +158,12 @@ Where the token goes is fixed by the link that carried it:
 
 Still treat a link with a token from someone else as untrusted: it signs you in to the gateway it names.
 
+The image serves the page with a Content-Security-Policy (`nginx.conf.template`) that lets it connect only to its
+own origin and the gateways in `KBL_GATEWAY_ORIGINS`, space separated. The image defaults to `ws://127.0.0.1:8787`;
+set the real gateway's origin, such as `wss://gateway.example.com`, when you run it, or the page cannot reach the
+gateway. The Helm chart takes the same list as `dashboard.gatewayOrigins`. `npm run check` serves `dist/` under the
+same policy, so anything it would block fails the check.
+
 An expired or rejected token (`signed_out`, `forbidden`) or an error a retry cannot fix (`trimmed`, `bad_request`,
 `past_end`) stops the page with a message, and for a token it adds that a new sign-in link fixes it. A record of
 a newer format than the page's fold reads stops it too: the page asks for a reload instead of skipping it ([docs/upgrades.md](../docs/upgrades.md)). `subscription_ended` (a broker failover) subscribes again at once from

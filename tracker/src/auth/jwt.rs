@@ -10,6 +10,7 @@ use ring::signature::{
     ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair,
     RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents, UnparsedPublicKey,
 };
+use ring::{aead, hkdf};
 use serde_json::{Map, Value, json};
 
 /// The longest token read, so a huge header cannot cost much to decode.
@@ -21,6 +22,8 @@ struct Signer {
     kid: String,
     x: String,
     y: String,
+    /// Key material for secrets derived from this key (the login cookie's).
+    prk: hkdf::Prk,
 }
 
 impl Signer {
@@ -42,7 +45,14 @@ impl Signer {
             &ring::digest::SHA256,
             thumb.as_bytes(),
         ));
-        Ok(Self { pair, kid, x, y })
+        let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, b"kbl-tracker").extract(&der);
+        Ok(Self {
+            pair,
+            kid,
+            x,
+            y,
+            prk,
+        })
     }
 
     fn jwk(&self) -> Value {
@@ -118,6 +128,22 @@ impl Keys {
             .sign(&self.rng, input.as_bytes())
             .expect("ECDSA signing does not fail");
         format!("{input}.{}", B64.encode(signature.as_ref()))
+    }
+
+    /// An AES-256-GCM key per signing key, current first, derived for the use
+    /// `info` names. Rotating the signing key rotates these with it.
+    pub(crate) fn derived(&self, info: &[u8]) -> Vec<aead::LessSafeKey> {
+        let info = [info];
+        std::iter::once(&self.current)
+            .chain(&self.previous)
+            .map(|s| {
+                let okm = s
+                    .prk
+                    .expand(&info, &aead::AES_256_GCM)
+                    .expect("32 bytes is a valid HKDF length");
+                aead::LessSafeKey::new(aead::UnboundKey::from(okm))
+            })
+            .collect()
     }
 
     /// The claims of a token one of these keys signed, unchecked otherwise.

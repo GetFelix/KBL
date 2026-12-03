@@ -16,7 +16,7 @@ use crate::auth::{Fail, SignIn};
 use crate::config::Caller;
 use crate::felix::Broker;
 
-/// Binds a login to the browser that started it.
+/// The started login, sealed, which also binds it to the browser.
 const LOGIN_COOKIE: &str = "kbl_login";
 /// The refresh token.
 const REFRESH_COOKIE: &str = "kbl_refresh";
@@ -69,8 +69,8 @@ pub(super) struct LoginQuery {
     return_to: Option<String>,
 }
 
-/// Starts a login: a 302 to the IdP, and the cookie that binds the login to
-/// this browser.
+/// Starts a login: a 302 to the IdP, and the cookie that holds the login and
+/// binds it to this browser.
 pub(super) async fn login<B: Broker>(
     State(app): State<Arc<App<B>>>,
     Path(provider): Path<String>,
@@ -87,7 +87,7 @@ pub(super) async fn login<B: Broker>(
                 &mut res,
                 &cookie(
                     LOGIN_COOKIE,
-                    &started.binding,
+                    &started.cookie,
                     "/v1/auth/callback",
                     crate::auth::PENDING_SECS,
                     "Lax",
@@ -118,29 +118,27 @@ pub(super) async fn callback<B: Broker>(
     let Some(s) = app.teams.sign_in() else {
         return not_configured();
     };
-    let binding = read_cookie(&headers, LOGIN_COOKIE);
+    let login = read_cookie(&headers, LOGIN_COOKIE);
     let secure = s.settings.secure();
     let mut res = match (q.code, q.state, q.error) {
         (_, Some(state), Some(_)) => {
-            let back = s.cancel(&provider, &state, binding);
+            let back = s.cancel(&provider, &state, login);
             back_with(&back, Fail::Cancelled)
         }
-        (Some(code), Some(state), None) => {
-            match s.finish(&provider, &code, &state, binding).await {
-                Ok((email, back)) => match app.teams.person_by_email(&email) {
-                    Some(person) => match s.open(person, email) {
-                        Ok(refresh) => {
-                            let mut res = found(&back);
-                            add_cookie(&mut res, &refresh_cookie(s, &refresh));
-                            res
-                        }
-                        Err(fail) => back_with(&back, fail),
-                    },
-                    None => back_with(&back, Fail::UnknownPerson),
+        (Some(code), Some(state), None) => match s.finish(&provider, &code, &state, login).await {
+            Ok((email, back)) => match app.teams.person_by_email(&email) {
+                Some(person) => match s.open(person, email) {
+                    Ok(refresh) => {
+                        let mut res = found(&back);
+                        add_cookie(&mut res, &refresh_cookie(s, &refresh));
+                        res
+                    }
+                    Err(fail) => back_with(&back, fail),
                 },
-                Err((fail, back)) => back_with(&back, fail),
-            }
-        }
+                None => back_with(&back, Fail::UnknownPerson),
+            },
+            Err((fail, back)) => back_with(&back, fail),
+        },
         _ => back_with("/", Fail::State),
     };
     add_cookie(
@@ -193,9 +191,7 @@ pub(super) async fn refresh<B: Broker>(
         "gateway": s.settings.gateway.as_ref().map(|g| json!({ "url": g.url, "room": g.room })),
     }))
     .into_response();
-    if let Some(refresh) = issued.refresh {
-        add_cookie(&mut res, &refresh_cookie(s, &refresh));
-    }
+    add_cookie(&mut res, &refresh_cookie(s, &issued.refresh));
     no_store(res)
 }
 

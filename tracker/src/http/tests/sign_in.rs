@@ -417,21 +417,37 @@ async fn the_state_is_single_use_and_bound_to_the_browser() {
     let r = rig().await;
     let login = start(&r, "fake", "/").await;
     approve(&r, &login, "code-1", json!({}));
-    // Another browser, or none, with the right state.
-    let res = callback(
-        &r,
-        "fake",
-        "code-1",
-        login.q("state"),
+    // Another browser, or none, with the right state: a made-up cookie, a
+    // tampered one, another login's, or no cookie at all.
+    let other = start(&r, "fake", "/").await;
+    let (name, sealed) = login.binding.split_once('=').unwrap();
+    let mut tampered = sealed.as_bytes().to_vec();
+    tampered[20] = if tampered[20] == b'A' { b'B' } else { b'A' };
+    let tampered = format!("{name}={}", String::from_utf8(tampered).unwrap());
+    for cookie in [
         Some("kbl_login=other"),
-    )
-    .await;
-    assert_eq!(error_of(&res), "state");
-    // The state is used up, even by the failed try.
-    let res = callback(&r, "fake", "code-1", login.q("state"), Some(&login.binding)).await;
-    assert_eq!(error_of(&res), "state");
+        Some(tampered.as_str()),
+        Some(other.binding.as_str()),
+        None,
+    ] {
+        let res = callback(&r, "fake", "code-1", login.q("state"), cookie).await;
+        assert_eq!(error_of(&res), "state", "{cookie:?}");
+        assert!(set_cookie(&res, "kbl_refresh").is_none(), "{cookie:?}");
+    }
     let res = callback(&r, "fake", "code-1", "made-up", Some(&login.binding)).await;
     assert_eq!(error_of(&res), "state");
+    // Every answer clears the browser's login cookie, so a failed try uses
+    // it up there. Another browser's failed tries cannot spend this one.
+    assert!(
+        callback(&r, "fake", "code-1", "made-up", Some(&login.binding))
+            .await
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .any(|c| c.to_str().unwrap().starts_with("kbl_login=;"))
+    );
+    let res = callback(&r, "fake", "code-1", login.q("state"), Some(&login.binding)).await;
+    assert!(set_cookie(&res, "kbl_refresh").is_some());
 
     // A good login cannot be finished twice.
     let login = start(&r, "fake", "/").await;
@@ -553,14 +569,15 @@ async fn refresh_rotates_and_a_reused_cookie_ends_the_session() {
     assert_eq!(status, StatusCode::OK);
     let next = next.unwrap();
     assert_ne!(next, cookie);
-    // A second tab with the cookie just replaced: tokens, but no new cookie.
-    let (status, again, none) = refresh(&r, &cookie).await;
+    // A second tab with the cookie just replaced: tokens, and the current
+    // cookie again rather than one that would replace the first tab's.
+    let (status, again, same) = refresh(&r, &cookie).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(none.is_none());
+    assert_eq!(same.as_deref(), Some(next.as_str()));
     assert_eq!(again["person"], body["person"]);
-    // After the grace period the old cookie is a stolen one: the session ends.
-    r.now
-        .fetch_add(crate::auth::REUSE_GRACE_SECS + 1, Ordering::SeqCst);
+    // Six seconds on, past the five-second grace, the old cookie is a stolen
+    // one: the session ends.
+    r.now.fetch_add(6, Ordering::SeqCst);
     let (status, _, _) = refresh(&r, &cookie).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _, _) = refresh(&r, &next).await;
@@ -568,6 +585,52 @@ async fn refresh_rotates_and_a_reused_cookie_ends_the_session() {
     let access = body["access_token"].as_str().unwrap();
     let (status, _) = get_json(&r.app, "/v1/me", Some(access)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_retried_refresh_whose_answer_was_lost_keeps_the_session() {
+    let r = rig().await;
+    let (cookie, _) = signed_in(&r).await;
+    // The refresh's answer, and the cookie in it, never reach the browser.
+    let (status, _, lost) = refresh(&r, &cookie).await;
+    assert_eq!(status, StatusCode::OK);
+    // It retries with the cookie it still holds and gets the one it missed.
+    r.now.fetch_add(4, Ordering::SeqCst);
+    let (status, _, retried) = refresh(&r, &cookie).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(retried, lost);
+    // The next refresh, near the access token's expiry, still works.
+    r.now.fetch_add(14 * 60, Ordering::SeqCst);
+    let (status, body, next) = refresh(&r, &retried.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["person"], "gab");
+    let (status, _, _) = refresh(&r, &next.unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn login_starts_keep_nothing_on_the_tracker_and_are_never_refused() {
+    let r = rig().await;
+    let first = start(&r, "fake", "/items").await;
+    // Far more than any table of waiting logins would hold, with no callback.
+    for _ in 0..3000 {
+        let res = raw(&r.app, Request::get("/v1/auth/login/fake?return=/")).await;
+        assert_eq!(res.status(), StatusCode::FOUND);
+        assert!(location(&res).starts_with(&r.idp.issuer));
+    }
+    assert_eq!(r.sign_in.held(), 0);
+    // The first login, and a new one, still finish.
+    approve(&r, &first, "code-1", json!({}));
+    let res = callback(&r, "fake", "code-1", first.q("state"), Some(&first.binding)).await;
+    assert_eq!(location(&res), "/items");
+    let res = sign_in(&r, json!({})).await;
+    assert!(set_cookie(&res, "kbl_refresh").is_some());
+    // Only finished code exchanges are held, until their logins expire.
+    assert_eq!(r.sign_in.held(), 2);
+    r.now
+        .fetch_add(crate::auth::PENDING_SECS + 1, Ordering::SeqCst);
+    sign_in(&r, json!({})).await;
+    assert_eq!(r.sign_in.held(), 1);
 }
 
 #[tokio::test]
