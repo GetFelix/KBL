@@ -46,6 +46,22 @@ tracker:
   tokensSecret:
     name: ""
     key: tokens.json
+  # Single sign-on (docs/design/sign-in.md). Name a Secret whose keys become
+  # the files of the sign-in directory: sign-in.json, the signing key and each
+  # provider's client secret, named as sign-in.json names them (relative
+  # paths). Set generate_key to false there: the directory is read-only. The
+  # people's emails go in the token file's "emails". Example sign-in.json:
+  #   {"public_url": "https://kbl.example.com", "signing_key_file": "signing-key.pem",
+  #    "gateway": {"url": "wss://gateway.example.com/ws", "room": "kbl", "client_id": "kbl"},
+  #    "providers": [
+  #      {"name": "entra", "label": "Microsoft", "kind": "oidc",
+  #       "issuer": "https://login.microsoftonline.com/<tenant-id>/v2.0",
+  #       "client_id": "<app id>", "client_secret_file": "entra-secret"},
+  #      {"name": "github", "label": "GitHub", "kind": "github",
+  #       "client_id": "<client id>", "client_secret_file": "github-secret"}]}
+  # With networkPolicy.egress on, add the identity providers to felixCidrs.
+  signIn:
+    secretName: ""
   # Records between fold snapshots; empty uses the tracker's default.
   snapshotEvery: ""
   # Snapshots live in an emptyDir, so they survive a container restart and

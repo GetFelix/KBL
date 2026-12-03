@@ -90,8 +90,11 @@ Download `kbl-mcp`, `kbl-tool` and `kbl-ingest` from the same release ([Getting 
 The images exist only after the first tag. The tracker, dashboard and every `dev/*.mjs` script need only Node and the
 container engine, with no npm install.
 
-When it finishes it prints a "view link" for the dashboard (read-only; its gateway token is in it, so keep it to yourself),
-the tracker address and a "person token for actions", which the dashboard's Sign in takes for its write actions. Ports 8081, 8788 and 8790 must be free. Choose the engine with `CONTAINER_ENGINE=docker` or `podman`.
+When it finishes it prints the dashboard's address, `http://127.0.0.1:8081/`. Open it and press **Sign in with the
+development IdP**, then choose `me`: the tracker signs you in through the stack's stand-in identity provider, as it would
+through Entra ID, Keycloak or GitHub ([sign-in](docs/design/sign-in.md)). It also prints the tracker address and, as
+fallbacks for scripts, a read-only "view link" (its gateway token is in it, so keep it to yourself) and a "person token
+for actions". Ports 8081, 8788 and 8790 must be free. Choose the engine with `CONTAINER_ENGINE=docker` or `podman`.
 
 The script waits for the tracker's `/healthz` and for the dashboard to reach it before it prints the link, and prints the
 tracker log if that never happens. A fresh broker takes a few seconds to settle, and the tracker retries its setup calls
@@ -103,8 +106,8 @@ The stack's work log starts at the format this build writes, so `supervise_start
 `format_raised` by hand. The script prints the log's format; a log carried over from an older build that is below it
 gets the one command to raise it, as in [upgrading](docs/upgrades.md#upgrade).
 
-1. **Open the dashboard.** Open the printed link. Its queue is empty.
-2. **Add work.** Post an item to the tracker with the person token (the dashboard's Sign in takes the same token for its accept, reject, tier and close actions):
+1. **Open the dashboard.** Open the printed address and sign in as `me`. Its queue is empty.
+2. **Add work.** Post an item to the tracker with the person token (scripts keep using it; in the dashboard, signing in is enough for the accept, reject, tier and close actions):
    ```bash
    me=$(node -e 'const t=require("./dev/state/tracker-tokens.json").people;console.log(Object.keys(t)[0])')
    for rec in '{"kind":"imported","item":"demo-1","source":"quickstart","upstream_id":"1","title":"Fix the typo in the README"}' \
@@ -131,7 +134,7 @@ gets the one command to raise it, as in [upgrading](docs/upgrades.md#upgrade).
    `node dev/connect.mjs agent1` again to write a new one, and the running `kbl-mcp` picks it up at its next renewal.
    `--fixed-token` writes a Felix token into the config as `KBL_FELIX_TOKEN` instead; that one is not renewed, so after
    24 hours run `connect.mjs` again and restart the host.
-The view link works once: the page removes the token from the address and keeps the session in that tab only (sessionStorage, cleared on sign-out and when the tab closes). A reload keeps it; a new tab needs a new link from `node dev/open-dashboard.mjs`. `.mcp.json` holds tokens and is in `.gitignore`.
+Signing in keeps no token in the page's storage: the tracker sets an HttpOnly cookie and the dashboard renews its short-lived token silently, so a reload or a new tab stays signed in until Sign out. The view link, a fallback, works once: the page removes the token from the address and keeps the session in that tab only (sessionStorage, cleared on sign-out and when the tab closes); a new tab needs a new link from `node dev/open-dashboard.mjs`. `.mcp.json` holds tokens and is in `.gitignore`.
 4. **Bring in GitHub issues (optional).** If you started the stack with `KBL_INGEST_REPOS`, ingest is already running
    in a container. To run it on the host instead, with more filters, start the stack without `KBL_INGEST_REPOS` (two
    workers would poll the same repositories). Ingest turns the issues carrying one label in one repository into work. Build it, then point it at a repository and a token file (or export `GITHUB_TOKEN`). The token needs read access to that repository's issues:
@@ -162,10 +165,11 @@ The view link works once: the page removes the token from the address and keeps 
 - **See what is running.** `dev/ps.sh` lists the containers and their state; `dev/logs.sh [service]` prints their logs
   (`FOLLOW=1 dev/logs.sh tracker` follows). Both use the engine `up.sh` chose.
 - **Is the tracker up?** `curl http://127.0.0.1:8790/` names the service and its version and points to `/healthz`.
-- **The dashboard says "Connect to a gateway" or "Sign in".** Run `node dev/open-dashboard.mjs` for a new view link.
-  A reload keeps the session in the same tab; a new tab, a closed tab or Sign out needs a new link.
-- **"Viewing (read-only)" and the board is full.** The view link only reads. "Sign in to act" takes the person token for
-  actions (printed with the link, or in `dev/state/tracker-tokens.json`).
+- **The dashboard says "Sign in to KBL".** Press Sign in and choose `me`. "That account is not a person in this team"
+  means the email the IdP gave is not in the token file's `emails`. Without sign-in, `node dev/open-dashboard.mjs`
+  prints a new view link.
+- **"Viewing (read-only)" and the board is full.** The view link only reads. "Sign in to act" offers the IdP, and under
+  "Advanced" takes the person token (printed with the link, or in `dev/state/tracker-tokens.json`).
 - **`kbl-mcp` or `kbl-ingest` not found.** The scripts look at the flag, `KBL_MCP` / `KBL_INGEST`, `target/release`,
   `target/debug`, `~/.kbl/bin`, `dev/state/bin` and your `PATH`, in that order. Build the binary or put it in one of them.
 - **A port is taken.** 8081, 8788 and 8790 must be free; `dev/down.sh` then `dev/quickstart.sh` starts clean.

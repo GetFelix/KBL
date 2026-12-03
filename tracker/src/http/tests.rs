@@ -15,6 +15,7 @@ mod flakes;
 mod metrics;
 mod org;
 mod root;
+mod sign_in;
 mod traces;
 mod workers;
 

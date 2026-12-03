@@ -74,14 +74,37 @@ try {
   check((await get("http://127.0.0.1:8788/oidc")).ok, "the dashboard's gateway answers");
 
   // The dashboard's own join: the scope field and stream must match what the page sends.
+  const joinRoom = (token) =>
+    new Promise((resolve, reject) => {
+      const ws = new WebSocket("ws://127.0.0.1:8788/ws");
+      setTimeout(() => reject(new Error("no answer from the dashboard's gateway")), 15000).unref();
+      ws.onopen = () => ws.send(JSON.stringify({ type: "join", protocol: 1, features: ["read"], room: "kbl", token }));
+      ws.onmessage = (e) => { resolve(JSON.parse(e.data)); ws.close(); };
+    });
   const { id_token } = await (await fetch("http://127.0.0.1:9400/token?sub=agents-admin&aud=kbl")).json();
-  const hello = await new Promise((resolve, reject) => {
-    const ws = new WebSocket("ws://127.0.0.1:8788/ws");
-    setTimeout(() => reject(new Error("no hello from the dashboard's gateway")), 15000).unref();
-    ws.onopen = () => ws.send(JSON.stringify({ type: "join", protocol: 1, features: ["read"], room: "kbl", token: id_token }));
-    ws.onmessage = (e) => { resolve(JSON.parse(e.data)); ws.close(); };
-  });
-  check(hello.type === "hello", "the dashboard's gateway lets the page join");
+  check((await joinRoom(id_token)).type === "hello", "the dashboard's gateway lets the page join with a view link");
+
+  // Sign-in as the page does it (docs/design/sign-in.md): the tracker sends the
+  // browser to the stand-in IdP, which signs in "me", and back; the refresh
+  // cookie then buys the page a tracker token and a gateway ID token.
+  const offer = await (await get(`${DASHBOARD}/v1/auth/providers`)).json();
+  check(offer.providers.some((p) => p.name === "dev"), "the tracker offers the stand-in IdP");
+  const cookieOf = (res, name) => res.headers.getSetCookie().map((c) => c.split(";")[0]).find((c) => c.startsWith(`${name}=`));
+  const login = await fetch(`${DASHBOARD}/v1/auth/login/dev?return=${encodeURIComponent("/?view=inbox")}`, { redirect: "manual" });
+  const toIdp = new URL(login.headers.get("location"));
+  check(login.status === 302 && toIdp.origin === "http://127.0.0.1:9400", "sign-in starts at the IdP");
+  toIdp.searchParams.set("sub", "me");
+  const fromIdp = await fetch(toIdp, { redirect: "manual" });
+  const callback = await fetch(fromIdp.headers.get("location"), { redirect: "manual", headers: { cookie: cookieOf(login, "kbl_login") } });
+  check(callback.headers.get("location")?.replace(DASHBOARD, "") === "/?view=inbox", "the callback returns to the page the person started on");
+  const refreshCookie = cookieOf(callback, "kbl_refresh");
+  check(refreshCookie, "the callback sets the refresh cookie");
+  const session = await (
+    await fetch(`${DASHBOARD}/v1/auth/refresh`, { method: "POST", headers: { cookie: refreshCookie, "x-kbl-auth": "1", origin: DASHBOARD } })
+  ).json();
+  check(session.person === "me" && session.gateway?.room === "kbl", "the refresh answers as me, with the gateway");
+  check((await get(`${DASHBOARD}/v1/me`, session.access_token)).ok, "the tracker takes its own session token");
+  check((await joinRoom(session.id_token)).type === "hello", "the dashboard's gateway takes the tracker's ID token through Felix");
 
   // README step 2 and step 3, as written.
   runReadme("tracker-tokens.json");

@@ -23,7 +23,7 @@ the end.
 
 | Actor | What it is | Credential | Trust |
 |---|---|---|---|
-| Person | Someone using the dashboard or the REST API | A person token from the tracker's token file | Trusted. Every person token can do everything a person can ([#120](https://github.com/GetFelix/KBL/issues/120)) |
+| Person | Someone using the dashboard or the REST API | A person token from the tracker's token file, or a short-lived token the tracker issues after single sign-on ([Sign-in routes](#sign-in-routes)) | Trusted. Every person token can do everything a person can ([#120](https://github.com/GetFelix/KBL/issues/120)) |
 | Agent | A model acting through `kbl-mcp` | An agent token for the tracker, and a Felix token for its run | Not trusted. Assume it follows any instruction it reads in an issue, a comment or a file |
 | Ingest | The `kbl-ingest` worker that mirrors GitHub, GitLab, Azure DevOps or Jira | An ingest token, and a GitHub, GitLab, Azure DevOps or Jira credential | Trusted code that carries untrusted text |
 | Gateway reader | A browser reading through felix-gateway | A gateway session scoped to one run | Read only (`dev/scope.toml`) |
@@ -378,6 +378,45 @@ Each team's tracker, and the org writer, exchanges its ID token for Felix
 tokens narrowed to its own namespace (`tracker/src/felix.rs`), so a record
 sent on the wrong team's connection is refused by the broker.
 
+### Sign-in routes
+
+Single sign-on through the tracker ([the design](design/sign-in.md)). The
+tracker is a broker between the dashboard and the identity provider (Entra ID,
+Keycloak, any OIDC provider, or GitHub), and the issuer of the tokens the
+dashboard, felix-gateway and, through the Felix control plane, Felix itself
+accept. These routes are served only when `KBL_SIGN_IN_FILE` is set, and
+answer `404` otherwise (`tracker/src/http/auth.rs#not_configured`). None of them puts a
+token in a URL or a log line.
+
+| Route | Fields the caller controls | What they could steer | Check |
+|---|---|---|---|
+| `/v1/auth/providers` | None | Learn the set-up | Names and labels only, no client ids or secrets (`tracker/src/auth.rs#SignIn::providers`) |
+| `/v1/auth/login/{provider}` | `provider`, `return` | Send the browser to an IdP the tracker did not choose, or back to another site (open redirect); fill memory with logins | The IdP's address comes from the sign-in file only. `return` must be a path on the dashboard's own origin, else `/` (`tracker/src/auth.rs#safe_return`). Each login draws a single-use `state`, a `nonce` and a PKCE S256 verifier, and binds them to the browser with an HttpOnly cookie; at most 1024 logins wait, each for 10 minutes (`tracker/src/auth.rs#SignIn::start`) |
+| `/v1/auth/callback/{provider}` | `code`, `state`, `error`, the login cookie | Finish someone else's login (login CSRF), replay a code or a state, forge or reuse an ID token, sign in with an email the IdP never verified, or as someone the tracker does not know | The state is taken once whatever happens next, and must match the provider and the browser's login cookie (`tracker/src/auth.rs#SignIn::take`). The code is traded server-side with the client secret, the verifier and the exact redirect URI. The ID token must be signed by a key in the IdP's JWKS (`tracker/src/auth/jwt.rs#Parts::signed_by`), with `iss`, `aud`, `azp`, `exp`, `iat` and the nonce checked (`tracker/src/auth/provider.rs#Provider::check_claims`). The email must be verified (`email_verified`, or for GitHub the primary verified address), and from an allowed domain when the file lists any (`tracker/src/auth/provider.rs#Provider::email`). The email must belong to a person in the token file; nobody is created (`tracker/src/http/auth.rs#callback`). Failures go back as a fixed code, never the IdP's text |
+| `/v1/auth/refresh` | The refresh cookie, `Origin` | Mint tokens from another site (CSRF); keep a stolen cookie working; stay signed in after removal from the team | The cookie is HttpOnly, `SameSite=Strict` and scoped to `/v1/auth`, and the call needs the `x-kbl-auth` header, which a cross-site form cannot set, and a matching `Origin` when sent (`tracker/src/http/auth.rs#same_site`). Every refresh rotates the cookie; the one before works for 30 s for other tabs, and a later use of it ends the session (`tracker/src/auth.rs#SignIn::refresh`). The person must still have that email in the token file (`tracker/src/teams.rs#Teams::still_has`). Sessions end after `refresh_ttl_secs` (12 h by default); at most 16 per person and 10 000 in all |
+| `/v1/auth/logout` | The refresh cookie | Sign someone else out | The same CSRF checks; ends only the session whose current or previous cookie is sent (`tracker/src/auth.rs#SignIn::logout`) |
+| `/v1/auth/agent-token` | The bearer token | Get an ID token for another agent, or for a person; keep one after the worker ends | Agent or worker token only; the subject is the caller's own team and name, from the token file or the org log (`tracker/src/http/auth.rs#agent_token`). The token lasts 5 minutes and its audience is `agent_audience`, which must differ from the tracker's and the gateway's (`tracker/src/auth.rs#SignIn::agent_token`). A stopped worker's token is refused like on every route |
+| `/.well-known/openid-configuration` | None | Point a relying party at other keys | The issuer and `jwks_uri` come from the sign-in file (`tracker/src/auth.rs#SignIn::discovery`) |
+| `/.well-known/jwks.json` | None | Learn a private key | Public halves only: `kty`, `crv`, `x`, `y`, `kid`, `alg`, `use` (`tracker/src/auth/jwt.rs#Keys::jwks`) |
+
+The tracker accepts its own access tokens as bearer tokens wherever it
+accepts a person token. One counts only when signed by a current or previous
+key with ES256, issued by this tracker for audience `kbl-tracker`, unexpired,
+and its session still open (`tracker/src/auth.rs#SignIn::person`); `alg: none`
+and HMAC are refused (`tracker/src/auth/jwt.rs#Keys::verify`). It then acts as
+that person only in the teams whose token file names them
+(`tracker/src/teams.rs#Teams::who`), so a person removed from a team loses it
+at once, and loses the session at the next refresh.
+
+The signing key is the most valuable secret here: whoever holds it can mint
+an ID token for any `person:` or `agent:` subject of this issuer, which the
+Felix control plane accepts. It is read from a file of mode 600 or 400
+(`tracker/src/auth/settings.rs#read_secret`). Felix keys grants on
+`sha256(issuer|subject)`, so the key cannot speak for a principal of the
+corporate IdP or any other issuer, and a tracker-issued subject has only the
+roles an admin granted it. Tokens for the gateway last as long as access
+tokens (15 minutes by default).
+
 ## Metrics endpoint
 
 Each service can serve Prometheus metrics on a port of its own, off until an
@@ -709,3 +748,4 @@ each token and never a token. A format above the build's stops the reader.
 | [#120](https://github.com/GetFelix/KBL/issues/120) | No roles: every person can do everything, every agent can claim any repo's work |
 | [#121](https://github.com/GetFelix/KBL/issues/121) | Tokens are long-lived |
 | [#29](https://github.com/GetFelix/KBL/issues/29), [#32](https://github.com/GetFelix/KBL/issues/32), [#45](https://github.com/GetFelix/KBL/issues/45) | Any writer in a run can write any run log record under any name |
+| [#119](https://github.com/GetFelix/KBL/issues/119) | Sign-in sessions live in the tracker's memory: a restart signs everyone out, and two tracker replicas would not share them. The signing key is a file, not in a KMS or HSM. An account disabled at the IdP keeps its session until the refresh lifetime ends, unless it is also removed from the token file. A Felix token the control plane issued for a tracker ID token lasts the control plane's own TTL, not the ID token's. No SAML (only through an IdP that bridges it to OIDC) and no SCIM |

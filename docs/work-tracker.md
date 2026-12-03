@@ -291,6 +291,17 @@ together. The tracker refuses a key it does not know in this file, so a
 misspelling fails at startup. A tracker from before `ingest_sources` ignores
 it, so downgrading removes the ties.
 
+`emails` is optional. It maps a person to the email their identity provider
+vouches for, `{ "gabriel": "gabriel@example.com" }`, compared without case.
+With a sign-in file (`--sign-in-file`, or `KBL_SIGN_IN_FILE`), people sign in
+to the dashboard through Entra ID, Keycloak, another OIDC provider or GitHub,
+and the tracker matches the verified email to this map. Nobody else gets in,
+and nobody is created. The tracker then accepts its own short-lived signed
+tokens wherever it accepts a person token, for the teams whose file names
+that person; taking a person out of the map or the file ends their sign-in
+at its next use. The routes, the sign-in file and each provider's set-up are
+in [sign-in](design/sign-in.md). Person tokens keep working for scripts.
+
 `grants` is optional. It lists, per agent, the repositories it may file a
 [prerequisite](#prerequisites-in-another-repo) in or link to, beyond the
 repository of the tree it is working in. Each entry is `source:owner/repo`, so a

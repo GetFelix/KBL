@@ -22,7 +22,7 @@ export function statusBar(): { el: HTMLElement; render(s: ViewState): void } {
     el,
     render(s) {
       const { text, tone } = describe(s.connection, s.items.length);
-      const host = s.connection.kind === 'setup' ? '' : (s.gateway ?? '');
+      const host = s.connection.kind === 'setup' || s.connection.kind === 'sign-in' ? '' : (s.gateway ?? '');
       if (text + tone + host === last) return;
       last = text + tone + host;
       latest = { text, tone, host };

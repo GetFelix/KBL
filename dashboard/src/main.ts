@@ -33,6 +33,7 @@ import { viewDialog } from './ui/view-dialog.ts';
 import { assignDialog, confirmDialog, needsDialog, redoDialog, signInDialog, type ConfirmKind } from './ui/write-dialogs.ts';
 import { forgetGateway, forgetPerson, loadGateway, loadPerson, saveGateway, savePerson } from './session.ts';
 import { Tracker } from './tracker.ts';
+import { Keeper, loginUrl, offer, takeError, type Offer, type Signed } from './sign-in.ts';
 import { assigneePerson, assignTarget, canSetNeeds, needsOf, redoBlock, redoStale, CAN, canUndo, marksAfter, jobsFor, NO_WRITES, undoRequest, type Job, type WriteArgs, type WriteKind } from './writes.ts';
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -40,6 +41,12 @@ const q = new URLSearchParams(location.search);
 // The token never stays in the address bar, history or a shared link. This tab keeps the
 // session in sessionStorage so a reload does not lose it (see session.ts).
 // A new link is a new session: the earlier person sign-in does not carry over to it.
+// The tracker sends a failed sign-in back with ?sign_in_error=; it is read once and dropped from the address.
+const signInError = takeError(location.search);
+if (signInError.message) {
+  q.delete('sign_in_error');
+  history.replaceState(null, '', `${location.pathname}${signInError.search}${location.hash}`);
+}
 const pick = pickSession(q, loadGateway());
 if (pick.kind === 'session' && pick.fresh) {
   forgetPerson();
@@ -76,7 +83,8 @@ const store_ = (key: string, value: string) => {
 const themeParam = q.get('theme');
 const address = fromAddress(location.search);
 const initial: ViewState = {
-  connection: refusal ? { kind: 'stopped', reason: refusal, advice: null } : roomName && token ? { kind: 'loading', what: 'history' } : { kind: 'setup' },
+  // Without a view link the page first asks the tracker whether someone is signed in.
+  connection: refusal ? { kind: 'stopped', reason: refusal, advice: null } : { kind: 'loading', what: 'history' },
   gateway: roomName && token ? gatewayHost(gatewayUrl) : undefined,
   synced: false,
   items: [],
@@ -102,6 +110,11 @@ const store = createStore(initial);
 
 // The viewer's tracker token lives here only: never in the address, storage or the store.
 let tracker: Tracker | null = null;
+// Single sign-on through the tracker: what it offers, and the session it keeps (sign-in.ts).
+// The session's tokens live in the keeper's memory only; its refresh cookie is HttpOnly.
+let ssoOffer: Offer | null = null;
+let keeper: Keeper | null = null;
+const back = () => `${location.pathname}${location.search}${location.hash}`;
 const team = q.get('team');
 let batches = 0;
 let writeIds = 0;
@@ -205,11 +218,34 @@ const signIn = async (personToken: string): Promise<string | null> => {
   return reason;
 };
 
+/** Signs in to the tracker with the single sign-on session: the same team checks as a pasted token. */
+const signInSso = async (s: Signed) => {
+  const t = new Tracker((url, init) => fetch(url, init), () => keeper?.current?.accessToken ?? null, team);
+  const me = await t.me();
+  if (!('person' in me)) {
+    const reason = me.status === 'refused' ? `${me.reason} (${me.why})` : me.status === 'failed' ? me.reason : 'The tracker answered without a person.';
+    return store.dispatch({ type: 'tracker', tracker: { kind: 'refused', reason } });
+  }
+  const reason =
+    !team && me.teams.length > 1
+      ? `You are in ${me.teams.length} teams; open the page with ?team= naming one (${me.teams.join(', ')}).`
+      : team && !me.teams.includes(team)
+        ? `You are not in the team ${team}; open the page with ?team= naming one of yours (${me.teams.join(', ')}).`
+        : null;
+  if (reason) return store.dispatch({ type: 'tracker', tracker: { kind: 'refused', reason } });
+  tracker = t;
+  forgetPerson();
+  store.dispatch({ type: 'tracker', tracker: { kind: 'signed-in', person: me.person, reviewLimit: me.limits[team ?? me.teams[0] ?? ''] ?? 0, email: s.email } });
+};
+
 // Drops the token from memory and from this tab's storage. A write still in flight finishes; the next one is not sent.
+// A single sign-on session also ends at the tracker; the page then reloads to the sign-in screen,
+// which drops the gateway connection made with it.
 const signOut = () => {
   tracker = null;
   forgetPerson();
   store.dispatch({ type: 'tracker', tracker: { kind: 'signed-out' } });
+  if (keeper?.current) void keeper.signOut().finally(() => location.reload());
 };
 
 const confirmKind = (kind: ConfirmKind, ids: string[]) => {
@@ -583,7 +619,9 @@ const confirm = confirmDialog(write);
 const assignBox = assignDialog(write);
 const needsBox = needsDialog(write);
 const redoBox = redoDialog(write);
-const signInBox = signInDialog(signIn);
+const signInBox = signInDialog(signIn, () =>
+  ssoOffer && ssoOffer.providers.length ? { providers: ssoOffer.providers.map((p) => ({ label: p.label, href: loginUrl(p.name, back()) })), paste: ssoOffer.allowTokenPaste } : null,
+);
 document.body.append(palette.el, help.el, spendBox.el, workersBox.el, metricsBox.el, pricesBox.el, views.el, confirm.el, assignBox.el, needsBox.el, redoBox.el, signInBox.el);
 
 // Browsers rate-limit replaceState, and typing a search would hit the limit: write the
@@ -644,10 +682,8 @@ function openActivity(fold: Fold): Activities {
   return activities(fold, [open, ...items(fold).filter((i) => i.parent === open).map((i) => i.id)]);
 }
 
-async function main() {
-  const url = gatewayUrl ?? DEFAULT_GATEWAY;
-  const room = roomName;
-  if (!room || !token) return;
+/** Follows the log through the gateway. `token` is read at each connect, so a renewed sign-in is used on the next one. */
+async function main(url: string, room: string, token: () => string | null, sso: boolean) {
   await init();
   const fold = new Folder();
   const questions = new Map<number, string>();
@@ -708,10 +744,13 @@ async function main() {
   let refused = 0;
   let refusedBefore = 0; // refusals from earlier connections; follow counts per connection
   let delay = 1000; // grows on failures, resets once a connection goes live
+  let renewed = false; // a signed-out gateway gets one fresh sign-in token before the page gives up
   for (;;) {
     try {
       store.dispatch({ type: 'connection', connection: { kind: 'loading', what: cursor === 0 ? 'history' : 'reconnecting' } });
-      const transport = await connect(url, room, token);
+      const now = token();
+      if (now === null) throw new GatewayError('signed_out', 'Not signed in.');
+      const transport = await connect(url, room, now);
       store.dispatch({ type: 'connection', connection: { kind: 'loading', what: cursor === 0 ? 'history' : 'reconnecting', linked: true } });
       refusedBefore = refused;
       cursor = await follow(transport, sink, {
@@ -724,6 +763,7 @@ async function main() {
         },
         onLive: () => {
           delay = 1000;
+          renewed = false;
           performance.mark('kbl-live', { detail: { foldMs } });
           store.dispatch(snapshot());
           store.dispatch({ type: 'connection', connection: { kind: 'live', refused } });
@@ -735,9 +775,14 @@ async function main() {
     } catch (e) {
       const msg = (e as Error).message;
       // A rejected or expired token, or a refused request, will not pass on a retry.
+      // A single sign-on token the gateway calls expired is traded for a new one once.
+      if (sso && e instanceof GatewayError && e.code === 'signed_out' && !renewed && keeper) {
+        renewed = true;
+        if ((await keeper.renew())?.idToken) continue;
+      }
       if (e instanceof FollowError || (e instanceof GatewayError && e.fatal)) {
         // The saved session is no use to a reload either; the next one asks for a new link.
-        forgetGateway();
+        if (!sso) forgetGateway();
         store.dispatch({ type: 'connection', connection: { kind: 'stopped', reason: msg, advice: adviceFor(e.code), code: e.code } });
         return;
       }
@@ -748,7 +793,42 @@ async function main() {
   }
 }
 
+/**
+ * Asks the tracker whether this browser has a single sign-on session. With one, the page signs in
+ * to the tracker with it and, without a view link, follows the gateway the tracker names. Without
+ * one it shows the providers. A tracker without single sign-on leaves the page as it was.
+ */
+async function startSso() {
+  ssoOffer = await offer((url, init) => fetch(url, init));
+  const viewLink = pick.kind === 'session';
+  if (!ssoOffer) {
+    if (!viewLink && !refusal) store.dispatch({ type: 'connection', connection: { kind: 'setup' } });
+    return;
+  }
+  keeper = new Keeper((url, init) => fetch(url, init), { set: (fn, ms) => setTimeout(fn, ms), clear: (h) => clearTimeout(h as number) }, (s) => {
+    // The tracker ended the session (sign-out elsewhere, or the person left the team): start over.
+    if (s === null) return location.reload();
+  });
+  const s = await keeper.renew();
+  if (!s) {
+    if (!viewLink && !refusal) {
+      const providers = ssoOffer.providers.map((p) => ({ name: p.name, label: p.label, href: loginUrl(p.name, back()) }));
+      store.dispatch({ type: 'connection', connection: { kind: 'sign-in', providers, error: signInError.message } });
+    }
+    return;
+  }
+  if (!loadPerson()) await signInSso(s);
+  if (viewLink || refusal) return;
+  if (!s.gateway || !s.idToken) {
+    store.dispatch({ type: 'connection', connection: { kind: 'setup' } });
+    return;
+  }
+  store.dispatch({ type: 'gateway', gateway: gatewayHost(s.gateway.url) });
+  void main(s.gateway.url, s.gateway.room, () => keeper?.current?.idToken ?? null, true);
+}
+
 // A reload in this tab signs back in with the person token it kept.
 const savedPerson = loadPerson();
 if (savedPerson) void signIn(savedPerson);
-void main();
+if (roomName && token) void main(gatewayUrl ?? DEFAULT_GATEWAY, roomName, () => token, false);
+void startSso();

@@ -40,6 +40,33 @@ spec:
       {{- end }}
       initContainers:
         {{- include "kbl.copySecretInit" (dict "root" . "name" "token-file" "image" $image "src" "/in/tokens/tokens.json" "dest" "/run/kbl/tokens.json" "srcVolume" "tokens" "srcDir" "/in/tokens") | nindent 8 }}
+        {{- if .Values.tracker.signIn.secretName }}
+        # The tracker refuses a secret file other users can read, which a
+        # mounted Secret is, so copy each file owned by the tracker, mode 400.
+        - name: sign-in-files
+          image: {{ $image }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - sh
+            - -c
+            - install -d -m 0700 -o 10001 -g 10001 /run/kbl/sign-in && for f in /in/sign-in/*; do install -m 0400 -o 10001 -g 10001 "$f" /run/kbl/sign-in/; done
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsUser: 0
+            runAsNonRoot: false
+            capabilities:
+              drop: [ALL]
+              add: [CHOWN]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests: { cpu: 10m, memory: 8Mi }
+            limits: { memory: 32Mi }
+          volumeMounts:
+            - { name: sign-in, mountPath: /in/sign-in, readOnly: true }
+            - { name: run-kbl, mountPath: /run/kbl }
+        {{- end }}
       containers:
         - name: tracker
           image: {{ $image }}
@@ -56,6 +83,9 @@ spec:
             # The pod serves plain HTTP; terminate TLS at the Ingress.
             - { name: KBL_TRACKER_BEHIND_TLS_PROXY, value: "true" }
             - { name: KBL_TRACKER_TOKENS_FILE, value: /run/kbl/tokens.json }
+            {{- if .Values.tracker.signIn.secretName }}
+            - { name: KBL_SIGN_IN_FILE, value: /run/kbl/sign-in/sign-in.json }
+            {{- end }}
             - { name: KBL_FELIX_CONTROL_PLANE, value: {{ .Values.felix.controlPlane | quote }} }
             - { name: KBL_FELIX_BROKER, value: {{ .Values.felix.broker | quote }} }
             - { name: KBL_FELIX_BROKER_NAME, value: {{ .Values.felix.brokerName | quote }} }
@@ -110,6 +140,12 @@ spec:
             defaultMode: 0400
             items:
               - { key: {{ .Values.tracker.tokensSecret.key | quote }}, path: tokens.json }
+        {{- with .Values.tracker.signIn.secretName }}
+        - name: sign-in
+          secret:
+            secretName: {{ . | quote }}
+            defaultMode: 0400
+        {{- end }}
         - name: run-kbl
           emptyDir: { medium: Memory, sizeLimit: 1Mi }
         - name: ca

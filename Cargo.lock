@@ -1325,6 +1325,7 @@ version = "0.2.2"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "bytes",
  "clap",
  "felix-client",
@@ -1335,6 +1336,7 @@ dependencies = [
  "kbl-trace",
  "metrics",
  "reqwest 0.12.24",
+ "ring",
  "serde",
  "serde_json",
  "tokio",

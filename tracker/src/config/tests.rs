@@ -118,3 +118,27 @@ fn grants_name_agents_and_source_repo_pairs() {
             .is_empty()
     );
 }
+
+#[test]
+fn emails_name_people_once_and_match_without_case() {
+    let tokens = Tokens::parse(
+        r#"{"people":{"t1":"gab","t2":"ana"},"emails":{"gab":"Gab@Example.com","ana":["ana@a.example","ana@b.example"]}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        tokens.person_by_email("gab@example.COM").unwrap().as_str(),
+        "gab"
+    );
+    assert_eq!(
+        tokens.person_by_email("ana@b.example").unwrap().as_str(),
+        "ana"
+    );
+    assert!(tokens.person_by_email("nobody@example.com").is_none());
+    for bad in [
+        r#"{"people":{"t1":"gab"},"emails":{"kim":"kim@example.com"}}"#,
+        r#"{"people":{"t1":"gab","t2":"ana"},"emails":{"gab":"x@example.com","ana":"X@example.com"}}"#,
+        r#"{"people":{"t1":"gab"},"emails":{"gab":"not-an-email"}}"#,
+    ] {
+        assert!(Tokens::parse(bad).is_err(), "{bad}");
+    }
+}

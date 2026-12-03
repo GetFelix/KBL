@@ -86,6 +86,27 @@ or 600, which a mounted Secret is not, so set `ingest.privateKey` and point
 [Running the ingest worker](work-tracker.md#running-the-ingest-worker). Only
 one ingest runs: two would import every issue twice.
 
+### Single sign-on
+
+To let people sign in with Entra ID, Keycloak, another OIDC provider or
+GitHub instead of pasting tokens, put the sign-in file, the tracker's signing
+key and each provider's client secret in one Secret, and name it in
+`tracker.signIn.secretName`:
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out signing-key.pem
+kubectl create secret generic kbl-sign-in --from-file=sign-in.json \
+  --from-file=signing-key.pem --from-file=entra-secret
+```
+
+`values.yaml` has an example `sign-in.json`, and [sign-in](design/sign-in.md)
+each provider's set-up and the redirect URI to register,
+`<public_url>/v1/auth/callback/<provider>`. Add each person's email to the
+token file's `emails`. The tracker is then the issuer the gateway trusts:
+register `public_url` in the Felix tenant's `idp_issuers` with the
+`jwks_url` `<public_url>/.well-known/jwks.json` (the dashboard forwards it),
+and grant the people's principals the viewer role.
+
 ### The dashboard and its gateway
 
 The dashboard reads `work.events` through a felix-gateway, from the browser. The

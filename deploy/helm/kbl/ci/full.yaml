@@ -6,6 +6,7 @@ felix:
   idTokenSecret: { name: kbl-id-token }
 tracker:
   tokensSecret: { name: kbl-tracker-tokens }
+  signIn: { secretName: kbl-sign-in }
   snapshotEvery: "1000"
   metrics: { enabled: true }
 ingest:

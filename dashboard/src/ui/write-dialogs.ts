@@ -68,26 +68,40 @@ export function confirmDialog(send: (ids: string[], args: WriteArgs) => void) {
   };
 }
 
-/** Asks for the viewer's person token. `check` answers null when the tracker took it, else its reason. */
-export function signInDialog(check: (token: string) => Promise<string | null>) {
+/** How the tracker lets people sign in: its providers with their links, and whether a person token may be pasted. */
+export interface SignInOffer {
+  providers: { label: string; href: string }[];
+  paste: boolean;
+}
+
+/**
+ * Signs the viewer in to the tracker. With single sign-on set up it lists the providers, and a
+ * person token can be pasted under Advanced only when the tracker allows it. Without single
+ * sign-on (`offer` answers null) it asks for the person token as before.
+ * `check` answers null when the tracker took the token, else its reason.
+ */
+export function signInDialog(check: (token: string) => Promise<string | null>, offer: () => SignInOffer | null = () => null) {
   const m = modal('Sign in to the tracker', 'sign-in-dialog');
   m.el.setAttribute('aria-labelledby', 'sign-in-title');
   m.el.removeAttribute('aria-label');
   const input = h('input', { id: 'tracker-token', type: 'password', class: 'field', autocomplete: 'off', spellcheck: 'false', 'aria-required': 'true', 'aria-describedby': 'tracker-token-help tracker-token-error' });
   const error = h('p', { id: 'tracker-token-error', class: 'field-error' });
   const go = h('button', { type: 'submit', class: 'button primary' }, 'Sign in');
-  const form = h('form', { method: 'dialog' },
-    h('h2', { id: 'sign-in-title' }, 'Sign in to the tracker'),
+  const providers = h('div', { class: 'sign-in-providers' });
+  const intro = h('p', { class: 'muted small' }, 'Sign in with your work account. Writes are made as you.');
+  const paste = h('div', {},
     h('label', { for: 'tracker-token', class: 'field-label' }, 'Person token'),
     input,
     h('p', { id: 'tracker-token-help', class: 'muted small' },
       'Your own token from the tracker. Writes are made as you, with what the token allows. The page keeps it in this tab only and sends it only to its own /v1 routes.'),
     error,
-    h('div', { class: 'dialog-actions' },
-      h('span', { class: 'spacer' }),
-      h('button', { type: 'button', class: 'button ghost', onclick: () => m.close() }, 'Cancel'),
-      go),
   );
+  const advanced = h('details', { class: 'sign-in-other' }, h('summary', {}, 'Advanced: paste a person token'));
+  const actions = h('div', { class: 'dialog-actions' },
+    h('span', { class: 'spacer' }),
+    h('button', { type: 'button', class: 'button ghost', onclick: () => m.close() }, 'Cancel'),
+    go);
+  const form = h('form', { method: 'dialog' }, h('h2', { id: 'sign-in-title' }, 'Sign in to the tracker'), intro, providers, paste, actions);
   m.body.append(form);
   let busy = false;
   form.addEventListener('submit', async (e) => {
@@ -121,8 +135,22 @@ export function signInDialog(check: (token: string) => Promise<string | null>) {
     open() {
       error.textContent = '';
       input.removeAttribute('aria-invalid');
+      const o = offer();
+      providers.replaceChildren(...(o?.providers ?? []).map((p) => h('a', { class: 'button primary', href: p.href }, `Sign in with ${p.label}`)));
+      intro.hidden = !o;
+      // Single sign-on puts the paste behind Advanced, or leaves it out when the tracker does not allow it.
+      if (!o) form.insertBefore(paste, actions);
+      else {
+        advanced.append(paste);
+        form.insertBefore(advanced, actions);
+      }
+      advanced.hidden = !o || !o.paste;
+      paste.hidden = !!o && !o.paste;
+      go.hidden = !!o && !o.paste;
+      if (!o) advanced.remove();
       m.open();
-      input.focus();
+      const first = providers.querySelector('a');
+      (first ?? input).focus();
     },
   };
 }

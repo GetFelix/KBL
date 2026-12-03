@@ -19,6 +19,12 @@ data:
         # The tracker answers a work_next that waits, so give it room.
         proxy_read_timeout 60s;
       }
+
+      # The tracker's issuer metadata and keys, at the public URL sign-in
+      # names as the issuer.
+      location /.well-known/ {
+        proxy_pass http://{{ include "kbl.fullname" . }}-tracker:{{ .Values.tracker.service.port }};
+      }
     }
 ---
 apiVersion: apps/v1

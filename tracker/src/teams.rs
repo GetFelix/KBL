@@ -17,6 +17,7 @@ use kbl_core::work_fold::Worker;
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::JoinSet;
 
+use crate::auth::SignIn;
 use crate::config::{Caller, Tokens};
 use crate::felix::Broker;
 use crate::org::{Org, OrgUnavailable};
@@ -125,6 +126,8 @@ pub(crate) struct Teams<B> {
     starting: Mutex<()>,
     added: mpsc::UnboundedSender<Arc<Team<B>>>,
     added_rx: Mutex<Option<mpsc::UnboundedReceiver<Arc<Team<B>>>>>,
+    /// Sign-in, when configured: its access tokens stand for a person.
+    sign_in: Option<Arc<SignIn>>,
 }
 
 /// A team a token is in, and who it is there.
@@ -173,7 +176,41 @@ impl<B: Broker> Teams<B> {
             starting: Mutex::new(()),
             added,
             added_rx: Mutex::new(Some(added_rx)),
+            sign_in: None,
         })
+    }
+
+    /// Accepts sign-in's access tokens wherever a person token is accepted.
+    pub(crate) fn with_sign_in(mut self, sign_in: Arc<SignIn>) -> Self {
+        self.sign_in = Some(sign_in);
+        self
+    }
+
+    pub(crate) fn sign_in(&self) -> Option<&Arc<SignIn>> {
+        self.sign_in.as_ref()
+    }
+
+    /// The person a sign-in access token stands for, if it is one.
+    fn signed_in(&self, token: &str) -> Option<Key> {
+        // Static tokens are never three dot-separated parts of a JWT's shape
+        // with a valid signature, so checking costs a signature at most.
+        if token.matches('.').count() != 2 {
+            return None;
+        }
+        self.sign_in.as_ref()?.person(token)
+    }
+
+    /// The person the token file gives `email` to, in any team.
+    pub(crate) fn person_by_email(&self, email: &str) -> Option<Key> {
+        self.all()
+            .iter()
+            .find_map(|t| t.tokens.person_by_email(email))
+            .or_else(|| self.org.as_ref()?.admins.person_by_email(email))
+    }
+
+    /// Whether `person` still has `email` in the token file, in any team.
+    pub(crate) fn still_has(&self, person: &Key, email: &str) -> bool {
+        self.person_by_email(email).as_ref() == Some(person)
     }
 
     fn all(&self) -> Vec<Arc<Team<B>>> {
@@ -195,6 +232,10 @@ impl<B: Broker> Teams<B> {
 
     /// The org admin a token names: a person of the token file.
     pub(crate) fn org_admin(&self, token: &str) -> Option<Key> {
+        if let Some(person) = self.signed_in(token) {
+            let admins = &self.org.as_ref()?.admins;
+            return admins.has_person(&person).then_some(person);
+        }
         match self.org.as_ref()?.admins.who(token)? {
             Caller::Person(p) => Some(p),
             Caller::Agent(_) | Caller::Ingest(_) => None,
@@ -258,6 +299,15 @@ impl<B: Broker> Teams<B> {
     /// token and it cannot answer: it may hold a revoke this tracker missed.
     pub(crate) fn who(&self, token: &str) -> Result<Vec<Found<B>>, OrgUnavailable> {
         let mut found = Vec::new();
+        // A signed-in person is in the teams whose token file names them.
+        if let Some(person) = self.signed_in(token) {
+            for team in self.all() {
+                if team.tokens.has_person(&person) {
+                    found.push((team.clone(), Caller::Person(person.clone())));
+                }
+            }
+            return Ok(found);
+        }
         for team in self.all() {
             if let Some(caller) = team.tokens.who(token) {
                 found.push((team.clone(), caller));

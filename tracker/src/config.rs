@@ -61,6 +61,17 @@ struct File {
     /// Agent name to the `source:owner/repo` targets it may reach outside its own tree.
     #[serde(default)]
     grants: BTreeMap<String, Vec<String>>,
+    /// Person key to the email, or emails, sign-in matches them by
+    /// (docs/design/sign-in.md).
+    #[serde(default)]
+    emails: BTreeMap<String, Emails>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Emails {
+    One(String),
+    Many(Vec<String>),
 }
 
 /// Agent name to the targets (a source and a repo in it) it may file
@@ -100,6 +111,8 @@ pub(crate) struct Tokens {
     people: Vec<(String, Key)>,
     ingest: Vec<(String, Worker)>,
     grants: Grants,
+    /// Lowercased email to person.
+    emails: Vec<(String, Key)>,
 }
 
 impl Tokens {
@@ -181,6 +194,34 @@ impl Tokens {
                 );
             }
         }
+        let mut emails: Vec<(String, Key)> = Vec::new();
+        for (person, list) in file.emails {
+            let key = file
+                .people
+                .0
+                .iter()
+                .map(|(_, p)| p)
+                .find(|p| p.as_str() == person)
+                .with_context(|| format!("emails names {person:?}, who is not a person"))?;
+            let list = match list {
+                Emails::One(e) => vec![e],
+                Emails::Many(l) => l,
+            };
+            for email in list {
+                let email = email.trim().to_ascii_lowercase();
+                anyhow::ensure!(
+                    email
+                        .split_once('@')
+                        .is_some_and(|(l, d)| !l.is_empty() && !d.is_empty()),
+                    "the email {email:?} for {person:?} is not an email"
+                );
+                anyhow::ensure!(
+                    emails.iter().all(|(e, _)| *e != email),
+                    "the email {email:?} is listed for more than one person"
+                );
+                emails.push((email, key.clone()));
+            }
+        }
         let ingest = file
             .ingest
             .0
@@ -195,6 +236,7 @@ impl Tokens {
             people: file.people.0,
             ingest,
             grants,
+            emails,
         })
     }
 
@@ -220,6 +262,7 @@ impl Tokens {
     pub(crate) fn people_only(&self) -> Tokens {
         Tokens {
             people: self.people.clone(),
+            emails: self.emails.clone(),
             ..Tokens::default()
         }
     }
@@ -230,6 +273,15 @@ impl Tokens {
 
     pub(crate) fn has_person(&self, person: &Key) -> bool {
         self.people.iter().any(|(_, p)| p == person)
+    }
+
+    /// The person the token file gives `email` to, ignoring case.
+    pub(crate) fn person_by_email(&self, email: &str) -> Option<Key> {
+        let email = email.to_ascii_lowercase();
+        self.emails
+            .iter()
+            .find(|(e, _)| *e == email)
+            .map(|(_, p)| p.clone())
     }
 
     pub(crate) fn has_agent(&self, name: &str) -> bool {

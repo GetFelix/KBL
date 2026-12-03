@@ -45,6 +45,7 @@ use crate::tracker::{
 };
 
 mod agents;
+mod auth;
 mod exchange;
 pub(crate) mod ingest;
 mod org;
@@ -120,6 +121,17 @@ pub(crate) fn router_with<B: Broker>(
         )
         .route("/v1/org/records", post(org::org_record::<B>))
         .route("/v1/work/workers/exchange", post(worker_exchange::<B>))
+        .route("/v1/auth/providers", get(auth::providers::<B>))
+        .route("/v1/auth/login/{provider}", get(auth::login::<B>))
+        .route("/v1/auth/callback/{provider}", get(auth::callback::<B>))
+        .route("/v1/auth/refresh", post(auth::refresh::<B>))
+        .route("/v1/auth/logout", post(auth::logout::<B>))
+        .route("/v1/auth/agent-token", post(auth::agent_token::<B>))
+        .route(
+            "/.well-known/openid-configuration",
+            get(auth::discovery::<B>),
+        )
+        .route("/.well-known/jwks.json", get(auth::jwks::<B>))
         .route_layer(from_fn_with_state(app.clone(), observe::<B>))
         .route(
             "/v1/teams/{team}/{*rest}",
