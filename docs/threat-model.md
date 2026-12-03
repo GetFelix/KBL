@@ -137,7 +137,8 @@ reads (`ingest/src/ado.rs#project_of`). Work item text is untrusted like
 GitHub's and is never put into a query or an address: queries are built from the
 configured project, a date that is checked, and ids; a saved query is named by the
 configuration and its path may not climb out of the queries tree
-(`ingest/src/ado.rs#wiql_date`, `ingest/src/config.rs#check_ado`). Text written to a
+(`ingest/src/ado.rs#wiql_date`, `ingest/src/ado.rs#wiql_instant`,
+`ingest/src/config.rs#check_ado`). Text written to a
 work item is HTML-escaped (`ingest/src/ado.rs#html_escape`). A work item whose
 area path maps to no repository is imported but stays in Needs you
 (`ingest/src/sync.rs#park_unmapped`). A bad personal access token is answered

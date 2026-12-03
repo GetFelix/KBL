@@ -206,7 +206,10 @@
   "self.project_name(&id.repo)"
  ],
  "ingest/src/ado.rs#wiql_date": [
-  "(shaped && head.bytes().filter(u8::is_ascii_digit).count() == 14).then(|| format!(\"{head}Z\"))"
+  "wiql_instant(updated).map(|instant| format!(\"{}Z\", &instant[..19]))"
+ ],
+ "ingest/src/ado.rs#wiql_instant": [
+  "if !shaped || head.bytes().filter(u8::is_ascii_digit).count() != 14 {"
  ],
  "ingest/src/ado.rs#write_back": [
   "return Err(anyhow!(\"no rule asks for a write to Azure DevOps\").into());"

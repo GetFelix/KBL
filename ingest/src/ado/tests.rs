@@ -248,11 +248,39 @@ async fn fields_map_and_a_tag_selects_the_item() {
     );
     assert_eq!(
         changes.cursors["contoso/Platform"].issues_since.as_deref(),
-        Some("2026-11-10T12:00:05.123Z")
+        Some("2026-11-10T12:00:05.1230000Z")
     );
     // The tag filter is the rule's own, run here, so no rule scopes are set.
     assert!(a.scopes.is_empty());
     assert!(config(json!({})).rules[0].matches(a));
+}
+
+#[tokio::test]
+async fn fractional_seconds_advance_the_cursor_in_chronological_order() {
+    let org = listing(
+        vec![
+            raw(12, |v| {
+                v["fields"]["System.ChangedDate"] = json!("2026-11-10T12:00:05.12Z")
+            }),
+            raw(13, |v| {
+                v["fields"]["System.ChangedDate"] = json!("2026-11-10T12:00:05.123Z")
+            }),
+        ],
+        vec![],
+    );
+    let changes = ado(&org).changed(&repos(), &none()).await.unwrap();
+    assert_eq!(
+        changes
+            .issues
+            .iter()
+            .map(|i| i.id.number)
+            .collect::<Vec<_>>(),
+        [12, 13]
+    );
+    assert_eq!(
+        changes.cursors["contoso/Platform"].issues_since.as_deref(),
+        Some("2026-11-10T12:00:05.1230000Z")
+    );
 }
 
 #[tokio::test]
@@ -1209,7 +1237,17 @@ async fn a_transient_400_on_a_state_change_is_retried_not_dropped() {
 /// resume after the last id, not read the first five again.
 #[tokio::test]
 async fn a_tie_wider_than_the_cap_pages_by_id() {
-    let items: Vec<Value> = (1..=8).map(|i| raw(i, |_| {})).collect();
+    let items: Vec<Value> = (1..=8)
+        .map(|i| {
+            raw(i, |v| {
+                v["fields"]["System.ChangedDate"] = json!(if i % 2 == 0 {
+                    "2026-11-10T12:00:05.120Z"
+                } else {
+                    "2026-11-10T12:00:05.12Z"
+                })
+            })
+        })
+        .collect();
     let org = Org::new(move |req| {
         let p = path(req);
         if p.ends_with("/_apis/wit/wiql") {
