@@ -485,28 +485,32 @@ fn is_guid(s: &str) -> bool {
         })
 }
 
-/// `2026-11-10T12:00:05.123Z` as a WIQL date literal, once its shape is
-/// checked: a cursor is saved state, and WIQL has no way to bind a value.
-fn wiql_date(updated: &str) -> Option<String> {
+/// An Azure DevOps timestamp with a fixed-width fraction, so lexical ordering
+/// matches chronological ordering (`.12Z` and `.120Z` are the same instant).
+fn wiql_instant(updated: &str) -> Option<String> {
     let head = updated.get(..19)?;
     let b = head.as_bytes();
     let shaped = b[4] == b'-' && b[7] == b'-' && b[10] == b'T' && b[13] == b':' && b[16] == b':';
-    (shaped && head.bytes().filter(u8::is_ascii_digit).count() == 14).then(|| format!("{head}Z"))
+    if !shaped || head.bytes().filter(u8::is_ascii_digit).count() != 14 {
+        return None;
+    }
+    let fraction = updated.get(19..)?.strip_suffix('Z')?;
+    let fraction = if fraction.is_empty() {
+        "0000000"
+    } else {
+        let digits = fraction.strip_prefix('.')?;
+        if digits.is_empty() || digits.len() > 7 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        return Some(format!("{head}.{digits:0<7}Z"));
+    };
+    Some(format!("{head}.{fraction}Z"))
 }
 
-/// Like `wiql_date`, but keeps the fraction, for an equality on one instant.
-fn wiql_instant(updated: &str) -> String {
-    let head = updated.get(..19).unwrap_or_default();
-    let frac: String = updated
-        .get(19..)
-        .and_then(|r| r.strip_prefix('.'))
-        .map(|r| r.chars().take_while(char::is_ascii_digit).collect())
-        .unwrap_or_default();
-    if frac.is_empty() {
-        format!("{head}Z")
-    } else {
-        format!("{head}.{frac}Z")
-    }
+/// `2026-11-10T12:00:05Z` as a WIQL date literal, once its shape is
+/// checked: a cursor is saved state, and WIQL has no way to bind a value.
+fn wiql_date(updated: &str) -> Option<String> {
+    wiql_instant(updated).map(|instant| format!("{}Z", &instant[..19]))
 }
 
 /// A string literal in WIQL: single quotes, doubled inside.
@@ -598,11 +602,12 @@ impl<T: Transport> Source for Ado<T> {
             let cursor = cursors.get(repo).cloned().unwrap_or_default();
             // The first poll reads open items only; later ones read every
             // change, which includes a close.
-            let when = match cursor.issues_since.as_deref().and_then(wiql_date) {
+            let instant = cursor.issues_since.as_deref().and_then(wiql_instant);
+            let when = match instant.as_deref().and_then(wiql_date) {
                 // A listing that hit its cap inside one instant resumes after
                 // the last id seen there, or the same items would come back.
                 Some(_) if cursor.issues_after_id.is_some() => {
-                    let t = quote(&wiql_instant(cursor.issues_since.as_deref().unwrap_or("")));
+                    let t = quote(instant.as_deref().unwrap_or_default());
                     let id = cursor.issues_after_id.unwrap_or_default();
                     format!(
                         "([System.ChangedDate] > {t} OR \
@@ -657,12 +662,15 @@ impl<T: Transport> Source for Ado<T> {
                     issue.filter(|i| i.id.repo == *repo)
                 })
                 .collect();
-            issues.sort_by(|a, b| (&a.updated_at, a.id.number).cmp(&(&b.updated_at, b.id.number)));
+            issues.sort_by(|a, b| {
+                (wiql_instant(&a.updated_at), a.id.number)
+                    .cmp(&(wiql_instant(&b.updated_at), b.id.number))
+            });
             let capped = ids.len() >= LIST_CAP;
-            let mut newest = cursor.issues_since.clone();
+            let mut newest = instant;
             let seen: Vec<(String, u64)> = issues
                 .iter()
-                .map(|i| (i.updated_at.clone(), i.id.number))
+                .filter_map(|i| Some((wiql_instant(&i.updated_at)?, i.id.number)))
                 .collect();
             for mut issue in issues {
                 issue.scopes = picked
@@ -670,8 +678,10 @@ impl<T: Transport> Source for Ado<T> {
                     .filter(|(_, ids)| ids.contains(&issue.id.number))
                     .map(|(name, _)| name.clone())
                     .collect();
-                if newest.as_ref().is_none_or(|n| issue.updated_at > *n) {
-                    newest = Some(issue.updated_at.clone());
+                if let Some(at) = wiql_instant(&issue.updated_at)
+                    && newest.as_ref().is_none_or(|n| at > *n)
+                {
+                    newest = Some(at);
                 }
                 // Comments are read only for an item some rule may take, since
                 // there is no listing of a project's comments.
@@ -690,11 +700,9 @@ impl<T: Transport> Source for Ado<T> {
                 seen.iter()
                     .filter(|(t, _)| Some(t) == newest.as_ref())
                     .map(|(_, n)| *n)
-                    .chain(
-                        cursor
-                            .issues_after_id
-                            .filter(|_| newest == cursor.issues_since),
-                    )
+                    .chain(cursor.issues_after_id.filter(|_| {
+                        cursor.issues_since.as_deref().and_then(wiql_instant) == newest
+                    }))
                     .max()
                     // Nothing in the page parsed or was new: step past what
                     // it listed rather than read it again.
