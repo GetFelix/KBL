@@ -131,9 +131,14 @@ export function decodeView(search: string): ViewSpec {
 export function encodeView(search: string, v: ViewSpec): string {
   const q = new URLSearchParams(search);
   const set = (k: string, value: string | undefined) => (value ? q.set(k, value) : q.delete(k));
+  // Home reads no list parameters, so it is always the bare address; the list's filters stay in memory for All work.
+  if (v.view === 'home') {
+    for (const k of [PARAMS.view, PARAMS.layout, PARAMS.query, PARAMS.group, ...FACETS.map(([f]) => f)]) q.delete(k);
+    return q.toString();
+  }
   const group = isGroupBy(v.group) && v.group !== defaultGroup(v.view) ? v.group : undefined;
   const asks = v.layout === 'board' || !!v.query || !!group || activeCount(v.filters) > 0;
-  set(PARAMS.view, v.view === 'all' ? (asks ? undefined : 'all') : v.view === 'home' && !asks ? undefined : v.view);
+  set(PARAMS.view, v.view === 'all' ? (asks ? undefined : 'all') : v.view);
   set(PARAMS.layout, v.layout === 'board' ? 'board' : undefined);
   set(PARAMS.query, v.query);
   // The default for the view is left out, so a plain view has a plain address.

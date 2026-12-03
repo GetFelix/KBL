@@ -53,7 +53,7 @@ test('the view round-trips through the address and keeps other parameters', () =
   assert.equal(encodeView('view=blocked&layout=board&q=x&tier=1', { view: 'home', layout: 'list', query: '', filters: {} }), '', 'defaults leave nothing behind');
   assert.equal(encodeView('', { view: 'all', layout: 'list', query: '', filters: {} }), 'view=all', 'plain All work names itself, since bare is Home');
   assert.equal(encodeView('', { view: 'all', layout: 'list', query: '', filters: { stage: 'ready' } }), 'stage=ready', 'a filter already says All work');
-  assert.equal(encodeView('', { view: 'home', layout: 'board', query: '', filters: {} }), 'view=home&layout=board', 'Home names itself when the address asks the list for something');
+  assert.equal(encodeView('', { view: 'home', layout: 'board', query: '', filters: { stage: 'in_review' } }), '', 'Home reads no list parameters, so it is always the bare address');
   assert.equal(decodeView('').view, 'home');
   assert.equal(decodeView('view=home&layout=board').view, 'home');
   assert.equal(decodeView('layout=grid').layout, 'list');

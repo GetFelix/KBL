@@ -484,7 +484,10 @@ button.home-more { background: none; border: 0; padding: 0; font: inherit; font-
 .fleet-line { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-3); align-items: start; padding: var(--space-3) 0; border-bottom: 1px solid var(--line); }
 .fleet-line:last-child { border-bottom: 0; }
 .fleet-line p { margin: 0; }
-.fleet-hold { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fleet-hold { display: flex; min-width: 0; white-space: nowrap; }
+/* The link itself is clipped, so its box ends inside the column and never reaches under Steer. */
+.fleet-hold .home-link { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fleet-hold .muted { flex: none; }
 .fleet-beat { margin-top: 2px; }
 .fleet-actions { display: flex; gap: var(--space-1); }
 .live-dot { width: 10px; height: 10px; margin-top: 5px; border-radius: 50%; background: var(--muted); position: relative; }
