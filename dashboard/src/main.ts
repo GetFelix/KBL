@@ -7,7 +7,7 @@ import './ui/tokens.css';
 import './ui/app.css';
 import init, { Folder } from './wasm/kbl_wasm.js';
 import { trackWaiting } from './inbox.ts';
-import { blocked, items, questionText, reviewLoad, type Fold, type ItemRow } from './fold.ts';
+import { blocked, items, mains, questionText, reviewLoad, type Fold, type ItemRow } from './fold.ts';
 import { overlapNotes } from './overlap.ts';
 import { activities, type Activities } from './activity.ts';
 import { handoffs } from './handoff.ts';
@@ -673,6 +673,7 @@ async function main() {
     spendJson: () => fold.spend_json(),
     metricsJson: (nowMs, days) => fold.metrics_json(nowMs, days),
     workersJson: () => fold.workers_json(),
+    mainsJson: () => fold.mains_json(),
   };
   readSpend = () => spend(sink);
   readWorkers = () => ({ rows: workers(sink), items: items(sink) });
@@ -680,7 +681,7 @@ async function main() {
   readActivity = () => openActivity(sink);
   const snapshot = () => {
     const rows = items(sink);
-    return { type: 'items' as const, items: rows, blocked: blocked(sink), overlaps: overlapNotes(sink), stories: stories(sink), handoffs: handoffs(sink), reviewLoad: reviewLoad(sink), questions: new Map(questions), waiting: trackWaiting(store.get().waiting, rows, sink.at()), activity: openActivity(sink) };
+    return { type: 'items' as const, items: rows, blocked: blocked(sink), overlaps: overlapNotes(sink), stories: stories(sink), handoffs: handoffs(sink), reviewLoad: reviewLoad(sink), mains: mains(sink), questions: new Map(questions), waiting: trackWaiting(store.get().waiting, rows, sink.at()), activity: openActivity(sink) };
   };
   // Redraw once per frame however many records arrive.
   let queued = false;

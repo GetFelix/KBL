@@ -119,6 +119,18 @@ pub(super) fn text_of(record: &WorkRecord) -> Option<Content> {
         } => Some(Content::Text(format!(
             "{check} failed on {head}: {url}\n\n{log}"
         ))),
+        WorkRecord::MainStatus {
+            repo,
+            head,
+            check: Some(check),
+            url,
+            log,
+            ..
+        } => Some(Content::Text(format!(
+            "{check} failed on {head} of {repo}: {}\n\n{}",
+            url.as_deref().unwrap_or_default(),
+            log.as_deref().unwrap_or_default()
+        ))),
         _ => None,
     }
 }

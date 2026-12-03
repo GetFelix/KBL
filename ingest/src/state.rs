@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kbl_core::names::{ItemId, Key};
+use kbl_core::work::MainState;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -115,6 +116,18 @@ pub(crate) struct State {
     /// `source:id` for a foreign root), until the re-run settles.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) reruns: BTreeMap<String, Rerun>,
+    /// Each followed repo's default branch as ingest last recorded it, so a
+    /// `main_status` is written only when it turns, and a settled head is
+    /// not read again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) mains: BTreeMap<String, MainSeen>,
+}
+
+/// A default branch's last recorded state and the head it was read on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct MainSeen {
+    pub(crate) head: String,
+    pub(crate) state: MainState,
 }
 
 /// One flake re-run in progress, or already spent for this commit.

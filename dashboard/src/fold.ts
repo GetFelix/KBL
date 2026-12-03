@@ -25,6 +25,8 @@ export interface Fold {
   metricsJson(nowMs: number, days: number): string;
   /** Every delegated worker, stopped ones included, with the item each holds. */
   workersJson(): string;
+  /** Each followed repo's default branch, red or green, with the merges since it was last green. */
+  mainsJson(): string;
 }
 
 export interface CheckTry {
@@ -219,6 +221,37 @@ export function waitsOn(row: BlockedRow): string {
 export interface ReviewLoad {
   load: number;
   inReview: number;
+}
+
+/** A followed repo's default branch, from the fold's `mains_json()`. */
+export interface MainRow {
+  source: string;
+  repo: string;
+  state: 'green' | 'red';
+  head: string;
+  check?: string;
+  url?: string;
+  /** Roots merged since the branch was last green; `while_red` marks one merged while it was red. */
+  merged?: { item: string; pr: string; at: number; while_red?: boolean }[];
+  /** The `fix_main` item the red opened. */
+  fix?: string;
+}
+
+export function mains(fold: Pick<Fold, 'mainsJson'>): MainRow[] {
+  return JSON.parse(fold.mainsJson()) as MainRow[];
+}
+
+/** The header line for red default branches, or null while every one is green. */
+export function mainLine(rows: readonly MainRow[]): string | null {
+  const red = rows.filter((m) => m.state === 'red');
+  if (red.length === 0) return null;
+  return red
+    .map((m) => {
+      const late = (m.merged ?? []).filter((x) => x.while_red).length;
+      const merged = late === 0 ? '' : `, ${late} merged since`;
+      return `main red on ${m.repo}${m.check ? ` (${m.check})` : ''}${merged}`;
+    })
+    .join('; ');
 }
 
 export function reviewLoad(fold: Pick<Fold, 'reviewLoadJson'>): ReviewLoad {

@@ -5,6 +5,7 @@ import { decodeView, encodeView, sameView, summary, type SavedView, type ViewSpe
 import { INBOX_KINDS, inboxFor, kindCounts, type InboxKind } from '../inbox.ts';
 import { scopeCounts } from '../list.ts';
 import { reviewFull, toAddress, type View, type ViewState } from '../state.ts';
+import { mainLine } from '../fold.ts';
 import { boardView } from './board-view.ts';
 import { h, kbd } from './dom.ts';
 import { filterBar, type FilterHandlers } from './filter-bar.ts';
@@ -69,6 +70,9 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
   const status = statusBar();
   const full = h('p', { class: 'review-full', role: 'status', 'aria-live': 'polite' });
   full.hidden = true;
+  // A red default branch, said once when it turns red.
+  const red = h('p', { class: 'review-full main-red', role: 'status', 'aria-live': 'polite' });
+  red.hidden = true;
   const search = h('input', {
     id: 'search',
     type: 'search',
@@ -162,6 +166,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
       menu,
       heading,
       h('label', { class: 'search' }, search, kbd(displayChord(chordFor('search'), mac))),
+      red,
       full,
       status.el,
     ),
@@ -282,6 +287,9 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
       const line = s.tracker.kind === 'signed-in' ? reviewFull(s.reviewLoad, s.tracker.reviewLimit) : null;
       full.hidden = !line;
       if (line && full.textContent !== `▲${line}`) full.replaceChildren(h('span', { class: 'status-icon', 'aria-hidden': 'true' }, '▲'), line);
+      const redLine = mainLine(s.mains ?? []);
+      red.hidden = !redLine;
+      if (redLine && red.textContent !== `■${redLine}`) red.replaceChildren(h('span', { class: 'status-icon', 'aria-hidden': 'true' }, '■'), redLine);
       list.render(s);
       panel.render(s);
     },

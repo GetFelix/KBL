@@ -1,7 +1,7 @@
 // The page's view state and a small store. Views read a snapshot and send actions;
 // only main.ts talks to the gateway. The view, item and search are kept in the address so
 // a link opens the same view for someone else.
-import type { BlockedRow, ItemRow, ReviewLoad } from './fold.ts';
+import type { BlockedRow, ItemRow, MainRow, ReviewLoad } from './fold.ts';
 import { defaultGroup } from './group-by.ts';
 import { selectionFor, settleSelection, visible } from './list.ts';
 import { decodeView, encodeView, type Facet, type Filters, type Layout, type SavedView, setFilter, type View } from './views.ts';
@@ -62,6 +62,8 @@ export interface ViewState {
   handoffs?: Handoffs;
   /** The tracker's review load, from the same fold as `items`. */
   reviewLoad: ReviewLoad;
+  /** Each followed repo's default branch, from the same fold as `items`. */
+  mains?: MainRow[];
   /** What happened on the open item and its children, from the same fold as `items`. */
   activity?: Activities;
   view: View;
@@ -99,7 +101,7 @@ export type Density = 'comfortable' | 'compact';
 
 export type Action =
   | { type: 'connection'; connection: Connection }
-  | { type: 'items'; items: ItemRow[]; blocked: BlockedRow[]; overlaps: Overlaps; stories?: Stories; handoffs?: Handoffs; reviewLoad?: ReviewLoad; questions?: ReadonlyMap<number, string>; waiting?: ReadonlyMap<string, Waiting>; activity?: Activities }
+  | { type: 'items'; items: ItemRow[]; blocked: BlockedRow[]; overlaps: Overlaps; stories?: Stories; handoffs?: Handoffs; reviewLoad?: ReviewLoad; mains?: MainRow[]; questions?: ReadonlyMap<number, string>; waiting?: ReadonlyMap<string, Waiting>; activity?: Activities }
   | { type: 'kind'; kind: InboxKind | null }
   /** What happened on the open item, read when it opens or the log moves. */
   | { type: 'activity'; activity: Activities }
@@ -148,6 +150,7 @@ export function reduce(s: ViewState, a: Action): ViewState {
         stories: a.stories ?? s.stories,
         handoffs: a.handoffs ?? s.handoffs,
         reviewLoad: a.reviewLoad ?? s.reviewLoad,
+        mains: a.mains ?? s.mains,
         questions: a.questions ?? s.questions,
         activity: a.activity ?? s.activity,
         waiting: a.waiting ?? s.waiting,

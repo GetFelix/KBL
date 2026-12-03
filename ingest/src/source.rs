@@ -7,7 +7,7 @@ use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 
-use kbl_core::work::PrSnapshot;
+use kbl_core::work::{FailedCheck, PrChecks, PrSnapshot};
 use serde::{Deserialize, Serialize};
 
 /// An issue in an upstream tracker: `GetFelix/felix#812` on GitHub.
@@ -152,6 +152,18 @@ pub(crate) struct Failure {
     pub(crate) output: String,
     /// The head commit the checks ran on.
     pub(crate) head: String,
+}
+
+/// The checks on a repo's default branch head, as upstream reports them now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MainRun {
+    /// The head commit the checks ran on.
+    pub(crate) head: String,
+    pub(crate) checks: PrChecks,
+    /// The first failing check by name, when `checks` is red.
+    pub(crate) failing: Option<FailedCheck>,
+    /// The failing check's own output, read when its job log cannot be.
+    pub(crate) output: String,
 }
 
 /// A published release.
@@ -347,6 +359,19 @@ pub(crate) trait Source: Send + Sync {
         max: usize,
     ) -> impl Future<Output = Result<Option<String>, SourceError>> + Send {
         let _ = (repo, url, max);
+        async { Ok(None) }
+    }
+
+    /// The checks on `repo`'s default branch head, counting only the checks
+    /// that branch requires when its protection can be read. None when the
+    /// source cannot tell, follows no default branch, or the head is still
+    /// `settled`, a commit whose checks were already read to green or red.
+    fn main_run(
+        &self,
+        repo: &str,
+        settled: Option<&str>,
+    ) -> impl Future<Output = Result<Option<MainRun>, SourceError>> + Send {
+        let _ = (repo, settled);
         async { Ok(None) }
     }
 

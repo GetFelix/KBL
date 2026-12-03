@@ -17,7 +17,8 @@ use anyhow::Context;
 use kbl_core::content::Content;
 use kbl_core::names::{ItemId, Key};
 use kbl_core::work::{
-    Actor, CloseWhy, MAX_CHECK_LOG, MAX_HEAD, PrChecks, PrPhase, PrSnapshot, WorkKind, WorkRecord,
+    Actor, CloseWhy, MAX_CHECK_LOG, MAX_HEAD, MainState, PrChecks, PrPhase, PrSnapshot, WorkKind,
+    WorkRecord,
 };
 use sha2::{Digest, Sha256};
 use tracing::Instrument as _;
@@ -204,6 +205,8 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         if self.source.reads_pull_requests() {
             self.pull_requests(p).await?;
             self.foreign_pull_requests(p).await?;
+            // After the merges above, so the tracker counts them as suspects.
+            self.mains(p).await?;
         }
         let (keys, reconciled) = self.reconcile_keys(p, reconcile);
         if !keys.is_empty() {
@@ -263,6 +266,88 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             })
             .await?;
             p.state.stalled.remove(&repo);
+        }
+        Ok(())
+    }
+
+    /// Records each repo's default branch when it turns red or green. A red
+    /// carries the failing check and the end of its log.
+    async fn mains(&self, p: &mut Poll) -> Result<(), SourceError> {
+        let source = self.source.name().to_owned();
+        for repo in &self.settings.repos {
+            if p.state.stalled.contains_key(repo) {
+                continue;
+            }
+            let seen = p.state.mains.get(repo);
+            let Some(run) = self
+                .source
+                .main_run(repo, seen.map(|m| m.head.as_str()))
+                .await?
+            else {
+                continue;
+            };
+            let state = match run.checks {
+                PrChecks::Green => MainState::Green,
+                PrChecks::Red => MainState::Red,
+                // Nothing to judge yet; read the head again next poll.
+                PrChecks::Pending | PrChecks::NoChecks => continue,
+            };
+            if seen.is_some_and(|m| m.state == state) {
+                p.state.mains.insert(
+                    repo.clone(),
+                    crate::state::MainSeen {
+                        head: run.head,
+                        state,
+                    },
+                );
+                continue;
+            }
+            let record = match (&state, &run.failing) {
+                (MainState::Red, Some(f)) => {
+                    let log = self.source.check_log(repo, &f.url, MAX_CHECK_LOG).await?;
+                    let log = log.unwrap_or_else(|| tail(&run.output, MAX_CHECK_LOG));
+                    WorkRecord::MainStatus {
+                        source: source.clone(),
+                        repo: repo.clone(),
+                        head: run.head.clone(),
+                        state,
+                        check: Some(f.name.clone()),
+                        url: (!f.url.is_empty()).then(|| f.url.clone()),
+                        log: (!log.is_empty()).then_some(log),
+                    }
+                }
+                (MainState::Red, None) => continue,
+                (MainState::Green, _) => WorkRecord::MainStatus {
+                    source: source.clone(),
+                    repo: repo.clone(),
+                    head: run.head.clone(),
+                    state,
+                    check: None,
+                    url: None,
+                    log: None,
+                },
+            };
+            match self.tracker.append(&record).await? {
+                Appended::Written => {}
+                Appended::Refused(why) if why == "duplicate" || why == "no_change" => {}
+                // Only `format` can pass later, after the raise; any other
+                // refusal is remembered, or each poll would write it again.
+                Appended::Refused(why) => {
+                    eprintln!(
+                        "kbl-ingest: the state of {repo}'s default branch was refused: {why}"
+                    );
+                    if why == "format" {
+                        continue;
+                    }
+                }
+            }
+            p.state.mains.insert(
+                repo.clone(),
+                crate::state::MainSeen {
+                    head: run.head,
+                    state,
+                },
+            );
         }
         Ok(())
     }
