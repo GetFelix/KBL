@@ -13,7 +13,9 @@ use super::Ingest;
 use super::Poll;
 use crate::github::cut_bytes;
 use crate::source::{Comment, Decided, IssueRef, Source as Upstream, SourceError, Thread};
-use crate::tracker_api::{Appended, FeatureQuery, Tracker, UpFeature, UpWriteBack};
+use crate::tracker_api::{
+    Appended, DecideRelay, FeatureQuery, ProofRelay, Tracker, UpFeature, UpWriteBack,
+};
 
 /// Features read in one poll. The tracker pages them from where the last poll
 /// stopped and wraps, so every open feature is read within ceil(n / this) polls.
@@ -24,6 +26,12 @@ pub(super) const NEW_PER_FEATURE: usize = 5;
 pub(super) const NEW_PER_REPO: usize = 20;
 /// New proposals a poll makes in all.
 const NEW_PER_POLL: usize = 100;
+/// Comment commands (`/decide`, a login code) relayed for one feature in one
+/// poll, and in all. A command that wrote nothing is not sent again.
+const COMMANDS_PER_FEATURE: usize = 5;
+const COMMANDS_PER_POLL: usize = 20;
+/// Comments remembered as relayed with no effect, before the set starts over.
+const MAX_RELAYED: usize = 2000;
 /// Ruling comments one feature gets in one poll.
 const WRITEBACKS_PER_FEATURE: usize = 3;
 /// Ruling comments one repo gets in one poll, so one busy repo cannot spend
@@ -46,6 +54,7 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
     /// proposals. A feature whose read fails is left for the next poll; only a
     /// rate limit or a closed fence ends the pass.
     pub(super) async fn features(&self, p: &mut Poll) -> Result<(), SourceError> {
+        self.relays.store(0, std::sync::atomic::Ordering::Relaxed);
         // Once per poll, whether or not a feature is visited, so a wait is
         // counted in polls.
         for t in p.state.decisions.values_mut() {
@@ -175,6 +184,7 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             .min(NEW_PER_FEATURE)
             .min(MAX_OPEN_UPSTREAM_PROPOSALS.saturating_sub(open));
         let mut made = 0;
+        self.relay_commands(f, &thread).await?;
         for c in &thread.comments {
             if left == 0 {
                 break;
@@ -186,6 +196,8 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             if known.contains(c.id.to_string().as_str())
                 || self.own.contains(&c.author.to_ascii_lowercase())
                 || c.body.trim().is_empty()
+                // A command acts as a command, never as a proposal's text.
+                || command_of(&c.body).is_some()
             {
                 continue;
             }
@@ -202,6 +214,89 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             }
         }
         Ok(made)
+    }
+
+    /// Relays the commands in a feature's issue thread: a `/decide` comment
+    /// and a comment with a login challenge's code. Ingest sends only what the
+    /// comment says about itself (its author, its time, whether it was edited)
+    /// and the tracker decides everything else. At most
+    /// [`COMMANDS_PER_FEATURE`] a feature, [`COMMANDS_PER_POLL`] in all.
+    async fn relay_commands(&self, f: &UpFeature, thread: &Thread) -> Result<(), SourceError> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let handled: HashSet<&str> = f.decided.iter().map(String::as_str).collect();
+        let mut left = COMMANDS_PER_FEATURE;
+        for c in &thread.comments {
+            let id = c.id.to_string();
+            let login = c.author.to_ascii_lowercase();
+            if left == 0 || self.relays.load(Relaxed) >= COMMANDS_PER_POLL {
+                break;
+            }
+            // Our own comments are never commands, and a settled one is not sent again.
+            if self.own.contains(&login) || handled.contains(id.as_str()) {
+                continue;
+            }
+            let Some(command) = command_of(&c.body) else {
+                continue;
+            };
+            // A source that does not say when a comment was written relays none.
+            let Some(created_at) = thread.created.get(&c.id) else {
+                continue;
+            };
+            let Some(created_ms) = crate::github::parse_utc_ms(created_at) else {
+                continue;
+            };
+            let edited = c.updated_at != *created_at;
+            match command {
+                Command::Decide { proposal, digest } => {
+                    if self.relayed.lock().expect("relayed lock").contains(&id) {
+                        continue;
+                    }
+                    left -= 1;
+                    self.relays.fetch_add(1, Relaxed);
+                    let relay = DecideRelay {
+                        feature: f.item.clone(),
+                        comment: id.clone(),
+                        login,
+                        proposal,
+                        digest,
+                        created_ms,
+                        edited,
+                    };
+                    let done = self.tracker.decide(&relay).await?;
+                    // Nothing was written for these: the room for notes is used
+                    // up, the feature is closed, or the tracker would not take it.
+                    if matches!(
+                        done.outcome.as_str(),
+                        "full" | "closed" | "error" | "unsupported"
+                    ) {
+                        let mut seen = self.relayed.lock().expect("relayed lock");
+                        if seen.len() >= MAX_RELAYED {
+                            seen.clear();
+                        }
+                        seen.insert(id);
+                    }
+                }
+                Command::Link { code } => {
+                    // Only a login that started a challenge: any other comment
+                    // would cost a request for nothing.
+                    if !f.pending_logins.contains(&login) {
+                        continue;
+                    }
+                    left -= 1;
+                    self.relays.fetch_add(1, Relaxed);
+                    let relay = ProofRelay {
+                        source: f.source.clone(),
+                        login,
+                        code,
+                        comment: id,
+                        created_ms,
+                        edited,
+                    };
+                    self.tracker.prove_login(&relay).await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Tells the feature's issue about each queued ruling, at most `room`
@@ -336,6 +431,43 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                 Sent::Refused
             }
         })
+    }
+}
+
+/// A command a comment's first line carries.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Command {
+    /// `/decide <proposal> <digest>`. A line that is not that shape still counts as a
+    /// command, with no proposal and no digest, so the person sees why it did nothing.
+    Decide { proposal: u32, digest: String },
+    /// `/kbl-link <code>`: the proof of an upstream login.
+    Link { code: String },
+}
+
+/// The command a comment starts with. Only the first line is read, so quoted
+/// text, code blocks and later lines never act.
+pub(super) fn command_of(body: &str) -> Option<Command> {
+    let line = body.trim_start().lines().next()?.trim();
+    let mut words = line.split_whitespace();
+    match words.next()? {
+        "/decide" => {
+            let args: Vec<&str> = words.collect();
+            let parsed = match args.as_slice() {
+                [p, d] if p.len() <= 6 && p.bytes().all(|b| b.is_ascii_digit()) => {
+                    p.parse::<u32>().ok().map(|p| (p, d.to_ascii_lowercase()))
+                }
+                _ => None,
+            }
+            .filter(|(_, d)| d.len() <= 64 && d.bytes().all(|b| b.is_ascii_hexdigit()));
+            let (proposal, digest) = parsed.unwrap_or((0, String::new()));
+            Some(Command::Decide { proposal, digest })
+        }
+        "/kbl-link" => {
+            let code = words.next()?;
+            let plain = code.len() <= 64 && code.bytes().all(|b| b.is_ascii_alphanumeric());
+            (plain && words.next().is_none()).then(|| Command::Link { code: code.into() })
+        }
+        _ => None,
     }
 }
 

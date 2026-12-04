@@ -697,6 +697,9 @@ impl<T: Transport> Source for Github<T> {
                     thread.marked.insert(c.id, Marked { by, url });
                 }
             }
+            if let Some(at) = raw["created_at"].as_str() {
+                thread.created.insert(c.id, at.to_owned());
+            }
             thread.comments.push(c);
         }
         Ok(thread)

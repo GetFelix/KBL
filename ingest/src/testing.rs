@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use crate::github::{Req, Res, Transport};
 use crate::tracker_api::{
-    Appended, FeatureQuery, Flake, Listed, Prerequisite, Root, Saved, Tracker, UpFeature,
-    UpProposal, UpSpec, UpWriteBack,
+    Appended, DecideRelay, FeatureQuery, Flake, Listed, Prerequisite, ProofRelay, Relayed, Root,
+    Saved, Tracker, UpFeature, UpProposal, UpSpec, UpWriteBack,
 };
 
 /// The Fake tracker's clock at offset zero: 2027-01-15T08:00:00Z.
@@ -174,6 +174,10 @@ struct Inner {
     roots_show_open: bool,
     /// Spec copies stored, by artifact id.
     specs: BTreeMap<String, String>,
+    /// People who hold the decider grant right now, as the org log would say.
+    deciders: HashSet<String>,
+    /// Commands relayed to `/v1/ingest/decide` and `/v1/ingest/logins/prove`.
+    decides_sent: usize,
 }
 
 /// A tracker that folds what it is given, so a record the real fold would refuse is refused here.
@@ -200,6 +204,8 @@ impl Default for Fake {
             refused: 0,
             roots_show_open: false,
             specs: BTreeMap::new(),
+            deciders: HashSet::new(),
+            decides_sent: 0,
         })))
     }
 }
@@ -243,6 +249,31 @@ impl Fake {
         }
         i.log.push((offset, logged));
         Ok(())
+    }
+
+    /// A person's record under their own name, which must be accepted.
+    pub(crate) fn person_as(&self, by: &str, record: WorkRecord) {
+        self.push(by, Actor::Person, record).expect("accepted");
+    }
+
+    /// Whether `by` holds the decider grant from now on, as the org log says.
+    pub(crate) fn grant(&self, by: &str, held: bool) {
+        let mut i = self.0.lock().unwrap();
+        if held {
+            i.deciders.insert(by.to_owned());
+        } else {
+            i.deciders.remove(by);
+        }
+    }
+
+    /// Commands the worker relayed to the tracker.
+    pub(crate) fn relays(&self) -> usize {
+        self.0.lock().unwrap().decides_sent
+    }
+
+    /// The tracker's clock now: a little after the last record.
+    fn now_locked(&self, i: &Inner) -> u64 {
+        CLOCK_START_MS + i.log.len() as u64 + 100_000
     }
 
     /// An agent's record, which must be accepted.
@@ -547,6 +578,14 @@ impl Tracker for Fake {
                             _ => None,
                         })
                         .collect(),
+                    decided: f.decides.iter().map(|d| d.comment.clone()).collect(),
+                    pending_logins: i
+                        .state
+                        .login_challenges
+                        .iter()
+                        .filter(|c| c.source == t.source)
+                        .map(|c| c.login.clone())
+                        .collect(),
                     writebacks: f
                         .writebacks
                         .iter()
@@ -567,6 +606,101 @@ impl Tracker for Fake {
             })
             .take(query.limit)
             .collect())
+    }
+
+    async fn decide(&self, r: &DecideRelay) -> Result<Relayed> {
+        self.0.lock().unwrap().decides_sent += 1;
+        let cmd = kbl_core::work_fold::DecideCmd {
+            item: r.feature.clone(),
+            comment: r.comment.clone(),
+            login: r.login.to_ascii_lowercase(),
+            p: r.proposal,
+            digest: r.digest.clone(),
+            created_ms: r.created_ms,
+            edited: r.edited,
+        };
+        // The tracker's own steps: the verdict from the fold, the grant from
+        // the org log, then the records in the order it writes them.
+        let (verdict, records) = {
+            let i = self.0.lock().unwrap();
+            let verdict = i.state.decide_verdict(&cmd, self.now_locked(&i), |p| {
+                i.deciders.contains(p.as_str())
+            });
+            let records = i.state.decide_records(&cmd, &verdict);
+            (verdict, records)
+        };
+        let person = match &verdict {
+            kbl_core::work_fold::Verdict::Commit { person } => Some(person.to_string()),
+            _ => None,
+        };
+        for record in records {
+            let (by, actor) = match (&record, &person) {
+                (WorkRecord::DecideHandled { .. }, _) => ("ingest-gh".to_owned(), Actor::Tracker),
+                (_, Some(p)) => (p.clone(), Actor::Person),
+                _ => unreachable!("only a commit writes a ruling"),
+            };
+            self.push(&by, actor, record)
+                .map_err(|why| anyhow::anyhow!("refused: {why}"))?;
+        }
+        use kbl_core::work_fold::Verdict;
+        Ok(match verdict {
+            Verdict::Commit { .. } => Relayed {
+                outcome: "committed".into(),
+                why: None,
+            },
+            Verdict::Refuse { why, .. } => Relayed {
+                outcome: "refused".into(),
+                why: serde_json::to_value(why)
+                    .unwrap()
+                    .as_str()
+                    .map(str::to_owned),
+            },
+            Verdict::Seen => Relayed {
+                outcome: "seen".into(),
+                why: None,
+            },
+            Verdict::Full => Relayed {
+                outcome: "full".into(),
+                why: None,
+            },
+            Verdict::Closed => Relayed {
+                outcome: "closed".into(),
+                why: None,
+            },
+        })
+    }
+
+    async fn prove_login(&self, r: &ProofRelay) -> Result<Relayed> {
+        self.0.lock().unwrap().decides_sent += 1;
+        let who = {
+            let i = self.0.lock().unwrap();
+            i.state.prove_login(
+                &r.source,
+                &r.login.to_ascii_lowercase(),
+                &r.code,
+                r.created_ms,
+                r.edited,
+                self.now_locked(&i),
+            )
+        };
+        let Some(person) = who else {
+            return Ok(Relayed {
+                outcome: "error".into(),
+                why: Some("not_proven".into()),
+            });
+        };
+        let record = WorkRecord::LoginMapped {
+            source: r.source.clone(),
+            login: r.login.to_ascii_lowercase(),
+            person,
+            proof: Some(r.comment.clone()),
+        };
+        self.push("ingest-gh", Actor::Tracker, record)
+            .map_err(|why| anyhow::anyhow!("refused: {why}"))?;
+        Ok(Relayed {
+            outcome: "mapped".into(),
+            why: None,
+        })
     }
 
     async fn put_spec(&self, text: &str) -> Result<String> {

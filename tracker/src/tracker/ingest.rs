@@ -787,12 +787,21 @@ impl<B: Broker> Tracker<B> {
                 })
                 .take(MAX_LISTED_WRITEBACKS)
                 .collect();
+            // Logins waiting to prove a challenge, so ingest relays a code only
+            // from one of them, and the comments a command already settled.
+            let pending: Vec<&str> = (core.state.login_challenges.iter())
+                .filter(|c| c.source == t.source)
+                .map(|c| c.login.as_str())
+                .collect();
+            let decided: Vec<&str> = f.decides.iter().map(|d| d.comment.as_str()).collect();
             out.push(json!({
                 "item": id,
                 "source": t.source,
                 "repo": t.repo,
                 "upstream": f.upstream,
                 "writebacks": writebacks,
+                "decided": decided,
+                "pending_logins": pending,
                 "spec": spec,
                 "unfetched": unfetched,
                 "proposals": proposals,

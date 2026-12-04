@@ -1,8 +1,9 @@
 //! A person's writes to a feature space: who may make each, an accept that
 //! lands with its ruling or not at all, and a commit on a set that moved.
 
+use kbl_core::artifact::ArtifactId;
 use kbl_core::org::Role;
-use kbl_core::work::{FORMAT_V30, ThreadKind};
+use kbl_core::work::{FORMAT_V30, Source, ThreadKind};
 
 use super::*;
 use crate::tracker::features::{FeatureAct, NewFeature};
@@ -1225,4 +1226,132 @@ async fn an_agent_cannot_commit_accept_or_reject_by_writing_the_records_itself()
     }
     assert_eq!(fake.kinds().len(), before);
     assert_eq!(t.feature_get(&f).await.unwrap()["current"], json!([1]));
+}
+
+/// A feature on `github:o/r` with upstream issue `o/r#9`, one upstream
+/// proposal (`P1`) and `leegh` mapped to `lee` by an admin.
+async fn decidable(fake: &Fake) -> (Tracker<Fake>, ItemId) {
+    let t = start(fake).await;
+    t.person_record(key("gab"), WorkRecord::FormatRaised { to: FORMAT_V30 })
+        .await
+        .unwrap();
+    let new = NewFeature {
+        title: "Retention windows".into(),
+        source: "github".into(),
+        repo: "o/r".into(),
+        owner: key("ana"),
+        upstream: Some("o/r#9".into()),
+        items: None,
+        max_depth: None,
+    };
+    let made = t
+        .feature_create(key("gab"), Role::Triager, new)
+        .await
+        .unwrap();
+    let f = ItemId::new(made["item"].as_str().unwrap()).unwrap();
+    let source = Source::Upstream {
+        source: "github".into(),
+        repo: "o/r".into(),
+        issue: "o/r#9".into(),
+        comment: "7".into(),
+        author: "lee".into(),
+        url: "https://github.com/o/r/issues/9#issuecomment-7".into(),
+        digest: ArtifactId::of(b"x").as_str().to_owned(),
+        marked_by: "ana".into(),
+    };
+    let proposed = WorkRecord::RulingProposed {
+        item: f.clone(),
+        p: 0,
+        title: "P1".into(),
+        text: "from upstream".into(),
+        source: Some(source),
+    };
+    t.ingest_record(key("ingest"), proposed).await.unwrap();
+    let map = WorkRecord::LoginMapped {
+        source: "github".into(),
+        login: "leegh".into(),
+        person: key("lee"),
+        proof: None,
+    };
+    t.person_record(key("ops"), map).await.unwrap();
+    (t, f)
+}
+
+fn command(f: &ItemId, comment: &str) -> kbl_core::work_fold::DecideCmd {
+    kbl_core::work_fold::DecideCmd {
+        item: f.clone(),
+        comment: comment.into(),
+        login: "leegh".into(),
+        p: 1,
+        digest: kbl_core::work_fold::decide_digest("P1", "from upstream")[..16].into(),
+        created_ms: now_ms() + 10_000,
+        edited: false,
+    }
+}
+
+#[tokio::test]
+async fn a_decide_whose_reply_was_lost_still_ends_with_its_ruling_and_its_note() {
+    let fake = Fake::default();
+    let (t, f) = decidable(&fake).await;
+    fake.lose_next_publish_reply(WORK_EVENTS);
+    let err = t
+        .ingest_decide(key("ingest"), None, None, command(&f, "900"), |_, _, _| {
+            true
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Felix(_)), "{err}");
+    // The next call finishes the accept: the ruling, then the note with it.
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["rulings"][0]["by"], "lee", "{page}");
+    assert_eq!(page["decides"][0]["comment"], "900");
+    let kinds = fake.kinds();
+    assert_eq!(
+        kinds[kinds.len() - 3..],
+        ["proposal_accepted", "ruling_committed", "decide_handled"]
+    );
+    // The retry of the same comment finds it handled.
+    let again = t
+        .ingest_decide(key("ingest"), None, None, command(&f, "900"), |_, _, _| {
+            true
+        })
+        .await
+        .unwrap();
+    assert_eq!(again["outcome"], "seen");
+    assert_eq!(fake.kinds().len(), kinds.len());
+}
+
+#[tokio::test]
+async fn the_grant_is_asked_for_the_mapped_person_and_a_no_writes_only_a_note() {
+    let fake = Fake::default();
+    let (t, f) = decidable(&fake).await;
+    let asked = std::sync::Mutex::new(Vec::new());
+    let got = t
+        .ingest_decide(key("ingest"), None, None, command(&f, "900"), |p, _, _| {
+            asked.lock().unwrap().push(p.clone());
+            false
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        (got["outcome"].as_str(), got["why"].as_str()),
+        (Some("refused"), Some("not_decider"))
+    );
+    assert_eq!(*asked.lock().unwrap(), [key("lee")]);
+    assert_eq!(fake.kinds().last().unwrap(), "decide_handled");
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["rulings"], json!([]));
+    assert_eq!(page["proposals"][0]["state"], json!("open"));
+    // A worker tied to another source writes nothing about this feature.
+    let err = t
+        .ingest_decide(
+            key("ingest"),
+            Some("jira"),
+            None,
+            command(&f, "901"),
+            |_, _, _| true,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(why(err), "wrong_source");
 }

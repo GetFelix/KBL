@@ -43,6 +43,10 @@
  "core/src/work_fold.rs#attach_upstream": [
   "if !it.accepted_by_person {"
  ],
+ "core/src/work_fold.rs#branch_conflict": [
+  "if status.phase != PrPhase::Open || status.mergeable != Some(Mergeable::Conflicting) {",
+  "if tries >= MAX_BRANCH_UPDATES || self.items.contains_key(&id) {"
+ ],
  "core/src/work_fold.rs#can_take": [
   ".all(|n| capabilities.iter().any(|c| c.eq_ignore_ascii_case(n)))"
  ],
@@ -55,14 +59,6 @@
  ],
  "core/src/work_fold.rs#check_failed": [
   "if rec.actor != Actor::Tracker {"
- ],
- "core/src/work_fold.rs#branch_conflict": [
-  "if status.phase != PrPhase::Open || status.mergeable != Some(Mergeable::Conflicting) {",
-  "if tries >= MAX_BRANCH_UPDATES || self.items.contains_key(&id) {"
- ],
- "core/src/work_fold.rs#main_status": [
-  "if rec.actor != Actor::Tracker {",
-  "Some(i) if self.mains[i].state == state => return Err(Reject::NoChange),"
  ],
  "core/src/work_fold.rs#check_new_review": [
   "if rec.actor != Actor::Tracker {",
@@ -90,6 +86,10 @@
  "core/src/work_fold.rs#late_writer": [
   ".is_some_and(|h| h.by == rec.by && h.attempt == attempt)"
  ],
+ "core/src/work_fold.rs#main_status": [
+  "if rec.actor != Actor::Tracker {",
+  "Some(i) if self.mains[i].state == state => return Err(Reject::NoChange),"
+ ],
  "core/src/work_fold.rs#may_answer": [
   ".filter(|q| q.work == WorkKind::Question)"
  ],
@@ -103,6 +103,9 @@
  ],
  "core/src/work_fold.rs#park_wait": [
   "p.tries = p.tries.saturating_sub(1);"
+ ],
+ "core/src/work_fold.rs#policy_blocker": [
+  "if imported && triaged && finished && plain && free {"
  ],
  "core/src/work_fold.rs#prerequisite": [
   ".prerequisite_holder(item, attempt, triage, rec)?",
@@ -125,9 +128,6 @@
  ],
  "core/src/work_fold.rs#review_of": [
   "let spec = it.review.clone().ok_or(Reject::NotReview)?;"
- ],
- "core/src/work_fold.rs#policy_blocker": [
-  "if imported && triaged && finished && plain && free {"
  ],
  "core/src/work_fold.rs#step_record": [
   "if self.upstream.contains_key(&up) {",
@@ -201,6 +201,52 @@
   "if it.parent.is_some() {",
   "if it.closed.is_some() {"
  ],
+ "core/src/work_fold/decide.rs#State::decide_handled": [
+  "let r = f.ruling(*ruling).ok_or(Reject::NotProven)?;",
+  "&& r.via.is_none();"
+ ],
+ "core/src/work_fold/decide.rs#State::decide_step": [
+  "if rec.actor != Actor::Person {",
+  "(Actor::Tracker, Some(comment)) => {",
+  "return Err(Reject::NotProven);",
+  "if rec.actor != Actor::Tracker {",
+  "if self.login_map(source, login).is_some() {"
+ ],
+ "core/src/work_fold/decide.rs#State::decide_verdict": [
+  "if cmd.created_ms < m.at_ms {",
+  "if !may(&m.person) {",
+  "return refuse(DecideWhy::EditedCommand);",
+  "if cmd.created_ms <= prop.at_ms {",
+  "if !Self::digest_names(&cmd.digest, &prop.title, &prop.text) {"
+ ],
+ "core/src/work_fold/decide.rs#State::prove_login": [
+  "if self.login_map(source, login).is_some() || edited {",
+  "&& created_ms <= now_ms.saturating_add(MAX_SKEW_MS)"
+ ],
+ "core/src/work_fold/feature.rs#State::check_marks": [
+  "if items.len() > MAX_AFFECTS {",
+  "Err(Reject::OverBudget)"
+ ],
+ "core/src/work_fold/feature.rs#State::check_source": [
+  "if *agent != rec.by {",
+  "if item == id || self.feature_of(item) != Some(id) {",
+  "Some(h) if h.by == rec.by && h.attempt == *attempt && it.closed.is_none() => Ok(()),"
+ ],
+ "core/src/work_fold/feature.rs#State::check_upstream": [
+  "if *source != target.source",
+  "|| f.upstream.as_deref() != Some(issue.as_str())",
+  "if !url.starts_with(\"https://\") && !url.starts_with(\"http://\") {",
+  "if upstream().any(|(_, c, _)| c == comment) {",
+  "if upstream().filter(|(_, _, m)| *m == marked_by).count()",
+  ">= MAX_UPSTREAM_PROPOSALS_PER_MARKER"
+ ],
+ "core/src/work_fold/feature.rs#State::feature_light": [
+  ".filter(|e| e.kind == ThreadKind::Question && e.resolved.is_none())",
+  "|| reserved.is_some()"
+ ],
+ "core/src/work_fold/feature.rs#State::feature_stage": [
+  "} else if self.needs_you(id).is_some() {"
+ ],
  "core/src/work_fold/feature.rs#State::feature_step": [
   "if *expected_version != f.version {",
   "if f.ruling(*old).is_none_or(|r| r.superseded_by.is_some()) {",
@@ -220,26 +266,24 @@
   "Actor::Tracker => by_ingest,",
   "Actor::Person => !only_ingest,"
  ],
- "core/src/work_fold/feature.rs#State::feature_stage": [
-  "} else if self.needs_you(id).is_some() {"
- ],
- "core/src/work_fold/feature.rs#State::feature_light": [
-  ".filter(|e| e.kind == ThreadKind::Question && e.resolved.is_none())",
-  "|| reserved.is_some()"
- ],
- "core/src/work_fold/feature.rs#State::rulings_seen": [
-  "Some(h) if h.by == rec.by && it.closed.is_none() => {}"
- ],
- "core/src/work_fold/feature.rs#State::check_marks": [
-  "if items.len() > MAX_AFFECTS {",
-  "Err(Reject::OverBudget)"
- ],
  "core/src/work_fold/feature.rs#State::is_stale": [
   ".is_some_and(|r| !self.finished(r))"
  ],
  "core/src/work_fold/feature.rs#State::mark_stale": [
   "let id = derived_feature_id(\"rework\", n, offset);",
   "r.parent = it.parent.clone();"
+ ],
+ "core/src/work_fold/feature.rs#State::open_feature_item": [
+  "let pays = self.budgets.get_mut(id).is_some_and(|b| {",
+  "let pays = b.max_depth >= 1 && b.items_left > 0 && b.cost_left_micros > 0;",
+  "self.flag_over_budget(id);",
+  "if self.items.contains_key(&item_id) {"
+ ],
+ "core/src/work_fold/feature.rs#State::published_split": [
+  ".filter(|(_, i)| i.parent.as_ref() == Some(feature) && i.work == WorkKind::Split)"
+ ],
+ "core/src/work_fold/feature.rs#State::rulings_seen": [
+  "Some(h) if h.by == rec.by && it.closed.is_none() => {}"
  ],
  "core/src/work_fold/human_wait.rs#KEPT_WAITS": [
   "const KEPT_WAITS: usize = 20_000;"
@@ -298,6 +342,9 @@
  "ingest/src/check.rs#safe": [
   "kbl_core::redact::redact(&text.to_string()).into_owned()"
  ],
+ "ingest/src/check.rs#writeback_finding": [
+  "if !source.own_logins().is_empty() {"
+ ],
  "ingest/src/config.rs#Config::secret_file": [
   "is_secret_name(name) && self.allowed_secrets.iter().any(|a| a == name),"
  ],
@@ -311,12 +358,41 @@
   ".any(|o| o.eq_ignore_ascii_case(&format!(\"{app}[bot]\")))",
   "if own.iter().any(|o| o.eq_ignore_ascii_case(by)) {"
  ],
+ "ingest/src/github.rs#file_at": [
+  "if !(in_repo && clean && sha) {",
+  "(200, Some(text)) if raw && text.len() <= max => Some(text.to_owned()),"
+ ],
+ "ingest/src/github.rs#marker_with_write": [
+  ".filter(|r| r[\"created_at\"].as_str().is_some_and(|t| t >= updated_at))"
+ ],
+ "ingest/src/github.rs#may_write": [
+  "let yes = res.status == 200 && matches!(level, \"admin\" | \"write\");",
+  "if let Some(known) = self.writers.lock().expect(\"writers\").get(&key) {"
+ ],
+ "ingest/src/github.rs#post_decision": [
+  "if c.body.trim_end().ends_with(mark)",
+  "if listing.items.len() >= MAX_PAGES * 100 {",
+  "if self.own.is_empty() {"
+ ],
+ "ingest/src/github.rs#proposal_thread": [
+  "if !skip && rocketed && scanned < MAX_SCANNED && thread.marked.len() < MAX_MARKED_READ {",
+  "let skip = known.contains(&c.id)"
+ ],
  "ingest/src/github.rs#pull_request": [
   "if !self.own.iter().any(|o| o.eq_ignore_ascii_case(&author)) {",
   "let into_default = pull[\"base\"][\"repo\"][\"default_branch\"]"
  ],
+ "ingest/src/github.rs#rate_limit_wait": [
+  "if message.contains(\"rate limit\") || message.contains(\"abuse\") {"
+ ],
  "ingest/src/github.rs#review_state": [
   "fn review_state(reviews: &Value, author: &str, asked: bool) -> PrReview {"
+ ],
+ "ingest/src/github/app.rs#bot_login": [
+  "Ok(format!(\"{slug}[bot]\"))"
+ ],
+ "ingest/src/github/transport.rs#read_capped": [
+  "if bytes.len() + chunk.len() > max {"
  ],
  "ingest/src/gitlab.rs#base_url": [
   "\"http\" if loopback => {}",
@@ -359,6 +435,9 @@
  ],
  "ingest/src/lease.rs#leave": [
   "beating.abort();"
+ ],
+ "ingest/src/lease.rs#post_decision": [
+  "self.lessee.check(Some(&issue.repo))?;"
  ],
  "ingest/src/lease.rs#read_elsewhere": [
   "lessee.check_in(Some(repo), true)?;"
@@ -406,6 +485,27 @@
  "ingest/src/sync.rs#write_back": [
   ".filter(|pr| self.may_write_to(&key, pr));"
  ],
+ "ingest/src/sync/features.rs#copy_specs": [
+  "if !self.settings.repos.contains(&spec.repo) {"
+ ],
+ "ingest/src/sync/features.rs#decision_comment": [
+  "let fence = \"`\".repeat((longest + 1).max(3));"
+ ],
+ "ingest/src/sync/features.rs#features": [
+  ".filter(|f| f.source == self.source.name() && self.settings.repos.contains(&f.repo))",
+  "after: p.state.features_after.as_deref(),",
+  ".min(NEW_PER_REPO.saturating_sub(per_repo.get(&f.repo).copied().unwrap_or(0)));",
+  "t.wait = t.wait.saturating_sub(1);"
+ ],
+ "ingest/src/sync/features.rs#post_decisions": [
+  "if issue.repo != f.repo {",
+  "if tried >= room {",
+  "p.state.decisions.get(&key).is_none_or(|t| t.wait == 0)",
+  "return (tried, Some(Halt::Writebacks));"
+ ],
+ "ingest/src/sync/features.rs#propose_from_comments": [
+  "|| self.own.contains(&c.author.to_ascii_lowercase())"
+ ],
  "ingest/src/webhook.rs#hook": [
   "if app.secret.is_empty() || !same(&hex(&hmac_sha256(&app.secret, &body)), signed) {",
   "if delivery.is_some_and(|id| !recent.first_time(id)) {",
@@ -437,9 +537,6 @@
  ],
  "mcp/src/supervise.rs#call_hook": [
   "let mut req = self.0.hook.post(url).json(&json!({"
- ],
- "mcp/src/supervise/tree.rs#Tree::kill": [
-  "libc::kill(-pid, libc::SIGKILL);"
  ],
  "mcp/src/supervise.rs#last_log_line": [
   ".take(LOG_LINE_MAX)"
@@ -481,6 +578,9 @@
  "mcp/src/supervise/render.rs#write_private": [
   ".create_new(true)"
  ],
+ "mcp/src/supervise/tree.rs#Tree::kill": [
+  "libc::kill(-pid, libc::SIGKILL);"
+ ],
  "mcp/src/tasks.rs#claim": [
   "Err(e @ TaskReadError::Newer { .. }) => {",
   "if attempt > MAX_ATTEMPTS {"
@@ -515,6 +615,84 @@
  "metrics/src/serve.rs#check_listen": [
   "allow_remote || addr.ip().to_canonical().is_loopback(),"
  ],
+ "tracker/src/auth.rs#SignIn::agent_token": [
+  "\"iat\": now, \"exp\": now + AGENT_TOKEN_SECS, \"jti\": draw().ok()?, \"team\": team,"
+ ],
+ "tracker/src/auth.rs#SignIn::claim": [
+  "if used.contains_key(&key) {",
+  "used.retain(|_, u| *u > now);",
+  "if used.len() >= MAX_USED"
+ ],
+ "tracker/src/auth.rs#SignIn::discovery": [
+  "\"jwks_uri\": format!(\"{}/.well-known/jwks.json\", self.settings.public_url),"
+ ],
+ "tracker/src/auth.rs#SignIn::finish": [
+  "self.claim(state, login.until)",
+  "Err(Failed::Untraded) => {",
+  "self.release(state);"
+ ],
+ "tracker/src/auth.rs#SignIn::logout": [
+  "&& (provider::same(&presented, &s.refresh)"
+ ],
+ "tracker/src/auth.rs#SignIn::opened": [
+  "if !provider::same(&login.state, state)",
+  "|| login.provider != provider",
+  "|| login.until <= self.now()"
+ ],
+ "tracker/src/auth.rs#SignIn::person": [
+  "|| str_of(\"aud\") != Some(TRACKER_AUDIENCE)",
+  "(s.person == person && s.until > self.now()).then_some(person)"
+ ],
+ "tracker/src/auth.rs#SignIn::providers": [
+  ".map(|p| json!({ \"name\": p.s.name, \"label\": p.s.label }))"
+ ],
+ "tracker/src/auth.rs#SignIn::refresh": [
+  "&& now < s.rotated + REUSE_GRACE_SECS;",
+  "if s.until <= now || (!current && !grace) || !still_in(&s.person, &s.email) {",
+  "let refresh = format!(\"{sid}.{next}\");"
+ ],
+ "tracker/src/auth.rs#SignIn::start": [
+  "let (state, nonce, verifier) = (draw()?, draw()?, draw()?);",
+  "until: now + PENDING_SECS,"
+ ],
+ "tracker/src/auth.rs#safe_return": [
+  "let ok = path.starts_with('/')",
+  "&& !path.starts_with(\"//\")",
+  "&& !path.contains('\\\\')"
+ ],
+ "tracker/src/auth/jwt.rs#Keys::jwks": [
+  ".map(Signer::jwk)"
+ ],
+ "tracker/src/auth/jwt.rs#Keys::verify": [
+  "if parts.alg() != Some(\"ES256\") {"
+ ],
+ "tracker/src/auth/jwt.rs#Parts::signed_by": [
+  ".find(|k| k.get(\"kid\").and_then(Value::as_str) == Some(kid)),"
+ ],
+ "tracker/src/auth/login.rs#Sealer::open": [
+  "let plain = key.open_in_place(nonce, Aad::from(AAD), &mut data).ok()?;"
+ ],
+ "tracker/src/auth/provider.rs#Provider::check_claims": [
+  "if str_of(\"iss\") != Some(self.s.issuer.as_str()) {",
+  "if !audiences.contains(&client) {",
+  "Some(azp) if azp != client => return Err(Fail::Token),",
+  "if exp + SKEW_SECS <= now || iat > now + SKEW_SECS {",
+  "if !same(str_of(\"nonce\").unwrap_or(\"\"), nonce) {"
+ ],
+ "tracker/src/auth/provider.rs#Provider::email": [
+  "if !self.s.allowed_domains.is_empty() && !self.s.allowed_domains.iter().any(|d| d == domain)"
+ ],
+ "tracker/src/auth/provider.rs#Provider::meta": [
+  "let _one = self.fetching.lock().await;",
+  "*self.meta.lock().expect(\"meta lock\") = Some((now, fetched.as_ref().ok().cloned()));"
+ ],
+ "tracker/src/auth/provider.rs#Provider::trade": [
+  "if !res.status().is_success() {",
+  "return Err(Failed::Untraded);"
+ ],
+ "tracker/src/auth/settings.rs#read_secret": [
+  "mode == 0o600 || mode == 0o400,"
+ ],
  "tracker/src/config.rs#entries": [
   ".map(|(t, a)| (t.as_str(), Caller::Agent(a.clone())));"
  ],
@@ -536,6 +714,10 @@
  "tracker/src/http.rs#as_person": [
   "} => (!call.teams.is_member(&call.team, to)).then_some(\"that person is not in this team\"),",
   "(!call.teams.is_team_agent(&call.team, to)).then_some(\"that agent is not in this team\")"
+ ],
+ "tracker/src/http.rs#feature_record": [
+  "| WorkRecord::LoginMapped { .. }",
+  "| WorkRecord::DecideHandled { .. }"
  ],
  "tracker/src/http.rs#flakes": [
   "Ok(_) => reply(Ok(call.tracker().flakes().await)),"
@@ -590,9 +772,25 @@
   "let token = match started.as_object_mut().and_then(|o| o.remove(\"token\")) {",
   "if started[\"replayed\"] == json!(true) {"
  ],
+ "tracker/src/http/auth.rs#agent_token": [
+  "let Caller::Agent(agent) = caller else {"
+ ],
+ "tracker/src/http/auth.rs#callback": [
+  "Ok((email, back)) => match app.teams.person_by_email(&email) {",
+  "None => back_with(&back, Fail::UnknownPerson),"
+ ],
+ "tracker/src/http/auth.rs#not_configured": [
+  "denied((StatusCode::NOT_FOUND, \"sign-in is not configured\"))"
+ ],
+ "tracker/src/http/auth.rs#same_site": [
+  ".is_none_or(|o| o.to_str().is_ok_and(|o| o == s.settings.public_url));"
+ ],
  "tracker/src/http/exchange.rs#Codes::redeem": [
   "let p = codes.remove(TokenHash::of(code).as_str())?;",
   "(p.until > now).then_some((p.worker, p.token))"
+ ],
+ "tracker/src/http/features.rs#act": [
+  "&& !call.teams.is_member(&call.team, owner)"
  ],
  "tracker/src/http/features.rs#role_of": [
   "Some(o) => o.org.role_in(call.team.name(), &person),"
@@ -610,6 +808,10 @@
   ".connection_of_group(team, group)",
   ".filter(|(_, c)| tied.is_none_or(|v| v == c.vendor))"
  ],
+ "tracker/src/http/ingest.rs#decide": [
+  "let Some(o) = call.teams.org() else {",
+  "let Some(role) = o.org.role_in(&team, person) else {"
+ ],
  "tracker/src/http/ingest.rs#load": [
   "Ok(w) if !w.may_keep(&source) => denied(STATE_OF_OTHER),"
  ],
@@ -625,15 +827,19 @@
  "tracker/src/http/ingest/leases.rs#Membership": [
   "struct Membership {"
  ],
+ "tracker/src/http/ingest/leases.rs#check_runner": [
+  "lease::owner(source, view.members.iter().map(String::as_str)).map(str::to_owned)"
+ ],
  "tracker/src/http/ingest/leases.rs#heartbeat": [
   "super::connection_for(state, &team, &group, worker.source.as_deref())",
   "release_all(tracker, groups, &sources, &me).await;"
  ],
- "tracker/src/http/ingest/leases.rs#check_runner": [
-  "lease::owner(source, view.members.iter().map(String::as_str)).map(str::to_owned)"
- ],
  "tracker/src/http/ingest/leases.rs#join": [
   "match tracker.put_group_members(group, &m, version).await {"
+ ],
+ "tracker/src/http/logins.rs#map": [
+  "if role < Role::OrgAdmin {",
+  "if !call.teams.is_member(&call.team, &person) {"
  ],
  "tracker/src/http/members.rs#add": [
   "if b.role != \"decider\" {"
@@ -708,6 +914,12 @@
   "let target = now_ms().saturating_add(wait_ms.min(MAX_BACKOFF_MS));",
   "if held >= target {"
  ],
+ "tracker/src/teams.rs#Teams::still_has": [
+  "self.person_by_email(email).as_ref() == Some(person)"
+ ],
+ "tracker/src/teams.rs#Teams::who": [
+  "if team.tokens.has_person(&person) {"
+ ],
  "tracker/src/teams.rs#admit": [
   "pub(crate) fn admit(&self, waits: bool) -> Option<OwnedSemaphorePermit> {"
  ],
@@ -781,18 +993,58 @@
   "&& (self.lane_is_all_own(agent, tier).await",
   "if tier >= TIERS && self.is_own_work(agent, &record).await {"
  ],
+ "tracker/src/tracker/features.rs#Tracker::agent_feature_note": [
+  "let attempt = tools::held(&core, agent, item)?;",
+  "agent: agent_key(agent),"
+ ],
+ "tracker/src/tracker/features.rs#Tracker::feature_act": [
+  "allowed(&act, role, &person, f, target, decider.as_deref())?;",
+  "records.iter_mut().for_each(redact_record);"
+ ],
+ "tracker/src/tracker/features.rs#Tracker::feature_create": [
+  "if role < Role::Triager {",
+  "if items > MAX_FEATURE_ITEMS || max_depth > MAX_FEATURE_DEPTH {"
+ ],
+ "tracker/src/tracker/features.rs#Tracker::finish_parked": [
+  "while let Some(u) = core.unfinished.get(i).cloned() {",
+  "match self.settle_accept(core, &u).await {"
+ ],
  "tracker/src/tracker/features.rs#Tracker::rulings_read": [
   "let seen = WorkRecord::RulingsSeen {"
+ ],
+ "tracker/src/tracker/features.rs#Tracker::settle_accept": [
+  "Ok((records, _)) => records.iter().any(|(o, p)| *o == u.at && *p == u.accepted),",
+  "eprintln!(\"kbl-tracker: the fold refused a lost accept's ruling: {e}\");"
+ ],
+ "tracker/src/tracker/features.rs#Tracker::write_logged": [
+  ".try_apply(at, l)",
+  "self.0.broker.publish_all_if(WORK_EVENTS, payloads, guess),"
+ ],
+ "tracker/src/tracker/features.rs#allowed": [
+  "FeatureAct::Owner { .. } => (role >= Role::Admin, \"admin_required\"),",
+  "(role >= Role::Reviewer, \"reviewer_required\")",
+  "role >= Role::Admin || f.owner == *person,",
+  "} => (false, \"agents_write_findings\"),"
+ ],
+ "tracker/src/tracker/features.rs#feature_block": [
+  "let rulings: Vec<Value> = (f.current())"
+ ],
+ "tracker/src/tracker/features.rs#may_decide": [
+  "if role >= Role::Admin || feature.owner == *person {",
+  "decider.is_some_and(covers)"
  ],
  "tracker/src/tracker/features.rs#raise_budget": [
   "if items < total || max_depth < depth {",
   "return Err(refused(\"over_ceiling\"));"
  ],
- "tracker/src/tracker/features.rs#feature_block": [
-  "let rulings: Vec<Value> = (f.current())"
- ],
  "tracker/src/tracker/ingest.rs#allowed": [
   "fn allowed(record: &WorkRecord) -> bool {"
+ ],
+ "tracker/src/tracker/ingest.rs#ingest_features": [
+  ".filter(|l| !shut(&t.source, &l.repo))",
+  "|| want.source.as_deref().is_some_and(|s| s != t.source)",
+  "|| want.repos.as_ref().is_some_and(|r| !r.contains(&t.repo))",
+  "ids.rotate_left(split);"
  ],
  "tracker/src/tracker/ingest.rs#ingest_record_checked": [
   ".any(|id| closed.contains(&id.to_ascii_lowercase()))",
@@ -812,8 +1064,25 @@
   "if bytes.len() > MAX_STATE_BYTES {",
   "match self.0.broker.cursor_put(&name, bytes, version).await {"
  ],
+ "tracker/src/tracker/ingest.rs#ingest_spec_put": [
+  "if text.len() > kbl_core::work::MAX_SPEC_BYTES {",
+  "return Err(refused(\"not_wanted\"));"
+ ],
  "tracker/src/tracker/ingest.rs#ingest_state": [
   "let name = state_name(source)?;"
+ ],
+ "tracker/src/tracker/logins.rs#Tracker::ingest_decide": [
+  "if tied.is_some_and(|s| s != t.source) {",
+  ".decide_verdict(&cmd, now_ms(), |p| may(p, f, target));"
+ ],
+ "tracker/src/tracker/logins.rs#Tracker::login_challenge": [
+  "digest: challenge_digest(&code),"
+ ],
+ "tracker/src/tracker/logins.rs#Tracker::login_remove": [
+  "if !admin && m.person != by {"
+ ],
+ "tracker/src/tracker/logins.rs#Tracker::logins_list": [
+  ".filter(|c| c.person == *me)"
  ],
  "tracker/src/tracker/reads.rs#HISTORY_PAGE": [
   "pub(crate) const HISTORY_PAGE: usize = 500;"
@@ -912,9 +1181,6 @@
  "tracker/src/tracker/tools.rs#triage_lists": [
   "|| related.len() > MAX_TRIAGE_LIST"
  ],
- "tracker/src/tracker/workers.rs#workers_alive": [
-  ".filter(|k| names.contains(k))"
- ],
  "tracker/src/tracker/workers.rs#finish_worker": [
   "WorkRecord::WorkerFinished,"
  ],
@@ -936,226 +1202,7 @@
  "tracker/src/tracker/workers.rs#stop_workers": [
   "released.extend(self.release_held(&mut core, &worker).await?);"
  ],
- "tracker/src/http/auth.rs#not_configured": [
-  "denied((StatusCode::NOT_FOUND, \"sign-in is not configured\"))"
- ],
- "tracker/src/auth.rs#SignIn::providers": [
-  ".map(|p| json!({ \"name\": p.s.name, \"label\": p.s.label }))"
- ],
- "tracker/src/auth.rs#safe_return": [
-  "let ok = path.starts_with('/')",
-  "&& !path.starts_with(\"//\")",
-  "&& !path.contains('\\\\')"
- ],
- "tracker/src/auth.rs#SignIn::start": [
-  "let (state, nonce, verifier) = (draw()?, draw()?, draw()?);",
-  "until: now + PENDING_SECS,"
- ],
- "tracker/src/auth/login.rs#Sealer::open": [
-  "let plain = key.open_in_place(nonce, Aad::from(AAD), &mut data).ok()?;"
- ],
- "tracker/src/auth/provider.rs#Provider::meta": [
-  "let _one = self.fetching.lock().await;",
-  "*self.meta.lock().expect(\"meta lock\") = Some((now, fetched.as_ref().ok().cloned()));"
- ],
- "tracker/src/auth.rs#SignIn::opened": [
-  "if !provider::same(&login.state, state)",
-  "|| login.provider != provider",
-  "|| login.until <= self.now()"
- ],
- "tracker/src/auth.rs#SignIn::claim": [
-  "if used.contains_key(&key) {",
-  "used.retain(|_, u| *u > now);",
-  "if used.len() >= MAX_USED"
- ],
- "tracker/src/auth/provider.rs#Provider::trade": [
-  "if !res.status().is_success() {",
-  "return Err(Failed::Untraded);"
- ],
- "tracker/src/auth.rs#SignIn::finish": [
-  "self.claim(state, login.until)",
-  "Err(Failed::Untraded) => {",
-  "self.release(state);"
- ],
- "tracker/src/auth/jwt.rs#Parts::signed_by": [
-  ".find(|k| k.get(\"kid\").and_then(Value::as_str) == Some(kid)),"
- ],
- "tracker/src/auth/provider.rs#Provider::check_claims": [
-  "if str_of(\"iss\") != Some(self.s.issuer.as_str()) {",
-  "if !audiences.contains(&client) {",
-  "Some(azp) if azp != client => return Err(Fail::Token),",
-  "if exp + SKEW_SECS <= now || iat > now + SKEW_SECS {",
-  "if !same(str_of(\"nonce\").unwrap_or(\"\"), nonce) {"
- ],
- "tracker/src/auth/provider.rs#Provider::email": [
-  "if !self.s.allowed_domains.is_empty() && !self.s.allowed_domains.iter().any(|d| d == domain)"
- ],
- "tracker/src/http/auth.rs#callback": [
-  "Ok((email, back)) => match app.teams.person_by_email(&email) {",
-  "None => back_with(&back, Fail::UnknownPerson),"
- ],
- "tracker/src/http/auth.rs#same_site": [
-  ".is_none_or(|o| o.to_str().is_ok_and(|o| o == s.settings.public_url));"
- ],
- "tracker/src/auth.rs#SignIn::refresh": [
-  "&& now < s.rotated + REUSE_GRACE_SECS;",
-  "if s.until <= now || (!current && !grace) || !still_in(&s.person, &s.email) {",
-  "let refresh = format!(\"{sid}.{next}\");"
- ],
- "tracker/src/teams.rs#Teams::still_has": [
-  "self.person_by_email(email).as_ref() == Some(person)"
- ],
- "tracker/src/auth.rs#SignIn::logout": [
-  "&& (provider::same(&presented, &s.refresh)"
- ],
- "tracker/src/http/auth.rs#agent_token": [
-  "let Caller::Agent(agent) = caller else {"
- ],
- "tracker/src/auth.rs#SignIn::agent_token": [
-  "\"iat\": now, \"exp\": now + AGENT_TOKEN_SECS, \"jti\": draw().ok()?, \"team\": team,"
- ],
- "tracker/src/auth.rs#SignIn::discovery": [
-  "\"jwks_uri\": format!(\"{}/.well-known/jwks.json\", self.settings.public_url),"
- ],
- "tracker/src/auth/jwt.rs#Keys::jwks": [
-  ".map(Signer::jwk)"
- ],
- "tracker/src/auth.rs#SignIn::person": [
-  "|| str_of(\"aud\") != Some(TRACKER_AUDIENCE)",
-  "(s.person == person && s.until > self.now()).then_some(person)"
- ],
- "tracker/src/auth/jwt.rs#Keys::verify": [
-  "if parts.alg() != Some(\"ES256\") {"
- ],
- "tracker/src/teams.rs#Teams::who": [
-  "if team.tokens.has_person(&person) {"
- ],
- "tracker/src/auth/settings.rs#read_secret": [
-  "mode == 0o600 || mode == 0o400,"
- ],
- "tracker/src/http/features.rs#act": [
-  "&& !call.teams.is_member(&call.team, owner)"
- ],
- "tracker/src/tracker/features.rs#Tracker::feature_create": [
-  "if role < Role::Triager {",
-  "if items > MAX_FEATURE_ITEMS || max_depth > MAX_FEATURE_DEPTH {"
- ],
- "tracker/src/tracker/features.rs#allowed": [
-  "FeatureAct::Owner { .. } => (role >= Role::Admin, \"admin_required\"),",
-  "(role >= Role::Reviewer, \"reviewer_required\")",
-  "role >= Role::Admin || f.owner == *person,",
-  "} => (false, \"agents_write_findings\"),"
- ],
- "tracker/src/tracker/features.rs#may_decide": [
-  "if role >= Role::Admin || feature.owner == *person {",
-  "decider.is_some_and(covers)"
- ],
- "tracker/src/tracker/features.rs#Tracker::feature_act": [
-  "allowed(&act, role, &person, f, target, decider.as_deref())?;",
-  "records.iter_mut().for_each(redact_record);"
- ],
- "tracker/src/tracker/features.rs#Tracker::write_logged": [
-  ".try_apply(at, l)",
-  "self.0.broker.publish_all_if(WORK_EVENTS, payloads, guess),"
- ],
- "tracker/src/tracker/features.rs#Tracker::finish_parked": [
-  "while let Some(u) = core.unfinished.get(i).cloned() {",
-  "match self.settle_accept(core, &u).await {"
- ],
- "tracker/src/tracker/features.rs#Tracker::settle_accept": [
-  "Ok((records, _)) => records.iter().any(|(o, p)| *o == u.at && *p == u.accepted),",
-  "eprintln!(\"kbl-tracker: the fold refused a lost accept's ruling: {e}\");"
- ],
- "core/src/work_fold/feature.rs#State::open_feature_item": [
-  "let pays = self.budgets.get_mut(id).is_some_and(|b| {",
-  "let pays = b.max_depth >= 1 && b.items_left > 0 && b.cost_left_micros > 0;",
-  "self.flag_over_budget(id);",
-  "if self.items.contains_key(&item_id) {"
- ],
- "core/src/work_fold/feature.rs#State::published_split": [
-  ".filter(|(_, i)| i.parent.as_ref() == Some(feature) && i.work == WorkKind::Split)"
- ],
- "core/src/work_fold/feature.rs#State::check_source": [
-  "if *agent != rec.by {",
-  "if item == id || self.feature_of(item) != Some(id) {",
-  "Some(h) if h.by == rec.by && h.attempt == *attempt && it.closed.is_none() => Ok(()),"
- ],
- "tracker/src/tracker/features.rs#Tracker::agent_feature_note": [
-  "let attempt = tools::held(&core, agent, item)?;",
-  "agent: agent_key(agent),"
- ],
- "core/src/work_fold/feature.rs#State::check_upstream": [
-  "if *source != target.source",
-  "|| f.upstream.as_deref() != Some(issue.as_str())",
-  "if !url.starts_with(\"https://\") && !url.starts_with(\"http://\") {",
-  "if upstream().any(|(_, c, _)| c == comment) {",
-  "if upstream().filter(|(_, _, m)| *m == marked_by).count()",
-  ">= MAX_UPSTREAM_PROPOSALS_PER_MARKER"
- ],
- "tracker/src/tracker/ingest.rs#ingest_features": [
-  ".filter(|l| !shut(&t.source, &l.repo))",
-  "|| want.source.as_deref().is_some_and(|s| s != t.source)",
-  "|| want.repos.as_ref().is_some_and(|r| !r.contains(&t.repo))",
-  "ids.rotate_left(split);"
- ],
- "tracker/src/tracker/ingest.rs#ingest_spec_put": [
-  "if text.len() > kbl_core::work::MAX_SPEC_BYTES {",
-  "return Err(refused(\"not_wanted\"));"
- ],
- "ingest/src/github.rs#file_at": [
-  "if !(in_repo && clean && sha) {",
-  "(200, Some(text)) if raw && text.len() <= max => Some(text.to_owned()),"
- ],
- "ingest/src/github/transport.rs#read_capped": [
-  "if bytes.len() + chunk.len() > max {"
- ],
- "ingest/src/sync/features.rs#copy_specs": [
-  "if !self.settings.repos.contains(&spec.repo) {"
- ],
- "ingest/src/github.rs#proposal_thread": [
-  "if !skip && rocketed && scanned < MAX_SCANNED && thread.marked.len() < MAX_MARKED_READ {",
-  "let skip = known.contains(&c.id)"
- ],
- "ingest/src/github.rs#marker_with_write": [
-  ".filter(|r| r[\"created_at\"].as_str().is_some_and(|t| t >= updated_at))"
- ],
- "ingest/src/github.rs#may_write": [
-  "let yes = res.status == 200 && matches!(level, \"admin\" | \"write\");",
-  "if let Some(known) = self.writers.lock().expect(\"writers\").get(&key) {"
- ],
- "ingest/src/sync/features.rs#features": [
-  ".filter(|f| f.source == self.source.name() && self.settings.repos.contains(&f.repo))",
-  "after: p.state.features_after.as_deref(),",
-  ".min(NEW_PER_REPO.saturating_sub(per_repo.get(&f.repo).copied().unwrap_or(0)));",
-  "t.wait = t.wait.saturating_sub(1);"
- ],
- "ingest/src/sync/features.rs#post_decisions": [
-  "if issue.repo != f.repo {",
-  "if tried >= room {",
-  "p.state.decisions.get(&key).is_none_or(|t| t.wait == 0)",
-  "return (tried, Some(Halt::Writebacks));"
- ],
- "ingest/src/sync/features.rs#decision_comment": [
-  "let fence = \"`\".repeat((longest + 1).max(3));"
- ],
- "ingest/src/sync/features.rs#propose_from_comments": [
-  "|| self.own.contains(&c.author.to_ascii_lowercase())"
- ],
- "ingest/src/github.rs#post_decision": [
-  "if c.body.trim_end().ends_with(mark)",
-  "if listing.items.len() >= MAX_PAGES * 100 {",
-  "if self.own.is_empty() {"
- ],
- "ingest/src/lease.rs#post_decision": [
-  "self.lessee.check(Some(&issue.repo))?;"
- ],
- "ingest/src/github.rs#rate_limit_wait": [
-  "if message.contains(\"rate limit\") || message.contains(\"abuse\") {"
- ],
- "ingest/src/github/app.rs#bot_login": [
-  "Ok(format!(\"{slug}[bot]\"))"
- ],
- "ingest/src/check.rs#writeback_finding": [
-  "if !source.own_logins().is_empty() {"
+ "tracker/src/tracker/workers.rs#workers_alive": [
+  ".filter(|k| names.contains(k))"
  ]
 }

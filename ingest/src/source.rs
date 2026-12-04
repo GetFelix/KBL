@@ -110,6 +110,9 @@ pub(crate) struct Thread {
     pub(crate) comments: Vec<Comment>,
     /// Marked comments by id.
     pub(crate) marked: BTreeMap<u64, Marked>,
+    /// When each comment was first written, as the source spells it. Empty
+    /// where the source does not say, so such a source relays no command.
+    pub(crate) created: BTreeMap<u64, String>,
     /// The listing stopped short of the issue's last comment, so one missing
     /// from it may still be there.
     pub(crate) cut: bool,

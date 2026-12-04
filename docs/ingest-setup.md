@@ -112,6 +112,15 @@ repository the rules name. For an App, see
 OAuth, the token needs the `read:me` scope so ingest can tell its own comments
 from others.
 
+### Commands in issue comments
+
+On a feature's upstream issue, ingest reads the first line of each comment for two commands. `/decide <proposal>
+<digest>` asks the tracker to commit a proposal and `/kbl-link <code>` proves which upstream login belongs to which
+KBL person. Ingest does not judge either: it relays the comment's id, author, times and whether it was edited, and
+the tracker decides. It relays at most 5 commands per feature and 20 per poll, and `/kbl-link` only from a login that
+has a code waiting. A tracker with no org log answers `needs_org_log`, and then `/decide` does nothing. Setup is in
+[the work tracker guide](work-tracker.md#running-the-ingest-worker).
+
 ## 3. Check it
 
 ```bash

@@ -582,6 +582,10 @@ the team's token file with no grant is `org_admin` when the tracker runs without
 | `POST /v1/work/features/stale` `{feature, items, why}` | `item_marked_stale`. Marks built items stale by hand | A decider |
 | `POST /v1/work/features/budget` `{feature, items?, max_depth?}` | `feature_budget_raised`. `items` is the tree's total, as at creation, and `max_depth` the depth; either may be left as it is. Answers with the totals now | The owner, or team admin and above |
 | `POST /v1/work/features/close`, `.../reopen` `{feature, reason}` | `feature_closed`, `feature_reopened` | The owner, or team admin and above |
+| `POST /v1/work/logins` `{login, source?, person?}` | `login_challenge`; with `person`, `login_mapped` (org admin only, the person in the team). Answers the code once. At most 3 pending codes for a person |
+| `POST /v1/work/logins/remove` `{login, source?}` | `login_unmapped`. The mapped person or an org admin |
+| `POST /v1/work/logins/get` | None. The team's mappings and the caller's pending challenges, without codes |
+| `POST /v1/ingest/decide`, `POST /v1/ingest/logins/prove` | Ingest token only. The relays for `/decide` and `/kbl-link`; they need the org log |
 | `POST /v1/work/features/rulings/writeback/retry` `{feature, ruling}` | `writeback_retried`. Puts a failed [write-back comment](#running-the-ingest-worker) back in ingest's queue; at most 5 times for a ruling | The owner, or team admin and above |
 
 An agent holding an item under a feature may propose a ruling and leave findings. Both are written by the agent routes
@@ -1257,6 +1261,14 @@ unset. If ingest still has no own login it posts nothing and the write-back show
 reports an error. A failed write-back stays on the feature with its reason, leaves the queue and does not touch the
 light; the feature's owner or an admin puts it back with `POST /v1/work/features/rulings/writeback/retry`, up to 5
 times for a ruling. Our own comment is never proposed back.
+
+A comment `/decide <proposal> <digest>` on a feature's issue commits that proposal when the login maps to a person who
+may decide the feature at that moment. To map a login, call `POST /v1/work/logins {login}` as the person. It answers
+once with a code. Post `/kbl-link <code>` from that login on one of the feature's issues and the next poll maps it.
+The digest is the `decide_digest` of the proposal on `POST /v1/work/features/get`. Only the first line of a comment is
+read, a comment that was edited never counts, and a refusal shows on the feature with its reason and the login.
+It needs the org log, since the grant is read from it. See
+[the design](design/feature-spaces.md#upstream) for what is checked.
 
 Ingest's saved state keeps an entry for each open issue, each transferred
 issue, and each closed issue still waiting on its pull request. An issue that is closed

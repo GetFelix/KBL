@@ -220,6 +220,26 @@ pub const MAX_UPSTREAM_URL: usize = 512;
 /// Times a person may retry one failed write-back, so a ruling that can never
 /// be posted does not loop through ingest for good.
 pub const MAX_WRITEBACK_RETRIES: u8 = 5;
+/// Longest upstream login, in bytes. Letters, digits and `-_.` only.
+pub const MAX_LOGIN: usize = 64;
+/// Most logins one person has mapped in a team, and most a team holds.
+pub const MAX_LOGINS_PER_PERSON: usize = 5;
+pub const MAX_LOGINS: usize = 500;
+/// Most pending login challenges one person holds, and a team in all.
+pub const MAX_CHALLENGES_PER_PERSON: usize = 3;
+pub const MAX_CHALLENGES: usize = 100;
+/// How long a login challenge can be proven after it is made.
+pub const LOGIN_CHALLENGE_TTL_MS: u64 = 60 * 60 * 1000;
+/// How long a `/decide` command stays valid after its comment was written.
+pub const DECIDE_MAX_AGE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// The shortest digest prefix a `/decide` command may carry, in hex digits.
+pub const MIN_DECIDE_DIGEST: usize = 16;
+/// Commands a feature records in all, one login's share of them, and the
+/// room for commands from logins nobody mapped, so strangers cannot fill the
+/// log with notes or crowd out a mapped person's.
+pub const MAX_DECIDES: usize = 200;
+pub const MAX_DECIDES_PER_LOGIN: usize = 10;
+pub const MAX_UNMAPPED_DECIDES: usize = 20;
 /// Longest reason on a rejected proposal or a feature closed or reopened, in bytes.
 pub const MAX_FEATURE_REASON: usize = 1024;
 /// The most items and the deepest tree a feature's budget may be raised to.
@@ -703,6 +723,49 @@ pub enum SourceChange {
     Edited { digest: String },
     /// The comment is gone.
     Removed,
+}
+
+/// Why a `/decide` command committed nothing. A fixed set, so no text from
+/// the comment reaches the log. Format 30.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecideWhy {
+    /// No person is mapped to the comment's login.
+    Unmapped,
+    /// The login was mapped only after the comment was written.
+    BeforeMapping,
+    /// The mapped person is no longer a member, or holds no decider grant
+    /// for the feature's repo.
+    NotDecider,
+    /// The command is not `/decide <proposal> <digest>`.
+    BadCommand,
+    UnknownProposal,
+    /// The proposal was already accepted or rejected.
+    AlreadyDecided,
+    /// The comment was edited after it was written.
+    EditedCommand,
+    /// The comment is older than the allowed age.
+    TooOld,
+    /// The comment was written before the proposal existed.
+    BeforeProposal,
+    /// The proposal's source comment changed after it was read.
+    SourceChanged,
+    /// The digest is not the proposal's title and text.
+    DigestMismatch,
+}
+
+/// What became of a `/decide` command. Format 30.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum DecideOutcome {
+    /// It committed ruling `ruling` as `person`.
+    Committed { ruling: u32, person: Key },
+    /// It committed nothing. `person` is who the login maps to, if anyone.
+    Refused {
+        why: DecideWhy,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person: Option<Key>,
+    },
 }
 
 /// What triage could not settle by itself.
@@ -1656,6 +1719,46 @@ pub enum WorkRecord {
     FeatureClosed { item: ItemId, reason: String },
     /// A person reopens a closed feature. Format 30.
     FeatureReopened { item: ItemId, reason: String },
+    /// A person starts proving that they own upstream `login` on `source`.
+    /// `digest` is the SHA-256 of a code the tracker gave them, which the
+    /// login then posts upstream. The person is the record's `by`. Format 30.
+    LoginChallenge {
+        source: String,
+        login: String,
+        digest: String,
+    },
+    /// `login` on `source` maps to `person`. With a `proof` (the comment that
+    /// carried the challenge's code) only the tracker writes it; without one
+    /// an org admin vouches for it. Format 30.
+    LoginMapped {
+        source: String,
+        login: String,
+        person: Key,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof: Option<String>,
+    },
+    /// The person a login maps to, or an org admin, removes the mapping. The
+    /// next `/decide` from that login is refused. Format 30.
+    LoginUnmapped { source: String, login: String },
+    /// The tracker handled the `/decide` command in upstream comment
+    /// `comment`: it committed a ruling or refused for a fixed reason. The
+    /// comment id is the dedupe key, so a command acts once. Written only by
+    /// the tracker's actor. Format 30.
+    DecideHandled {
+        item: ItemId,
+        comment: String,
+        login: String,
+        /// The proposal the command named, 0 when it named none.
+        p: u32,
+        /// The digest as typed, lower-case hex.
+        digest: String,
+        /// When the comment was written, in milliseconds since the epoch.
+        created_ms: u64,
+        /// The comment had been edited when it was first read.
+        #[serde(default, skip_serializing_if = "is_false")]
+        edited: bool,
+        outcome: DecideOutcome,
+    },
     /// The agent holding `item`, which is under a feature, says it read the
     /// ruling set at `version`. The item's built-on version moves up to it.
     /// Format 30.
@@ -1764,6 +1867,10 @@ impl WorkRecord {
             WorkRecord::ProposalRejected { .. } => "proposal_rejected",
             WorkRecord::FeatureClosed { .. } => "feature_closed",
             WorkRecord::FeatureReopened { .. } => "feature_reopened",
+            WorkRecord::LoginChallenge { .. } => "login_challenge",
+            WorkRecord::LoginMapped { .. } => "login_mapped",
+            WorkRecord::LoginUnmapped { .. } => "login_unmapped",
+            WorkRecord::DecideHandled { .. } => "decide_handled",
             WorkRecord::RulingsSeen { .. } => "rulings_seen",
             WorkRecord::Unknown => "unknown",
         }
@@ -1847,11 +1954,15 @@ impl WorkRecord {
             | WorkRecord::ProposalRejected { item, .. }
             | WorkRecord::FeatureClosed { item, .. }
             | WorkRecord::FeatureReopened { item, .. }
+            | WorkRecord::DecideHandled { item, .. }
             | WorkRecord::RulingsSeen { item, .. } => Some(item),
             WorkRecord::RulesSet { root, .. } | WorkRecord::Refused { item: root, .. } => {
                 root.as_ref()
             }
-            WorkRecord::SourceStalled { .. }
+            WorkRecord::LoginChallenge { .. }
+            | WorkRecord::LoginMapped { .. }
+            | WorkRecord::LoginUnmapped { .. }
+            | WorkRecord::SourceStalled { .. }
             | WorkRecord::ResourceLifted { .. }
             | WorkRecord::PriceSet { .. }
             | WorkRecord::FormatRaised { .. }
@@ -1992,6 +2103,10 @@ impl WorkRecord {
             | WorkRecord::ProposalRejected { .. }
             | WorkRecord::FeatureClosed { .. }
             | WorkRecord::FeatureReopened { .. }
+            | WorkRecord::LoginChallenge { .. }
+            | WorkRecord::LoginMapped { .. }
+            | WorkRecord::LoginUnmapped { .. }
+            | WorkRecord::DecideHandled { .. }
             | WorkRecord::RulingsSeen { .. }
             | WorkRecord::Proposed {
                 work: WorkKind::Feature | WorkKind::SpecUpdate | WorkKind::Rework,

@@ -1,0 +1,586 @@
+//! `/decide` from an upstream comment (docs/design/feature-spaces.md#upstream):
+//! the mapping from an upstream login to a person, and the commands that
+//! commit a ruling as that person.
+//!
+//! The fold keeps what it can check from the log: the mapping, the proposal,
+//! the digest, the times and the bounds. It cannot read `org.events`, so the
+//! tracker checks that the mapped person still holds the decider grant and
+//! passes the answer in. Ingest only relays a comment. Nothing here is
+//! written by a person's token except a challenge and an org admin's mapping.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::{Reject, State};
+use crate::names::{ItemId, Key};
+use crate::work::{
+    Actor, DECIDE_MAX_AGE_MS, DecideOutcome, DecideWhy, LOGIN_CHALLENGE_TTL_MS, MAX_CHALLENGES,
+    MAX_CHALLENGES_PER_PERSON, MAX_DECIDES, MAX_DECIDES_PER_LOGIN, MAX_FEATURE_FIELD, MAX_LOGIN,
+    MAX_LOGINS, MAX_LOGINS_PER_PERSON, MAX_UNMAPPED_DECIDES, MIN_DECIDE_DIGEST, WorkLogged,
+    WorkRecord,
+};
+
+/// How far ahead of the tracker's clock a comment's time may be.
+const MAX_SKEW_MS: u64 = 60_000;
+
+/// An upstream login that maps to a person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginMap {
+    pub source: String,
+    /// Lower case.
+    pub login: String,
+    pub person: Key,
+    /// Who wrote the mapping: the person after a proof, or the org admin.
+    pub by: Key,
+    pub at: u64,
+    pub at_ms: u64,
+    /// The comment that proved it; none when an org admin vouched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<String>,
+}
+
+/// A challenge a person started and has not yet proven.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginChallengeNote {
+    pub source: String,
+    pub login: String,
+    pub person: Key,
+    /// SHA-256 of the code, in hex.
+    pub digest: String,
+    pub at_ms: u64,
+}
+
+/// A `/decide` command the feature handled, shown with who and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecideNote {
+    pub comment: String,
+    pub login: String,
+    pub p: u32,
+    pub outcome: DecideOutcome,
+    pub at: u64,
+    pub at_ms: u64,
+}
+
+/// A `/decide` comment as ingest read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecideCmd {
+    pub item: ItemId,
+    pub comment: String,
+    /// Lower case.
+    pub login: String,
+    /// The proposal named; 0 when the command named none.
+    pub p: u32,
+    /// Lower-case hex as typed; empty when the command had none.
+    pub digest: String,
+    pub created_ms: u64,
+    pub edited: bool,
+}
+
+/// What to do with a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// Already handled: nothing to write.
+    Seen,
+    /// The feature's room for notes is used up: nothing to write.
+    Full,
+    /// The feature is closed or unknown.
+    Closed,
+    Refuse {
+        why: DecideWhy,
+        person: Option<Key>,
+    },
+    /// Write the commit of this proposal as `person`.
+    Commit {
+        person: Key,
+    },
+}
+
+/// The hex SHA-256 a `/decide` command names: of the title and text a
+/// ruling would be committed with.
+pub fn decide_digest(title: &str, text: &str) -> String {
+    hex(Sha256::digest(
+        format!("kbl-decide/1\n{title}\n{text}").as_bytes(),
+    ))
+}
+
+/// The hex SHA-256 of a login challenge's code.
+pub fn challenge_digest(code: &str) -> String {
+    hex(Sha256::digest(format!("kbl-login/1\n{code}").as_bytes()))
+}
+
+fn hex(bytes: impl AsRef<[u8]>) -> String {
+    use std::fmt::Write as _;
+    bytes.as_ref().iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+fn is_hex(s: &str) -> bool {
+    s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A login the fold accepts: lower-case letters, digits and `-_.`.
+fn login_ok(login: &str) -> bool {
+    !login.is_empty()
+        && login.len() <= MAX_LOGIN
+        && login.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.')
+        })
+}
+
+fn source_ok(source: &str) -> Result<(), Reject> {
+    if source.is_empty() {
+        return Err(Reject::MissingField);
+    }
+    if source.len() > MAX_FEATURE_FIELD {
+        return Err(Reject::TooLong);
+    }
+    Ok(())
+}
+
+impl State {
+    /// The mapping for `login` on `source`.
+    pub fn login_map(&self, source: &str, login: &str) -> Option<&LoginMap> {
+        self.logins
+            .iter()
+            .find(|m| m.source == source && m.login == login)
+    }
+
+    /// Whether `digest` (hex, at least [`MIN_DECIDE_DIGEST`] digits) starts the
+    /// digest of the proposal's title and text.
+    fn digest_names(digest: &str, title: &str, text: &str) -> bool {
+        digest.len() >= MIN_DECIDE_DIGEST
+            && digest.len() <= 64
+            && is_hex(digest)
+            && decide_digest(title, text).starts_with(digest)
+    }
+
+    /// What the tracker does with `cmd` read at `now_ms`. `may` says whether
+    /// the mapped person holds the decider grant for this feature right now:
+    /// the tracker reads it from the org log at the moment of the call.
+    pub fn decide_verdict(
+        &self,
+        cmd: &DecideCmd,
+        now_ms: u64,
+        may: impl FnOnce(&Key) -> bool,
+    ) -> Verdict {
+        let Some(f) = self.features.get(&cmd.item) else {
+            return Verdict::Closed;
+        };
+        let Some(target) = self.items.get(&cmd.item).and_then(|i| i.target.as_ref()) else {
+            return Verdict::Closed;
+        };
+        if f.closed.is_some() {
+            return Verdict::Closed;
+        }
+        if f.decides.iter().any(|d| d.comment == cmd.comment) {
+            return Verdict::Seen;
+        }
+        let mapped = self.login_map(&target.source, &cmd.login);
+        let person = mapped.map(|m| m.person.clone());
+        let notes = f.decides.len();
+        let own = f.decides.iter().filter(|d| d.login == cmd.login).count();
+        let strangers = f
+            .decides
+            .iter()
+            .filter(|d| {
+                matches!(
+                    d.outcome,
+                    DecideOutcome::Refused {
+                        why: DecideWhy::Unmapped,
+                        ..
+                    }
+                )
+            })
+            .count();
+        let refuse = |why| Verdict::Refuse {
+            why,
+            person: person.clone(),
+        };
+        let Some(m) = mapped else {
+            return if strangers >= MAX_UNMAPPED_DECIDES
+                || notes >= MAX_DECIDES
+                || own >= MAX_DECIDES_PER_LOGIN
+            {
+                Verdict::Full
+            } else {
+                refuse(DecideWhy::Unmapped)
+            };
+        };
+        if notes >= MAX_DECIDES || own >= MAX_DECIDES_PER_LOGIN {
+            return Verdict::Full;
+        }
+        // Checked in this order, so a refusal names the first thing wrong.
+        if cmd.created_ms < m.at_ms {
+            return refuse(DecideWhy::BeforeMapping);
+        }
+        if !may(&m.person) {
+            return refuse(DecideWhy::NotDecider);
+        }
+        if cmd.p == 0 || cmd.digest.is_empty() {
+            return refuse(DecideWhy::BadCommand);
+        }
+        let Some(prop) = f.proposal(cmd.p) else {
+            return refuse(DecideWhy::UnknownProposal);
+        };
+        if prop.state != super::ProposalState::Open {
+            return refuse(DecideWhy::AlreadyDecided);
+        }
+        if cmd.edited {
+            return refuse(DecideWhy::EditedCommand);
+        }
+        if now_ms.saturating_sub(cmd.created_ms) > DECIDE_MAX_AGE_MS {
+            return refuse(DecideWhy::TooOld);
+        }
+        // A comment from the future is not one anyone read: ingest's word is not enough.
+        if cmd.created_ms > now_ms.saturating_add(MAX_SKEW_MS) {
+            return refuse(DecideWhy::BadCommand);
+        }
+        if cmd.created_ms <= prop.at_ms {
+            return refuse(DecideWhy::BeforeProposal);
+        }
+        if prop.source_change.is_some() {
+            return refuse(DecideWhy::SourceChanged);
+        }
+        if !Self::digest_names(&cmd.digest, &prop.title, &prop.text) {
+            return refuse(DecideWhy::DigestMismatch);
+        }
+        Verdict::Commit {
+            person: m.person.clone(),
+        }
+    }
+
+    /// The records that handle `cmd` after a verdict: for a refusal the note
+    /// alone, for a commit the accept, the ruling and the note, in the order
+    /// the tracker writes them. None for a verdict that writes nothing.
+    pub fn decide_records(&self, cmd: &DecideCmd, verdict: &Verdict) -> Vec<WorkRecord> {
+        let note = |outcome| WorkRecord::DecideHandled {
+            item: cmd.item.clone(),
+            comment: cmd.comment.clone(),
+            login: cmd.login.clone(),
+            p: cmd.p,
+            digest: cmd.digest.clone(),
+            created_ms: cmd.created_ms,
+            edited: cmd.edited,
+            outcome,
+        };
+        match verdict {
+            Verdict::Refuse { why, person } => vec![note(DecideOutcome::Refused {
+                why: *why,
+                person: person.clone(),
+            })],
+            Verdict::Commit { person } => {
+                let Some(f) = self.features.get(&cmd.item) else {
+                    return Vec::new();
+                };
+                let Some(prop) = f.proposal(cmd.p) else {
+                    return Vec::new();
+                };
+                let ruling = f.next_ruling();
+                vec![
+                    WorkRecord::ProposalAccepted {
+                        item: cmd.item.clone(),
+                        p: cmd.p,
+                        ruling,
+                    },
+                    WorkRecord::RulingCommitted {
+                        item: cmd.item.clone(),
+                        n: ruling,
+                        title: prop.title.clone(),
+                        text: prop.text.clone(),
+                        supersedes: None,
+                        from_proposal: Some(cmd.p),
+                        expected_version: f.version,
+                        affects: Vec::new(),
+                    },
+                    note(DecideOutcome::Committed {
+                        ruling,
+                        person: person.clone(),
+                    }),
+                ]
+            }
+            Verdict::Seen | Verdict::Full | Verdict::Closed => Vec::new(),
+        }
+    }
+
+    /// Who owns the challenge `code` for `login`, when it can still be
+    /// proven by a comment written at `created_ms` and read at `now_ms`.
+    pub fn prove_login(
+        &self,
+        source: &str,
+        login: &str,
+        code: &str,
+        created_ms: u64,
+        edited: bool,
+        now_ms: u64,
+    ) -> Option<Key> {
+        if self.login_map(source, login).is_some() || edited {
+            return None;
+        }
+        let digest = challenge_digest(code);
+        self.login_challenges
+            .iter()
+            .find(|c| c.source == source && c.login == login && c.digest == digest)
+            // The comment must come after the challenge, and the proof before it expires.
+            .filter(|c| {
+                created_ms > c.at_ms
+                    && created_ms <= now_ms.saturating_add(MAX_SKEW_MS)
+                    && now_ms.saturating_sub(c.at_ms) <= LOGIN_CHALLENGE_TTL_MS
+            })
+            .map(|c| c.person.clone())
+    }
+
+    /// Folds a login or `/decide` record.
+    pub(super) fn decide_step(&mut self, offset: u64, rec: &WorkLogged) -> Result<(), Reject> {
+        match &rec.record {
+            WorkRecord::LoginChallenge {
+                source,
+                login,
+                digest,
+            } => {
+                if rec.actor != Actor::Person {
+                    return Err(Reject::ActorNotAllowed);
+                }
+                source_ok(source)?;
+                if !login_ok(login) || digest.len() != 64 || !is_hex(digest) {
+                    return Err(Reject::BadSpec);
+                }
+                if self.login_map(source, login).is_some() {
+                    return Err(Reject::Duplicate);
+                }
+                // A person's newer challenge for the same login replaces the older.
+                let mine = |c: &LoginChallengeNote| c.person == rec.by;
+                let same =
+                    |c: &LoginChallengeNote| mine(c) && c.source == *source && c.login == *login;
+                let others = self
+                    .login_challenges
+                    .iter()
+                    .filter(|c| !same(c))
+                    .collect::<Vec<_>>();
+                if others.iter().filter(|c| mine(c)).count() >= MAX_CHALLENGES_PER_PERSON
+                    || others.len() >= MAX_CHALLENGES
+                {
+                    return Err(Reject::LimitReached);
+                }
+                self.login_challenges.retain(|c| !same(c));
+                self.login_challenges.push(LoginChallengeNote {
+                    source: source.clone(),
+                    login: login.clone(),
+                    person: rec.by.clone(),
+                    digest: digest.clone(),
+                    at_ms: rec.at_ms,
+                });
+            }
+            WorkRecord::LoginMapped {
+                source,
+                login,
+                person,
+                proof,
+            } => {
+                source_ok(source)?;
+                if !login_ok(login) {
+                    return Err(Reject::BadSpec);
+                }
+                match (rec.actor, proof) {
+                    // An org admin vouches. The route checks the caller; the
+                    // generic records route lets only an org admin write it.
+                    (Actor::Person, None) => {}
+                    // Ingest relayed the comment that carried the code; the
+                    // challenge must be this person's, for this login, in time.
+                    (Actor::Tracker, Some(comment)) => {
+                        if comment.is_empty() || comment.len() > 20 {
+                            return Err(Reject::BadSpec);
+                        }
+                        let live = self.login_challenges.iter().any(|c| {
+                            c.source == *source
+                                && c.login == *login
+                                && c.person == *person
+                                && rec.at_ms.saturating_sub(c.at_ms) <= LOGIN_CHALLENGE_TTL_MS
+                        });
+                        if !live {
+                            return Err(Reject::NotProven);
+                        }
+                    }
+                    _ => return Err(Reject::ActorNotAllowed),
+                }
+                if self.login_map(source, login).is_some() {
+                    return Err(Reject::Duplicate);
+                }
+                if self.logins.len() >= MAX_LOGINS
+                    || self.logins.iter().filter(|m| m.person == *person).count()
+                        >= MAX_LOGINS_PER_PERSON
+                {
+                    return Err(Reject::LimitReached);
+                }
+                self.login_challenges
+                    .retain(|c| !(c.source == *source && c.login == *login));
+                self.logins.push(LoginMap {
+                    source: source.clone(),
+                    login: login.clone(),
+                    person: person.clone(),
+                    by: rec.by.clone(),
+                    at: offset,
+                    at_ms: rec.at_ms,
+                    proof: proof.clone(),
+                });
+            }
+            WorkRecord::LoginUnmapped { source, login } => {
+                if rec.actor != Actor::Person {
+                    return Err(Reject::ActorNotAllowed);
+                }
+                let Some(i) = self
+                    .logins
+                    .iter()
+                    .position(|m| m.source == *source && m.login == *login)
+                else {
+                    return Err(Reject::NoChange);
+                };
+                self.logins.remove(i);
+            }
+            WorkRecord::DecideHandled {
+                item,
+                comment,
+                login,
+                p,
+                digest,
+                created_ms,
+                edited,
+                outcome,
+            } => {
+                if rec.actor != Actor::Tracker {
+                    return Err(Reject::ActorNotAllowed);
+                }
+                self.decide_handled(
+                    offset,
+                    rec,
+                    item,
+                    comment,
+                    login,
+                    *p,
+                    digest,
+                    *created_ms,
+                    *edited,
+                    outcome,
+                )?;
+            }
+            _ => return Err(Reject::NotAFeature),
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decide_handled(
+        &mut self,
+        offset: u64,
+        rec: &WorkLogged,
+        item: &ItemId,
+        comment: &str,
+        login: &str,
+        p: u32,
+        digest: &str,
+        created_ms: u64,
+        edited: bool,
+        outcome: &DecideOutcome,
+    ) -> Result<(), Reject> {
+        let f = self.features.get(item).ok_or(Reject::NotAFeature)?;
+        let target = self
+            .items
+            .get(item)
+            .and_then(|i| i.target.as_ref())
+            .ok_or(Reject::NotAFeature)?;
+        if f.closed.is_some() {
+            return Err(Reject::FeatureClosed);
+        }
+        if comment.is_empty()
+            || comment.len() > 20
+            || !comment.bytes().all(|b| b.is_ascii_digit())
+            || !login_ok(login)
+            || digest.len() > 64
+            || !is_hex(digest)
+        {
+            return Err(Reject::BadSpec);
+        }
+        if f.decides.iter().any(|d| d.comment == comment) {
+            return Err(Reject::Duplicate);
+        }
+        let mapped = self.login_map(&target.source, login);
+        let unmapped = matches!(
+            outcome,
+            DecideOutcome::Refused {
+                why: DecideWhy::Unmapped,
+                ..
+            }
+        );
+        let strangers = f
+            .decides
+            .iter()
+            .filter(|d| {
+                matches!(
+                    d.outcome,
+                    DecideOutcome::Refused {
+                        why: DecideWhy::Unmapped,
+                        ..
+                    }
+                )
+            })
+            .count();
+        if f.decides.len() >= MAX_DECIDES
+            || f.decides.iter().filter(|d| d.login == login).count() >= MAX_DECIDES_PER_LOGIN
+            || (unmapped && strangers >= MAX_UNMAPPED_DECIDES)
+        {
+            return Err(Reject::LimitReached);
+        }
+        // The person a note names is the one the login maps to, never another.
+        match (outcome, mapped) {
+            (
+                DecideOutcome::Refused {
+                    why: DecideWhy::Unmapped,
+                    person: None,
+                },
+                None,
+            ) => {}
+            (DecideOutcome::Refused { why, person }, Some(m))
+                if *why != DecideWhy::Unmapped && person.as_ref() == Some(&m.person) => {}
+            (DecideOutcome::Committed { ruling, person }, Some(m)) if *person == m.person => {
+                // Everything that can be read back from the log is read back, so
+                // a record the tracker's own check never saw cannot claim a commit.
+                let prop = f.proposal(p).ok_or(Reject::NotProven)?;
+                let r = f.ruling(*ruling).ok_or(Reject::NotProven)?;
+                let ok = r.from_proposal == Some(p)
+                    && r.by == m.person
+                    && r.title == prop.title
+                    && r.text == prop.text
+                    && !edited
+                    && created_ms >= m.at_ms
+                    && created_ms > prop.at_ms
+                    && Self::digest_names(digest, &prop.title, &prop.text)
+                    && prop.source_change.is_none()
+                    && matches!(prop.state, super::ProposalState::Accepted { ruling: n } if n == *ruling)
+                    && r.via.is_none();
+                if !ok {
+                    return Err(Reject::NotProven);
+                }
+            }
+            _ => return Err(Reject::NotProven),
+        }
+        let f = self.features.get_mut(item).ok_or(Reject::NotAFeature)?;
+        if let DecideOutcome::Committed { ruling, .. } = outcome
+            && let Some(r) = usize::try_from(*ruling)
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|i| f.rulings.get_mut(i))
+        {
+            r.via = Some(comment.to_owned());
+        }
+        f.decides.push(DecideNote {
+            comment: comment.to_owned(),
+            login: login.to_owned(),
+            p,
+            outcome: outcome.clone(),
+            at: offset,
+            at_ms: rec.at_ms,
+        });
+        Ok(())
+    }
+}

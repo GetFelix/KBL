@@ -48,3 +48,15 @@
 {"v":30,"at_ms":1460,"by":"ana","actor":"person","kind":"writeback_retried","item":"f1","ruling":2}
 {"v":30,"at_ms":1470,"by":"ingest-gh","actor":"tracker","kind":"writeback_retried","item":"f1","ruling":2}
 {"v":30,"at_ms":1480,"by":"ingest-gh","actor":"tracker","kind":"writeback_posted","item":"f1","ruling":1,"url":"https://github.com/GetFelix/felix/issues/1200#issuecomment-9102"}
+{"v":30,"at_ms":1500,"by":"ana","actor":"person","kind":"feature_created","item":"f2","title":"Cache per segment","owner":"ana","source":"github","repo":"GetFelix/felix","upstream":"GetFelix/felix#1300","items":100,"max_depth":4}
+{"v":30,"at_ms":1510,"by":"lee","actor":"person","kind":"login_challenge","source":"github","login":"leegh","digest":"1add66d965c055b6b17dc7897ed87d1228d572d94338dfca47f1b25dc491ba40"}
+{"v":30,"at_ms":1520,"by":"ingest-gh","actor":"tracker","kind":"login_mapped","source":"github","login":"leegh","person":"lee","proof":"9100"}
+{"v":30,"at_ms":1530,"by":"ingest-gh","actor":"tracker","kind":"ruling_proposed","item":"f2","p":1,"title":"Per segment","text":"Keep the cache per segment.","source":{"kind":"upstream","source":"github","repo":"GetFelix/felix","issue":"GetFelix/felix#1300","comment":"9200","author":"lee","url":"https://github.com/GetFelix/felix/issues/1300#issuecomment-9200","digest":"b-mXcCjMmOz5XV1OgkeNqCWs1zAHbofvCWyf4lneUlhRc","marked_by":"ana"}}
+{"v":30,"at_ms":1540,"by":"lee","actor":"person","kind":"login_mapped","source":"github","login":"mallory","person":"lee","proof":"9101"}
+{"v":30,"at_ms":1550,"by":"ana","actor":"person","kind":"decide_handled","item":"f2","comment":"9300","login":"leegh","p":1,"digest":"516595d2c9c79abb","created_ms":1535,"outcome":{"result":"committed","ruling":1,"person":"lee"}}
+{"v":30,"at_ms":1560,"by":"lee","actor":"person","kind":"proposal_accepted","item":"f2","p":1,"ruling":1}
+{"v":30,"at_ms":1570,"by":"lee","actor":"person","kind":"ruling_committed","item":"f2","n":1,"title":"Per segment","text":"Keep the cache per segment.","from_proposal":1,"expected_version":50}
+{"v":30,"at_ms":1580,"by":"ingest-gh","actor":"tracker","kind":"decide_handled","item":"f2","comment":"9300","login":"leegh","p":1,"digest":"516595d2c9c79abb","created_ms":1535,"outcome":{"result":"committed","ruling":1,"person":"lee"}}
+{"v":30,"at_ms":1590,"by":"ingest-gh","actor":"tracker","kind":"decide_handled","item":"f2","comment":"9300","login":"leegh","p":1,"digest":"516595d2c9c79abb","created_ms":1535,"outcome":{"result":"refused","why":"already_decided","person":"lee"}}
+{"v":30,"at_ms":1600,"by":"lee","actor":"person","kind":"login_unmapped","source":"github","login":"leegh"}
+{"v":30,"at_ms":1610,"by":"ingest-gh","actor":"tracker","kind":"decide_handled","item":"f2","comment":"9400","login":"leegh","p":1,"digest":"516595d2c9c79abb","created_ms":1605,"outcome":{"result":"refused","why":"unmapped"}}

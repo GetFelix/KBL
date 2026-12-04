@@ -10,7 +10,8 @@
 //! The upstream-change table is in docs/work-tracker.md.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -64,6 +65,11 @@ pub(crate) struct Ingest<S, T> {
     own: HashSet<String>,
     /// Seconds between polls now, which sizes the reconcile slice.
     interval_s: AtomicU64,
+    /// Comment commands relayed this poll, across features.
+    relays: AtomicUsize,
+    /// Comments whose command wrote nothing (a full feature, a closed one),
+    /// so the next poll does not send the same ones again. Cleared on a restart.
+    relayed: Mutex<HashSet<String>>,
 }
 
 /// What one poll knows about the tracker's side, kept current as it writes.
@@ -100,6 +106,8 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             settings,
             own,
             interval_s: AtomicU64::new(60),
+            relays: AtomicUsize::new(0),
+            relayed: Mutex::default(),
         }
     }
 

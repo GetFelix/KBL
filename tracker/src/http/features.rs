@@ -14,7 +14,10 @@ use crate::tracker::features::{FeatureAct, NewFeature};
 /// no role there has none, so a revoked person stays revoked, as in
 /// `sources.rs#who`. Without an org log a person of the team's token file is
 /// an org admin, as `/v1/me` says.
-fn role_of<B: Broker>(call: &Call<B>, headers: &HeaderMap) -> Result<(Key, Role), Box<Response>> {
+pub(super) fn role_of<B: Broker>(
+    call: &Call<B>,
+    headers: &HeaderMap,
+) -> Result<(Key, Role), Box<Response>> {
     let person = call.person().map_err(|d| Box::new(denied(d)))?;
     if bearer(headers).is_some_and(|t| call.teams.org_admin(t).is_some()) {
         return Ok((person, Role::OrgAdmin));
@@ -33,7 +36,7 @@ fn role_of<B: Broker>(call: &Call<B>, headers: &HeaderMap) -> Result<(Key, Role)
     }
 }
 
-fn not_member() -> Response {
+pub(super) fn not_member() -> Response {
     refused(
         StatusCode::CONFLICT,
         "that person is not in this team",

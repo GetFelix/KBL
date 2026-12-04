@@ -10,7 +10,7 @@ use kbl_core::work::{
     DEFAULT_FEATURE_DEPTH, DEFAULT_FEATURE_ITEMS, MAX_FEATURE_DEPTH, MAX_FEATURE_ITEMS, Source,
     Target, ThreadKind,
 };
-use kbl_core::work_fold::{Budget, Feature, ProposalState, State};
+use kbl_core::work_fold::{Budget, Feature, ProposalState, State, decide_digest};
 
 use super::*;
 
@@ -128,6 +128,9 @@ pub(super) struct Unfinished {
     /// The `proposal_accepted` as it was sent.
     accepted: Vec<u8>,
     ruling: WorkLogged,
+    /// The record that went with the accept, written with the ruling: the
+    /// note a `/decide` command leaves, so the command is not left unhandled.
+    then: Option<WorkLogged>,
 }
 
 /// What became of a parked accept.
@@ -628,7 +631,7 @@ impl<B: Broker> Tracker<B> {
             let kind = records[0].kind();
             let offset = if let [WorkRecord::ProposalAccepted { p, .. }, _] = records.as_slice() {
                 let p = *p;
-                self.append_accept(&mut core, person, feature, p, records)
+                self.append_accept(&mut core, person, feature, p, records, None)
                     .await?
             } else {
                 let record = records.pop().expect("an act writes a record");
@@ -706,6 +709,14 @@ impl<B: Broker> Tracker<B> {
             .filter(|p| p.state == ProposalState::Open)
             .map(|p| p.p)
             .collect();
+        // What an upstream `/decide` names: the digest of the title and text.
+        let proposals: Vec<Value> = (f.proposals.iter())
+            .map(|p| {
+                let mut v = json!(p);
+                v["decide_digest"] = json!(&decide_digest(&p.title, &p.text)[..16]);
+                v
+            })
+            .collect();
         Ok(json!({
             "item": feature,
             "title": title,
@@ -716,7 +727,8 @@ impl<B: Broker> Tracker<B> {
             "thread": thread,
             "rulings": f.rulings,
             "current": current,
-            "proposals": f.proposals,
+            "proposals": proposals,
+            "decides": f.decides,
             "open_proposals": proposals_open,
             "version": f.version,
             "built": built,
@@ -730,13 +742,17 @@ impl<B: Broker> Tracker<B> {
     /// refusal of either writes nothing. Felix answers a written batch whole;
     /// a lost reply can leave the first record alone on the log, so the ruling
     /// is parked in `unfinished` until the log shows how much landed.
-    async fn append_accept(
+    ///
+    /// `then` is written in the same batch after the ruling, as the tracker's
+    /// own record under the name it carries.
+    pub(super) async fn append_accept(
         &self,
         core: &mut Core,
         by: Key,
         feature: &ItemId,
         proposal: u32,
         records: Vec<WorkRecord>,
+        then: Option<(Key, WorkRecord)>,
     ) -> Result<u64, Error> {
         self.writable()?;
         self.finish_parked(core).await;
@@ -750,12 +766,22 @@ impl<B: Broker> Tracker<B> {
             logged
                 .push(WorkLogged::new(at_ms, by.clone(), Actor::Person, record).with_request(key));
         }
+        let ruling = logged.last().expect("an accept writes two records").clone();
+        let then = match then {
+            Some((who, record)) => {
+                tools::check_sizes(&record)?;
+                Some(WorkLogged::new(at_ms, who, Actor::Tracker, record))
+            }
+            None => None,
+        };
+        logged.extend(then.clone());
         let parked = Unfinished {
             feature: feature.clone(),
             proposal,
             at: Self::next_offset(core),
             accepted: logged[0].encode(),
-            ruling: logged.last().expect("an accept writes two records").clone(),
+            ruling,
+            then,
         };
         let same = |u: &Unfinished| u.feature == *feature && u.proposal == proposal;
         core.unfinished.retain(|u| !same(u));
@@ -899,10 +925,10 @@ impl<B: Broker> Tracker<B> {
         if !ours {
             return Settled::Gone;
         }
-        match self
-            .write_logged(core, std::slice::from_ref(&u.ruling))
-            .await
-        {
+        let rest: Vec<WorkLogged> = std::iter::once(u.ruling.clone())
+            .chain(u.then.clone())
+            .collect();
+        match self.write_logged(core, &rest).await {
             Ok(_) => Settled::Gone,
             Err(e @ (Error::Felix(_) | Error::Unavailable(_))) => {
                 eprintln!("kbl-tracker: writing a lost accept's ruling failed: {e}");

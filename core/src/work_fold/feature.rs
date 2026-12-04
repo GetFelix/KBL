@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use super::decide::DecideNote;
 use super::{Budget, Closure, DEFAULT_COST_MICROS, DEFAULT_REDOS, Item, Reject, Stage, State};
 use crate::artifact::ArtifactId;
 use crate::names::{ItemId, Key};
@@ -50,6 +51,9 @@ pub struct Feature {
     /// order. Nothing reads it for the light, so a stuck one holds nothing back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writebacks: Vec<WriteBack>,
+    /// The upstream `/decide` commands handled, committed or refused, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decides: Vec<DecideNote>,
     /// The ruling set's version: the offset of the last record that changed
     /// it, which is the feature's creation until the first ruling.
     pub version: u64,
@@ -138,6 +142,9 @@ pub struct Ruling {
     pub superseded_by: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_proposal: Option<u32>,
+    /// The upstream comment whose `/decide` committed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 /// A suggested ruling.
@@ -148,6 +155,9 @@ pub struct RulingProposal {
     pub text: String,
     pub by: Key,
     pub at: u64,
+    /// When the proposal was logged, in milliseconds since the epoch.
+    #[serde(default)]
+    pub at_ms: u64,
     /// The agent, item and attempt behind an agent's proposal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
@@ -212,7 +222,7 @@ impl Feature {
     }
 
     /// The number the next committed ruling takes.
-    fn next_ruling(&self) -> u32 {
+    pub(super) fn next_ruling(&self) -> u32 {
         count(self.rulings.len())
     }
 
@@ -633,6 +643,7 @@ impl State {
                     rulings: Vec::new(),
                     proposals: Vec::new(),
                     writebacks: Vec::new(),
+                    decides: Vec::new(),
                     version: offset,
                     closed: None,
                 },
@@ -865,6 +876,7 @@ impl State {
                     supersedes: *supersedes,
                     superseded_by: None,
                     from_proposal: *from_proposal,
+                    via: None,
                 });
                 f.version = offset;
                 // Only a feature with an upstream issue has anyone to tell.
@@ -962,6 +974,7 @@ impl State {
                     text: text.clone(),
                     by,
                     at: offset,
+                    at_ms: rec.at_ms,
                     source: source.clone(),
                     state: ProposalState::Open,
                     decided_at: None,

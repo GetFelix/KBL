@@ -30,6 +30,7 @@ use crate::work::{
     MAX_MILESTONE_LEN, MAX_NEEDS, Vocabulary, plain_class_value,
 };
 
+mod decide;
 mod feature;
 mod human_wait;
 mod snapshots;
@@ -43,6 +44,9 @@ pub use snapshots::{
 #[cfg(test)]
 mod tests;
 
+pub use decide::{
+    DecideCmd, DecideNote, LoginChallengeNote, LoginMap, Verdict, challenge_digest, decide_digest,
+};
 pub use feature::{
     Feature, FeatureClosure, FeatureLight, Light, ProposalState, Ruling, RulingProposal,
     SpecCommit, SpecLink, Stale, ThreadNote, WriteBack, WriteBackState,
@@ -1062,6 +1066,9 @@ pub enum Reject {
     BadAffects,
     /// A feature budget raise that lowers a limit or passes the ceiling.
     BadBudget,
+    /// A login mapping with no live challenge behind it, or a `/decide` note
+    /// the log does not back.
+    NotProven,
 }
 
 /// What a triage policy acceptance changed on a root.
@@ -1237,6 +1244,12 @@ pub struct State {
     /// Feature roots by item. Format 30.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<ItemId, Feature>,
+    /// Upstream logins mapped to people, oldest first. Format 30.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub logins: Vec<LoginMap>,
+    /// Login challenges not yet proven. Format 30.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub login_challenges: Vec<LoginChallengeNote>,
     pub rejections: Vec<Rejection>,
     upstream: BTreeMap<String, ItemId>,
     /// `(source, repo)` to the HTTP status that stopped it being read.
@@ -4543,6 +4556,10 @@ impl State {
             | WorkRecord::ProposalRejected { .. }
             | WorkRecord::FeatureClosed { .. }
             | WorkRecord::FeatureReopened { .. } => self.feature_step(offset, rec)?,
+            WorkRecord::LoginChallenge { .. }
+            | WorkRecord::LoginMapped { .. }
+            | WorkRecord::LoginUnmapped { .. }
+            | WorkRecord::DecideHandled { .. } => self.decide_step(offset, rec)?,
             WorkRecord::RulingsSeen { item, version } => self.rulings_seen(item, *version, rec)?,
             WorkRecord::FormatRaised { .. } | WorkRecord::Unknown => {}
         }
