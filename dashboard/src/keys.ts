@@ -33,6 +33,11 @@ export type CommandId =
   | 'view-all'
   | 'view-inbox'
   | 'view-blocked'
+  | 'view-features'
+  | 'goFeature'
+  | 'commitDecision'
+  | 'publishSpec'
+  | 'proposeDecision'
   | 'mark'
   | 'markAll'
   | 'clearMarks'
@@ -76,6 +81,9 @@ export const COMMANDS: readonly Command[] = [
   { id: 'view-all', label: 'Show all work', group: 'View', keys: [] },
   { id: 'view-inbox', label: 'Show what needs you', group: 'View', keys: [] },
   { id: 'view-blocked', label: 'Show blocked work', group: 'View', keys: [] },
+  // A two-key sequence, read by main.ts; `commandFor` never matches it.
+  { id: 'view-features', label: 'Show features', group: 'View', keys: ['G then F'] },
+  { id: 'goFeature', label: 'Go to feature', group: 'View', keys: [] },
   { id: 'layout', label: 'Switch list and board', group: 'View', keys: ['V'] },
   { id: 'filter', label: 'Filter items', group: 'View', keys: ['F'] },
   { id: 'groupBy', label: 'Group by', group: 'View', keys: ['G'] },
@@ -97,6 +105,9 @@ export const COMMANDS: readonly Command[] = [
   { id: 'needs', label: 'Set what the selected item needs', group: 'Actions', keys: ['N'] },
   { id: 'redo', label: 'Redo the selected item from a decision', group: 'Actions', keys: ['R'] },
   { id: 'undo', label: 'Undo the last tier change', group: 'Actions', keys: ['Mod+Z'] },
+  { id: 'commitDecision', label: 'Commit decision', group: 'Actions', keys: ['D'] },
+  { id: 'publishSpec', label: 'Publish spec commit', group: 'Actions', keys: [] },
+  { id: 'proposeDecision', label: 'Propose a decision', group: 'Actions', keys: [] },
   { id: 'signIn', label: 'Sign in to the tracker', group: 'Actions', keys: [] },
 ];
 

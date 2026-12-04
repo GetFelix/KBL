@@ -17,11 +17,11 @@ test('an open item missing from the log stays open so the panel can say so', () 
 });
 
 test('the address round-trips the search and the open item and keeps other parameters', () => {
-  const view = { view: 'blocked' as const, query: 'cache', open: 'r1', layout: 'board' as const, filters: { tier: '1' } };
+  const view = { view: 'blocked' as const, query: 'cache', open: 'r1', feature: null, layout: 'board' as const, filters: { tier: '1' } };
   const search = toAddress('?room=kbl&gateway=wss%3A%2F%2Fg', view);
   assert.deepEqual(fromAddress(search), view);
   assert.ok(search.includes('room=kbl'));
-  assert.equal(toAddress('?q=x&item=r1&view=blocked&layout=board&tier=1', { view: 'home', query: '', open: null, layout: 'list', filters: {} }), '');
+  assert.equal(toAddress('?q=x&item=r1&view=blocked&layout=board&tier=1', { view: 'home', query: '', open: null, feature: null, layout: 'list', filters: {} }), '');
 });
 
 test('opening a saved view replaces the view, layout, search and filters, and keeps the open item', () => {

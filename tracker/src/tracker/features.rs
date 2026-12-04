@@ -738,6 +738,36 @@ impl<B: Broker> Tracker<B> {
         }))
     }
 
+    /// `feature_get` plus what `person` may do on the page, read with the
+    /// checks the write routes run. The dashboard enables a button from this
+    /// and nothing else; the route still refuses a call the fold does not allow.
+    pub(crate) async fn feature_get_for(
+        &self,
+        feature: &ItemId,
+        person: &Key,
+        role: Role,
+        decider: Option<&[String]>,
+    ) -> Result<Value, Error> {
+        let mut page = self.feature_get(feature).await?;
+        let core = self.0.core.lock().await;
+        let f = core.state.features.get(feature).ok_or(Error::Refused {
+            why: "not_a_feature".into(),
+        })?;
+        let target = (core.state.items.get(feature)).and_then(|i| i.target.as_ref());
+        let can = |act: FeatureAct| allowed(&act, role, person, f, target, decider).is_ok();
+        page["viewer"] = json!({
+            "person": person,
+            "role": role,
+            "owner": f.owner == *person,
+            "decide": can(FeatureAct::Resolve { entry: 1 }),
+            "comment": can(FeatureAct::Thread { kind: ThreadKind::Comment, text: String::new(), reply_to: None }),
+            "propose": can(FeatureAct::Propose { title: String::new(), text: String::new() }),
+            "close": can(FeatureAct::Close { reason: String::new() }),
+            "retry": can(FeatureAct::RetryWriteback { ruling: 1 }),
+        });
+        Ok(page)
+    }
+
     /// Appends an accept's `proposal_accepted` and `ruling_committed` in one
     /// conditional write at consecutive offsets. Both are folded first, so a
     /// refusal of either writes nothing. Felix answers a written batch whole;

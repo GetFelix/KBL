@@ -91,16 +91,23 @@ pub(super) struct FeatureBody {
     feature: ItemId,
 }
 
-/// The page's data. Any person of the team reads it.
+/// The page's data and what the caller may do on it. Any person of the team reads it.
 pub(super) async fn get<B: Broker>(
     call: Call<B>,
     headers: HeaderMap,
     Json(b): Json<FeatureBody>,
 ) -> Response {
-    if let Err(res) = role_of(&call, &headers) {
-        return *res;
-    }
-    reply(call.tracker().feature_get(&b.feature).await)
+    let (person, role) = match role_of(&call, &headers) {
+        Ok(found) => found,
+        Err(res) => return *res,
+    };
+    // Read from the org log, never from the body, as the write routes do.
+    let decider = (call.teams.org()).and_then(|o| o.org.decider_in(call.team.name(), &person));
+    reply(
+        call.tracker()
+            .feature_get_for(&b.feature, &person, role, decider.as_deref())
+            .await,
+    )
 }
 
 /// Runs `act` on `feature` for the caller. A commit or accept refused because

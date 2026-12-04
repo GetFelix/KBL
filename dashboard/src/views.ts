@@ -18,8 +18,8 @@ export type Filters = Partial<Record<Facet, string>>;
 
 export type Layout = 'list' | 'board';
 
-/** Which items are shown: the home overview, all of them, only the ones a link holds back, or what needs the viewer. */
-export type View = 'home' | 'all' | 'blocked' | 'inbox';
+/** Which items are shown: the home overview, all of them, only the ones a link holds back, or what needs the viewer. `features` lists no items: it is the feature spaces. */
+export type View = 'home' | 'all' | 'blocked' | 'inbox' | 'features';
 
 /** Everything a link or a saved view restores. */
 export interface ViewSpec {
@@ -116,7 +116,7 @@ export function decodeView(search: string): ViewSpec {
   }
   const view = q.get(PARAMS.view);
   const board = q.get(PARAMS.layout) === 'board' || view === 'board';
-  const named = view === 'home' || view === 'blocked' || view === 'inbox' ? view : view ? 'all' : null;
+  const named = view === 'home' || view === 'blocked' || view === 'inbox' || view === 'features' ? view : view ? 'all' : null;
   const spec: ViewSpec = { view: named ?? (listParams(q) ? 'all' : 'home'), layout: board ? 'board' : 'list', query: q.get(PARAMS.query) ?? '', filters };
   const group = q.get(PARAMS.group);
   // A group this build does not know reads as the default, and the next write drops it.
@@ -132,8 +132,10 @@ export function encodeView(search: string, v: ViewSpec): string {
   const q = new URLSearchParams(search);
   const set = (k: string, value: string | undefined) => (value ? q.set(k, value) : q.delete(k));
   // Home reads no list parameters, so it is always the bare address; the list's filters stay in memory for All work.
-  if (v.view === 'home') {
+  // Features reads none either, so it names itself alone.
+  if (v.view === 'home' || v.view === 'features') {
     for (const k of [PARAMS.view, PARAMS.layout, PARAMS.query, PARAMS.group, ...FACETS.map(([f]) => f)]) q.delete(k);
+    if (v.view === 'features') q.set(PARAMS.view, 'features');
     return q.toString();
   }
   const group = isGroupBy(v.group) && v.group !== defaultGroup(v.view) ? v.group : undefined;

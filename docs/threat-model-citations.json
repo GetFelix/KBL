@@ -1038,6 +1038,9 @@
  "tracker/src/tracker/features.rs#feature_block": [
   "let rulings: Vec<Value> = (f.current())"
  ],
+ "tracker/src/tracker/features.rs#feature_get_for": [
+  "let can = |act: FeatureAct| allowed(&act, role, person, f, target, decider).is_ok();"
+ ],
  "tracker/src/tracker/features.rs#may_decide": [
   "if role >= Role::Admin || feature.owner == *person {",
   "decider.is_some_and(covers)"

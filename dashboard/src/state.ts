@@ -12,6 +12,7 @@ import type { Overlaps } from './overlap.ts';
 import type { Activities } from './activity.ts';
 import type { Handoffs } from './handoff.ts';
 import type { InboxKind, Waiting } from './inbox.ts';
+import type { FeaturePage, FeatureRow } from './features.ts';
 import type { Stories } from './story.ts';
 import { putWrite, type Write, type Writes } from './writes.ts';
 
@@ -90,6 +91,14 @@ export interface ViewState {
   selected: string | null;
   /** The item shown in the side panel. */
   open: string | null;
+  /** The feature whose page the Features view shows; null is the list. Part of the address. */
+  feature: string | null;
+  /** How many features the log holds; the sidebar counts them without computing any light. */
+  featureCount?: number;
+  /** Each feature's row, read while the Features view or the palette needs them. */
+  features?: FeatureRow[];
+  /** The open feature as the log holds it; null when the log has no such feature. */
+  featurePage?: FeaturePage | null;
   theme: 'light' | 'dark';
   layout: Layout;
   filters: Filters;
@@ -129,6 +138,10 @@ export type Action =
   | { type: 'connection'; connection: Connection }
   | { type: 'items'; head?: number; items: ItemRow[]; blocked: BlockedRow[]; overlaps: Overlaps; stories?: Stories; handoffs?: Handoffs; reviewLoad?: ReviewLoad; mains?: MainRow[]; stageTimes?: StageTime[]; flow?: CumulativeFlow; waitOnPerson?: WaitOnPerson; workers?: WorkerRow[]; sources?: Sources; questions?: ReadonlyMap<number, string>; waiting?: ReadonlyMap<string, Waiting>; activity?: Activities }
   | { type: 'kind'; kind: InboxKind | null }
+  /** The features read from the fold: how many, and the rows and the open page when they were read. */
+  | { type: 'features'; count: number; features?: FeatureRow[]; page?: FeaturePage | null }
+  /** Opens a feature's page in the Features view, or the list with null. */
+  | { type: 'feature'; id: string | null }
   /** What happened on the open item, read when it opens or the log moves. */
   | { type: 'activity'; activity: Activities }
   /** Marks or unmarks one item for a bulk action. */
@@ -164,7 +177,7 @@ export type Action =
 const settled = (s: ViewState): ViewState => ({ ...s, selected: settleSelection(s) });
 
 /** Home lists nothing, so asking it to search, filter or lay out the list goes to All work. */
-const listing = (s: ViewState): ViewState => (s.view === 'home' ? { ...s, view: 'all' } : s);
+const listing = (s: ViewState): ViewState => (s.view === 'home' || s.view === 'features' ? { ...s, view: 'all' } : s);
 
 export function reduce(s: ViewState, a: Action): ViewState {
   switch (a.type) {
@@ -199,6 +212,11 @@ export function reduce(s: ViewState, a: Action): ViewState {
       return { ...seeded, selected: settleSelection(seeded) };
     case 'activity':
       return { ...s, activity: a.activity };
+    case 'features':
+      return { ...s, featureCount: a.count, features: a.features ?? s.features, featurePage: a.page === undefined ? s.featurePage : a.page };
+    case 'feature':
+      // A page read for another feature is not this one's: drop it until the next read lands.
+      return { ...s, view: 'features', feature: a.id, featurePage: a.id === s.feature ? s.featurePage : undefined };
     case 'mark':
       return { ...s, marked: s.marked.includes(a.id) ? s.marked.filter((x) => x !== a.id) : [...s.marked, a.id] };
     case 'marks':
@@ -210,7 +228,7 @@ export function reduce(s: ViewState, a: Action): ViewState {
     case 'gateway':
       return { ...s, gateway: a.gateway, room: a.room ?? s.room };
     case 'view':
-      return settled({ ...s, view: a.view });
+      return settled({ ...s, view: a.view, feature: null });
     case 'kind':
       return { ...s, kind: a.kind };
     case 'query':
@@ -256,7 +274,7 @@ export function reduce(s: ViewState, a: Action): ViewState {
     case 'saved':
       return { ...s, saved: a.saved };
     case 'openView':
-      return settled({ ...s, group: undefined, ...decodeView(a.search), kind: null });
+      return settled({ ...s, group: undefined, ...decodeView(a.search), kind: null, feature: null });
   }
 }
 
@@ -279,7 +297,7 @@ export function createStore(initial: ViewState): Store {
   };
 }
 
-export type AddressState = Pick<ViewState, 'view' | 'query' | 'open' | 'layout' | 'filters' | 'group'>;
+export type AddressState = Pick<ViewState, 'view' | 'query' | 'open' | 'feature' | 'layout' | 'filters' | 'group'>;
 
 /**
  * Reads the view (`view`, `layout`, `q`, filters) and `item` from a query string. A link to an item from before Home
@@ -289,7 +307,9 @@ export function fromAddress(search: string): AddressState {
   const q = new URLSearchParams(search);
   const open = q.get('item');
   const spec = decodeView(search);
-  return { ...spec, view: open && !q.get('view') ? 'all' : spec.view, open };
+  // A feature link opens the Features view whatever else the address says; the page never lists items.
+  const feature = q.get('feature');
+  return { ...spec, view: feature ? 'features' : open && !q.get('view') ? 'all' : spec.view, open, feature: feature || null };
 }
 
 /** Writes the view into a query string, keeping every other parameter as it was. */
@@ -297,6 +317,8 @@ export function toAddress(search: string, s: AddressState): string {
   const q = new URLSearchParams(encodeView(search, s));
   if (s.open) q.set('item', s.open);
   else q.delete('item');
+  if (s.view === 'features' && s.feature) q.set('feature', s.feature);
+  else q.delete('feature');
   // A bare address with an item opens All work (see `fromAddress`), so Home names itself here.
   if (s.open && s.view === 'home' && !q.has('view')) q.set('view', 'home');
   const out = q.toString();

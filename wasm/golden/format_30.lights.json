@@ -1,0 +1,42 @@
+{
+  "f1": {
+    "budget_spent": false,
+    "items": 10,
+    "light": "red",
+    "needs_you": [],
+    "not_done": [
+      "c3",
+      "fx-1gVCFKuPm8Wo2gLO1Dla",
+      "fx-2T5XPmafks7OzfoCZOON",
+      "fx-AtEZuwPYYjSsQgRG_kFV",
+      "fx-CeYNrm8a1gXBTyQrbCL4",
+      "fx-KP1LknISTIqIIYkdVDGP",
+      "fx-OnsAbZpbyWxYDsAotu2b",
+      "fx-bEHNFt6wkcYdTn_cCJ0Y"
+    ],
+    "open": true,
+    "open_proposals": [
+      3,
+      4
+    ],
+    "open_questions": [],
+    "spec_published": true,
+    "uncovered": [],
+    "work_items": 2
+  },
+  "f2": {
+    "budget_spent": false,
+    "items": 0,
+    "light": "gray",
+    "needs_you": [],
+    "not_done": [],
+    "open": true,
+    "open_proposals": [],
+    "open_questions": [],
+    "spec_published": false,
+    "uncovered": [
+      1
+    ],
+    "work_items": 0
+  }
+}

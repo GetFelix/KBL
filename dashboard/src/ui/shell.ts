@@ -14,6 +14,7 @@ import { itemList, type ListHandlers } from './item-list.ts';
 import { itemPanel } from './item-panel.ts';
 import { bulkBar } from './bulk-bar.ts';
 import { homeView, type HomeHandlers } from './home-view.ts';
+import { featuresView, type FeatureHandlers } from './features-view.ts';
 import type { WriteHandlers } from './item-actions.ts';
 import { statusBar } from './status-bar.ts';
 
@@ -34,6 +35,8 @@ export interface ShellHandlers extends ListHandlers, FilterHandlers, WriteHandle
   sources(): void;
   /** Forgets the tracker token in this tab. */
   signOut(): void;
+  /** What the Features view asks of the page: open, write, and read what the tracker allows. */
+  features: FeatureHandlers;
 }
 
 const VIEWS: readonly [View, string][] = [
@@ -41,6 +44,7 @@ const VIEWS: readonly [View, string][] = [
   ['all', 'All work'],
   ['inbox', 'Needs you'],
   ['blocked', 'Blocked'],
+  ['features', 'Features'],
 ];
 
 const plain = (view: View): ViewSpec => ({ view, layout: 'list', query: '', filters: {} });
@@ -73,6 +77,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
   const panel = itemPanel(on);
   const writes = bulkBar(on);
   const home = homeView(on);
+  const features = featuresView(on.features, announce);
   const status = statusBar();
   const full = h('p', { class: 'review-full', role: 'status', 'aria-live': 'polite' });
   full.hidden = true;
@@ -175,13 +180,13 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
   });
   const workTitle = h('h2', { id: 'work-title', class: 'sr-only' }, 'Work list');
   const main = h('main', { id: 'work', tabindex: '-1', 'aria-labelledby': 'work-title' }, workTitle, filters.el, writes.el, list.el, announcer);
-  // Home and the list take turns in the main region; only one is in the page, so their ids never clash.
-  let onHome: boolean | null = null;
-  const showHome = (yes: boolean) => {
-    if (yes === onHome) return;
-    onHome = yes;
-    workTitle.textContent = yes ? 'Home' : 'Work list';
-    main.replaceChildren(workTitle, ...(yes ? [home.el, writes.el] : [filters.el, writes.el, list.el]), announcer);
+  // Home, the Features view and the list take turns in the main region; only one is in the page, so their ids never clash.
+  let mode: 'home' | 'features' | 'list' | null = null;
+  const showMode = (next: 'home' | 'features' | 'list') => {
+    if (next === mode) return;
+    mode = next;
+    workTitle.textContent = next === 'home' ? 'Home' : next === 'features' ? 'Features' : 'Work list';
+    main.replaceChildren(workTitle, ...(next === 'home' ? [home.el, writes.el] : next === 'features' ? [features.el] : [filters.el, writes.el, list.el]), announcer);
   };
   let savedShown = '';
   page.append(
@@ -247,6 +252,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
 
   return {
     writes,
+    features,
     search,
     list,
     panel,
@@ -280,13 +286,13 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
       const named = s.saved.find((v) => sameView(s, decodeView(v.search)));
       for (const n of nav) {
         // Home is not a list of items, so it has no count of its own.
-        const { shown, children } = n.view === 'home' ? { shown: 0, children: 0 } : scopeCounts({ ...s, view: n.view, kind: null });
+        const { shown, children } = n.view === 'home' ? { shown: 0, children: 0 } : n.view === 'features' ? { shown: s.featureCount ?? 0, children: 0 } : scopeCounts({ ...s, view: n.view, kind: null });
         n.count.textContent = shown ? String(shown) : '';
         if (children) {
           const sub = h('span', { class: 'sub-count', title: `${children} sub-task${children === 1 ? '' : 's'}, nested under their parents` }, `+${children}`);
           n.count.append(' ', sub);
         }
-        n.a.setAttribute('href', toAddress(location.search, { ...plain(n.view), open: null }) || '?');
+        n.a.setAttribute('href', toAddress(location.search, { ...plain(n.view), open: null, feature: null }) || '?');
         if (!named && sameView(s, plain(n.view))) n.a.setAttribute('aria-current', 'page');
         else n.a.removeAttribute('aria-current');
       }
@@ -301,11 +307,11 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
           button.setAttribute('aria-pressed', String((k === 'all' ? null : k) === s.kind));
         }
       }
-      const title = named?.name ?? VIEWS.find(([v]) => v === s.view)?.[1] ?? 'Home';
+      const title = s.view === 'features' && s.feature ? (s.featurePage?.title ?? s.feature) : (named?.name ?? VIEWS.find(([v]) => v === s.view)?.[1] ?? 'Home');
       if (heading.textContent !== title) heading.textContent = title;
       for (const a of Array.from(savedList.querySelectorAll<HTMLAnchorElement>('a[data-search]'))) {
         const v = decodeView(a.dataset.search ?? '');
-        a.setAttribute('href', toAddress(location.search, { ...v, open: null }) || '?');
+        a.setAttribute('href', toAddress(location.search, { ...v, open: null, feature: null }) || '?');
         if (a.textContent === named?.name) a.setAttribute('aria-current', 'page');
         else a.removeAttribute('aria-current');
       }
@@ -338,8 +344,9 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
       const queued = myQueue(s.items, s.tracker.kind === 'signed-in' ? s.tracker.person : null).length;
       const tabTitle = queued ? `(${queued}) KBL` : 'KBL';
       if (document.title !== tabTitle) document.title = tabTitle;
-      showHome(homeNow);
-      if (homeNow) home.render(s);
+      showMode(s.view === 'features' ? 'features' : homeNow ? 'home' : 'list');
+      if (s.view === 'features') features.render(s);
+      else if (homeNow) home.render(s);
       else list.render(s);
       panel.render(s);
     },
