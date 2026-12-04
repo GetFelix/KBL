@@ -347,3 +347,72 @@ fn a_resplit_flag_is_not_written_when_unset() {
     .unwrap();
     assert_eq!(old, publish(COMMIT, vec![], false));
 }
+
+#[test]
+fn a_caller_cannot_take_the_id_a_publish_will_derive() {
+    let mut l = linked(60);
+    let at = l.0.len() as u64;
+    let squat = feature::feature_item_id(&id("f1"), WorkKind::Split, at);
+    assert!(squat.as_str().starts_with(feature::DERIVED_ID_PREFIX));
+    l.person(proposed(squat.as_str(), None, "x", WorkKind::Test));
+    assert_eq!(last(&l), Some(Reject::FeatureItem));
+    l.person(proposed(squat.as_str(), Some("f1"), "y", WorkKind::Split));
+    assert_eq!(last(&l), Some(Reject::FeatureItem));
+    assert_eq!(l.0.len() as u64, at + 2);
+    // The publish lands at the offset the squatter aimed for and opens its split.
+    l.0.pop();
+    l.0.pop();
+    let published = l.person(publish(COMMIT, vec![], false));
+    assert_eq!(published, at);
+    let s = fold(&l.0);
+    assert_eq!(s.published_split(&id("f1"), at), Some(&squat));
+    assert_eq!(under(&l, WorkKind::Split).len(), 1);
+    assert_eq!(s.budgets[&id("f1")].items_left, 58);
+    assert!(!s.items[&id("f1")].over_budget);
+}
+
+#[test]
+fn a_taken_derived_id_opens_nothing_and_costs_nothing() {
+    let l = linked(60);
+    let mut s = fold(&l.0);
+    let at = 99;
+    let taken = feature::feature_item_id(&id("f1"), WorkKind::Split, at);
+    s.items
+        .insert(taken.clone(), State::blank(&taken, WorkKind::Test, "squat"));
+    let before = s.budgets[&id("f1")].items_left;
+    s.open_feature_item(&id("f1"), WorkKind::Split, "split", at, []);
+    assert_eq!(s.budgets[&id("f1")].items_left, before);
+    assert!(!s.items[&id("f1")].over_budget);
+    // The answer does not name an item that is not the split.
+    assert_eq!(s.published_split(&id("f1"), at), None);
+}
+
+#[test]
+fn evicted_covers_stay_bounded_by_the_current_rulings() {
+    let mut l = linked(60);
+    l.person(commit(1, 1));
+    l.person(publish(&format!("{:040x}", 1), vec![1], false));
+    let v = fold(&l.0).features[&id("f1")].version;
+    l.person(WorkRecord::RulingCommitted {
+        item: id("f1"),
+        n: 2,
+        title: "D2".into(),
+        text: "replaces 1".into(),
+        supersedes: Some(1),
+        from_proposal: None,
+        expected_version: v,
+    });
+    l.person(publish(&format!("{:040x}", 2), vec![1, 2], false));
+    for i in 3..=(3 * MAX_PUBLISHED as u64) {
+        l.person(publish(&format!("{i:040x}"), vec![2], false));
+    }
+    let s = fold(&l.0);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let f = &s.features[&id("f1")];
+    assert_eq!(f.published.len(), MAX_PUBLISHED);
+    // Ruling 1 is superseded, so only ruling 2 is still carried, once.
+    assert_eq!(f.published[0].covers, vec![2]);
+    assert!(f.covered(2));
+    let total: usize = f.published.iter().map(|c| c.covers.len()).sum();
+    assert_eq!(total, MAX_PUBLISHED);
+}

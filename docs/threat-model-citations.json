@@ -117,7 +117,8 @@
   "(Actor::Agent, Some(p)) if work.is_live_child() => {",
   "if self.path_mut(p, attempt)?.posts >= MAX_POSTS {",
   "let refused = if depth > b.max_depth {",
-  "if matches!(work, WorkKind::Feature | WorkKind::SpecUpdate) {"
+  "if matches!(work, WorkKind::Feature | WorkKind::SpecUpdate) {",
+  "if self.format() >= FORMAT_V30 && id.as_str().starts_with(feature::DERIVED_ID_PREFIX) {"
  ],
  "core/src/work_fold.rs#reprice": [
   "fn reprice(&mut self, model: &str, unit: PriceUnit, price_micros: u64) {"
@@ -1046,6 +1047,10 @@
  "core/src/work_fold/feature.rs#State::open_feature_item": [
   "let pays = self.budgets.get_mut(id).is_some_and(|b| {",
   "let pays = b.max_depth >= 1 && b.items_left > 0 && b.cost_left_micros > 0;",
-  "self.flag_over_budget(id);"
+  "self.flag_over_budget(id);",
+  "if self.items.contains_key(&item_id) {"
+ ],
+ "core/src/work_fold/feature.rs#State::published_split": [
+  ".filter(|(_, i)| i.parent.as_ref() == Some(feature) && i.work == WorkKind::Split)"
  ]
 }

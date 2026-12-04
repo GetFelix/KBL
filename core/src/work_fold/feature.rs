@@ -6,6 +6,8 @@
 //! write which (owner, decider, admin) is the tracker's check: the fold does
 //! not read `org.events`.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use super::{Budget, Closure, DEFAULT_COST_MICROS, DEFAULT_REDOS, Item, Reject, Stage, State};
@@ -498,12 +500,18 @@ impl State {
                     by,
                     at: offset,
                 });
-                // Past the cap the oldest commit leaves, but what it covered stays covered.
+                // Past the cap the oldest commit leaves. What it covered stays
+                // covered, but only the rulings still current: a superseded one
+                // no longer counts, so the set cannot outgrow the ruling cap.
                 if f.published.len() > MAX_PUBLISHED {
                     let old = f.published.remove(0);
+                    let current: BTreeSet<u32> = f.current().map(|r| r.n).collect();
+                    let head = &mut f.published[0].covers;
+                    head.retain(|n| current.contains(n));
+                    let mut kept: BTreeSet<u32> = head.iter().copied().collect();
                     for n in old.covers {
-                        if !f.published[0].covers.contains(&n) {
-                            f.published[0].covers.push(n);
+                        if current.contains(&n) && kept.insert(n) {
+                            head.push(n);
                         }
                     }
                 }
@@ -681,7 +689,7 @@ impl State {
     /// budget. One the budget cannot pay for is not opened and the feature
     /// goes red as over budget; the record that asked for it still lands, so
     /// a decision or a publish is never held back by the item count.
-    fn open_feature_item<'a>(
+    pub(super) fn open_feature_item<'a>(
         &mut self,
         id: &ItemId,
         work: WorkKind,
@@ -690,6 +698,10 @@ impl State {
         entries: impl IntoIterator<Item = (&'a str, u64)>,
     ) {
         let item_id = feature_item_id(id, work, offset);
+        // Check before charging: a taken id opens nothing and costs nothing.
+        if self.items.contains_key(&item_id) {
+            return;
+        }
         let pays = self.budgets.get_mut(id).is_some_and(|b| {
             let pays = b.max_depth >= 1 && b.items_left > 0 && b.cost_left_micros > 0;
             if pays {
@@ -697,7 +709,7 @@ impl State {
             }
             pays
         });
-        if !pays || self.items.contains_key(&item_id) {
+        if !pays {
             self.flag_over_budget(id);
             return;
         }
@@ -715,7 +727,10 @@ impl State {
     /// The `split` item the publish at `offset` opened, if the budget paid for it.
     pub fn published_split(&self, feature: &ItemId, offset: u64) -> Option<&ItemId> {
         let id = feature_item_id(feature, WorkKind::Split, offset);
-        self.items.get_key_value(&id).map(|(k, _)| k)
+        self.items
+            .get_key_value(&id)
+            .filter(|(_, i)| i.parent.as_ref() == Some(feature) && i.work == WorkKind::Split)
+            .map(|(k, _)| k)
     }
 
     fn feature_mut(&mut self, id: &ItemId) -> Result<&mut Feature, Reject> {
@@ -748,8 +763,14 @@ fn check_reason(reason: &str) -> Result<(), Reject> {
     check_text(reason, MAX_FEATURE_REASON)
 }
 
+/// The prefix of every id the fold derives for an item it opens under a
+/// feature. A `proposed` naming one is refused, so a caller cannot take an id
+/// before the fold derives it.
+pub(super) const DERIVED_ID_PREFIX: &str = "fx-";
+
 /// The id of the item a record at `offset` opens under a feature: the same on every replay.
-fn feature_item_id(feature: &ItemId, work: WorkKind, offset: u64) -> ItemId {
+pub(super) fn feature_item_id(feature: &ItemId, work: WorkKind, offset: u64) -> ItemId {
     let hash = ArtifactId::of(format!("feature_item\n{feature}\n{work:?}\n{offset}").as_bytes());
-    ItemId::new(format!("w{}", &hash.as_str()[2..22])).expect("hash characters are valid")
+    ItemId::new(format!("{DERIVED_ID_PREFIX}{}", &hash.as_str()[2..22]))
+        .expect("hash characters are valid")
 }

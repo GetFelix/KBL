@@ -14,7 +14,7 @@ use crate::artifact::ArtifactId;
 use crate::names::{AgentName, ItemId, Key};
 use crate::work::{
     Actor, Assignee, CloseWhy, DoneWhen, Evidence, FORMAT, FORMAT_V1, FORMAT_V4, FORMAT_V5,
-    FORMAT_V6, FORMAT_V8, FORMAT_V13, FORMAT_V14, FORMAT_V21, FORMAT_V25, FORMAT_V27,
+    FORMAT_V6, FORMAT_V8, FORMAT_V13, FORMAT_V14, FORMAT_V21, FORMAT_V25, FORMAT_V27, FORMAT_V30,
     FindingVerdict, MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS, MAX_BLOCK_REASON, MAX_BLOCK_RESOURCE,
     MAX_CHECK_BYTES, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_FINDINGS, MAX_MAIN_REPOS,
     MAX_MAIN_SUSPECTS, MAX_PR_REF, MAX_RELATED, MAX_REVERT_TEST, MAX_REVIEWER,
@@ -5260,6 +5260,10 @@ impl State {
         // Only `feature_created` makes a feature, and only a committed ruling
         // makes a `spec_update`, so no generic route can open either.
         if matches!(work, WorkKind::Feature | WorkKind::SpecUpdate) {
+            return Err(Reject::FeatureItem);
+        }
+        // Ids the fold derives for its own items are not for a caller to pick.
+        if self.format() >= FORMAT_V30 && id.as_str().starts_with(feature::DERIVED_ID_PREFIX) {
             return Err(Reject::FeatureItem);
         }
         if (work == WorkKind::Review) != review.is_some() {
