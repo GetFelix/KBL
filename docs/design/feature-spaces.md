@@ -61,7 +61,7 @@ that does not know the format refuses to start on the log, as for every other fo
 |---|---|---|
 | `feature_created` | `title`, `owner` (a person), `source`, `repo`, `items`, `max_depth`, optional `upstream` (an issue id) | A person: triager or above |
 | `feature_owner_set` | `owner` | Admin |
-| `spec_linked` | `repo`, `path`, at most 256 bytes each | Owner or decider |
+| `spec_linked` | `repo`, `path`, at most 256 bytes each. Linking another file clears the published commits | Owner or decider |
 | `spec_published` | `commit` (40 lowercase hex), `covers` (ruling numbers, at most 40). The publisher is the record's `by`. The `digest` of the file comes with ingest's fetch (step 8) | Owner or decider |
 | `thread_entry` | `n`, `entry_kind` (`comment` or `question`; `finding` comes with step 7), `text` (at most 4 KiB), `reply_to`. The author is the record's `by` | A reviewer or above. An agent holding an item under the feature may write `finding` entries, at most 5 an attempt |
 | `thread_resolved` | `entry` | Owner or decider |
@@ -263,12 +263,14 @@ decides it. It reads records and counts. It never reads text.
 
 1. The feature is open (no later `feature_closed`).
 2. At least one spec commit is published.
-3. No proposal is open.
+3. No proposal is open, and no accepted proposal is waiting for its ruling to be written.
 4. No thread entry of kind `question` is unresolved.
 5. Every current ruling is covered by a published spec commit.
 6. No item under the feature is stale (named in an `affects` or marked by hand, with its rework not done), and no `rework` item is open.
 7. Every item under the feature is in the Done stage. Under the existing fold, a fix with a pull request is Done only
-   when the request merged. Items dropped or closed count as done only if they were closed as dropped by a person.
+   when the request merged. Items dropped or closed count as done only if they were closed as dropped by a person. A
+   cancelled item counts as the item it was cancelled with does, so work an agent's `done` made moot is done once that
+   work is.
 8. At least one item exists under the feature other than the `split`, `spec_update` and `rework` items.
 
 **Not green** is one of three:

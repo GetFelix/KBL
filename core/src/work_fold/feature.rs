@@ -151,7 +151,7 @@ impl Feature {
     }
 
     /// The proposal an accept reserved the next ruling for, if its ruling has not landed.
-    fn reserved(&self) -> Option<u32> {
+    pub fn reserved(&self) -> Option<u32> {
         let next = self.next_ruling();
         self.proposals
             .iter()
@@ -190,6 +190,10 @@ pub struct FeatureLight {
     pub open: bool,
     pub spec_published: bool,
     pub open_proposals: Vec<u32>,
+    /// An accepted proposal whose ruling is not written yet. Until it is, no
+    /// other ruling can be committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserved: Option<u32>,
     /// Unresolved thread entries of kind `question`.
     pub open_questions: Vec<u32>,
     /// Current rulings no published commit covers.
@@ -257,14 +261,16 @@ impl State {
             .collect();
         let not_done: Vec<ItemId> = under
             .iter()
-            .filter(|i| !finished(i))
+            .filter(|i| !self.finished(i))
             .map(|i| i.id.clone())
             .collect();
         let work_items = under.iter().filter(|i| i.work != WorkKind::Split).count();
         let budget_spent = root.over_budget;
         let open = f.closed.is_none();
         let spec_published = !f.published.is_empty();
+        let reserved = f.reserved();
         let red = !open_proposals.is_empty()
+            || reserved.is_some()
             || !open_questions.is_empty()
             || !uncovered.is_empty()
             || !needs_you.is_empty()
@@ -285,6 +291,7 @@ impl State {
             open,
             spec_published,
             open_proposals,
+            reserved,
             open_questions,
             uncovered,
             needs_you,
@@ -393,7 +400,17 @@ impl State {
                 if repo.len() > MAX_FEATURE_FIELD || path.len() > MAX_FEATURE_FIELD {
                     return Err(Reject::TooLong);
                 }
-                self.feature_mut(id)?.spec = Some(SpecLink {
+                if f.spec
+                    .as_ref()
+                    .is_some_and(|l| l.repo == *repo && l.path == *path)
+                {
+                    return Err(Reject::NoChange);
+                }
+                let f = self.feature_mut(id)?;
+                // Commits of another file say nothing about this one: they no
+                // longer count as published or covering. They stay on the log.
+                f.published.clear();
+                f.spec = Some(SpecLink {
                     repo: repo.clone(),
                     path: path.clone(),
                     at: offset,
@@ -554,6 +571,26 @@ impl State {
         Ok(())
     }
 
+    /// Done for the light: merged or completed, or dropped by a person. A
+    /// cancelled item counts as its cause does: the nearest ancestor that was
+    /// not cancelled. Work an agent's `done` made moot is done only once that
+    /// work is, and never counts as a person's drop.
+    fn finished(&self, it: &Item) -> bool {
+        let mut it = it;
+        while it.closed == Some(Closure::Cancelled) {
+            match it.parent.as_ref().and_then(|p| self.items.get(p)) {
+                Some(parent) if parent.closed.is_some() => it = parent,
+                // Cancelled under work that is still open: moot, not done yet.
+                _ => return false,
+            }
+        }
+        match it.closed {
+            Some(Closure::Merged | Closure::Completed) => true,
+            Some(Closure::Dismissed | Closure::Rejected) => !it.closed_by_sync,
+            Some(Closure::Cancelled | Closure::Upstream) | None => false,
+        }
+    }
+
     fn feature_mut(&mut self, id: &ItemId) -> Result<&mut Feature, Reject> {
         self.features.get_mut(id).ok_or(Reject::NotAFeature)
     }
@@ -582,13 +619,4 @@ fn check_text(text: &str, max: usize) -> Result<(), Reject> {
 
 fn check_reason(reason: &str) -> Result<(), Reject> {
     check_text(reason, MAX_FEATURE_REASON)
-}
-
-/// Done for the light: merged or completed, or dropped by a person.
-fn finished(it: &Item) -> bool {
-    match it.closed {
-        Some(Closure::Merged | Closure::Completed) => true,
-        Some(Closure::Dismissed | Closure::Cancelled | Closure::Rejected) => !it.closed_by_sync,
-        Some(Closure::Upstream) | None => false,
-    }
 }

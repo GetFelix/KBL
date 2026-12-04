@@ -215,7 +215,8 @@
   "} else if self.needs_you(id).is_some() {"
  ],
  "core/src/work_fold/feature.rs#State::feature_light": [
-  ".filter(|e| e.kind == ThreadKind::Question && e.resolved.is_none())"
+  ".filter(|e| e.kind == ThreadKind::Question && e.resolved.is_none())",
+  "|| reserved.is_some()"
  ],
  "core/src/work_fold/human_wait.rs#KEPT_WAITS": [
   "const KEPT_WAITS: usize = 20_000;"
@@ -541,6 +542,9 @@
  "tracker/src/http.rs#person": [
   "fn person(&self) -> Result<Key, Denied> {",
   "Err((StatusCode::FORBIDDEN, \"this call is for a person's token\"))"
+ ],
+ "tracker/src/http.rs#records": [
+  "if feature_record(&body.record) && !org_admin {"
  ],
  "tracker/src/http.rs#team_agents": [
   "if let Err(d) = call.person() {",

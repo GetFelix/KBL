@@ -11,6 +11,7 @@ use super::*;
 use crate::org::{Org, OrgError};
 use crate::teams::{OrgSide, Starter};
 
+mod features;
 mod leases;
 mod sources;
 
@@ -46,7 +47,16 @@ fn name(n: &str) -> TeamName {
     TeamName::new(n).unwrap()
 }
 
+const TOKENS: &str =
+    r#"{"agents":{"tok-w1":"w1"},"people":{"tok-ops":"ops"},"ingest":{"tok-i1":"i1"}}"#;
+
 async fn org_app() -> OrgApp {
+    org_app_with(TOKENS, None).await
+}
+
+/// `org_app` with `tokens` for `default`, and the org admins named by
+/// `admins` (a token file), or every person of `tokens`.
+async fn org_app_with(tokens: &str, admins: Option<&str>) -> OrgApp {
     let brokers: Arc<StdMutex<HashMap<String, Quiet>>> = Arc::default();
     let made = brokers.clone();
     let start: Starter<Quiet> = Arc::new(move |team: TeamName| {
@@ -68,10 +78,8 @@ async fn org_app() -> OrgApp {
     org.append(Key::new("tracker").unwrap(), adopt)
         .await
         .unwrap();
-    let tokens = Tokens::parse(
-        r#"{"agents":{"tok-w1":"w1"},"people":{"tok-ops":"ops"},"ingest":{"tok-i1":"i1"}}"#,
-    )
-    .unwrap();
+    let tokens = Tokens::parse(tokens).unwrap();
+    let admins = admins.map_or_else(|| tokens.people_only(), |a| Tokens::parse(a).unwrap());
     let first = Team::new(
         name("default"),
         start(name("default")).await.unwrap(),
@@ -84,7 +92,7 @@ async fn org_app() -> OrgApp {
             Some(OrgSide {
                 org,
                 start,
-                admins: tokens.people_only(),
+                admins,
                 inflight: 64,
             }),
         )

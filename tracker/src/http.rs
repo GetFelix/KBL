@@ -23,7 +23,8 @@ use kbl_core::names::{AgentName, ItemId, Key};
 use kbl_core::org::TokenHash;
 use kbl_core::work::{
     Actor, Assignee, CloseWhy, DoneWhen, Evidence, FindingVerdict, HumanKind, MergeVerdict, Phase,
-    PriceUnit, ReleaseWhy, RequestKey, RevertCheck, Severity, Target, Unclear, Usage, WorkRecord,
+    PriceUnit, ReleaseWhy, RequestKey, RevertCheck, Severity, Target, Unclear, Usage, WorkKind,
+    WorkRecord,
 };
 use kbl_core::work_fold::Stage;
 use serde::Deserialize;
@@ -1315,8 +1316,46 @@ async fn give_up<B: Broker>(call: Call<B>, Json(body): Json<GiveUpBody>) -> Resp
     }
 }
 
-async fn records<B: Broker>(call: Call<B>, Keyed(body, rk): Keyed<RecordBody>) -> Response {
+async fn records<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(body, rk): Keyed<RecordBody>,
+) -> Response {
+    // The fold cannot tell an owner or decider from any other person, and the
+    // feature routes that check it are not built yet: until then only an org
+    // admin writes feature records.
+    let org_admin = bearer(&headers).is_some_and(|t| call.teams.org_admin(t).is_some());
+    if feature_record(&body.record) && !org_admin {
+        return refused(
+            StatusCode::FORBIDDEN,
+            "only an org admin writes feature records here",
+            "org_admin_only",
+        );
+    }
     as_person(&call, rk, body.record).await
+}
+
+/// The records of a feature space, and a `proposed` that would make a feature.
+fn feature_record(record: &WorkRecord) -> bool {
+    matches!(
+        record,
+        WorkRecord::FeatureCreated { .. }
+            | WorkRecord::FeatureOwnerSet { .. }
+            | WorkRecord::SpecLinked { .. }
+            | WorkRecord::SpecPublished { .. }
+            | WorkRecord::ThreadEntry { .. }
+            | WorkRecord::ThreadResolved { .. }
+            | WorkRecord::RulingCommitted { .. }
+            | WorkRecord::RulingProposed { .. }
+            | WorkRecord::ProposalAccepted { .. }
+            | WorkRecord::ProposalRejected { .. }
+            | WorkRecord::FeatureClosed { .. }
+            | WorkRecord::FeatureReopened { .. }
+            | WorkRecord::Proposed {
+                work: WorkKind::Feature,
+                ..
+            }
+    )
 }
 
 async fn work_post<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<PostBody>) -> Response {

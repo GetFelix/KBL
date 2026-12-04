@@ -572,3 +572,117 @@ fn a_refused_feature_record_leaves_no_trace() {
         s.feature_light(&id("f1"))
     );
 }
+
+/// A published, covered feature with one finished test item: green.
+fn green() -> (Log, u64) {
+    let mut l = created();
+    l.person(link());
+    let v = l.person(commit(1, 1));
+    l.person(publish(COMMIT, vec![1]));
+    l.person(proposed("t1", Some("f1"), "test", WorkKind::Test));
+    l.agent("w1", claimed("t1", 1));
+    l.agent("w1", done("t1", 1, 0));
+    assert_eq!(light(&l).light, Light::Green);
+    (l, v)
+}
+
+#[test]
+fn an_accepted_proposal_whose_ruling_is_not_written_holds_the_light_red() {
+    let (mut l, _) = green();
+    l.person(propose(1));
+    l.person(WorkRecord::ProposalAccepted {
+        item: id("f1"),
+        p: 1,
+        ruling: 2,
+    });
+    let lt = light(&l);
+    assert!(lt.open_proposals.is_empty() && lt.uncovered.is_empty());
+    assert_eq!((lt.light, lt.reserved), (Light::Red, Some(1)));
+}
+
+#[test]
+fn a_reservation_at_the_cap_clears_with_a_supersede() {
+    let mut l = created();
+    let mut v = 1;
+    for n in 1..=MAX_RULINGS as u32 {
+        v = l.person(commit(n, v));
+    }
+    l.person(propose(1));
+    l.person(WorkRecord::ProposalAccepted {
+        item: id("f1"),
+        p: 1,
+        ruling: MAX_RULINGS as u32 + 1,
+    });
+    let from = |supersedes| WorkRecord::RulingCommitted {
+        item: id("f1"),
+        n: MAX_RULINGS as u32 + 1,
+        title: "P1".into(),
+        text: "proposal 1".into(),
+        supersedes,
+        from_proposal: Some(1),
+        expected_version: v,
+    };
+    let full = l.person(from(None));
+    assert_eq!(last_rejection(&l), Some(Reject::TooManyRulings));
+    assert_eq!(f1(&fold(&l.0)).reserved(), Some(1));
+    let landed = l.person(from(Some(1)));
+    let s = fold(&l.0);
+    assert_eq!(rejections(&l), [(full, Reject::TooManyRulings)]);
+    assert_eq!(f1(&s).reserved(), None);
+    assert_eq!(f1(&s).version, landed);
+    assert_eq!(light(&l).reserved, None);
+}
+
+#[test]
+fn work_made_moot_by_an_agents_done_is_not_a_persons_drop() {
+    let (mut l, _) = green();
+    // t2 is still in review, and its unstarted augment child is cancelled as moot.
+    l.person(proposed("t2", Some("f1"), "fix", WorkKind::Fix));
+    l.agent("w1", claimed("t2", 1));
+    l.agent("w1", proposed("a1", Some("t2"), "more", WorkKind::Augment));
+    l.agent("w1", done("t2", 1, 0));
+    let s = fold(&l.0);
+    assert_eq!(s.items[&id("a1")].closed, Some(Closure::Cancelled));
+    let lt = light(&l);
+    assert_eq!(lt.light, Light::Amber);
+    assert_eq!(lt.not_done, [id("a1"), id("t2")]);
+    // Once the work it was cancelled under is done, so is the moot item.
+    l.person(WorkRecord::Closed {
+        item: id("t2"),
+        why: CloseWhy::Merged,
+    });
+    assert_eq!(light(&l).light, Light::Green);
+}
+
+#[test]
+fn an_item_dropped_by_sync_is_not_done() {
+    let (mut l, _) = green();
+    l.person(proposed("t2", Some("f1"), "t2", WorkKind::Test));
+    l.tracker(WorkRecord::Closed {
+        item: id("t2"),
+        why: CloseWhy::Dismissed,
+    });
+    let s = fold(&l.0);
+    assert!(s.items[&id("t2")].closed_by_sync);
+    let lt = light(&l);
+    assert_eq!((lt.light, lt.not_done), (Light::Amber, vec![id("t2")]));
+}
+
+#[test]
+fn a_new_spec_file_resets_what_is_published_and_covered() {
+    let (mut l, _) = green();
+    let same = l.person(link());
+    l.person(WorkRecord::SpecLinked {
+        item: id("f1"),
+        repo: "GetFelix/felix".into(),
+        path: "docs/design/retention-v2.md".into(),
+    });
+    assert_eq!(rejections(&l), [(same, Reject::NoChange)]);
+    let s = fold(&l.0);
+    assert!(f1(&s).published.is_empty() && !f1(&s).covered(1));
+    assert_eq!(light(&l).light, Light::Gray);
+    l.person(publish(COMMIT_2, vec![]));
+    assert_eq!(light(&l).uncovered, [1]);
+    l.person(publish(COMMIT_2, vec![1]));
+    assert_eq!(light(&l).light, Light::Green);
+}
