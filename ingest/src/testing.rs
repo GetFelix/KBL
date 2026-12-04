@@ -663,7 +663,7 @@ impl Tracker for Fake {
                         .filter(|m| m.source == t.source && !i.hide_mappings)
                         .map(|m| m.user_id)
                         .collect(),
-                    commands_through: f.commands_through.clone(),
+                    commands_through: f.commands_through,
                     writebacks: f
                         .writebacks
                         .iter()
