@@ -201,92 +201,87 @@ impl Folder {
             upstreams.entry(root).or_insert(id);
         }
         let holds = self.state.holds_up();
-        let items: Vec<_> = self
-            .state
-            .items
-            .values()
-            .map(|i| {
-                let root = self.state.items.get(&i.root);
-                let target = i.target.as_ref().or(root.and_then(|r| r.target.as_ref()));
-                let source = target
-                    .map(|t| t.source.as_str())
-                    .or_else(|| imported.get(&i.root).copied());
-                let upstream = upstreams.get(&i.root).copied();
-                let pr = i.pr_status.as_ref();
-                // The state of a root's triage child, so a card can show why a root is not fixable yet.
-                let triage = i
-                    .children
-                    .iter()
-                    .filter_map(|c| self.state.items.get(c))
-                    .find(|c| c.work == WorkKind::Triage)
-                    .map(|c| self.state.stage(&c.id));
-                let held = holds.get(&i.id).copied().unwrap_or(0);
-                let stage = self.state.stage(&i.id);
-                let mut row = json!({
-                    "id": i.id,
-                    "title": i.title,
-                    "parent": i.parent,
-                    "work": i.work,
-                    "upstream": upstream,
-                    "pr": i.pr,
-                    "pr_phase": pr.map(|p| p.phase),
-                    "pr_checks": pr.map(|p| p.checks),
-                    "pr_mergeable": pr.and_then(|p| p.mergeable),
-                    "semantic_conflict": i.fix_check.as_ref().is_some_and(|f| f.semantic_conflict),
-                    "failing_check": pr.and_then(|p| p.failing.as_ref()).map(|f| &f.name),
-                    "holder": i.hold.as_ref().map(|h| &h.by),
-                    "holder_alive_ms": i
-                        .hold
-                        .as_ref()
-                        .and_then(|h| self.state.workers.get(&h.by))
-                        .filter(|w| w.stopped_ms.is_none())
-                        .and_then(|w| w.alive_ms),
-                    "active_ms": i.hold.as_ref().map(|h| h.active_ms),
-                    "stage": stage,
-                    "tier": i.tier,
-                    "proposed_tier": i.proposal.as_ref().map(|p| p.tier),
-                    "source": source,
-                    "repo": target.map(|t| &t.repo),
-                    "needs": self.state.needs_you(&i.id),
-                    "question": i.open_question,
-                    "waiting_at": i.waiting_since.map(|w| w.at),
-                    "options": i.open_question.and(i.ask.as_ref()).map(|a| &a.options),
-                    "default": i.open_question.and(i.ask.as_ref()).and_then(|a| a.default.as_ref()),
-                    "unclear": i.open_question.and(i.ask.as_ref()).and_then(|a| a.unclear),
-                    "root": i.parent.is_none(),
-                    "merge_ready": self.state.merge_ready(&i.id),
-                    "accepted": i.accepted,
-                    "flagged": i.flagged,
-                    "block": i.block,
-                    "assignee": i.assignee,
-                    "held_attempt": i.hold.as_ref().map(|h| h.attempt),
-                    "redos_left": self.state.redos_left(&i.id),
-                    "redo_pending": i.pending_fork.is_some(),
-                    "hold_deadline_ms": i.hold.as_ref().map(|h| h.deadline_ms),
-                    "finding": i.finding,
-                    "proposal": i.proposal.as_ref().map(|p| json!({
-                        "at": p.at,
-                        "why": p.why,
-                        "depends_on": p.depends_on,
-                        "related": p.related,
-                        "split": p.split,
-                    })),
-                    "related": self.state.related_to(&i.id).collect::<Vec<_>>(),
-                    "triage": triage,
-                    "triage_skipped": i.triage_skipped,
-                    "admitted_by": i.admitted_by,
-                    "check_tries": self.check_tries(i),
-                });
-                // Set apart: one more field in the macro above overflows its recursion limit.
-                row["pr_review"] = json!(pr.filter(|p| p.phase == PrPhase::Open).map(|p| p.review));
-                row["pr_waits"] = json!(self.state.pr_waits(&i.id));
-                row["holds_up"] = json!(held);
-                row["root_blocker"] = json!(held > 0 && self.state.blockers(&i.id).is_empty());
-                row["stage_since_ms"] = json!(stage.and_then(|st| self.metrics.since(&i.id, st)));
-                row
-            })
-            .collect();
-        serde_json::to_string(&items).expect("plain data serializes")
+        let rows = self.state.items.values().map(|i| {
+            let root = self.state.items.get(&i.root);
+            let target = i.target.as_ref().or(root.and_then(|r| r.target.as_ref()));
+            let source = target
+                .map(|t| t.source.as_str())
+                .or_else(|| imported.get(&i.root).copied());
+            let upstream = upstreams.get(&i.root).copied();
+            let pr = i.pr_status.as_ref();
+            // The state of a root's triage child, so a card can show why a root is not fixable yet.
+            let triage = i
+                .children
+                .iter()
+                .filter_map(|c| self.state.items.get(c))
+                .find(|c| c.work == WorkKind::Triage)
+                .map(|c| self.state.stage(&c.id));
+            let held = holds.get(&i.id).copied().unwrap_or(0);
+            let stage = self.state.stage(&i.id);
+            let mut row = json!({
+                "id": i.id,
+                "title": i.title,
+                "parent": i.parent,
+                "work": i.work,
+                "upstream": upstream,
+                "pr": i.pr,
+                "pr_phase": pr.map(|p| p.phase),
+                "pr_checks": pr.map(|p| p.checks),
+                "pr_mergeable": pr.and_then(|p| p.mergeable),
+                "semantic_conflict": i.fix_check.as_ref().is_some_and(|f| f.semantic_conflict),
+                "failing_check": pr.and_then(|p| p.failing.as_ref()).map(|f| &f.name),
+                "holder": i.hold.as_ref().map(|h| &h.by),
+                "holder_alive_ms": i
+                    .hold
+                    .as_ref()
+                    .and_then(|h| self.state.workers.get(&h.by))
+                    .filter(|w| w.stopped_ms.is_none())
+                    .and_then(|w| w.alive_ms),
+                "active_ms": i.hold.as_ref().map(|h| h.active_ms),
+                "stage": stage,
+                "tier": i.tier,
+                "proposed_tier": i.proposal.as_ref().map(|p| p.tier),
+                "source": source,
+                "repo": target.map(|t| &t.repo),
+                "needs": self.state.needs_you(&i.id),
+                "question": i.open_question,
+                "waiting_at": i.waiting_since.map(|w| w.at),
+                "options": i.open_question.and(i.ask.as_ref()).map(|a| &a.options),
+                "default": i.open_question.and(i.ask.as_ref()).and_then(|a| a.default.as_ref()),
+                "unclear": i.open_question.and(i.ask.as_ref()).and_then(|a| a.unclear),
+                "root": i.parent.is_none(),
+                "merge_ready": self.state.merge_ready(&i.id),
+                "accepted": i.accepted,
+                "flagged": i.flagged,
+                "block": i.block,
+                "assignee": i.assignee,
+                "held_attempt": i.hold.as_ref().map(|h| h.attempt),
+                "redos_left": self.state.redos_left(&i.id),
+                "redo_pending": i.pending_fork.is_some(),
+                "hold_deadline_ms": i.hold.as_ref().map(|h| h.deadline_ms),
+                "finding": i.finding,
+                "proposal": i.proposal.as_ref().map(|p| json!({
+                    "at": p.at,
+                    "why": p.why,
+                    "depends_on": p.depends_on,
+                    "related": p.related,
+                    "split": p.split,
+                })),
+                "related": self.state.related_to(&i.id).collect::<Vec<_>>(),
+                "triage": triage,
+                "triage_skipped": i.triage_skipped,
+                "admitted_by": i.admitted_by,
+                "check_tries": self.check_tries(i),
+            });
+            // Set apart: one more field in the macro above overflows its recursion limit.
+            row["pr_review"] = json!(pr.filter(|p| p.phase == PrPhase::Open).map(|p| p.review));
+            row["pr_waits"] = json!(self.state.pr_waits(&i.id));
+            row["holds_up"] = json!(held);
+            row["root_blocker"] = json!(held > 0 && self.state.blockers(&i.id).is_empty());
+            row["stage_since_ms"] = json!(stage.and_then(|st| self.metrics.since(&i.id, st)));
+            row
+        });
+        json_array(rows)
     }
 
     /// What the review limit counts, as `{load, in_review}`: `load` is
@@ -597,6 +592,22 @@ impl Folder {
             self.files.insert(offset, t.clone());
         }
     }
+}
+
+/// `rows` as one JSON array, the same bytes `serde_json::to_string` gives a
+/// `Vec` of them. Each row is written and dropped in turn: holding every row's
+/// tree at once grew the wasm heap with the item count and made a large fold
+/// slower per item.
+fn json_array(rows: impl Iterator<Item = serde_json::Value>) -> String {
+    let mut out = vec![b'['];
+    for (n, row) in rows.enumerate() {
+        if n > 0 {
+            out.push(b',');
+        }
+        serde_json::to_writer(&mut out, &row).expect("plain data serializes");
+    }
+    out.push(b']');
+    String::from_utf8(out).expect("serde_json writes UTF-8")
 }
 
 /// Where an upstream issue lives: `owner/name` of `owner/name#12`, or the
