@@ -1371,3 +1371,56 @@ async fn check_warns_when_the_config_cannot_fit_its_budget() {
     assert_eq!(f.level, Level::Warn, "{}", f.message);
     assert!(f.message.contains("stretch"), "{}", f.message);
 }
+
+fn with_feature(upstream: Option<&str>) -> Fake {
+    use kbl_core::names::{ItemId, Key};
+    let tracker = Fake::default();
+    tracker.person(WorkRecord::FormatRaised {
+        to: kbl_core::work::FORMAT_V30,
+    });
+    tracker.person(WorkRecord::FeatureCreated {
+        item: ItemId::new("f1").unwrap(),
+        title: "Retention windows".into(),
+        owner: Key::new("ana").unwrap(),
+        source: "github".into(),
+        repo: "GetFelix/felix".into(),
+        upstream: upstream.map(Into::into),
+        items: 100,
+        max_depth: 4,
+    });
+    tracker
+}
+
+#[tokio::test]
+async fn check_errors_when_write_back_would_run_without_an_own_login() {
+    let cfg = config(vec![]);
+    let source = github(&Script::default());
+    let tracker = with_feature(Some("GetFelix/felix#9"));
+    let mut out = Vec::new();
+    writeback_finding(&cfg, &source, Some(&tracker), &mut out).await;
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0].level, Level::Error);
+    assert!(out[0].message.contains("own login"), "{}", out[0].message);
+}
+
+#[tokio::test]
+async fn check_is_quiet_with_a_login_or_without_an_upstream_issue() {
+    let cfg = config(vec![]);
+    let mut out = Vec::new();
+    let named = Github::new(API, ReadOnly(Script::default()), vec!["kbl[bot]".into()]);
+    writeback_finding(
+        &cfg,
+        &named,
+        Some(&with_feature(Some("GetFelix/felix#9"))),
+        &mut out,
+    )
+    .await;
+    writeback_finding(
+        &cfg,
+        &github(&Script::default()),
+        Some(&with_feature(None)),
+        &mut out,
+    )
+    .await;
+    assert!(out.is_empty(), "{out:?}");
+}

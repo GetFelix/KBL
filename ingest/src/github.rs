@@ -46,6 +46,8 @@ const MAX_REACTORS: usize = 100;
 const RELEASE_PAGES: usize = 5;
 /// The longest a rate-limit wait is trusted to be; a bogus header must not park the worker for days.
 const MAX_WAIT: Duration = Duration::from_secs(3600);
+/// How long to back off when GitHub says it is limiting us but not for how long.
+const SECONDARY_WAIT: Duration = Duration::from_secs(60);
 
 pub(crate) struct Github<T> {
     api: String,
@@ -956,6 +958,13 @@ impl<T: Transport> Source for Github<T> {
         body: &str,
         mark: &str,
     ) -> Result<Decided, SourceError> {
+        // Without our own login the lookup below cannot recognise an earlier
+        // post, so a lost ack would post the comment twice.
+        if self.own.is_empty() {
+            return Ok(Decided::Refused(
+                "the credential's own login is unknown, so an earlier comment could not be told from someone else's; set github.own_logins".into(),
+            ));
+        }
         // A post cut short may have landed, so look for our own comment with
         // the mark first. Only our login counts, so nobody else's text can
         // pass for it, and a mark is the last line, so quoting one inside a
@@ -1342,8 +1351,19 @@ fn rate_limit_wait(res: &Res) -> Option<Duration> {
         return Some(Duration::from_secs(s.max(1)).min(MAX_WAIT));
     }
     if num("x-ratelimit-remaining") == Some(0) {
-        let reset = num("x-ratelimit-reset")?;
-        return Some(Duration::from_secs(reset.saturating_sub(epoch()) + 1).min(MAX_WAIT));
+        let wait = num("x-ratelimit-reset").map_or(SECONDARY_WAIT, |reset| {
+            Duration::from_secs(reset.saturating_sub(epoch()) + 1)
+        });
+        return Some(wait.min(MAX_WAIT));
+    }
+    // GitHub's secondary limits answer 403 or 429 with only a message. It
+    // asks for at least a minute.
+    if matches!(res.status, 403 | 429) {
+        let message = res.body["message"].as_str().unwrap_or_default();
+        let message = message.to_ascii_lowercase();
+        if message.contains("rate limit") || message.contains("abuse") {
+            return Some(SECONDARY_WAIT.min(MAX_WAIT));
+        }
     }
     None
 }

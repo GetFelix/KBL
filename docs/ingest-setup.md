@@ -374,7 +374,9 @@ machine until you press Ctrl-C. Without `--token-file` it reads `GITHUB_TOKEN`.
 | `GitHub rejected the credential (401)` | The token is wrong, expired or revoked. |
 | `not found, or the credential cannot see it` | GitHub answers 404 for a repository that does not exist and one the token cannot see. Grant the token that repository. |
 | `issues: write ... which the credential lacks` | A rule sets `open_prerequisites` and the token has read access only. |
-| `own_logins` is empty | An App installation token has no user. List the App's bot login, such as `kbl[bot]`, so ingest skips its own comments. |
+| `own_logins` is empty; the App's login ... is used | An App installation token has no user, so ingest read the App's own login (`<slug>[bot]`) from GitHub. Nothing to do. |
+| `own_logins` is empty and GitHub did not name the App | List the App's bot login, such as `kbl[bot]`, so ingest skips its own comments. |
+| `the credential's own login is unknown` (an error) | A feature has an upstream issue, so ingest would comment on it, but it cannot tell its own earlier comment from someone else's and so posts nothing. Set `own_logins` to the App's bot login. |
 | `Jira refused the credential` | Wrong email or token, or an OAuth token without `read:me`. |
 | `GitLab rejected the token (401)` | The token is wrong, expired or revoked. |
 | `the token lacks the api scope` | A GitLab rule comments, transitions or opens prerequisites. Give the token `api`, not only `read_api`. |

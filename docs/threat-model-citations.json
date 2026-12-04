@@ -1126,11 +1126,14 @@
  "ingest/src/sync/features.rs#features": [
   ".filter(|f| f.source == self.source.name() && self.settings.repos.contains(&f.repo))",
   "after: p.state.features_after.as_deref(),",
-  ".min(NEW_PER_REPO.saturating_sub(per_repo.get(&f.repo).copied().unwrap_or(0)));"
+  ".min(NEW_PER_REPO.saturating_sub(per_repo.get(&f.repo).copied().unwrap_or(0)));",
+  "t.wait = t.wait.saturating_sub(1);"
  ],
  "ingest/src/sync/features.rs#post_decisions": [
   "if issue.repo != f.repo {",
-  "if tried >= room {"
+  "if tried >= room {",
+  "p.state.decisions.get(&key).is_none_or(|t| t.wait == 0)",
+  "return (tried, Some(Halt::Writebacks));"
  ],
  "ingest/src/sync/features.rs#decision_comment": [
   "let fence = \"`\".repeat((longest + 1).max(3));"
@@ -1140,9 +1143,19 @@
  ],
  "ingest/src/github.rs#post_decision": [
   "if c.body.trim_end().ends_with(mark)",
-  "if listing.items.len() >= MAX_PAGES * 100 {"
+  "if listing.items.len() >= MAX_PAGES * 100 {",
+  "if self.own.is_empty() {"
  ],
  "ingest/src/lease.rs#post_decision": [
   "self.lessee.check(Some(&issue.repo))?;"
+ ],
+ "ingest/src/github.rs#rate_limit_wait": [
+  "if message.contains(\"rate limit\") || message.contains(\"abuse\") {"
+ ],
+ "ingest/src/github/app.rs#bot_login": [
+  "Ok(format!(\"{slug}[bot]\"))"
+ ],
+ "ingest/src/check.rs#writeback_finding": [
+  "if !source.own_logins().is_empty() {"
  ]
 }

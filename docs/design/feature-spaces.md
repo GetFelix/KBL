@@ -315,9 +315,13 @@ never written into the spec cannot go unnoticed.
   needs issues: write on the repo.
 - **When it fails.** A refusal (the issue is gone or locked, the credential may not comment, the source cannot
   comment) ends in `writeback_failed` with the reason at once, and any other error after 4 tries with 2, 4 and 8
-  polls between them. The ruling stands, the light never reads write-backs, and a failed one leaves the queue. The
-  page shows it to the owner, who puts it back with `writeback_retried` once the cause is fixed, at most 5 times for
-  a ruling. A poll posts at most 3 comments for a feature, 5 in a repo and 20 in all.
+  polls between them, counted in polls whether or not the feature is read in each. The ruling stands, the light never
+  reads write-backs, and a failed one leaves the queue. The page shows it to the owner, who puts it back with
+  `writeback_retried` once the cause is fixed, at most 5 times for a ruling. A poll posts at most 3 comments for a
+  feature, 5 in a repo and 20 in all, counted when the post is tried, and a refused record ends the comments for
+  that poll. A rate limit, including GitHub's secondary one (a 403 with `retry-after`, `x-ratelimit-remaining: 0` or a
+  message naming a rate limit or abuse detection), waits and costs no try. Without its own login ingest cannot find an
+  earlier comment, so it posts nothing and the ruling's write-back fails; for an App the login is read from GitHub.
 - **A superseding ruling** is a ruling like any other: it gets its own comment, which says "D5 (supersedes D3)".
   Earlier comments are never edited or deleted. The link to the feature page is left out until the page exists,
   and the comment names the feature id.

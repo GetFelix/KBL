@@ -337,9 +337,11 @@ async fn a_failing_service_is_tried_with_backoff_then_recorded_failed() {
         ingest.poll(false).await.unwrap();
         seen.push(posts(&rig).len());
     }
-    // Four tries, each wait twice the last, then the failure is on the record.
+    // Four tries, each wait twice the last in polls: tries on polls 1, 3, 7
+    // and 15, then the failure is on the record.
     assert_eq!(*seen.last().unwrap(), 4);
-    assert_eq!(seen[0..4], [1, 1, 1, 2]);
+    assert_eq!(seen[0..8], [1, 1, 2, 2, 2, 2, 3, 3]);
+    assert_eq!(seen[14], 4);
     let WriteBackState::Failed { why, .. } = state_of(&rig, "f1", 1) else {
         panic!("{:?}", state_of(&rig, "f1", 1))
     };
@@ -447,4 +449,184 @@ async fn a_thread_too_long_to_check_is_not_posted_to() {
     rig.ingest(json!([admit_rule()])).poll(false).await.unwrap();
     assert!(posts(&rig).is_empty());
     assert_eq!(state_of(&rig, "f1", 1), WriteBackState::Queued);
+}
+
+/// The same worker, with the given own logins.
+fn ingest_as(rig: &Rig, own: &[&str]) -> Ingest<Github<Script>, Fake> {
+    let cfg = config(json!([admit_rule()]));
+    let repos = cfg.repos();
+    Ingest::new(
+        Github::new(
+            "https://api.github.com",
+            rig.gh.clone(),
+            own.iter().map(|o| (*o).to_owned()).collect(),
+        ),
+        rig.tracker.clone(),
+        Settings {
+            rules: cfg.rules,
+            repos,
+            reconcile_period: None,
+            release_compares: cfg.release_compares_per_poll,
+        },
+    )
+}
+
+#[tokio::test]
+async fn without_its_own_login_nothing_is_posted_and_the_ruling_fails_visibly() {
+    let rig = committed();
+    ingest_as(&rig, &[]).poll(false).await.unwrap();
+    assert!(posts(&rig).is_empty());
+    let WriteBackState::Failed { why, .. } = state_of(&rig, "f1", 1) else {
+        panic!("{:?}", state_of(&rig, "f1", 1))
+    };
+    assert!(why.contains("own login"), "{why}");
+}
+
+#[tokio::test]
+async fn the_apps_bot_login_finds_the_comment_after_a_lost_ack() {
+    let rig = committed();
+    let ingest = ingest_as(&rig, &["kbl-app[bot]"]);
+    rig.gh.on("POST", POST, cut());
+    let _ = ingest.poll(false).await;
+    assert_eq!(posts(&rig).len(), 1);
+    rig.gh.on("POST", POST, created(URL));
+    let body = posts(&rig).remove(0);
+    let mut c = comment(700, "kbl-app[bot]", &body, 0);
+    c["html_url"] = json!(URL);
+    thread(&rig, vec![c]);
+    ingest.poll(false).await.unwrap();
+    assert_eq!(posts(&rig).len(), 1);
+    assert!(matches!(
+        state_of(&rig, "f1", 1),
+        WriteBackState::Posted { .. }
+    ));
+}
+
+fn limited(code: u16, headers: &[(&str, &str)], message: &str) -> Res {
+    let mut res = status(code, headers);
+    res.body = json!({ "message": message });
+    res
+}
+
+#[tokio::test]
+async fn a_secondary_rate_limit_backs_off_without_using_a_try() {
+    let cases = [
+        limited(403, &[("retry-after", "60")], "Forbidden"),
+        limited(403, &[("x-ratelimit-remaining", "0")], "Forbidden"),
+        limited(
+            403,
+            &[],
+            "You have exceeded a secondary rate limit. Please wait a few minutes",
+        ),
+        limited(403, &[], "You have triggered an abuse detection mechanism"),
+        limited(429, &[], "rate limit"),
+    ];
+    for answer in cases {
+        let rig = committed();
+        rig.gh.on("POST", POST, answer);
+        let ingest = rig.ingest(json!([admit_rule()]));
+        let err = ingest.poll(false).await.unwrap_err();
+        assert!(
+            err.to_string().contains("rate limited") || format!("{err:#}").contains("rate limit"),
+            "{err:#}"
+        );
+        assert_eq!(state_of(&rig, "f1", 1), WriteBackState::Queued);
+        assert_eq!(rig.tracker.count("writeback_failed"), 0);
+        assert!(rig.tracker.saved_state().decisions.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_secondary_rate_limit_on_the_thread_listing_is_not_a_refusal() {
+    let rig = committed();
+    rig.gh.on(
+        "GET",
+        "/issues/9/comments?",
+        limited(403, &[], "You have exceeded a secondary rate limit"),
+    );
+    let _ = rig.ingest(json!([admit_rule()])).poll(false).await;
+    assert!(posts(&rig).is_empty());
+    assert_eq!(state_of(&rig, "f1", 1), WriteBackState::Queued);
+    assert_eq!(rig.tracker.count("writeback_failed"), 0);
+}
+
+#[tokio::test]
+async fn a_plain_forbidden_is_still_a_refusal() {
+    let rig = committed();
+    rig.gh
+        .on("POST", POST, limited(403, &[], "Resource not accessible"));
+    rig.ingest(json!([admit_rule()])).poll(false).await.unwrap();
+    assert!(matches!(
+        state_of(&rig, "f1", 1),
+        WriteBackState::Failed { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_tracker_that_refuses_appends_stops_the_comments_for_the_poll() {
+    let rig = featured_rig();
+    quiet(&rig);
+    for f in ["f1", "f2"] {
+        feature(
+            &rig,
+            f,
+            "GetFelix/felix",
+            "github",
+            Some("GetFelix/felix#9"),
+        );
+        for n in 1..=3 {
+            commit_as(&rig, f, n, "t", "x", None);
+        }
+    }
+    rig.gh.on("POST", POST, created(URL));
+    rig.tracker.fail_kind(Some("writeback_posted"));
+    let _ = rig.ingest(json!([admit_rule()])).poll(false).await;
+    assert_eq!(posts(&rig).len(), 1);
+}
+
+#[tokio::test]
+async fn rulings_in_backoff_do_not_hold_back_one_that_is_ready() {
+    let rig = featured_rig();
+    quiet(&rig);
+    f1(&rig);
+    for n in 1..=4 {
+        commit(&rig, n);
+    }
+    rig.gh.on("POST", POST, status(502, &[]));
+    let ingest = rig.ingest(json!([admit_rule()]));
+    ingest.poll(false).await.unwrap();
+    assert_eq!(posts(&rig).len(), 3);
+    rig.gh.on("POST", POST, created(URL));
+    ingest.poll(false).await.unwrap();
+    // The three in backoff are passed over, so the fourth goes.
+    assert_eq!(posts(&rig).len(), 4);
+    assert!(matches!(
+        state_of(&rig, "f1", 4),
+        WriteBackState::Posted { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_wait_is_counted_in_polls_even_when_the_feature_is_not_visited() {
+    let rig = featured_rig();
+    quiet(&rig);
+    feature(
+        &rig,
+        "a00",
+        "GetFelix/felix",
+        "github",
+        Some("GetFelix/felix#9"),
+    );
+    commit_as(&rig, "a00", 1, "t", "x", None);
+    // More features than a poll reads, so a00 is read every third poll.
+    for i in 0..120 {
+        feature(&rig, &format!("b{i:03}"), "GetFelix/felix", "github", None);
+    }
+    rig.gh.on("POST", POST, status(502, &[]));
+    let ingest = rig.ingest(json!([admit_rule()]));
+    for _ in 0..3 {
+        ingest.poll(false).await.unwrap();
+    }
+    // Tried on poll 1, waited two polls, tried again on poll 3.
+    assert_eq!(posts(&rig).len(), 2);
 }

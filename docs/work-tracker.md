@@ -1245,10 +1245,16 @@ Before it posts, ingest lists the issue's comments and looks for one of its own 
 post whose answer was lost, a crash between the post and its record, a restart and a second worker all find the
 comment and record it instead of posting again. Then `writeback_posted` records its link and the queue entry is done.
 A superseding ruling gets its own comment, which says what it supersedes; earlier comments are never edited or
-deleted. A poll posts at most 3 comments for a feature, 5 in a repo and 20 in all. A refusal (the issue is gone or
-locked, the credential may not comment, or the source cannot comment) is recorded as `writeback_failed` at once, any
-other error is retried after 2, 4 and 8 polls and then recorded failed, and a rate limit or a closed fence does not
-count as a try. A failed write-back stays on the feature with its reason, leaves the queue and does not touch the
+deleted. A poll posts at most 3 comments for a feature, 5 in a repo and 20 in all, counted when a post is tried, so a
+tracker that refuses the record cannot raise them; the first refused record ends the comments for that poll. A
+refusal (the issue is gone or locked, the credential may not comment, or the source cannot comment) is recorded as
+`writeback_failed` at once, any other error is retried after 2, 4 and 8 polls, counted in polls whether or not the
+feature is read in each, and then recorded failed. A ruling that is waiting does not use one of the feature's 3
+comments. A rate limit or a closed fence does not count as a try: GitHub's rate limits include a 403 with a
+`retry-after` or `x-ratelimit-remaining: 0`, or whose message names a rate limit or abuse detection, and other 403s
+are refusals. With a GitHub App, ingest takes the App's own login (`<slug>[bot]`) from GitHub when `own_logins` is
+unset. If ingest still has no own login it posts nothing and the write-back shows as failed, and `kbl-ingest check`
+reports an error. A failed write-back stays on the feature with its reason, leaves the queue and does not touch the
 light; the feature's owner or an admin puts it back with `POST /v1/work/features/rulings/writeback/retry`, up to 5
 times for a ruling. Our own comment is never proposed back.
 

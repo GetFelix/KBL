@@ -46,6 +46,11 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
     /// proposals. A feature whose read fails is left for the next poll; only a
     /// rate limit or a closed fence ends the pass.
     pub(super) async fn features(&self, p: &mut Poll) -> Result<(), SourceError> {
+        // Once per poll, whether or not a feature is visited, so a wait is
+        // counted in polls.
+        for t in p.state.decisions.values_mut() {
+            t.wait = t.wait.saturating_sub(1);
+        }
         let query = FeatureQuery {
             source: self.source.name(),
             repos: &self.settings.repos,
@@ -61,6 +66,7 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
         };
         let mut made = 0;
         let mut posted = 0;
+        let mut writebacks_off = false;
         let mut posted_repo: std::collections::HashMap<String, usize> = Default::default();
         let mut per_repo: std::collections::HashMap<String, usize> = Default::default();
         // The tracker filters too; this keeps a grant the worker lacks out
@@ -80,16 +86,16 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                         .saturating_sub(posted_repo.get(&f.repo).copied().unwrap_or(0)),
                 );
                 if matches!(step, Step::Decisions) {
-                    let spent = self.post_decisions(p, &f, post_room).await;
-                    match spent {
-                        Ok((n, stop)) => {
-                            posted += n;
-                            *posted_repo.entry(f.repo.clone()).or_default() += n;
-                            if let Some(e) = stop {
-                                return Err(e);
-                            }
-                        }
-                        Err(e) => eprintln!("kbl-ingest: feature {}: {e}", f.item),
+                    if writebacks_off {
+                        continue;
+                    }
+                    let (n, halt) = self.post_decisions(p, &f, post_room).await;
+                    posted += n;
+                    *posted_repo.entry(f.repo.clone()).or_default() += n;
+                    match halt {
+                        Some(Halt::Poll(e)) => return Err(e),
+                        Some(Halt::Writebacks) => writebacks_off = true,
+                        None => {}
                     }
                     continue;
                 }
@@ -201,34 +207,41 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
     /// Tells the feature's issue about each queued ruling, at most `room`
     /// comments. Each is posted once: the comment ends with a mark naming the
     /// feature and ruling, the source looks for it before it posts, and the
-    /// tracker takes the posted record once. Returns the tries made and a
-    /// rate limit or closed fence that must end the poll.
+    /// tracker takes the posted record once. Returns the tries made, which
+    /// count toward the caps as soon as the post is attempted so a tracker
+    /// that refuses appends cannot lift them, and what must stop the work.
     async fn post_decisions(
         &self,
         p: &mut Poll,
         f: &UpFeature,
         room: usize,
-    ) -> Result<(usize, Option<SourceError>), SourceError> {
+    ) -> (usize, Option<Halt>) {
         let Some(issue) = f.upstream.as_deref().and_then(IssueRef::parse) else {
-            return Ok((0, None));
+            return (0, None);
         };
         // Only the issue named at creation, in the feature's own repo, which
         // the grant already covers. A feature naming another repo's issue is
         // not posted to.
         if issue.repo != f.repo {
-            return Ok((0, None));
+            return (0, None);
         }
         let mut tried = 0;
-        for w in f.writebacks.iter().take(WRITEBACKS_PER_FEATURE) {
+        // Rulings in backoff are passed over before the per-feature cut, so
+        // they cannot hold back one that is ready.
+        let ready: Vec<&UpWriteBack> = f
+            .writebacks
+            .iter()
+            .filter(|w| {
+                let key = format!("{}/{}", f.item, w.ruling);
+                p.state.decisions.get(&key).is_none_or(|t| t.wait == 0)
+            })
+            .take(WRITEBACKS_PER_FEATURE)
+            .collect();
+        for w in ready {
             if tried >= room {
                 break;
             }
             let key = format!("{}/{}", f.item, w.ruling);
-            let tries = p.state.decisions.entry(key.clone()).or_default();
-            if tries.wait > 0 {
-                tries.wait -= 1;
-                continue;
-            }
             tried += 1;
             let mark = crate::source::mark(f.item.as_str(), "decision", &w.ruling.to_string());
             let body = decision_comment(f, w, &mark);
@@ -244,8 +257,8 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                 Ok(Decided::Refused(why)) => Some(failed(f, w, &why)),
                 // The wait applies to the whole poll; an unknown outcome is
                 // not a failed try, and the next poll looks for the mark.
-                Err(e @ SourceError::RateLimited { .. }) => return Ok((tried, Some(e))),
-                Err(e) if crate::lease::is_fenced(&e) => return Ok((tried, Some(e))),
+                Err(e @ SourceError::RateLimited { .. }) => return (tried, Some(Halt::Poll(e))),
+                Err(e) if crate::lease::is_fenced(&e) => return (tried, Some(Halt::Poll(e))),
                 Err(e) => {
                     eprintln!(
                         "kbl-ingest: feature {}: comment on D{}: {e}",
@@ -268,11 +281,17 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             if let Some(record) = record {
                 // A refusal here is the fold's: another worker's posted record
                 // got there first, or the feature closed. Nothing more to do.
-                self.send(&record).await?;
+                if let Err(e) = self.send(&record).await {
+                    if crate::lease::is_fenced(&e) {
+                        return (tried, Some(Halt::Poll(e)));
+                    }
+                    eprintln!("kbl-ingest: feature {}: {e}", f.item);
+                    return (tried, Some(Halt::Writebacks));
+                }
                 p.state.decisions.remove(&key);
             }
         }
-        Ok((tried, None))
+        (tried, None)
     }
 
     /// Records, once per change, that a proposal's comment was edited or deleted.
@@ -318,6 +337,14 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             }
         })
     }
+}
+
+/// What ends the write-back work early.
+enum Halt {
+    /// A rate limit or closed fence: the whole poll stops.
+    Poll(SourceError),
+    /// The tracker would not take a record: no more comments this poll.
+    Writebacks,
 }
 
 enum Step {
