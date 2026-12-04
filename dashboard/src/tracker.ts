@@ -2,6 +2,7 @@
 // talks to the tracker at its own origin (`/v1/...`): it never sends the token to an
 // address taken from the link, and needs no CORS on the tracker.
 import { parseTrust, type Trust } from './trust.ts';
+import { featureGet, featureOutcome, parseTrackerPage, type TrackerPage } from './features.ts';
 import { outcome, route, type Outcome, type Request } from './writes.ts';
 
 export type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<{ status: number; json(): Promise<unknown> }>;
@@ -112,6 +113,23 @@ export class Tracker {
       return { outcome: { status: 'refused', why: typeof b?.why === 'string' ? b.why : 'forbidden', reason: o.reason }, body: r.body };
     }
     return { outcome: o, body: r.body };
+  }
+
+  /**
+   * A feature route: the outcome and the answer's body, which a `rulings_moved` refusal fills with the decisions
+   * as they are now. A 403 here is the person's role (`decider_required`), not a bad token, so it does not sign out.
+   */
+  async feature(req: Request): Promise<{ outcome: Outcome; body: unknown }> {
+    const r = await this.send('POST', route(req.path, this.team), req.body);
+    if (r.network === TIMED_OUT) return { outcome: { status: 'failed', reason: 'No answer from the tracker; it may or may not have been written.' }, body: null };
+    return { outcome: featureOutcome(r.status, r.body, r.network), body: r.body };
+  }
+
+  /** What the tracker says this person may do on a feature, and the items its commit panel offers, or why not. */
+  async featurePage(feature: string): Promise<TrackerPage | string> {
+    const r = await this.feature(featureGet(feature));
+    if (r.outcome.status !== 'ok') return r.outcome.reason;
+    return parseTrackerPage(r.body) ?? 'The tracker answered with a page this build does not read. Reload the page.';
   }
 
   async write(req: Request): Promise<Outcome> {

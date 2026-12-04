@@ -8,6 +8,7 @@
 #![recursion_limit = "256"]
 
 mod activity;
+mod features;
 mod intake;
 mod metrics;
 
@@ -60,6 +61,12 @@ pub struct Folder {
     arrived: BTreeMap<ItemId, u64>,
     /// The vendor and place (`owner/name`, or a Jira project) each imported root came from.
     places: BTreeMap<ItemId, (String, String)>,
+    /// The text of each thread entry the fold took, by offset.
+    thread_texts: features::ThreadTexts,
+    /// The feature list and each page read since the last applied record. A
+    /// light scans the items, so a redraw with no new record reuses them.
+    feature_list: RefCell<Option<String>>,
+    feature_pages: RefCell<BTreeMap<ItemId, Option<String>>>,
 }
 
 #[wasm_bindgen]
@@ -125,6 +132,9 @@ impl Folder {
                     self.kept.insert(offset, k);
                 }
                 self.overlaps.take();
+                self.feature_list.take();
+                self.feature_pages.take();
+                features::keep_thread(&self.state, &mut self.thread_texts, offset, &rec);
                 if let Some(item) = rec.record.item() {
                     *self.revs.entry(item.clone()).or_default() += 1;
                 }
@@ -282,6 +292,37 @@ impl Folder {
             row
         });
         json_array(rows)
+    }
+
+    /// How many features the log holds. Cheap: the sidebar asks on every record.
+    pub fn feature_count(&self) -> u32 {
+        u32::try_from(self.state.features.len()).unwrap_or(u32::MAX)
+    }
+
+    /// One row per feature, in id order: `{id, title, owner, source, repo, upstream,
+    /// spec, version, closed, rulings, light}`. `light` is `State::feature_light`, the
+    /// function the tracker answers its page with, so the two cannot differ.
+    pub fn features_json(&self) -> String {
+        self.feature_list
+            .borrow_mut()
+            .get_or_insert_with(|| features::list(&self.state))
+            .clone()
+    }
+
+    /// Feature `id` as the log holds it (spec, published commits, thread with text,
+    /// every ruling, proposals, write-backs, the light and the items under it), or
+    /// the text `null` for an id that is no feature. The viewer's own permissions
+    /// are not in the log: the tracker's page read says them.
+    pub fn feature_json(&self, id: &str) -> String {
+        let Ok(id) = ItemId::new(id) else {
+            return "null".into();
+        };
+        self.feature_pages
+            .borrow_mut()
+            .entry(id.clone())
+            .or_insert_with(|| features::page(&self.state, &self.thread_texts, &id))
+            .clone()
+            .unwrap_or_else(|| "null".into())
     }
 
     /// What the review limit counts, as `{load, in_review}`: `load` is

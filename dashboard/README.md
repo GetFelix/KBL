@@ -268,8 +268,10 @@ in the status line.
 | `J` / `K`, `↓` / `↑` | Next and previous item (on the board, within the column) |
 | `H` / `L`, `←` / `→` | Previous and next column on the board |
 | `O` | Go to Home |
+| `G` then `F` | Go to Features |
+| `D` | On a feature page: commit a decision |
 | `V` | Switch list and board |
-| `C` | Show child work as cards, or nested under its root |
+| `C` | Show child work as cards, or nested under its root; on a feature page, write a comment |
 | `F` | Go to the filters |
 | `G` | Go to Group by |
 | `Home` / `End` | First and last item; on the board, of the current column |
@@ -311,6 +313,19 @@ has one entry per filter value and per saved view.
   Edit; after a delete, on the next saved view or Save view. Saved views and the density are kept in this
   browser's local storage, per viewer, and the page works without them when storage is blocked. Each change
   re-reads storage first and the page follows changes from other tabs, so two tabs do not drop each other's views.
+- **Features.** One row per feature with its light as a word and a shape (gray, red, amber, green, or closed), the
+  first reasons, the owner, and what is open. A feature page shows the conditions of the light with a tick or a
+  cross, the decisions with each replaced one struck and linked to what replaced it, spec commits, proposals from
+  people, agents and upstream with their source, the thread, write-back state, and the items built under it.
+  Both read the wasm fold, so they work signed out, and the wasm light is the tracker's own function (the
+  `format_30.lights.json` golden pins them equal). Signed in, the buttons call the person routes with your token:
+  Commit decision, Supersede, Accept, Reject, Publish spec commit, Resolve, Comment, Propose a decision, Close,
+  Reopen and Retry. A button that cannot act stays in the page with `aria-disabled` and the reason beside it
+  (the owner or a decider commits, a reviewer comments and proposes, the owner or an admin closes and retries).
+  What each may do comes from the tracker's `viewer` block and only turns a button on or off; the tracker
+  checks again and its refusal text is shown. A commit whose set moved keeps what you typed and shows the
+  decisions that changed. Propose a decision takes a title (120 bytes) and text (2048) and writes
+  `ruling_proposed`; it commits nothing. `view=features` and `feature=<id>` are in the address.
 - **Phones.** Below 720 px the sidebar is a drawer behind the Menu button. While it is open the page behind it
   is inert under a backdrop and `Tab` stays inside it; `Esc`, the backdrop or a choice closes it.
 

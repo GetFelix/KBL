@@ -31,6 +31,12 @@ export interface Fold {
   mainsJson(): string;
   /** Each source's open roots and arrivals in the day before `nowMs`, and the repositories a source cannot read. */
   sourcesJson(nowMs: number): string;
+  /** How many features the log holds. Cheap enough to ask on every record. */
+  featureCount(): number;
+  /** One row per feature with its light, from the same function the tracker answers with. */
+  featuresJson(): string;
+  /** One feature as the log holds it, or the text `null`. */
+  featureJson(id: string): string;
 }
 
 export interface CheckTry {

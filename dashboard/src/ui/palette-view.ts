@@ -6,6 +6,7 @@ import { inScope, stageLabel } from '../list.ts';
 import type { ViewState } from '../state.ts';
 import { FLAG_COMMANDS, logTakesAssignees, logTakesFlags, logTakesNeeds } from '../writes.ts';
 import { facetValueLabel, facets, type Facet } from '../views.ts';
+import { lightWord } from '../features.ts';
 import { effectiveGroup, GROUP_KEYS, NO_GROUP } from '../group-by.ts';
 import { modal } from './dialog.ts';
 import { h, kbd } from './dom.ts';
@@ -16,13 +17,17 @@ export interface PaletteHandlers {
   filter(facet: Facet, value: string | null): void;
   group(by: string): void;
   openView(search: string): void;
+  openFeature(id: string): void;
 }
 
 const MAX_ROWS = 50;
 
+/** Commands that act on the open feature page, so they are listed only there. */
+const FEATURE_PAGE_COMMANDS: ReadonlySet<string> = new Set(['commitDecision', 'publishSpec', 'proposeDecision']);
+
 export function entries(s: ViewState): Entry[] {
   return [
-    ...COMMANDS.filter((c) => c.id !== 'palette' && (!FLAG_COMMANDS.has(c.id) || logTakesFlags(s.items)) && (c.id !== 'assign' || (logTakesAssignees(s.items) && s.tracker.kind === 'signed-in')) && (c.id !== 'needs' || (logTakesNeeds(s.items) && s.tracker.kind === 'signed-in')) && (c.id !== 'redo' || s.tracker.kind === 'signed-in')).map((c) => ({ key: `cmd:${c.id}`, label: c.label, section: 'Commands' })),
+    ...COMMANDS.filter((c) => c.id !== 'palette' && (!FLAG_COMMANDS.has(c.id) || logTakesFlags(s.items)) && (c.id !== 'assign' || (logTakesAssignees(s.items) && s.tracker.kind === 'signed-in')) && (c.id !== 'needs' || (logTakesNeeds(s.items) && s.tracker.kind === 'signed-in')) && (c.id !== 'redo' || s.tracker.kind === 'signed-in') && (!FEATURE_PAGE_COMMANDS.has(c.id) || (s.view === 'features' && s.feature !== null)) && (c.id !== 'goFeature' || (s.featureCount ?? 0) > 0)).map((c) => ({ key: `cmd:${c.id}`, label: c.label, section: 'Commands' })),
     // One entry per recorded filter value, so "tier 1" or a repo name is a few keystrokes away.
     ...facets(inScope(s), s.filters).flatMap(({ facet, label, values }) =>
       values.map(([v, n]) => ({
@@ -35,6 +40,7 @@ export function entries(s: ViewState): Entry[] {
     ...[[NO_GROUP, 'None'], ...GROUP_KEYS.map((k) => [k.id, k.label])]
       .filter(([id]) => id !== effectiveGroup(s.view, s.group))
       .map(([id, label]) => ({ key: `group:${id}`, label: `Group by: ${label}`, section: 'Commands' })),
+    ...(s.features ?? []).map((f) => ({ key: `feature:${f.id}`, label: `Go to feature: ${f.title ?? f.id}`, hint: `${lightWord(f.light.light)} · ${f.id}`, section: 'Commands' })),
     ...s.saved.map((v) => ({ key: `view:${v.search}`, label: `Open view: ${v.name}`, section: 'Commands' })),
     ...s.items.map((i) => ({ key: `item:${i.id}`, label: i.title, hint: `${i.id} · ${stageLabel(i.stage)}`, section: 'Items' })),
   ];
@@ -66,6 +72,7 @@ export function paletteView(getState: () => ViewState, on: PaletteHandlers, mac:
     const [kind, id] = [e.key.slice(0, e.key.indexOf(':')), e.key.slice(e.key.indexOf(':') + 1)];
     if (kind === 'cmd') on.run(id as CommandId);
     else if (kind === 'view') on.openView(id);
+    else if (kind === 'feature') on.openFeature(id);
     else if (kind === 'group') on.group(id);
     else if (kind === 'filter') {
       const facet = id.slice(0, id.indexOf(':')) as Facet;

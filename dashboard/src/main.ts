@@ -19,8 +19,10 @@ import { connect, GatewayError } from './gateway.ts';
 import { DEFAULT_GATEWAY, gatewayHost, pickSession } from './gateway-url.ts';
 import { commandFor, type CommandId } from './keys.ts';
 import { boardEdge, flatten, laneEdge, markedShown, move, moveBoard, moveLanes, shownRows, swimlanes, visible } from './list.ts';
+import type { Outcome, Request } from './writes.ts';
 import { adviceFor, createStore, fromAddress, toAddress, type Density, type View, type ViewState } from './state.ts';
 import { deleteView, parseSaved, renameView, saveView, type SavedView } from './views.ts';
+import { parsePage, parseRows, type FeaturePage, type FeatureRow } from './features.ts';
 import { helpView } from './ui/help-view.ts';
 import { paletteView } from './ui/palette-view.ts';
 import { shell } from './ui/shell.ts';
@@ -327,6 +329,25 @@ const closeItem = () => {
   } else ui.search.focus();
 };
 
+/** A feature write or read through the viewer's token. A refused token signs out, as for any write; a role refusal does not. */
+const featureSend = async (req: Request): Promise<{ outcome: Outcome; body: unknown }> => {
+  const t = tracker;
+  if (!t) return { outcome: { status: 'failed', reason: 'Not signed in to the tracker.' }, body: null };
+  const r = await t.feature(req);
+  if (r.outcome.status === 'refused' && r.outcome.signedOut && t === tracker) {
+    tracker = null;
+    forgetPerson();
+    store.dispatch({ type: 'tracker', tracker: { kind: 'refused', reason: r.outcome.reason } });
+  }
+  return r;
+};
+const featureRead = async (feature: string) => (tracker ? tracker.featurePage(feature) : 'Not signed in to the tracker.');
+
+const openFeature = (id: string | null) => {
+  store.dispatch({ type: 'feature', id });
+  ui.features.focus();
+};
+
 const showView = (view: View) => {
   store.dispatch({ type: 'view', view });
   ui.main.focus();
@@ -358,6 +379,8 @@ const run = (id: CommandId): void => {
     case 'right':
     case 'first':
     case 'last': {
+      // On the Features view the same keys walk its own rows and thread.
+      if (s.view === 'features') return ui.features.move(id === 'previous' || id === 'first' ? -1 : 1);
       const groups = visible(s);
       const rows = flatten(groups);
       const board = s.layout === 'board';
@@ -386,6 +409,7 @@ const run = (id: CommandId): void => {
       if (ui.menuOpen()) return ui.closeMenu();
       if (document.activeElement === ui.search) ui.search.blur();
       if (s.open) closeItem();
+      else if (s.view === 'features' && s.feature) openFeature(null);
       else if (s.query) store.dispatch({ type: 'query', query: '' });
       else if (s.marked.length) store.dispatch({ type: 'marks', ids: [] });
       return;
@@ -418,10 +442,21 @@ const run = (id: CommandId): void => {
       return store.dispatch({ type: 'density', density });
     }
     case 'children':
+      // On a feature page the same key writes to its thread.
+      if (s.view === 'features' && s.feature) return void ui.features.trigger('comment');
       store_(CHILDREN_KEY, s.childCards ? 'nested' : 'cards');
       return store.dispatch({ type: 'childCards', on: !s.childCards });
     case 'view-home':
       return showView('home');
+    case 'view-features':
+      return showView('features');
+    case 'goFeature':
+      return palette.open('Go to feature');
+    case 'commitDecision':
+    case 'publishSpec':
+    case 'proposeDecision':
+      if (s.view === 'features' && s.feature) ui.features.trigger(id === 'commitDecision' ? 'commit' : id === 'publishSpec' ? 'publish' : 'propose');
+      return;
     case 'view-all':
     case 'view-inbox':
     case 'view-blocked':
@@ -500,6 +535,7 @@ const ui = shell(
     mark: (id) => store.dispatch({ type: 'mark', id }),
     signIn: () => signInBox.open(),
     signOut,
+    features: { openFeature, openItem, signIn: () => signInBox.open(), send: featureSend, readTracker: featureRead },
     confirm: confirmKind,
     setTier: (ids, tier) => write(ids, { kind: 'tier', tier }),
     acceptNow: (ids, tier) => write(ids, { kind: 'accept', tier }),
@@ -529,7 +565,7 @@ const ui = shell(
 );
 const palette = paletteView(
   store.get,
-  { run, openItem, filter: (facet, value) => store.dispatch({ type: 'filter', facet, value }), group: (group) => store.dispatch({ type: 'group', group }), openView: (search) => store.dispatch({ type: 'openView', search }) },
+  { run, openItem, filter: (facet, value) => store.dispatch({ type: 'filter', facet, value }), group: (group) => store.dispatch({ type: 'group', group }), openView: (search) => store.dispatch({ type: 'openView', search }), openFeature },
   mac,
 );
 const help = helpView(mac);
@@ -688,6 +724,7 @@ store.subscribe(paint);
 
 // The open item's events and its children's, read from the fold: when the log moves (see `redraw`)
 // and when another item opens.
+let readFeatures: (() => void) | null = null;
 let readActivity: (() => Activities) | null = null;
 let activityFor: string | null = null;
 store.subscribe((s) => {
@@ -695,14 +732,34 @@ store.subscribe((s) => {
   activityFor = s.open;
   if (readActivity) store.dispatch({ type: 'activity', activity: readActivity() });
 });
+// The Features view reads its page when it opens or another feature does.
+let featuresFor: string | null = null;
+store.subscribe((s) => {
+  const key = `${s.view}|${s.feature}`;
+  if (key === featuresFor) return;
+  featuresFor = key;
+  readFeatures?.();
+});
 // "Last active 3 min ago" ages without a record; redraw in place so it keeps up.
 setInterval(() => (ui.render(store.get()), workersBox.tick()), 30_000);
 paint(initial);
 
+let gAt = 0;
 document.addEventListener('keydown', (e) => {
   // Open dialogs handle their own keys; the native <dialog> closes itself on Escape.
-  if (palette.isOpen() || help.isOpen() || spendBox.isOpen() || workersBox.isOpen() || metricsBox.isOpen() || pricesBox.isOpen() || sourcesBox.isOpen() || views.isOpen() || confirm.isOpen() || assignBox.isOpen() || needsBox.isOpen() || redoBox.isOpen() || signInBox.isOpen() || e.defaultPrevented || e.isComposing) return;
+  if (palette.isOpen() || help.isOpen() || spendBox.isOpen() || workersBox.isOpen() || metricsBox.isOpen() || pricesBox.isOpen() || sourcesBox.isOpen() || ui.features.isOpen() || views.isOpen() || confirm.isOpen() || assignBox.isOpen() || needsBox.isOpen() || redoBox.isOpen() || signInBox.isOpen() || e.defaultPrevented || e.isComposing) return;
   const t = e.target as HTMLElement;
+  // G then F opens Features, as in Linear's two-key jumps. G still opens Group by on its own.
+  const plainKey = !e.metaKey && !e.ctrlKey && !e.altKey && !(t instanceof HTMLInputElement) && !(t instanceof HTMLTextAreaElement) && !t.isContentEditable;
+  if (plainKey) {
+    const key = e.key.toLowerCase();
+    if (key === 'f' && performance.now() - gAt < 1000) {
+      gAt = 0;
+      e.preventDefault();
+      return run('view-features');
+    }
+    gAt = key === 'g' ? performance.now() : 0;
+  }
   // A select owns its arrows and letters; Escape and Mod chords still work there.
   if (t instanceof HTMLSelectElement && e.key !== 'Escape' && !(mac ? e.metaKey : e.ctrlKey)) return;
   const inText = t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t.isContentEditable;
@@ -755,6 +812,9 @@ async function main(url: string, room: string, token: () => string | null, sso: 
     workersJson: () => fold.workers_json(),
     mainsJson: () => fold.mains_json(),
     sourcesJson: (nowMs) => fold.sources_json(nowMs),
+    featureCount: () => fold.feature_count(),
+    featuresJson: () => fold.features_json(),
+    featureJson: (id) => fold.feature_json(id),
   };
   readSpend = () => spend(sink);
   readWorkers = () => ({ rows: workers(sink), items: items(sink) });
@@ -775,6 +835,30 @@ async function main(url: string, room: string, token: () => string | null, sso: 
     const m = metrics(sink, Date.now(), BASELINE_DAYS);
     return { type: 'items' as const, head: sink.at(), items: rows, blocked: blocked(sink), overlaps: overlapNotes(sink), stories: stories(sink), handoffs: handoffs(sink), reviewLoad: reviewLoad(sink), mains: mains(sink), flow: readFlow(), stageTimes: m?.stages, waitOnPerson: m?.supervision.wait_on_person, workers: workers(sink), sources: sources(sink, Date.now()), questions: new Map(questions), waiting: trackWaiting(store.get().waiting, rows, sink.at()), activity: openActivity(sink) };
   };
+  // The features, read only when the log holds some, and handed on only when their text changed, so a record
+  // about something else does not redraw a feature page someone is typing in.
+  let rowsRead: { json: string; rows: FeatureRow[] } = { json: '', rows: [] };
+  let pageRead: { id: string; json: string; page: FeaturePage | null } | null = null;
+  readFeatures = () => {
+    const s = store.get();
+    const count = sink.featureCount();
+    let features: FeatureRow[] | undefined;
+    if (count > 0) {
+      const json = sink.featuresJson();
+      if (json !== rowsRead.json) rowsRead = { json, rows: parseRows(json) };
+      features = rowsRead.rows;
+    } else if (rowsRead.rows.length) {
+      rowsRead = { json: '', rows: [] };
+      features = rowsRead.rows;
+    }
+    let page: FeaturePage | null | undefined;
+    if (s.view === 'features' && s.feature) {
+      const json = sink.featureJson(s.feature);
+      if (!pageRead || pageRead.id !== s.feature || pageRead.json !== json) pageRead = { id: s.feature, json, page: parsePage(json) };
+      page = pageRead.page;
+    }
+    store.dispatch({ type: 'features', count, features, page });
+  };
   // Redraw once per frame however many records arrive.
   let queued = false;
   const redraw = () => {
@@ -786,6 +870,7 @@ async function main(url: string, room: string, token: () => string | null, sso: 
     setTimeout(() => requestAnimationFrame(() => {
       queued = false;
       store.dispatch(snapshot());
+      readFeatures?.();
       if (spendBox.isOpen()) showSpend();
       if (workersBox.isOpen()) showWorkers();
       if (readSpend) pricesBox.refresh(readSpend());
@@ -818,6 +903,7 @@ async function main(url: string, room: string, token: () => string | null, sso: 
           renewed = false;
           performance.mark('kbl-live', { detail: { foldMs } });
           store.dispatch(snapshot());
+          readFeatures?.();
           store.dispatch({ type: 'connection', connection: { kind: 'live', refused } });
           if (spendBox.isOpen()) showSpend();
           if (workersBox.isOpen()) showWorkers();

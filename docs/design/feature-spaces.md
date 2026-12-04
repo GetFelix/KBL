@@ -421,7 +421,7 @@ commit has already entered.
 
 ## The dashboard
 
-Route: `#/features/<id>`, listed in the sidebar under Features, one row per feature with its light. The page follows
+Route: `?view=features` for the list and `?view=features&feature=<id>` for a page, listed in the sidebar under Features, one row per feature with its light. `G` then `F` and the palette open it too. The list and the page read the wasm fold, so they work signed out; the buttons use the signed-in person's token and call the person routes, and each stays in the page when it cannot act and says why. What the buttons may do comes from the `viewer` block of `features/get`, which only decides whether a button is on: the tracker checks again on every write, and its refusal text is shown as it came. The page follows
 [Dashboard UX](dashboard-ux.md): the conventions of Linear and GitHub, keys that match the shared key map, a link
 that opens the same view, and `Esc` back to the list.
 
@@ -553,7 +553,7 @@ and the docs it touches. S is under 300 changed lines, M up to 800, L more.
 9. Write-back: the queued record and ingest's idempotent comment with the issues: write requirement in
    [Running the ingest worker](../work-tracker.md#running-the-ingest-worker). S
 10. Dashboard: the feature list, the feature page, the commit panel and the button states, keys and palette entries,
-    the wasm light. L
+    the wasm light. L. Built: a person can also propose a decision from the page; it writes `ruling_proposed` and commits nothing.
 11. Person MCP tools: `feature_status` and `feature_propose_ruling`. S
 12. Metrics and the threat model rows, the tracker's reload test with features, and `dev/check-features.mjs` that runs
     two deciders racing, a forged upstream proposal and a closed feature against the dev stack. M

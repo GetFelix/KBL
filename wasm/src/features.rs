@@ -1,0 +1,128 @@
+//! A feature's list row and page as the fold left them, for the dashboard.
+//! Every number comes from `State`, so the light the page shows is the one the
+//! tracker computes: nothing here decides it.
+
+use std::collections::BTreeMap;
+
+use kbl_core::names::ItemId;
+use kbl_core::work::{WorkLogged, WorkRecord};
+use kbl_core::work_fold::{Feature, Item, State};
+use serde_json::{Value, json};
+
+/// The text of each thread entry the fold took, by its offset. The state keeps
+/// only the offset, and the page has no log to read it from.
+pub(crate) type ThreadTexts = BTreeMap<u64, String>;
+
+/// Keeps the text of the thread entry at `offset` when the fold took it.
+pub(crate) fn keep_thread(state: &State, texts: &mut ThreadTexts, offset: u64, rec: &WorkLogged) {
+    let WorkRecord::ThreadEntry { item, text, .. } = &rec.record else {
+        return;
+    };
+    let taken = state
+        .features
+        .get(item)
+        .and_then(|f| f.thread.last())
+        .is_some_and(|e| e.at == offset);
+    if taken {
+        texts.insert(offset, text.clone());
+    }
+}
+
+fn title<'a>(state: &'a State, id: &ItemId) -> Option<&'a str> {
+    state.items.get(id).map(|i| i.title.as_str())
+}
+
+/// The spec link and its newest published commit, or null before a link.
+fn spec(f: &Feature) -> Value {
+    match &f.spec {
+        Some(s) => json!({
+            "repo": s.repo,
+            "path": s.path,
+            "commit": f.published.last().map(|c| &c.commit),
+        }),
+        None => Value::Null,
+    }
+}
+
+/// One row per feature, in id order: what the list shows.
+pub(crate) fn list(state: &State) -> String {
+    let rows: Vec<Value> = state
+        .features
+        .iter()
+        .map(|(id, f)| {
+            let target = state.items.get(id).and_then(|i| i.target.as_ref());
+            json!({
+                "id": id,
+                "title": title(state, id),
+                "owner": f.owner,
+                "source": target.map(|t| &t.source),
+                "repo": target.map(|t| &t.repo),
+                "upstream": f.upstream,
+                "spec": spec(f),
+                "version": f.version,
+                "closed": f.closed.is_some(),
+                "rulings": f.current().count(),
+                "light": state.feature_light(id),
+            })
+        })
+        .collect();
+    serde_json::to_string(&rows).expect("plain data serializes")
+}
+
+fn under(state: &State, id: &ItemId) -> Vec<Value> {
+    let item = |i: &Item| {
+        json!({
+            "id": i.id,
+            "title": i.title,
+            "work": i.work,
+            "stage": state.stage(&i.id),
+            "holder": i.hold.as_ref().map(|h| &h.by),
+            "needs": state.needs_you(&i.id),
+            "stale": state.is_stale(i).then_some(i.stale.as_ref()).flatten(),
+            "rework_of": i.rework_of,
+            "built_on": i.rulings_built_on,
+        })
+    };
+    state
+        .items
+        .values()
+        .filter(|i| i.root == *id && i.id != *id)
+        .map(item)
+        .collect()
+}
+
+/// Everything the page reads of feature `id` that the log holds, or None.
+pub(crate) fn page(state: &State, texts: &ThreadTexts, id: &ItemId) -> Option<String> {
+    let f = state.features.get(id)?;
+    let target = state.items.get(id).and_then(|i| i.target.as_ref());
+    let thread: Vec<Value> = f
+        .thread
+        .iter()
+        .map(|e| {
+            let mut v = json!(e);
+            v["text"] = json!(texts.get(&e.at));
+            v
+        })
+        .collect();
+    let page = json!({
+        "id": id,
+        "title": title(state, id),
+        "owner": f.owner,
+        "source": target.map(|t| &t.source),
+        "repo": target.map(|t| &t.repo),
+        "upstream": f.upstream,
+        "spec": f.spec,
+        "published": f.published,
+        "thread": thread,
+        "rulings": f.rulings,
+        "current": f.current().map(|r| r.n).collect::<Vec<_>>(),
+        "proposals": f.proposals,
+        "writebacks": f.writebacks,
+        "reserved": f.reserved(),
+        "version": f.version,
+        "closed": f.closed,
+        "light": state.feature_light(id),
+        "items": under(state, id),
+    });
+    Some(serde_json::to_string(&page).expect("plain data serializes"))
+}
