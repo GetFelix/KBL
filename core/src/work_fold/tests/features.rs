@@ -686,3 +686,114 @@ fn a_new_spec_file_resets_what_is_published_and_covered() {
     l.person(publish(COMMIT_2, vec![1]));
     assert_eq!(light(&l).light, Light::Green);
 }
+
+fn claimed_at(item: &str, attempt: u32, rulings_version: Option<u64>) -> WorkRecord {
+    WorkRecord::Claimed {
+        item: id(item),
+        attempt,
+        deadline_ms: 90_000,
+        direct: false,
+        rulings_version,
+    }
+}
+
+fn seen(item: &str, version: u64) -> WorkRecord {
+    WorkRecord::RulingsSeen {
+        item: id(item),
+        version,
+    }
+}
+
+fn built_on(l: &Log, item: &str) -> Option<u64> {
+    fold(&l.0).items[&id(item)].rulings_built_on
+}
+
+/// Feature `f1` with one ruling (version 2) and a ready item `t1` under it.
+fn built() -> Log {
+    let mut l = created();
+    l.person(commit(1, 1));
+    l.person(proposed("t1", Some("f1"), "test", WorkKind::Test));
+    l
+}
+
+#[test]
+fn a_claim_under_a_feature_records_the_set_it_carried() {
+    let mut l = built();
+    let v = f1(&fold(&l.0)).version;
+    l.agent("w1", claimed_at("t1", 1, Some(v)));
+    assert_eq!(last_rejection(&l), None);
+    assert_eq!(built_on(&l, "t1"), Some(v));
+    assert_eq!(
+        l.0.last().unwrap().1.record.format(),
+        FORMAT_V30,
+        "a claim that names a version needs format 30"
+    );
+}
+
+#[test]
+fn a_claim_cannot_name_a_set_the_feature_has_not_reached_or_has_none() {
+    let mut l = built();
+    let v = f1(&fold(&l.0)).version;
+    l.agent("w1", claimed_at("t1", 1, Some(v + 1)));
+    assert_eq!(last_rejection(&l), Some(Reject::BadNumber));
+    assert_eq!(built_on(&l, "t1"), None);
+    // An item under no feature has no set to name.
+    l.person(proposed("r1", None, "free", WorkKind::Test));
+    l.agent("w1", claimed_at("r1", 1, Some(1)));
+    assert_eq!(last_rejection(&l), Some(Reject::NotAFeature));
+    // A claim with no version is as before.
+    let refused = rejections(&l).len();
+    l.agent("w1", claimed_at("r1", 1, None));
+    assert_eq!(rejections(&l).len(), refused);
+    assert_eq!(built_on(&l, "r1"), None);
+}
+
+#[test]
+fn rulings_seen_moves_the_built_on_version_up_and_never_down() {
+    let mut l = built();
+    let v = f1(&fold(&l.0)).version;
+    l.agent("w1", claimed_at("t1", 1, Some(v)));
+    l.person(supersede(2, 1, v));
+    let now = f1(&fold(&l.0)).version;
+    assert!(now > v);
+    l.agent("w1", seen("t1", now));
+    assert_eq!(last_rejection(&l), None);
+    assert_eq!(built_on(&l, "t1"), Some(now));
+    // Reading an older set cannot hide that it moved, and the future is not readable.
+    l.agent("w1", seen("t1", v));
+    assert_eq!(last_rejection(&l), Some(Reject::BadNumber));
+    l.agent("w1", seen("t1", now + 1));
+    assert_eq!(last_rejection(&l), Some(Reject::BadNumber));
+    assert_eq!(built_on(&l, "t1"), Some(now));
+}
+
+#[test]
+fn only_the_holder_writes_rulings_seen_and_only_under_a_feature() {
+    let mut l = built();
+    let v = f1(&fold(&l.0)).version;
+    l.agent("w1", claimed_at("t1", 1, Some(v)));
+    l.agent("w2", seen("t1", v));
+    assert_eq!(last_rejection(&l), Some(Reject::NotHolder));
+    l.person(seen("t1", v));
+    assert_eq!(last_rejection(&l), Some(Reject::ActorNotAllowed));
+    l.tracker(seen("t1", v));
+    assert_eq!(last_rejection(&l), Some(Reject::ActorNotAllowed));
+    // The feature itself is not under a feature.
+    l.agent("w1", seen("f1", v));
+    assert!(matches!(
+        last_rejection(&l),
+        Some(Reject::NotHolder | Reject::NotAFeature)
+    ));
+    l.person(proposed("r1", None, "free", WorkKind::Test));
+    l.agent("w1", claimed_at("r1", 1, None));
+    l.agent("w1", seen("r1", 1));
+    assert_eq!(last_rejection(&l), Some(Reject::NotAFeature));
+    assert_eq!(built_on(&l, "t1"), Some(v));
+}
+
+#[test]
+fn rulings_seen_needs_format_30() {
+    let rec = seen("t1", 1);
+    assert_eq!(rec.format(), FORMAT_V30);
+    assert_eq!(rec.kind(), "rulings_seen");
+}

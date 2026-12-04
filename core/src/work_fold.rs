@@ -881,6 +881,10 @@ pub struct Item {
     /// When the first claim on the item was logged, in the tracker's clock.
     #[serde(default)]
     pub first_claim_ms: Option<u64>,
+    /// The version of the feature's ruling set this item was last claimed or
+    /// read at; none for an item under no feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rulings_built_on: Option<u64>,
     pub cost_micros: u64,
     /// Usage per model, from format 8.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2331,6 +2335,7 @@ impl State {
             fix_main: None,
             update_branch: None,
             first_claim_ms: None,
+            rulings_built_on: None,
             cost_micros: 0,
             usage: BTreeMap::new(),
             context: BTreeMap::new(),
@@ -2992,12 +2997,18 @@ impl State {
                 item,
                 attempt,
                 deadline_ms,
+                rulings_version,
                 ..
             } => {
                 if rec.actor != Actor::Agent {
                     return Err(Reject::ActorNotAllowed);
                 }
                 let it = self.item(item)?;
+                // A claim names the set it carried, so the set must be one the
+                // feature has had.
+                if let Some(v) = rulings_version {
+                    self.feature_version_of(item, *v)?;
+                }
                 // A path that used its claims goes to Needs you; only a redo reopens the item.
                 let retry = it.pending_fork.is_none() && !it.paths.is_empty();
                 if retry
@@ -3040,6 +3051,7 @@ impl State {
                 self.holders.note(&rec.by, item);
                 let it = self.item_mut(item)?;
                 it.first_claim_ms.get_or_insert(rec.at_ms);
+                it.rulings_built_on = *rulings_version;
                 let want = it.next_attempt();
                 if *attempt != want {
                     return Err(Reject::WrongAttempt);
@@ -4502,6 +4514,7 @@ impl State {
             | WorkRecord::ProposalRejected { .. }
             | WorkRecord::FeatureClosed { .. }
             | WorkRecord::FeatureReopened { .. } => self.feature_step(offset, rec)?,
+            WorkRecord::RulingsSeen { item, version } => self.rulings_seen(item, *version, rec)?,
             WorkRecord::FormatRaised { .. } | WorkRecord::Unknown => {}
         }
         Ok(())
