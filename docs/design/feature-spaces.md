@@ -1,6 +1,7 @@
 # Feature spaces
 
-Design for issue [#514](https://github.com/GetFelix/KBL/issues/514). Status: proposed, nothing here is built.
+Design for issue [#514](https://github.com/GetFelix/KBL/issues/514). Status: the records, their fold and the light are built in
+`kbl-core` (log format 30, step 1 below). The routes and everything after them are not.
 
 A feature is bigger than one issue. Its spec is in a pull request, the argument about it is scattered over issue
 comments, a chat and a call, and nobody can say which of the answers stuck. Agents then build against whichever
@@ -61,11 +62,11 @@ that does not know the format refuses to start on the log, as for every other fo
 | `feature_created` | `title`, `owner` (a person), `source`, `repo`, `items`, `max_depth`, optional `upstream` (an issue id) | A person: triager or above |
 | `feature_owner_set` | `owner` | Admin |
 | `spec_linked` | `repo`, `path`, at most 256 bytes each | Owner or decider |
-| `spec_published` | `commit` (40 hex), `covers` (ruling numbers, at most 40), `publisher`, `digest` of the file at that commit when ingest fetched it | Owner or decider |
-| `thread_entry` | `n`, `kind` (`comment`, `question` or `finding`), `text` (at most 4 KiB), `reply_to`, `author` | A reviewer or above. An agent holding an item under the feature may write `finding` entries, at most 5 an attempt |
+| `spec_published` | `commit` (40 lowercase hex), `covers` (ruling numbers, at most 40). The publisher is the record's `by`. The `digest` of the file comes with ingest's fetch (step 8) | Owner or decider |
+| `thread_entry` | `n`, `entry_kind` (`comment` or `question`; `finding` comes with step 7), `text` (at most 4 KiB), `reply_to`. The author is the record's `by` | A reviewer or above. An agent holding an item under the feature may write `finding` entries, at most 5 an attempt |
 | `thread_resolved` | `entry` | Owner or decider |
-| `ruling_committed` | `n`, `title` (at most 120 bytes), `text` (at most 2 KiB), `committer`, `spec_commit` (the newest published commit when it was committed), `supersedes` (a ruling number or none), `affects` (items, at most 100), `from_proposal` (a proposal or none), `expected_version` | A person who is the owner or a decider |
-| `ruling_proposed` | `p`, `title`, `text`, `proposer`, `source` (see below) | An agent holding an item under the feature, a person, or ingest |
+| `ruling_committed` | `n`, `title` (at most 120 bytes), `text` (at most 2 KiB), `supersedes` (a ruling number or none), `from_proposal` (a proposal or none), `expected_version`; `affects` (items, at most 100) comes with step 5. The committer is the record's `by`, and the fold keeps the newest published commit at that point as the ruling's `spec_commit` | A person who is the owner or a decider |
+| `ruling_proposed` | `p`, `title`, `text`, and `source` (see below) for an agent's or an upstream proposal. The proposer is the record's `by`; a person's proposal has no `source` | An agent holding an item under the feature, a person, or ingest |
 | `proposal_accepted` | `p`, `ruling` (the number the commit took) | Owner or decider |
 | `proposal_rejected` | `p`, `reason` (at most 1 KiB) | Owner or decider |
 | `feature_closed`, `feature_reopened` | `reason` | Owner or admin |
@@ -106,7 +107,8 @@ Each route runs the permission check before the append, so a refused call writes
 | `POST /v1/ingest/records` | `ruling_proposed` with an upstream source | Ingest token. It may write this kind and no other feature record |
 
 Accept is one append of two records, `proposal_accepted` then `ruling_committed`, so a crash cannot leave a proposal
-accepted with no ruling. `text` on accept lets the decider commit an edited version. The proposal keeps its original
+accepted with no ruling. The accept reserves the next ruling number, and the fold refuses any other ruling
+or accept until that proposal's ruling lands. `text` on accept lets the decider commit an edited version. The proposal keeps its original
 text, and the ruling records `from_proposal`, so the page shows both.
 
 The agent tools in `kbl-mcp`:
@@ -275,7 +277,7 @@ decides it. It reads records and counts. It never reads text.
 - **Red:** a person must act. Condition 3, 4, 5 or 6 fails, any item under the feature is in Needs you, or the feature's work budget is spent.
 - **Amber:** everything that needs a person is clear and work is still open (conditions 7 or 8 fail). Agents have work.
 
-The checks run in that order: gray, then red, then amber, so the page shows the most urgent reason first. The page
+A closed feature shows `closed` instead of a colour. The checks run in that order: gray, then red, then amber, so the page shows the most urgent reason first. The page
 lists every condition with a tick or a cross and the count behind it ("2 open proposals", "1 stale item: gh-1204"),
 so a light is never unexplained, and each number links to its records.
 

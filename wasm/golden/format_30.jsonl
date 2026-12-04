@@ -1,0 +1,32 @@
+{"v":30,"at_ms":1000,"by":"ana","actor":"person","kind":"feature_created","item":"f1","title":"Retention windows","owner":"ana","source":"github","repo":"GetFelix/felix","upstream":"GetFelix/felix#1200","items":60,"max_depth":4}
+{"v":30,"at_ms":1010,"by":"gabriel","actor":"person","kind":"format_raised","to":30}
+{"v":30,"at_ms":1020,"by":"ana","actor":"person","kind":"feature_created","item":"f1","title":"Retention windows","owner":"ana","source":"github","repo":"GetFelix/felix","upstream":"GetFelix/felix#1200","items":60,"max_depth":4}
+{"v":30,"at_ms":1030,"by":"w1","actor":"agent","kind":"feature_created","item":"f2","title":"An agent's feature","owner":"w1","source":"github","repo":"GetFelix/felix","items":60,"max_depth":4}
+{"v":30,"at_ms":1040,"by":"ana","actor":"person","kind":"spec_linked","item":"f1","repo":"GetFelix/felix","path":"docs/design/retention.md"}
+{"v":30,"at_ms":1050,"by":"ana","actor":"person","kind":"thread_entry","item":"f1","n":1,"entry_kind":"question","text":"Do we need per-key overrides?"}
+{"v":30,"at_ms":1060,"by":"lee","actor":"person","kind":"thread_entry","item":"f1","n":2,"entry_kind":"comment","text":"Not for v1.","reply_to":1}
+{"v":30,"at_ms":1070,"by":"ana","actor":"person","kind":"ruling_committed","item":"f1","n":1,"title":"Segment-level windows","text":"Retention windows apply to whole segments.","expected_version":2}
+{"v":30,"at_ms":1080,"by":"lee","actor":"person","kind":"ruling_committed","item":"f1","n":2,"title":"No per-key overrides in v1","text":"Version 1 has no per-key retention.","expected_version":2}
+{"v":30,"at_ms":1090,"by":"lee","actor":"person","kind":"ruling_committed","item":"f1","n":2,"title":"No per-key overrides in v1","text":"Version 1 has no per-key retention.","expected_version":7}
+{"v":30,"at_ms":1100,"by":"ana","actor":"person","kind":"ruling_committed","item":"f1","n":3,"title":"Retain by byte count","text":"A window is a byte count.","expected_version":9}
+{"v":30,"at_ms":1110,"by":"ana","actor":"person","kind":"ruling_committed","item":"f1","n":4,"title":"Windows apply on rollover","text":"A window is checked when a segment rolls over, not by bytes.","supersedes":3,"expected_version":10}
+{"v":30,"at_ms":1120,"by":"lee","actor":"person","kind":"ruling_committed","item":"f1","n":5,"title":"Windows by time","text":"A window is a duration.","supersedes":3,"expected_version":11}
+{"v":30,"at_ms":1130,"by":"lee","actor":"person","kind":"ruling_proposed","item":"f1","p":1,"title":"Keep windows per stream","text":"Keep windows per stream, not per segment."}
+{"v":30,"at_ms":1140,"by":"lee","actor":"person","kind":"ruling_proposed","item":"f1","p":2,"title":"Drop the byte limit","text":"Remove the byte limit entirely."}
+{"v":30,"at_ms":1150,"by":"ana","actor":"person","kind":"proposal_rejected","item":"f1","p":2,"reason":"D4 already settles this."}
+{"v":30,"at_ms":1160,"by":"ana","actor":"person","kind":"proposal_accepted","item":"f1","p":1,"ruling":5}
+{"v":30,"at_ms":1160,"by":"ana","actor":"person","kind":"ruling_committed","item":"f1","n":5,"title":"Windows per stream","text":"Each stream has its own window.","from_proposal":1,"expected_version":11}
+{"v":30,"at_ms":1170,"by":"ana","actor":"person","kind":"proposal_accepted","item":"f1","p":2,"ruling":6}
+{"v":30,"at_ms":1180,"by":"ana","actor":"person","kind":"spec_published","item":"f1","commit":"7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3","covers":[1,2,4]}
+{"v":30,"at_ms":1190,"by":"ana","actor":"person","kind":"thread_resolved","item":"f1","entry":1}
+{"v":30,"at_ms":1195,"by":"ana","actor":"person","kind":"spec_published","item":"f1","commit":"8d2f0b5c3e4a516273849506b7c8d9e0f1a2b3c4","covers":[5]}
+{"at_ms":1200,"by":"ana","actor":"person","kind":"proposed","item":"c1","parent":"f1","key":"split","work":"split","title":"split the spec into work"}
+{"at_ms":1210,"by":"ana","actor":"person","kind":"proposed","item":"c2","parent":"f1","key":"rollover","work":"test","title":"test windows on rollover"}
+{"at_ms":1220,"by":"w1","actor":"agent","kind":"claimed","item":"c1","attempt":1,"deadline_ms":1800000090000}
+{"at_ms":1230,"by":"w2","actor":"agent","kind":"claimed","item":"f1","attempt":1,"deadline_ms":1800000090000}
+{"at_ms":1240,"by":"w1","actor":"agent","kind":"done","item":"c1","attempt":1,"cost_micros":0}
+{"at_ms":1250,"by":"w2","actor":"agent","kind":"claimed","item":"c2","attempt":1,"deadline_ms":1800000090000}
+{"at_ms":1260,"by":"w2","actor":"agent","kind":"done","item":"c2","attempt":1,"cost_micros":0}
+{"v":30,"at_ms":1280,"by":"ana","actor":"person","kind":"feature_closed","item":"f1","reason":"Shipped in 0.9."}
+{"v":30,"at_ms":1290,"by":"ana","actor":"person","kind":"ruling_committed","item":"f1","n":6,"title":"Late","text":"Too late for this feature.","expected_version":17}
+{"v":30,"at_ms":1300,"by":"ana","actor":"person","kind":"feature_reopened","item":"f1","reason":"One more check before the release."}
