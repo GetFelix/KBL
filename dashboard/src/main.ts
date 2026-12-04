@@ -24,6 +24,7 @@ import { deleteView, parseSaved, renameView, saveView, type SavedView } from './
 import { helpView } from './ui/help-view.ts';
 import { paletteView } from './ui/palette-view.ts';
 import { shell } from './ui/shell.ts';
+import { cumulativeFlow } from './home.ts';
 import { BASELINE_DAYS, metrics } from './metrics.ts';
 import { metricsView } from './ui/metrics-view.ts';
 import { spendView } from './ui/spend-view.ts';
@@ -749,6 +750,7 @@ async function main(url: string, room: string, token: () => string | null, sso: 
     reviewLoadJson: () => fold.review_load_json(),
     spendJson: () => fold.spend_json(),
     metricsJson: (nowMs, days) => fold.metrics_json(nowMs, days),
+    flowJson: (nowMs, days) => fold.flow_json(nowMs, days),
     workersJson: () => fold.workers_json(),
     mainsJson: () => fold.mains_json(),
     sourcesJson: (nowMs) => fold.sources_json(nowMs),
@@ -761,7 +763,7 @@ async function main(url: string, room: string, token: () => string | null, sso: 
   const snapshot = () => {
     const rows = items(sink);
     const m = metrics(sink, Date.now(), BASELINE_DAYS);
-    return { type: 'items' as const, items: rows, blocked: blocked(sink), overlaps: overlapNotes(sink), stories: stories(sink), handoffs: handoffs(sink), reviewLoad: reviewLoad(sink), mains: mains(sink), stageTimes: m?.stages, waitOnPerson: m?.supervision.wait_on_person, workers: workers(sink), sources: sources(sink, Date.now()), questions: new Map(questions), waiting: trackWaiting(store.get().waiting, rows, sink.at()), activity: openActivity(sink) };
+    return { type: 'items' as const, items: rows, blocked: blocked(sink), overlaps: overlapNotes(sink), stories: stories(sink), handoffs: handoffs(sink), reviewLoad: reviewLoad(sink), mains: mains(sink), flow: cumulativeFlow(sink, Date.now()) ?? undefined, stageTimes: m?.stages, waitOnPerson: m?.supervision.wait_on_person, workers: workers(sink), sources: sources(sink, Date.now()), questions: new Map(questions), waiting: trackWaiting(store.get().waiting, rows, sink.at()), activity: openActivity(sink) };
   };
   // Redraw once per frame however many records arrive.
   let queued = false;

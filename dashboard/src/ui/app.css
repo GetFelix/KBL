@@ -598,3 +598,34 @@ button.home-more { background: none; border: 0; padding: 0; font: inherit; font-
 @media (max-width: 900px) {
   .src-layout.split { grid-template-columns: 1fr; }
 }
+
+/* Home charts: aging work and cumulative flow. Shape and pattern carry the meaning; colour only backs it up. */
+.home-charts { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--space-4); align-items: start; }
+.home-chart-open { margin: 0 0 0 auto; }
+.age-chart, .cfd-chart { width: 100%; height: auto; cursor: pointer; display: block; }
+.age-grid { stroke: var(--line-strong); stroke-width: 1; opacity: 0.4; }
+.age-tick, .age-count, .age-line-label { fill: var(--muted); font-size: 10px; font-family: var(--font-sans); }
+.age-stage { fill: var(--text); font-size: 11px; font-family: var(--font-sans); }
+.age-line { stroke-width: 1.5; }
+.age-line.p50 { stroke: var(--muted); stroke-dasharray: 5 4; }
+.age-line.p85 { stroke: var(--text); }
+.age-dot { cursor: pointer; fill: var(--ok); stroke: var(--panel); stroke-width: 1; }
+.age-dot[data-tone='p50'] { fill: var(--warn); }
+.age-dot[data-tone='p85'] { fill: var(--danger); }
+.age-dot:hover, .age-dot:focus-visible { stroke: var(--text); stroke-width: 2; outline: none; }
+.age-key { margin: var(--space-2) 0 0; display: flex; flex-wrap: wrap; gap: var(--space-3); }
+pattern[data-stage='in_review'] { --band: var(--ok); }
+pattern[data-stage='held'] { --band: var(--accent-ink); }
+pattern[data-stage='ready'] { --band: var(--text); }
+pattern[data-stage='blocked'] { --band: var(--danger); }
+pattern[data-stage='needs_you'] { --band: var(--warn); }
+pattern[data-stage='triage'] { --band: var(--muted); }
+pattern[data-stage='proposed'] { --band: var(--line-strong); }
+.band-bg { fill: var(--band); fill-opacity: 0.35; }
+.band-ink { stroke: var(--band); stroke-width: 1.2; fill: none; }
+.band-fill { fill: var(--band); }
+.cfd-band { stroke: var(--panel); stroke-width: 0.5; }
+.cfd-legend { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.cfd-legend li { display: inline-flex; gap: var(--space-1); align-items: center; }
+.cfd-swatch { width: 12px; height: 12px; }
+@media (max-width: 960px) { .home-charts { grid-template-columns: minmax(0, 1fr); } }

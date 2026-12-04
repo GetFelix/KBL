@@ -435,3 +435,69 @@ fn a_refusal_for_an_unknown_item_does_not_move_the_window() {
     assert_eq!(r["clock_behind"], false);
     assert_eq!(r["throughput"]["done"], 1);
 }
+
+fn flow(f: &Folder, now: u64, days: u32) -> Value {
+    serde_json::from_str(&f.flow_json(now as f64, days)).unwrap()
+}
+
+fn open_on(r: &Value, day: usize, stage: &str) -> u64 {
+    r["per_day"][day]["counts"][stage].as_u64().unwrap()
+}
+
+#[test]
+fn the_flow_counts_each_stay_on_every_day_it_spans_and_closed_items_in_no_band() {
+    let mut f = setup();
+    // b: in review at the end of day 0, closed on day 1. c: still in triage from day 1.
+    merged_fix(&mut f, "b", 1, 20 * H);
+    import(&mut f, 30 * H, "c", 2);
+    let r = flow(&f, 3 * DAY, 3);
+
+    assert_eq!(r["days"], 3);
+    assert_eq!(r["per_day"][0]["end_ms"], DAY);
+    assert_eq!(r["per_day"][2]["end_ms"], 3 * DAY);
+    assert_eq!(open_on(&r, 0, "in_review"), 1);
+    assert_eq!(open_on(&r, 1, "in_review"), 0, "closed by then");
+    let total = |d: usize| -> u64 {
+        r["per_day"][d]["counts"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|n| n.as_u64().unwrap())
+            .sum()
+    };
+    assert_eq!(
+        [total(0), total(1), total(2)],
+        [1, 1, 1],
+        "bands sum to the open items"
+    );
+    assert_eq!(r["partial"], false);
+}
+
+#[test]
+fn a_stay_that_ended_leaves_its_band_and_one_from_before_the_window_still_counts() {
+    let mut f = setup();
+    // d waits in triage for a day and a half, then moves on: open on the first boundary only.
+    import(&mut f, 2 * H, "d", 3);
+    put(
+        &mut f,
+        2 * H + 36 * H,
+        P,
+        json!({ "kind": "closed", "item": "d", "why": "wontfix" }),
+    );
+    // e is imported before the window and is still open.
+    import(&mut f, H, "e", 4);
+    let r = flow(&f, 3 * DAY, 2);
+    let open = |d: usize| -> u64 {
+        r["per_day"][d]["counts"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|n| n.as_u64().unwrap())
+            .sum()
+    };
+    assert_eq!(
+        [open(0), open(1)],
+        [1, 1],
+        "d closed on day 1, e open throughout"
+    );
+}

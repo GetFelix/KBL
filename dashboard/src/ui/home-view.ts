@@ -4,13 +4,13 @@
 // the inbox or the Workers dialog already shows; nothing ranks a person or an agent.
 import { ago, holdsUpText, lead } from '../card.ts';
 import type { MainRow } from '../fold.ts';
-import { FLEET_TOP, FLOW, fleet, flowSegments, nextUp, queueTop, redMains, rootBlockers, WAITS, waitSummary, type FleetLine, type Segment } from '../home.ts';
+import { agingPoints, agingText, capAging, FLEET_TOP, FLOW, FLOW_BANDS, fleet, flowSegments, flowText, nextUp, queueTop, redMains, rootBlockers, WAITS, waitSummary, type AgePoint, type CumulativeFlow, type FleetLine, type Segment } from '../home.ts';
 import { inboxKind, kindLabel } from '../inbox.ts';
 import { baselines, bindingStage, duration } from '../metrics.ts';
 import { reviewFull, toAddress, type ViewState } from '../state.ts';
 import { stageLabel } from '../stages.ts';
 import { decodeView, encodeView } from '../views.ts';
-import { byFocus, h } from './dom.ts';
+import { byFocus, h, svg } from './dom.ts';
 import { inboxActions, type InboxHandlers } from './inbox-actions.ts';
 import { itemHref } from './item-list.ts';
 
@@ -21,6 +21,8 @@ export interface HomeHandlers extends InboxHandlers {
   stop(workers: string[]): Promise<string | null>;
   /** Opens the Workers dialog, which lists every worker. */
   workers(): void;
+  /** Opens the Metrics dialog. */
+  metrics(): void;
 }
 
 /** All work filtered to one stage, as a query string. */
@@ -52,6 +54,39 @@ function segmentText(g: Segment): string {
   const age = g.oldest === null ? '' : `, oldest ${duration(g.oldest)}${g.tone ? `, past the team's p${g.tone.slice(1)}` : ''}`;
   const team = g.base ? `. Team p50 ${duration(g.base.p50)}, p85 ${duration(g.base.p85)}` : g.count ? '. No history yet' : '';
   return `${g.label}: ${plural(g.count, 'item', 'items')}${age}${team}${g.binding ? '. Slowest to move' : ''}`;
+}
+
+// The aging chart's drawing, in SVG units. Heights are linear in age: nothing is smoothed.
+const AGE_W = 640;
+const AGE_H = 220;
+const AGE_LEFT = 44;
+const AGE_TOP = 12;
+const AGE_BOTTOM = 40;
+
+/** The dot for one item: a circle within the stage's usual time, a triangle past its p50, a diamond past its p85. */
+function dotShape(x: number, y: number, tone: AgePoint['tone']): SVGElement {
+  if (tone === 'p85') return svg('path', { d: `M${x} ${y - 5.5} L${x + 5.5} ${y} L${x} ${y + 5.5} L${x - 5.5} ${y} Z` });
+  if (tone === 'p50') return svg('path', { d: `M${x} ${y - 5.5} L${x + 5} ${y + 4} L${x - 5} ${y + 4} Z` });
+  return svg('circle', { cx: String(x), cy: String(y), r: '4' });
+}
+
+/** The pattern each stage's band is filled with, so a band is told apart without its colour. */
+const BAND_PATTERN: Readonly<Record<string, string>> = { in_review: 'solid', held: 'diag', ready: 'dots', blocked: 'cross', needs_you: 'horiz', triage: 'vert', proposed: 'open' };
+
+function bandPatterns(): SVGElement {
+  const lines = (kind: string): SVGElement[] => {
+    switch (kind) {
+      case 'diag': return [svg('path', { d: 'M0 6 L6 0', class: 'band-ink' })];
+      case 'dots': return [svg('circle', { cx: '3', cy: '3', r: '1.2', class: 'band-fill' })];
+      case 'cross': return [svg('path', { d: 'M0 0 L6 6 M6 0 L0 6', class: 'band-ink' })];
+      case 'horiz': return [svg('path', { d: 'M0 3 L6 3', class: 'band-ink' })];
+      case 'vert': return [svg('path', { d: 'M3 0 L3 6', class: 'band-ink' })];
+      default: return [];
+    }
+  };
+  return svg('defs', {}, ...FLOW_BANDS.map((stage) =>
+    svg('pattern', { id: `cfd-${stage}`, width: '6', height: '6', patternUnits: 'userSpaceOnUse', 'data-stage': stage },
+      svg('rect', { width: '6', height: '6', class: 'band-bg' }), ...lines(BAND_PATTERN[stage]!))));
 }
 
 export function homeView(on: HomeHandlers) {
@@ -137,7 +172,14 @@ export function homeView(on: HomeHandlers) {
   const alerts = h('section', { class: 'home-alerts', 'aria-labelledby': 'home-alerts-title' });
   let alertsKey = '';
 
-  el.append(alerts, flow, h('div', { class: 'home-grid' }, queue, fleetBox));
+  // The two charts share a row. Each opens Metrics from its head, or from a click off a dot.
+  const aging = h('section', { class: 'home-aging home-card', 'aria-labelledby': 'home-aging-title' });
+  const cfd = h('section', { class: 'home-cfd home-card', 'aria-labelledby': 'home-cfd-title' });
+  let agingKey = '';
+  let cfdKey = '';
+  let agingFor: { items: unknown; times: unknown; minute: number } | null = null;
+
+  el.append(alerts, flow, h('div', { class: 'home-charts' }, aging, cfd), h('div', { class: 'home-grid' }, queue, fleetBox));
 
   let latest!: ViewState;
 
@@ -304,6 +346,116 @@ export function homeView(on: HomeHandlers) {
     if (focused) byFocus(fleetBox, focused)?.focus({ preventScroll: true });
   };
 
+  const chartHead = (id: string, title: string, note: string) =>
+    h('div', { class: 'home-head' },
+      h('h2', { id }, title),
+      h('p', { class: 'muted small' }, note),
+      h('button', { type: 'button', class: 'home-more home-chart-open', 'data-focus': `${id}-open`, onclick: () => on.metrics() }, 'Metrics →'));
+
+  const renderAging = (s: ViewState, now: number) => {
+    // Ages only move by the minute, so the same items and baselines in the same minute draw the same chart.
+    const minute = Math.floor(now / 60_000);
+    if (agingFor && agingFor.items === s.items && agingFor.times === s.stageTimes && agingFor.minute === minute) return;
+    agingFor = { items: s.items, times: s.stageTimes, minute };
+    const { stages, hidden } = capAging(agingPoints(s.items, now, baselines(s.stageTimes ?? [])));
+    const key = JSON.stringify([stages.map((g) => [g.stage, g.base, g.points.map((p) => [p.id, p.title, Math.floor(p.age / 60_000), p.tone])]), hidden, location.search]);
+    if (key === agingKey) return;
+    agingKey = key;
+    const focused = aging.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
+    const label = agingText(stages, hidden);
+    const top = Math.max(1, ...stages.flatMap((g) => [...g.points.map((p) => p.age), g.base?.p85 ?? 0]));
+    const plotH = AGE_H - AGE_TOP - AGE_BOTTOM;
+    const y = (age: number) => Math.round(AGE_TOP + plotH - (age / top) * plotH);
+    const cw = (AGE_W - AGE_LEFT) / stages.length;
+    const parts: SVGElement[] = [];
+    for (const f of [0, 0.5, 1]) {
+      parts.push(svg('line', { x1: String(AGE_LEFT), x2: String(AGE_W), y1: String(y(top * f)), y2: String(y(top * f)), class: 'age-grid' }));
+      parts.push(svg('text', { x: String(AGE_LEFT - 6), y: String(y(top * f) + 4), class: 'age-tick', 'text-anchor': 'end' }, duration(Math.round(top * f))));
+    }
+    stages.forEach((g, col) => {
+      const x0 = AGE_LEFT + col * cw;
+      const cx = Math.round(x0 + cw / 2);
+      parts.push(svg('text', { x: String(cx), y: String(AGE_H - AGE_BOTTOM + 16), class: 'age-stage', 'text-anchor': 'middle' }, g.label));
+      parts.push(svg('text', { x: String(cx), y: String(AGE_H - AGE_BOTTOM + 30), class: 'age-count', 'text-anchor': 'middle' }, plural(g.points.length, 'item', 'items')));
+      if (g.base) {
+        for (const [name, v] of [['p50', g.base.p50], ['p85', g.base.p85]] as const) {
+          const ly = y(Math.min(v, top));
+          parts.push(svg('line', { x1: String(Math.round(x0 + 4)), x2: String(Math.round(x0 + cw - 4)), y1: String(ly), y2: String(ly), class: `age-line ${name}` }));
+          parts.push(svg('text', { x: String(Math.round(x0 + cw - 5)), y: String(ly - 3), class: 'age-line-label', 'text-anchor': 'end' }, `${name} ${duration(v)}`));
+        }
+      }
+      g.points.forEach((p, k) => {
+        const px = Math.round(cx + ((k % 5) - 2) * 11);
+        const py = y(p.age);
+        const text = `${p.lead} ${p.title}, ${duration(p.age)} in ${g.label}${p.tone ? `, past p${p.tone.slice(1)}` : ''}`;
+        const a = svg('a', { href: itemHref(p.id, s), class: 'age-dot', 'data-tone': p.tone ?? 'ok', 'data-focus': `age:${p.id}`, 'aria-label': text,
+          onclick: (e) => {
+            const m = e as MouseEvent;
+            e.stopPropagation();
+            if (m.metaKey || m.ctrlKey || m.shiftKey || m.button !== 0) return;
+            e.preventDefault();
+            on.open(p.id);
+          } }, dotShape(px, py, p.tone), svg('title', {}, text));
+        parts.push(a);
+      });
+    });
+    const chart = svg('svg', { viewBox: `0 0 ${AGE_W} ${AGE_H}`, class: 'age-chart', role: 'img', 'aria-label': label, onclick: () => on.metrics() }, ...parts);
+    aging.replaceChildren(
+      chartHead('home-aging-title', 'Aging work', 'Each open item by stage, higher is older. Lines are the stage’s own p50 and p85.'),
+      s.items.length ? chart : h('p', { class: 'muted home-empty' }, 'No open work.'),
+      h('p', { class: 'muted small age-key' }, h('span', {}, '● within p50'), ' ', h('span', {}, '▲ past p50'), ' ', h('span', {}, '◆ past p85'),
+        hidden ? h('span', {}, ` · the ${hidden} youngest are not drawn`) : null),
+    );
+    // Each dot is a link to its item, so a screen reader reads the chart's own summary then the dots.
+    aging.querySelector('svg')?.setAttribute('focusable', 'false');
+    if (focused) byFocus(aging, focused)?.focus({ preventScroll: true });
+  };
+
+  const CFD_W = 400;
+  const CFD_H = 180;
+  const renderCfd = (s: ViewState) => {
+    const f: CumulativeFlow | null = s.flow ?? null;
+    const key = JSON.stringify([f, location.search]);
+    if (key === cfdKey) return;
+    cfdKey = key;
+    const label = flowText(f);
+    const head = chartHead('home-cfd-title', 'Cumulative flow, 14 days', 'Open items per stage at the end of each day, oldest day first.');
+    if (!f || !f.days.length) {
+      cfd.replaceChildren(head, h('p', { class: 'muted home-empty' }, 'No stage history yet.'));
+      return;
+    }
+    const left = 30;
+    const bottom = 22;
+    const top = Math.max(1, ...f.days.map((d) => d.total));
+    const plotH = CFD_H - bottom - 8;
+    const bw = (CFD_W - left) / f.days.length;
+    const parts: SVGElement[] = [bandPatterns()];
+    for (const v of [0, top]) {
+      const gy = Math.round(CFD_H - bottom - (v / top) * plotH);
+      parts.push(svg('line', { x1: String(left), x2: String(CFD_W), y1: String(gy), y2: String(gy), class: 'age-grid' }));
+      parts.push(svg('text', { x: String(left - 4), y: String(gy + 4), class: 'age-tick', 'text-anchor': 'end' }, String(v)));
+    }
+    f.days.forEach((d, i) => {
+      let base = 0;
+      for (const stage of FLOW_BANDS) {
+        const n = d.counts[stage] ?? 0;
+        if (!n) continue;
+        const hgt = (n / top) * plotH;
+        const rect = svg('rect', { x: String(Math.round(left + i * bw + 1)), width: String(Math.max(1, Math.round(bw - 2))), y: String((CFD_H - bottom - base - hgt).toFixed(1)), height: String(hgt.toFixed(1)), fill: `url(#cfd-${stage})`, class: 'cfd-band', 'data-stage': stage }, svg('title', {}, `${stageLabel(stage)}: ${n} open at the end of day ${i + 1}`));
+        parts.push(rect);
+        base += hgt;
+      }
+    });
+    const last = f.days[f.days.length - 1]!;
+    parts.push(svg('text', { x: String(left), y: String(CFD_H - 6), class: 'age-tick' }, `${f.days.length - 1} days ago`));
+    parts.push(svg('text', { x: String(CFD_W), y: String(CFD_H - 6), class: 'age-tick', 'text-anchor': 'end' }, 'today'));
+    const chart = svg('svg', { viewBox: `0 0 ${CFD_W} ${CFD_H}`, class: 'cfd-chart', role: 'img', 'aria-label': label, onclick: () => on.metrics() }, ...parts);
+    const legend = h('ul', { class: 'cfd-legend small' }, ...[...FLOW_BANDS].reverse().map((stage) =>
+      h('li', {}, svg('svg', { class: 'cfd-swatch', viewBox: '0 0 12 12', 'aria-hidden': 'true' }, svg('rect', { width: '12', height: '12', fill: `url(#cfd-${stage})`, class: 'cfd-band', 'data-stage': stage })),
+        h('span', {}, `${stageLabel(stage)} `), h('span', { class: 'muted' }, String(last.counts[stage] ?? 0)))));
+    cfd.replaceChildren(...[head, chart, legend, f.partial ? h('p', { class: 'muted small' }, 'The log kept too few stage times to cover every day, so the earliest may undercount.') : null].filter((n) => n !== null));
+  };
+
   const renderAlerts = (s: ViewState) => {
     const red: MainRow[] = redMains(s.mains);
     const roots = rootBlockers(s.items);
@@ -340,6 +492,8 @@ export function homeView(on: HomeHandlers) {
     if (binding.textContent !== text) binding.textContent = text;
     binding.hidden = !text;
     renderAlerts(s);
+    renderAging(s, now);
+    renderCfd(s);
     renderQueue(s, now);
     renderFleet(s, now);
   }

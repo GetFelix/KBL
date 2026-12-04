@@ -22,6 +22,23 @@ person turns a measure into a target.
 - **Done items.** The per-item figures below average over every item done in the
   window, of any kind (fix, review, triage). Items still open are never in them.
 
+## Home: aging work and cumulative flow
+
+Home draws two charts from the same fold, with no estimate in either.
+
+- **Aging work.** Each open item is a dot in its stage, as high as it has sat there
+  (the time since its recorded stage entry). A stage with enough finished stays also
+  draws its own p50 (dashed) and p85 (solid) line; a stage without history draws none.
+  A circle is within p50, a triangle past p50, a diamond past p85, so the shape says it
+  without the colour. Home draws the 300 oldest dots and says how many it left out.
+- **Cumulative flow.** `flow_json(now_ms, days)` counts the items open in each stage at
+  the end of each of the last 14 days, from the same stage stays as above. Done and
+  Closed items are in no band, so a day's bands sum to the items open then. Each day is
+  its own bar: nothing is smoothed between days or projected past today. When the log
+  has dropped old stays, the chart says the earliest days may undercount.
+
+Both open Metrics on a click, and carry a text summary for screen readers.
+
 ## Time in each stage
 
 p50 and p85 of how long items stayed in Triage, Needs you, Blocked, Ready, Held by an

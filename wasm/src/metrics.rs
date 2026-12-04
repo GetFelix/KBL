@@ -204,6 +204,64 @@ impl Metrics {
         f.done_ms = (stage == Stage::Done).then_some(since);
     }
 
+    /// How many items sat in each timed stage at the end of each of the `days` days ending at
+    /// `now_ms`, oldest day first. Done and Closed items are in no band, so a day's bands sum to
+    /// the items open then. Counts are exact: a stay is counted on every day boundary it spans.
+    pub(crate) fn flow(&self, now_ms: u64, days: u32) -> Value {
+        let clock_behind = now_ms < self.latest_ms;
+        let now_ms = now_ms.max(self.latest_ms);
+        let days = days.clamp(1, MAX_DAYS) as usize;
+        let from = now_ms.saturating_sub((days as u64 - 1) * DAY_MS);
+        // Difference arrays, one per stage, so each stay costs the same however long it was.
+        let mut diff = vec![vec![0i64; days + 1]; TIMED.len()];
+        let mut span = |stage: Stage, entered: u64, left: Option<u64>| {
+            let Some(row) = TIMED.iter().position(|&s| s == stage) else {
+                return;
+            };
+            let lo = days.saturating_sub(1 + ((now_ms - entered.min(now_ms)) / DAY_MS) as usize);
+            // The last boundary strictly before the stay ended.
+            let hi = match left {
+                None => days as i64 - 1,
+                Some(l) => days as i64 - 2 - ((now_ms - l.min(now_ms)) / DAY_MS) as i64,
+            };
+            if hi >= lo as i64 {
+                diff[row][lo] += 1;
+                diff[row][hi as usize + 1] -= 1;
+            }
+        };
+        for v in &self.visits {
+            span(v.stage, v.left_ms - v.ms.min(v.left_ms), Some(v.left_ms));
+        }
+        for f in self.facts.values() {
+            if let Some((stage, since)) = f.now {
+                span(stage, since, None);
+            }
+        }
+        let per_day: Vec<Value> = (0..days)
+            .map(|i| {
+                let mut counts = serde_json::Map::new();
+                for (row, &stage) in TIMED.iter().enumerate() {
+                    let n: i64 = diff[row][..=i].iter().sum();
+                    counts.insert(
+                        serde_json::to_value(stage)
+                            .expect("a stage is a string")
+                            .as_str()
+                            .expect("a stage is a string")
+                            .to_string(),
+                        json!(n),
+                    );
+                }
+                json!({ "end_ms": from + i as u64 * DAY_MS, "counts": counts })
+            })
+            .collect();
+        json!({
+            "days": days,
+            "clock_behind": clock_behind,
+            "partial": self.dropped_through_ms.is_some_and(|t| t > from.saturating_sub(DAY_MS)),
+            "per_day": per_day,
+        })
+    }
+
     /// The report over the `days` before `now_ms`: stage times by when each stay ended, and the
     /// items that are done now by when they last became done. An item reopened since is not done,
     /// so a redo counts once.
