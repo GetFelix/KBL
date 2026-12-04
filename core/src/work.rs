@@ -206,6 +206,14 @@ pub const MAX_PROPOSALS_PER_AGENT: usize = 20;
 pub const MAX_OPEN_PER_AGENT: usize = 3;
 /// Most open proposals all agents have on one feature, so a decider's queue stays short.
 pub const MAX_OPEN_AGENT_PROPOSALS: usize = 30;
+/// Most proposals one person ever makes on one feature, decided or not, so one person cannot
+/// use up the list.
+pub const MAX_PROPOSALS_PER_PERSON: usize = 20;
+/// Most open proposals one person has on one feature.
+pub const MAX_OPEN_PER_PERSON: usize = 5;
+/// Most open proposals all people together have on one feature. Counted apart from the
+/// agents' and upstream's, so none of the three can fill a decider's queue for the others.
+pub const MAX_OPEN_PERSON_PROPOSALS: usize = 30;
 /// Most proposals upstream comments ever make on one feature from one marking
 /// writer, decided or not. Counted apart from the agents', so a noisy issue
 /// cannot use up their room, and per writer, so one writer's marks cannot

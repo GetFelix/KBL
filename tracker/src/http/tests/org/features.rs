@@ -338,17 +338,32 @@ fn deciding_body(path: &str, f: &str, v: u64) -> Value {
     }
 }
 
-/// An org with `ops` as org admin and four viewers: `lee` decides on
+/// An org with `ops` as org admin, a reviewer `rae` and four viewers: `lee` decides on
 /// `github:o/r`, `kim` only on `github:o/other`, `pat` has no grant, and
 /// `ann` decides everywhere.
 async fn with_deciders() -> OrgApp {
     let o = org_app_with(
-        r#"{"agents":{"tok-w1":"w1"},"people":{"tok-ops":"ops","tok-lee":"lee","tok-kim":"kim","tok-pat":"pat","tok-ann":"ann"}}"#,
+        r#"{"agents":{"tok-w1":"w1"},"people":{"tok-ops":"ops","tok-lee":"lee","tok-kim":"kim","tok-pat":"pat","tok-ann":"ann","tok-rae":"rae"}}"#,
         Some(r#"{"people":{"tok-ops":"ops"}}"#),
     )
     .await;
     let org = &o.teams.org().unwrap().org;
     let ops = || Key::new("ops").unwrap();
+    // A reviewer with no decider grant, who may propose and nothing more.
+    let rae = Key::new("rae").unwrap();
+    let added = OrgRecord::PersonAdded {
+        person: rae.clone(),
+        token_sha256: TokenHash::of("org-rae"),
+        subject: None,
+    };
+    org.append(ops(), added).await.unwrap();
+    let reviewer = OrgRecord::RoleGranted {
+        team: Some(name("default")),
+        person: rae,
+        role: Role::Reviewer,
+        repos: Vec::new(),
+    };
+    org.append(ops(), reviewer).await.unwrap();
     org.append(ops(), OrgRecord::FormatRaised { to: 4 })
         .await
         .unwrap();
@@ -910,4 +925,148 @@ async fn the_ingest_token_proposes_for_a_feature_and_rules_on_nothing() {
     // gate and no further; the store itself is covered in the tracker tests.
     let (status, _) = call(&o.app, "/v1/ingest/specs", Some("tok-i1"), spec).await;
     assert_ne!(status, StatusCode::FORBIDDEN);
+}
+
+const PROPOSE: &str = "/v1/work/features/rulings/propose";
+
+fn propose_body(f: &str, n: usize) -> Value {
+    json!({"feature": f, "title": format!("P{n}"), "text": "suggested"})
+}
+
+/// The MCP tool `feature_propose_ruling` posts to this route and nothing else.
+#[tokio::test]
+async fn a_reviewer_proposes_in_their_own_name_and_nothing_more() {
+    let o = with_deciders().await;
+    let f = featured(&o.app).await;
+    let v = page(&o.app, &f).await["version"].clone();
+    let (status, got) = call(&o.app, PROPOSE, Some("tok-rae"), propose_body(&f, 1)).await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    let now = page(&o.app, &f).await;
+    let p = &now["proposals"][0];
+    assert_eq!(
+        (p["by"].as_str(), p["state"].as_str()),
+        (Some("rae"), Some("open"))
+    );
+    assert!(p.get("source").is_none(), "{p}");
+    assert_eq!(now["current"], json!([]));
+    assert_eq!(now["version"], v);
+    // The route takes no source, no decision and no `by`.
+    let before = page(&o.app, &f).await;
+    for extra in [
+        json!({"source": {"kind": "agent", "agent": "w1", "item": "t1", "attempt": 1}}),
+        json!({"from_proposal": 1}),
+        json!({"affects": ["x1"]}),
+        json!({"by": "ops"}),
+        json!({"supersedes": 1}),
+    ] {
+        let mut body = propose_body(&f, 2);
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (status, got) = call(&o.app, PROPOSE, Some("tok-rae"), body).await;
+        assert!(status.is_client_error(), "{got}");
+    }
+    assert_eq!(page(&o.app, &f).await, before);
+    // A token cannot dress a record as an agent's on the records route either.
+    let forged = json!({"kind": "ruling_proposed", "item": f, "p": 2, "title": "P", "text": "x",
+        "source": {"kind": "agent", "agent": "w1", "item": "t1", "attempt": 1}});
+    let (status, got) = post(&o.app, "tok-ops", &forged).await;
+    assert_ne!(status, StatusCode::OK, "{got}");
+    assert_eq!(page(&o.app, &f).await, before);
+}
+
+#[tokio::test]
+async fn propose_refuses_no_grant_a_narrowed_decider_an_agent_a_revoked_person_and_no_token() {
+    let o = with_deciders().await;
+    let f = featured(&o.app).await;
+    let before = page(&o.app, &f).await;
+    // Viewers hold no reviewer role; kim's decider grant is on another repo and adds no role.
+    for token in ["tok-pat", "tok-kim", "tok-lee"] {
+        let (status, got) = call(&o.app, PROPOSE, Some(token), propose_body(&f, 1)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{token}: {got}");
+        assert_eq!(why(&got), Some("reviewer_required"), "{token}");
+    }
+    for (token, want) in [
+        (Some("tok-w1"), StatusCode::FORBIDDEN),
+        (Some("tok-unknown"), StatusCode::UNAUTHORIZED),
+        (None, StatusCode::UNAUTHORIZED),
+    ] {
+        let (status, got) = call(&o.app, PROPOSE, token, propose_body(&f, 1)).await;
+        assert!(
+            status == want || status == StatusCode::FORBIDDEN,
+            "{token:?}: {status} {got}"
+        );
+    }
+    let revoke = OrgRecord::RoleRevoked {
+        team: Some(name("default")),
+        person: Key::new("rae").unwrap(),
+        role: None,
+    };
+    let org = &o.teams.org().unwrap().org;
+    org.append(Key::new("ops").unwrap(), revoke).await.unwrap();
+    let (status, got) = call(&o.app, PROPOSE, Some("tok-rae"), propose_body(&f, 1)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{got}");
+    assert_eq!(why(&got), Some("not_a_team_person"));
+    assert_eq!(page(&o.app, &f).await, before);
+}
+
+/// A person's open proposals are capped, and a reject frees the room; one
+/// person at the cap does not stop another.
+#[tokio::test]
+async fn a_person_cannot_fill_a_deciders_queue() {
+    use kbl_core::work::MAX_OPEN_PER_PERSON;
+    let o = with_deciders().await;
+    let f = featured(&o.app).await;
+    for n in 1..=MAX_OPEN_PER_PERSON {
+        let (status, got) = call(&o.app, PROPOSE, Some("tok-rae"), propose_body(&f, n)).await;
+        assert_eq!(status, StatusCode::OK, "{n}: {got}");
+    }
+    let (status, got) = call(&o.app, PROPOSE, Some("tok-rae"), propose_body(&f, 99)).await;
+    assert!(status.is_client_error(), "{got}");
+    assert_eq!(why(&got), Some("limit_reached"));
+    assert_eq!(
+        page(&o.app, &f).await["open_proposals"]
+            .as_array()
+            .unwrap()
+            .len(),
+        MAX_OPEN_PER_PERSON
+    );
+    // The same limit holds on the records route, where an org admin writes as themselves.
+    for n in 1..=MAX_OPEN_PER_PERSON {
+        let p = MAX_OPEN_PER_PERSON + n;
+        let rec = json!({"kind": "ruling_proposed", "item": f, "p": p, "title": "P", "text": "x"});
+        let (status, got) = post(&o.app, "tok-ops", &rec).await;
+        assert_eq!(status, StatusCode::OK, "{p}: {got}");
+    }
+    let p = 2 * MAX_OPEN_PER_PERSON + 1;
+    let rec = json!({"kind": "ruling_proposed", "item": f, "p": p, "title": "P", "text": "x"});
+    let (status, got) = post(&o.app, "tok-ops", &rec).await;
+    assert!(status.is_client_error(), "{got}");
+    // A reject frees one slot.
+    let reject = json!({"feature": f, "proposal": 1, "reason": "no"});
+    let (status, got) = call(
+        &o.app,
+        "/v1/work/features/proposals/reject",
+        Some("tok-ann"),
+        reject,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    let (status, got) = call(&o.app, PROPOSE, Some("tok-rae"), propose_body(&f, 100)).await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+}
+
+/// `feature_status` reads this route; any person of the team may.
+#[tokio::test]
+async fn a_viewer_reads_the_page_and_an_agent_or_no_token_does_not() {
+    let o = with_deciders().await;
+    let f = featured(&o.app).await;
+    let body = json!({"feature": f});
+    let get = "/v1/work/features/get";
+    let (status, got) = call(&o.app, get, Some("tok-pat"), body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    for token in [Some("tok-w1"), None] {
+        let (status, got) = call(&o.app, get, token, body.clone()).await;
+        assert!(status.is_client_error(), "{token:?}: {got}");
+    }
 }

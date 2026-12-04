@@ -576,7 +576,7 @@ the team's token file with no grant is `org_admin` when the tracker runs without
 | `POST /v1/work/features/thread/resolve` `{feature, entry}` | `thread_resolved` | A decider |
 | `POST /v1/work/features/rulings/commit` `{feature, title, text, expected_version, affects?, from_proposal?}` | `ruling_committed`. `from_proposal` writes the ruling an accept reserved, when its own did not land. With a spec linked it also opens a `spec_update` item | A decider |
 | `POST /v1/work/features/rulings/supersede` `{feature, supersedes, title, text, expected_version, affects?}` | `ruling_committed` with `supersedes` | A decider |
-| `POST /v1/work/features/rulings/propose` `{feature, title, text}` | `ruling_proposed` | Reviewer or above. A person's proposal has no source; an agent's comes from the agent routes above |
+| `POST /v1/work/features/rulings/propose` `{feature, title, text}` | `ruling_proposed` | Reviewer or above. A person's proposal has no source; an agent's comes from the agent routes above. A person has at most 5 open, and 20 in all, on a feature, and people together at most 30 open (`limit_reached`), apart from the agents' and upstream's room. `feature_propose_ruling` calls it |
 | `POST /v1/work/features/proposals/accept` `{feature, proposal, expected_version, text?, affects?}` | `proposal_accepted` and `ruling_committed`, in one append. `text` commits an edited text; the proposal keeps its own | A decider |
 | `POST /v1/work/features/proposals/reject` `{feature, proposal, reason}` | `proposal_rejected` | A decider |
 | `POST /v1/work/features/stale` `{feature, items, why}` | `item_marked_stale`. Marks built items stale by hand | A decider |
@@ -983,6 +983,11 @@ KBL_PERSON_TOKEN=... KBL_TRACKER_URL=http://127.0.0.1:8080 \
 | `take_item`, `reassign_item`, `steer_agent` | [Assignees](#assignees): take an item, assign it to a person (`to`) or to nobody (no `to`), or send a note to the agent holding it |
 | `close_item` | Close an item as `dismissed` or `completed` |
 | `edit_proposal` | Edit a proposal's title or tier, or replace triage's `depends_on` and `split` (these need `proposal`, the offset of the answer you read) |
+| `feature_status` | `POST /v1/work/features/get` with `feature`. The feature page as a person reads it, cut to a size a model can read: the current rulings (at most 40), the open proposals (20), the newest unresolved thread entries (20), the newest published commits (5) and `built`. `truncated` and `omitted` say what was left out. Recorded fields only; nothing is ranked |
+| `feature_propose_ruling` | `POST /v1/work/features/rulings/propose` with `feature`, `title` and `text`. Suggests a ruling in your name. It needs the reviewer role, takes no `source` and commits nothing |
+
+There is no person tool to commit, supersede, accept, reject or publish a ruling. Those are the dashboard and the
+REST routes only, so a host model cannot decide for its person.
 
 Every action the dashboard offers on a card is a REST route and a person tool.
 Each takes a person's token only; an agent's token gets `403`.

@@ -13,6 +13,8 @@ struct Fake {
     /// Who `/v1/me` names. None answers as it does for an agent's token.
     person: Option<&'static str>,
     teams: Vec<&'static str>,
+    /// What `features/get` answers, when set.
+    page: Option<Value>,
 }
 
 impl Fake {
@@ -39,6 +41,9 @@ impl TrackerApi for Fake {
             .lock()
             .unwrap()
             .push((path.to_owned(), Some(body)));
+        if let (Some(page), true) = (&self.page, path.ends_with("/features/get")) {
+            return Ok(page.clone());
+        }
         match self.person {
             Some(_) => Ok(json!({ "by": "gab" })),
             None => Err(CallError::Refused(
@@ -114,6 +119,8 @@ async fn a_person_token_lists_every_tool() {
             "steer_agent",
             "close_item",
             "edit_proposal",
+            "feature_status",
+            "feature_propose_ruling",
         ]
     );
     assert!(p.tools().iter().all(|t| t.description.is_some()));
@@ -341,8 +348,9 @@ async fn each_tool_posts_to_its_route_with_its_body() {
 
 #[tokio::test]
 async fn every_table_entry_is_covered_by_a_case() {
-    // 29 writes above and the queue below: a new entry needs its case.
-    assert_eq!(TOOLS.len(), 30);
+    // 29 writes above, the queue below and the two feature tools in their own tests: a new
+    // entry needs its case.
+    assert_eq!(TOOLS.len(), 32);
 }
 
 #[tokio::test]
@@ -489,4 +497,217 @@ fn every_tool_name_and_route_is_unique() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), TOOLS.len());
+}
+
+/// Every route a person tool reaches under features. The deciding routes are
+/// not here, and no tool may be added for one without the design saying so.
+#[test]
+fn only_the_read_and_the_proposal_reach_the_feature_routes() {
+    let routes: Vec<_> = TOOLS
+        .iter()
+        .map(|t| match t.route {
+            Route::Post(r) | Route::Get(r) | Route::Read(r) => r,
+        })
+        .filter(|r| r.contains("/features"))
+        .collect();
+    assert_eq!(
+        routes,
+        ["/v1/work/features/get", "/v1/work/features/rulings/propose"]
+    );
+}
+
+#[tokio::test]
+async fn a_proposal_carries_the_feature_title_and_text_and_nothing_that_decides() {
+    let fake = Fake::person();
+    let p = person(&fake).await;
+    let tool = p.get_tool("feature_propose_ruling").unwrap();
+    assert_eq!(
+        tool.input_schema["required"],
+        json!(["feature", "title", "text"])
+    );
+    let props = tool.input_schema["properties"].as_object().unwrap();
+    let mut names: Vec<_> = props.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["feature", "request_key", "text", "title"]);
+    let Value::Object(ok) = json!({"feature": "f1", "title": "T", "text": "x", "request_key": "k"})
+    else {
+        panic!()
+    };
+    p.run("feature_propose_ruling", Some(ok))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        fake.seen()[1],
+        (
+            "/v1/work/features/rulings/propose".to_owned(),
+            Some(json!({"feature": "f1", "title": "T", "text": "x", "request_key": "k"}))
+        )
+    );
+    // A source, a decision field or another person's name is not a parameter.
+    for extra in [
+        "source",
+        "from_proposal",
+        "affects",
+        "supersedes",
+        "by",
+        "expected_version",
+    ] {
+        let mut args = Map::new();
+        for (k, v) in [
+            ("feature", "f1"),
+            ("title", "T"),
+            ("text", "x"),
+            (extra, "1"),
+        ] {
+            args.insert(k.into(), json!(v));
+        }
+        let e = p
+            .run("feature_propose_ruling", Some(args))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(e.contains("not a parameter"), "{extra}: {e}");
+    }
+    assert_eq!(fake.seen().len(), 2, "only /v1/me and the one proposal");
+}
+
+#[tokio::test]
+async fn a_proposal_goes_to_the_named_team() {
+    let fake = Fake::person();
+    let a = TeamName::new("a").unwrap();
+    let p = Person::connect(fake.clone(), Some(a)).await.unwrap();
+    let Value::Object(args) = json!({"feature": "f1", "title": "T", "text": "x"}) else {
+        panic!()
+    };
+    p.run("feature_propose_ruling", Some(args))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        fake.seen()[1].0,
+        "/v1/teams/a/work/features/rulings/propose"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_proposal_comes_back_as_the_trackers_reason() {
+    // An agent's token never gets this far, and a revoked person's is refused by the tracker.
+    let mut fake = Fake::person();
+    let p = person(&fake).await;
+    fake.person = None;
+    let p = Person { api: fake, ..p };
+    let Value::Object(args) = json!({"feature": "f1", "title": "T", "text": "x"}) else {
+        panic!()
+    };
+    let e = p
+        .run("feature_propose_ruling", Some(args))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(e, "this call is for a person's token");
+}
+
+fn big_page() -> Value {
+    let rulings: Vec<_> = (1..=45)
+        .map(|n| {
+            let mut r =
+                json!({"n": n, "title": format!("D{n}"), "text": "t", "by": "ana", "at": n});
+            if n <= 3 {
+                r["superseded_by"] = json!(n + 3);
+            }
+            r
+        })
+        .collect();
+    let current: Vec<_> = (4..=45).collect();
+    let proposals: Vec<_> = (1..=30)
+        .map(|p| json!({"p": p, "title": "P", "text": "x", "by": "rae", "state": if p <= 2 { "rejected" } else { "open" }}))
+        .collect();
+    let open: Vec<_> = (3..=30).collect();
+    let thread: Vec<_> = (1..=30)
+        .map(|n| {
+            let mut e = json!({"n": n, "kind": "comment", "by": "ana", "text": format!("e{n}")});
+            if n == 30 {
+                e["resolved"] = json!(99);
+            }
+            e
+        })
+        .collect();
+    json!({
+        "item": "f1", "title": "Retention", "owner": "ana", "upstream": null, "spec": null,
+        "published": (1..=8).map(|n| json!({"commit": format!("c{n}")})).collect::<Vec<_>>(),
+        "thread": thread, "rulings": rulings, "current": current, "proposals": proposals,
+        "open_proposals": open, "version": 7, "built": [], "closed": null, "light": "amber",
+        "internal": "not a recorded field of the page",
+    })
+}
+
+#[tokio::test]
+async fn feature_status_cuts_long_lists_and_says_what_it_left_out() {
+    let fake = Fake {
+        page: Some(big_page()),
+        ..Fake::person()
+    };
+    let p = person(&fake).await;
+    let Value::Object(args) = json!({"feature": "f1"}) else {
+        panic!()
+    };
+    let out = p.run("feature_status", Some(args)).await.unwrap().unwrap();
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(out["truncated"], true);
+    assert_eq!(
+        out["omitted"],
+        json!({"rulings": 2, "open_proposals": 8, "thread": 9, "published": 3})
+    );
+    // Superseded rulings and decided proposals are not current; the newest thread entries stay.
+    assert_eq!(out["rulings"].as_array().unwrap().len(), 40);
+    assert_eq!(out["rulings"][0]["n"], 4);
+    assert_eq!(out["open_proposals"].as_array().unwrap().len(), 20);
+    assert_eq!(out["open_proposals"][0]["p"], 3);
+    let thread = out["thread"].as_array().unwrap();
+    assert_eq!(
+        (
+            thread.len(),
+            thread[0]["n"].clone(),
+            thread[19]["n"].clone()
+        ),
+        (20, json!(10), json!(29))
+    );
+    assert_eq!(out["published"][0]["commit"], "c4");
+    assert_eq!(out["light"], "amber");
+    // Only fields the page records come through.
+    assert!(out.get("internal").is_none());
+    assert_eq!(
+        fake.seen()[1],
+        (
+            "/v1/work/features/get".to_owned(),
+            Some(json!({"feature": "f1"}))
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_short_page_is_not_marked_truncated_and_a_read_has_no_request_key() {
+    let page = json!({"item": "f1", "title": "T", "rulings": [], "current": [], "proposals": [],
+        "open_proposals": [], "thread": [], "published": [], "built": [], "version": 1, "light": "green"});
+    let fake = Fake {
+        page: Some(page),
+        ..Fake::person()
+    };
+    let p = person(&fake).await;
+    let tool = p.get_tool("feature_status").unwrap();
+    assert!(tool.input_schema["properties"].get("request_key").is_none());
+    let Value::Object(args) = json!({"feature": "f1"}) else {
+        panic!()
+    };
+    let out = p.run("feature_status", Some(args)).await.unwrap().unwrap();
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (out["truncated"].clone(), out["omitted"].clone()),
+        (json!(false), json!({}))
+    );
+    let Value::Object(keyed) = json!({"feature": "f1", "request_key": "k"}) else {
+        panic!()
+    };
+    assert!(p.run("feature_status", Some(keyed)).await.unwrap().is_err());
 }
