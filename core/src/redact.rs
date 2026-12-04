@@ -1049,7 +1049,8 @@ fn redact_content(c: &mut Content) {
 /// item comes from; a review's tier and `pr`, a pull request reference and
 /// a refusal's `op`, which only the tracker writes; upstream labels and
 /// milestone, which are filter keys, class values and needs, which a vocabulary
-/// limits to plain words, and a lifted resource, a name a block already limits. A progress record's
+/// limits to plain words, a lifted resource, a name a block already limits,
+/// and a feature's spec repo, path and commit, which name a file. A progress record's
 /// `pr` and `branch` are keys too (the fold matches a pull request by
 /// `pr`), so only URL userinfo is cut from them: `acme/xoxb-slackbot-tools#7`
 /// is a repo, not a token.
@@ -1181,6 +1182,16 @@ pub fn redact_record(record: &mut WorkRecord) {
             redact_opt(url);
             redact_opt(log);
         }
+        WorkRecord::FeatureCreated { title, .. } => redact_in(title),
+        WorkRecord::ThreadEntry { text, .. } => redact_in(text),
+        WorkRecord::RulingCommitted { title, text, .. }
+        | WorkRecord::RulingProposed { title, text, .. } => {
+            redact_in(title);
+            redact_in(text);
+        }
+        WorkRecord::ProposalRejected { reason, .. }
+        | WorkRecord::FeatureClosed { reason, .. }
+        | WorkRecord::FeatureReopened { reason, .. } => redact_in(reason),
         WorkRecord::RulesSet { text, checks, .. } => {
             redact_opt(text);
             if let Some(c) = checks {
@@ -1227,6 +1238,11 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::AdmissionUndone { .. }
         | WorkRecord::IntakeTier { .. }
         | WorkRecord::FlakeCleared { .. }
+        | WorkRecord::FeatureOwnerSet { .. }
+        | WorkRecord::SpecLinked { .. }
+        | WorkRecord::SpecPublished { .. }
+        | WorkRecord::ThreadResolved { .. }
+        | WorkRecord::ProposalAccepted { .. }
         | WorkRecord::Unknown => {}
     }
 }

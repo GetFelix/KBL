@@ -116,7 +116,8 @@
  "core/src/work_fold.rs#propose": [
   "(Actor::Agent, Some(p)) if work.is_live_child() => {",
   "if self.path_mut(p, attempt)?.posts >= MAX_POSTS {",
-  "let refused = if depth > b.max_depth {"
+  "let refused = if depth > b.max_depth {",
+  "if work == WorkKind::Feature {"
  ],
  "core/src/work_fold.rs#reprice": [
   "fn reprice(&mut self, model: &str, unit: PriceUnit, price_micros: u64) {"
@@ -198,6 +199,24 @@
  "core/src/work_fold.rs#upstream_sync": [
   "if it.parent.is_some() {",
   "if it.closed.is_some() {"
+ ],
+ "core/src/work_fold/feature.rs#State::feature_step": [
+  "if rec.actor != Actor::Person {",
+  "if *expected_version != f.version {",
+  "if f.ruling(*old).is_none_or(|r| r.superseded_by.is_some()) {",
+  "} else if f.current().count() >= MAX_RULINGS {",
+  "(Some(_), None) => return Err(Reject::BadNumber),",
+  "if *ruling != f.next_ruling() || f.reserved().is_some() {",
+  "if !hex || covers.len() > MAX_COVERS || repeats || unknown {",
+  "if count(f.thread.len()) > MAX_THREAD_ENTRIES {",
+  "if f.closed.is_some() {"
+ ],
+ "core/src/work_fold/feature.rs#State::feature_stage": [
+  "} else if self.needs_you(id).is_some() {"
+ ],
+ "core/src/work_fold/feature.rs#State::feature_light": [
+  ".filter(|e| e.kind == ThreadKind::Question && e.resolved.is_none())",
+  "|| reserved.is_some()"
  ],
  "core/src/work_fold/human_wait.rs#KEPT_WAITS": [
   "const KEPT_WAITS: usize = 20_000;"
@@ -523,6 +542,9 @@
  "tracker/src/http.rs#person": [
   "fn person(&self) -> Result<Key, Denied> {",
   "Err((StatusCode::FORBIDDEN, \"this call is for a person's token\"))"
+ ],
+ "tracker/src/http.rs#records": [
+  "if feature_record(&body.record) && !org_admin {"
  ],
  "tracker/src/http.rs#team_agents": [
   "if let Err(d) = call.person() {",

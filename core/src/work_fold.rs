@@ -30,6 +30,7 @@ use crate::work::{
     MAX_MILESTONE_LEN, MAX_NEEDS, Vocabulary, plain_class_value,
 };
 
+mod feature;
 mod human_wait;
 mod snapshots;
 mod trust;
@@ -42,6 +43,10 @@ pub use snapshots::{
 #[cfg(test)]
 mod tests;
 
+pub use feature::{
+    Feature, FeatureClosure, FeatureLight, Light, ProposalState, Ruling, RulingProposal,
+    SpecCommit, SpecLink, ThreadNote,
+};
 pub use human_wait::{HumanWaitStats, KindStats, QueueEntry, WaitKind};
 pub use trust::{MIN_SAMPLE, TrustStats};
 pub use waiting_since::WaitingSince;
@@ -1015,6 +1020,30 @@ pub enum Reject {
     /// or went stale, or an item a person already decided on or that work
     /// has started on.
     NotAdmissible,
+    /// A feature record names an item that is not a feature.
+    NotAFeature,
+    /// A record that does not apply to a feature root: it is never claimed,
+    /// and closes and reopens with `feature_closed` and `feature_reopened`.
+    FeatureItem,
+    /// A feature record other than `feature_reopened` on a closed feature.
+    FeatureClosed,
+    /// A ruling whose `expected_version` is not the ruling set's version: the
+    /// set moved since the committer read it.
+    RulingsMoved,
+    /// A supersede of a ruling that is not current: unknown or already superseded.
+    NotCurrent,
+    /// A ruling that would take the current set past its cap.
+    TooManyRulings,
+    /// A proposal that was already accepted or rejected.
+    ProposalClosed,
+    /// A ruling, proposal or thread entry number that is not the next one, or
+    /// a ruling number an accepted proposal reserved.
+    BadNumber,
+    /// A thread entry, proposal or reply that the feature does not have.
+    UnknownEntry,
+    /// A spec commit that is not 40 lowercase hex digits, or covers that
+    /// repeat, are too many, or name no ruling of the feature.
+    BadSpec,
 }
 
 /// What a triage policy acceptance changed on a root.
@@ -1187,6 +1216,9 @@ pub struct State {
     /// Each followed repo's default branch, in the order first reported. Format 28.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mains: Vec<MainBranch>,
+    /// Feature roots by item. Format 30.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub features: BTreeMap<ItemId, Feature>,
     pub rejections: Vec<Rejection>,
     upstream: BTreeMap<String, ItemId>,
     /// `(source, repo)` to the HTTP status that stopped it being read.
@@ -1555,6 +1587,9 @@ impl State {
 
     pub fn stage(&self, id: &ItemId) -> Option<Stage> {
         let it = self.items.get(id)?;
+        if let Some(f) = self.features.get(id) {
+            return Some(self.feature_stage(id, f));
+        }
         Some(match it.closed {
             Some(Closure::Merged | Closure::Completed) => Stage::Done,
             Some(_) => Stage::Closed,
@@ -3441,6 +3476,9 @@ impl State {
                     return Err(Reject::ActorNotAllowed);
                 }
                 self.item(item)?;
+                if self.features.contains_key(item) {
+                    return Err(Reject::FeatureItem);
+                }
                 // Upstream sync closes as merged only the request the item reports, once merged.
                 if *why == CloseWhy::Merged && rec.actor == Actor::Tracker {
                     let it = self.item(item)?;
@@ -3839,6 +3877,9 @@ impl State {
             WorkRecord::Reopened { item } => {
                 if rec.actor == Actor::Agent {
                     return Err(Reject::ActorNotAllowed);
+                }
+                if self.features.contains_key(item) {
+                    return Err(Reject::FeatureItem);
                 }
                 let it = self.item_mut(item)?;
                 if it.parent.is_some() {
@@ -4449,6 +4490,18 @@ impl State {
                     f.hits += 1;
                 }
             }
+            WorkRecord::FeatureCreated { .. }
+            | WorkRecord::FeatureOwnerSet { .. }
+            | WorkRecord::SpecLinked { .. }
+            | WorkRecord::SpecPublished { .. }
+            | WorkRecord::ThreadEntry { .. }
+            | WorkRecord::ThreadResolved { .. }
+            | WorkRecord::RulingCommitted { .. }
+            | WorkRecord::RulingProposed { .. }
+            | WorkRecord::ProposalAccepted { .. }
+            | WorkRecord::ProposalRejected { .. }
+            | WorkRecord::FeatureClosed { .. }
+            | WorkRecord::FeatureReopened { .. } => self.feature_step(offset, rec)?,
             WorkRecord::FormatRaised { .. } | WorkRecord::Unknown => {}
         }
         Ok(())
@@ -5189,6 +5242,10 @@ impl State {
     ) -> Result<(), Reject> {
         if self.items.contains_key(id) {
             return Err(Reject::Duplicate);
+        }
+        // Only `feature_created` makes a feature.
+        if work == WorkKind::Feature {
+            return Err(Reject::FeatureItem);
         }
         if (work == WorkKind::Review) != review.is_some() {
             return Err(Reject::MissingField);

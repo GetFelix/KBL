@@ -1855,3 +1855,77 @@ fn the_twenty_ninth_format_stamps_mergeable_and_opens_one_update_branch() {
     assert!(fix.fix_check.as_ref().unwrap().semantic_conflict);
     assert_eq!(fix.closed, Some(Closure::Completed));
 }
+
+/// A log at format 30: a feature before the raise is refused; after it a
+/// person creates one, two deciders race and the second is refused with
+/// `rulings_moved`, D3 is superseded by D4 and a second supersede of D3 is
+/// `not_current`, an accepted proposal becomes D5 while a rejected one cannot
+/// be accepted, the feature is never claimed, and a closed feature refuses a
+/// commit until it is reopened. Its folded state is pinned in
+/// `wasm/golden/format_30.state.json`.
+const FORMAT_30_LOG: &str = include_str!("work_format_30.jsonl");
+
+#[test]
+fn the_thirtieth_format_stamps_the_feature_records_and_folds_the_ruling_set() {
+    use kbl_core::names::ItemId;
+    use kbl_core::work_fold::{Light, ProposalState};
+    assert_eq!(kbl_core::work::FORMAT_V30, 30);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V30) };
+    let log = entries(FORMAT_30_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    assert_eq!(log[2].1.min_format(), 30);
+    let s = fold(&log);
+    let why: Vec<_> = s.rejections.iter().map(|r| (r.offset, r.why)).collect();
+    assert_eq!(
+        why,
+        [
+            (0, Reject::Format),
+            (3, Reject::ActorNotAllowed),
+            (8, Reject::RulingsMoved),
+            (12, Reject::NotCurrent),
+            (18, Reject::ProposalClosed),
+            (25, Reject::NotReady),
+            (30, Reject::FeatureClosed),
+        ]
+    );
+    let f1 = ItemId::new("f1").unwrap();
+    let f = &s.features[&f1];
+    assert_eq!(f.current().map(|r| r.n).collect::<Vec<_>>(), [1, 2, 4, 5]);
+    assert_eq!(f.version, 17);
+    assert_eq!(f.ruling(3).unwrap().superseded_by, Some(4));
+    assert_eq!(f.ruling(5).unwrap().from_proposal, Some(1));
+    assert_eq!(f.proposal(2).unwrap().state, ProposalState::Rejected);
+    assert_eq!(s.stage(&f1), Some(Stage::Blocked));
+
+    let light = |upto: usize| fold(&log[..upto]).feature_light(&f1).unwrap();
+    assert_eq!(light(3).light, Light::Gray);
+    // Published with D5 uncovered and the question open.
+    let red = light(20);
+    assert_eq!(red.light, Light::Red);
+    assert_eq!((red.uncovered, red.open_questions), (vec![5], vec![1]));
+    // Everything a person must do is done; agents have work until both items finish.
+    let amber = light(22);
+    assert_eq!((amber.light, amber.work_items), (Light::Amber, 0));
+    assert_eq!(light(27).light, Light::Amber);
+    assert_eq!(light(29).light, Light::Green);
+    assert_eq!(light(30).light, Light::Closed);
+    assert_eq!(s.feature_light(&f1).unwrap().light, Light::Green);
+
+    // A reader at format 29 takes none of it.
+    let old = log
+        .iter()
+        .map(|(o, r)| {
+            let mut r = r.clone();
+            if let WorkRecord::FormatRaised { to } = &mut r.record {
+                *to = 29;
+                r.v = 29;
+            }
+            (*o, r)
+        })
+        .collect::<Vec<_>>();
+    let s = fold(&old);
+    assert!(s.features.is_empty());
+    assert!(!s.items.contains_key(&f1));
+}
