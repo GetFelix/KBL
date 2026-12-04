@@ -89,6 +89,7 @@ const initial: ViewState = {
   // Without a view link the page first asks the tracker whether someone is signed in.
   connection: refusal ? { kind: 'stopped', reason: refusal, advice: null } : { kind: 'loading', what: 'history' },
   gateway: roomName && token ? gatewayHost(gatewayUrl) : undefined,
+  room: roomName && token ? roomName : undefined,
   synced: false,
   items: [],
   blocked: [],
@@ -863,7 +864,7 @@ async function startSso() {
     store.dispatch({ type: 'connection', connection: { kind: 'setup' } });
     return;
   }
-  store.dispatch({ type: 'gateway', gateway: gatewayHost(s.gateway.url) });
+  store.dispatch({ type: 'gateway', gateway: gatewayHost(s.gateway.url), room: s.gateway.room });
   void main(s.gateway.url, s.gateway.room, () => keeper?.current?.idToken ?? null, true);
 }
 

@@ -53,6 +53,8 @@ export interface ViewState {
   connection: Connection;
   /** The host of the gateway this tab sends its token to, shown beside the connection status. */
   gateway?: string;
+  /** The room that gateway follows; a mark kept for "since you were last here" is per room. */
+  room?: string;
   /** True once the page has read the whole log and gone live, so an empty list means the log is empty. */
   synced: boolean;
   items: ItemRow[];
@@ -132,7 +134,7 @@ export type Action =
   | { type: 'write'; write: Write }
   | { type: 'tracker'; tracker: TrackerState }
   /** The gateway host a single sign-on session follows. */
-  | { type: 'gateway'; gateway: string }
+  | { type: 'gateway'; gateway: string; room?: string }
   | { type: 'view'; view: View }
   | { type: 'query'; query: string }
   | { type: 'select'; id: string | null }
@@ -202,7 +204,7 @@ export function reduce(s: ViewState, a: Action): ViewState {
     case 'tracker':
       return { ...s, tracker: a.tracker };
     case 'gateway':
-      return { ...s, gateway: a.gateway };
+      return { ...s, gateway: a.gateway, room: a.room ?? s.room };
     case 'view':
       return settled({ ...s, view: a.view });
     case 'kind':

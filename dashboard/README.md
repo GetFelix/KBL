@@ -19,7 +19,7 @@ of life, with Steer and Stop. Above the strip, a red main and the root blockers 
 named. Signed in, a "Since you were last here" block at the top lists the questions that were asked, the checks
 that went red, the pull requests that merged and the items that finished since your last-seen mark, one templated
 line each (`PR merged: <title>`) that links to the item. The first visit shows nothing and sets the mark; Dismiss
-moves it to now. The mark is kept in this browser's local storage, per gateway and person, and is never written to
+moves it to now (another tab's Dismiss is picked up). Marks unused for 90 days are removed, and with local storage blocked the block is not shown. The mark is kept in this browser's local storage, per gateway, room and person, and is never written to
 the log, so no one else sees it. Home never ranks people or agents and shows no busy percentage. All work, Needs you and Blocked stay in
 the sidebar; `O` comes back to Home.
 

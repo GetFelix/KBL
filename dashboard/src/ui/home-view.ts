@@ -7,7 +7,7 @@ import type { MainRow } from '../fold.ts';
 import { FLEET_TOP, FLOW, fleet, flowSegments, nextUp, queueTop, redMains, rootBlockers, WAITS, waitSummary, type FleetLine, type Segment } from '../home.ts';
 import { inboxKind, kindLabel } from '../inbox.ts';
 import { baselines, bindingStage, duration } from '../metrics.ts';
-import { loadMark, markOf, saveMark, seenKey, sinceLast, sinceText, type Mark } from '../seen.ts';
+import { loadMark, markOf, resolveMark, saveMark, seenKey, sinceLast, sinceText, type Mark } from '../seen.ts';
 import { reviewFull, toAddress, type ViewState } from '../state.ts';
 import { stageLabel } from '../stages.ts';
 import { decodeView, encodeView } from '../views.ts';
@@ -343,12 +343,15 @@ export function homeView(on: HomeHandlers) {
       since.hidden = true;
       return;
     }
-    const key = seenKey(s.gateway, person);
-    if (marks?.key !== key) marks = { key, mark: loadMark(key) };
-    // The first visit marks the head and shows nothing, not the whole history.
+    const key = seenKey(s.gateway, s.room, person);
+    if (marks?.key !== key) {
+      const r = resolveMark(key, s.items, s.head);
+      marks = { key, mark: r?.mark ?? null };
+    }
+    // No storage, no mark: the block stays away rather than guessing what the viewer saw.
     if (!marks.mark) {
-      marks.mark = markOf(s.items, s.head);
-      saveMark(key, marks.mark);
+      since.hidden = true;
+      return;
     }
     const entries = sinceLast(s.items, marks.mark);
     const sig = JSON.stringify([key, entries, location.search]);
@@ -370,6 +373,14 @@ export function homeView(on: HomeHandlers) {
     );
     if (focused) byFocus(since, focused)?.focus({ preventScroll: true });
   };
+
+  // Another tab's Dismiss moves the saved mark; read it again so this tab does not write over it.
+  addEventListener('storage', (e) => {
+    if (e.key !== marks?.key && e.key !== null) return;
+    marks = null;
+    sinceKey = '';
+    if (latest) render(latest);
+  });
 
   function render(s: ViewState) {
     latest = s;
