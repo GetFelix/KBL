@@ -504,7 +504,7 @@ record if the fold accepts it:
 | `POST /v1/work/close` `{item, why?}` | `closed`, with `merged`, `completed`, `dismissed` or `upstream` (default `dismissed`). Open descendants are cancelled |
 | `POST /v1/work/unlink` `{item, to}` | `unlinked` |
 | `POST /v1/work/relate` `{item, to}` / `POST /v1/work/unrelate` `{item, to}` | `related` / `unrelated`: a soft link between two items that holds neither back, shown on both. [Format 18](upgrades.md#formats); below it, refused with `format`. See [Related items](#related-items) |
-| `POST /v1/work/budget` `{root, items_left, max_depth, cost_left_micros, redos_per_item}` | `budget_set`, the only way a budget goes up |
+| `POST /v1/work/budget` `{root, items_left, max_depth, cost_left_micros, redos_per_item}` | `budget_set` (not for a feature root, which `features/budget` raises), the only way a budget goes up |
 | `POST /v1/work/workers` `{worker, vendor?, profile?, model?}` (agent token) | `worker_started`. Registers a worker named `<your name>-<suffix>` that acts for you, and returns its token once. Capped by `KBL_MAX_WORKERS` per supervisor (default 8) and `KBL_MAX_TEAM_WORKERS` per team (default 32), refused with `worker_cap` past them. [Format 21](upgrades.md#formats); see [supervise](design/supervise.md) |
 | `POST /v1/work/workers/stop` `{worker}` (agent or person token) | `worker_stopped`. The worker's token stops working and the item it holds goes back in the same call, at no cost to its tries (a stop whose release did not land is finished by the next sweep). The dashboard's Workers dialog sends it with the viewer's person token. When a supervisor is revoked, removed or given another token, the tracker stops its workers and releases their holds at no cost to the items' tries |
 | `POST /v1/work/workers/finish` `{}` (a worker's token) | `worker_finished`. The worker says it is done: it ends like a stop, and anything it holds goes back and spends a try. Refused for any other token. [Format 24](upgrades.md#formats); see [supervise](design/supervise.md#hook-workers-that-finish) |
@@ -562,16 +562,18 @@ the team's token file with no grant is `org_admin` when the tracker runs without
 | Call | Records | Who |
 |---|---|---|
 | `POST /v1/work/features` `{title, repo, source?, owner?, upstream?, items?, max_depth?}` | `feature_created`. Answers with the new `item`. `source` defaults to `github`, `owner` to the caller and must be in the team, and the budget to 60 items and depth 4, at most 200 and 6 | Triager or above |
-| `POST /v1/work/features/get` `{feature}` | None. The page's data: `title`, `owner`, `spec`, `published`, `thread` (each entry with its `text`), every ruling in `rulings`, the ruling set's numbers in `current`, `proposals`, `version`, `closed` and the `light` | Any person of the team |
+| `POST /v1/work/features/get` `{feature}` | None. The page's data: `title`, `owner`, `spec`, `published`, `thread` (each entry with its `text`), every ruling in `rulings`, the ruling set's numbers in `current`, `proposals`, `version`, `built` (the commit panel's list, see below), `closed` and the `light` | Any person of the team |
 | `POST /v1/work/features/owner` `{feature, owner}` | `feature_owner_set` | Team admin or above |
 | `POST /v1/work/features/spec/link` `{feature, repo, path}` | `spec_linked` | A decider |
 | `POST /v1/work/features/thread` `{feature, kind, text, reply_to?}` | `thread_entry`, numbered by the tracker. `kind` is `comment` or `question` | Reviewer or above |
 | `POST /v1/work/features/thread/resolve` `{feature, entry}` | `thread_resolved` | A decider |
-| `POST /v1/work/features/rulings/commit` `{feature, title, text, expected_version, from_proposal?}` | `ruling_committed`. `from_proposal` writes the ruling an accept reserved, when its own did not land | A decider |
-| `POST /v1/work/features/rulings/supersede` `{feature, supersedes, title, text, expected_version}` | `ruling_committed` with `supersedes` | A decider |
+| `POST /v1/work/features/rulings/commit` `{feature, title, text, expected_version, affects?, from_proposal?}` | `ruling_committed`. `from_proposal` writes the ruling an accept reserved, when its own did not land | A decider |
+| `POST /v1/work/features/rulings/supersede` `{feature, supersedes, title, text, expected_version, affects?}` | `ruling_committed` with `supersedes` | A decider |
 | `POST /v1/work/features/rulings/propose` `{feature, title, text}` | `ruling_proposed` | Reviewer or above |
-| `POST /v1/work/features/proposals/accept` `{feature, proposal, expected_version, text?}` | `proposal_accepted` and `ruling_committed`, in one append. `text` commits an edited text; the proposal keeps its own | A decider |
+| `POST /v1/work/features/proposals/accept` `{feature, proposal, expected_version, text?, affects?}` | `proposal_accepted` and `ruling_committed`, in one append. `text` commits an edited text; the proposal keeps its own | A decider |
 | `POST /v1/work/features/proposals/reject` `{feature, proposal, reason}` | `proposal_rejected` | A decider |
+| `POST /v1/work/features/stale` `{feature, items, why}` | `item_marked_stale`. Marks built items stale by hand | A decider |
+| `POST /v1/work/features/budget` `{feature, items?, max_depth?}` | `feature_budget_raised`. `items` is the tree's total, as at creation, and `max_depth` the depth; either may be left as it is. Answers with the totals now | The owner, or team admin and above |
 | `POST /v1/work/features/close`, `.../reopen` `{feature, reason}` | `feature_closed`, `feature_reopened` | The owner, or team admin and above |
 
 A decider is the feature's owner, a team admin or org admin, or a person granted `decider` for the feature's repo
@@ -587,9 +589,33 @@ ends it.
 `expected_version` is the `version` the person read. If a ruling landed since, the commit or accept is `409`
 `rulings_moved`, writes nothing, and the answer carries the set as it is now in `version`, `rulings` and `current`.
 A supersede of a ruling that is not current is `409` `not_current`. Every write to a closed feature but a reopen is
-`409` `feature_closed`; reading still works. A body with a field the call does not take is a `422`, so an `affects`
-sent before stale work is built is refused instead of ignored. Titles, texts and reasons have known secret shapes
+`409` `feature_closed`; reading still works. A body with a field the call does not take is a `422`. Titles, texts and reasons have known secret shapes
 replaced with `[redacted]`, as a note does.
+
+##### Stale work
+
+A ruling does not make built work stale by being committed. The decider says which items it invalidates in `affects`
+(at most 100). The default is none, so a wording fix touches nothing. `features/get` lists in `built` the claimed
+items under the feature whose built-on version is older than the current set, with their stage, for the commit panel
+to offer. None of them is ticked. An item is **stale** when an `affects` or `features/stale` named it and its `rework`
+item is not done. Which version it was built on never makes it stale.
+
+The fold refuses the whole record with `409` `bad_affects` when a listed item is outside the feature, was never
+claimed, was dropped, is itself a `rework` item, already has an open rework, or repeats, and with `409` `over_budget`
+when the feature's budget cannot pay one item each, so no ruling is committed with half its list. Otherwise each item
+gets one `rework` item beside it, a child of the same parent at the same depth, accepted and claimable by any
+agent that fits. It draws from the feature's budget like any child. Its context holds `ruling` (or `marked`, for a
+hand marking) with the text that changed it, `replaced` with the ruling a supersede replaced, and `so_far`, the stale
+item's last decision. Its claim reply names the stale item in `rework_of`. A held claim is not taken away: the attempt
+finishes, and the item shows stale at once.
+
+When the rework is done, or a person closes it as done or dropped, the item stops being stale. If the rework was closed
+some other way, the item stays stale while it is wanted and a new `affects` or marking can name it again. An item that
+is dropped is no longer stale, and its rework no longer holds the light. The light reads both: a stale
+item or an open `rework` item holds it red, and a `rework` item is not counted as the feature's work.
+
+`features/budget` raises the work budget a feature has. It never lowers it, and it refuses a total above 200 items or a
+depth above 6. Those ceilings are constants of the tracker's build.
 
 An accept folds both records before it writes either, so a refusal of the ruling leaves the proposal open. Felix
 answers a written batch whole, but after a lost answer it may hold only the `proposal_accepted`. The tracker keeps the
@@ -2119,6 +2145,7 @@ the operator's job.
 | `fix_check` | A coding agent | A push to the root's pull request that makes the failed check pass. Only the tracker creates it, from a failed check. See [Failed checks become fix work](#failed-checks-become-fix-work) |
 | `fix_main` | A coding agent | A pull request that makes the repo's default branch green. Only the tracker creates it, from a red `main_status`. See [A red default branch becomes fix work](#a-red-default-branch-becomes-fix-work) |
 | `update_branch` | A coding agent | A push to the root's pull request that merges the default branch in and resolves the conflicts. Only the tracker creates it, from a `pr_status` that shows the request conflicting. See [A stalled pull request becomes update work](#a-stalled-pull-request-becomes-update-work) |
+| `rework` | A coding agent | Redo an item a ruling or a person made stale, so it matches the current rulings. Only the fold creates it, beside the stale item. See [Stale work](#stale-work) |
 | `feature` | Nobody | A root a person creates with `feature_created` (format 30). It holds a spec link, a thread and rulings, and its board stage is Blocked while open, so it is never handed out; only the items under it are claimed. See [Feature spaces](design/feature-spaces.md) |
 
 Root-shaping changes (a tier, or a split of a root at triage) and out-of-scope
