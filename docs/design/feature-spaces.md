@@ -1,8 +1,8 @@
 # Feature spaces
 
 Design for issue [#514](https://github.com/GetFelix/KBL/issues/514). Status: the records, their fold and the light are built in
-`kbl-core` (log format 30, step 1 below), and so are the person routes (step 2) and the decider grant (step 3).
-Spec publishing and everything after it are not.
+`kbl-core` (log format 30, step 1 below), and so are the person routes (step 2), the decider grant (step 3) and
+publishing a spec with its split and the spec update a ruling opens. Everything after them is not.
 
 A feature is bigger than one issue. Its spec is in a pull request, the argument about it is scattered over issue
 comments, a chat and a call, and nobody can say which of the answers stuck. Agents then build against whichever
@@ -63,7 +63,7 @@ that does not know the format refuses to start on the log, as for every other fo
 | `feature_created` | `title`, `owner` (a person), `source`, `repo`, `items`, `max_depth`, optional `upstream` (an issue id) | A person: triager or above |
 | `feature_owner_set` | `owner` | Admin |
 | `spec_linked` | `repo`, `path`, at most 256 bytes each. Linking another file clears the published commits | Owner or decider |
-| `spec_published` | `commit` (40 lowercase hex), `covers` (ruling numbers, at most 40). The publisher is the record's `by`. The `digest` of the file comes with ingest's fetch (step 8) | Owner or decider |
+| `spec_published` | `commit` (40 lowercase hex), `covers` (ruling numbers, at most 40), `resplit` (a flag, default false). The publisher is the record's `by`. The `digest` of the file comes with ingest's fetch (step 8) | Owner or decider |
 | `thread_entry` | `n`, `entry_kind` (`comment` or `question`; `finding` comes with step 7), `text` (at most 4 KiB), `reply_to`. The author is the record's `by` | A reviewer or above. An agent holding an item under the feature may write `finding` entries, at most 5 an attempt |
 | `thread_resolved` | `entry` | Owner or decider |
 | `ruling_committed` | `n`, `title` (at most 120 bytes), `text` (at most 2 KiB), `supersedes` (a ruling number or none), `from_proposal` (a proposal or none), `expected_version`; `affects` (items, at most 100) comes with step 5. The committer is the record's `by`, and the fold keeps the newest published commit at that point as the ruling's `spec_commit` | A person who is the owner or a decider |
@@ -218,6 +218,11 @@ person-only record: an agent can neither publish nor move the published commit.
 - A later commit creates a new `split` item only when the person asks for one in the publish call (`resplit: true`).
   Otherwise a published spec edit changes the page and creates no work, so a typo fix does not make an agent re-read
   the whole spec.
+- The fold opens these items, so replaying the log gives the same ones. A budget that cannot pay for the split does not
+  hold the publish back: the commit is recorded, the feature goes red as over budget, the answer says `split_refused`,
+  and the owner raises the budget and publishes with `resplit`. A feature keeps its newest 200 published commits. The
+  oldest leaves and what it covered stays covered, so the cap cannot leave a ruling uncovered.
+- The same commit sent again with no new cover and no `resplit` is refused as `no_change`.
 - When ingest has a connection to the spec's repo, it fetches the file at the commit, up to 256 KiB, stores it in the
   artifact cache by content hash, and records the hash as `digest`. The page shows that copy, so it shows exactly the
   bytes of the commit even if the branch moves or the file is later deleted. A fetch that fails leaves `digest` empty and
@@ -230,8 +235,10 @@ carrying the ruling's text, the spec's path and the commit the ruling was made a
 that edits the spec, links it with `work_progress`, and completes. A person reviews and merges it, as for any pull
 request. KBL never merges.
 
-When the pull request merges, the existing pull-request tracking marks the item done. The person then publishes the
-merge commit and sets `covers` to the ruling numbers it brings in. A ruling is **covered** once some published commit
+The item is done when its agent completes. The tracker follows the pull request of a root, and a `spec_update` is a child
+of the feature, so it does not wait for the merge. The person merges the request, then publishes the merge commit and sets
+`covers` to the ruling numbers it brings in. A ruling committed before a spec is linked opens no item, and neither does one the budget cannot pay for: the ruling still
+lands, and the person writes it into the spec and publishes with `covers`. A ruling is **covered** once some published commit
 lists it. The light stays short of green while any current ruling is uncovered, so a decision made on Tuesday and
 never written into the spec cannot go unnoticed.
 

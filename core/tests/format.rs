@@ -1909,9 +1909,20 @@ fn the_thirtieth_format_stamps_the_feature_records_and_folds_the_ruling_set() {
     let amber = light(22);
     assert_eq!((amber.light, amber.work_items), (Light::Amber, 0));
     assert_eq!(light(27).light, Light::Amber);
-    assert_eq!(light(29).light, Light::Green);
+    // The split and the spec updates the fold opened are still open.
+    assert_eq!(light(29).light, Light::Amber);
     assert_eq!(light(30).light, Light::Closed);
-    assert_eq!(s.feature_light(&f1).unwrap().light, Light::Green);
+    assert_eq!(s.feature_light(&f1).unwrap().light, Light::Amber);
+    // The first publish opened a split, the last one asked for another, and
+    // each ruling committed with the spec linked opened a spec update.
+    let under = |work| {
+        s.items
+            .values()
+            .filter(|i| i.root == f1 && i.work == work)
+            .count()
+    };
+    assert_eq!(under(kbl_core::work::WorkKind::SpecUpdate), 5);
+    assert_eq!(under(kbl_core::work::WorkKind::Split), 3);
 
     // A reader at format 29 takes none of it.
     let old = log

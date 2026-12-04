@@ -565,14 +565,31 @@ the team's token file with no grant is `org_admin` when the tracker runs without
 | `POST /v1/work/features/get` `{feature}` | None. The page's data: `title`, `owner`, `spec`, `published`, `thread` (each entry with its `text`), every ruling in `rulings`, the ruling set's numbers in `current`, `proposals`, `version`, `closed` and the `light` | Any person of the team |
 | `POST /v1/work/features/owner` `{feature, owner}` | `feature_owner_set` | Team admin or above |
 | `POST /v1/work/features/spec/link` `{feature, repo, path}` | `spec_linked` | A decider |
+| `POST /v1/work/features/spec/publish` `{feature, commit, covers?, resplit?}` | `spec_published`: the spec is ready to build at `commit` (40 lowercase hex digits), and `covers` lists the ruling numbers it writes in (at most 40, each a ruling the feature has). The first commit after a link opens a `split` item; `resplit: true` opens another for a later commit. The answer carries `split`, the new item, or `split_refused: "over_budget"` when the budget could not pay for it. The publish still lands | A decider |
 | `POST /v1/work/features/thread` `{feature, kind, text, reply_to?}` | `thread_entry`, numbered by the tracker. `kind` is `comment` or `question` | Reviewer or above |
 | `POST /v1/work/features/thread/resolve` `{feature, entry}` | `thread_resolved` | A decider |
-| `POST /v1/work/features/rulings/commit` `{feature, title, text, expected_version, from_proposal?}` | `ruling_committed`. `from_proposal` writes the ruling an accept reserved, when its own did not land | A decider |
+| `POST /v1/work/features/rulings/commit` `{feature, title, text, expected_version, from_proposal?}` | `ruling_committed`. `from_proposal` writes the ruling an accept reserved, when its own did not land. With a spec linked it also opens a `spec_update` item | A decider |
 | `POST /v1/work/features/rulings/supersede` `{feature, supersedes, title, text, expected_version}` | `ruling_committed` with `supersedes` | A decider |
 | `POST /v1/work/features/rulings/propose` `{feature, title, text}` | `ruling_proposed` | Reviewer or above |
 | `POST /v1/work/features/proposals/accept` `{feature, proposal, expected_version, text?}` | `proposal_accepted` and `ruling_committed`, in one append. `text` commits an edited text; the proposal keeps its own | A decider |
 | `POST /v1/work/features/proposals/reject` `{feature, proposal, reason}` | `proposal_rejected` | A decider |
 | `POST /v1/work/features/close`, `.../reopen` `{feature, reason}` | `feature_closed`, `feature_reopened` | The owner, or team admin and above |
+
+Publishing is a person's act: an agent can neither publish nor move the published commit. A ruling is **covered** once
+some published commit lists it in `covers`, and the light stays red while a current ruling is not. The `split` item
+is claimed like any other. The agent reads the spec at the commit (its `feature.spec` block and the context entries
+`spec` and `published`), posts `split` children with `work_post`, and completes. The children draw from the feature's
+budget and obey the depth cap, and one with an unfinished dependency is Blocked. Later commits open no split unless
+asked, so a typo fix does not send an agent to read the spec again. A feature keeps its newest 200 published commits;
+the oldest leaves and what it covered stays covered.
+
+A committed ruling opens a `spec_update` item under the feature when a spec is linked. Its context entry `ruling` is the
+ruling's text, and `spec` and `published` point at the file and the newest published commit. An agent edits the spec in a
+pull request, links it with `work_progress` and completes; a person reviews and merges it, and KBL never merges. The
+item is done when its agent completes, since the tracker follows the request of a root and not of a child. Publishing
+the merge commit with `covers` is what turns the light back from red. A ruling committed before a spec is linked opens
+no item, and neither does one the budget cannot pay for, which also turns the light red as over budget. The person then
+writes the ruling into the spec themselves and publishes with `covers`.
 
 A decider is the feature's owner, a team admin or org admin, or a person granted `decider` for the feature's repo
 (`source:repo`, such as `github:GetFelix/felix`). A grant with no repos covers every source of the team. The member
@@ -2119,6 +2136,7 @@ the operator's job.
 | `fix_check` | A coding agent | A push to the root's pull request that makes the failed check pass. Only the tracker creates it, from a failed check. See [Failed checks become fix work](#failed-checks-become-fix-work) |
 | `fix_main` | A coding agent | A pull request that makes the repo's default branch green. Only the tracker creates it, from a red `main_status`. See [A red default branch becomes fix work](#a-red-default-branch-becomes-fix-work) |
 | `update_branch` | A coding agent | A push to the root's pull request that merges the default branch in and resolves the conflicts. Only the tracker creates it, from a `pr_status` that shows the request conflicting. See [A stalled pull request becomes update work](#a-stalled-pull-request-becomes-update-work) |
+| `spec_update` | A coding agent | A pull request that writes a committed ruling into the feature's spec. Only the fold creates it, under the feature, when a ruling is committed with a spec linked (format 30). See [Feature spaces](design/feature-spaces.md#updating-the-spec-after-a-decision) |
 | `feature` | Nobody | A root a person creates with `feature_created` (format 30). It holds a spec link, a thread and rulings, and its board stage is Blocked while open, so it is never handed out; only the items under it are claimed. See [Feature spaces](design/feature-spaces.md) |
 
 Root-shaping changes (a tier, or a split of a root at triage) and out-of-scope

@@ -117,7 +117,7 @@
   "(Actor::Agent, Some(p)) if work.is_live_child() => {",
   "if self.path_mut(p, attempt)?.posts >= MAX_POSTS {",
   "let refused = if depth > b.max_depth {",
-  "if work == WorkKind::Feature {"
+  "if matches!(work, WorkKind::Feature | WorkKind::SpecUpdate) {"
  ],
  "core/src/work_fold.rs#reprice": [
   "fn reprice(&mut self, model: &str, unit: PriceUnit, price_micros: u64) {"
@@ -207,9 +207,12 @@
   "} else if f.current().count() >= MAX_RULINGS {",
   "(Some(_), None) => return Err(Reject::BadNumber),",
   "if *ruling != f.next_ruling() || f.reserved().is_some() {",
-  "if !hex || covers.len() > MAX_COVERS || repeats || unknown {",
+  "if !hex || repeats || unknown {",
   "if count(f.thread.len()) > MAX_THREAD_ENTRIES {",
-  "if f.closed.is_some() {"
+  "if f.closed.is_some() {",
+  "if commit.len() > MAX_COMMIT || covers.len() > MAX_COVERS {",
+  "if first || *resplit {",
+  "if f.published.len() > MAX_PUBLISHED {"
  ],
  "core/src/work_fold/feature.rs#State::feature_stage": [
   "} else if self.needs_you(id).is_some() {"
@@ -837,7 +840,8 @@
   "WorkRecord::Edit { hunk, .. } => check_content(\"hunk\", hunk),",
   "| WorkRecord::GaveUp { reason, .. } => field(\"reason\", reason),",
   "bounded(\"file\", file, MAX_FINDING_FILE)?;",
-  "WorkRecord::ReviewVerdict { why, .. } => bounded(\"why\", why, MAX_VERDICT_WHY),"
+  "WorkRecord::ReviewVerdict { why, .. } => bounded(\"why\", why, MAX_VERDICT_WHY),",
+  "if commit.len() > kbl_core::work::MAX_COMMIT"
  ],
  "tracker/src/tracker/tools.rs#context_add": [
   "&& it.context_agents.get(&entry) != Some(&agent_key(agent))"
@@ -1038,5 +1042,10 @@
  "tracker/src/tracker/features.rs#Tracker::settle_accept": [
   "Ok((records, _)) => records.iter().any(|(o, p)| *o == u.at && *p == u.accepted),",
   "eprintln!(\"kbl-tracker: the fold refused a lost accept's ruling: {e}\");"
+ ],
+ "core/src/work_fold/feature.rs#State::open_feature_item": [
+  "let pays = self.budgets.get_mut(id).is_some_and(|b| {",
+  "let pays = b.max_depth >= 1 && b.items_left > 0 && b.cost_left_micros > 0;",
+  "self.flag_over_budget(id);"
  ]
 }

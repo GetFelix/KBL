@@ -66,6 +66,7 @@ fn publish(commit: &str, covers: Vec<u32>) -> WorkRecord {
         item: id("f1"),
         commit: commit.into(),
         covers,
+        resplit: false,
     }
 }
 
@@ -489,15 +490,14 @@ fn the_light_goes_gray_red_amber_green_and_back() {
         p: 1,
         reason: reason("no"),
     });
-    // Work under the feature: a split item alone is not work, a test item is.
-    l.person(proposed("s1", Some("f1"), "split", WorkKind::Split));
+    // Work under the feature: the split and spec update the fold opened are
+    // not work, a test item is.
     let lt = light(&l);
-    assert_eq!((lt.light, lt.work_items, lt.items), (Light::Amber, 0, 1));
+    assert_eq!((lt.light, lt.work_items, lt.items), (Light::Amber, 0, 2));
     l.person(proposed("t1", Some("f1"), "test", WorkKind::Test));
-    for item in ["s1", "t1"] {
-        l.agent("w1", claimed(item, 1));
-        l.agent("w1", done(item, 1, 0));
-    }
+    l.agent("w1", claimed("t1", 1));
+    l.agent("w1", done("t1", 1, 0));
+    settle(&mut l);
     let lt = light(&l);
     assert_eq!(lt.light, Light::Green, "{lt:?}");
     assert!(lt.not_done.is_empty());
@@ -506,6 +506,7 @@ fn the_light_goes_gray_red_amber_green_and_back() {
     l.person(commit(2, v));
     assert_eq!(light(&l).uncovered, [2]);
     l.person(publish(COMMIT_2, vec![2]));
+    settle(&mut l);
     assert_eq!(light(&l).light, Light::Green);
     // So does open work, and a person's dropped item counts as done.
     l.person(proposed("t2", Some("f1"), "t2", WorkKind::Test));
@@ -573,6 +574,21 @@ fn a_refused_feature_record_leaves_no_trace() {
     );
 }
 
+/// Finishes the `split` and `spec_update` items the fold opened under `f1`.
+fn settle(l: &mut Log) {
+    let s = fold(&l.0);
+    let mut open: Vec<String> = (s.items.values())
+        .filter(|i| i.root == id("f1") && i.closed.is_none())
+        .filter(|i| matches!(i.work, WorkKind::Split | WorkKind::SpecUpdate))
+        .map(|i| i.id.to_string())
+        .collect();
+    open.sort();
+    for item in open {
+        l.agent("w1", claimed(&item, 1));
+        l.agent("w1", done(&item, 1, 0));
+    }
+}
+
 /// A published, covered feature with one finished test item: green.
 fn green() -> (Log, u64) {
     let mut l = created();
@@ -582,6 +598,7 @@ fn green() -> (Log, u64) {
     l.person(proposed("t1", Some("f1"), "test", WorkKind::Test));
     l.agent("w1", claimed("t1", 1));
     l.agent("w1", done("t1", 1, 0));
+    settle(&mut l);
     assert_eq!(light(&l).light, Light::Green);
     (l, v)
 }
@@ -684,6 +701,7 @@ fn a_new_spec_file_resets_what_is_published_and_covered() {
     l.person(publish(COMMIT_2, vec![]));
     assert_eq!(light(&l).uncovered, [1]);
     l.person(publish(COMMIT_2, vec![1]));
+    settle(&mut l);
     assert_eq!(light(&l).light, Light::Green);
 }
 

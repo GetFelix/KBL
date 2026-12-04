@@ -460,6 +460,14 @@ fn deciding_acts(v: u64) -> Vec<(&'static str, FeatureAct)> {
                 path: "docs/spec.md".into(),
             },
         ),
+        (
+            "publish",
+            FeatureAct::Publish {
+                commit: COMMIT.into(),
+                covers: vec![],
+                resplit: false,
+            },
+        ),
         ("resolve", FeatureAct::Resolve { entry: 1 }),
         ("commit", commit("D1", v)),
         (
@@ -689,4 +697,142 @@ async fn only_the_holder_reads_rulings_and_only_under_a_feature() {
     assert_eq!(why(err), "not_under_a_feature");
     assert!(fake.kinds().len() >= kinds);
     assert!(!fake.kinds().iter().any(|k| k == "rulings_seen"));
+}
+
+const COMMIT: &str = "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3";
+
+fn link() -> FeatureAct {
+    FeatureAct::LinkSpec {
+        repo: "o/r".into(),
+        path: "docs/spec.md".into(),
+    }
+}
+
+fn publish(commit: &str, covers: Vec<u32>, resplit: bool) -> FeatureAct {
+    FeatureAct::Publish {
+        commit: commit.into(),
+        covers,
+        resplit,
+    }
+}
+
+#[tokio::test]
+async fn the_first_publish_answers_with_a_split_an_agent_claims_and_reads() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    act(&t, Role::OrgAdmin, &f, link()).await.unwrap();
+    let first = act(&t, Role::OrgAdmin, &f, publish(COMMIT, vec![], false))
+        .await
+        .unwrap();
+    assert_eq!(first["kind"], "spec_published");
+    let split = first["split"].as_str().unwrap().to_owned();
+    assert!(first.get("split_refused").is_none());
+    let reply = claim(&t, "w1").await;
+    assert_eq!(claimed_id(&reply).as_deref(), Some(split.as_str()));
+    assert!(
+        reply["item"]["purpose"]
+            .as_str()
+            .unwrap()
+            .starts_with("Split the feature")
+    );
+    assert_eq!(reply["feature"]["spec"]["commit"], COMMIT);
+    let ctx = t
+        .context_read(&agent("w1"), &ItemId::new(split).unwrap())
+        .await
+        .unwrap()
+        .to_string();
+    assert!(ctx.contains("Spec file: docs/spec.md in o/r"), "{ctx}");
+    assert!(ctx.contains(&format!("Spec commit: {COMMIT}")), "{ctx}");
+}
+
+#[tokio::test]
+async fn a_later_publish_answers_without_a_split_unless_asked() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    act(&t, Role::OrgAdmin, &f, link()).await.unwrap();
+    act(&t, Role::OrgAdmin, &f, publish(COMMIT, vec![], false))
+        .await
+        .unwrap();
+    let next = "8d2f0b5c3e4a516273849506b7c8d9e0f1a2b3c4";
+    let typo = act(&t, Role::OrgAdmin, &f, publish(next, vec![], false))
+        .await
+        .unwrap();
+    assert!(typo.get("split").is_none() && typo.get("split_refused").is_none());
+    let again = act(&t, Role::OrgAdmin, &f, publish(COMMIT, vec![], true))
+        .await
+        .unwrap();
+    assert!(again["split"].is_string());
+}
+
+#[tokio::test]
+async fn a_publish_the_budget_cannot_split_lands_and_says_so() {
+    let fake = Fake::default();
+    let t = start(&fake).await;
+    t.person_record(key("gab"), WorkRecord::FormatRaised { to: FORMAT_V30 })
+        .await
+        .unwrap();
+    let new = NewFeature {
+        title: "Tiny".into(),
+        source: "github".into(),
+        repo: "o/r".into(),
+        owner: key("ana"),
+        upstream: None,
+        items: Some(1),
+        max_depth: None,
+    };
+    let made = t
+        .feature_create(key("gab"), Role::Triager, new)
+        .await
+        .unwrap();
+    let f = ItemId::new(made["item"].as_str().unwrap()).unwrap();
+    act(&t, Role::OrgAdmin, &f, link()).await.unwrap();
+    let done = act(&t, Role::OrgAdmin, &f, publish(COMMIT, vec![], false))
+        .await
+        .unwrap();
+    assert_eq!(done["split_refused"], "over_budget");
+    assert!(done.get("split").is_none());
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["published"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_oversized_publish_is_refused_before_the_fold_and_writes_nothing() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    act(&t, Role::OrgAdmin, &f, link()).await.unwrap();
+    let before = fake.kinds().len();
+    let many = (1..=41).collect();
+    for bad in [
+        publish(COMMIT, many, false),
+        publish(&"a".repeat(65), vec![], false),
+    ] {
+        let err = act(&t, Role::OrgAdmin, &f, bad).await.unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{err}");
+    }
+    assert_eq!(fake.kinds().len(), before);
+}
+
+#[tokio::test]
+async fn a_committed_ruling_opens_a_spec_update_that_reads_the_ruling() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    act(&t, Role::OrgAdmin, &f, link()).await.unwrap();
+    let v = version(&t, &f).await;
+    act(&t, Role::OrgAdmin, &f, commit("D1", v)).await.unwrap();
+    let reply = claim(&t, "w1").await;
+    let item = claimed_id(&reply).unwrap();
+    assert_eq!(reply["item"]["work"], "spec_update");
+    assert!(
+        reply["item"]["purpose"]
+            .as_str()
+            .unwrap()
+            .starts_with("Spec update")
+    );
+    let ctx = t
+        .context_read(&agent("w1"), &ItemId::new(item).unwrap())
+        .await
+        .unwrap()
+        .to_string();
+    assert!(ctx.contains("D1: D1"), "{ctx}");
+    assert!(ctx.contains("Spec file: docs/spec.md in o/r"), "{ctx}");
 }

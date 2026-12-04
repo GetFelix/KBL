@@ -1026,8 +1026,9 @@ pub enum Reject {
     NotAdmissible,
     /// A feature record names an item that is not a feature.
     NotAFeature,
-    /// A record that does not apply to a feature root: it is never claimed,
-    /// and closes and reopens with `feature_closed` and `feature_reopened`.
+    /// A record that does not apply to a feature root (it is never claimed,
+    /// and closes and reopens with `feature_closed` and `feature_reopened`),
+    /// or a `proposed` of a kind only the fold opens.
     FeatureItem,
     /// A feature record other than `feature_reopened` on a closed feature.
     FeatureClosed,
@@ -5256,8 +5257,9 @@ impl State {
         if self.items.contains_key(id) {
             return Err(Reject::Duplicate);
         }
-        // Only `feature_created` makes a feature.
-        if work == WorkKind::Feature {
+        // Only `feature_created` makes a feature, and only a committed ruling
+        // makes a `spec_update`, so no generic route can open either.
+        if matches!(work, WorkKind::Feature | WorkKind::SpecUpdate) {
             return Err(Reject::FeatureItem);
         }
         if (work == WorkKind::Review) != review.is_some() {

@@ -3215,6 +3215,7 @@ mod related;
 mod review;
 mod review_actions;
 mod snapshots;
+mod specs;
 mod spend;
 mod trust;
 mod update_branch;

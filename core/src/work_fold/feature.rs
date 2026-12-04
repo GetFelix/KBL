@@ -9,11 +9,12 @@
 use serde::{Deserialize, Serialize};
 
 use super::{Budget, Closure, DEFAULT_COST_MICROS, DEFAULT_REDOS, Item, Reject, Stage, State};
+use crate::artifact::ArtifactId;
 use crate::names::{ItemId, Key};
 use crate::work::{
-    Actor, MAX_COVERS, MAX_FEATURE_FIELD, MAX_FEATURE_REASON, MAX_RULING_TEXT, MAX_RULING_TITLE,
-    MAX_RULINGS, MAX_THREAD_ENTRIES, MAX_THREAD_TEXT, MAX_TITLE, Target, ThreadKind, WorkKind,
-    WorkLogged, WorkRecord,
+    Actor, MAX_COMMIT, MAX_COVERS, MAX_FEATURE_FIELD, MAX_FEATURE_REASON, MAX_PUBLISHED,
+    MAX_RULING_TEXT, MAX_RULING_TITLE, MAX_RULINGS, MAX_THREAD_ENTRIES, MAX_THREAD_TEXT, MAX_TITLE,
+    Target, ThreadKind, WorkKind, WorkLogged, WorkRecord,
 };
 
 /// A feature as its records left it.
@@ -264,7 +265,8 @@ impl State {
             .filter(|i| !self.finished(i))
             .map(|i| i.id.clone())
             .collect();
-        let work_items = under.iter().filter(|i| i.work != WorkKind::Split).count();
+        let tracker_made = |i: &&Item| matches!(i.work, WorkKind::Split | WorkKind::SpecUpdate);
+        let work_items = under.iter().filter(|i| !tracker_made(i)).count();
         let budget_spent = root.over_budget;
         let open = f.closed.is_none();
         let spec_published = !f.published.is_empty();
@@ -459,9 +461,16 @@ impl State {
                     at: offset,
                 });
             }
-            WorkRecord::SpecPublished { commit, covers, .. } => {
-                if f.spec.is_none() {
-                    return Err(Reject::MissingField);
+            WorkRecord::SpecPublished {
+                commit,
+                covers,
+                resplit,
+                ..
+            } => {
+                let link = f.spec.as_ref().ok_or(Reject::MissingField)?.at;
+                // Length first: the repeat check below is quadratic.
+                if commit.len() > MAX_COMMIT || covers.len() > MAX_COVERS {
+                    return Err(Reject::BadSpec);
                 }
                 let hex = commit.len() == 40
                     && commit
@@ -473,15 +482,36 @@ impl State {
                     .any(|(i, n)| covers[..i].contains(n));
                 // A cover may name a superseded ruling: it was written in, and stays so.
                 let unknown = covers.iter().any(|n| f.ruling(*n).is_none());
-                if !hex || covers.len() > MAX_COVERS || repeats || unknown {
+                if !hex || repeats || unknown {
                     return Err(Reject::BadSpec);
                 }
-                self.feature_mut(id)?.published.push(SpecCommit {
+                // The same commit again says nothing new unless it covers more or asks to split.
+                let said = f.published.last().filter(|c| c.commit == *commit);
+                if !*resplit && said.is_some_and(|c| covers.iter().all(|n| c.covers.contains(n))) {
+                    return Err(Reject::NoChange);
+                }
+                let first = f.published.is_empty();
+                let f = self.feature_mut(id)?;
+                f.published.push(SpecCommit {
                     commit: commit.clone(),
                     covers: covers.clone(),
                     by,
                     at: offset,
                 });
+                // Past the cap the oldest commit leaves, but what it covered stays covered.
+                if f.published.len() > MAX_PUBLISHED {
+                    let old = f.published.remove(0);
+                    for n in old.covers {
+                        if !f.published[0].covers.contains(&n) {
+                            f.published[0].covers.push(n);
+                        }
+                    }
+                }
+                if first || *resplit {
+                    let title = format!("Split the spec at {}", &commit[..7]);
+                    let entries = [("spec", link), ("published", offset)];
+                    self.open_feature_item(id, WorkKind::Split, &title, offset, entries);
+                }
             }
             WorkRecord::ThreadEntry {
                 n,
@@ -556,6 +586,8 @@ impl State {
                     return Err(Reject::TooManyRulings);
                 }
                 let spec_commit = f.published.last().map(|c| c.commit.clone());
+                let link = f.spec.as_ref().map(|l| l.at);
+                let seen = f.published.last().map(|c| c.at);
                 let f = self.feature_mut(id)?;
                 if let Some(i) = supersedes.and_then(index) {
                     f.rulings[i].superseded_by = Some(*n);
@@ -572,6 +604,17 @@ impl State {
                     from_proposal: *from_proposal,
                 });
                 f.version = offset;
+                // With no spec linked there is nothing to edit; the person writes
+                // it in and publishes with `covers`.
+                if let Some(link) = link {
+                    let title = format!("Write D{n} into the spec: {title}")
+                        .chars()
+                        .take(MAX_TITLE)
+                        .collect::<String>();
+                    let mut entries = vec![("ruling", offset), ("spec", link)];
+                    entries.extend(seen.map(|at| ("published", at)));
+                    self.open_feature_item(id, WorkKind::SpecUpdate, &title, offset, entries);
+                }
             }
             WorkRecord::RulingProposed { p, title, text, .. } => {
                 if *p != count(f.proposals.len()) {
@@ -634,6 +677,47 @@ impl State {
         }
     }
 
+    /// Opens one tracker-made item directly under feature `id`, paid from its
+    /// budget. One the budget cannot pay for is not opened and the feature
+    /// goes red as over budget; the record that asked for it still lands, so
+    /// a decision or a publish is never held back by the item count.
+    fn open_feature_item<'a>(
+        &mut self,
+        id: &ItemId,
+        work: WorkKind,
+        title: &str,
+        offset: u64,
+        entries: impl IntoIterator<Item = (&'a str, u64)>,
+    ) {
+        let item_id = feature_item_id(id, work, offset);
+        let pays = self.budgets.get_mut(id).is_some_and(|b| {
+            let pays = b.max_depth >= 1 && b.items_left > 0 && b.cost_left_micros > 0;
+            if pays {
+                b.items_left -= 1;
+            }
+            pays
+        });
+        if !pays || self.items.contains_key(&item_id) {
+            self.flag_over_budget(id);
+            return;
+        }
+        let mut it = Self::blank(&item_id, work, title);
+        it.parent = Some(id.clone());
+        it.root = id.clone();
+        it.depth = 1;
+        it.accepted = true;
+        for (key, at) in entries {
+            it.context.insert(Key::new(key).expect("a valid key"), at);
+        }
+        self.new_item(it);
+    }
+
+    /// The `split` item the publish at `offset` opened, if the budget paid for it.
+    pub fn published_split(&self, feature: &ItemId, offset: u64) -> Option<&ItemId> {
+        let id = feature_item_id(feature, WorkKind::Split, offset);
+        self.items.get_key_value(&id).map(|(k, _)| k)
+    }
+
     fn feature_mut(&mut self, id: &ItemId) -> Result<&mut Feature, Reject> {
         self.features.get_mut(id).ok_or(Reject::NotAFeature)
     }
@@ -662,4 +746,10 @@ fn check_text(text: &str, max: usize) -> Result<(), Reject> {
 
 fn check_reason(reason: &str) -> Result<(), Reject> {
     check_text(reason, MAX_FEATURE_REASON)
+}
+
+/// The id of the item a record at `offset` opens under a feature: the same on every replay.
+fn feature_item_id(feature: &ItemId, work: WorkKind, offset: u64) -> ItemId {
+    let hash = ArtifactId::of(format!("feature_item\n{feature}\n{work:?}\n{offset}").as_bytes());
+    ItemId::new(format!("w{}", &hash.as_str()[2..22])).expect("hash characters are valid")
 }
