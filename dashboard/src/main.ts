@@ -744,7 +744,7 @@ store.subscribe((s) => {
 setInterval(() => (ui.render(store.get()), workersBox.tick()), 30_000);
 paint(initial);
 
-let gAt = 0;
+let gAt = -Infinity;
 document.addEventListener('keydown', (e) => {
   // Open dialogs handle their own keys; the native <dialog> closes itself on Escape.
   if (palette.isOpen() || help.isOpen() || spendBox.isOpen() || workersBox.isOpen() || metricsBox.isOpen() || pricesBox.isOpen() || sourcesBox.isOpen() || ui.features.isOpen() || views.isOpen() || confirm.isOpen() || assignBox.isOpen() || needsBox.isOpen() || redoBox.isOpen() || signInBox.isOpen() || e.defaultPrevented || e.isComposing) return;
@@ -754,11 +754,11 @@ document.addEventListener('keydown', (e) => {
   if (plainKey) {
     const key = e.key.toLowerCase();
     if (key === 'f' && performance.now() - gAt < 1000) {
-      gAt = 0;
+      gAt = -Infinity;
       e.preventDefault();
       return run('view-features');
     }
-    gAt = key === 'g' ? performance.now() : 0;
+    gAt = key === 'g' ? performance.now() : -Infinity;
   }
   // A select owns its arrows and letters; Escape and Mod chords still work there.
   if (t instanceof HTMLSelectElement && e.key !== 'Escape' && !(mac ? e.metaKey : e.ctrlKey)) return;
