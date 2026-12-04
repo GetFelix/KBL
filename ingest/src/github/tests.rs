@@ -1116,3 +1116,38 @@ async fn a_path_that_climbs_or_a_commit_that_is_not_hex_is_never_requested() {
     }
     assert!(gh.sent().is_empty());
 }
+
+#[test]
+fn only_a_limit_is_waited_out_and_any_other_403_is_a_refusal() {
+    let mut res = status(403, &[]);
+    res.body = json!({ "message": "Resource not accessible by integration" });
+    assert_eq!(rate_limit_wait(&res), None);
+    for message in [
+        "You have exceeded a secondary rate limit",
+        "You have triggered an abuse detection mechanism",
+    ] {
+        res.body = json!({ "message": message });
+        assert!(rate_limit_wait(&res).is_some(), "{message}");
+    }
+    let mut zero = status(403, &[("x-ratelimit-remaining", "0")]);
+    zero.body = json!({ "message": "Forbidden" });
+    assert_eq!(rate_limit_wait(&zero), Some(Duration::from_secs(60)));
+    let mut ok = status(200, &[]);
+    ok.body = json!({ "message": "rate limit" });
+    assert_eq!(rate_limit_wait(&ok), None);
+}
+
+#[tokio::test]
+async fn a_listing_denied_by_a_secondary_limit_is_a_wait_not_a_denial() {
+    let gh = Script::default();
+    let mut res = status(403, &[]);
+    res.body = json!({ "message": "You have exceeded a secondary rate limit" });
+    gh.on("GET", "/issues?", res);
+    let err = github(&gh).changed(&repos(), &none()).await.unwrap_err();
+    assert!(matches!(err, SourceError::RateLimited { .. }), "{err}");
+    // A 403 with no such wording still only stalls its repo.
+    let gh = Script::default();
+    gh.on("GET", "/issues?", status(403, &[]));
+    let c = github(&gh).changed(&repos(), &none()).await.unwrap();
+    assert!(!c.denied.is_empty());
+}

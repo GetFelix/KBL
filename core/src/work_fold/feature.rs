@@ -21,8 +21,8 @@ use crate::work::{
     MAX_OPEN_PER_AGENT, MAX_OPEN_UPSTREAM_PROPOSALS, MAX_PROPOSALS, MAX_PROPOSALS_PER_AGENT,
     MAX_PUBLISHED, MAX_RULING_TEXT, MAX_RULING_TITLE, MAX_RULINGS, MAX_THREAD_ENTRIES,
     MAX_THREAD_FINDINGS, MAX_THREAD_FINDINGS_PER_ATTEMPT, MAX_THREAD_TEXT, MAX_TITLE,
-    MAX_UPSTREAM_NAME, MAX_UPSTREAM_PROPOSALS_PER_MARKER, MAX_UPSTREAM_URL, Source, SourceChange,
-    Target, ThreadKind, WorkKind, WorkLogged, WorkRecord,
+    MAX_UPSTREAM_NAME, MAX_UPSTREAM_PROPOSALS_PER_MARKER, MAX_UPSTREAM_URL, MAX_WRITEBACK_RETRIES,
+    Source, SourceChange, Target, ThreadKind, WorkKind, WorkLogged, WorkRecord,
 };
 
 /// A feature as its records left it.
@@ -46,6 +46,10 @@ pub struct Feature {
     /// Proposal `p` is at index `p - 1`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proposals: Vec<RulingProposal>,
+    /// One per ruling committed on a feature with an upstream issue, in ruling
+    /// order. Nothing reads it for the light, so a stuck one holds nothing back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writebacks: Vec<WriteBack>,
     /// The ruling set's version: the offset of the last record that changed
     /// it, which is the feature's creation until the first ruling.
     pub version: u64,
@@ -89,6 +93,32 @@ pub struct ThreadNote {
     /// The offset of the `thread_resolved` that resolved it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved: Option<u64>,
+}
+
+/// The comment that tells a feature's upstream issue about a committed ruling.
+/// The fold queues it with the commit and ingest's records settle it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteBack {
+    pub ruling: u32,
+    pub state: WriteBackState,
+    /// Times a person put it back in the queue after a failure.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub retries: u8,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum WriteBackState {
+    /// Waiting for ingest.
+    Queued,
+    /// Posted, or found already there, at `url`. Final.
+    Posted { url: String, at: u64 },
+    /// Ingest gave up, for `why`. A person can retry.
+    Failed { why: String, at: u64 },
 }
 
 /// A committed ruling. Kept inline because every claim under the feature carries it.
@@ -527,10 +557,15 @@ impl State {
             WorkRecord::RulingProposed { .. }
                 | WorkRecord::SpecFetched { .. }
                 | WorkRecord::ProposalSourceChanged { .. }
+                | WorkRecord::WritebackPosted { .. }
+                | WorkRecord::WritebackFailed { .. }
         );
         let only_ingest = matches!(
             &rec.record,
-            WorkRecord::SpecFetched { .. } | WorkRecord::ProposalSourceChanged { .. }
+            WorkRecord::SpecFetched { .. }
+                | WorkRecord::ProposalSourceChanged { .. }
+                | WorkRecord::WritebackPosted { .. }
+                | WorkRecord::WritebackFailed { .. }
         );
         let allowed = match rec.actor {
             Actor::Person => !only_ingest,
@@ -597,6 +632,7 @@ impl State {
                     thread: Vec::new(),
                     rulings: Vec::new(),
                     proposals: Vec::new(),
+                    writebacks: Vec::new(),
                     version: offset,
                     closed: None,
                 },
@@ -831,6 +867,14 @@ impl State {
                     from_proposal: *from_proposal,
                 });
                 f.version = offset;
+                // Only a feature with an upstream issue has anyone to tell.
+                if f.upstream.is_some() {
+                    f.writebacks.push(WriteBack {
+                        ruling: *n,
+                        state: WriteBackState::Queued,
+                        retries: 0,
+                    });
+                }
                 // With no spec linked there is nothing to edit; the person writes
                 // it in and publishes with `covers`.
                 if let Some(link) = link {
@@ -965,6 +1009,52 @@ impl State {
                     return Err(Reject::NoChange);
                 }
                 self.feature_mut(id)?.proposals[i].source_change = next;
+            }
+            WorkRecord::WritebackPosted { ruling, url, .. } => {
+                let i = writeback(f, *ruling)?;
+                if url.is_empty() {
+                    return Err(Reject::MissingField);
+                }
+                if url.len() > MAX_UPSTREAM_URL {
+                    return Err(Reject::TooLong);
+                }
+                if !url.starts_with("https://") && !url.starts_with("http://") {
+                    return Err(Reject::BadSpec);
+                }
+                // Posted is final. A second worker that also posted, or found
+                // the first one's comment, changes nothing.
+                if matches!(f.writebacks[i].state, WriteBackState::Posted { .. }) {
+                    return Err(Reject::Duplicate);
+                }
+                self.feature_mut(id)?.writebacks[i].state = WriteBackState::Posted {
+                    url: url.clone(),
+                    at: offset,
+                };
+            }
+            WorkRecord::WritebackFailed { ruling, why, .. } => {
+                let i = writeback(f, *ruling)?;
+                check_reason(why)?;
+                // A failure after the comment landed, or a second failure,
+                // adds nothing.
+                if f.writebacks[i].state != WriteBackState::Queued {
+                    return Err(Reject::NoChange);
+                }
+                self.feature_mut(id)?.writebacks[i].state = WriteBackState::Failed {
+                    why: why.clone(),
+                    at: offset,
+                };
+            }
+            WorkRecord::WritebackRetried { ruling, .. } => {
+                let i = writeback(f, *ruling)?;
+                if !matches!(f.writebacks[i].state, WriteBackState::Failed { .. }) {
+                    return Err(Reject::NoChange);
+                }
+                if f.writebacks[i].retries >= MAX_WRITEBACK_RETRIES {
+                    return Err(Reject::LimitReached);
+                }
+                let w = &mut self.feature_mut(id)?.writebacks[i];
+                w.retries += 1;
+                w.state = WriteBackState::Queued;
             }
             WorkRecord::ProposalAccepted { p, ruling, .. } => {
                 let i = open_proposal(f, *p)?;
@@ -1199,6 +1289,14 @@ fn open_proposal(f: &Feature, p: u32) -> Result<usize, Reject> {
         return Err(Reject::ProposalClosed);
     }
     Ok(i)
+}
+
+/// The write-back queued for ruling `n`.
+fn writeback(f: &Feature, n: u32) -> Result<usize, Reject> {
+    f.writebacks
+        .iter()
+        .position(|w| w.ruling == n)
+        .ok_or(Reject::UnknownEntry)
 }
 
 fn check_text(text: &str, max: usize) -> Result<(), Reject> {

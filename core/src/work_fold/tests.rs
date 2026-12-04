@@ -3223,6 +3223,7 @@ mod update_branch;
 mod upstream;
 mod waits;
 mod workers;
+mod writeback;
 
 /// The tracker refuses such a replacement before it is logged, but a log that holds
 /// one must keep folding as it always has.

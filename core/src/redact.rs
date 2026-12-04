@@ -1193,8 +1193,11 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::FeatureClosed { reason, .. }
         | WorkRecord::FeatureReopened { reason, .. } => redact_in(reason),
         WorkRecord::ItemMarkedStale { why, .. } => redact_in(why),
+        WorkRecord::WritebackFailed { why, .. } => redact_in(why),
         WorkRecord::RulingsSeen { .. }
         | WorkRecord::FeatureBudgetRaised { .. }
+        | WorkRecord::WritebackPosted { .. }
+        | WorkRecord::WritebackRetried { .. }
         | WorkRecord::SpecFetched { .. }
         | WorkRecord::ProposalSourceChanged { .. } => {}
         WorkRecord::RulesSet { text, checks, .. } => {

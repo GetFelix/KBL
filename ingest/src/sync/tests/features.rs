@@ -15,7 +15,7 @@ const SHA2: &str = "8d2f0b5c3e4a516273849506b7c8d9e0f1a2b3c4";
 const THREAD: &str = "/repos/GetFelix/felix/issues/9/comments?";
 const SPEC: &str = "/contents/docs/spec.md?ref=";
 
-fn id(s: &str) -> ItemId {
+pub(super) fn id(s: &str) -> ItemId {
     ItemId::new(s).unwrap()
 }
 
@@ -24,7 +24,7 @@ fn digest(body: &str) -> String {
 }
 
 /// A rig with an empty issue listing and format 30.
-fn featured_rig() -> Rig {
+pub(super) fn featured_rig() -> Rig {
     let rig = rig();
     rig.list(vec![]);
     rig.tracker
@@ -32,7 +32,7 @@ fn featured_rig() -> Rig {
     rig
 }
 
-fn feature(rig: &Rig, item: &str, repo: &str, source: &str, upstream: Option<&str>) {
+pub(super) fn feature(rig: &Rig, item: &str, repo: &str, source: &str, upstream: Option<&str>) {
     rig.tracker.person(WorkRecord::FeatureCreated {
         item: id(item),
         title: "Retention windows".into(),
@@ -46,7 +46,7 @@ fn feature(rig: &Rig, item: &str, repo: &str, source: &str, upstream: Option<&st
 }
 
 /// Feature `f1` of the rig's repo, seeded by issue 9.
-fn f1(rig: &Rig) {
+pub(super) fn f1(rig: &Rig) {
     feature(
         rig,
         "f1",
@@ -73,7 +73,7 @@ fn link(rig: &Rig, item: &str, repo: &str, path: &str) {
     });
 }
 
-fn comment(id: u64, author: &str, body: &str, rockets: u64) -> Value {
+pub(super) fn comment(id: u64, author: &str, body: &str, rockets: u64) -> Value {
     let mut c = fixture("comment");
     c["id"] = json!(id);
     c["issue_url"] = json!("https://api.github.com/repos/GetFelix/felix/issues/9");
@@ -87,7 +87,7 @@ fn comment(id: u64, author: &str, body: &str, rockets: u64) -> Value {
 }
 
 /// Everyone who reacted is `ana`, who may write.
-fn thread(rig: &Rig, comments: Vec<Value>) {
+pub(super) fn thread(rig: &Rig, comments: Vec<Value>) {
     rig.gh.on("GET", THREAD, ok(Value::Array(comments.clone())));
     for c in comments {
         let id = c["id"].as_u64().unwrap();
@@ -113,7 +113,7 @@ fn raw(text: &str) -> Res {
     res
 }
 
-fn proposals(rig: &Rig, item: &str) -> Vec<kbl_core::work_fold::RulingProposal> {
+pub(super) fn proposals(rig: &Rig, item: &str) -> Vec<kbl_core::work_fold::RulingProposal> {
     rig.tracker.state().features[&id(item)].proposals.clone()
 }
 

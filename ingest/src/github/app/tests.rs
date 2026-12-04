@@ -110,7 +110,11 @@ async fn serve(fake: Arc<Fake>) -> String {
         };
         (code, axum::Json(json!({ "ok": !refused })))
     }
+    async fn whoami() -> axum::Json<Value> {
+        axum::Json(json!({ "slug": "kbl-app", "id": 4242 }))
+    }
     let app = Router::new()
+        .route("/app", get(whoami))
         .route("/app/installations/{id}/access_tokens", post(mint))
         .route("/repos/{owner}/{repo}/installation", get(discover))
         .route("/orgs/{org}/installation", get(discover))
@@ -487,4 +491,13 @@ async fn a_clock_far_ahead_does_not_mint_on_every_call() {
     rig.at(START + 7200 + 61);
     auth.token().await.unwrap();
     assert_eq!(rig.mints(), 2);
+}
+
+#[tokio::test]
+async fn the_app_names_its_bot_login_from_its_slug() {
+    let rig = Rig::new("login").await;
+    let auth = rig.auth(Installation::Id(77));
+    assert_eq!(auth.bot_login().await.unwrap(), "kbl-app[bot]");
+    // It asks as the App, so no installation token is minted for it.
+    assert_eq!(rig.mints(), 0);
 }

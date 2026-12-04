@@ -77,6 +77,14 @@ pub(crate) struct Tracked {
     pub(crate) green_on: Option<(String, String, String)>,
 }
 
+/// How often a decision comment failed and how many polls to leave it alone
+/// before the next try.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DecisionTries {
+    pub(crate) tries: u8,
+    pub(crate) wait: u32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct State {
     /// Where each repo's polling resumes, so a repo that cannot be read
@@ -114,6 +122,10 @@ pub(crate) struct State {
     /// it and wraps. Missing starts at the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) features_after: Option<String>,
+    /// Failed tries at a ruling's comment on a feature's issue, by
+    /// `<feature>/<ruling>`, until it is posted or given up on.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) decisions: BTreeMap<String, DecisionTries>,
     /// Merged roots a link waits on, by upstream id, until one ships.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) awaiting: BTreeMap<String, Awaiting>,

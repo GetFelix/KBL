@@ -106,6 +106,10 @@ pub(crate) enum FeatureAct {
     Close {
         reason: String,
     },
+    /// Puts a failed write-back comment back in ingest's queue.
+    RetryWriteback {
+        ruling: u32,
+    },
     Reopen {
         reason: String,
     },
@@ -181,7 +185,10 @@ fn allowed(
         FeatureAct::Thread { .. } | FeatureAct::Propose { .. } => {
             (role >= Role::Reviewer, "reviewer_required")
         }
-        FeatureAct::Close { .. } | FeatureAct::Reopen { .. } | FeatureAct::Budget { .. } => (
+        FeatureAct::Close { .. }
+        | FeatureAct::Reopen { .. }
+        | FeatureAct::Budget { .. }
+        | FeatureAct::RetryWriteback { .. } => (
             role >= Role::Admin || f.owner == *person,
             "owner_or_admin_required",
         ),
@@ -335,6 +342,10 @@ fn records_for(
         FeatureAct::Close { reason } => {
             (vec![WorkRecord::FeatureClosed { item, reason }], json!({}))
         }
+        FeatureAct::RetryWriteback { ruling } => (
+            vec![WorkRecord::WritebackRetried { item, ruling }],
+            json!({ "ruling": ruling }),
+        ),
         FeatureAct::Reopen { reason } => (
             vec![WorkRecord::FeatureReopened { item, reason }],
             json!({}),

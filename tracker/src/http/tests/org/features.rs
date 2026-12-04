@@ -21,6 +21,9 @@ fn feature_records() -> Vec<Value> {
         json!({"kind": "ruling_proposed", "item": F, "p": 1, "title": "P1", "text": "p"}),
         json!({"kind": "spec_fetched", "item": F, "commit": commit, "digest": "b-mXcCjMmOz5XV1OgkeNqCWs1zAHbofvCWyf4lneUlhRc"}),
         json!({"kind": "proposal_source_changed", "item": F, "p": 1, "change": {"state": "removed"}}),
+        json!({"kind": "writeback_posted", "item": F, "ruling": 1, "url": "https://github.com/o/r/issues/1#issuecomment-1"}),
+        json!({"kind": "writeback_failed", "item": F, "ruling": 1, "why": "x"}),
+        json!({"kind": "writeback_retried", "item": F, "ruling": 1}),
         json!({"kind": "proposal_accepted", "item": F, "p": 1, "ruling": 2}),
         json!({"kind": "proposal_rejected", "item": F, "p": 1, "reason": "no"}),
         json!({"kind": "feature_closed", "item": F, "reason": "done"}),
@@ -844,6 +847,8 @@ async fn the_records_route_cannot_write_what_only_ingest_writes() {
         upstream_proposal(&f),
         json!({"kind": "spec_fetched", "item": f, "commit": "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3", "digest": "b-mXcCjMmOz5XV1OgkeNqCWs1zAHbofvCWyf4lneUlhRc"}),
         json!({"kind": "proposal_source_changed", "item": f, "p": 1, "change": {"state": "removed"}}),
+        json!({"kind": "writeback_posted", "item": f, "ruling": 1, "url": "https://github.com/o/r/issues/1#issuecomment-1"}),
+        json!({"kind": "writeback_failed", "item": f, "ruling": 1, "why": "forged"}),
     ];
     for record in records {
         let (status, body) = post(&o.app, "tok-ops", &record).await;

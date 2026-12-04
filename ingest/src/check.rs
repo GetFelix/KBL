@@ -212,8 +212,13 @@ pub(crate) async fn report_of(cfg: &Config, budget: &Arc<Budget>, mut report: Re
                 // As the worker does, so its own issues are recognised.
                 if let Some(login) = github.login().await {
                     github.add_own(login);
+                } else if g.own_logins.is_empty()
+                    && let Some(login) = crate::app_login(g, &budget).await
+                {
+                    github.add_own(login);
                 }
                 github_findings(&cfg, g, &github, &mut report.findings).await;
+                writeback_finding(&cfg, &github, tracker.as_ref(), &mut report.findings).await;
                 dry_run(&cfg, &github, tracker.as_ref(), &mut report).await;
                 let f = budget_finding(&cfg, &github, tracker.as_ref(), &budget).await;
                 report.findings.push(f);
@@ -561,6 +566,57 @@ fn secret_file(scope: &str, key: &str, path: &Path) -> Finding {
     }
 }
 
+/// Features listed per request, and requests, when looking for one that
+/// write-back would comment on.
+const WRITEBACK_PAGE: usize = 50;
+const WRITEBACK_PAGES: usize = 20;
+
+/// Write-back posts to a feature's upstream issue and recognises its own
+/// comment by login. With no login known it refuses every post, so a served
+/// feature with an upstream issue is an error, not a hope.
+pub(crate) async fn writeback_finding<S: Source, T: Tracker>(
+    cfg: &Config,
+    source: &S,
+    tracker: Option<&T>,
+    out: &mut Vec<Finding>,
+) {
+    let Some(tracker) = tracker else { return };
+    if !source.own_logins().is_empty() {
+        return;
+    }
+    let repos = cfg.repos();
+    let mut after: Option<String> = None;
+    for _ in 0..WRITEBACK_PAGES {
+        let query = crate::tracker_api::FeatureQuery {
+            source: source.name(),
+            repos: &repos,
+            after: after.as_deref(),
+            limit: WRITEBACK_PAGE,
+        };
+        let Ok(page) = tracker.features(&query).await else {
+            return;
+        };
+        if let Some(f) = page
+            .iter()
+            .find(|f| f.upstream.is_some() && repos.contains(&f.repo))
+        {
+            out.push(Finding::new(
+                Level::Error,
+                "github",
+                format!(
+                    "feature {} has an upstream issue and write-back would comment on it, but the credential's own login is unknown, so every comment is refused. Set own_logins to the App's bot login, such as kbl[bot]",
+                    f.item
+                ),
+            ));
+            return;
+        }
+        match page.last() {
+            Some(last) if page.len() >= WRITEBACK_PAGE => after = Some(last.item.to_string()),
+            _ => return,
+        }
+    }
+}
+
 /// Which repository rights a GitHub rule needs, and what the credential has.
 pub(crate) async fn github_findings<T: Transport>(
     cfg: &Config,
@@ -590,11 +646,20 @@ pub(crate) async fn github_findings<T: Transport>(
                 "github",
                 "the credential is accepted; it has no user, as an App installation token has none",
             ));
-            if gh.own_logins.is_empty() {
+            if gh.own_logins.is_empty() && !github.own_logins().is_empty() {
+                out.push(Finding::new(
+                    Level::Ok,
+                    "github",
+                    format!(
+                        "own_logins is empty; the App's login {} is used",
+                        github.own_logins().join(", ")
+                    ),
+                ));
+            } else if gh.own_logins.is_empty() {
                 out.push(Finding::new(
                     Level::Warn,
                     "github",
-                    "own_logins is empty: list the App's bot login, such as kbl[bot], or ingest imports its own comments back",
+                    "own_logins is empty and GitHub did not name the App: list its bot login, such as kbl[bot], or ingest imports its own comments back",
                 ));
             }
         }

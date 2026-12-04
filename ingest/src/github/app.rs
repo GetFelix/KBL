@@ -157,6 +157,25 @@ impl AppAuth {
         }
     }
 
+    /// The login this App's comments carry, `<slug>[bot]`, which GitHub gives
+    /// only to the App's own JWT, not to an installation token.
+    pub(crate) async fn bot_login(&self) -> Result<String> {
+        let jwt = self.jwt((self.clock)())?;
+        let (status, body) = self.call("GET", &format!("{}/app", self.api), &jwt).await?;
+        if status != 200 {
+            bail!(
+                "GitHub would not name App {} ({status}): {}",
+                self.app_id,
+                message(&body)
+            );
+        }
+        let slug = body["slug"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("GitHub's App answer has no slug"))?;
+        Ok(format!("{slug}[bot]"))
+    }
+
     async fn mint(&self, now: u64) -> Result<Cached> {
         let jwt = self.jwt(now)?;
         // A looked-up installation id goes stale when the App is uninstalled

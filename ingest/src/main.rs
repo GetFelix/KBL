@@ -319,11 +319,34 @@ async fn github_source(
         ),
         gh.own_logins.clone(),
     );
-    // A user token names itself; an App installation token cannot, so the config lists its bot login.
+    // A user token names itself; an App installation token cannot, so the App
+    // names its bot login, unless the config already lists one.
     if let Some(login) = lease::identity(github.login()).await {
+        github.add_own(login);
+    } else if gh.own_logins.is_empty()
+        && let Some(login) = app_login(gh, budget).await
+    {
         github.add_own(login);
     }
     Ok(github)
+}
+
+/// The bot login of the configured GitHub App, `<slug>[bot]`, if it can be read.
+pub(crate) async fn app_login(
+    gh: &config::GithubConfig,
+    budget: &Arc<budget::Budget>,
+) -> Option<String> {
+    let app = gh.app.as_ref()?;
+    let auth = AppAuth::new(app, &gh.api, app::system_clock(), app::stderr_log())
+        .ok()?
+        .with_budget(budget.clone());
+    match auth.bot_login().await {
+        Ok(login) => Some(login),
+        Err(e) => {
+            eprintln!("kbl-ingest: could not read the App's login: {e:#}");
+            None
+        }
+    }
 }
 
 pub(crate) fn jira_auth(j: &config::JiraConfig) -> jira::transport::Auth {

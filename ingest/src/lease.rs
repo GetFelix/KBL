@@ -20,8 +20,8 @@ use tokio::time::Instant;
 
 use crate::github::{Req, Res, Transport};
 use crate::source::{
-    Changes, Comment, Cursor, Fetched, IssueRef, Links, PullRequest, Releases, Source, SourceError,
-    WriteBack,
+    Changes, Comment, Cursor, Decided, Fetched, IssueRef, Links, PullRequest, Releases, Source,
+    SourceError, WriteBack,
 };
 
 const FENCE: Duration = Duration::from_millis(FENCE_MS);
@@ -811,6 +811,22 @@ impl<S: Source> Source for Fenced<S> {
         scoped(
             vec![written_repo(what).to_owned()],
             self.inner.write_back(what),
+        )
+        .await
+    }
+
+    async fn post_decision(
+        &self,
+        issue: &IssueRef,
+        body: &str,
+        mark: &str,
+    ) -> Result<Decided, SourceError> {
+        // A write like any other: only into a repo this worker leases, checked
+        // here and by the gate right before the request.
+        self.lessee.check(Some(&issue.repo))?;
+        scoped(
+            vec![issue.repo.to_owned()],
+            self.inner.post_decision(issue, body, mark),
         )
         .await
     }

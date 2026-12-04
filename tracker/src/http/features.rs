@@ -382,6 +382,23 @@ pub(super) async fn close<B: Broker>(
     act(&call, &headers, rk, b.feature, close).await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RetryBody {
+    feature: ItemId,
+    ruling: u32,
+}
+
+/// Puts a failed write-back comment back in the queue. Owner or admin.
+pub(super) async fn retry_writeback<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<RetryBody>,
+) -> Response {
+    let retry = FeatureAct::RetryWriteback { ruling: b.ruling };
+    act(&call, &headers, rk, b.feature, retry).await
+}
+
 pub(super) async fn reopen<B: Broker>(
     call: Call<B>,
     headers: HeaderMap,

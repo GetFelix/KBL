@@ -42,3 +42,9 @@
 {"v":30,"at_ms":1400,"by":"ingest-gh","actor":"tracker","kind":"proposal_source_changed","item":"f1","p":4,"change":{"state":"edited","digest":"b-pJoMszVF4garSNH6tNyyyhzQNrKMxF4uoaKh-TCbi6k"}}
 {"v":30,"at_ms":1410,"by":"ingest-gh","actor":"tracker","kind":"ruling_committed","item":"f1","n":6,"title":"Ingest rules","text":"Ingest cannot commit.","expected_version":17}
 {"v":30,"at_ms":1420,"by":"ana","actor":"person","kind":"ruling_proposed","item":"f1","p":5,"title":"Posing as upstream","text":"A person cannot write an upstream source.","source":{"kind":"upstream","source":"github","repo":"GetFelix/felix","issue":"GetFelix/felix#1200","comment":"9001","author":"lee","url":"https://github.com/GetFelix/felix/issues/1200#issuecomment-9001","digest":"b--5Y2sBD3SloQWQrKS9k1yFra7fWaIKM-JKuXBlOGerI","marked_by":"ana"}}
+{"v":30,"at_ms":1430,"by":"ingest-gh","actor":"tracker","kind":"writeback_posted","item":"f1","ruling":1,"url":"https://github.com/GetFelix/felix/issues/1200#issuecomment-9100"}
+{"v":30,"at_ms":1440,"by":"ana","actor":"person","kind":"writeback_posted","item":"f1","ruling":2,"url":"https://github.com/GetFelix/felix/issues/1200#issuecomment-9101"}
+{"v":30,"at_ms":1450,"by":"ingest-gh","actor":"tracker","kind":"writeback_failed","item":"f1","ruling":2,"why":"GitHub answered 403 when GetFelix/felix#1200 was commented on"}
+{"v":30,"at_ms":1460,"by":"ana","actor":"person","kind":"writeback_retried","item":"f1","ruling":2}
+{"v":30,"at_ms":1470,"by":"ingest-gh","actor":"tracker","kind":"writeback_retried","item":"f1","ruling":2}
+{"v":30,"at_ms":1480,"by":"ingest-gh","actor":"tracker","kind":"writeback_posted","item":"f1","ruling":1,"url":"https://github.com/GetFelix/felix/issues/1200#issuecomment-9102"}

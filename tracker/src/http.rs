@@ -291,6 +291,10 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/features/close", post(features::close::<B>))
         .route("/v1/work/features/reopen", post(features::reopen::<B>))
         .route(
+            "/v1/work/features/rulings/writeback/retry",
+            post(features::retry_writeback::<B>),
+        )
+        .route(
             "/v1/work/proposals/undo-admission",
             post(undo_admission::<B>),
         )
@@ -1408,6 +1412,9 @@ fn feature_record(record: &WorkRecord) -> bool {
             | WorkRecord::RulingProposed { .. }
             | WorkRecord::SpecFetched { .. }
             | WorkRecord::ProposalSourceChanged { .. }
+            | WorkRecord::WritebackPosted { .. }
+            | WorkRecord::WritebackFailed { .. }
+            | WorkRecord::WritebackRetried { .. }
             | WorkRecord::ProposalAccepted { .. }
             | WorkRecord::ProposalRejected { .. }
             | WorkRecord::FeatureClosed { .. }

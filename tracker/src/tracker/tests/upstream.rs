@@ -576,3 +576,145 @@ async fn a_spec_copy_is_stored_only_while_a_published_commit_waits_for_one() {
     let e = t.ingest_spec_put("other bytes").await;
     assert_eq!(refusal(e), "not_wanted");
 }
+
+fn commit_ruling(f: &ItemId, version: u64) -> FeatureAct {
+    let _ = f;
+    FeatureAct::Commit {
+        title: "Keep windows per stream".into(),
+        text: "Each stream has its own window.".into(),
+        expected_version: version,
+        supersedes: None,
+        from_proposal: None,
+        affects: vec![],
+    }
+}
+
+async fn decider_commit(t: &Tracker<Fake>, f: &ItemId) {
+    let v = t.feature_get(f).await.unwrap()["version"].as_u64().unwrap();
+    t.feature_act(key("gab"), Role::Admin, None, f, commit_ruling(f, v))
+        .await
+        .unwrap();
+}
+
+fn posted(f: &ItemId, ruling: u32) -> WorkRecord {
+    WorkRecord::WritebackPosted {
+        item: f.clone(),
+        ruling,
+        url: "https://github.com/o/r/issues/9#issuecomment-1".into(),
+    }
+}
+
+#[tokio::test]
+async fn the_listing_offers_a_committed_ruling_once_until_it_is_settled() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    let want = FeatureWant::default();
+    let none = t
+        .ingest_features(Some("github"), None, &want)
+        .await
+        .unwrap();
+    assert_eq!(none["features"][0]["writebacks"], json!([]));
+    decider_commit(&t, &f).await;
+    let q = t
+        .ingest_features(Some("github"), None, &want)
+        .await
+        .unwrap();
+    let w = &q["features"][0]["writebacks"][0];
+    assert_eq!(
+        (
+            w["ruling"].clone(),
+            w["text"].clone(),
+            w["committer"].clone()
+        ),
+        (
+            json!(1),
+            json!("Each stream has its own window."),
+            json!("gab")
+        )
+    );
+    t.ingest_record(key("ingest-gh"), posted(&f, 1))
+        .await
+        .unwrap();
+    let after = t
+        .ingest_features(Some("github"), None, &want)
+        .await
+        .unwrap();
+    assert_eq!(after["features"][0]["writebacks"], json!([]));
+}
+
+#[tokio::test]
+async fn ingest_settles_a_write_back_but_never_retries_one_and_a_tied_worker_stays_in_its_source() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    decider_commit(&t, &f).await;
+    let retry = WorkRecord::WritebackRetried {
+        item: f.clone(),
+        ruling: 1,
+    };
+    let e = t.ingest_record(key("ingest-gh"), retry).await;
+    assert_eq!(refusal(e), "not_allowed");
+    let e = t
+        .ingest_record_in(key("ingest-jira"), Some("jira"), posted(&f, 1))
+        .await;
+    assert_eq!(refusal(e), "wrong_source");
+    let closed = BTreeSet::from(["github:o/r".to_owned()]);
+    let e = t
+        .ingest_record_checked(
+            key("ingest-gh"),
+            Some("github"),
+            posted(&f, 1),
+            Some(&closed),
+        )
+        .await;
+    assert_eq!(refusal(e), "source_closed");
+    // A failure reason is cut of secret shapes like any ingest text.
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    let failed = WorkRecord::WritebackFailed {
+        item: f.clone(),
+        ruling: 1,
+        why: format!("GitHub said {token}"),
+    };
+    t.ingest_record(key("ingest-gh"), failed).await.unwrap();
+    let kept = fake
+        .log()
+        .into_iter()
+        .find_map(|l| match l.record {
+            WorkRecord::WritebackFailed { why, .. } => Some(why),
+            _ => None,
+        })
+        .unwrap();
+    assert!(!kept.contains(&token), "{kept}");
+}
+
+#[tokio::test]
+async fn only_the_owner_or_an_admin_puts_a_failed_write_back_back() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    decider_commit(&t, &f).await;
+    let failed = WorkRecord::WritebackFailed {
+        item: f.clone(),
+        ruling: 1,
+        why: "GitHub answered 403".into(),
+    };
+    t.ingest_record(key("ingest-gh"), failed).await.unwrap();
+    let retry = || FeatureAct::RetryWriteback { ruling: 1 };
+    let e = t
+        .feature_act(key("lee"), Role::Reviewer, None, &f, retry())
+        .await;
+    assert!(format!("{}", e.unwrap_err()).contains("owner_or_admin_required"));
+    let queued = |v: &Value| v["features"][0]["writebacks"].as_array().unwrap().len();
+    let want = FeatureWant::default();
+    let listed = t
+        .ingest_features(Some("github"), None, &want)
+        .await
+        .unwrap();
+    assert_eq!(queued(&listed), 0);
+    t.feature_act(key("ana"), Role::Viewer, None, &f, retry())
+        .await
+        .unwrap();
+    let listed = t
+        .ingest_features(Some("github"), None, &want)
+        .await
+        .unwrap();
+    assert_eq!(queued(&listed), 1);
+}
