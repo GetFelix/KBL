@@ -117,8 +117,11 @@ from others.
 On a feature's upstream issue, ingest reads the first line of each comment for two commands. `/decide <proposal>
 <digest>` asks the tracker to commit a proposal and `/kbl-link <code>` proves which upstream login belongs to which
 KBL person. Ingest does not judge either: it relays the comment's id, author, times and whether it was edited, and
-the tracker decides. It relays at most 5 commands per feature and 20 per poll, and `/kbl-link` only from a login that
-has a code waiting. A tracker with no org log answers `needs_org_log`, and then `/decide` does nothing. Setup is in
+the tracker decides. It relays the author's numeric account id too, and drops a `/decide` from any account that is
+not mapped before it counts. It relays at most 5 commands per feature and 20 per poll, and `/kbl-link` only from a
+login that has a code waiting. After each read it saves how far it got (`commands_read`), so the next poll asks GitHub
+only for comments updated since. An org admin who vouches for an account must give its numeric id, which `gh api
+users/<login> --jq .id` prints; a login alone is refused. A tracker with no org log answers `needs_org_log`, and then `/decide` does nothing. Setup is in
 [the work tracker guide](work-tracker.md#running-the-ingest-worker).
 
 ## 3. Check it

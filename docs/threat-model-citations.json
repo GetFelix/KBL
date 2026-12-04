@@ -203,16 +203,19 @@
  ],
  "core/src/work_fold/decide.rs#State::decide_handled": [
   "let r = f.ruling(*ruling).ok_or(Reject::NotProven)?;",
-  "&& r.via.is_none();"
+  "&& r.via.is_none();",
+  "if window.limited >= MAX_LIMITED_NOTES {"
  ],
  "core/src/work_fold/decide.rs#State::decide_step": [
   "if rec.actor != Actor::Person {",
   "(Actor::Tracker, Some(comment)) => {",
   "return Err(Reject::NotProven);",
   "if rec.actor != Actor::Tracker {",
-  "if self.login_map(source, login).is_some() {"
+  "if self.login_map(source, *user_id).is_some() {"
  ],
  "core/src/work_fold/decide.rs#State::decide_verdict": [
+  "let mapped = self.login_map(&target.source, cmd.user_id);",
+  "if window.capped(mapped.is_none()) {",
   "if cmd.created_ms < m.at_ms {",
   "if !may(&m.person) {",
   "return refuse(DecideWhy::EditedCommand);",
@@ -220,7 +223,7 @@
   "if !Self::digest_names(&cmd.digest, &prop.title, &prop.text) {"
  ],
  "core/src/work_fold/decide.rs#State::prove_login": [
-  "if self.login_map(source, login).is_some() || edited {",
+  "if self.login_map(source, user_id).is_some() || edited {",
   "&& created_ms <= now_ms.saturating_add(MAX_SKEW_MS)"
  ],
  "core/src/work_fold/feature.rs#State::check_marks": [
@@ -1085,7 +1088,8 @@
   "digest: challenge_digest(&code),"
  ],
  "tracker/src/tracker/logins.rs#Tracker::login_remove": [
-  "if !admin && m.person != by {"
+  "if !admin && m.person != by {",
+  "let (Some(m), None) = (found.next(), found.next()) else {"
  ],
  "tracker/src/tracker/logins.rs#Tracker::logins_list": [
   ".filter(|c| c.person == *me)"

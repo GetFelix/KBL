@@ -334,13 +334,15 @@ never written into the spec cannot go unnoticed.
   Earlier comments are never edited or deleted. The link to the feature page is left out until the page exists,
   and the comment names the feature id.
 - **`/decide`.** A comment `/decide <proposal> <digest>` on a feature's upstream issue commits that proposal when it
-  comes from a login that maps to a person who may decide this feature now. Ingest only relays the comment's facts;
+  comes from an account that maps to a person who may decide this feature now. Ingest only relays the comment's facts;
   the tracker decides, and the fold re-checks what it can read back from the log.
-  - *Login mapping.* A person asks for a code (`POST /v1/work/logins`), which is logged only as a SHA-256, and posts
+  - *Login mapping.* A mapping is keyed by GitHub's numeric account id (`user.id`), never by the login, which can be
+    renamed and then taken by someone else. The login is kept only for display. A person asks for a code (`POST /v1/work/logins`), which is logged only as a SHA-256, and posts
     `/kbl-link <code>` from the upstream login on one of the feature's issues. The tracker verifies it and writes
-    `login_mapped` with the comment as proof. The person proof of the [Sources design](sources.md) is not built, so
-    this stands in for it. An org admin may vouch for a login with no proof. A mapping is revoked by `login_unmapped`,
-    by the mapped person or an org admin. A person cannot map another's login, and an upstream user cannot create one.
+    `login_mapped` with the comment as proof and the id of the comment's author. The person proof of the [Sources design](sources.md) is not built, so
+    this stands in for it. An org admin may vouch for an account with no proof, and must name its numeric id (`gh api users/<login> --jq .id`); a
+    login alone is refused. A mapping is revoked by `login_unmapped`,
+    by the mapped person or an org admin. A person cannot map another's account, and an upstream user cannot create a mapping.
   - *Authority.* The mapped person must be the feature's owner, an admin or hold a `decider` grant covering the repo,
     read from the org log when the command arrives. Removing the person or the grant stops their next `/decide`
     with nothing to clean up. Without an org log a command is refused, because a token file holds no grant.
@@ -351,9 +353,15 @@ never written into the spec cannot go unnoticed.
   - *Once.* The note a command leaves (`decide_handled`) holds the comment id, so a re-sync, a restart or a second
     worker finds it handled. A command on a decided proposal is a visible `already_decided`. A committed note is
     taken by the fold only when the ruling, the proposal and the mapping back it.
-  - *Bounds.* 5 logins per person, 500 per team, 3 pending codes per person, a code lives an hour. A feature keeps 200
-    notes, 10 per login and 20 for logins nobody mapped; ingest relays 5 commands per feature and 20 per poll.
-    A refusal records a fixed reason, the login and the person, never the comment's text.
+  - *Bounds.* 5 mappings per person, 500 per team, 3 pending codes per person, a code lives an hour. Only refused
+    notes count, and for a day: 10 per account, 200 per feature and 20 for accounts nobody mapped. A command over a cap
+    still gets a short `rate_limited` note (20 a day at most); a successful `/decide` never counts. A feature keeps
+    2000 notes in all. Ingest drops a command from an unmapped account before counting it or writing a note, relays
+    5 commands per feature and 20 per poll, and saves a per-feature watermark (`commands_read`) so the next read
+    starts at the comments updated since, which a listing capped at 2000 comments cannot hide. A refusal records a
+    fixed reason, the account and the person, never the comment's text.
+  - *The ruling and its note.* The accept and the ruling are written first as one batch. The note follows as a write of
+    its own, so a note the fold refuses (the mapping was removed after a lost reply) cannot undo or block the ruling.
   - *Write-back.* The ruling is committed through the accept path, so the write-back reuses the queue above.
   A `/decide` comment is never made into a proposal.
 

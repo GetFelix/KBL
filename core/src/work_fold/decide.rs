@@ -350,6 +350,7 @@ impl State {
 
     /// Who owns the challenge `code` for `login`, when it can still be
     /// proven by a comment written at `created_ms` and read at `now_ms`.
+    #[allow(clippy::too_many_arguments)]
     pub fn prove_login(
         &self,
         source: &str,

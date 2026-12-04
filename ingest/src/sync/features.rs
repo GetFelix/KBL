@@ -341,7 +341,7 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                 }
             }
         }
-        self.mark_commands_read(f, &thread, held).await
+        self.mark_commands_read(f, thread, held).await
     }
 
     /// Saves how far the thread was handled. Comments are listed by the time
