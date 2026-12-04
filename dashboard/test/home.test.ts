@@ -304,3 +304,20 @@ test('a record touching one feature rebuilds at most that feature\'s light, and 
   read();
   assert.equal(f.feature_builds(), 13, 'a read with no new record builds nothing');
 });
+
+test('Home lists a feature the tracker says the viewer may decide, though the log ties them to nothing', () => {
+  const rows = [feature('d', 'red', { owner: 'lee' }, { open_proposals: [1] }), feature('o', 'red', { owner: 'lee' }, { open_proposals: [1] })];
+  assert.deepEqual(featureLights(rows, 'ana').red, [], 'the fold alone knows no grant');
+  const got = featureLights(rows, 'ana', new Set(['d']));
+  assert.deepEqual(got.red.map((l) => [l.id, l.reasons]), [['d', ['1 open proposal']]]);
+  assert.deepEqual([...lightMap(rows, 'ana', new Set(['d'])).keys()], ['d']);
+  assert.deepEqual(lightChanges(new Map([['d', 'green' as const]]), rows, 'ana', new Set(['d'])), ['Feature d is now red']);
+});
+
+test('the tracker\'s answer is read as ids and a cut-off flag, and anything else is refused', async () => {
+  const { parseMine } = await import('../src/features.ts');
+  assert.deepEqual(parseMine({ features: ['a', 'b'], truncated: true }), { ids: ['a', 'b'], truncated: true });
+  assert.deepEqual(parseMine({ features: [] }), { ids: [], truncated: false });
+  assert.equal(parseMine({ features: [1] }), null);
+  assert.equal(parseMine(null), null);
+});

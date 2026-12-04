@@ -537,7 +537,7 @@ const ui = shell(
     mark: (id) => store.dispatch({ type: 'mark', id }),
     signIn: () => signInBox.open(),
     signOut,
-    features: { openFeature, openItem, signIn: () => signInBox.open(), send: featureSend, readTracker: featureRead },
+    features: { openFeature, openItem, signIn: () => signInBox.open(), send: featureSend, readTracker: featureRead, mine: featureCall.mine },
     confirm: confirmKind,
     setTier: (ids, tier) => write(ids, { kind: 'tier', tier }),
     acceptNow: (ids, tier) => write(ids, { kind: 'accept', tier }),

@@ -49,6 +49,8 @@ export interface FeatureHandlers {
   send: Send;
   /** The tracker's read of one feature: what the signed-in person may do, and the built items. A string is why it failed. */
   readTracker(feature: string): Promise<TrackerPage | string>;
+  /** The features this person owns, holds work under or may decide, for Home. A string is why it could not say. */
+  mine(): Promise<{ ids: string[]; truncated: boolean } | string>;
 }
 
 /** The address of a feature page, or of the list, keeping the page's own parameters such as the gateway. */

@@ -373,15 +373,15 @@ export interface FeatureLights {
   calm: number;
 }
 
-/** Whether the log ties `viewer` to the feature: its owner, or assigned unfinished work under it. */
-export const needsPerson = (f: FeatureRow, viewer: string): boolean => f.owner === viewer || (f.holders ?? []).includes(viewer);
+/** Whether `viewer` is tied to the feature: its owner, assigned unfinished work under it (both in the log), or in `tied`, the ids the tracker says they may decide. */
+export const needsPerson = (f: FeatureRow, viewer: string, tied: ReadonlySet<string> = new Set()): boolean => f.owner === viewer || (f.holders ?? []).includes(viewer) || tied.has(f.id);
 
 /**
  * The features that need `viewer`, from the fold's own rows. The light is the fold's; nothing here
  * recomputes it. Red ones are listed by title, the rest collapse into a count. A closed feature is not active.
  */
-export function featureLights(rows: readonly FeatureRow[], viewer: string): FeatureLights {
-  const mine = rows.filter((f) => !f.closed && f.light.light !== 'closed' && needsPerson(f, viewer));
+export function featureLights(rows: readonly FeatureRow[], viewer: string, tied: ReadonlySet<string> = new Set()): FeatureLights {
+  const mine = rows.filter((f) => !f.closed && f.light.light !== 'closed' && needsPerson(f, viewer, tied));
   const red = mine
     .filter((f) => f.light.light === 'red')
     .map((f): FeatureLine => {
@@ -397,10 +397,10 @@ export function featureLights(rows: readonly FeatureRow[], viewer: string): Feat
  * What to say when a light moved since `before` (feature id to light), for the viewer's own features only.
  * A feature seen for the first time is not a change.
  */
-export function lightChanges(before: ReadonlyMap<string, LightName>, rows: readonly FeatureRow[], viewer: string): string[] {
+export function lightChanges(before: ReadonlyMap<string, LightName>, rows: readonly FeatureRow[], viewer: string, tied: ReadonlySet<string> = new Set()): string[] {
   const out: string[] = [];
   for (const f of rows) {
-    if (f.closed || !needsPerson(f, viewer)) continue;
+    if (f.closed || !needsPerson(f, viewer, tied)) continue;
     const was = before.get(f.id);
     if (was !== undefined && was !== f.light.light) out.push(`${plain(f.title ?? f.id)} is now ${lightWord(f.light.light).toLowerCase()}`);
   }
@@ -408,6 +408,6 @@ export function lightChanges(before: ReadonlyMap<string, LightName>, rows: reado
 }
 
 /** The light of each of the viewer's open features, to compare the next render against. */
-export function lightMap(rows: readonly FeatureRow[], viewer: string): Map<string, LightName> {
-  return new Map(rows.filter((f) => !f.closed && needsPerson(f, viewer)).map((f) => [f.id, f.light.light]));
+export function lightMap(rows: readonly FeatureRow[], viewer: string, tied: ReadonlySet<string> = new Set()): Map<string, LightName> {
+  return new Map(rows.filter((f) => !f.closed && needsPerson(f, viewer, tied)).map((f) => [f.id, f.light.light]));
 }

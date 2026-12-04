@@ -252,6 +252,7 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/proposals/reject", post(reject::<B>))
         .route("/v1/work/features", post(features::create::<B>))
         .route("/v1/work/features/get", post(features::get::<B>))
+        .route("/v1/work/features/mine", post(features::mine::<B>))
         .route("/v1/work/features/owner", post(features::owner::<B>))
         .route(
             "/v1/work/features/spec/link",

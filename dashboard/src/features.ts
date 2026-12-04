@@ -511,6 +511,16 @@ const PATH = '/v1/work/features';
 
 export const featureGet = (feature: string): Request => ({ path: `${PATH}/get`, body: { feature } });
 
+/** The open features the caller owns, holds work under or may decide, as the tracker answers. */
+export const featureMine = (): Request => ({ path: `${PATH}/mine`, body: {} });
+
+/** The ids and whether the tracker cut the list short, or null for an answer this build does not read. */
+export function parseMine(body: unknown): { ids: string[]; truncated: boolean } | null {
+  const b = body as { features?: unknown; truncated?: unknown } | null;
+  if (!b || !Array.isArray(b.features) || !b.features.every((x) => typeof x === 'string')) return null;
+  return { ids: b.features as string[], truncated: b.truncated === true };
+}
+
 export function commitRequest(feature: string, a: { title: string; text: string; version: number; affects: string[]; fromProposal?: number | null }): Request {
   const body: Record<string, unknown> = { feature, title: a.title.trim(), text: a.text.trim(), expected_version: a.version };
   if (a.affects.length) body.affects = a.affects;

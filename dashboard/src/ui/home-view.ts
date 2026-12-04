@@ -20,7 +20,11 @@ import { featureHref } from './features-view.ts';
 export interface HomeHandlers extends InboxHandlers {
   open(id: string): void;
   /** What a feature light's link opens. */
-  features: { openFeature(id: string): void };
+  features: {
+    openFeature(id: string): void;
+    /** The ids the tracker says this person owns, holds work under or may decide; a string is why it could not say. */
+    mine(): Promise<{ ids: string[]; truncated: boolean } | string>;
+  };
   openView(search: string): void;
   /** Stops each named worker in turn; resolves to why one was refused, or null once all stopped. */
   stop(workers: string[]): Promise<string | null>;
@@ -201,6 +205,18 @@ export function homeView(on: HomeHandlers, announce: (text: string) => void = ()
   lights.hidden = true;
   let lightsKey = '';
   let lightsSeen: { viewer: string; lights: Map<string, LightName> } | null = null;
+  // What the tracker says the viewer may decide. The log cannot say: grants live in the org log.
+  let tied: { key: string; ids: ReadonlySet<string>; truncated: boolean; problem: string } = { key: '', ids: new Set(), truncated: false, problem: '' };
+  let stampOf: { rows: unknown; stamp: string } | null = null;
+  const fetchTied = async (key: string) => {
+    tied = { key, ids: tied.ids, truncated: false, problem: '' };
+    const got = await on.features.mine();
+    // The viewer or the features moved on while the tracker answered; the newer fetch owns the state.
+    if (tied.key !== key) return;
+    tied = typeof got === 'string' ? { key, ids: new Set(), truncated: false, problem: got } : { key, ids: new Set(got.ids), truncated: got.truncated, problem: '' };
+    lightsKey = '';
+    if (latest) render(latest);
+  };
 
   el.append(since, alerts, flow, lights, h('div', { class: 'home-grid' }, queue, fleetBox), system, h('div', { class: 'home-charts' }, aging, cfd));
 
@@ -537,13 +553,17 @@ export function homeView(on: HomeHandlers, announce: (text: string) => void = ()
       lightsKey = '';
       return;
     }
+    // Asked once the section shows, and again when another person's record moves an owner, a close or the set of features.
+    if (stampOf?.rows !== rows) stampOf = { rows, stamp: rows.map((f) => `${f.id}|${f.owner}|${f.closed ? 'c' : 'o'}`).join(',') };
+    const want = `${viewer}|${stampOf.stamp}`;
+    if (tied.key !== want) void fetchTied(want);
     // A light that moved since the last render is said once, politely. The first render says nothing.
-    const mine = lightMap(rows, viewer);
-    if (lightsSeen?.viewer === viewer) for (const text of lightChanges(lightsSeen.lights, rows, viewer)) announce(text);
+    const mine = lightMap(rows, viewer, tied.ids);
+    if (lightsSeen?.viewer === viewer) for (const text of lightChanges(lightsSeen.lights, rows, viewer, tied.ids)) announce(text);
     lightsSeen = { viewer, lights: mine };
-    const { red, calm } = featureLights(rows, viewer);
+    const { red, calm } = featureLights(rows, viewer, tied.ids);
     lights.hidden = mine.size === 0;
-    const key = JSON.stringify([red, calm, location.search]);
+    const key = JSON.stringify([red, calm, tied.truncated, tied.problem, location.search]);
     if (key === lightsKey) return;
     lightsKey = key;
     const focused = lights.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
@@ -551,7 +571,7 @@ export function homeView(on: HomeHandlers, announce: (text: string) => void = ()
     lights.replaceChildren(
       h('div', { class: 'home-head' },
         h('h2', { id: 'home-lights-title' }, 'Feature lights', red.length ? h('span', { class: 'count muted' }, ` ${red.length} red`) : null),
-        h('p', { class: 'muted small' }, 'Features you own or hold work under, and why each red one is red.'),
+        h('p', { class: 'muted small' }, 'Features you own, decide or hold work under, and why each red one is red.'),
       ),
       red.length
         ? h('ul', { class: 'home-lights-list' }, ...red.map((f) =>
@@ -561,6 +581,8 @@ export function homeView(on: HomeHandlers, announce: (text: string) => void = ()
               h('span', { class: 'muted small' }, f.reasons.join(', ')))))
         : h('p', { class: 'muted home-empty' }, 'None of your features is red.'),
       ...(rest ? [h('p', { class: 'muted small' }, rest)] : []),
+      ...(tied.truncated ? [h('p', { class: 'muted small' }, 'The tracker names the first 200 features you decide, so a few may be missing here.')] : []),
+      ...(tied.problem ? [h('p', { class: 'muted small' }, `Features you may decide are not listed: ${tied.problem}`)] : []),
     );
     if (focused) byFocus(lights, focused)?.focus({ preventScroll: true });
   };

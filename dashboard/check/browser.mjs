@@ -195,6 +195,7 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
     if (url === '/v1/me') return res(200, { person: 'maintainer', org_admin: true, teams: [{ team: 'default', role: 'admin' }] });
     if (url.startsWith('/v1/teams/default/')) return sources(url.slice('/v1/teams/default/'.length), init.method, body, res);
     // Feature spaces: the tracker's page read says what this person may do; writes append the record they name.
+    if (url === '/v1/work/features/mine') return res(200, { features: window.__ft.mine ?? [], truncated: false });
     if (url === '/v1/work/features/get') return res(200, { version: 0, built: [{ id: 'gh-2219', title: 'Retention deletes a segment a reader still holds', work: 'fix', stage: 'ready', built_on: 1 }], viewer: window.__ft.viewer });
     if (url.startsWith('/v1/work/features/')) {
       const f = window.__ft;
@@ -1661,6 +1662,7 @@ try {
       await page.eval(`document.querySelector('#tracker-token').value = 'person-token'; document.querySelector('.sign-in-dialog form').requestSubmit(); true`);
       await page.waitFor(`!document.querySelector('.home-lights').hidden`);
       check(await page.eval(`(() => { const r = document.querySelector('.home-light'); return !!r && r.querySelector('.light').textContent.trim() === '■ Red' && r.textContent.includes('Retention windows') && r.textContent.includes('1 open proposal') && r.textContent.includes('1 open question') && r.querySelector('a').getAttribute('href').includes('feature=ft-1'); })()`), `${theme}: Home names the red feature, its light as a word and a shape, and why`);
+      check(await page.eval(`window.__tracker.calls.some((c) => c.url === '/v1/work/features/mine' && c.auth === 'Bearer person-token')`), `${theme}: Home asks the tracker which features the person may decide`);
       check(await page.eval(`document.querySelector('.announce').getAttribute('aria-live') === 'polite'`), `${theme}: light changes go to a polite live region`);
       await axe(`home feature lights ${theme}`);
       await shoot(`home-lights-${theme}`);

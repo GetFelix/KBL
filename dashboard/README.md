@@ -33,8 +33,9 @@ lines, and "Cumulative flow" stacks the open items per stage at 24 h steps over 
 Signed in, "Feature lights" lists the features you own or hold unfinished work under that are red, each with its
 light as a word and a shape, why it is red (open proposals, open questions, decisions not in the spec,
 items not done, spent budget) and a link to its page; the rest collapse into a count, and a light that changes
-is said once in the polite live region. Deciders are not in the log the page folds, so a feature a person can
-only decide is not listed until they own it or hold work under it.
+is said once in the polite live region. Grants live in the org log, not the log the page folds, so Home asks the tracker once
+(`POST /v1/work/features/mine`, at most 200 ids) which features the person owns, decides or holds work under, and
+asks again when an owner, a close or the set of features changes; the lights and reasons still come from the fold.
 Home never ranks people or agents and shows no busy percentage. All work, Needs you and Blocked stay in
 the sidebar; `O` comes back to Home.
 
