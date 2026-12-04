@@ -93,6 +93,28 @@ pub(crate) struct Comment {
     pub(crate) updated_at: String,
 }
 
+/// A comment someone with write access marked as a proposal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Marked {
+    /// The account that added the marker.
+    pub(crate) by: String,
+    /// The comment's link, to show next to the proposal.
+    pub(crate) url: String,
+}
+
+/// The comments on a feature's upstream issue, and which of them someone with
+/// write access marked as a proposal for a ruling.
+#[derive(Debug, Default)]
+pub(crate) struct Thread {
+    /// The comments read, oldest first.
+    pub(crate) comments: Vec<Comment>,
+    /// Marked comments by id.
+    pub(crate) marked: BTreeMap<u64, Marked>,
+    /// The listing stopped short of the issue's last comment, so one missing
+    /// from it may still be there.
+    pub(crate) cut: bool,
+}
+
 /// Where polling resumes. Opaque to the engine except that it is saved with
 /// the rest of ingest's state.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,6 +397,36 @@ pub(crate) trait Source: Send + Sync {
         settled: Option<&str>,
     ) -> impl Future<Output = Result<Option<MainRun>, SourceError>> + Send {
         let _ = (repo, settled);
+        async { Ok(None) }
+    }
+
+    /// The comments of `id` and the ones marked as a ruling proposal. The
+    /// marker counts only from an account with write access to the repo. A
+    /// source with no marker reads as an empty, cut thread.
+    fn proposal_thread(
+        &self,
+        id: &IssueRef,
+    ) -> impl Future<Output = Result<Thread, SourceError>> + Send {
+        let _ = id;
+        async {
+            Ok(Thread {
+                cut: true,
+                ..Thread::default()
+            })
+        }
+    }
+
+    /// The text of `path` in `repo` at `commit`, if it is a file of at most
+    /// `max` bytes of UTF-8. None for anything else, including a source that
+    /// cannot read files.
+    fn file_at(
+        &self,
+        repo: &str,
+        path: &str,
+        commit: &str,
+        max: usize,
+    ) -> impl Future<Output = Result<Option<String>, SourceError>> + Send {
+        let _ = (repo, path, commit, max);
         async { Ok(None) }
     }
 

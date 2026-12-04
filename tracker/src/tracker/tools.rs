@@ -1400,10 +1400,48 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
             )))
         }
         // Bounded before the fold, which also bounds them, so no route reaches it with more.
-        WorkRecord::RulingProposed { title, text, .. } => {
+        WorkRecord::RulingProposed {
+            title,
+            text,
+            source,
+            ..
+        } => {
             bounded("title", title, kbl_core::work::MAX_RULING_TITLE)?;
-            bounded("text", text, kbl_core::work::MAX_RULING_TEXT)
+            bounded("text", text, kbl_core::work::MAX_RULING_TEXT)?;
+            // Upstream's strings are bounded here, before the fold reads them.
+            if let Some(kbl_core::work::Source::Upstream {
+                source,
+                repo,
+                issue,
+                comment,
+                author,
+                url,
+                digest,
+                marked_by,
+            }) = source
+            {
+                use kbl_core::work::{MAX_FEATURE_FIELD, MAX_UPSTREAM_NAME, MAX_UPSTREAM_URL};
+                bounded("source", source, MAX_FEATURE_FIELD)?;
+                bounded("repo", repo, MAX_FEATURE_FIELD)?;
+                bounded("issue", issue, MAX_FEATURE_FIELD)?;
+                bounded("comment", comment, MAX_UPSTREAM_NAME)?;
+                bounded("author", author, MAX_UPSTREAM_NAME)?;
+                bounded("url", url, MAX_UPSTREAM_URL)?;
+                bounded("digest", digest, MAX_UPSTREAM_NAME)?;
+                if marked_by.len() > MAX_UPSTREAM_NAME {
+                    return Err(Error::Invalid("marked_by is too long".into()));
+                }
+            }
+            Ok(())
         }
+        WorkRecord::SpecFetched { commit, digest, .. } => {
+            bounded("commit", commit, kbl_core::work::MAX_COMMIT)?;
+            bounded("digest", digest, kbl_core::work::MAX_UPSTREAM_NAME)
+        }
+        WorkRecord::ProposalSourceChanged {
+            change: kbl_core::work::SourceChange::Edited { digest },
+            ..
+        } => bounded("digest", digest, kbl_core::work::MAX_UPSTREAM_NAME),
         WorkRecord::ThreadEntry { text, .. } => {
             bounded("text", text, kbl_core::work::MAX_THREAD_TEXT)
         }

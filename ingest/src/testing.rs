@@ -11,7 +11,9 @@ use kbl_core::work_fold::State;
 use serde_json::{Value, json};
 
 use crate::github::{Req, Res, Transport};
-use crate::tracker_api::{Appended, Flake, Listed, Prerequisite, Root, Saved, Tracker};
+use crate::tracker_api::{
+    Appended, Flake, Listed, Prerequisite, Root, Saved, Tracker, UpFeature, UpProposal, UpSpec,
+};
 
 /// The Fake tracker's clock at offset zero: 2027-01-15T08:00:00Z.
 pub(crate) const CLOCK_START_MS: u64 = 1_800_000_000_000;
@@ -169,6 +171,8 @@ struct Inner {
     refused: usize,
     /// The roots listing shows closed items as open.
     roots_show_open: bool,
+    /// Spec copies stored, by artifact id.
+    specs: BTreeMap<String, String>,
 }
 
 /// A tracker that folds what it is given, so a record the real fold would refuse is refused here.
@@ -194,6 +198,7 @@ impl Default for Fake {
             links_sent: 0,
             refused: 0,
             roots_show_open: false,
+            specs: BTreeMap::new(),
         })))
     }
 }
@@ -482,7 +487,76 @@ impl Fake {
     }
 }
 
+impl Fake {
+    /// The spec copy stored under `digest`.
+    pub(crate) fn spec(&self, digest: &str) -> Option<String> {
+        self.0.lock().unwrap().specs.get(digest).cloned()
+    }
+}
+
 impl Tracker for Fake {
+    async fn features(&self) -> Result<Vec<UpFeature>> {
+        let i = self.0.lock().unwrap();
+        let mut ids: Vec<&ItemId> = i.state.features.keys().collect();
+        ids.sort();
+        Ok(ids
+            .into_iter()
+            .filter_map(|id| {
+                let f = &i.state.features[id];
+                let t = i.state.items.get(id)?.target.as_ref()?;
+                if f.closed.is_some() {
+                    return None;
+                }
+                let mut unfetched: Vec<String> = Vec::new();
+                for c in f.published.iter().rev().filter(|c| c.digest.is_none()) {
+                    if !unfetched.contains(&c.commit) {
+                        unfetched.push(c.commit.clone());
+                    }
+                }
+                unfetched.truncate(3);
+                Some(UpFeature {
+                    item: id.clone(),
+                    source: t.source.clone(),
+                    repo: t.repo.clone(),
+                    upstream: f.upstream.clone(),
+                    spec: f.spec.as_ref().map(|l| UpSpec {
+                        repo: l.repo.clone(),
+                        path: l.path.clone(),
+                    }),
+                    unfetched,
+                    proposals: f
+                        .proposals
+                        .iter()
+                        .filter_map(|q| match &q.source {
+                            Some(kbl_core::work::Source::Upstream {
+                                comment, digest, ..
+                            }) => Some(UpProposal {
+                                p: q.p,
+                                comment: comment.clone(),
+                                digest: digest.clone(),
+                                open: q.state == kbl_core::work_fold::ProposalState::Open,
+                                change: q.source_change.clone(),
+                            }),
+                            _ => None,
+                        })
+                        .collect(),
+                })
+            })
+            .collect())
+    }
+
+    async fn put_spec(&self, text: &str) -> Result<String> {
+        let digest = kbl_core::artifact::ArtifactId::of(text.as_bytes())
+            .as_str()
+            .to_owned();
+        self.0
+            .lock()
+            .unwrap()
+            .specs
+            .insert(digest.clone(), text.to_owned());
+        Ok(digest)
+    }
+
     async fn roots(&self) -> Result<Listed> {
         self.0.lock().unwrap().roots_calls += 1;
         Ok(Listed {
@@ -533,7 +607,34 @@ impl Tracker for Fake {
                 _ => {}
             }
         }
-        let pushed = self.push("ingest-gh", Actor::Tracker, record.clone());
+        // The tracker's gate for feature records: ingest writes an upstream
+        // proposal and two records about what it read, and numbers the proposal.
+        let mut record = record.clone();
+        match &mut record {
+            WorkRecord::RulingProposed {
+                item, p, source, ..
+            } => {
+                if !matches!(source, Some(kbl_core::work::Source::Upstream { .. })) {
+                    return Ok(Appended::Refused("not_allowed".into()));
+                }
+                let n = self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .state
+                    .features
+                    .get(item)
+                    .map_or(0, |f| f.proposals.len());
+                *p = u32::try_from(n + 1).unwrap();
+            }
+            WorkRecord::SpecFetched { digest, .. }
+                if !self.0.lock().unwrap().specs.contains_key(digest) =>
+            {
+                return Ok(Appended::Refused("no_such_copy".into()));
+            }
+            _ => {}
+        }
+        let pushed = self.push("ingest-gh", Actor::Tracker, record);
         if pushed.is_ok() && std::mem::take(&mut self.0.lock().unwrap().lose_next_append_reply) {
             anyhow::bail!("the reply was lost");
         }

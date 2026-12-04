@@ -91,6 +91,42 @@ pub(crate) struct Listed {
     pub(crate) flakes: Vec<Flake>,
 }
 
+/// An open feature as ingest needs it: where its upstream issue and spec are
+/// and what ingest already read.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct UpFeature {
+    pub(crate) item: ItemId,
+    pub(crate) source: String,
+    pub(crate) repo: String,
+    #[serde(default)]
+    pub(crate) upstream: Option<String>,
+    #[serde(default)]
+    pub(crate) spec: Option<UpSpec>,
+    /// Published commits with no stored copy yet, newest first.
+    #[serde(default)]
+    pub(crate) unfetched: Vec<String>,
+    #[serde(default)]
+    pub(crate) proposals: Vec<UpProposal>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct UpSpec {
+    pub(crate) repo: String,
+    pub(crate) path: String,
+}
+
+/// A proposal made from an upstream comment.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct UpProposal {
+    pub(crate) p: u32,
+    pub(crate) comment: String,
+    /// The artifact id of the comment body as first read.
+    pub(crate) digest: String,
+    pub(crate) open: bool,
+    #[serde(default)]
+    pub(crate) change: Option<kbl_core::work::SourceChange>,
+}
+
 /// What the tracker did with a record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Appended {
@@ -106,6 +142,12 @@ pub(crate) trait Tracker: Send + Sync {
     fn roots(&self) -> impl Future<Output = Result<Listed>> + Send;
 
     fn append(&self, record: &WorkRecord) -> impl Future<Output = Result<Appended>> + Send;
+
+    /// The open features of this worker's source.
+    fn features(&self) -> impl Future<Output = Result<Vec<UpFeature>>> + Send;
+
+    /// Stores a spec copy and returns its artifact id.
+    fn put_spec(&self, text: &str) -> impl Future<Output = Result<String>> + Send;
 
     fn load(&self, source: &str) -> impl Future<Output = Result<Saved>> + Send;
 
@@ -277,6 +319,36 @@ impl Tracker for Http {
             prerequisites,
             flakes,
         })
+    }
+
+    async fn features(&self) -> Result<Vec<UpFeature>> {
+        let (status, body) = self
+            .send(
+                "/v1/ingest/features",
+                self.client.get(format!("{}/v1/ingest/features", self.base)),
+            )
+            .await?;
+        match status {
+            200 => Ok(serde_json::from_value(body["features"].clone())?),
+            // A tracker older than feature spaces has no such route.
+            404 | 405 => Ok(Vec::new()),
+            _ => bail!("the tracker answered {status} to the features call: {body}"),
+        }
+    }
+
+    async fn put_spec(&self, text: &str) -> Result<String> {
+        let (status, body) = self
+            .send(
+                "/v1/ingest/specs",
+                self.client
+                    .post(format!("{}/v1/ingest/specs", self.base))
+                    .json(&json!({ "text": text })),
+            )
+            .await?;
+        match (status, body["digest"].as_str()) {
+            (200, Some(d)) => Ok(d.to_owned()),
+            _ => bail!("could not store a spec copy: {status}: {body}"),
+        }
     }
 
     async fn append(&self, record: &WorkRecord) -> Result<Appended> {

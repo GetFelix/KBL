@@ -5,13 +5,19 @@
 use kbl_core::artifact::INLINE_LIMIT;
 use kbl_core::content::Content;
 use kbl_core::names::{ItemId, Key};
-use kbl_core::work::{Actor, CloseWhy, PrPhase, ReviewPass, ReviewSpec, WorkKind, WorkRecord};
+use kbl_core::work::{
+    Actor, CloseWhy, PrPhase, ReviewPass, ReviewSpec, Source, WorkKind, WorkRecord,
+};
 use kbl_core::work_fold::State;
 use serde_json::{Value, json};
 
 use super::{Error, TextRead, Tracker};
 use crate::felix::Broker;
 use std::collections::{BTreeSet, HashMap};
+
+/// Features one listing names, and spec commits it asks to copy for each.
+const MAX_LISTED_FEATURES: usize = 100;
+const MAX_UNFETCHED: usize = 3;
 
 /// Longest saved state: a cache value, not a log.
 const MAX_STATE_BYTES: usize = 4 << 20;
@@ -22,9 +28,14 @@ const MAX_STATE_BYTES: usize = 4 << 20;
 const PULL_REQUEST_SOURCE: &str = "github";
 
 /// Whether ingest may write this record. Budgets, claims, answers and the
-/// records a person writes are not among them.
+/// records a person writes are not among them. Of the feature records it may
+/// write an upstream proposal and the two about what it read, never a ruling.
 fn allowed(record: &WorkRecord) -> bool {
     match record {
+        WorkRecord::RulingProposed { source, .. } => {
+            matches!(source, Some(Source::Upstream { .. }))
+        }
+        WorkRecord::SpecFetched { .. } | WorkRecord::ProposalSourceChanged { .. } => true,
         // A policy acceptance is the tracker's own write, never ingest's.
         WorkRecord::Accepted { admitted_by, .. } => admitted_by.is_none(),
         WorkRecord::IntakeTier { .. } => true,
@@ -92,6 +103,20 @@ fn source_ids(state: &kbl_core::work_fold::State, record: &WorkRecord) -> Vec<St
             Some(format!("{}:{}", t.source, t.repo))
         })
         .collect();
+    // A feature record is about its feature's repo, and a spec copy also about
+    // the repo the spec is read from.
+    if let WorkRecord::RulingProposed { item, .. }
+    | WorkRecord::SpecFetched { item, .. }
+    | WorkRecord::ProposalSourceChanged { item, .. } = record
+        && let Some(t) = state.items.get(item).and_then(|it| it.target.as_ref())
+    {
+        ids.push(format!("{}:{}", t.source, t.repo));
+        if let Some(link) = state.features.get(item).and_then(|f| f.spec.as_ref())
+            && matches!(record, WorkRecord::SpecFetched { .. })
+        {
+            ids.push(format!("{}:{}", t.source, link.repo));
+        }
+    }
     match record {
         WorkRecord::Imported {
             source,
@@ -235,6 +260,19 @@ impl<B: Broker> Tracker<B> {
         if source.is_some() && imports.is_some() && imports != source {
             return Err(refused("wrong_source"));
         }
+        // Secret shapes in a comment are cut as in any proposal.
+        if matches!(record, WorkRecord::RulingProposed { .. }) {
+            kbl_core::redact::redact_record(&mut record);
+        }
+        // The copy a `spec_fetched` names must be one ingest stored here.
+        if let WorkRecord::SpecFetched { digest, .. } = &record
+            && !matches!(
+                self.0.broker.cursor_get(&spec_name(digest)).await,
+                Ok(Some(_))
+            )
+        {
+            return Err(refused("no_such_copy"));
+        }
         self.begin().await?;
         let kind = record.kind();
         let stored = self.stored_context(&record).await?;
@@ -257,6 +295,35 @@ impl<B: Broker> Tracker<B> {
                 return Err(refused("not_imported"));
             }
             drop(sources);
+            // A worker tied to a source writes about that source's features
+            // only, and an upstream proposal numbers itself here, so a race
+            // with a person's proposal costs a retry and nothing else.
+            if matches!(
+                record,
+                WorkRecord::RulingProposed { .. }
+                    | WorkRecord::SpecFetched { .. }
+                    | WorkRecord::ProposalSourceChanged { .. }
+            ) {
+                let item = record
+                    .item()
+                    .cloned()
+                    .ok_or_else(|| refused("not_a_feature"))?;
+                let Some(f) = core.state.features.get(&item) else {
+                    return Err(refused("not_a_feature"));
+                };
+                let own = core
+                    .state
+                    .items
+                    .get(&item)
+                    .and_then(|it| it.target.as_ref())
+                    .map(|t| t.source.as_str());
+                if source.is_some() && own != source {
+                    return Err(refused("wrong_source"));
+                }
+                if let WorkRecord::RulingProposed { p, .. } = &mut record {
+                    *p = u32::try_from(f.proposals.len() + 1).unwrap_or(u32::MAX);
+                }
+            }
             if let Some(closed) = closed
                 && source_ids(&core.state, &record)
                     .iter()
@@ -608,6 +675,95 @@ impl<B: Broker> Tracker<B> {
         }
     }
 
+    /// The open features ingest works on: the upstream issue to read, the spec
+    /// to copy and what it already read. A worker tied to a source sees that
+    /// source's features, and none whose repo is in `closed`.
+    pub(crate) async fn ingest_features(
+        &self,
+        tied: Option<&str>,
+        closed: Option<&BTreeSet<String>>,
+    ) -> Result<Value, Error> {
+        self.begin().await?;
+        let core = self.0.core.lock().await;
+        let shut = |source: &str, repo: &str| {
+            closed.is_some_and(|c| c.contains(&format!("{source}:{repo}").to_ascii_lowercase()))
+        };
+        let mut ids: Vec<&ItemId> = core.state.features.keys().collect();
+        ids.sort();
+        let mut out = Vec::new();
+        for id in ids {
+            let f = &core.state.features[id];
+            let Some(t) = core.state.items.get(id).and_then(|it| it.target.as_ref()) else {
+                continue;
+            };
+            if f.closed.is_some() || tied.is_some_and(|s| s != t.source) || shut(&t.source, &t.repo)
+            {
+                continue;
+            }
+            let spec = f
+                .spec
+                .as_ref()
+                .filter(|l| !shut(&t.source, &l.repo))
+                .map(|l| json!({ "repo": l.repo, "path": l.path }));
+            // Newest first: the commit people are looking at is copied first.
+            let mut unfetched: Vec<&str> = Vec::new();
+            for c in f.published.iter().rev().filter(|c| c.digest.is_none()) {
+                if !unfetched.contains(&c.commit.as_str()) {
+                    unfetched.push(&c.commit);
+                }
+            }
+            unfetched.truncate(MAX_UNFETCHED);
+            let proposals: Vec<Value> = f
+                .proposals
+                .iter()
+                .filter_map(|q| match &q.source {
+                    Some(Source::Upstream {
+                        comment, digest, ..
+                    }) => Some(json!({
+                        "p": q.p,
+                        "comment": comment,
+                        "digest": digest,
+                        "open": q.state == kbl_core::work_fold::ProposalState::Open,
+                        "change": q.source_change,
+                    })),
+                    _ => None,
+                })
+                .collect();
+            out.push(json!({
+                "item": id,
+                "source": t.source,
+                "repo": t.repo,
+                "upstream": f.upstream,
+                "spec": spec,
+                "unfetched": unfetched,
+                "proposals": proposals,
+            }));
+            if out.len() >= MAX_LISTED_FEATURES {
+                break;
+            }
+        }
+        Ok(json!({ "features": out }))
+    }
+
+    /// Stores a spec copy under its content hash and answers with the hash.
+    /// The same bytes twice store once.
+    pub(crate) async fn ingest_spec_put(&self, text: &str) -> Result<Value, Error> {
+        if text.len() > kbl_core::work::MAX_SPEC_BYTES {
+            return Err(refused("too_big"));
+        }
+        let digest = kbl_core::artifact::ArtifactId::of(text.as_bytes());
+        match self
+            .0
+            .broker
+            .cursor_put(&spec_name(digest.as_str()), text.as_bytes().to_vec(), None)
+            .await
+        {
+            // Absent, or already there: the same bytes either way.
+            Ok(_) => Ok(json!({ "digest": digest })),
+            Err(e) => Err(Error::Felix(e)),
+        }
+    }
+
     pub(crate) async fn ingest_state(&self, source: &str) -> Result<Value, Error> {
         let name = state_name(source)?;
         match self.0.broker.cursor_get(&name).await {
@@ -649,6 +805,12 @@ fn merged_request_reported(state: &State, item: &ItemId) -> bool {
             .as_ref()
             .is_some_and(|s| s.phase == PrPhase::Merged && it.pr.as_deref() == Some(s.pr.as_str()))
     })
+}
+
+/// The cache name of a stored spec copy. A state name is a key, which has no
+/// `:`, so the two never meet.
+fn spec_name(digest: &str) -> String {
+    format!("spec:{digest}")
 }
 
 fn state_name(source: &str) -> Result<String, Error> {

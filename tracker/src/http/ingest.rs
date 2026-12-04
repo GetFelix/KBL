@@ -27,6 +27,8 @@ pub(super) fn routes<B: Broker>() -> Router<Arc<App<B>>> {
     Router::new()
         .route("/v1/ingest/records", post(record::<B>))
         .route("/v1/ingest/roots", get(roots::<B>))
+        .route("/v1/ingest/features", get(features::<B>))
+        .route("/v1/ingest/specs", post(spec_put::<B>))
         .route("/v1/ingest/state/{source}", get(load::<B>).put(save::<B>))
         .route("/v1/ingest/config", get(config::<B>))
         .route("/v1/ingest/leases", put(leases::heartbeat::<B>))
@@ -147,6 +149,39 @@ fn closed_to<B: Broker>(
         .expect("closed lock")
         .insert(team.clone(), (at, set.clone()));
     Some(set)
+}
+
+#[derive(Deserialize)]
+struct SpecBody {
+    text: String,
+}
+
+/// `GET /v1/ingest/features`: the open features of the worker's source.
+async fn features<B: Broker>(State(app): State<Arc<App<B>>>, call: Call<B>) -> Response {
+    let w = match call.worker() {
+        Ok(w) => w,
+        Err(d) => return denied(d),
+    };
+    let closed = match call.teams.org() {
+        None => None,
+        Some(o) => match closed_to(&app, &o.org, call.team.name()) {
+            Some(c) => Some(c),
+            None => return super::org_unavailable(),
+        },
+    };
+    reply(
+        call.tracker()
+            .ingest_features(w.source.as_deref(), closed.as_deref())
+            .await,
+    )
+}
+
+/// `POST /v1/ingest/specs` `{text}`: stores a spec copy and answers with its hash.
+async fn spec_put<B: Broker>(call: Call<B>, Json(body): Json<SpecBody>) -> Response {
+    match call.worker() {
+        Ok(_) => reply(call.tracker().ingest_spec_put(&body.text).await),
+        Err(d) => denied(d),
+    }
 }
 
 async fn roots<B: Broker>(call: Call<B>) -> Response {

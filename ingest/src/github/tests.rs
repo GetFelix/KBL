@@ -770,3 +770,240 @@ fn the_failing_output_is_the_failed_checks_own_text() {
     assert_eq!(failing_output(None, Some(&statuses), &f), "queue timed out");
     assert_eq!(failing_output(None, None, &f), "");
 }
+
+fn thread_comment(id: u64, issue: u64, body: &str, rockets: u64) -> Value {
+    let mut c = fixture("comment");
+    c["id"] = json!(id);
+    c["issue_url"] = json!(format!(
+        "https://api.github.com/repos/GetFelix/felix/issues/{issue}"
+    ));
+    c["html_url"] = json!(format!(
+        "https://github.com/GetFelix/felix/issues/{issue}#issuecomment-{id}"
+    ));
+    c["body"] = json!(body);
+    c["reactions"] = json!({ "rocket": rockets, "+1": 3 });
+    c
+}
+
+fn reactors(logins: &[&str]) -> Res {
+    ok(Value::Array(
+        logins
+            .iter()
+            .map(|l| json!({ "content": "rocket", "user": { "login": l } }))
+            .collect(),
+    ))
+}
+
+fn can(level: &str) -> Res {
+    ok(json!({ "permission": level }))
+}
+
+const THREAD: &str = "/repos/GetFelix/felix/issues/9/comments?";
+
+#[tokio::test]
+async fn a_comment_counts_as_marked_only_when_someone_with_write_access_reacted() {
+    let gh = Script::default();
+    gh.on(
+        "GET",
+        THREAD,
+        ok(json!([
+            thread_comment(1, 9, "no reaction", 0),
+            thread_comment(2, 9, "read-only reactor", 1),
+            thread_comment(3, 9, "writer", 1),
+            thread_comment(4, 9, "second reactor writes", 2),
+        ])),
+    );
+    gh.on("GET", "/comments/2/reactions", reactors(&["rae"]));
+    gh.on("GET", "/comments/3/reactions", reactors(&["ana"]));
+    gh.on("GET", "/comments/4/reactions", reactors(&["rae", "bo"]));
+    gh.on("GET", "/collaborators/rae/permission", can("read"));
+    gh.on("GET", "/collaborators/ana/permission", can("admin"));
+    gh.on("GET", "/collaborators/bo/permission", can("write"));
+    let thread = github(&gh)
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9))
+        .await
+        .unwrap();
+    assert_eq!(thread.comments.len(), 4);
+    let marked: Vec<_> = thread
+        .marked
+        .iter()
+        .map(|(id, m)| (*id, m.by.as_str()))
+        .collect();
+    assert_eq!(marked, [(3, "ana"), (4, "bo")]);
+    assert!(thread.marked[&3].url.ends_with("#issuecomment-3"));
+    assert!(!thread.cut);
+    // Only the marker reaction is read, and comments with none cost no request.
+    assert!(
+        gh.sent()
+            .iter()
+            .all(|r| !r.url.contains("/comments/1/reactions"))
+    );
+    assert!(
+        gh.sent()
+            .iter()
+            .filter(|r| r.url.contains("/reactions"))
+            .all(|r| r.url.contains("content=rocket"))
+    );
+}
+
+#[tokio::test]
+async fn an_unclear_permission_answer_is_not_write_access() {
+    let gh = Script::default();
+    gh.on(
+        "GET",
+        THREAD,
+        ok(json!([
+            thread_comment(3, 9, "x", 1),
+            thread_comment(4, 9, "y", 1)
+        ])),
+    );
+    gh.on("GET", "/comments/3/reactions", reactors(&["ana"]));
+    gh.on("GET", "/comments/4/reactions", reactors(&["bo"]));
+    // 404 for a login that is no collaborator, and a level that is not write.
+    gh.on("GET", "/collaborators/ana/permission", status(404, &[]));
+    gh.on("GET", "/collaborators/bo/permission", can("triage"));
+    let thread = github(&gh)
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9))
+        .await
+        .unwrap();
+    assert!(thread.marked.is_empty());
+}
+
+#[tokio::test]
+async fn the_reactors_and_marked_comments_read_in_one_pass_are_bounded() {
+    let gh = Script::default();
+    let comments: Vec<Value> = (1..=40).map(|i| thread_comment(i, 9, "x", 1)).collect();
+    gh.on("GET", THREAD, ok(Value::Array(comments)));
+    let many: Vec<String> = (0..30).map(|i| format!("u{i}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    gh.on("GET", "/reactions", reactors(&many));
+    gh.on("GET", "/permission", can("read"));
+    let thread = github(&gh)
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9))
+        .await
+        .unwrap();
+    assert!(thread.marked.is_empty());
+    let sent = gh.sent();
+    let reads = sent.iter().filter(|r| r.url.contains("/reactions")).count();
+    let checks = sent
+        .iter()
+        .filter(|r| r.url.contains("/permission"))
+        .count();
+    assert_eq!(reads, MAX_MARKED_READ);
+    assert_eq!(checks, MAX_MARKED_READ * MAX_REACTORS);
+}
+
+#[tokio::test]
+async fn a_listing_that_filled_every_page_is_cut_and_a_denied_one_reads_as_empty() {
+    let gh = Script::default();
+    let page: Vec<Value> = (0..100).map(|i| thread_comment(i + 1, 9, "x", 0)).collect();
+    gh.on(
+        "GET",
+        THREAD,
+        with(
+            ok(Value::Array(page)),
+            &[(
+                "link",
+                "<https://api.github.com/repos/GetFelix/felix/issues/9/comments?per_page=100&page=2>; rel=\"next\"",
+            )],
+        ),
+    );
+    let thread = github(&gh)
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9))
+        .await
+        .unwrap();
+    assert!(thread.cut && thread.comments.len() == MAX_PAGES * 100);
+    // The issue moved or the credential lost the repo.
+    let gone = Script::default();
+    gone.on("GET", THREAD, status(404, &[]));
+    let thread = github(&gone)
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9))
+        .await
+        .unwrap();
+    assert!(thread.cut && thread.comments.is_empty());
+}
+
+const SHA: &str = "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3";
+
+fn raw(text: &str) -> Res {
+    with(
+        ok(json!(text)),
+        &[(
+            "content-type",
+            "application/vnd.github.raw+json; charset=utf-8",
+        )],
+    )
+}
+
+#[tokio::test]
+async fn a_file_is_read_raw_at_the_commit_with_a_byte_cap() {
+    let gh = Script::default();
+    gh.on("GET", "/contents/docs/design/spec%20one.md", raw("# Spec"));
+    let got = github(&gh)
+        .file_at("GetFelix/felix", "docs/design/spec one.md", SHA, 1000)
+        .await
+        .unwrap();
+    assert_eq!(got.as_deref(), Some("# Spec"));
+    let sent = gh.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].url,
+        format!(
+            "https://api.github.com/repos/GetFelix/felix/contents/docs/design/spec%20one.md?ref={SHA}"
+        )
+    );
+    // The transport reads at most the cap, so a larger file never arrives whole.
+    assert_eq!(sent[0].raw, Some(1000));
+}
+
+#[tokio::test]
+async fn a_file_that_is_missing_big_or_not_a_file_is_no_copy() {
+    let gh = Script::default();
+    let g = github(&gh);
+    let read = |path: &'static str| {
+        let g = &g;
+        async move { g.file_at("GetFelix/felix", path, SHA, 10).await.unwrap() }
+    };
+    gh.on("GET", "/contents/gone.md", status(404, &[]));
+    assert_eq!(read("gone.md").await, None);
+    // The transport answers 413 past the cap.
+    gh.on("GET", "/contents/big.md", status(413, &[]));
+    assert_eq!(read("big.md").await, None);
+    // A directory listing is JSON, not raw text.
+    gh.on(
+        "GET",
+        "/contents/docs",
+        with(ok(json!("[]")), &[("content-type", "application/json")]),
+    );
+    assert_eq!(read("docs").await, None);
+    // A body over the cap that a test transport let through is still refused.
+    gh.on("GET", "/contents/long.md", raw("0123456789ab"));
+    assert_eq!(read("long.md").await, None);
+}
+
+#[tokio::test]
+async fn a_path_that_climbs_or_a_commit_that_is_not_hex_is_never_requested() {
+    let gh = Script::default();
+    gh.on("GET", "/contents/", raw("secret"));
+    let g = github(&gh);
+    for path in ["../x", "a/../x", "a//b", "./a", "", "a\\b", "a\nb", "/abs"] {
+        let got = g.file_at("GetFelix/felix", path, SHA, 100).await.unwrap();
+        assert_eq!(got, None, "{path:?}");
+    }
+    for commit in [
+        "main",
+        "7C1E9A4B2D3F405162738495A6B7C8D9E0F1A2B3",
+        "7c1e9a4",
+    ] {
+        let got = g
+            .file_at("GetFelix/felix", "a.md", commit, 100)
+            .await
+            .unwrap();
+        assert_eq!(got, None, "{commit}");
+    }
+    for repo in ["GetFelix", "../felix", "a/b/c", "x/y?z=1"] {
+        let got = g.file_at(repo, "a.md", SHA, 100).await.unwrap();
+        assert_eq!(got, None, "{repo}");
+    }
+    assert!(gh.sent().is_empty());
+}

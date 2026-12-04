@@ -213,11 +213,12 @@
   "if commit.len() > MAX_COMMIT || covers.len() > MAX_COVERS {",
   "if first || *resplit {",
   "if f.published.len() > MAX_PUBLISHED {",
-  "if rec.actor != Actor::Person && !(rec.actor == Actor::Agent && by_agent) {",
   "if f.proposals.len() >= MAX_PROPOSALS {",
   "|| agents().filter(open).filter(mine).count() >= MAX_OPEN_PER_AGENT",
   "if agents().filter(mine).count() >= MAX_PROPOSALS_PER_AGENT",
-  "|| agents().filter(|n| n.by == by).count() >= MAX_FINDINGS_PER_AGENT"
+  "|| agents().filter(|n| n.by == by).count() >= MAX_FINDINGS_PER_AGENT",
+  "Actor::Tracker => by_ingest,",
+  "Actor::Person => !only_ingest,"
  ],
  "core/src/work_fold/feature.rs#State::feature_stage": [
   "} else if self.needs_you(id).is_some() {"
@@ -1082,5 +1083,39 @@
  "tracker/src/tracker/features.rs#Tracker::agent_feature_note": [
   "let attempt = tools::held(&core, agent, item)?;",
   "agent: agent_key(agent),"
+ ],
+ "core/src/work_fold/feature.rs#State::check_upstream": [
+  "if *source != target.source",
+  "|| f.upstream.as_deref() != Some(issue.as_str())",
+  "if !url.starts_with(\"https://\") && !url.starts_with(\"http://\") {",
+  "if upstream().any(|(_, c)| c == comment) {"
+ ],
+ "tracker/src/tracker/ingest.rs#ingest_features": [
+  ".filter(|l| !shut(&t.source, &l.repo))",
+  "if f.closed.is_some() || tied.is_some_and(|s| s != t.source) || shut(&t.source, &t.repo)"
+ ],
+ "tracker/src/tracker/ingest.rs#ingest_spec_put": [
+  "if text.len() > kbl_core::work::MAX_SPEC_BYTES {"
+ ],
+ "ingest/src/github.rs#file_at": [
+  "if !(in_repo && clean && sha) {",
+  "(200, Some(text)) if raw && text.len() <= max => Some(text.to_owned()),"
+ ],
+ "ingest/src/github/transport.rs#read_capped": [
+  "if bytes.len() + chunk.len() > max {"
+ ],
+ "ingest/src/sync/features.rs#copy_specs": [
+  "if !self.settings.repos.contains(&spec.repo) {"
+ ],
+ "ingest/src/github.rs#proposal_thread": [
+  "candidates.truncate(MAX_MARKED_READ);"
+ ],
+ "ingest/src/github.rs#marker_with_write": [
+  "if res.status == 200 && matches!(level, \"admin\" | \"write\") {",
+  ".take(MAX_REACTORS)"
+ ],
+ "ingest/src/sync/features.rs#features": [
+  ".filter(|f| f.source == self.source.name() && self.settings.repos.contains(&f.repo))",
+  ".min(NEW_PER_REPO.saturating_sub(per_repo.get(&f.repo).copied().unwrap_or(0)));"
  ]
 }

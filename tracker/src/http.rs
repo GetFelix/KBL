@@ -1406,6 +1406,8 @@ fn feature_record(record: &WorkRecord) -> bool {
             | WorkRecord::ItemMarkedStale { .. }
             | WorkRecord::FeatureBudgetRaised { .. }
             | WorkRecord::RulingProposed { .. }
+            | WorkRecord::SpecFetched { .. }
+            | WorkRecord::ProposalSourceChanged { .. }
             | WorkRecord::ProposalAccepted { .. }
             | WorkRecord::ProposalRejected { .. }
             | WorkRecord::FeatureClosed { .. }

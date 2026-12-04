@@ -1193,7 +1193,10 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::FeatureClosed { reason, .. }
         | WorkRecord::FeatureReopened { reason, .. } => redact_in(reason),
         WorkRecord::ItemMarkedStale { why, .. } => redact_in(why),
-        WorkRecord::RulingsSeen { .. } | WorkRecord::FeatureBudgetRaised { .. } => {}
+        WorkRecord::RulingsSeen { .. }
+        | WorkRecord::FeatureBudgetRaised { .. }
+        | WorkRecord::SpecFetched { .. }
+        | WorkRecord::ProposalSourceChanged { .. } => {}
         WorkRecord::RulesSet { text, checks, .. } => {
             redact_opt(text);
             if let Some(c) = checks {

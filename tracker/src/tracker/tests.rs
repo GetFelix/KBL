@@ -2752,6 +2752,7 @@ mod sweep;
 mod texts;
 mod traces;
 mod update_branch;
+mod upstream;
 mod waits;
 mod workers;
 

@@ -21,6 +21,9 @@ pub(crate) struct Req {
     pub(crate) tail: Option<usize>,
     /// Send no token: a signed log link GitHub redirects to refuses one.
     pub(crate) anon: bool,
+    /// Read the answer as raw file text of at most this many bytes. A longer
+    /// one answers 413 and text that is not UTF-8 answers 415.
+    pub(crate) raw: Option<usize>,
 }
 
 impl Req {
@@ -32,6 +35,7 @@ impl Req {
             body: None,
             tail: None,
             anon: false,
+            raw: None,
         }
     }
 
@@ -44,6 +48,14 @@ impl Req {
         }
     }
 
+    /// A GET for a file's raw text, of at most `max` bytes.
+    pub(crate) fn file(url: String, max: usize) -> Self {
+        Self {
+            raw: Some(max),
+            ..Self::get(url)
+        }
+    }
+
     pub(crate) fn post(url: String, body: Value) -> Self {
         Self {
             method: "POST",
@@ -52,6 +64,7 @@ impl Req {
             body: Some(body),
             tail: None,
             anon: false,
+            raw: None,
         }
     }
 }
@@ -151,7 +164,14 @@ impl Reqwest {
         if let Some(token) = token {
             b = b
                 .bearer_auth(token)
-                .header("accept", "application/vnd.github+json")
+                .header(
+                    "accept",
+                    if req.raw.is_some() {
+                        "application/vnd.github.raw+json"
+                    } else {
+                        "application/vnd.github+json"
+                    },
+                )
                 .header("x-github-api-version", "2022-11-28");
         }
         if let Some(tag) = &req.if_none_match {
@@ -170,10 +190,16 @@ impl Reqwest {
             .iter()
             .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
             .collect();
-        let body = match req.tail {
-            Some(max) if status == 200 => Value::String(read_tail(res, max).await?),
-            Some(_) => Value::Null,
-            None => res.json().await.unwrap_or(Value::Null),
+        let (status, body) = match (req.tail, req.raw) {
+            (Some(max), _) if status == 200 => (status, Value::String(read_tail(res, max).await?)),
+            (Some(_), _) => (status, Value::Null),
+            (None, Some(max)) if status == 200 => match read_capped(res, max).await? {
+                Capped::Text(t) => (status, Value::String(t)),
+                Capped::TooBig => (413, Value::Null),
+                Capped::NotText => (415, Value::Null),
+            },
+            (None, Some(_)) => (status, Value::Null),
+            (None, None) => (status, res.json().await.unwrap_or(Value::Null)),
         };
         Ok(Res {
             status,
@@ -181,6 +207,24 @@ impl Reqwest {
             body,
         })
     }
+}
+
+enum Capped {
+    Text(String),
+    TooBig,
+    NotText,
+}
+
+/// Reads a body of at most `max` bytes, stopping at the first byte past it.
+async fn read_capped(mut res: reqwest::Response, max: usize) -> Result<Capped> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = res.chunk().await.context("read a file")? {
+        if bytes.len() + chunk.len() > max {
+            return Ok(Capped::TooBig);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8(bytes).map_or(Capped::NotText, Capped::Text))
 }
 
 /// Most bytes of one log ingest reads. A log can be far larger than the

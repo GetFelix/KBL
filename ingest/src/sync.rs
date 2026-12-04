@@ -32,6 +32,8 @@ use crate::source::{
 use crate::state::{Awaiting, Rerun, State, Tracked};
 use crate::tracker_api::{Appended, Flake, Prerequisite, Root, Tracker};
 
+mod features;
+
 /// Longest comment or body kept in a record, in bytes. Longer text is cut
 /// and says so; the upstream issue has the rest.
 const TEXT_LIMIT: usize = 3500;
@@ -206,6 +208,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             }
         }
         self.retry_waiting(p).await?;
+        self.features().await?;
         if self.source.reads_pull_requests() {
             self.pull_requests(p).await?;
             self.foreign_pull_requests(p).await?;
