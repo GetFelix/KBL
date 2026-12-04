@@ -987,7 +987,8 @@
   "mode == 0o600 || mode == 0o400,"
  ],
  "tracker/src/http/features.rs#role_of": [
-  "match granted.or_else(|| call.team.has_file_person(&person).then_some(Role::Admin)) {"
+  "match granted.or_else(|| call.team.has_file_person(&person).then_some(file_role)) {",
+  "let file_role = if call.teams.org().is_some() {"
  ],
  "tracker/src/http/features.rs#act": [
   "&& !call.teams.is_member(&call.team, owner)"
@@ -1012,7 +1013,11 @@
   ".try_apply(at, l)",
   "self.0.broker.publish_all_if(WORK_EVENTS, payloads, guess),"
  ],
- "tracker/src/tracker/features.rs#Tracker::finish_accepts": [
-  "if f.reserved() == Some(u.proposal) {"
+ "tracker/src/tracker/features.rs#Tracker::finish_parked": [
+  "if let Settled::Kept = self.settle_accept(core, &u).await {"
+ ],
+ "tracker/src/tracker/features.rs#Tracker::settle_accept": [
+  "Ok((records, _)) => records.iter().any(|(o, p)| *o == u.at && *p == u.accepted),",
+  "eprintln!(\"kbl-tracker: the fold refused a lost accept's ruling: {e}\");"
  ]
 }

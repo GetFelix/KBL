@@ -810,6 +810,9 @@ struct Inner<B> {
     /// telling an agent assignee that went away.
     seen: StdMutex<(Instant, HashMap<String, Instant>)>,
     workers: StdMutex<workers::WorkerTokens>,
+    /// Whether `Core::unfinished` holds an accept, so `begin` locks the core
+    /// to finish it only when there is one.
+    parked: AtomicBool,
 }
 
 pub(crate) struct Tracker<B>(Arc<Inner<B>>);
@@ -841,6 +844,7 @@ impl<B: Broker> Tracker<B> {
             next_delivery: AtomicU64::new(1),
             settles: AtomicU64::new(0),
             retrying: AtomicBool::new(false),
+            parked: AtomicBool::new(false),
             running: StdMutex::default(),
             seen: StdMutex::new((Instant::now(), HashMap::new())),
             workers: StdMutex::default(),
@@ -3006,6 +3010,10 @@ impl<B: Broker> Tracker<B> {
         expected: Option<ExpectedPrice>,
     ) -> Result<u64, Error> {
         self.writable()?;
+        // Under this lock, so nothing this tracker writes lands between an
+        // accept and its ruling. A failed finish leaves the state stale.
+        self.finish_parked(core).await;
+        self.writable()?;
         // A kind this build does not know decodes to `unknown`. Logging it
         // would put a record on the log that says nothing.
         if record == WorkRecord::Unknown {
@@ -3219,10 +3227,9 @@ impl<B: Broker> Tracker<B> {
                 ));
             }
         }
-        // Before any other write, so nothing lands between an accept and its ruling.
-        if stale {
-            self.finish_accepts().await?;
-        }
+        // Whether or not this call rebuilt: an earlier one may have rebuilt and
+        // then failed before it could finish.
+        self.finish_accepts().await;
         Ok(())
     }
 

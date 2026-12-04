@@ -301,3 +301,112 @@ async fn the_page_reads_thread_texts_and_secrets_are_redacted() {
     assert!(!text.contains("ghp_"), "{text}");
     assert_eq!(page["light"]["open_questions"], json!([1]));
 }
+
+/// Appends `record` by `lee` straight to the log, as another writer would.
+fn written_elsewhere(fake: &Fake, record: WorkRecord) {
+    let logged = WorkLogged::new(now_ms(), key("lee"), Actor::Person, record);
+    fake.publish_now(WORK_EVENTS, logged.encode()).unwrap();
+}
+
+fn rulings_logged(fake: &Fake) -> usize {
+    fake.kinds()
+        .iter()
+        .filter(|k| *k == "ruling_committed")
+        .count()
+}
+
+#[tokio::test]
+async fn a_lost_accept_is_finished_by_a_later_call_after_one_failed_to_renew() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    act(&t, Role::Reviewer, &f, propose("P1")).await.unwrap();
+    let v = version(&t, &f).await;
+    fake.lose_next_publish_reply(WORK_EVENTS);
+    act(&t, Role::OrgAdmin, &f, accept(1, v)).await.unwrap_err();
+    // This call rebuilds, then cannot renew the lease, so it serves nothing.
+    fake.fail_lease(true);
+    t.feature_get(&f).await.unwrap_err();
+    fake.fail_lease(false);
+    // The next one has nothing to rebuild, and still finishes the accept.
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["light"]["reserved"], Value::Null, "{page}");
+    assert_eq!(page["current"], json!([1]));
+    // And it lands before the next write.
+    let close = FeatureAct::Close {
+        reason: "done".into(),
+    };
+    act(&t, Role::Admin, &f, close).await.unwrap();
+    let kinds = fake.kinds();
+    assert_eq!(
+        kinds[kinds.len() - 3..],
+        ["proposal_accepted", "ruling_committed", "feature_closed"]
+    );
+}
+
+#[tokio::test]
+async fn a_lost_accepts_ruling_the_fold_refuses_is_dropped_and_not_the_callers_error() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    act(&t, Role::Reviewer, &f, propose("P1")).await.unwrap();
+    let v = version(&t, &f).await;
+    fake.lose_next_publish_reply(WORK_EVENTS);
+    act(&t, Role::OrgAdmin, &f, accept(1, v)).await.unwrap_err();
+    written_elsewhere(
+        &fake,
+        WorkRecord::FeatureClosed {
+            item: f.clone(),
+            reason: "closed elsewhere".into(),
+        },
+    );
+    // The read rebuilds, the ruling is refused on the closed feature, and the read still answers.
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["light"]["light"], "closed");
+    let reopen = FeatureAct::Reopen {
+        reason: "back".into(),
+    };
+    act(&t, Role::Admin, &f, reopen).await.unwrap();
+    let thread = FeatureAct::Thread {
+        kind: ThreadKind::Comment,
+        text: "after the reopen".into(),
+        reply_to: None,
+    };
+    act(&t, Role::Reviewer, &f, thread).await.unwrap();
+    // Nothing refused while closed comes back after the reopen.
+    assert_eq!(rulings_logged(&fake), 0, "{:?}", fake.kinds());
+}
+
+#[tokio::test]
+async fn a_lost_accept_does_not_finish_someone_elses_accept_of_the_proposal() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    act(&t, Role::Reviewer, &f, propose("P1")).await.unwrap();
+    let v = version(&t, &f).await;
+    // Nothing lands, so the accept is kept while its proposal is open.
+    fake.fail_publishes_to(Some(WORK_EVENTS));
+    act(&t, Role::OrgAdmin, &f, accept(1, v)).await.unwrap_err();
+    fake.fail_publishes_to(None);
+    // Another writer logs a thread entry where the accept would have gone,
+    // then accepts the proposal itself.
+    written_elsewhere(
+        &fake,
+        WorkRecord::ThreadEntry {
+            item: f.clone(),
+            n: 1,
+            entry_kind: ThreadKind::Comment,
+            text: "meanwhile".into(),
+            reply_to: None,
+        },
+    );
+    written_elsewhere(
+        &fake,
+        WorkRecord::ProposalAccepted {
+            item: f.clone(),
+            p: 1,
+            ruling: 1,
+        },
+    );
+    let page = t.feature_get(&f).await.unwrap();
+    // The reservation is the other writer's to finish.
+    assert_eq!(page["light"]["reserved"], 1, "{page}");
+    assert_eq!(rulings_logged(&fake), 0, "{:?}", fake.kinds());
+}

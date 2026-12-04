@@ -10,15 +10,21 @@ use super::*;
 use crate::tracker::features::{FeatureAct, NewFeature};
 
 /// The caller's person and role in the call's team: an org admin by token,
-/// then the role the org log grants, then a person of the team's token file,
-/// who is an admin there.
+/// then the role the org log grants, then a person of the team's token file.
+/// Without an org log that person is an org admin, as `/v1/me` says; with
+/// one, an admin of the team.
 fn role_of<B: Broker>(call: &Call<B>, headers: &HeaderMap) -> Result<(Key, Role), Box<Response>> {
     let person = call.person().map_err(|d| Box::new(denied(d)))?;
     if bearer(headers).is_some_and(|t| call.teams.org_admin(t).is_some()) {
         return Ok((person, Role::OrgAdmin));
     }
     let granted = (call.teams.org()).and_then(|o| o.org.role_in(call.team.name(), &person));
-    match granted.or_else(|| call.team.has_file_person(&person).then_some(Role::Admin)) {
+    let file_role = if call.teams.org().is_some() {
+        Role::Admin
+    } else {
+        Role::OrgAdmin
+    };
+    match granted.or_else(|| call.team.has_file_person(&person).then_some(file_role)) {
         Some(role) => Ok((person, role)),
         None => Err(Box::new(refused(
             StatusCode::FORBIDDEN,

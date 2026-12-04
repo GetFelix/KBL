@@ -553,8 +553,9 @@ fold checks each record before it is appended, and a refusal is a `409` with a
 A [feature](design/feature-spaces.md) is a root a person creates, with a spec link, a thread, committed rulings and
 proposals. These calls need a person's token and a log at [format 30](upgrades.md#formats). Each checks the caller's
 role before it writes, and a refused call writes nothing: `403` with `why` naming what the call needs, or `409` with the
-fold's reason. The caller's role is their grant on the org log, `org_admin` for an org admin's token, and `admin` for a
-person of the team's token file.
+fold's reason. The caller's role is their grant on the org log, or `org_admin` for an org admin's token. A person of
+the team's token file with no grant is `org_admin` when the tracker runs without an org log, as `/v1/me` says, and
+`admin` when it has one.
 
 | Call | Records | Who |
 |---|---|---|
@@ -571,7 +572,7 @@ person of the team's token file.
 | `POST /v1/work/features/proposals/reject` `{feature, proposal, reason}` | `proposal_rejected` | A decider |
 | `POST /v1/work/features/close`, `.../reopen` `{feature, reason}` | `feature_closed`, `feature_reopened` | The owner, or team admin and above |
 
-A decider is an org admin for now. The [decider grant](design/feature-spaces.md#who-may-do-what) adds the feature's
+A decider is an org admin for now, which includes every person of the token file when there is no org log. The [decider grant](design/feature-spaces.md#who-may-do-what) adds the feature's
 owner, a person granted `decider` on the repo, and team admins. An agent's or ingest's token gets `403` on every call
 here.
 
@@ -583,9 +584,13 @@ sent before stale work is built is refused instead of ignored. Titles, texts and
 replaced with `[redacted]`, as a note does.
 
 An accept folds both records before it writes either, so a refusal of the ruling leaves the proposal open. Felix
-answers a written batch whole, but after a lost answer it may hold only the `proposal_accepted`. The tracker then writes
-the ruling at its next rebuild, before any other write. If the tracker stops in that window, the proposal's number stays
-reserved: the light is red, other commits are refused with `bad_number`, and a decider finishes it with
+answers a written batch whole, but after a lost answer it may hold only the `proposal_accepted`. The tracker keeps the
+ruling in memory. Before each of its later writes, and on any call once its state matches the log again, it looks for
+that `proposal_accepted` at the offset the accept expected, and if it is there it writes the ruling first. So nothing
+this tracker writes lands between the two. If the fold refuses the ruling by then, for example because another tracker
+closed the feature, or the log holds something else at that offset, the tracker drops it; it never fails the call that
+found it. If the tracker stops, or another one takes the lease, before the ruling is written, the proposal's number
+stays reserved: the light is red, other commits are refused with `bad_number`, and a decider finishes it with
 `rulings/commit` and `from_proposal`.
 
 Ready records carry a stamp. When the tracker sees an item become Ready it

@@ -108,9 +108,10 @@ Each route runs the permission check before the append, so a refused call writes
 | `POST /v1/ingest/records` | `ruling_proposed` with an upstream source | Ingest token. It may write this kind and no other feature record |
 
 Accept is one conditional append of two records, `proposal_accepted` then `ruling_committed`, folded together before
-either is written. Felix may keep only the first after an answer is lost on a `Quorum` stream; the tracker then writes
-the ruling at its next rebuild, before any other write. Only a tracker that stops in that window leaves an accept with
-no ruling, and the decider finishes it with a commit naming `from_proposal`. The accept reserves the next ruling number, and the fold refuses any other ruling
+either is written. Felix may keep only the first after an answer is lost on a `Quorum` stream. The tracker then writes
+the ruling before its own next write, once it sees that `proposal_accepted` at the offset the accept expected. A tracker
+that stops, or loses the lease, before then leaves an accept with no ruling, and the decider finishes it with a commit
+naming `from_proposal`. The accept reserves the next ruling number, and the fold refuses any other ruling
 or accept until that proposal's ruling lands. `text` on accept lets the decider commit an edited version. The proposal keeps its original
 text, and the ruling records `from_proposal`, so the page shows both.
 

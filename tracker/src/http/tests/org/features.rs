@@ -259,3 +259,38 @@ async fn only_an_org_admin_commits_and_an_agent_writes_nothing() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(why(&body), Some("not_member"));
 }
+
+#[tokio::test]
+async fn without_an_org_log_a_token_file_person_decides() {
+    // `/v1/me` calls this person an org admin, and the feature routes agree.
+    let plain = app().await;
+    let raise = json!({"kind": "format_raised", "to": kbl_core::work::FORMAT_V30});
+    let (status, body) = post(&plain, "tok-gab", &raise).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(
+        &plain,
+        "/v1/work/features",
+        Some("tok-gab"),
+        json!({"title": "t", "repo": "o/r"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let f = body["item"].as_str().unwrap().to_owned();
+    let (_, page) = call(
+        &plain,
+        "/v1/work/features/get",
+        Some("tok-gab"),
+        json!({ "feature": f }),
+    )
+    .await;
+    let commit =
+        json!({"feature": f, "title": "D1", "text": "t", "expected_version": page["version"]});
+    let (status, body) = call(
+        &plain,
+        "/v1/work/features/rulings/commit",
+        Some("tok-gab"),
+        commit,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

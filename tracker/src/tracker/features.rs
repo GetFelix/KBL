@@ -73,12 +73,24 @@ pub(crate) enum FeatureAct {
 
 /// An accept whose reply was lost. Its `proposal_accepted` may be on the log
 /// without the ruling after it, which would hold the feature's next ruling
-/// number for good. The next rebuild writes the ruling, or forgets this once
-/// the proposal shows the batch landed whole or was settled another way.
+/// number for good. The tracker writes the ruling once it sees that record at
+/// `at`, the offset the accept was conditional on, and forgets the entry once
+/// the log shows anything else there.
 pub(super) struct Unfinished {
     feature: ItemId,
     proposal: u32,
+    at: u64,
+    /// The `proposal_accepted` as it was sent.
+    accepted: Vec<u8>,
     ruling: WorkLogged,
+}
+
+/// What became of a parked accept.
+enum Settled {
+    /// The ruling landed, or the entry no longer applies.
+    Gone,
+    /// Not known yet: the log was not readable, or the write may still land.
+    Kept,
 }
 
 /// Whether `person` may commit, supersede, accept or reject a ruling, link the
@@ -387,7 +399,7 @@ impl<B: Broker> Tracker<B> {
     /// conditional write at consecutive offsets. Both are folded first, so a
     /// refusal of either writes nothing. Felix answers a written batch whole;
     /// a lost reply can leave the first record alone on the log, so the ruling
-    /// is kept in `unfinished` until a rebuild shows how much landed.
+    /// is parked in `unfinished` until the log shows how much landed.
     async fn append_accept(
         &self,
         core: &mut Core,
@@ -396,6 +408,8 @@ impl<B: Broker> Tracker<B> {
         proposal: u32,
         records: Vec<WorkRecord>,
     ) -> Result<u64, Error> {
+        self.writable()?;
+        self.finish_parked(core).await;
         let req = request_keys::current();
         let at_ms = now_ms();
         let mut logged = Vec::with_capacity(records.len());
@@ -406,21 +420,24 @@ impl<B: Broker> Tracker<B> {
             logged
                 .push(WorkLogged::new(at_ms, by.clone(), Actor::Person, record).with_request(key));
         }
-        let ruling = logged.last().expect("an accept writes two records").clone();
         let parked = Unfinished {
             feature: feature.clone(),
             proposal,
-            ruling,
+            at: Self::next_offset(core),
+            accepted: logged[0].encode(),
+            ruling: logged.last().expect("an accept writes two records").clone(),
         };
-        core.unfinished
-            .retain(|u| u.feature != parked.feature || u.proposal != parked.proposal);
+        let same = |u: &Unfinished| u.feature == *feature && u.proposal == proposal;
+        core.unfinished.retain(|u| !same(u));
         core.unfinished.push(parked);
         let written = self.write_logged(core, &logged).await;
         // Kept only when Felix's answer was lost: the batch may be half on the log.
         if !matches!(written, Err(Error::Felix(_))) {
-            core.unfinished
-                .retain(|u| u.feature != *feature || u.proposal != proposal);
+            core.unfinished.retain(|u| !same(u));
         }
+        self.0
+            .parked
+            .store(!core.unfinished.is_empty(), Ordering::SeqCst);
         let offset = written?;
         if req.is_some() {
             request_keys::landed();
@@ -428,11 +445,16 @@ impl<B: Broker> Tracker<B> {
         Ok(offset)
     }
 
+    /// The offset the next append is conditional on.
+    fn next_offset(core: &Core) -> u64 {
+        core.state.at.map_or(0, |a| a + 1).max(core.tail)
+    }
+
     /// Writes `logged` in one conditional append at the next offsets, folding
     /// every record first on a copy of the state, so a refusal changes nothing.
     async fn write_logged(&self, core: &mut Core, logged: &[WorkLogged]) -> Result<u64, Error> {
         self.writable()?;
-        let guess = core.state.at.map_or(0, |a| a + 1).max(core.tail);
+        let guess = Self::next_offset(core);
         let mut trial = core.state.clone();
         for (at, l) in (guess..).zip(logged) {
             trial
@@ -483,31 +505,75 @@ impl<B: Broker> Tracker<B> {
         }
     }
 
-    /// After a rebuild: writes the ruling of each accept whose reply was lost
-    /// and whose `proposal_accepted` landed alone. Called before any other
-    /// write, so nothing lands between the two.
-    pub(super) async fn finish_accepts(&self) -> Result<(), Error> {
-        let mut core = self.0.core.lock().await;
-        if core.unfinished.is_empty() {
-            return Ok(());
+    /// Finishes parked accepts for a call that has not taken the core lock,
+    /// such as a read. What fails stays parked, and the call never sees it.
+    pub(super) async fn finish_accepts(&self) {
+        if !self.0.parked.load(Ordering::SeqCst) {
+            return;
         }
-        let mut parked = std::mem::take(&mut core.unfinished).into_iter();
-        while let Some(u) = parked.next() {
-            let Some(f) = core.state.features.get(&u.feature) else {
-                continue;
-            };
-            if f.reserved() == Some(u.proposal) {
-                let ruling = std::slice::from_ref(&u.ruling);
-                if let Err(e) = self.write_logged(&mut core, ruling).await {
-                    core.unfinished.push(u);
-                    core.unfinished.extend(parked);
-                    return Err(e);
-                }
-            } else if f.proposal(u.proposal).map(|p| p.state) == Some(ProposalState::Open) {
-                // Nothing of it is on the log yet, but a write still in flight may land.
+        let mut core = self.0.core.lock().await;
+        self.finish_parked(&mut core).await;
+    }
+
+    /// Writes the ruling of each parked accept whose `proposal_accepted` is
+    /// on the log alone, under the caller's core lock and before its own
+    /// write. Only on a state that matches the log; a failure here is not the
+    /// caller's, so it is logged and the entry kept or dropped.
+    pub(super) async fn finish_parked(&self, core: &mut Core) {
+        if core.unfinished.is_empty() || self.writable().is_err() {
+            return;
+        }
+        for u in std::mem::take(&mut core.unfinished) {
+            if let Settled::Kept = self.settle_accept(core, &u).await {
                 core.unfinished.push(u);
             }
         }
-        Ok(())
+        self.0
+            .parked
+            .store(!core.unfinished.is_empty(), Ordering::SeqCst);
+    }
+
+    async fn settle_accept(&self, core: &mut Core, u: &Unfinished) -> Settled {
+        let Some(f) = core.state.features.get(&u.feature) else {
+            return Settled::Gone;
+        };
+        if f.reserved() != Some(u.proposal) {
+            // Not yet written and nothing else at its offset: it may still land.
+            let open = f.proposal(u.proposal).map(|p| p.state) == Some(ProposalState::Open);
+            return if open && Self::next_offset(core) <= u.at {
+                Settled::Kept
+            } else {
+                Settled::Gone
+            };
+        }
+        // The reservation must be this accept's: another accept of the same
+        // proposal, by another call or tracker, gets no ruling from here.
+        let page = self
+            .io(None, self.0.broker.read_page(WORK_EVENTS, u.at))
+            .await;
+        let ours = match page {
+            Ok((records, _)) => records.iter().any(|(o, p)| *o == u.at && *p == u.accepted),
+            Err(e) => {
+                eprintln!("kbl-tracker: reading a lost accept back failed: {e:#}");
+                return Settled::Kept;
+            }
+        };
+        if !ours {
+            return Settled::Gone;
+        }
+        match self
+            .write_logged(core, std::slice::from_ref(&u.ruling))
+            .await
+        {
+            Ok(_) => Settled::Gone,
+            Err(e @ (Error::Felix(_) | Error::Unavailable(_))) => {
+                eprintln!("kbl-tracker: writing a lost accept's ruling failed: {e}");
+                Settled::Kept
+            }
+            Err(e) => {
+                eprintln!("kbl-tracker: the fold refused a lost accept's ruling: {e}");
+                Settled::Gone
+            }
+        }
     }
 }
