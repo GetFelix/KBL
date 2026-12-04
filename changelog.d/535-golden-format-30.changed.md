@@ -1,1 +1,1 @@
-Log format 30 (not yet released) also holds `spec_fetched` and `proposal_source_changed`, an `upstream` source on `ruling_proposed`, a `digest` on a published commit and a `source_change` on a proposal. The golden log and its folded state in `wasm/golden` carry them.
+The `format_30` golden log (format 30 is not yet released) also holds `spec_fetched` and `proposal_source_changed`, an `upstream` source on `ruling_proposed`, a `digest` on a published commit and a `source_change` on a proposal. The golden log and its folded state in `wasm/golden` carry them.
