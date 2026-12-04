@@ -989,6 +989,10 @@ pub enum WorkRecord {
         /// an item assigned to the claimer is the only direct claim.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         direct: bool,
+        /// The version of the ruling set the claim carried, for an item under
+        /// a feature: what the item is built on. Format 30.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rulings_version: Option<u64>,
     },
     Progress {
         item: ItemId,
@@ -1494,6 +1498,10 @@ pub enum WorkRecord {
     FeatureClosed { item: ItemId, reason: String },
     /// A person reopens a closed feature. Format 30.
     FeatureReopened { item: ItemId, reason: String },
+    /// The agent holding `item`, which is under a feature, says it read the
+    /// ruling set at `version`. The item's built-on version moves up to it.
+    /// Format 30.
+    RulingsSeen { item: ItemId, version: u64 },
     /// An operation the tracker refused and logged. Only the tracker writes it.
     Refused {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1591,6 +1599,7 @@ impl WorkRecord {
             WorkRecord::ProposalRejected { .. } => "proposal_rejected",
             WorkRecord::FeatureClosed { .. } => "feature_closed",
             WorkRecord::FeatureReopened { .. } => "feature_reopened",
+            WorkRecord::RulingsSeen { .. } => "rulings_seen",
             WorkRecord::Unknown => "unknown",
         }
     }
@@ -1665,7 +1674,8 @@ impl WorkRecord {
             | WorkRecord::ProposalAccepted { item, .. }
             | WorkRecord::ProposalRejected { item, .. }
             | WorkRecord::FeatureClosed { item, .. }
-            | WorkRecord::FeatureReopened { item, .. } => Some(item),
+            | WorkRecord::FeatureReopened { item, .. }
+            | WorkRecord::RulingsSeen { item, .. } => Some(item),
             WorkRecord::RulesSet { root, .. } | WorkRecord::Refused { item: root, .. } => {
                 root.as_ref()
             }
@@ -1803,6 +1813,7 @@ impl WorkRecord {
             | WorkRecord::ProposalRejected { .. }
             | WorkRecord::FeatureClosed { .. }
             | WorkRecord::FeatureReopened { .. }
+            | WorkRecord::RulingsSeen { .. }
             | WorkRecord::Proposed {
                 work: WorkKind::Feature,
                 ..
@@ -1892,6 +1903,10 @@ impl WorkRecord {
             | WorkRecord::Edited {
                 proposal: Some(_), ..
             } => FORMAT_V17,
+            WorkRecord::Claimed {
+                rulings_version: Some(_),
+                ..
+            } => FORMAT_V30,
             WorkRecord::Claimed { direct: true, .. } => FORMAT_V15,
             WorkRecord::Released { why: Some(w), .. } if w.waits() => FORMAT_V14,
             WorkRecord::PriceSet { as_of: Some(_), .. } => FORMAT_V9,

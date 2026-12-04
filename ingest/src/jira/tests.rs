@@ -483,6 +483,7 @@ async fn an_agents_pull_request_is_announced_once() {
             attempt: 1,
             deadline_ms: 90_000,
             direct: false,
+            rulings_version: None,
         },
     );
     tracker.agent(
@@ -668,6 +669,7 @@ async fn cross(pr: &str, head: impl FnOnce(&kbl_core::names::ItemId) -> String) 
             attempt: 1,
             deadline_ms: 90_000,
             direct: false,
+            rulings_version: None,
         },
     );
     tracker.agent(

@@ -294,3 +294,22 @@ async fn without_an_org_log_a_token_file_person_decides() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+#[tokio::test]
+async fn the_rulings_route_is_for_the_agent_holding_the_item() {
+    let o = org_app().await;
+    let f = featured(&o.app).await;
+    let body = json!({"item": f, "ack": true});
+    for token in [Some("tok-ops"), None] {
+        let (status, answer) = call(&o.app, "/v1/work/rulings", token, body.clone()).await;
+        assert!(
+            matches!(status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED),
+            "{token:?}: {status} {answer}"
+        );
+    }
+    // An agent that holds nothing reads nothing and writes nothing.
+    let before = page(&o.app, &f).await;
+    let (status, answer) = call(&o.app, "/v1/work/rulings", Some("tok-w1"), body).await;
+    assert_ne!(status, StatusCode::OK, "{answer}");
+    assert_eq!(page(&o.app, &f).await, before);
+}

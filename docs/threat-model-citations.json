@@ -218,6 +218,9 @@
   ".filter(|e| e.kind == ThreadKind::Question && e.resolved.is_none())",
   "|| reserved.is_some()"
  ],
+ "core/src/work_fold/feature.rs#State::rulings_seen": [
+  "Some(h) if h.by == rec.by && it.closed.is_none() => {}"
+ ],
  "core/src/work_fold/human_wait.rs#KEPT_WAITS": [
   "const KEPT_WAITS: usize = 20_000;"
  ],
@@ -745,6 +748,12 @@
  "tracker/src/tracker.rs#try_claim": [
   "&& (self.lane_is_all_own(agent, tier).await",
   "if tier >= TIERS && self.is_own_work(agent, &record).await {"
+ ],
+ "tracker/src/tracker/features.rs#Tracker::rulings_read": [
+  "let seen = WorkRecord::RulingsSeen {"
+ ],
+ "tracker/src/tracker/features.rs#feature_block": [
+  "let rulings: Vec<Value> = (f.current())"
  ],
  "tracker/src/tracker/ingest.rs#allowed": [
   "fn allowed(record: &WorkRecord) -> bool {"

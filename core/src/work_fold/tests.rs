@@ -61,6 +61,7 @@ fn claimed(item: &str, attempt: u32) -> WorkRecord {
         attempt,
         deadline_ms: 90_000,
         direct: false,
+        rulings_version: None,
     }
 }
 fn decision(item: &str, attempt: u32, evidence: Vec<Evidence>) -> WorkRecord {

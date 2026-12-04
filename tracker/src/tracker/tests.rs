@@ -1846,6 +1846,7 @@ async fn a_record_the_fold_refuses_is_not_appended() {
                 attempt: 1,
                 deadline_ms: 0,
                 direct: false,
+                rulings_version: None,
             },
         )
         .await

@@ -32,6 +32,7 @@ fn lists_the_run_info_tool_with_a_description() {
             "work_progress",
             "work_release",
             "work_rules",
+            "work_rulings",
             "work_triage",
             "work_verdict",
             "worker_finish"
