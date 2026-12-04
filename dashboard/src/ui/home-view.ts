@@ -4,7 +4,8 @@
 // the inbox or the Workers dialog already shows; nothing ranks a person or an agent.
 import { ago, holdsUpText, lead } from '../card.ts';
 import type { MainRow } from '../fold.ts';
-import { agingPoints, agingText, capAging, FLEET_TOP, FLOW, FLOW_BANDS, fleet, flowSegments, flowText, nextUp, queueTop, redMains, rootBlockers, systemHealth, WAITS, waitSummary, type AgePoint, type CumulativeFlow, type FleetLine, type Segment } from '../home.ts';
+import { featureLights, lightChanges, lightMap, agingPoints, agingText, capAging, FLEET_TOP, FLOW, FLOW_BANDS, fleet, flowSegments, flowText, nextUp, queueTop, redMains, rootBlockers, systemHealth, WAITS, waitSummary, type AgePoint, type CumulativeFlow, type FleetLine, type Segment } from '../home.ts';
+import type { LightName } from '../features.ts';
 import { inboxKind, kindLabel } from '../inbox.ts';
 import { baselines, bindingStage, duration } from '../metrics.ts';
 import { loadMark, markOf, resolveMark, saveMark, seenKey, sinceLast, sinceText, type Mark } from '../seen.ts';
@@ -14,9 +15,12 @@ import { decodeView, encodeView } from '../views.ts';
 import { byFocus, h, svg } from './dom.ts';
 import { inboxActions, type InboxHandlers } from './inbox-actions.ts';
 import { itemHref } from './item-list.ts';
+import { featureHref } from './features-view.ts';
 
 export interface HomeHandlers extends InboxHandlers {
   open(id: string): void;
+  /** What a feature light's link opens. */
+  features: { openFeature(id: string): void };
   openView(search: string): void;
   /** Stops each named worker in turn; resolves to why one was refused, or null once all stopped. */
   stop(workers: string[]): Promise<string | null>;
@@ -93,7 +97,7 @@ function bandPatterns(): SVGElement {
       svg('rect', { width: '6', height: '6', class: 'band-bg' }), ...lines(BAND_PATTERN[stage]!))));
 }
 
-export function homeView(on: HomeHandlers) {
+export function homeView(on: HomeHandlers, announce: (text: string) => void = () => {}) {
   const el = h('section', { class: 'home', 'aria-label': 'Home' });
   const inbox = inboxActions(on);
   // A digit presses the numbered button of the card's strip, as in Needs you.
@@ -192,7 +196,13 @@ export function homeView(on: HomeHandlers) {
   let sinceKey = '';
   let marks: { key: string; mark: Mark | null } | null = null;
 
-  el.append(since, alerts, flow, h('div', { class: 'home-grid' }, queue, fleetBox), system, h('div', { class: 'home-charts' }, aging, cfd));
+  // Feature lights: the viewer's features that are red and why, the rest as a count.
+  const lights = h('section', { class: 'home-lights home-card', 'aria-labelledby': 'home-lights-title' });
+  lights.hidden = true;
+  let lightsKey = '';
+  let lightsSeen: { viewer: string; lights: Map<string, LightName> } | null = null;
+
+  el.append(since, alerts, flow, lights, h('div', { class: 'home-grid' }, queue, fleetBox), system, h('div', { class: 'home-charts' }, aging, cfd));
 
   let latest!: ViewState;
 
@@ -518,6 +528,43 @@ export function homeView(on: HomeHandlers) {
     if (focused) byFocus(system, focused)?.focus({ preventScroll: true });
   };
 
+  const renderLights = (s: ViewState) => {
+    const viewer = s.tracker.kind === 'signed-in' ? s.tracker.person : null;
+    const rows = s.features ?? [];
+    if (!viewer || !rows.length) {
+      lights.hidden = true;
+      lightsSeen = null;
+      lightsKey = '';
+      return;
+    }
+    // A light that moved since the last render is said once, politely. The first render says nothing.
+    const mine = lightMap(rows, viewer);
+    if (lightsSeen?.viewer === viewer) for (const text of lightChanges(lightsSeen.lights, rows, viewer)) announce(text);
+    lightsSeen = { viewer, lights: mine };
+    const { red, calm } = featureLights(rows, viewer);
+    lights.hidden = mine.size === 0;
+    const key = JSON.stringify([red, calm, location.search]);
+    if (key === lightsKey) return;
+    lightsKey = key;
+    const focused = lights.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
+    const rest = calm ? `${plural(calm, 'other feature', 'other features')} of yours ${calm === 1 ? 'is' : 'are'} not red.` : '';
+    lights.replaceChildren(
+      h('div', { class: 'home-head' },
+        h('h2', { id: 'home-lights-title' }, 'Feature lights', red.length ? h('span', { class: 'count muted' }, ` ${red.length} red`) : null),
+        h('p', { class: 'muted small' }, 'Features you own or hold work under, and why each red one is red.'),
+      ),
+      red.length
+        ? h('ul', { class: 'home-lights-list' }, ...red.map((f) =>
+            h('li', { class: 'home-light', 'data-light': f.light },
+              h('span', { class: 'light', 'data-light': f.light }, h('span', { class: 'light-glyph', 'aria-hidden': 'true' }, f.glyph), ` ${f.word}`),
+              go(featureHref(f.id), () => on.features.openFeature(f.id), { class: 'home-link', 'data-focus': `light:${f.id}` }, f.title),
+              h('span', { class: 'muted small' }, f.reasons.join(', ')))))
+        : h('p', { class: 'muted home-empty' }, 'None of your features is red.'),
+      ...(rest ? [h('p', { class: 'muted small' }, rest)] : []),
+    );
+    if (focused) byFocus(lights, focused)?.focus({ preventScroll: true });
+  };
+
   const renderSince = (s: ViewState) => {
     const person = s.tracker.kind === 'signed-in' ? s.tracker.person : null;
     // Items still loading are not a state to mark, and a viewer who is not signed in has no mark.
@@ -575,6 +622,7 @@ export function homeView(on: HomeHandlers) {
     binding.hidden = !text;
     renderSince(s);
     renderAlerts(s);
+    renderLights(s);
     renderSystem(s, now);
     renderAging(s, now);
     renderCfd(s);

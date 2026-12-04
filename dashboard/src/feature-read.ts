@@ -16,12 +16,15 @@ export interface FeatureRead {
   page?: FeaturePage | null;
 }
 
+/** Home lists features only for a signed-in person: they are the ones that need that person. */
+export const homeShowsFeatures = (s: Pick<ViewState, 'view' | 'tracker'>): boolean => s.view === 'home' && s.tracker.kind === 'signed-in';
+
 /**
- * What the screen needs now. The rows are the Features list and the palette's "Go to feature" entries; the
- * page is the open feature. Anywhere else only the count (for the sidebar) is read, and it is a lookup.
+ * What the screen needs now. The rows are the Features list and the palette's "Go to feature" entries and, for a
+ * signed-in person, Home's feature lights; the page is the open feature. Anywhere else only the count (for the sidebar) is read, and it is a lookup.
  */
-export const featureNeeds = (s: Pick<ViewState, 'view' | 'feature'>, paletteOpen: boolean) => ({
-  rows: s.view === 'features' || paletteOpen,
+export const featureNeeds = (s: Pick<ViewState, 'view' | 'feature' | 'tracker'>, paletteOpen: boolean) => ({
+  rows: s.view === 'features' || paletteOpen || homeShowsFeatures(s),
   page: s.view === 'features' && s.feature !== null,
 });
 
@@ -29,7 +32,7 @@ export const featureNeeds = (s: Pick<ViewState, 'view' | 'feature'>, paletteOpen
  * A reader over `source`. Its text is parsed only when it changed, so a record about something else hands the
  * store the same rows and redraws nothing. `force` reads the rows for a palette that is about to open.
  */
-export function featureReader(source: FeatureSource, current: () => Pick<ViewState, 'view' | 'feature'>, paletteOpen: () => boolean, emit: (r: FeatureRead) => void) {
+export function featureReader(source: FeatureSource, current: () => Pick<ViewState, 'view' | 'feature' | 'tracker'>, paletteOpen: () => boolean, emit: (r: FeatureRead) => void) {
   let rowsRead: { json: string; rows: FeatureRow[] } = { json: '', rows: [] };
   let pageRead: { id: string; json: string; page: FeaturePage | null } | null = null;
   let lastCount = -1;

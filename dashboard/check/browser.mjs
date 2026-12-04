@@ -1649,6 +1649,31 @@ try {
     await press(page, 'Enter');
     await page.waitFor(`location.search.includes('feature=ft-1')`);
     check(await page.eval(`document.activeElement?.classList.contains('feature-name')`), 'going to a feature puts the focus on its name');
+
+    // Home's feature lights: signed out there are none; the owner sees the red feature, why, and a link to its page.
+    for (const theme of ['dark', 'light']) {
+      await open(connected, { log: featureLog(), theme });
+      await page.waitFor(live);
+      await page.waitFor(`!!document.querySelector('.home .flow-seg')`);
+      check(await page.eval(`document.querySelector('.home-lights').hidden`), `${theme}: signed out, Home shows no feature lights`);
+      await page.eval(`document.querySelector('.home-signin button').click(); true`);
+      await page.waitFor(`!!document.querySelector('#tracker-token')`);
+      await page.eval(`document.querySelector('#tracker-token').value = 'person-token'; document.querySelector('.sign-in-dialog form').requestSubmit(); true`);
+      await page.waitFor(`!document.querySelector('.home-lights').hidden`);
+      check(await page.eval(`(() => { const r = document.querySelector('.home-light'); return !!r && r.querySelector('.light').textContent.trim() === '■ Red' && r.textContent.includes('Retention windows') && r.textContent.includes('1 open proposal') && r.textContent.includes('1 open question') && r.querySelector('a').getAttribute('href').includes('feature=ft-1'); })()`), `${theme}: Home names the red feature, its light as a word and a shape, and why`);
+      check(await page.eval(`document.querySelector('.announce').getAttribute('aria-live') === 'polite'`), `${theme}: light changes go to a polite live region`);
+      await axe(`home feature lights ${theme}`);
+      await shoot(`home-lights-${theme}`);
+      const stops = await stopsOnPage();
+      const noRing = stops.filter((x) => !x.ring).map((x) => x.name);
+      const hidden = stops.filter((x) => !x.onscreen).map((x) => x.name);
+      check(stops.length >= 8, `${theme}: Tab reaches Home's controls (${stops.length} stops)`);
+      check(noRing.length === 0, `${theme}: every Home Tab stop shows a focus indicator${noRing.length ? ` (missing on ${[...new Set(noRing)].join(', ')})` : ''}`);
+      check(hidden.length === 0, `${theme}: no Home Tab stop is an invisible element${hidden.length ? ` (${[...new Set(hidden)].join(', ')})` : ''}`);
+      await page.eval(`document.querySelector('.home-light a').click(); true`);
+      await page.waitFor(`location.search.includes('feature=ft-1') && !!document.querySelector('.feature-name')`);
+      check(true, `${theme}: the light's link opens the feature page`);
+    }
     clean();
   }
 

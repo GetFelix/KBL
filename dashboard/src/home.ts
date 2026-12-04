@@ -3,6 +3,8 @@
 // and baseline here is one the board or the inbox already shows. Nothing ranks a person or
 // an agent, and nothing says how busy an agent is. No DOM here.
 import { beat, lead, type Beat } from './card.ts';
+import { lightGlyph, lightWord, redReasons, type FeatureRow, type LightName } from './features.ts';
+import { plain } from './plain-text.ts';
 import type { ItemRow, MainRow, Sources } from './fold.ts';
 import { inboxFor, inboxKind, oldestFirst, type Waiting } from './inbox.ts';
 import { nestedIds } from './list.ts';
@@ -351,4 +353,61 @@ export function flowText(f: CumulativeFlow | null): string {
   }
   const moved = top ? ` ${stageLabel(top.stage)} moved most, ${top.by > 0 ? 'up' : 'down'} ${Math.abs(top.by)}.` : '';
   return `Open items at 24 h steps over the last ${f.days.length} days: ${first.total} at the start, ${last.total} now, ${trend}.${moved}${f.partial ? ' The earliest days may undercount.' : ''}`;
+}
+
+/** One feature on Home that needs the viewer and is red, with every recorded reason. */
+export interface FeatureLine {
+  id: string;
+  title: string;
+  light: LightName;
+  word: string;
+  glyph: string;
+  /** Counts the fold recorded: open proposals, open questions, decisions not in the spec, unfinished items, spent budget. */
+  reasons: string[];
+}
+
+/** The viewer's features: the red ones in full, and how many others are open and not red. */
+export interface FeatureLights {
+  red: FeatureLine[];
+  /** The viewer's open features that are not red. */
+  calm: number;
+}
+
+/** Whether the log ties `viewer` to the feature: its owner, or assigned unfinished work under it. */
+export const needsPerson = (f: FeatureRow, viewer: string): boolean => f.owner === viewer || (f.holders ?? []).includes(viewer);
+
+/**
+ * The features that need `viewer`, from the fold's own rows. The light is the fold's; nothing here
+ * recomputes it. Red ones are listed by title, the rest collapse into a count. A closed feature is not active.
+ */
+export function featureLights(rows: readonly FeatureRow[], viewer: string): FeatureLights {
+  const mine = rows.filter((f) => !f.closed && f.light.light !== 'closed' && needsPerson(f, viewer));
+  const red = mine
+    .filter((f) => f.light.light === 'red')
+    .map((f): FeatureLine => {
+      const reasons = redReasons(f.light);
+      if (f.light.not_done.length) reasons.push(`${f.light.not_done.length} of ${f.light.items} items not done`);
+      return { id: f.id, title: plain(f.title ?? f.id), light: f.light.light, word: lightWord('red'), glyph: lightGlyph('red'), reasons };
+    })
+    .sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+  return { red, calm: mine.length - red.length };
+}
+
+/**
+ * What to say when a light moved since `before` (feature id to light), for the viewer's own features only.
+ * A feature seen for the first time is not a change.
+ */
+export function lightChanges(before: ReadonlyMap<string, LightName>, rows: readonly FeatureRow[], viewer: string): string[] {
+  const out: string[] = [];
+  for (const f of rows) {
+    if (f.closed || !needsPerson(f, viewer)) continue;
+    const was = before.get(f.id);
+    if (was !== undefined && was !== f.light.light) out.push(`${plain(f.title ?? f.id)} is now ${lightWord(f.light.light).toLowerCase()}`);
+  }
+  return out;
+}
+
+/** The light of each of the viewer's open features, to compare the next render against. */
+export function lightMap(rows: readonly FeatureRow[], viewer: string): Map<string, LightName> {
+  return new Map(rows.filter((f) => !f.closed && needsPerson(f, viewer)).map((f) => [f.id, f.light.light]));
 }
