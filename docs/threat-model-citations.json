@@ -683,7 +683,7 @@
   "Some(Err(OrgUnavailable)) => None,"
  ],
  "tracker/src/tracker.rs#append_expecting": [
-  "if let Some(why) = unavailable(&writer, self.lease_margin()) {",
+  "self.writable()?;",
   "tools::check_sizes(&record)?;",
   "kbl_core::redact::redact_record(&mut record);",
   "if let Err(why) = core.state.try_apply(guess, &logged) {"
@@ -985,5 +985,34 @@
  ],
  "tracker/src/auth/settings.rs#read_secret": [
   "mode == 0o600 || mode == 0o400,"
+ ],
+ "tracker/src/http/features.rs#role_of": [
+  "match granted.or_else(|| call.team.has_file_person(&person).then_some(Role::Admin)) {"
+ ],
+ "tracker/src/http/features.rs#act": [
+  "&& !call.teams.is_member(&call.team, owner)"
+ ],
+ "tracker/src/tracker/features.rs#Tracker::feature_create": [
+  "if role < Role::Triager {",
+  "if items > MAX_FEATURE_ITEMS || max_depth > MAX_FEATURE_DEPTH {"
+ ],
+ "tracker/src/tracker/features.rs#allowed": [
+  "FeatureAct::Owner { .. } => (role >= Role::Admin, \"admin_required\"),",
+  "(role >= Role::Reviewer, \"reviewer_required\")",
+  "role >= Role::Admin || f.owner == *person,"
+ ],
+ "tracker/src/tracker/features.rs#may_decide": [
+  "role == Role::OrgAdmin"
+ ],
+ "tracker/src/tracker/features.rs#Tracker::feature_act": [
+  "allowed(&act, role, &person, f)?;",
+  "records.iter_mut().for_each(redact_record);"
+ ],
+ "tracker/src/tracker/features.rs#Tracker::write_logged": [
+  ".try_apply(at, l)",
+  "self.0.broker.publish_all_if(WORK_EVENTS, payloads, guess),"
+ ],
+ "tracker/src/tracker/features.rs#Tracker::finish_accepts": [
+  "if f.reserved() == Some(u.proposal) {"
  ]
 }

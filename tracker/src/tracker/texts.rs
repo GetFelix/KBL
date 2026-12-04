@@ -101,6 +101,7 @@ pub(super) fn text_of(record: &WorkRecord) -> Option<Content> {
         | WorkRecord::HumanInput { text, .. }
         | WorkRecord::Steered { text, .. }
         | WorkRecord::Question { text, .. } => Some(text.clone()),
+        WorkRecord::ThreadEntry { text, .. } => Some(Content::Text(text.clone())),
         // An answer picks an option or says something, never both, so one entry reads back either.
         WorkRecord::Answer { text, chosen, .. } => Some(match chosen {
             Some(c) => Content::Text(c.clone()),

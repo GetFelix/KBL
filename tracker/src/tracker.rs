@@ -36,6 +36,7 @@ use tracing::Instrument as _;
 use self::selection::Filter;
 use crate::felix::{Broker, ConditionalWrite, ExtendError, holder_token};
 
+pub(crate) mod features;
 mod ingest;
 pub(crate) mod reads;
 mod request_keys;
@@ -181,6 +182,8 @@ pub(crate) enum Error {
     /// The tracker cannot serve right now: no writer lease, or its state is
     /// being rebuilt from the log.
     Unavailable(String),
+    /// The caller's role does not allow the call. `why` names what it needs.
+    Forbidden { why: String },
 }
 
 impl std::fmt::Display for Error {
@@ -192,8 +195,26 @@ impl std::fmt::Display for Error {
                 f.write_str(m)
             }
             Error::Felix(e) => write!(f, "Felix failed: {e:#}"),
+            Error::Forbidden { why } => write!(f, "not allowed: {why}"),
         }
     }
+}
+
+/// The error for a record the fold refused: `why` in snake case, or the
+/// format message.
+fn refusal(state: &State, why: Reject, logged: &WorkLogged) -> Error {
+    if why == Reject::Format {
+        return Error::Format(format_refusal(
+            logged.record.kind(),
+            logged.min_format().max(logged.v),
+            state.format(),
+        ));
+    }
+    let why = serde_json::to_value(why)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "invalid".into());
+    Error::Refused { why }
 }
 
 /// Why a record was refused for its format, in words a person can act on.
@@ -302,6 +323,8 @@ struct Core {
     /// with when the sweep may free their hold anyway: one visibility after the
     /// first failure, when Felix has let the delivery lapse too.
     recovering: HashMap<String, Recovering>,
+    /// Accepts whose reply was lost, until a rebuild shows their ruling landed.
+    unfinished: Vec<features::Unfinished>,
 }
 
 /// A hold whose delivery a takeover could not look for yet.
@@ -2982,25 +3005,7 @@ impl<B: Broker> Tracker<B> {
         mut record: WorkRecord,
         expected: Option<ExpectedPrice>,
     ) -> Result<u64, Error> {
-        {
-            let writer = self.lease();
-            if let Some(why) = unavailable(&writer, self.lease_margin()) {
-                return Err(Error::Unavailable(why));
-            }
-            // A retake after begin() rebuilt: the state may miss another tracker's records.
-            // Stale after a refused or failed write: the state holds a record the
-            // log may not, so an append on it could land on another writer's record.
-            if writer.retaken || writer.stale {
-                return Err(Error::Unavailable("the state is being rebuilt".into()));
-            }
-            // A caller past begin() can get here after another call's rebuild and
-            // before its lease check, while another tracker may hold the lease.
-            if writer.refusals > writer.confirmed {
-                return Err(Error::Unavailable(
-                    "checking the writer lease after a refused write".into(),
-                ));
-            }
-        }
+        self.writable()?;
         // A kind this build does not know decodes to `unknown`. Logging it
         // would put a record on the log that says nothing.
         if record == WorkRecord::Unknown {
@@ -3043,18 +3048,7 @@ impl<B: Broker> Tracker<B> {
         // Applied before the write: a refusal changes nothing, and a failed write
         // marks the state stale so the next call rebuilds it from the log.
         if let Err(why) = core.state.try_apply(guess, &logged) {
-            if why == Reject::Format {
-                return Err(Error::Format(format_refusal(
-                    logged.record.kind(),
-                    logged.min_format().max(logged.v),
-                    core.state.format(),
-                )));
-            }
-            let why = serde_json::to_value(why)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_else(|| "invalid".into());
-            return Err(Error::Refused { why });
+            return Err(refusal(&core.state, why, &logged));
         }
         // Not held across the write below.
         drop(apply_span);
@@ -3114,6 +3108,29 @@ impl<B: Broker> Tracker<B> {
                 Err(Error::Felix(e))
             }
         }
+    }
+
+    /// Refuses a write while this tracker may not be the log's only writer, or
+    /// while its state may not match the log.
+    fn writable(&self) -> Result<(), Error> {
+        let writer = self.lease();
+        if let Some(why) = unavailable(&writer, self.lease_margin()) {
+            return Err(Error::Unavailable(why));
+        }
+        // A retake after begin() rebuilt: the state may miss another tracker's records.
+        // Stale after a refused or failed write: the state holds a record the
+        // log may not, so an append on it could land on another writer's record.
+        if writer.retaken || writer.stale {
+            return Err(Error::Unavailable("the state is being rebuilt".into()));
+        }
+        // A caller past begin() can get here after another call's rebuild and
+        // before its lease check, while another tracker may hold the lease.
+        if writer.refusals > writer.confirmed {
+            return Err(Error::Unavailable(
+                "checking the writer lease after a refused write".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// The record at `offset` landed and is applied: the one point where the
@@ -3201,6 +3218,10 @@ impl<B: Broker> Tracker<B> {
                     "checking the writer lease after a refused write".into(),
                 ));
             }
+        }
+        // Before any other write, so nothing lands between an accept and its ruling.
+        if stale {
+            self.finish_accepts().await?;
         }
         Ok(())
     }

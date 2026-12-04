@@ -1,0 +1,303 @@
+//! A person's writes to a feature space: who may make each, an accept that
+//! lands with its ruling or not at all, and a commit on a set that moved.
+
+use kbl_core::org::Role;
+use kbl_core::work::{FORMAT_V30, ThreadKind};
+
+use super::*;
+use crate::tracker::features::{FeatureAct, NewFeature};
+
+/// A tracker on a format 30 log with one feature owned by `ana`, and its id.
+async fn featured(fake: &Fake) -> (Tracker<Fake>, ItemId) {
+    let t = start(fake).await;
+    t.person_record(key("gab"), WorkRecord::FormatRaised { to: FORMAT_V30 })
+        .await
+        .unwrap();
+    let new = NewFeature {
+        title: "Retention windows".into(),
+        source: "github".into(),
+        repo: "o/r".into(),
+        owner: key("ana"),
+        upstream: None,
+        items: None,
+        max_depth: None,
+    };
+    let made = t
+        .feature_create(key("gab"), Role::Triager, new)
+        .await
+        .unwrap();
+    let id = ItemId::new(made["item"].as_str().unwrap()).unwrap();
+    (t, id)
+}
+
+async fn act(t: &Tracker<Fake>, role: Role, f: &ItemId, act: FeatureAct) -> Result<Value, Error> {
+    t.feature_act(key("gab"), role, f, act).await
+}
+
+fn propose(title: &str) -> FeatureAct {
+    FeatureAct::Propose {
+        title: title.into(),
+        text: format!("{title}, in full"),
+    }
+}
+
+fn commit(title: &str, expected_version: u64) -> FeatureAct {
+    FeatureAct::Commit {
+        title: title.into(),
+        text: format!("{title}, in full"),
+        expected_version,
+        supersedes: None,
+        from_proposal: None,
+    }
+}
+
+fn accept(proposal: u32, expected_version: u64) -> FeatureAct {
+    FeatureAct::Accept {
+        proposal,
+        expected_version,
+        text: None,
+    }
+}
+
+async fn version(t: &Tracker<Fake>, f: &ItemId) -> u64 {
+    t.feature_get(f).await.unwrap()["version"].as_u64().unwrap()
+}
+
+fn why(e: Error) -> String {
+    match e {
+        Error::Refused { why } | Error::Forbidden { why } => why,
+        e => panic!("unexpected {e}"),
+    }
+}
+
+#[tokio::test]
+async fn an_accept_writes_the_proposal_accepted_and_its_ruling_in_one_append() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    act(&t, Role::Reviewer, &f, propose("P1")).await.unwrap();
+    let v = version(&t, &f).await;
+    let done = act(&t, Role::OrgAdmin, &f, accept(1, v)).await.unwrap();
+    assert_eq!(done["ruling"], 1);
+    assert_eq!(done["kind"], "proposal_accepted");
+    let kinds = fake.kinds();
+    assert_eq!(
+        kinds[kinds.len() - 2..],
+        ["proposal_accepted", "ruling_committed"]
+    );
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["rulings"][0]["from_proposal"], 1);
+    assert_eq!(page["light"]["reserved"], Value::Null);
+    assert_eq!(page["current"], json!([1]));
+}
+
+#[tokio::test]
+async fn an_accept_whose_ruling_the_fold_refuses_writes_nothing() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    act(&t, Role::Reviewer, &f, propose("P1")).await.unwrap();
+    let v = version(&t, &f).await;
+    act(&t, Role::OrgAdmin, &f, commit("D1", v)).await.unwrap();
+    let before = fake.kinds().len();
+    // The proposal_accepted alone would fold; the ruling after it is on a set that moved.
+    let err = act(&t, Role::OrgAdmin, &f, accept(1, v)).await.unwrap_err();
+    assert_eq!(why(err), "rulings_moved");
+    assert_eq!(fake.kinds().len(), before);
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["proposals"][0]["state"], json!("open"));
+    assert_eq!(page["light"]["reserved"], Value::Null);
+    // And after a rebuild from the log.
+    let again = start(&fake).await;
+    let page = again.feature_get(&f).await.unwrap();
+    assert_eq!(page["proposals"][0]["state"], json!("open"));
+}
+
+#[tokio::test]
+async fn an_accept_whose_reply_was_lost_after_its_first_record_gets_its_ruling() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    act(&t, Role::Reviewer, &f, propose("P1")).await.unwrap();
+    let v = version(&t, &f).await;
+    // Felix keeps the batch's first record and the answer is lost.
+    fake.lose_next_publish_reply(WORK_EVENTS);
+    let err = act(&t, Role::OrgAdmin, &f, accept(1, v)).await.unwrap_err();
+    assert!(matches!(err, Error::Felix(_)), "{err}");
+    assert_eq!(fake.kinds().last().unwrap(), "proposal_accepted");
+    // The next call rebuilds and writes the ruling before anything else.
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["light"]["reserved"], Value::Null, "{page}");
+    assert_eq!(page["rulings"][0]["from_proposal"], 1);
+    let kinds = fake.kinds();
+    assert_eq!(
+        kinds[kinds.len() - 2..],
+        ["proposal_accepted", "ruling_committed"]
+    );
+    // Other rulings can be committed again.
+    let v = version(&t, &f).await;
+    act(&t, Role::OrgAdmin, &f, commit("D2", v)).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_accept_that_failed_before_anything_landed_leaves_the_proposal_open() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    act(&t, Role::Reviewer, &f, propose("P1")).await.unwrap();
+    let v = version(&t, &f).await;
+    let before = fake.kinds().len();
+    fake.fail_publishes_to(Some(WORK_EVENTS));
+    act(&t, Role::OrgAdmin, &f, accept(1, v)).await.unwrap_err();
+    fake.fail_publishes_to(None);
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(fake.kinds().len(), before);
+    assert_eq!(page["proposals"][0]["state"], json!("open"));
+    // A retry lands whole.
+    act(&t, Role::OrgAdmin, &f, accept(1, v)).await.unwrap();
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["current"], json!([1]));
+}
+
+#[tokio::test]
+async fn a_commit_on_a_set_that_moved_is_refused_and_writes_nothing() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    let v = version(&t, &f).await;
+    act(&t, Role::OrgAdmin, &f, commit("D1", v)).await.unwrap();
+    let before = fake.kinds().len();
+    let err = act(&t, Role::OrgAdmin, &f, commit("D2", v))
+        .await
+        .unwrap_err();
+    assert_eq!(why(err), "rulings_moved");
+    assert_eq!(fake.kinds().len(), before);
+    // A supersede of the current ruling at the new version lands.
+    let v = version(&t, &f).await;
+    let sup = FeatureAct::Commit {
+        title: "D2".into(),
+        text: "replaces D1".into(),
+        expected_version: v,
+        supersedes: Some(1),
+        from_proposal: None,
+    };
+    act(&t, Role::OrgAdmin, &f, sup).await.unwrap();
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["current"], json!([2]));
+}
+
+#[tokio::test]
+async fn each_act_needs_its_role() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    let v = version(&t, &f).await;
+    let before = fake.kinds().len();
+    let thread = || FeatureAct::Thread {
+        kind: ThreadKind::Question,
+        text: "per key?".into(),
+        reply_to: None,
+    };
+    let refusals = [
+        (Role::Viewer, thread(), "reviewer_required"),
+        (Role::Viewer, propose("P1"), "reviewer_required"),
+        (Role::Admin, commit("D1", v), "decider_required"),
+        (Role::Admin, accept(1, v), "decider_required"),
+        (
+            Role::Triager,
+            FeatureAct::Resolve { entry: 1 },
+            "decider_required",
+        ),
+        (
+            Role::Admin,
+            FeatureAct::LinkSpec {
+                repo: "o/r".into(),
+                path: "docs/spec.md".into(),
+            },
+            "decider_required",
+        ),
+        (
+            Role::Triager,
+            FeatureAct::Owner { owner: key("lee") },
+            "admin_required",
+        ),
+        (
+            Role::Triager,
+            FeatureAct::Close {
+                reason: "done".into(),
+            },
+            "owner_or_admin_required",
+        ),
+    ];
+    for (role, a, want) in refusals {
+        let err = act(&t, role, &f, a).await.unwrap_err();
+        assert!(matches!(&err, Error::Forbidden { .. }), "{err}");
+        assert_eq!(why(err), want);
+    }
+    let new = NewFeature {
+        title: "t".into(),
+        source: "github".into(),
+        repo: "o/r".into(),
+        owner: key("gab"),
+        upstream: None,
+        items: None,
+        max_depth: None,
+    };
+    let err = t
+        .feature_create(key("gab"), Role::Reviewer, new)
+        .await
+        .unwrap_err();
+    assert_eq!(why(err), "triager_required");
+    assert_eq!(fake.kinds().len(), before);
+    act(&t, Role::Reviewer, &f, thread()).await.unwrap();
+    // The owner closes their own feature whatever their role.
+    let close = FeatureAct::Close {
+        reason: "shipped".into(),
+    };
+    t.feature_act(key("ana"), Role::Viewer, &f, close)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_closed_feature_refuses_writes_and_a_reopen_releases_nothing() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    act(&t, Role::Reviewer, &f, propose("P1")).await.unwrap();
+    let close = FeatureAct::Close {
+        reason: "on hold".into(),
+    };
+    act(&t, Role::Admin, &f, close).await.unwrap();
+    let v = version(&t, &f).await;
+    let before = fake.kinds().len();
+    for a in [propose("P2"), commit("D1", v), accept(1, v)] {
+        let err = act(&t, Role::OrgAdmin, &f, a).await.unwrap_err();
+        assert_eq!(why(err), "feature_closed");
+    }
+    assert_eq!(fake.kinds().len(), before);
+    // Reading still works.
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["light"]["light"], "closed");
+    let reopen = FeatureAct::Reopen {
+        reason: "back on".into(),
+    };
+    act(&t, Role::Admin, &f, reopen).await.unwrap();
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["proposals"].as_array().unwrap().len(), 1);
+    assert_eq!(page["proposals"][0]["state"], json!("open"));
+    act(&t, Role::OrgAdmin, &f, accept(1, v)).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_page_reads_thread_texts_and_secrets_are_redacted() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    let q = FeatureAct::Thread {
+        kind: ThreadKind::Question,
+        text: "token ghp_abcdefghijklmnopqrstuvwxyz0123456789 works?".into(),
+        reply_to: None,
+    };
+    let done = act(&t, Role::Reviewer, &f, q).await.unwrap();
+    assert_eq!(done["n"], 1);
+    // From a fresh tracker, whose cache has not seen the text.
+    let again = start(&fake).await;
+    let page = again.feature_get(&f).await.unwrap();
+    let text = page["thread"][0]["text"].to_string();
+    assert!(text.contains("[redacted]"), "{text}");
+    assert!(!text.contains("ghp_"), "{text}");
+    assert_eq!(page["light"]["open_questions"], json!([1]));
+}

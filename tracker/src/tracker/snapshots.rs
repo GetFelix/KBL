@@ -179,6 +179,13 @@ impl Periodic {
         Ok(self.due(state, recall))
     }
 
+    /// A record that landed in one write with the records after it. It joins
+    /// the tail, and no copy is taken here: the state is already past it, so
+    /// the copy waits for [`Self::note`] on the write's last record.
+    pub(super) fn carry(&mut self, offset: u64, logged: &WorkLogged) {
+        self.tail.push((offset, logged.clone()));
+    }
+
     /// The copy for the next save, if `every` records are waiting.
     fn due(&mut self, state: &State, recall: &Recall) -> Option<Job> {
         if (self.tail.len() as u64) < self.store.every {

@@ -372,7 +372,7 @@ refuses a `request_key`), `link`, `context/add`, `progress`, `decide`,
 `finding`, `verdict`, `triage`, `step`, `edit`, `ask`, `answer`. Person routes:
 `records`, `proposals/accept`, `proposals/edit`, `proposals/reject`,
 `proposals/undo-admission`, `questions/answer`, `note`, `tier`, `close`, `unlink`, `budget`, `prices`,
-`rules`, `flag`, `unflag`. The `kbl-mcp` tools for these take `request_key` too.
+`rules`, `flag`, `unflag`, and every `features` write. The `kbl-mcp` tools for these take `request_key` too.
 
 - **Where it is kept.** On the record the call wrote, as `req` beside `at_ms`
   and `by`, with a digest of the route and the body. A restarted tracker, or
@@ -547,6 +547,46 @@ A path that is not a valid item id is a `400`.
 The other calls in this section follow the same rules as the agent tools: the
 fold checks each record before it is appended, and a refusal is a `409` with a
 `why`.
+
+#### Feature spaces
+
+A [feature](design/feature-spaces.md) is a root a person creates, with a spec link, a thread, committed rulings and
+proposals. These calls need a person's token and a log at [format 30](upgrades.md#formats). Each checks the caller's
+role before it writes, and a refused call writes nothing: `403` with `why` naming what the call needs, or `409` with the
+fold's reason. The caller's role is their grant on the org log, `org_admin` for an org admin's token, and `admin` for a
+person of the team's token file.
+
+| Call | Records | Who |
+|---|---|---|
+| `POST /v1/work/features` `{title, repo, source?, owner?, upstream?, items?, max_depth?}` | `feature_created`. Answers with the new `item`. `source` defaults to `github`, `owner` to the caller and must be in the team, and the budget to 60 items and depth 4, at most 200 and 6 | Triager or above |
+| `POST /v1/work/features/get` `{feature}` | None. The page's data: `title`, `owner`, `spec`, `published`, `thread` (each entry with its `text`), every ruling in `rulings`, the ruling set's numbers in `current`, `proposals`, `version`, `closed` and the `light` | Any person of the team |
+| `POST /v1/work/features/owner` `{feature, owner}` | `feature_owner_set` | Team admin or above |
+| `POST /v1/work/features/spec/link` `{feature, repo, path}` | `spec_linked` | A decider |
+| `POST /v1/work/features/thread` `{feature, kind, text, reply_to?}` | `thread_entry`, numbered by the tracker. `kind` is `comment` or `question` | Reviewer or above |
+| `POST /v1/work/features/thread/resolve` `{feature, entry}` | `thread_resolved` | A decider |
+| `POST /v1/work/features/rulings/commit` `{feature, title, text, expected_version, from_proposal?}` | `ruling_committed`. `from_proposal` writes the ruling an accept reserved, when its own did not land | A decider |
+| `POST /v1/work/features/rulings/supersede` `{feature, supersedes, title, text, expected_version}` | `ruling_committed` with `supersedes` | A decider |
+| `POST /v1/work/features/rulings/propose` `{feature, title, text}` | `ruling_proposed` | Reviewer or above |
+| `POST /v1/work/features/proposals/accept` `{feature, proposal, expected_version, text?}` | `proposal_accepted` and `ruling_committed`, in one append. `text` commits an edited text; the proposal keeps its own | A decider |
+| `POST /v1/work/features/proposals/reject` `{feature, proposal, reason}` | `proposal_rejected` | A decider |
+| `POST /v1/work/features/close`, `.../reopen` `{feature, reason}` | `feature_closed`, `feature_reopened` | The owner, or team admin and above |
+
+A decider is an org admin for now. The [decider grant](design/feature-spaces.md#who-may-do-what) adds the feature's
+owner, a person granted `decider` on the repo, and team admins. An agent's or ingest's token gets `403` on every call
+here.
+
+`expected_version` is the `version` the person read. If a ruling landed since, the commit or accept is `409`
+`rulings_moved`, writes nothing, and the answer carries the set as it is now in `version`, `rulings` and `current`.
+A supersede of a ruling that is not current is `409` `not_current`. Every write to a closed feature but a reopen is
+`409` `feature_closed`; reading still works. A body with a field the call does not take is a `422`, so an `affects`
+sent before stale work is built is refused instead of ignored. Titles, texts and reasons have known secret shapes
+replaced with `[redacted]`, as a note does.
+
+An accept folds both records before it writes either, so a refusal of the ruling leaves the proposal open. Felix
+answers a written batch whole, but after a lost answer it may hold only the `proposal_accepted`. The tracker then writes
+the ruling at its next rebuild, before any other write. If the tracker stops in that window, the proposal's number stays
+reserved: the light is red, other commits are refused with `bad_number`, and a decider finishes it with
+`rulings/commit` and `from_proposal`.
 
 Ready records carry a stamp. When the tracker sees an item become Ready it
 publishes a record, and a record that is not the newest for its item (a tier

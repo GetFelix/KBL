@@ -1,0 +1,348 @@
+//! The person routes of a feature space (docs/design/feature-spaces.md#routes).
+//! Each finds the caller's role here and leaves the check against the feature
+//! (owner, closed, numbers, version) to the tracker, under its core lock, so a
+//! refused call writes nothing.
+
+use kbl_core::org::Role;
+use kbl_core::work::ThreadKind;
+
+use super::*;
+use crate::tracker::features::{FeatureAct, NewFeature};
+
+/// The caller's person and role in the call's team: an org admin by token,
+/// then the role the org log grants, then a person of the team's token file,
+/// who is an admin there.
+fn role_of<B: Broker>(call: &Call<B>, headers: &HeaderMap) -> Result<(Key, Role), Box<Response>> {
+    let person = call.person().map_err(|d| Box::new(denied(d)))?;
+    if bearer(headers).is_some_and(|t| call.teams.org_admin(t).is_some()) {
+        return Ok((person, Role::OrgAdmin));
+    }
+    let granted = (call.teams.org()).and_then(|o| o.org.role_in(call.team.name(), &person));
+    match granted.or_else(|| call.team.has_file_person(&person).then_some(Role::Admin)) {
+        Some(role) => Ok((person, role)),
+        None => Err(Box::new(refused(
+            StatusCode::FORBIDDEN,
+            "this call is for a person of the team",
+            "not_a_team_person",
+        ))),
+    }
+}
+
+fn not_member() -> Response {
+    refused(
+        StatusCode::CONFLICT,
+        "that person is not in this team",
+        "not_member",
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CreateBody {
+    title: String,
+    repo: String,
+    /// The source the repo is read through. Defaults to `github`.
+    source: Option<String>,
+    owner: Option<Key>,
+    upstream: Option<String>,
+    items: Option<u32>,
+    max_depth: Option<u8>,
+}
+
+pub(super) async fn create<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<CreateBody>,
+) -> Response {
+    let (person, role) = match role_of(&call, &headers) {
+        Ok(found) => found,
+        Err(res) => return *res,
+    };
+    let owner = b.owner.unwrap_or_else(|| person.clone());
+    if !call.teams.is_member(&call.team, &owner) {
+        return not_member();
+    }
+    let new = NewFeature {
+        title: b.title,
+        source: b.source.unwrap_or_else(|| "github".into()),
+        repo: b.repo,
+        owner,
+        upstream: b.upstream,
+        items: b.items,
+        max_depth: b.max_depth,
+    };
+    reply(
+        call.keyed(rk, call.tracker().feature_create(person, role, new))
+            .await,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FeatureBody {
+    feature: ItemId,
+}
+
+/// The page's data. Any person of the team reads it.
+pub(super) async fn get<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Json(b): Json<FeatureBody>,
+) -> Response {
+    if let Err(res) = role_of(&call, &headers) {
+        return *res;
+    }
+    reply(call.tracker().feature_get(&b.feature).await)
+}
+
+/// Runs `act` on `feature` for the caller. A commit or accept refused because
+/// the ruling set moved answers with the set as it is now, so the person can
+/// see what changed before committing again.
+async fn act<B: Broker>(
+    call: &Call<B>,
+    headers: &HeaderMap,
+    rk: Option<RequestKey>,
+    feature: ItemId,
+    act: FeatureAct,
+) -> Response {
+    let (person, role) = match role_of(call, headers) {
+        Ok(found) => found,
+        Err(res) => return *res,
+    };
+    if let FeatureAct::Owner { owner } = &act
+        && !call.teams.is_member(&call.team, owner)
+    {
+        return not_member();
+    }
+    let done = call
+        .keyed(rk, call.tracker().feature_act(person, role, &feature, act))
+        .await;
+    let moved = matches!(&done, Err(Error::Refused { why }) if why == "rulings_moved");
+    let mut res = reply(done);
+    if moved && let Ok(now) = call.tracker().feature_get(&feature).await {
+        let body = json!({
+            "error": "refused: rulings_moved",
+            "why": "rulings_moved",
+            "version": now["version"],
+            "rulings": now["rulings"],
+            "current": now["current"],
+        });
+        res = (StatusCode::CONFLICT, Json(body)).into_response();
+    }
+    res
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OwnerBody {
+    feature: ItemId,
+    owner: Key,
+}
+
+pub(super) async fn owner<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<OwnerBody>,
+) -> Response {
+    let owner = FeatureAct::Owner { owner: b.owner };
+    act(&call, &headers, rk, b.feature, owner).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LinkBody {
+    feature: ItemId,
+    repo: String,
+    path: String,
+}
+
+pub(super) async fn link_spec<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<LinkBody>,
+) -> Response {
+    let link = FeatureAct::LinkSpec {
+        repo: b.repo,
+        path: b.path,
+    };
+    act(&call, &headers, rk, b.feature, link).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ThreadBody {
+    feature: ItemId,
+    kind: ThreadKind,
+    text: String,
+    reply_to: Option<u32>,
+}
+
+pub(super) async fn thread<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<ThreadBody>,
+) -> Response {
+    let entry = FeatureAct::Thread {
+        kind: b.kind,
+        text: b.text,
+        reply_to: b.reply_to,
+    };
+    act(&call, &headers, rk, b.feature, entry).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ResolveBody {
+    feature: ItemId,
+    entry: u32,
+}
+
+pub(super) async fn resolve<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<ResolveBody>,
+) -> Response {
+    let resolve = FeatureAct::Resolve { entry: b.entry };
+    act(&call, &headers, rk, b.feature, resolve).await
+}
+
+/// Unknown fields are refused, so an `affects` sent before stale work is
+/// built is not silently dropped.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CommitBody {
+    feature: ItemId,
+    title: String,
+    text: String,
+    expected_version: u64,
+    /// Writes the ruling an accept reserved, when its own did not land.
+    from_proposal: Option<u32>,
+}
+
+pub(super) async fn commit<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<CommitBody>,
+) -> Response {
+    let commit = FeatureAct::Commit {
+        title: b.title,
+        text: b.text,
+        expected_version: b.expected_version,
+        supersedes: None,
+        from_proposal: b.from_proposal,
+    };
+    act(&call, &headers, rk, b.feature, commit).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SupersedeBody {
+    feature: ItemId,
+    supersedes: u32,
+    title: String,
+    text: String,
+    expected_version: u64,
+}
+
+pub(super) async fn supersede<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<SupersedeBody>,
+) -> Response {
+    let commit = FeatureAct::Commit {
+        title: b.title,
+        text: b.text,
+        expected_version: b.expected_version,
+        supersedes: Some(b.supersedes),
+        from_proposal: None,
+    };
+    act(&call, &headers, rk, b.feature, commit).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProposeBody {
+    feature: ItemId,
+    title: String,
+    text: String,
+}
+
+pub(super) async fn propose<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<ProposeBody>,
+) -> Response {
+    let propose = FeatureAct::Propose {
+        title: b.title,
+        text: b.text,
+    };
+    act(&call, &headers, rk, b.feature, propose).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AcceptBody {
+    feature: ItemId,
+    proposal: u32,
+    expected_version: u64,
+    /// An edited text to commit instead of the proposal's.
+    text: Option<String>,
+}
+
+pub(super) async fn accept<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<AcceptBody>,
+) -> Response {
+    let accept = FeatureAct::Accept {
+        proposal: b.proposal,
+        expected_version: b.expected_version,
+        text: b.text,
+    };
+    act(&call, &headers, rk, b.feature, accept).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RejectBody {
+    feature: ItemId,
+    proposal: u32,
+    reason: String,
+}
+
+pub(super) async fn reject<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<RejectBody>,
+) -> Response {
+    let reject = FeatureAct::Reject {
+        proposal: b.proposal,
+        reason: b.reason,
+    };
+    act(&call, &headers, rk, b.feature, reject).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReasonBody {
+    feature: ItemId,
+    reason: String,
+}
+
+pub(super) async fn close<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<ReasonBody>,
+) -> Response {
+    let close = FeatureAct::Close { reason: b.reason };
+    act(&call, &headers, rk, b.feature, close).await
+}
+
+pub(super) async fn reopen<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<ReasonBody>,
+) -> Response {
+    let reopen = FeatureAct::Reopen { reason: b.reason };
+    act(&call, &headers, rk, b.feature, reopen).await
+}

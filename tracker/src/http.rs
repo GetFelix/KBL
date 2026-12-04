@@ -48,6 +48,7 @@ use crate::tracker::{
 mod agents;
 mod auth;
 mod exchange;
+mod features;
 pub(crate) mod ingest;
 mod org;
 mod sources;
@@ -248,6 +249,40 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/proposals/accept", post(accept::<B>))
         .route("/v1/work/proposals/edit", post(edit_proposal::<B>))
         .route("/v1/work/proposals/reject", post(reject::<B>))
+        .route("/v1/work/features", post(features::create::<B>))
+        .route("/v1/work/features/get", post(features::get::<B>))
+        .route("/v1/work/features/owner", post(features::owner::<B>))
+        .route(
+            "/v1/work/features/spec/link",
+            post(features::link_spec::<B>),
+        )
+        .route("/v1/work/features/thread", post(features::thread::<B>))
+        .route(
+            "/v1/work/features/thread/resolve",
+            post(features::resolve::<B>),
+        )
+        .route(
+            "/v1/work/features/rulings/commit",
+            post(features::commit::<B>),
+        )
+        .route(
+            "/v1/work/features/rulings/supersede",
+            post(features::supersede::<B>),
+        )
+        .route(
+            "/v1/work/features/rulings/propose",
+            post(features::propose::<B>),
+        )
+        .route(
+            "/v1/work/features/proposals/accept",
+            post(features::accept::<B>),
+        )
+        .route(
+            "/v1/work/features/proposals/reject",
+            post(features::reject::<B>),
+        )
+        .route("/v1/work/features/close", post(features::close::<B>))
+        .route("/v1/work/features/reopen", post(features::reopen::<B>))
         .route(
             "/v1/work/proposals/undo-admission",
             post(undo_admission::<B>),
@@ -1321,9 +1356,8 @@ async fn records<B: Broker>(
     headers: HeaderMap,
     Keyed(body, rk): Keyed<RecordBody>,
 ) -> Response {
-    // The fold cannot tell an owner or decider from any other person, and the
-    // feature routes that check it are not built yet: until then only an org
-    // admin writes feature records.
+    // The fold cannot tell an owner or decider from any other person. The
+    // feature routes check roles; here only an org admin writes feature records.
     let org_admin = bearer(&headers).is_some_and(|t| call.teams.org_admin(t).is_some());
     if feature_record(&body.record) && !org_admin {
         return refused(
@@ -2180,6 +2214,7 @@ fn reply(result: Result<Value, Error>) -> Response {
                 Error::Lost(_) => (StatusCode::CONFLICT, json!({ "why": "lost" })),
                 Error::Felix(_) => (StatusCode::BAD_GATEWAY, json!({})),
                 Error::Unavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, json!({})),
+                Error::Forbidden { why } => (StatusCode::FORBIDDEN, json!({ "why": why })),
             };
             let mut body = json!({ "error": e.to_string() });
             if let (Some(b), Some(x)) = (body.as_object_mut(), extra.as_object()) {

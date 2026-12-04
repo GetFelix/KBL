@@ -1,7 +1,8 @@
 # Feature spaces
 
 Design for issue [#514](https://github.com/GetFelix/KBL/issues/514). Status: the records, their fold and the light are built in
-`kbl-core` (log format 30, step 1 below). The routes and everything after them are not.
+`kbl-core` (log format 30, step 1 below), and so are the person routes (step 2), with an org admin as the only decider
+until the decider grant (step 3). Spec publishing and everything after it are not.
 
 A feature is bigger than one issue. Its spec is in a pull request, the argument about it is scattered over issue
 comments, a chat and a call, and nobody can say which of the answers stuck. Agents then build against whichever
@@ -106,8 +107,10 @@ Each route runs the permission check before the append, so a refused call writes
 | `POST /v1/work/features/get` `{feature}` | None. Reads the page's data: spec, thread, ruling set, proposals, light | Viewer or above |
 | `POST /v1/ingest/records` | `ruling_proposed` with an upstream source | Ingest token. It may write this kind and no other feature record |
 
-Accept is one append of two records, `proposal_accepted` then `ruling_committed`, so a crash cannot leave a proposal
-accepted with no ruling. The accept reserves the next ruling number, and the fold refuses any other ruling
+Accept is one conditional append of two records, `proposal_accepted` then `ruling_committed`, folded together before
+either is written. Felix may keep only the first after an answer is lost on a `Quorum` stream; the tracker then writes
+the ruling at its next rebuild, before any other write. Only a tracker that stops in that window leaves an accept with
+no ruling, and the decider finishes it with a commit naming `from_proposal`. The accept reserves the next ruling number, and the fold refuses any other ruling
 or accept until that proposal's ruling lands. `text` on accept lets the decider commit an edited version. The proposal keeps its original
 text, and the ruling records `from_proposal`, so the page shows both.
 

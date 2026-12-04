@@ -116,6 +116,17 @@ pub(crate) trait Broker: Clone + Send + Sync + 'static {
         expected: u64,
     ) -> impl Future<Output = Result<ConditionalWrite>> + Send;
 
+    /// `publish_if` for several records in one batch at consecutive offsets
+    /// from `expected`: refused whole, or written whole. After an error whose
+    /// outcome is unknown, Felix may hold a prefix of the batch on a `Quorum`
+    /// stream; the caller rebuilds from the log, as after any lost reply.
+    fn publish_all_if(
+        &self,
+        stream: &str,
+        payloads: Vec<Vec<u8>>,
+        expected: u64,
+    ) -> impl Future<Output = Result<ConditionalWrite>> + Send;
+
     /// Every committed record from `from`, oldest first. Offsets can skip.
     fn read_from(
         &self,
@@ -683,6 +694,15 @@ impl Broker for Felix {
         payload: Vec<u8>,
         expected: u64,
     ) -> Result<ConditionalWrite> {
+        self.publish_all_if(stream, vec![payload], expected).await
+    }
+
+    async fn publish_all_if(
+        &self,
+        stream: &str,
+        payloads: Vec<Vec<u8>>,
+        expected: u64,
+    ) -> Result<ConditionalWrite> {
         let done = async {
             let client = self.main().await?;
             placed(|| {
@@ -691,7 +711,7 @@ impl Broker for Felix {
                     self.namespace(),
                     stream,
                     None,
-                    vec![payload.clone()],
+                    payloads.clone(),
                     expected,
                 )
             })

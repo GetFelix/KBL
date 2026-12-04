@@ -120,6 +120,22 @@ impl Broker for Quiet {
         let offset = self.publish(stream, payload).await?;
         Ok(ConditionalWrite::Written { offset })
     }
+    async fn publish_all_if(
+        &self,
+        stream: &str,
+        payloads: Vec<Vec<u8>>,
+        expected: u64,
+    ) -> anyhow::Result<ConditionalWrite> {
+        let mut payloads = payloads.into_iter();
+        let first = payloads.next().expect("a batch holds a record");
+        let written = self.publish_if(stream, first, expected).await?;
+        if matches!(written, ConditionalWrite::Written { .. }) {
+            for p in payloads {
+                self.publish(stream, p).await?;
+            }
+        }
+        Ok(written)
+    }
     async fn read_from(&self, stream: &str, _: u64) -> anyhow::Result<Vec<(u64, Vec<u8>)>> {
         if self.fail_next_read.swap(false, Ordering::SeqCst) {
             anyhow::bail!("the broker is down");

@@ -9,7 +9,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use kbl_core::codec::Codec;
 use kbl_core::names::Key;
-use kbl_core::org::{ORG_EVENTS, OrgLogged, OrgReadError, OrgRecord, TeamName, TokenHash, read};
+use kbl_core::org::{
+    ORG_EVENTS, OrgLogged, OrgReadError, OrgRecord, Role, TeamName, TokenHash, read,
+};
 use kbl_core::org_fold::{Applied, OrgState, Principal};
 use tokio::sync::{Mutex, watch};
 use tokio::time::Instant;
@@ -187,6 +189,12 @@ impl<B: Broker> Org<B> {
     pub(crate) fn is_member(&self, team: &TeamName, person: &Key) -> bool {
         let view = self.view.read().expect("org view lock");
         view.state.role_in(team, person).is_some()
+    }
+
+    /// `person`'s role in `team` by the last fold. An org admin is one in every team.
+    pub(crate) fn role_in(&self, team: &TeamName, person: &Key) -> Option<Role> {
+        let view = self.view.read().expect("org view lock");
+        view.state.role_in(team, person)
     }
 
     /// The token hash of `agent` in `team` while it is not revoked. Refused
