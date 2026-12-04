@@ -23,7 +23,9 @@ named. Signed in, a "Since you were last here" block at the top lists the questi
 that went red, the pull requests that merged and the items that finished since your last-seen mark, one templated
 line each (`PR merged: <title>`) that links to the item. The first visit shows nothing and sets the mark; Dismiss
 moves it to now (another tab's Dismiss is picked up). Marks unused for 90 days are removed, and with local storage blocked the block is not shown. The mark is kept in this browser's local storage, per gateway, room and person, and is never written to
-the log, so no one else sees it. Home never ranks people or agents and shows no busy percentage. All work, Needs you and Blocked stay in
+the log, so no one else sees it. Under the strip, "Aging work" plots every open item by stage against its age with the stage's own p50 and p85
+lines, and "Cumulative flow" stacks the open items per stage at 24 h steps over the last 14 days; both open Metrics.
+Home never ranks people or agents and shows no busy percentage. All work, Needs you and Blocked stay in
 the sidebar; `O` comes back to Home.
 
 Two open items whose `files` context entries share a path each get a flag on their row and a "Same files"
@@ -318,7 +320,7 @@ has one entry per filter value and per saved view.
   and the write list. `src/tracker.ts`: the REST client. Both pure, tested in `test/writes.test.ts`.
 - `src/views.ts`: filters, the view in the address, and saved views. `src/group-by.ts`: the table of Group by keys.
 - `src/home.ts`: what Home shows (flow segments, the top of the queue, what's next, the team's waits, the agents
-  now, root blockers and red mains), pure and tested in `test/home.test.ts`. `src/ui/home-view.ts` draws it.
+  now, root blockers and red mains, the aging points and the cumulative flow), pure and tested in `test/home.test.ts`. `src/ui/home-view.ts` draws it.
   `src/seen.ts`: the last-seen mark and the "Since you were last here" diff, tested in `test/seen.test.ts`.
 - `src/keys.ts`, `src/palette.ts`, `src/list.ts`: the shortcut registry, palette ranking and stage grouping.
   All pure, tested in `test/`.

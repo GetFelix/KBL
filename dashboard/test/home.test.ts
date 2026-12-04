@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ItemRow, MainRow } from '../src/fold.ts';
-import { fleet, flowSegments, nextUp, queueTop, redMains, rootBlockers, waitSummary } from '../src/home.ts';
+import { agingPoints, agingText, capAging, cumulativeFlow, flowText, fleet, flowSegments, nextUp, queueTop, redMains, rootBlockers, waitSummary } from '../src/home.ts';
 import type { Waiting } from '../src/inbox.ts';
 import type { Baseline } from '../src/metrics.ts';
 import type { WorkerRow } from '../src/workers.ts';
+import { createRequire } from 'node:module';
+
+// Built by `npm run wasm`.
+const { Folder } = createRequire(import.meta.url)('../.wasm-node/kbl_wasm.js');
 
 const H = 3_600_000;
 const now = 100 * H;
@@ -120,4 +124,68 @@ test('root blockers are the open items holding the most back, and red mains are 
   const mains: MainRow[] = [{ source: 'github', repo: 'x/one', state: 'green', head: 'a' }, { source: 'github', repo: 'x/two', state: 'red', head: 'b', check: 'ci' }];
   assert.deepEqual(redMains(mains).map((m) => m.repo), ['x/two']);
   assert.deepEqual(redMains(undefined), []);
+});
+
+test('aging points list each open item by stage, oldest first, with lines only for stages that have history', () => {
+  const base = new Map<string, Baseline>([['ready', { p50: 1 * H, p85: 4 * H }]]);
+  const items = [
+    item('r1', 'ready', 5),
+    item('r2', 'ready', 2),
+    item('r3', 'ready', 0.5),
+    item('t1', 'triage', 9),
+    item('t1-child', 'triage', 1, { parent: 't1' }),
+    item('d1', 'done', null),
+    item('n1', 'ready', null),
+  ];
+  const by = new Map(agingPoints(items, now, base).map((g) => [g.stage, g]));
+  assert.deepEqual([...by.keys()], ['triage', 'proposed', 'ready', 'held', 'in_review', 'needs_you', 'blocked']);
+  const ready = by.get('ready')!;
+  assert.deepEqual(ready.points.map((p) => [p.id, p.age / H, p.tone]), [['r1', 5, 'p85'], ['r2', 2, 'p50'], ['r3', 0.5, null]], 'an item with no recorded stage entry has no age to plot');
+  assert.deepEqual(ready.base, { p50: H, p85: 4 * H });
+  assert.equal(by.get('triage')!.base, null, 'no history, no lines');
+  assert.deepEqual(by.get('triage')!.points.map((p) => [p.id, p.tone]), [['t1', null]], 'a child in its root’s stage is not a dot of its own');
+  assert.equal(by.get('proposed')!.points.length, 0);
+});
+
+test('the aging chart keeps the oldest dots when it is capped and says how many it left out', () => {
+  const items = [item('a', 'ready', 9), item('b', 'held', 7), item('c', 'ready', 1), item('d', 'triage', 3)];
+  const stages = agingPoints(items, now, new Map());
+  const cap = capAging(stages, 2);
+  assert.equal(cap.hidden, 2);
+  assert.deepEqual(cap.stages.flatMap((g) => g.points.map((p) => p.id)).sort(), ['a', 'b']);
+  assert.equal(capAging(stages, 10).hidden, 0);
+  const text = agingText(cap.stages, cap.hidden);
+  assert.match(text, /4 open items\. Oldest is a in Ready for 9h\./);
+  assert.match(text, /2 youngest are not drawn/);
+  assert.match(agingText([], 0), /no open item has a recorded stage entry/);
+  assert.ok(!/busy|slow agent|rank/i.test(text));
+});
+
+test('the cumulative flow counts open items per stage per day from the wasm fold, and each day sums to its open total', () => {
+  const D = 24 * H;
+  const fold = new Folder();
+  const rec = (at_ms: number, r: Record<string, unknown>, by = 'gabriel', actor = 'person') => new TextEncoder().encode(JSON.stringify({ at_ms, by, actor, v: 8, ...r }));
+  let at = 0;
+  const put = (t: number, r: Record<string, unknown>, by?: string, actor?: string) => assert.ok(fold.apply(at++, rec(t, r, by, actor)));
+  put(0, { kind: 'format_raised', to: 8 });
+  // a: imported on day 0, closed on day 1. b: imported on day 1 and still open.
+  put(2 * H, { kind: 'imported', item: 'a', source: 'github', upstream_id: 'o/r#1', title: 'a' }, 'ingest', 'tracker');
+  put(D + 2 * H, { kind: 'closed', item: 'a', why: 'wontfix' });
+  put(D + 3 * H, { kind: 'imported', item: 'b', source: 'github', upstream_id: 'o/r#2', title: 'b' }, 'ingest', 'tracker');
+  const f = cumulativeFlow({ flowJson: (n: number, d: number) => fold.flow_json(n, d) }, 3 * D, 3)!;
+  assert.equal(f.days.length, 3);
+  assert.deepEqual(f.days.map((d) => d.total), [1, 1, 1], 'a closed item leaves every band; the open one stays in its stage');
+  assert.equal(f.days[0]!.end_ms, D);
+  assert.equal(f.partial, false);
+  const text = flowText(f);
+  assert.match(text, /Open items at 24 h steps over the last 3 days: 1 at the start, 1 now, unchanged\./);
+});
+
+test('the cumulative flow reads a plain answer, and says so when the fold cannot give one', () => {
+  const f = cumulativeFlow({ flowJson: () => JSON.stringify({ partial: true, per_day: [{ end_ms: 1, counts: { ready: 2, triage: 1 } }, { end_ms: 2, counts: { ready: 5, triage: 1, held: 1 } }] }) }, 2, 2)!;
+  assert.deepEqual(f.days.map((d) => d.total), [3, 7]);
+  assert.equal(flowText(f), 'Open items at 24 h steps over the last 2 days: 3 at the start, 7 now, up 4. Ready moved most, up 3. The earliest days may undercount.');
+  assert.equal(cumulativeFlow({ flowJson: () => 'nope' }, 0), null);
+  assert.equal(cumulativeFlow({ flowJson: () => '{}' }, 0), null);
+  assert.equal(flowText(null), 'Cumulative flow: no history yet.');
 });

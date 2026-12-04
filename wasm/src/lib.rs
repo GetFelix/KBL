@@ -490,6 +490,15 @@ impl Folder {
             .to_string()
     }
 
+    /// Items open in each stage at the end of each of the `days` days up to `now_ms`, oldest
+    /// first: `{days, partial, clock_behind, per_day: [{end_ms, counts: {stage: n}}]}`.
+    /// A day's counts sum to the items open then. Derived from accepted records only.
+    pub fn flow_json(&self, now_ms: f64, days: u32) -> String {
+        self.metrics
+            .flow(&self.state, now_ms as u64, days)
+            .to_string()
+    }
+
     /// Claim costs summed per root, reviewer tier and repo: `Spend` from the core fold.
     pub fn spend_json(&self) -> String {
         serde_json::to_string(&self.state.spend()).expect("plain data serializes")
