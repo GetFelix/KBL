@@ -284,6 +284,21 @@ export interface SourceCount {
   source: string;
   open: number;
   arrived: number;
+  /**
+   * What the gateway reports of the source's polling. Absent while it reports none: the log
+   * records when a root arrived, not when a poll last succeeded, so nothing is inferred.
+   */
+  sync?: SourceSync;
+}
+
+/** A source's last good poll and how far behind upstream its records ran, in the tracker's clock. */
+export interface SourceSync {
+  /** When the last poll succeeded, or null when none has. */
+  last_ms: number | null;
+  /** How often it polls, when known. */
+  poll_ms?: number | null;
+  /** How long ago upstream stamped the change it recorded last. */
+  lag_ms?: number | null;
 }
 
 export interface Sources {

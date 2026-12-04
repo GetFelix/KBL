@@ -603,6 +603,17 @@ button.home-more { background: none; border: 0; padding: 0; font: inherit; font-
   .src-layout.split { grid-template-columns: 1fr; }
 }
 
+/* Home's System strip. Each flag leads with a marker and says it in words. */
+.home-system[hidden] { display: none; }
+.home-system { padding: var(--space-3) var(--space-4); }
+.home-system .home-head { margin-bottom: var(--space-2); }
+.system-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-1); font-size: var(--text-sm); }
+.system-flag { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: baseline; }
+.system-flag .status-icon { color: var(--warn); }
+.system-flag .system-open { margin: 0 0 0 auto; }
+.system-quiet { margin: 0; }
+.system-quiet .status-icon { color: var(--ok); }
+
 /* Home charts: aging work and cumulative flow. Shape and pattern carry the meaning; colour only backs it up. */
 .home-charts { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--space-4); align-items: start; }
 .home-chart-open { margin: 0 0 0 auto; }
