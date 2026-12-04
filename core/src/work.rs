@@ -190,6 +190,11 @@ pub const MAX_THREAD_TEXT: usize = 4096;
 pub const MAX_THREAD_ENTRIES: u32 = 500;
 /// Longest reason on a rejected proposal or a feature closed or reopened, in bytes.
 pub const MAX_FEATURE_REASON: usize = 1024;
+/// The most items and the deepest tree a feature's budget may be raised to.
+pub const MAX_FEATURE_ITEMS: u32 = 200;
+pub const MAX_FEATURE_DEPTH: u8 = 6;
+/// Most items one ruling or one hand-marking may make stale.
+pub const MAX_AFFECTS: usize = 100;
 /// The work budget a feature gets when its creator names none.
 pub const DEFAULT_FEATURE_ITEMS: u32 = 60;
 pub const DEFAULT_FEATURE_DEPTH: u8 = 4;
@@ -499,6 +504,9 @@ pub enum WorkKind {
     /// fold creates it, under the feature, when a ruling is committed.
     /// Format 30.
     SpecUpdate,
+    /// Redo the work of an item a ruling made stale. Only the fold creates
+    /// it, beside the stale item. Format 30.
+    Rework,
 }
 
 impl WorkKind {
@@ -1491,6 +1499,10 @@ pub enum WorkRecord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_proposal: Option<u32>,
         expected_version: u64,
+        /// Built items the committer says this ruling invalidates, at most
+        /// [`MAX_AFFECTS`]. Each turns stale and gets a `rework` item.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        affects: Vec<ItemId>,
     },
     /// A person suggests a ruling as proposal `p`, numbered from 1. It commits
     /// nothing until a person accepts it. Format 30.
@@ -1508,6 +1520,21 @@ pub enum WorkRecord {
         item: ItemId,
         p: u32,
         reason: String,
+    },
+    /// A person says built items no longer match the feature's rulings. Each
+    /// turns stale and gets a `rework` item. Format 30.
+    ItemMarkedStale {
+        item: ItemId,
+        items: Vec<ItemId>,
+        why: String,
+    },
+    /// A person raises a feature's work budget. The generic `budget_set`
+    /// does not apply to a feature root, so only this record, which never
+    /// lowers a limit or passes the ceiling, changes it. Format 30.
+    FeatureBudgetRaised {
+        item: ItemId,
+        items_left: u32,
+        max_depth: u8,
     },
     /// A person closes a feature: nothing more is committed, published,
     /// proposed or written on its thread until it is reopened. Format 30.
@@ -1610,6 +1637,8 @@ impl WorkRecord {
             WorkRecord::ThreadEntry { .. } => "thread_entry",
             WorkRecord::ThreadResolved { .. } => "thread_resolved",
             WorkRecord::RulingCommitted { .. } => "ruling_committed",
+            WorkRecord::ItemMarkedStale { .. } => "item_marked_stale",
+            WorkRecord::FeatureBudgetRaised { .. } => "feature_budget_raised",
             WorkRecord::RulingProposed { .. } => "ruling_proposed",
             WorkRecord::ProposalAccepted { .. } => "proposal_accepted",
             WorkRecord::ProposalRejected { .. } => "proposal_rejected",
@@ -1686,6 +1715,8 @@ impl WorkRecord {
             | WorkRecord::ThreadEntry { item, .. }
             | WorkRecord::ThreadResolved { item, .. }
             | WorkRecord::RulingCommitted { item, .. }
+            | WorkRecord::ItemMarkedStale { item, .. }
+            | WorkRecord::FeatureBudgetRaised { item, .. }
             | WorkRecord::RulingProposed { item, .. }
             | WorkRecord::ProposalAccepted { item, .. }
             | WorkRecord::ProposalRejected { item, .. }
@@ -1824,6 +1855,8 @@ impl WorkRecord {
             | WorkRecord::ThreadEntry { .. }
             | WorkRecord::ThreadResolved { .. }
             | WorkRecord::RulingCommitted { .. }
+            | WorkRecord::ItemMarkedStale { .. }
+            | WorkRecord::FeatureBudgetRaised { .. }
             | WorkRecord::RulingProposed { .. }
             | WorkRecord::ProposalAccepted { .. }
             | WorkRecord::ProposalRejected { .. }
@@ -1831,7 +1864,7 @@ impl WorkRecord {
             | WorkRecord::FeatureReopened { .. }
             | WorkRecord::RulingsSeen { .. }
             | WorkRecord::Proposed {
-                work: WorkKind::Feature | WorkKind::SpecUpdate,
+                work: WorkKind::Feature | WorkKind::SpecUpdate | WorkKind::Rework,
                 ..
             } => FORMAT_V30,
             WorkRecord::ReturnedToScope { .. } => FORMAT_V2,

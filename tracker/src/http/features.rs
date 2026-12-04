@@ -242,8 +242,6 @@ pub(super) async fn resolve<B: Broker>(
     act(&call, &headers, rk, b.feature, resolve).await
 }
 
-/// Unknown fields are refused, so an `affects` sent before stale work is
-/// built is not silently dropped.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CommitBody {
@@ -253,6 +251,9 @@ pub(super) struct CommitBody {
     expected_version: u64,
     /// Writes the ruling an accept reserved, when its own did not land.
     from_proposal: Option<u32>,
+    /// Built items this ruling invalidates; none by default.
+    #[serde(default)]
+    affects: Vec<ItemId>,
 }
 
 pub(super) async fn commit<B: Broker>(
@@ -266,6 +267,7 @@ pub(super) async fn commit<B: Broker>(
         expected_version: b.expected_version,
         supersedes: None,
         from_proposal: b.from_proposal,
+        affects: b.affects,
     };
     act(&call, &headers, rk, b.feature, commit).await
 }
@@ -278,6 +280,8 @@ pub(super) struct SupersedeBody {
     title: String,
     text: String,
     expected_version: u64,
+    #[serde(default)]
+    affects: Vec<ItemId>,
 }
 
 pub(super) async fn supersede<B: Broker>(
@@ -291,6 +295,7 @@ pub(super) async fn supersede<B: Broker>(
         expected_version: b.expected_version,
         supersedes: Some(b.supersedes),
         from_proposal: None,
+        affects: b.affects,
     };
     act(&call, &headers, rk, b.feature, commit).await
 }
@@ -323,6 +328,8 @@ pub(super) struct AcceptBody {
     expected_version: u64,
     /// An edited text to commit instead of the proposal's.
     text: Option<String>,
+    #[serde(default)]
+    affects: Vec<ItemId>,
 }
 
 pub(super) async fn accept<B: Broker>(
@@ -334,6 +341,7 @@ pub(super) async fn accept<B: Broker>(
         proposal: b.proposal,
         expected_version: b.expected_version,
         text: b.text,
+        affects: b.affects,
     };
     act(&call, &headers, rk, b.feature, accept).await
 }
@@ -381,4 +389,46 @@ pub(super) async fn reopen<B: Broker>(
 ) -> Response {
     let reopen = FeatureAct::Reopen { reason: b.reason };
     act(&call, &headers, rk, b.feature, reopen).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StaleBody {
+    feature: ItemId,
+    items: Vec<ItemId>,
+    why: String,
+}
+
+/// Marks built items stale by hand. Owner or decider.
+pub(super) async fn stale<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<StaleBody>,
+) -> Response {
+    let stale = FeatureAct::Stale {
+        items: b.items,
+        why: b.why,
+    };
+    act(&call, &headers, rk, b.feature, stale).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BudgetBody {
+    feature: ItemId,
+    items: Option<u32>,
+    max_depth: Option<u8>,
+}
+
+/// Raises the feature's work budget within the ceiling. Owner or admin.
+pub(super) async fn budget<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<BudgetBody>,
+) -> Response {
+    let budget = FeatureAct::Budget {
+        items: b.items,
+        max_depth: b.max_depth,
+    };
+    act(&call, &headers, rk, b.feature, budget).await
 }

@@ -44,6 +44,7 @@ fn commit(n: u32, version: u64) -> WorkRecord {
         text: format!("ruling {n}"),
         supersedes: None,
         from_proposal: None,
+        affects: vec![],
         expected_version: version,
     }
 }
@@ -232,6 +233,7 @@ fn a_ruling_with_a_linked_spec_opens_a_spec_update_that_reads_it() {
         text: "replaces 1".into(),
         supersedes: Some(1),
         from_proposal: None,
+        affects: vec![],
         expected_version: ruling,
     });
     assert_eq!(under(&l, WorkKind::SpecUpdate).len(), 2);
@@ -400,6 +402,7 @@ fn evicted_covers_stay_bounded_by_the_current_rulings() {
         text: "replaces 1".into(),
         supersedes: Some(1),
         from_proposal: None,
+        affects: vec![],
         expected_version: v,
     });
     l.person(publish(&format!("{:040x}", 2), vec![1, 2], false));

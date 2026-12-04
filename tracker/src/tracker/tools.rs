@@ -1380,6 +1380,16 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
                 covers.len()
             )))
         }
+        WorkRecord::RulingCommitted { affects: items, .. }
+        | WorkRecord::ItemMarkedStale { items, .. }
+            if items.len() > kbl_core::work::MAX_AFFECTS =>
+        {
+            Err(Error::Invalid(format!(
+                "at most {} items, not {}",
+                kbl_core::work::MAX_AFFECTS,
+                items.len()
+            )))
+        }
         WorkRecord::FlakeSet {
             check,
             pattern,

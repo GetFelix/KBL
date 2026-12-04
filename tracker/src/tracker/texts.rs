@@ -102,7 +102,7 @@ pub(super) fn text_of(record: &WorkRecord) -> Option<Content> {
         | WorkRecord::Steered { text, .. }
         | WorkRecord::Question { text, .. } => Some(text.clone()),
         WorkRecord::ThreadEntry { text, .. } => Some(Content::Text(text.clone())),
-        // What a `split` or `spec_update` item reads as context `spec`, `published` and `ruling`.
+        // What a `split`, `spec_update` or `rework` item reads as context `spec`, `published`, `ruling` and `replaced`.
         WorkRecord::SpecLinked { repo, path, .. } => {
             Some(Content::Text(format!("Spec file: {path} in {repo}")))
         }
@@ -112,6 +112,7 @@ pub(super) fn text_of(record: &WorkRecord) -> Option<Content> {
         WorkRecord::RulingCommitted { n, title, text, .. } => {
             Some(Content::Text(format!("D{n}: {title}\n\n{text}")))
         }
+        WorkRecord::ItemMarkedStale { why, .. } => Some(Content::Text(why.clone())),
         // An answer picks an option or says something, never both, so one entry reads back either.
         WorkRecord::Answer { text, chosen, .. } => Some(match chosen {
             Some(c) => Content::Text(c.clone()),

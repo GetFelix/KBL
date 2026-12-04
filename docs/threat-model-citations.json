@@ -117,7 +117,7 @@
   "(Actor::Agent, Some(p)) if work.is_live_child() => {",
   "if self.path_mut(p, attempt)?.posts >= MAX_POSTS {",
   "let refused = if depth > b.max_depth {",
-  "if matches!(work, WorkKind::Feature | WorkKind::SpecUpdate) {",
+  "WorkKind::Feature | WorkKind::SpecUpdate | WorkKind::Rework",
   "if self.format() >= FORMAT_V30 && id.as_str().starts_with(feature::DERIVED_ID_PREFIX) {"
  ],
  "core/src/work_fold.rs#reprice": [
@@ -224,6 +224,17 @@
  ],
  "core/src/work_fold/feature.rs#State::rulings_seen": [
   "Some(h) if h.by == rec.by && it.closed.is_none() => {}"
+ ],
+ "core/src/work_fold/feature.rs#State::check_marks": [
+  "if items.len() > MAX_AFFECTS {",
+  "Err(Reject::OverBudget)"
+ ],
+ "core/src/work_fold/feature.rs#State::is_stale": [
+  ".is_some_and(|r| !self.finished(r))"
+ ],
+ "core/src/work_fold/feature.rs#State::mark_stale": [
+  "let id = derived_feature_id(\"rework\", n, offset);",
+  "r.parent = it.parent.clone();"
  ],
  "core/src/work_fold/human_wait.rs#KEPT_WAITS": [
   "const KEPT_WAITS: usize = 20_000;"
@@ -767,6 +778,10 @@
  ],
  "tracker/src/tracker/features.rs#Tracker::rulings_read": [
   "let seen = WorkRecord::RulingsSeen {"
+ ],
+ "tracker/src/tracker/features.rs#raise_budget": [
+  "if items < total || max_depth < depth {",
+  "return Err(refused(\"over_ceiling\"));"
  ],
  "tracker/src/tracker/features.rs#feature_block": [
   "let rulings: Vec<Value> = (f.current())"

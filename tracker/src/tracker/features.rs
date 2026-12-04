@@ -6,14 +6,13 @@
 use kbl_core::artifact::ArtifactId;
 use kbl_core::org::Role;
 use kbl_core::redact::redact_record;
-use kbl_core::work::{DEFAULT_FEATURE_DEPTH, DEFAULT_FEATURE_ITEMS, Target, ThreadKind};
-use kbl_core::work_fold::{Feature, ProposalState, State};
+use kbl_core::work::{
+    DEFAULT_FEATURE_DEPTH, DEFAULT_FEATURE_ITEMS, MAX_FEATURE_DEPTH, MAX_FEATURE_ITEMS, Target,
+    ThreadKind,
+};
+use kbl_core::work_fold::{Budget, Feature, ProposalState, State};
 
 use super::*;
-
-/// The most items and the deepest tree a feature's creator may give it.
-pub(crate) const MAX_FEATURE_ITEMS: u32 = 200;
-pub(crate) const MAX_FEATURE_DEPTH: u8 = 6;
 
 /// A feature a person creates.
 pub(crate) struct NewFeature {
@@ -78,6 +77,17 @@ pub(crate) enum FeatureAct {
         expected_version: u64,
         supersedes: Option<u32>,
         from_proposal: Option<u32>,
+        affects: Vec<ItemId>,
+    },
+    /// Marks built items stale by hand; each gets a `rework` item.
+    Stale {
+        items: Vec<ItemId>,
+        why: String,
+    },
+    /// Raises the feature's work budget, within the ceiling.
+    Budget {
+        items: Option<u32>,
+        max_depth: Option<u8>,
     },
     Propose {
         title: String,
@@ -87,6 +97,7 @@ pub(crate) enum FeatureAct {
         proposal: u32,
         expected_version: u64,
         text: Option<String>,
+        affects: Vec<ItemId>,
     },
     Reject {
         proposal: u32,
@@ -165,7 +176,7 @@ fn allowed(
         FeatureAct::Thread { .. } | FeatureAct::Propose { .. } => {
             (role >= Role::Reviewer, "reviewer_required")
         }
-        FeatureAct::Close { .. } | FeatureAct::Reopen { .. } => (
+        FeatureAct::Close { .. } | FeatureAct::Reopen { .. } | FeatureAct::Budget { .. } => (
             role >= Role::Admin || f.owner == *person,
             "owner_or_admin_required",
         ),
@@ -173,6 +184,7 @@ fn allowed(
         | FeatureAct::Publish { .. }
         | FeatureAct::Resolve { .. }
         | FeatureAct::Commit { .. }
+        | FeatureAct::Stale { .. }
         | FeatureAct::Accept { .. }
         | FeatureAct::Reject { .. } => (
             may_decide(role, person, f, target, decider),
@@ -193,6 +205,7 @@ fn next(len: usize) -> u32 {
 
 /// The records `act` writes on feature `item`, and the numbers to answer with.
 fn records_for(
+    state: &State,
     item: &ItemId,
     f: &Feature,
     act: FeatureAct,
@@ -243,6 +256,7 @@ fn records_for(
             expected_version,
             supersedes,
             from_proposal,
+            affects,
         } => {
             let rec = WorkRecord::RulingCommitted {
                 item,
@@ -252,9 +266,15 @@ fn records_for(
                 supersedes,
                 from_proposal,
                 expected_version,
+                affects,
             };
             (vec![rec], json!({ "ruling": ruling }))
         }
+        FeatureAct::Stale { items, why } => (
+            vec![WorkRecord::ItemMarkedStale { item, items, why }],
+            json!({}),
+        ),
+        FeatureAct::Budget { items, max_depth } => raise_budget(state, item, items, max_depth)?,
         FeatureAct::Propose { title, text } => {
             let p = next(f.proposals.len());
             (
@@ -271,6 +291,7 @@ fn records_for(
             proposal,
             expected_version,
             text,
+            affects,
         } => {
             let prop = f.proposal(proposal).ok_or_else(|| Error::Refused {
                 why: "unknown_entry".into(),
@@ -289,6 +310,7 @@ fn records_for(
                 supersedes: None,
                 from_proposal: Some(proposal),
                 expected_version,
+                affects,
             };
             (
                 vec![accepted, committed],
@@ -311,6 +333,74 @@ fn records_for(
             json!({}),
         ),
     })
+}
+
+/// The `budget_set` that raises feature `item` to `items` in its tree and
+/// depth `max_depth`, each left as it is when not given. Never down, and
+/// never past the ceiling; the cost and redo limits stay as they are.
+fn raise_budget(
+    state: &State,
+    item: ItemId,
+    items: Option<u32>,
+    max_depth: Option<u8>,
+) -> Result<(Vec<WorkRecord>, Value), Error> {
+    let refused = |why: &str| Error::Refused { why: why.into() };
+    let Budget {
+        items_left,
+        max_depth: depth,
+        ..
+    } = state
+        .budgets
+        .get(&item)
+        .ok_or(refused("not_a_feature"))?
+        .clone();
+    if items.is_none() && max_depth.is_none() {
+        return Err(Error::Invalid("give items, max_depth or both".into()));
+    }
+    let used = state.items.values().filter(|i| i.root == item).count();
+    let used = u32::try_from(used).unwrap_or(u32::MAX);
+    let total = items_left.saturating_add(used);
+    let (items, max_depth) = (items.unwrap_or(total), max_depth.unwrap_or(depth));
+    if items > MAX_FEATURE_ITEMS || max_depth > MAX_FEATURE_DEPTH {
+        return Err(refused("over_ceiling"));
+    }
+    if items < total || max_depth < depth {
+        return Err(refused("budget_not_raised"));
+    }
+    if (items, max_depth) == (total, depth) {
+        return Err(refused("no_change"));
+    }
+    let record = WorkRecord::FeatureBudgetRaised {
+        item,
+        items_left: items - used,
+        max_depth,
+    };
+    Ok((
+        vec![record],
+        json!({ "items": items, "max_depth": max_depth }),
+    ))
+}
+
+/// The commit panel's list: items claimed under `feature` on an older set
+/// than the current one, with their stage, for a decider to tick. None is
+/// ticked for them, and an empty `affects` leaves them alone.
+fn built_panel(state: &State, feature: &ItemId, f: &Feature) -> Vec<Value> {
+    state
+        .items
+        .values()
+        .filter(|i| i.root == *feature && i.id != *feature && i.work != WorkKind::Rework)
+        .filter(|i| !i.paths.is_empty() && !state.is_stale(i))
+        .filter(|i| i.rulings_built_on.is_none_or(|b| b < f.version))
+        .map(|i| {
+            json!({
+                "id": i.id,
+                "title": i.title,
+                "work": i.work,
+                "stage": state.stage(&i.id),
+                "built_on": i.rulings_built_on,
+            })
+        })
+        .collect()
 }
 
 /// A new feature's id: the person, the time and the title, hashed.
@@ -425,7 +515,7 @@ impl<B: Broker> Tracker<B> {
                 FeatureAct::Publish { resplit, .. } => Some(*resplit || f.published.is_empty()),
                 _ => None,
             };
-            let (mut records, numbers) = records_for(feature, f, act)?;
+            let (mut records, numbers) = records_for(&core.state, feature, f, act)?;
             // People paste tokens too.
             records.iter_mut().for_each(redact_record);
             let kind = records[0].kind();
@@ -463,7 +553,7 @@ impl<B: Broker> Tracker<B> {
     /// every ruling, proposals, the ruling set's version and the light.
     pub(crate) async fn feature_get(&self, feature: &ItemId) -> Result<Value, Error> {
         self.begin().await?;
-        let (f, light, title, mut texts, missing) = {
+        let (f, light, title, built, mut texts, missing) = {
             let mut core = self.0.core.lock().await;
             let s = &core.state;
             let f = s
@@ -475,6 +565,7 @@ impl<B: Broker> Tracker<B> {
                 })?;
             let light = s.feature_light(feature);
             let title = s.items.get(feature).map(|i| i.title.clone());
+            let built = built_panel(s, feature, &f);
             let mut texts = HashMap::new();
             let mut missing = Vec::new();
             for e in &f.thread {
@@ -485,7 +576,7 @@ impl<B: Broker> Tracker<B> {
                     None => missing.push(e.at),
                 }
             }
-            (f, light, title, texts, missing)
+            (f, light, title, built, texts, missing)
         };
         if !missing.is_empty() {
             for (o, read) in self.read_texts(&missing).await? {
@@ -521,6 +612,7 @@ impl<B: Broker> Tracker<B> {
             "proposals": f.proposals,
             "open_proposals": proposals_open,
             "version": f.version,
+            "built": built,
             "closed": f.closed,
             "light": light,
         }))

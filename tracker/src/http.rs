@@ -286,6 +286,8 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
             "/v1/work/features/proposals/reject",
             post(features::reject::<B>),
         )
+        .route("/v1/work/features/stale", post(features::stale::<B>))
+        .route("/v1/work/features/budget", post(features::budget::<B>))
         .route("/v1/work/features/close", post(features::close::<B>))
         .route("/v1/work/features/reopen", post(features::reopen::<B>))
         .route(
@@ -1399,13 +1401,15 @@ fn feature_record(record: &WorkRecord) -> bool {
             | WorkRecord::ThreadEntry { .. }
             | WorkRecord::ThreadResolved { .. }
             | WorkRecord::RulingCommitted { .. }
+            | WorkRecord::ItemMarkedStale { .. }
+            | WorkRecord::FeatureBudgetRaised { .. }
             | WorkRecord::RulingProposed { .. }
             | WorkRecord::ProposalAccepted { .. }
             | WorkRecord::ProposalRejected { .. }
             | WorkRecord::FeatureClosed { .. }
             | WorkRecord::FeatureReopened { .. }
             | WorkRecord::Proposed {
-                work: WorkKind::Feature,
+                work: WorkKind::Feature | WorkKind::Rework,
                 ..
             }
     )
