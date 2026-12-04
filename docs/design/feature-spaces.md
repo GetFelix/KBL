@@ -150,6 +150,9 @@ route with `403`.
 
 ## The claim contract
 
+Built so far: points 1 to 3, as `feature` and `rulings_version` on the claim reply, `rulings_version` on `claimed`,
+`rulings_moved` on the `work_extend` reply, and `work_rulings` with `ack`. Points 4 to 7 come with the later steps.
+
 1. **A claim carries the set.** Every claim of an item under a feature carries `feature: {id, spec: {repo, path,
    commit}, version, rulings: [{n, title, text}]}`, next to the standing rules. The text travels inline, as rules do:
    a short summary would let an agent misread what was decided. The set is capped so this stays small: at most 40

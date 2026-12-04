@@ -7,7 +7,7 @@ use kbl_core::artifact::ArtifactId;
 use kbl_core::org::Role;
 use kbl_core::redact::redact_record;
 use kbl_core::work::{DEFAULT_FEATURE_DEPTH, DEFAULT_FEATURE_ITEMS, Target, ThreadKind};
-use kbl_core::work_fold::{Feature, ProposalState};
+use kbl_core::work_fold::{Feature, ProposalState, State};
 
 use super::*;
 
@@ -24,6 +24,30 @@ pub(crate) struct NewFeature {
     pub(crate) upstream: Option<String>,
     pub(crate) items: Option<u32>,
     pub(crate) max_depth: Option<u8>,
+}
+
+/// What an agent under a feature reads: the feature, its spec, the set's
+/// version and every current ruling with its text. None for an item under no
+/// feature. The set is capped at 40 rulings of 2 KiB, so this stays small.
+pub(crate) fn feature_block(state: &State, item: &ItemId) -> Option<Value> {
+    let root = state.feature_of(item).filter(|r| *r != item)?;
+    let f = state.features.get(root)?;
+    let spec = f.spec.as_ref().map(|s| {
+        json!({
+            "repo": s.repo,
+            "path": s.path,
+            "commit": f.published.last().map(|c| &c.commit),
+        })
+    });
+    let rulings: Vec<Value> = (f.current())
+        .map(|r| json!({ "n": r.n, "title": r.title, "text": r.text }))
+        .collect();
+    Some(json!({
+        "id": root,
+        "spec": spec,
+        "version": f.version,
+        "rulings": rulings,
+    }))
 }
 
 /// What a person asks of a feature that exists.
@@ -277,6 +301,44 @@ fn feature_id(person: &Key, title: &str) -> ItemId {
 }
 
 impl<B: Broker> Tracker<B> {
+    /// The feature block for an item the agent holds, and the version the item
+    /// is built on. With `ack`, writes `rulings_seen` for the version read, so
+    /// the item's built-on version moves up to it.
+    pub(crate) async fn rulings_read(
+        &self,
+        agent: &AgentName,
+        item: &ItemId,
+        ack: bool,
+    ) -> Result<Value, Error> {
+        self.begin().await?;
+        let mut core = self.0.core.lock().await;
+        let it = core.state.items.get(item).ok_or_else(|| Error::Refused {
+            why: "unknown_item".into(),
+        })?;
+        if !holds(it, agent) {
+            return Err(Error::NotHeld(format!("you do not hold {item}")));
+        }
+        let Some(block) = feature_block(&core.state, item) else {
+            return Err(Error::Refused {
+                why: "not_under_a_feature".into(),
+            });
+        };
+        let version = block["version"].as_u64().unwrap_or(0);
+        let mut answer = json!({ "item": item, "feature": block });
+        if ack {
+            let seen = WorkRecord::RulingsSeen {
+                item: item.clone(),
+                version,
+            };
+            let offset = self
+                .agent_append(&mut core, agent, item, "rulings_seen", seen)
+                .await?;
+            answer["seen"] = json!({ "version": version, "offset": offset });
+        }
+        answer["built_on"] = json!(core.state.items[item].rulings_built_on);
+        Ok(answer)
+    }
+
     /// Creates a feature owned by `new.owner`, for a triager or above.
     pub(crate) async fn feature_create(
         &self,

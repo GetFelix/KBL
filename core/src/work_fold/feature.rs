@@ -302,6 +302,49 @@ impl State {
         })
     }
 
+    /// The ruling set's version a claim of `item` carries: the feature's
+    /// current one, or none for an item under no feature.
+    pub fn rulings_version_of(&self, item: &ItemId) -> Option<u64> {
+        let root = self.feature_of(item).filter(|r| **r != *item)?;
+        self.features.get(root).map(|f| f.version)
+    }
+
+    /// Whether `version` is one the feature of `item` has had: `item` must be
+    /// under a feature, and the set cannot be read at a version it has not reached.
+    pub(super) fn feature_version_of(&self, item: &ItemId, version: u64) -> Result<(), Reject> {
+        let root = self.feature_of(item).filter(|r| *r != item);
+        let f = root.and_then(|r| self.features.get(r));
+        if version > f.ok_or(Reject::NotAFeature)?.version {
+            return Err(Reject::BadNumber);
+        }
+        Ok(())
+    }
+
+    /// Folds `rulings_seen`: the holder of an item under a feature says it read
+    /// the set at `version`, and the item's built-on version moves up to it.
+    /// Never down, so an old read cannot hide that the set moved.
+    pub(super) fn rulings_seen(
+        &mut self,
+        item: &ItemId,
+        version: u64,
+        rec: &WorkLogged,
+    ) -> Result<(), Reject> {
+        if rec.actor != Actor::Agent {
+            return Err(Reject::ActorNotAllowed);
+        }
+        let it = self.item(item)?;
+        match &it.hold {
+            Some(h) if h.by == rec.by && it.closed.is_none() => {}
+            _ => return Err(Reject::NotHolder),
+        }
+        self.feature_version_of(item, version)?;
+        if it.rulings_built_on.is_some_and(|b| version < b) {
+            return Err(Reject::BadNumber);
+        }
+        self.item_mut(item)?.rulings_built_on = Some(version);
+        Ok(())
+    }
+
     /// Folds one feature record. Every refusal comes before the first change.
     pub(super) fn feature_step(&mut self, offset: u64, rec: &WorkLogged) -> Result<(), Reject> {
         // Agents and ingest write feature records only from later formats.

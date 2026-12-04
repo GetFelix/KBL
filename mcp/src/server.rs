@@ -398,6 +398,15 @@ struct WorkRulesArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct WorkRulingsArgs {
+    /// Defaults to the item you hold.
+    item: Option<String>,
+    /// Say you read this set: the item's built-on version moves up to it.
+    #[serde(default)]
+    ack: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct WorkProgressArgs {
     /// Defaults to the item you hold.
     item: Option<String>,
@@ -800,7 +809,22 @@ impl Server {
     }
 
     #[tool(
-        description = "Keep the claim on the item you hold standing. work_next already does this every 30 seconds; call it only to check the claim."
+        description = "Read the ruling set of the feature the item you hold is under: its version, the spec commit, and every current ruling with its text. The claim carried the set; work_extend says `rulings_moved` when a decider has changed it since. Read it again here, then set `ack` to true to say you did, which moves the item's built-on version up. Read only otherwise. Refused for an item under no feature."
+    )]
+    async fn work_rulings(
+        &self,
+        Parameters(a): Parameters<WorkRulingsArgs>,
+    ) -> Result<String, String> {
+        let item = self.item_or_held(a.item).await?;
+        let reply = self
+            .work()?
+            .tool("/v1/work/rulings", json!({ "item": item, "ack": a.ack }))
+            .await?;
+        Ok(reply.to_string())
+    }
+
+    #[tool(
+        description = "Keep the claim on the item you hold standing. For an item under a feature it also answers `rulings_moved` when a decider changed the set; call work_rulings to read what changed. work_next already does this every 30 seconds; call it only to check the claim."
     )]
     async fn work_extend(
         &self,

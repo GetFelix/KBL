@@ -1008,7 +1008,7 @@ impl<B: Broker> Tracker<B> {
 
     /// Appends as the agent. A root out of budget is flagged, and the first cap
     /// an attempt hits is logged.
-    async fn agent_append(
+    pub(super) async fn agent_append(
         &self,
         core: &mut Core,
         agent: &AgentName,

@@ -96,6 +96,7 @@ impl Rig {
                 attempt: 1,
                 deadline_ms: 90_000,
                 direct: false,
+                rulings_version: None,
             },
         );
         if let Some(pr) = pr {
@@ -2352,6 +2353,7 @@ impl Rig {
                 attempt: 1,
                 deadline_ms: 90_000,
                 direct: false,
+                rulings_version: None,
             },
         );
         self.tracker.agent(

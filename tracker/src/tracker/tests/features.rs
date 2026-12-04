@@ -573,3 +573,120 @@ async fn a_grant_matches_the_source_and_repo_as_a_pair() {
         .unwrap_err();
     assert_eq!(why(err), "decider_required");
 }
+
+/// A feature with one ruling and a ready item `t1` under it.
+async fn built(fake: &Fake) -> (Tracker<Fake>, ItemId, ItemId) {
+    let (t, f) = featured(fake).await;
+    let v = version(&t, &f).await;
+    act(&t, Role::OrgAdmin, &f, commit("D1", v)).await.unwrap();
+    let t1 = item("t1");
+    let under = WorkRecord::Proposed {
+        item: t1.clone(),
+        parent: Some(f.clone()),
+        key: key("t1"),
+        work: kbl_core::work::WorkKind::Test,
+        title: "build it".into(),
+        review: None,
+    };
+    t.person_record(key("gab"), under).await.unwrap();
+    (t, f, t1)
+}
+
+#[tokio::test]
+async fn a_claim_under_a_feature_carries_the_set_and_records_its_version() {
+    let fake = Fake::default();
+    let (t, f, t1) = built(&fake).await;
+    let v = version(&t, &f).await;
+    let reply = claim(&t, "w1").await;
+    assert_eq!(reply["claimed"], true, "{reply}");
+    let block = &reply["feature"];
+    assert_eq!(block["id"], json!(f));
+    assert_eq!(block["version"], v);
+    assert_eq!(
+        block["rulings"],
+        json!([{"n": 1, "title": "D1", "text": "D1, in full"}])
+    );
+    assert_eq!(reply["rulings_version"], v);
+    let built_on = t.0.core.lock().await.state.items[&t1].rulings_built_on;
+    assert_eq!(built_on, Some(v));
+}
+
+#[tokio::test]
+async fn an_item_under_no_feature_has_no_feature_block() {
+    let fake = Fake::default();
+    let t = start(&fake).await;
+    seed_in_felix(&t, "a1").await;
+    let reply = claim(&t, "w1").await;
+    assert_eq!(reply["claimed"], true);
+    assert!(reply.get("feature").is_none());
+    assert!(reply.get("rulings_version").is_none());
+}
+
+#[tokio::test]
+async fn extend_says_the_set_moved_and_an_ack_clears_it() {
+    let fake = Fake::default();
+    let (t, f, t1) = built(&fake).await;
+    let claimed = claim(&t, "w1").await;
+    let was = claimed["rulings_version"].as_u64().unwrap();
+    let w1 = agent("w1");
+    let calm = t.extend(&w1, &t1).await.unwrap();
+    assert_eq!(calm["rulings_version"], was);
+    assert!(calm.get("rulings_moved").is_none());
+    // A decider commits another ruling while the agent works.
+    act(&t, Role::OrgAdmin, &f, commit("D2", was))
+        .await
+        .unwrap();
+    let now = version(&t, &f).await;
+    let moved = t.extend(&w1, &t1).await.unwrap();
+    assert_eq!(moved["rulings_moved"], true);
+    assert_eq!(moved["rulings_version"], now);
+    assert_eq!(moved["built_on"], was);
+    // Reading without an ack changes nothing.
+    let read = t.rulings_read(&w1, &t1, false).await.unwrap();
+    assert_eq!(read["feature"]["version"], now);
+    assert_eq!(read["feature"]["rulings"].as_array().unwrap().len(), 2);
+    assert!(read.get("seen").is_none());
+    assert_eq!(t.extend(&w1, &t1).await.unwrap()["rulings_moved"], true);
+    let acked = t.rulings_read(&w1, &t1, true).await.unwrap();
+    assert_eq!(acked["seen"]["version"], now);
+    assert_eq!(acked["built_on"], now);
+    assert!(
+        t.extend(&w1, &t1)
+            .await
+            .unwrap()
+            .get("rulings_moved")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn only_the_holder_reads_rulings_and_only_under_a_feature() {
+    let fake = Fake::default();
+    let (t, _f, t1) = built(&fake).await;
+    claim(&t, "w1").await;
+    let err = t.rulings_read(&agent("w2"), &t1, true).await.unwrap_err();
+    assert!(matches!(err, Error::NotHeld(_)), "{err}");
+    // The record itself, written as another agent, is refused by the fold as not_holder.
+    let seen = WorkRecord::RulingsSeen {
+        item: t1.clone(),
+        version: 1,
+    };
+    let mut core = t.0.core.lock().await;
+    let err = t
+        .append(&mut core, Actor::Agent, key("w2"), seen)
+        .await
+        .unwrap_err();
+    drop(core);
+    assert_eq!(why(err), "not_holder");
+    let kinds = fake.kinds().len();
+    seed_in_felix(&t, "a1").await;
+    let free = claim(&t, "w3").await;
+    assert_eq!(free["item"]["id"], "a1");
+    let err = t
+        .rulings_read(&agent("w3"), &item("a1"), true)
+        .await
+        .unwrap_err();
+    assert_eq!(why(err), "not_under_a_feature");
+    assert!(fake.kinds().len() >= kinds);
+    assert!(!fake.kinds().iter().any(|k| k == "rulings_seen"));
+}

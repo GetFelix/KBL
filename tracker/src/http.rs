@@ -307,6 +307,7 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/rules", post(rules::<B>))
         .route("/v1/work/classify", post(classify::<B>))
         .route("/v1/work/rules/read", post(rules_read::<B>))
+        .route("/v1/work/rulings", post(rulings::<B>))
         .route("/v1/work/flag", post(flag::<B>))
         .route("/v1/work/unflag", post(unflag::<B>))
         .route("/v1/work/retry", post(retry::<B>))
@@ -1942,6 +1943,26 @@ async fn classify<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<ClassifyBody>) -
 async fn rules_read<B: Broker>(call: Call<B>, Json(b): Json<ItemBody>) -> Response {
     match call.agent() {
         Ok(a) => reply(call.tracker().rules_read(&a, &b.item).await),
+        Err(d) => denied(d),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RulingsBody {
+    item: ItemId,
+    #[serde(default)]
+    ack: bool,
+}
+
+/// An agent reads the ruling set above the item it holds. With `ack` it also
+/// writes `rulings_seen`; the agent is the token's, never the body's.
+async fn rulings<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<RulingsBody>) -> Response {
+    match call.agent() {
+        Ok(a) => reply(
+            call.keyed(rk, call.tracker().rulings_read(&a, &b.item, b.ack))
+                .await,
+        ),
         Err(d) => denied(d),
     }
 }

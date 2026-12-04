@@ -72,6 +72,7 @@ impl Log {
                 attempt: 1,
                 deadline_ms: 90_000,
                 direct: false,
+                rulings_version: None,
             },
         );
     }

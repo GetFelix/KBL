@@ -1095,10 +1095,22 @@ impl<B: Broker> Tracker<B> {
                 if let Some(o) = core.owner.get_mut(item) {
                     o.last_extended = Instant::now();
                 }
-                Ok(json!({
+                let mut reply = json!({
                     "item": item,
                     "deadline_ms": now_ms() + visible.as_millis() as u64,
-                }))
+                });
+                // The set may have moved since the claim. The agent can read
+                // it with `work_rulings`, and an ack moves the item's version up.
+                let state = &core.state;
+                if let Some(now) = state.rulings_version_of(item) {
+                    let built_on = state.items.get(item).and_then(|i| i.rulings_built_on);
+                    reply["rulings_version"] = json!(now);
+                    reply["built_on"] = json!(built_on);
+                    if built_on != Some(now) {
+                        reply["rulings_moved"] = json!(true);
+                    }
+                }
+                Ok(reply)
             }
             Err(ExtendError::Stale) => {
                 // Felix may have expired our lease early (its clock runs fast) and
@@ -1951,6 +1963,7 @@ impl<B: Broker> Tracker<B> {
             deadline_ms: now_ms() + self.0.settings.visibility.as_millis() as u64,
             // Below 15 the fold refuses the flag; the assignee rule covers it.
             direct: core.state.format() >= FORMAT_V15,
+            rulings_version: core.state.rulings_version_of(&item),
         };
         match self.append(core, Actor::Agent, key, claim).await {
             Ok(_) => {
@@ -2322,6 +2335,7 @@ impl<B: Broker> Tracker<B> {
             attempt,
             deadline_ms: now_ms() + self.0.settings.visibility.as_millis() as u64,
             direct: false,
+            rulings_version: core.state.rulings_version_of(&item),
         };
         match self
             .append(core, Actor::Agent, agent_key(agent), claim)
@@ -3708,7 +3722,7 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
         Some(root) => kbl_core::work::pr_branch(&root.id),
         None => kbl_core::work::pr_branch(&delivery.item),
     };
-    json!({
+    let mut reply = json!({
         "claimed": true,
         "resumed": resumed,
         "attempt": delivery.attempt,
@@ -3740,7 +3754,13 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
         // Read-only for the agent: only a person's `rules_set` changes it.
         "rules": state.rules_for(&delivery.item),
         "loop": LOOP_AFTER_CLAIM,
-    })
+    });
+    // An item under a feature carries the ruling set it is built on, inline.
+    if let Some(feature) = features::feature_block(state, &delivery.item) {
+        reply["feature"] = feature;
+        reply["rulings_version"] = json!(item.and_then(|i| i.rulings_built_on));
+    }
+    reply
 }
 
 fn with_warning(mut reply: Value, warning: Option<String>) -> Value {
