@@ -1221,3 +1221,41 @@ fn an_oversized_affects_is_refused_before_it_is_walked() {
     );
     assert!(start.elapsed() < std::time::Duration::from_secs(2));
 }
+
+#[test]
+fn a_person_holds_a_feature_by_unfinished_work_only_and_one_pass_finds_it() {
+    let (mut l, _) = green();
+    let ana = || Some(crate::work::Assignee::Person(key("ana")));
+    for n in 0..30 {
+        l.person(feature(&format!("g{n}")));
+        l.person(proposed(
+            &format!("gt{n}"),
+            Some(&format!("g{n}")),
+            "x",
+            WorkKind::Test,
+        ));
+    }
+    // ana's item under f1 is finished; her item under g7 is not; w1's is no person's.
+    l.person(proposed("t2", Some("f1"), "t2", WorkKind::Test));
+    l.person(WorkRecord::Reassigned {
+        item: id("t2"),
+        to: ana(),
+    });
+    l.person(WorkRecord::Closed {
+        item: id("t2"),
+        why: CloseWhy::Merged,
+    });
+    l.person(WorkRecord::Reassigned {
+        item: id("gt7"),
+        to: ana(),
+    });
+    l.person(WorkRecord::Reassigned {
+        item: id("gt9"),
+        to: Some(crate::work::Assignee::Agent(key("w1"))),
+    });
+    let s = fold(&l.0);
+    assert_eq!(s.features_held_by(&key("ana")), [id("g7")].into());
+    assert_eq!(s.features_held_by(&key("lee")), Default::default());
+    // It counts what the light counts.
+    assert_eq!(s.feature_light(&id("g7")).unwrap().not_done, [id("gt7")]);
+}

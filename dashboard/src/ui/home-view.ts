@@ -4,7 +4,7 @@
 // the inbox or the Workers dialog already shows; nothing ranks a person or an agent.
 import { ago, holdsUpText, lead } from '../card.ts';
 import type { MainRow } from '../fold.ts';
-import { featureLights, lightChanges, lightMap, agingPoints, agingText, capAging, FLEET_TOP, FLOW, FLOW_BANDS, fleet, flowSegments, flowText, nextUp, queueTop, redMains, rootBlockers, systemHealth, WAITS, waitSummary, type AgePoint, type CumulativeFlow, type FleetLine, type Segment } from '../home.ts';
+import { featureLights, lightChanges, lightMap, tiedFor, agingPoints, agingText, capAging, FLEET_TOP, FLOW, FLOW_BANDS, fleet, flowSegments, flowText, nextUp, queueTop, redMains, rootBlockers, systemHealth, WAITS, waitSummary, type AgePoint, type CumulativeFlow, type FleetLine, type Segment } from '../home.ts';
 import type { LightName } from '../features.ts';
 import { inboxKind, kindLabel } from '../inbox.ts';
 import { baselines, bindingStage, duration } from '../metrics.ts';
@@ -206,14 +206,15 @@ export function homeView(on: HomeHandlers, announce: (text: string) => void = ()
   let lightsKey = '';
   let lightsSeen: { viewer: string; lights: Map<string, LightName> } | null = null;
   // What the tracker says the viewer may decide. The log cannot say: grants live in the org log.
-  let tied: { key: string; ids: ReadonlySet<string>; truncated: boolean; problem: string } = { key: '', ids: new Set(), truncated: false, problem: '' };
+  let tied: { key: string; viewer: string; ids: ReadonlySet<string>; truncated: boolean; problem: string } = { key: '', viewer: '', ids: new Set(), truncated: false, problem: '' };
   let stampOf: { rows: unknown; stamp: string } | null = null;
-  const fetchTied = async (key: string) => {
-    tied = { key, ids: tied.ids, truncated: false, problem: '' };
+  const fetchTied = async (key: string, viewer: string) => {
+    // Another person's answer is never shown to this one while theirs is out.
+    tied = { key, viewer, ids: tiedFor(tied, viewer), truncated: false, problem: '' };
     const got = await on.features.mine();
     // The viewer or the features moved on while the tracker answered; the newer fetch owns the state.
     if (tied.key !== key) return;
-    tied = typeof got === 'string' ? { key, ids: new Set(), truncated: false, problem: got } : { key, ids: new Set(got.ids), truncated: got.truncated, problem: '' };
+    tied = typeof got === 'string' ? { key, viewer, ids: new Set(), truncated: false, problem: got } : { key, viewer, ids: new Set(got.ids), truncated: got.truncated, problem: '' };
     lightsKey = '';
     if (latest) render(latest);
   };
@@ -556,12 +557,14 @@ export function homeView(on: HomeHandlers, announce: (text: string) => void = ()
     // Asked once the section shows, and again when another person's record moves an owner, a close or the set of features.
     if (stampOf?.rows !== rows) stampOf = { rows, stamp: rows.map((f) => `${f.id}|${f.owner}|${f.closed ? 'c' : 'o'}`).join(',') };
     const want = `${viewer}|${stampOf.stamp}`;
-    if (tied.key !== want) void fetchTied(want);
-    // A light that moved since the last render is said once, politely. The first render says nothing.
-    const mine = lightMap(rows, viewer, tied.ids);
-    if (lightsSeen?.viewer === viewer) for (const text of lightChanges(lightsSeen.lights, rows, viewer, tied.ids)) announce(text);
-    lightsSeen = { viewer, lights: mine };
-    const { red, calm } = featureLights(rows, viewer, tied.ids);
+    if (tied.key !== want) void fetchTied(want, viewer);
+    const ids = tiedFor(tied, viewer);
+    // A light that moved since the last render is said once, politely. The first render says nothing,
+    // and nothing is said while the tracker's list for this person is still out.
+    const mine = lightMap(rows, viewer, ids);
+    if (lightsSeen?.viewer === viewer && tied.key === want) for (const text of lightChanges(lightsSeen.lights, rows, viewer, ids)) announce(text);
+    if (tied.key === want || lightsSeen?.viewer !== viewer) lightsSeen = { viewer, lights: mine };
+    const { red, calm } = featureLights(rows, viewer, ids);
     lights.hidden = mine.size === 0;
     const key = JSON.stringify([red, calm, tied.truncated, tied.problem, location.search]);
     if (key === lightsKey) return;

@@ -738,6 +738,9 @@ impl<B: Broker> Tracker<B> {
         self.begin().await?;
         let core = self.0.core.lock().await;
         let s = &core.state;
+        // One pass over the items, not one light per feature, so a Home load costs the same
+        // for every member however many features there are.
+        let held = s.features_held_by(person);
         let mut ids = Vec::new();
         let mut truncated = false;
         for (id, f) in &s.features {
@@ -745,17 +748,7 @@ impl<B: Broker> Tracker<B> {
                 continue;
             }
             let target = s.items.get(id).and_then(|i| i.target.as_ref());
-            let holds = || {
-                (s.feature_light(id).iter())
-                    .flat_map(|l| l.not_done.iter())
-                    .any(|n| {
-                        matches!(
-                            s.items.get(n).and_then(|i| i.assignee.as_ref()),
-                            Some(kbl_core::work::Assignee::Person(p)) if p == person
-                        )
-                    })
-            };
-            if may_decide(role, person, f, target, decider) || holds() {
+            if may_decide(role, person, f, target, decider) || held.contains(id) {
                 if ids.len() == cap {
                     truncated = true;
                     break;

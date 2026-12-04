@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ItemRow, MainRow, Sources } from '../src/fold.ts';
-import { featureLights, lightChanges, lightMap, agingPoints, agingText, capAging, cumulativeFlow, flowText, systemHealth, fleet, flowSegments, nextUp, queueTop, redMains, rootBlockers, waitSummary } from '../src/home.ts';
+import { tiedFor, featureLights, lightChanges, lightMap, agingPoints, agingText, capAging, cumulativeFlow, flowText, systemHealth, fleet, flowSegments, nextUp, queueTop, redMains, rootBlockers, waitSummary } from '../src/home.ts';
 import type { FeatureRow } from '../src/features.ts';
 import type { Waiting } from '../src/inbox.ts';
 import type { Baseline } from '../src/metrics.ts';
@@ -320,4 +320,11 @@ test('the tracker\'s answer is read as ids and a cut-off flag, and anything else
   assert.deepEqual(parseMine({ features: [] }), { ids: [], truncated: false });
   assert.equal(parseMine({ features: [1] }), null);
   assert.equal(parseMine(null), null);
+});
+
+test('a new person never sees the previous person\'s set from the tracker', () => {
+  const asked = { viewer: 'ana', ids: new Set(['d']) };
+  assert.deepEqual([...tiedFor(asked, 'ana')], ['d']);
+  assert.deepEqual([...tiedFor(asked, 'lee')], []);
+  assert.deepEqual([...tiedFor(null, 'ana')], []);
 });

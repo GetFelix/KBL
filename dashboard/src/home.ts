@@ -411,3 +411,6 @@ export function lightChanges(before: ReadonlyMap<string, LightName>, rows: reado
 export function lightMap(rows: readonly FeatureRow[], viewer: string, tied: ReadonlySet<string> = new Set()): Map<string, LightName> {
   return new Map(rows.filter((f) => !f.closed && needsPerson(f, viewer, tied)).map((f) => [f.id, f.light.light]));
 }
+
+/** The ids the tracker named for `viewer`: kept only when they were asked for that same person. */
+export const tiedFor = (asked: { viewer: string; ids: ReadonlySet<string> } | null, viewer: string): ReadonlySet<string> => (asked?.viewer === viewer ? asked.ids : new Set());
