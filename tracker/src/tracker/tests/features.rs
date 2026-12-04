@@ -753,7 +753,11 @@ async fn a_commit_that_names_a_built_item_makes_it_stale_and_opens_its_rework() 
         core.state.items[&t1].stale.as_ref().unwrap().rework.clone()
     };
     // The agent that takes the rework is told what it redoes.
-    let reply = claim(&t, "w2").await;
+    // Agents take ready items in turn; the unclaimed t2 may come first.
+    let mut reply = claim(&t, "w2").await;
+    if reply["item"]["id"] != json!(rework) {
+        reply = claim(&t, "w3").await;
+    }
     assert_eq!(reply["item"]["id"], json!(rework), "{reply}");
     assert_eq!(reply["item"]["work"], "rework");
     assert_eq!(reply["item"]["rework_of"], json!(t1));
