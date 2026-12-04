@@ -595,9 +595,9 @@ impl Folder {
 }
 
 /// `rows` as one JSON array, the same bytes `serde_json::to_string` gives a
-/// `Vec` of them. Each row is written and dropped in turn: holding every row's
-/// tree at once grew the wasm heap with the item count and made a large fold
-/// slower per item.
+/// `Vec` of them. Each row is written and dropped in turn, so the wasm heap
+/// never holds every row's tree at once; with 10,000 items that tree made
+/// `items_json` cost more per item than with 1,000.
 fn json_array(rows: impl Iterator<Item = serde_json::Value>) -> String {
     let mut out = vec![b'['];
     for (n, row) in rows.enumerate() {

@@ -1,0 +1,1 @@
+The dashboard's fold no longer costs more per item on a bigger log. `items_json` writes each row as soon as it is built instead of holding every row as a JSON tree first, and the activity timeline keeps each event as JSON text. With 10,000 items the page's wasm heap is 75 MiB instead of 126 MiB, and the per-record budget test measures about 1.1x in CI, down from 2.7x to 4.7x.

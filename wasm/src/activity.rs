@@ -58,8 +58,8 @@ fn hunk_lines(hunk: &str) -> (u64, u64) {
 
 #[derive(Default)]
 pub(crate) struct Activity {
-    /// Each event already as JSON: one allocation each, where a `Value` kept
-    /// a map and a string per field for every record of the log.
+    /// Each event as its JSON text: one allocation, not a map and a string per
+    /// field, since the page keeps one for nearly every record of the log.
     by_item: BTreeMap<ItemId, Vec<Box<str>>>,
     hands: BTreeMap<ItemId, BTreeMap<u32, Hand>>,
 }
