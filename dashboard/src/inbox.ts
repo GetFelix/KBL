@@ -1,7 +1,7 @@
 // What waits on a person, sorted oldest first and sorted into kinds. Pure: the list view
 // draws it and main.ts sends the writes. The stage and the reason come from the fold.
 import type { ItemRow } from './fold.ts';
-import { assigneePerson } from './writes.ts';
+import { assigneePerson, CAN, UNCLEAR } from './writes.ts';
 
 export const INBOX_KINDS = [
   ['question', 'Questions'],
@@ -78,3 +78,28 @@ export function oldestFirst(rows: readonly ItemRow[], waiting: ReadonlyMap<strin
 
 /** The option a digit key picks: 1 is the first option. */
 export const optionForKey = (options: readonly string[], key: string): string | null => (/^[1-9]$/.test(key) ? (options[Number(key) - 1] ?? null) : null);
+
+/** One option of an open question; the default is marked, never chosen for the viewer. */
+export interface AnswerOption {
+  value: string;
+  default: boolean;
+}
+
+/** An open question as a row shows it: what was asked, what it offers, and the offset an answer names. */
+export interface AnswerRow {
+  item: string;
+  question: number;
+  text: string;
+  options: AnswerOption[];
+}
+
+/** What the inbox and Home show of a question: its recorded text and options, in the order recorded. */
+export const questionText = (item: ItemRow, questions: ReadonlyMap<number, string>): string =>
+  (item.question != null ? questions.get(item.question) : undefined) ??
+  (item.needs === 'unclear' && item.unclear ? (UNCLEAR[item.unclear] ?? `Triage could not settle its ${item.unclear}.`) : 'The question’s text is stored outside the log. Open the item to read it.');
+
+/** The answerable row for an item with an open question, or null when it has none or cannot be answered now. */
+export function answerRow(item: ItemRow, questions: ReadonlyMap<number, string>): AnswerRow | null {
+  if (inboxKind(item) !== 'question' || !CAN.answer(item) || item.question == null) return null;
+  return { item: item.id, question: item.question, text: questionText(item, questions), options: (item.options ?? []).map((value) => ({ value, default: value === item.default })) };
+}

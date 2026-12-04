@@ -3,11 +3,11 @@
 // offers, then updated in place, so a live record never wipes a half-typed answer.
 // The writes are the panel's own: the same routes, the same token, the same refusals.
 import type { ItemRow } from '../fold.ts';
-import { inboxKind } from '../inbox.ts';
+import { answerRow, inboxKind } from '../inbox.ts';
 import type { ViewState } from '../state.ts';
 import { adviceChanged, adviceText, canAdvise, checkAdvice, parseDeps, parseSplit } from '../advice.ts';
 import { checkTries, handoffKey } from '../handoff.ts';
-import { CAN, canRate, checkAnswer, pending, shownTier, UNCLEAR } from '../writes.ts';
+import { answerError, CAN, canRate, checkAnswer, pending, shownTier } from '../writes.ts';
 import { byFocus, h } from './dom.ts';
 import { handoffBlock } from './handoff-block.ts';
 import { tierSelect } from './item-actions.ts';
@@ -25,10 +25,6 @@ export interface InboxHandlers {
   rate(item: string, attempt: number, accurate: boolean): void;
 }
 
-const questionText = (item: ItemRow, s: Pick<ViewState, 'questions'>): string =>
-  (item.question != null ? s.questions.get(item.question) : undefined) ??
-  (item.needs === 'unclear' && item.unclear ? (UNCLEAR[item.unclear] ?? `Triage could not settle its ${item.unclear}.`) : 'The question’s text is stored outside the log. Open the item to read it.');
-
 /** A button that a digit key presses while its row has focus. */
 const keyed = (n: number, label: string, cls: string, onclick: () => void, extra: Record<string, string> = {}) =>
   h('button', { type: 'button', class: `button small ${cls}`, 'data-key': String(n), 'aria-keyshortcuts': String(n), onclick, ...extra }, h('kbd', {}, String(n)), ` ${label}`);
@@ -44,7 +40,7 @@ interface Draft {
 const adviceBase = (i: ItemRow): string => `${i.proposal?.at}|${i.proposal?.depends_on.join(',')}|${i.proposal?.split.join('\n')}`;
 
 export function inboxActions(on: InboxHandlers) {
-  const strips = new Map<string, { sig: string; el: HTMLElement }>();
+  const strips = new Map<string, { sig: string; el: HTMLElement; status: HTMLElement }>();
   const drafts = new Map<string, Draft>();
   // Handlers read the newest state, not the one the strip was built from.
   let latest!: ViewState;
@@ -107,7 +103,7 @@ export function inboxActions(on: InboxHandlers) {
     return { toggle, form };
   };
 
-  const build = (item: ItemRow, s: ViewState, signedIn: boolean): HTMLElement => {
+  const build = (item: ItemRow, s: ViewState, signedIn: boolean): { el: HTMLElement; status: HTMLElement } => {
     const id = item.id;
     const kind = inboxKind(item)!;
     const busy = () => pending(latest.writes, id);
@@ -118,13 +114,14 @@ export function inboxActions(on: InboxHandlers) {
     const body: (HTMLElement | null)[] = [];
     if (!signedIn) {
       body.push(h('button', { type: 'button', class: 'button small', 'data-focus': 'sign-in', onclick: on.signIn }, 'Sign in to act'));
-    } else if (kind === 'question' && CAN.answer(item)) {
-      const options = item.options ?? [];
-      const question = item.question!;
-      body.push(h('p', { class: 'inbox-question' }, questionText(item, s)));
+    } else if (kind === 'question' && answerRow(item, s.questions)) {
+      const row = answerRow(item, s.questions)!;
+      const options = row.options.map((o) => o.value);
+      const question = row.question;
+      body.push(h('p', { class: 'inbox-question' }, row.text));
       if (options.length) {
         body.push(h('div', { class: 'inbox-options', role: 'group', 'aria-label': 'Options' },
-          ...options.slice(0, 9).map((o, i) => keyed(i + 1, o + (o === item.default ? ' (default)' : ''), o === item.default ? 'primary' : '', guard(() => on.answer(id, question, '', o)), { 'data-focus': `option-${i}` }))));
+          ...row.options.slice(0, 9).map((o, i) => keyed(i + 1, o.value + (o.default ? ' (default)' : ''), o.default ? 'primary' : '', guard(() => on.answer(id, question, '', o.value)), { 'data-focus': `option-${i}` }))));
       }
       const text = h('input', { type: 'text', class: 'field', id: `inbox-text-${id}`, 'data-focus': 'answer-text', autocomplete: 'off', 'aria-describedby': `inbox-error-${id}` });
       const form = h('form', { class: 'inbox-answer' },
@@ -173,7 +170,7 @@ export function inboxActions(on: InboxHandlers) {
     }
     const ho = s.handoffs?.get(id);
     const trust = ho ? handoffBlock(item, ho, { enabled: signedIn && canRate(item), mark: (attempt, accurate) => guard(() => on.rate(id, attempt, accurate))() }, 'inbox') : null;
-    return h('div', { class: 'inbox-act', 'data-kind': kind, 'data-id': id }, trust, ...body, status);
+    return { el: h('div', { class: 'inbox-act', 'data-kind': kind, 'data-id': id }, trust, ...body, status), status };
   };
 
   return {
@@ -184,8 +181,18 @@ export function inboxActions(on: InboxHandlers) {
       const sig = [signedIn, item.needs, item.stage, item.question, (item.options ?? []).join('\u0000'), item.default, item.proposed_tier, item.tier, item.flagged, item.proposal?.why, JSON.stringify(item.check_tries ?? []), canAdvise(item) ? adviceBase(item) : '', item.format, handoffKey(item, s.handoffs?.get(item.id))].join('|');
       let kept = strips.get(item.id);
       if (!kept || kept.sig !== sig) {
-        kept = { sig, el: build(item, s, signedIn) };
+        kept = { sig, ...build(item, s, signedIn) };
         strips.set(item.id, kept);
+      }
+      // A refused or failed answer leaves the row as it was and says why, until the next one is sent.
+      const failed = inboxKind(item) === 'question' ? answerError(s.writes, item.id) : null;
+      // Said once per failure, so a later form check is not overwritten by it.
+      if (failed !== null && kept.status.dataset.shown !== failed) {
+        kept.status.textContent = failed;
+        kept.status.dataset.shown = failed;
+      } else if (failed === null && kept.status.dataset.shown !== undefined) {
+        kept.status.textContent = '';
+        delete kept.status.dataset.shown;
       }
       const busy = pending(s.writes, item.id);
       if (busy) kept.el.setAttribute('aria-busy', 'true');

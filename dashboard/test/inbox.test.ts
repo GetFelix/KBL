@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ItemRow } from '../src/fold.ts';
-import { inboxFor, inboxKind, kindCounts, optionForKey, oldestFirst, trackWaiting } from '../src/inbox.ts';
+import { answerRow, inboxFor, inboxKind, kindCounts, optionForKey, oldestFirst, trackWaiting } from '../src/inbox.ts';
 import { visible } from '../src/list.ts';
+import { request } from '../src/writes.ts';
 
 const item = (o: Partial<ItemRow> & { id: string }): ItemRow => ({ title: o.id, stage: 'ready', tier: 1, format: 14, ...o });
 
@@ -65,4 +66,27 @@ test('a digit picks the numbered option', () => {
   assert.equal(optionForKey(['a', 'b'], '2'), 'b');
   assert.equal(optionForKey(['a', 'b'], '3'), null);
   assert.equal(optionForKey(['a'], '0'), null);
+});
+
+test('an open question is an answerable row: its text, its options with the default marked, nothing chosen', () => {
+  const q = item({ id: 'a', stage: 'needs_you', needs: 'question', question: 12, options: ['rust', 'go'], default: 'go' });
+  const row = answerRow(q, new Map([[12, 'Which client?']]));
+  assert.deepEqual(row, { item: 'a', question: 12, text: 'Which client?', options: [{ value: 'rust', default: false }, { value: 'go', default: true }] });
+  assert.equal(answerRow(q, new Map())!.text, 'The question’s text is stored outside the log. Open the item to read it.');
+  assert.equal(answerRow(item({ id: 'x', stage: 'needs_you', needs: 'question', question: 12, options: ['a'] }), new Map())!.options[0].default, false, 'no default recorded means none is marked');
+});
+
+test('triage’s unclear question reads in words, and an item that waits for something else is not answerable', () => {
+  const u = item({ id: 'u', stage: 'needs_you', needs: 'unclear', unclear: 'repo', question: 5 });
+  assert.match(answerRow(u, new Map())!.text, /which repository/);
+  assert.equal(answerRow(item({ id: 'c', stage: 'needs_you', needs: 'check_failed' }), new Map()), null);
+  assert.equal(answerRow(item({ id: 'r' }), new Map()), null);
+});
+
+test('an answer from a Home row is the request the inbox sends', () => {
+  const row = answerRow(item({ id: 'a', stage: 'needs_you', needs: 'question', question: 12, options: ['rust', 'go'], default: 'go' }), new Map())!;
+  assert.deepEqual(request(row.item, { kind: 'answer', question: row.question, text: '', chosen: row.options[0].value }), {
+    path: '/v1/work/questions/answer',
+    body: { item: 'a', question: 12, chosen: 'rust' },
+  });
 });

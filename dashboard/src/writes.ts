@@ -513,6 +513,16 @@ export function latestFor(w: Writes, item: string): Write | undefined {
   return undefined;
 }
 
+/**
+ * Why the newest answer sent for `item` did not land, or null: its last write was taken, is
+ * still pending, or there was none. The row keeps its question, so the reason sits beside it.
+ */
+export function answerError(w: Writes, item: string): string | null {
+  const last = w.list.filter((x) => x.item === item && x.kind === 'answer').sort((a, b) => b.id - a.id)[0];
+  if (!last || (last.status !== 'refused' && last.status !== 'failed')) return null;
+  return `Not sent: ${last.reason ?? 'the tracker did not take it'}${last.why && last.status === 'refused' ? ` (${last.why})` : ''}`;
+}
+
 export function pending(w: Writes, item: string): boolean {
   return w.list.some((x) => x.item === item && x.status === 'pending');
 }

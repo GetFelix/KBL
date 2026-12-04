@@ -4,7 +4,7 @@ import type { ItemRow } from '../src/fold.ts';
 import { reduce, type ViewState } from '../src/state.ts';
 import { Tracker, type Fetch } from '../src/tracker.ts';
 import type { DecisionLine } from '../src/story.ts';
-import { acceptTier, canSetNeeds, checkNeeds, logTakesNeeds, needsPick, parseNeeds, assigneePerson, assignPick, assignTarget, CAN, canAssign, canRate, canSteer, canTakeAfterLimit, checkRedo, checkSteer, redoBlock, redoCopy, redoStale, redoNeedsNote, heldAttempt, initials, needsLine, canUndo, logTakesFlags, marksAfter, checkAnswer, jobsFor, latestFor, NO_WRITES, outcome, pending, putWrite, request, route, shownTier, summary, UNDO, undoFor, undoRequest, type Write, type Writes } from '../src/writes.ts';
+import { answerError, acceptTier, canSetNeeds, checkNeeds, logTakesNeeds, needsPick, parseNeeds, assigneePerson, assignPick, assignTarget, CAN, canAssign, canRate, canSteer, canTakeAfterLimit, checkRedo, checkSteer, redoBlock, redoCopy, redoStale, redoNeedsNote, heldAttempt, initials, needsLine, canUndo, logTakesFlags, marksAfter, checkAnswer, jobsFor, latestFor, NO_WRITES, outcome, pending, putWrite, request, route, shownTier, summary, UNDO, undoFor, undoRequest, type Write, type Writes } from '../src/writes.ts';
 
 const item = (o: Partial<ItemRow> & { id: string }): ItemRow => ({ title: o.id, stage: 'ready', tier: 1, format: 7, ...o });
 
@@ -503,4 +503,18 @@ test('taking back a policy acceptance is offered only on a ready root the policy
   assert.deepEqual(job.req, request('r1', { kind: 'unadmit' }));
   const [late] = jobsFor(['r1'], { kind: 'unadmit' }, [{ ...base, stage: 'working' }], NO_WRITES);
   assert.equal(typeof late.req, 'string');
+});
+
+test('a refused or failed answer is reported for its item until a newer answer is taken or pending', () => {
+  const ans = (id: number, item: string, status: Write['status'], extra: Partial<Write> = {}): Write => ({ id, batch: id, kind: 'answer', item, status, ...extra });
+  let ws = putWrite(NO_WRITES, ans(1, 'a', 'failed', { reason: 'The tracker is not reachable.' }));
+  assert.equal(answerError(ws, 'a'), 'Not sent: The tracker is not reachable.');
+  assert.equal(answerError(ws, 'b'), null, 'another item is unaffected');
+  ws = putWrite(ws, ans(2, 'a', 'refused', { reason: 'That question is closed.', why: 'not_open_question' }));
+  assert.equal(answerError(ws, 'a'), 'Not sent: That question is closed. (not_open_question)');
+  ws = putWrite(ws, ans(3, 'a', 'pending'));
+  assert.equal(answerError(ws, 'a'), null, 'a retry in flight clears it');
+  ws = putWrite(ws, ans(3, 'a', 'ok'));
+  assert.equal(answerError(ws, 'a'), null);
+  assert.equal(answerError(putWrite(NO_WRITES, { id: 1, batch: 1, kind: 'accept', item: 'a', status: 'failed', reason: 'x' }), 'a'), null, 'only answers count');
 });
