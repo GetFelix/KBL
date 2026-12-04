@@ -23,6 +23,8 @@ export interface Fold {
   spendJson(): string;
   /** Flow, rework, cost and supervision over the `days` before `nowMs`. */
   metricsJson(nowMs: number, days: number): string;
+  /** Open items per stage at the end of each of the `days` days up to `nowMs`. */
+  flowJson(nowMs: number, days: number): string;
   /** Every delegated worker, stopped ones included, with the item each holds. */
   workersJson(): string;
   /** Each followed repo's default branch, red or green, with the merges since it was last green. */

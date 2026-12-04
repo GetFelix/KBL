@@ -26,3 +26,17 @@ export function kbd(parts: string[]): HTMLElement {
 export function byFocus(root: ParentNode, key: string): HTMLElement | null {
   return root.querySelector<HTMLElement>(`[data-focus="${CSS.escape(key)}"]`);
 }
+
+type SvgChild = Node | string | null | undefined | false;
+
+/** The same builder for SVG elements, which need their own namespace. Still no `style`. */
+export function svg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Attrs = {}, ...children: SvgChild[]): SVGElementTagNameMap[K] {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (typeof v === 'function') el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, '');
+    else if (typeof v === 'string') el.setAttribute(k, v);
+  }
+  for (const c of children) if (c) el.append(c);
+  return el;
+}

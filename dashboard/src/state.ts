@@ -2,6 +2,7 @@
 // only main.ts talks to the gateway. The view, item and search are kept in the address so
 // a link opens the same view for someone else.
 import type { BlockedRow, ItemRow, MainRow, ReviewLoad, Sources } from './fold.ts';
+import type { CumulativeFlow } from './home.ts';
 import type { StageTime } from './metrics.ts';
 import type { WorkerRow } from './workers.ts';
 import { defaultGroup } from './group-by.ts';
@@ -74,6 +75,8 @@ export interface ViewState {
   mains?: MainRow[];
   /** The team's time in each stage over the last `BASELINE_DAYS`, which the board's ages and footer compare to. */
   stageTimes?: StageTime[];
+  /** Open items per stage per day over the last 14 days, from the same fold as `items`, for Home's cumulative flow. */
+  flow?: CumulativeFlow;
   /** The team's time waiting on a person per done item over the same window, for Home when signed out. */
   waitOnPerson?: WaitOnPerson;
   /** Every agent session the log recorded, from the same fold as `items`, for Home's fleet. */
@@ -124,7 +127,7 @@ export interface WaitOnPerson {
 
 export type Action =
   | { type: 'connection'; connection: Connection }
-  | { type: 'items'; head?: number; items: ItemRow[]; blocked: BlockedRow[]; overlaps: Overlaps; stories?: Stories; handoffs?: Handoffs; reviewLoad?: ReviewLoad; mains?: MainRow[]; stageTimes?: StageTime[]; waitOnPerson?: WaitOnPerson; workers?: WorkerRow[]; sources?: Sources; questions?: ReadonlyMap<number, string>; waiting?: ReadonlyMap<string, Waiting>; activity?: Activities }
+  | { type: 'items'; head?: number; items: ItemRow[]; blocked: BlockedRow[]; overlaps: Overlaps; stories?: Stories; handoffs?: Handoffs; reviewLoad?: ReviewLoad; mains?: MainRow[]; stageTimes?: StageTime[]; flow?: CumulativeFlow; waitOnPerson?: WaitOnPerson; workers?: WorkerRow[]; sources?: Sources; questions?: ReadonlyMap<number, string>; waiting?: ReadonlyMap<string, Waiting>; activity?: Activities }
   | { type: 'kind'; kind: InboxKind | null }
   /** What happened on the open item, read when it opens or the log moves. */
   | { type: 'activity'; activity: Activities }
@@ -180,6 +183,7 @@ export function reduce(s: ViewState, a: Action): ViewState {
         reviewLoad: a.reviewLoad ?? s.reviewLoad,
         mains: a.mains ?? s.mains,
         stageTimes: a.stageTimes ?? s.stageTimes,
+        flow: a.flow ?? s.flow,
         waitOnPerson: a.waitOnPerson ?? s.waitOnPerson,
         workers: a.workers ?? s.workers,
         sources: a.sources ?? s.sources,

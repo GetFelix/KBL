@@ -2,7 +2,7 @@
 // now, and what holds the most back. Presentation over the fold's rows: every count, age
 // and baseline here is one the board or the inbox already shows. Nothing ranks a person or
 // an agent, and nothing says how busy an agent is. No DOM here.
-import { beat, type Beat } from './card.ts';
+import { beat, lead, type Beat } from './card.ts';
 import type { ItemRow, MainRow, Sources } from './fold.ts';
 import { inboxFor, inboxKind, oldestFirst, type Waiting } from './inbox.ts';
 import { nestedIds } from './list.ts';
@@ -242,4 +242,113 @@ export function systemHealth(src: Sources, workers: readonly WorkerRow[], now: n
     else quiet = `${reported} of ${total} sources report sync times.`;
   }
   return { flags, reported, total, quiet };
+}
+
+/** One open item on the aging chart: how long it has sat in its stage, from the recorded stage entry. */
+export interface AgePoint {
+  id: string;
+  /** The upstream ref or KBL id the board shows. */
+  lead: string;
+  title: string;
+  stage: string;
+  age: number;
+  tone: AgeTone;
+}
+
+/** One column of the aging chart. `base` is null for a stage with too little history, which then draws no p50 or p85 line. */
+export interface AgingStage {
+  stage: string;
+  label: string;
+  base: Baseline | null;
+  /** Oldest first. */
+  points: AgePoint[];
+}
+
+/** The open items by stage with their ages, in the flow strip's stages and counted the way it counts them. */
+export function agingPoints(items: readonly ItemRow[], now: number, base: ReadonlyMap<string, Baseline>): AgingStage[] {
+  return [...FLOW, ...WAITS].map((stage): AgingStage => {
+    const rows = items.filter((i) => i.stage === stage);
+    const nested = nestedIds(rows);
+    const b = base.get(stage) ?? null;
+    const points: AgePoint[] = [];
+    for (const i of rows) {
+      const age = stageAge(i, now);
+      if (age === null || nested.has(i.id)) continue;
+      points.push({ id: i.id, lead: lead(i), title: i.title, stage, age, tone: ageTone(age, b ?? undefined) });
+    }
+    points.sort((x, y) => y.age - x.age || x.id.localeCompare(y.id));
+    return { stage, label: stageLabel(stage), base: b, points };
+  });
+}
+
+/** How many dots the aging chart draws; the rest stay in the stage's own list. */
+export const AGING_DOTS = 300;
+
+/** The `n` oldest points over all stages, and how many were left out. Each stage keeps its own order. */
+export function capAging(stages: readonly AgingStage[], n = AGING_DOTS): { stages: AgingStage[]; hidden: number } {
+  const all = stages.flatMap((g) => g.points).sort((x, y) => y.age - x.age || x.id.localeCompare(y.id));
+  if (all.length <= n) return { stages: [...stages], hidden: 0 };
+  const keep = new Set(all.slice(0, n).map((p) => p.id));
+  return { stages: stages.map((g) => ({ ...g, points: g.points.filter((p) => keep.has(p.id)) })), hidden: all.length - n };
+}
+
+/** The aging chart in words: the oldest item, then how many sit past their stage's p85. */
+export function agingText(stages: readonly AgingStage[], hidden = 0): string {
+  const all = stages.flatMap((g) => g.points);
+  if (!all.length) return 'Aging work in progress: no open item has a recorded stage entry.';
+  const oldest = all.reduce((a, b) => (b.age > a.age ? b : a));
+  const late = all.filter((p) => p.tone === 'p85').length;
+  const stale = all.filter((p) => p.tone === 'p50').length;
+  const part = hidden ? ` The ${hidden} youngest are not drawn.` : '';
+  return `Aging work in progress: ${all.length + hidden} open items. Oldest is ${oldest.lead} in ${stageLabel(oldest.stage)} for ${duration(oldest.age)}. ${late} past their stage's p85, ${stale} more past its p50.${part}`;
+}
+
+/** Open items in each stage at the end of one day. */
+export interface FlowDay {
+  end_ms: number;
+  counts: Record<string, number>;
+  /** The open items that day: the sum of the counts. */
+  total: number;
+}
+
+export interface CumulativeFlow {
+  days: FlowDay[];
+  /** The log kept too few stage times to cover every day, so the earliest may undercount. */
+  partial: boolean;
+}
+
+/** The stages a cumulative flow stacks, bottom first: furthest along at the bottom. */
+export const FLOW_BANDS = ['in_review', 'held', 'ready', 'blocked', 'needs_you', 'triage', 'proposed'] as const;
+
+/**
+ * Open items per stage at the end of each of the last `days` days, from the fold's recorded
+ * stage stays. Counts are what the log says, with no smoothing; null when the fold cannot say.
+ */
+export function cumulativeFlow(fold: { flowJson(nowMs: number, days: number): string }, nowMs: number, days = 14): CumulativeFlow | null {
+  try {
+    const r = JSON.parse(fold.flowJson(nowMs, days)) as { partial?: boolean; per_day?: { end_ms: number; counts: Record<string, number> }[] };
+    if (!Array.isArray(r.per_day)) return null;
+    return {
+      partial: r.partial === true,
+      days: r.per_day.map((d) => ({ end_ms: d.end_ms, counts: d.counts, total: FLOW_BANDS.reduce((n, st) => n + (d.counts[st] ?? 0), 0) })),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** The cumulative flow in words: the open total then and now, and the stage that moved most. */
+export function flowText(f: CumulativeFlow | null): string {
+  if (!f || !f.days.length) return 'Cumulative flow: no history yet.';
+  const first = f.days[0]!;
+  const last = f.days[f.days.length - 1]!;
+  const delta = last.total - first.total;
+  const trend = delta === 0 ? 'unchanged' : `${delta > 0 ? 'up' : 'down'} ${Math.abs(delta)}`;
+  let top: { stage: string; by: number } | null = null;
+  for (const st of FLOW_BANDS) {
+    const by = (last.counts[st] ?? 0) - (first.counts[st] ?? 0);
+    if (by !== 0 && (!top || Math.abs(by) > Math.abs(top.by))) top = { stage: st, by };
+  }
+  const moved = top ? ` ${stageLabel(top.stage)} moved most, ${top.by > 0 ? 'up' : 'down'} ${Math.abs(top.by)}.` : '';
+  return `Open items at 24 h steps over the last ${f.days.length} days: ${first.total} at the start, ${last.total} now, ${trend}.${moved}${f.partial ? ' The earliest days may undercount.' : ''}`;
 }

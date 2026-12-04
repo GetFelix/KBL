@@ -12,13 +12,14 @@ const HANG_MS = 10_000;
 const MAX_PER_RECORD_GROWTH = 4;
 const SMALL_ITEMS = 1000;
 
-function timeFold(items: number): { perRecordMs: number; rows: number; ms: number } {
+function timeFold(items: number, probe?: (fold: InstanceType<typeof Folder>) => void): { perRecordMs: number; rows: number; ms: number } {
   const payloads = (bigLog(items) as object[]).map((r) => encoder.encode(JSON.stringify(r)));
   const fold = new Folder();
   const start = performance.now();
   payloads.forEach((p, i) => assert.ok(fold.apply(i, p), `record ${i}`));
   const rows = JSON.parse(fold.items_json());
   const ms = performance.now() - start;
+  probe?.(fold);
   return { perRecordMs: ms / payloads.length, rows: rows.length, ms };
 }
 
@@ -35,4 +36,18 @@ test(`folding ${ITEMS} items costs about the same per record as folding ${SMALL_
     big.perRecordMs < small * MAX_PER_RECORD_GROWTH,
     `per-record cost grew ${(big.perRecordMs / small).toFixed(1)}x from ${SMALL_ITEMS} to ${ITEMS} items (limit ${MAX_PER_RECORD_GROWTH}x)`,
   );
+});
+
+// Home reads the flow once per snapshot, so one read must stay cheap on a log of this size.
+test(`one cumulative flow read over ${ITEMS} items stays well under the hang limit`, () => {
+  let ms = Infinity;
+  timeFold(ITEMS, (fold) => {
+    fold.flow_json(Date.now(), 14); // warm up
+    const start = performance.now();
+    const r = JSON.parse(fold.flow_json(Date.now(), 14));
+    ms = performance.now() - start;
+    assert.equal(r.per_day.length, 14);
+  });
+  console.log(`# flow_json over ${ITEMS} items: ${ms.toFixed(1)} ms`);
+  assert.ok(ms < 250, `${ms.toFixed(0)} ms for one flow read`);
 });

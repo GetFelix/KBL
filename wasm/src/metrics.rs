@@ -30,6 +30,7 @@ const TIMED: [Stage; 7] = [
 
 /// One finished stay in a stage.
 struct Visit {
+    item: ItemId,
     stage: Stage,
     left_ms: u64,
     ms: u64,
@@ -182,6 +183,7 @@ impl Metrics {
                     f.wait_ms = f.wait_ms.saturating_add(ms);
                 }
                 self.visits.push_back(Visit {
+                    item: id.clone(),
                     stage: old,
                     left_ms: at_ms.max(since),
                     ms,
@@ -202,6 +204,93 @@ impl Metrics {
         let since = f.now.map_or(at_ms, |(_, t)| t.max(at_ms));
         f.now = Some((stage, since));
         f.done_ms = (stage == Stage::Done).then_some(since);
+    }
+
+    /// How many items sat in each timed stage at the end of each of the `days` days ending at
+    /// `now_ms`, oldest day first. Done and Closed items are in no band, so a day's bands sum to
+    /// the items open then, counting a child that shares its parent's stage once, under the parent.
+    /// Each bar is the stage at one instant, 24 h steps back from `now_ms`, not a calendar day.
+    pub(crate) fn flow(&self, state: &State, now_ms: u64, days: u32) -> Value {
+        let clock_behind = now_ms < self.latest_ms;
+        let now_ms = now_ms.max(self.latest_ms);
+        let days = days.clamp(1, MAX_DAYS) as usize;
+        let from = now_ms.saturating_sub((days as u64 - 1) * DAY_MS);
+        // Each item's stage on each day boundary, so a child sitting in its parent's stage can be
+        // left out the way Home's board nests it. NONE is no timed stage (not yet, or done).
+        const NONE: u8 = u8::MAX;
+        let mut by_item: BTreeMap<&ItemId, Vec<u8>> = BTreeMap::new();
+        let spans = self
+            .visits
+            .iter()
+            .map(|v| {
+                (
+                    &v.item,
+                    v.stage,
+                    v.left_ms - v.ms.min(v.left_ms),
+                    Some(v.left_ms),
+                )
+            })
+            .chain(
+                self.facts
+                    .iter()
+                    .filter_map(|(id, f)| f.now.map(|(st, since)| (id, st, since, None))),
+            );
+        for (id, stage, entered, left) in spans {
+            let Some(row) = TIMED.iter().position(|&s| s == stage) else {
+                continue;
+            };
+            let lo = days.saturating_sub(1 + ((now_ms - entered.min(now_ms)) / DAY_MS) as usize);
+            // The last boundary strictly before the stay ended.
+            let hi = match left {
+                None => days as i64 - 1,
+                Some(l) => days as i64 - 2 - ((now_ms - l.min(now_ms)) / DAY_MS) as i64,
+            };
+            if hi >= lo as i64 {
+                let days_of = by_item.entry(id).or_insert_with(|| vec![NONE; days]);
+                days_of[lo..=hi as usize].fill(row as u8);
+            }
+        }
+        let needs_you = TIMED
+            .iter()
+            .position(|&s| s == Stage::NeedsYou)
+            .expect("a timed stage") as u8;
+        let mut counts = vec![vec![0u64; TIMED.len()]; days];
+        for (id, row_of) in &by_item {
+            let parent = state.items.get(*id).and_then(|i| i.parent.as_ref());
+            let parent_days = parent.and_then(|p| by_item.get(p));
+            for (day, &row) in row_of.iter().enumerate() {
+                if row == NONE {
+                    continue;
+                }
+                // Nested under its parent: same stage, and not waiting on a person.
+                if row != needs_you && parent_days.is_some_and(|p| p[day] == row) {
+                    continue;
+                }
+                counts[day][row as usize] += 1;
+            }
+        }
+        let per_day: Vec<Value> = (0..days)
+            .map(|i| {
+                let mut c = serde_json::Map::new();
+                for (row, &stage) in TIMED.iter().enumerate() {
+                    c.insert(
+                        serde_json::to_value(stage)
+                            .expect("a stage is a string")
+                            .as_str()
+                            .expect("a stage is a string")
+                            .to_string(),
+                        json!(counts[i][row]),
+                    );
+                }
+                json!({ "end_ms": from + i as u64 * DAY_MS, "counts": c })
+            })
+            .collect();
+        json!({
+            "days": days,
+            "clock_behind": clock_behind,
+            "partial": self.dropped_through_ms.is_some_and(|t| t > from.saturating_sub(DAY_MS)),
+            "per_day": per_day,
+        })
     }
 
     /// The report over the `days` before `now_ms`: stage times by when each stay ended, and the

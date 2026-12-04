@@ -102,6 +102,11 @@ pub(super) fn text_of(record: &WorkRecord) -> Option<Content> {
         | WorkRecord::Steered { text, .. }
         | WorkRecord::Question { text, .. } => Some(text.clone()),
         WorkRecord::ThreadEntry { text, .. } => Some(Content::Text(text.clone())),
+        // What a `rework` item reads as context `ruling`, and the ruling it replaced as `replaced`.
+        WorkRecord::RulingCommitted { n, title, text, .. } => {
+            Some(Content::Text(format!("D{n}: {title}\n\n{text}")))
+        }
+        WorkRecord::ItemMarkedStale { why, .. } => Some(Content::Text(why.clone())),
         // An answer picks an option or says something, never both, so one entry reads back either.
         WorkRecord::Answer { text, chosen, .. } => Some(match chosen {
             Some(c) => Content::Text(c.clone()),

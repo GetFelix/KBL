@@ -1,8 +1,8 @@
 # Feature spaces
 
 Design for issue [#514](https://github.com/GetFelix/KBL/issues/514). Status: the records, their fold and the light are built in
-`kbl-core` (log format 30, step 1 below), and so are the person routes (step 2) and the decider grant (step 3).
-Spec publishing and everything after it are not.
+`kbl-core` (log format 30, step 1 below), and so are the person routes (step 2), the decider grant (step 3), the claim
+contract (step 4) and stale work (step 5). Spec publishing and everything after it are not.
 
 A feature is bigger than one issue. Its spec is in a pull request, the argument about it is scattered over issue
 comments, a chat and a call, and nobody can say which of the answers stuck. Agents then build against whichever
@@ -150,8 +150,18 @@ route with `403`.
 
 ## The claim contract
 
-Built so far: points 1 to 3, as `feature` and `rulings_version` on the claim reply, `rulings_version` on `claimed`,
-`rulings_moved` on the `work_extend` reply, and `work_rulings` with `ack`. Points 4 to 7 come with the later steps.
+All seven points are built. Points 1 to 3 are `feature` and `rulings_version` on the claim reply, `rulings_version` on
+`claimed`, `rulings_moved` on the `work_extend` reply, and `work_rulings` with `ack`. Points 4 to 7 are `affects`, the
+stale fold and the `rework` item.
+
+Decided in the build: `affects` is also on accept, since the ruling an accept writes could not flag work otherwise. A
+list that names a bad item, or that the budget cannot pay a rework each for, refuses the whole record (`bad_affects`,
+`over_budget`), so a ruling is never committed with half its list. A stale item is one whose `rework` is not done;
+the rework counts as done when it merged or completed, or a person closed it as done or dropped. A rework closed any
+other way leaves the item stale, and a later `affects` or marking may name it again. Only a claimed item that is open or
+done can be named. The fold creates the `rework` item itself, with an id derived from the item and the record's offset,
+as it does for a `fix_check`, so a replay makes the same one. The ceiling of 200 items and depth 6 is a constant of the
+tracker's build, not a setting an org admin changes; a setting is a later change.
 
 1. **A claim carries the set.** Every claim of an item under a feature carries `feature: {id, spec: {repo, path,
    commit}, version, rulings: [{n, title, text}]}`, next to the standing rules. The text travels inline, as rules do:
@@ -189,7 +199,7 @@ A feature is a root, so it has the root's work budget, but the defaults in
 [Where work comes from](../work-tracker.md#where-work-comes-from-and-its-bounds) (12 items in the tree, depth 3) fit
 one bug, not a feature. The person who creates the feature sets `items` and `max_depth` in `features` (the route
 takes them), with a default of 60 items and depth 4, and a ceiling of 200 items and depth 6 that only an org admin
-changes in the tracker's settings. Only the owner or an admin raises either later, with `budget_set` on the feature,
+changes in the tracker's settings. Only the owner or an admin raises either later, with `feature_budget_raised` (the generic `budget_set` is refused for a feature),
 within the ceiling. Like every budget, it only goes up through that record.
 
 Depth, counting the feature as 0: a `split` item is 1 and the fix items it posts are 2. A fix that splits again is 3.
