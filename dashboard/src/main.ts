@@ -140,7 +140,7 @@ const targets = (): string[] => {
  */
 async function send(kind: WriteKind, jobs: Job[]) {
   const batch = ++batches;
-  const list = jobs.map((j) => ({ id: ++writeIds, batch, kind, item: j.item, status: 'pending' as const, undo: j.undo, noUndo: j.noUndo }));
+  const list = jobs.map((j) => ({ id: ++writeIds, batch, kind, item: j.item, question: j.question, status: 'pending' as const, undo: j.undo, noUndo: j.noUndo }));
   for (const w of list) store.dispatch({ type: 'write', write: w });
   for (const [i, j] of jobs.entries()) {
     const w = list[i];

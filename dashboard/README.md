@@ -12,7 +12,10 @@ in `src/state.ts` holds only what the view adds (selection, search, open dialogs
 The page opens on **Home**, the place to start a session. A flow strip shows each stage with its count and how
 old its oldest item is against that stage's p50 and p85; the slowest stage (the one the footer names on All work)
 glows, and a stage opens All work filtered to it. Signed in, "Needs you" lists the five oldest items that wait on
-you with their one-click actions and a link to the rest; with none it says you're clear and names the review or
+you with their one-click actions and a link to the rest. A question shows its recorded text and options with
+the default marked (nothing is picked for you), and a free-text field; a digit key or Enter on a focused option
+sends the answer through the same route as Needs you. If the tracker refuses it or cannot be reached, the row stays
+and says why. With nothing waiting it says you're clear and names the review or
 merge most likely to want you next. Signed out it shows what waits on any person (p50 and p85), the review load
 and a Sign in button. "Agents now" lists each worker and hand-started holder with what it holds and its last sign
 of life, with Steer and Stop. Above the strip, a red main and the root blockers that hold the most work back are
