@@ -76,6 +76,7 @@ pub(crate) enum FeatureAct {
 /// number for good. The tracker writes the ruling once it sees that record at
 /// `at`, the offset the accept was conditional on, and forgets the entry once
 /// the log shows anything else there.
+#[derive(Clone)]
 pub(super) struct Unfinished {
     feature: ItemId,
     proposal: u32,
@@ -430,6 +431,8 @@ impl<B: Broker> Tracker<B> {
         let same = |u: &Unfinished| u.feature == *feature && u.proposal == proposal;
         core.unfinished.retain(|u| !same(u));
         core.unfinished.push(parked);
+        // Before the write: a caller that drops this call leaves the entry for later calls.
+        self.0.parked.store(true, Ordering::SeqCst);
         let written = self.write_logged(core, &logged).await;
         // Kept only when Felix's answer was lost: the batch may be half on the log.
         if !matches!(written, Err(Error::Felix(_))) {
@@ -523,9 +526,15 @@ impl<B: Broker> Tracker<B> {
         if core.unfinished.is_empty() || self.writable().is_err() {
             return;
         }
-        for u in std::mem::take(&mut core.unfinished) {
-            if let Settled::Kept = self.settle_accept(core, &u).await {
-                core.unfinished.push(u);
+        // Each entry leaves the list only once it is settled, so a caller
+        // dropped at an await below loses none.
+        let mut i = 0;
+        while let Some(u) = core.unfinished.get(i).cloned() {
+            match self.settle_accept(core, &u).await {
+                Settled::Gone => {
+                    core.unfinished.remove(i);
+                }
+                Settled::Kept => i += 1,
             }
         }
         self.0

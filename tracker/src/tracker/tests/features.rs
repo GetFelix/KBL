@@ -410,3 +410,43 @@ async fn a_lost_accept_does_not_finish_someone_elses_accept_of_the_proposal() {
     assert_eq!(page["light"]["reserved"], 1, "{page}");
     assert_eq!(rulings_logged(&fake), 0, "{:?}", fake.kinds());
 }
+
+#[tokio::test]
+async fn a_lost_accept_survives_a_caller_dropped_while_finishing_it() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    act(&t, Role::Reviewer, &f, propose("P1")).await.unwrap();
+    let v = version(&t, &f).await;
+    fake.lose_next_publish_reply(WORK_EVENTS);
+    act(&t, Role::OrgAdmin, &f, accept(1, v)).await.unwrap_err();
+    // Rebuilt, but not finished: the renew after the rebuild fails.
+    fake.fail_lease(true);
+    t.feature_get(&f).await.unwrap_err();
+    fake.fail_lease(false);
+    // This read hangs reading the accept back, and its client hangs up.
+    fake.hold_next_read();
+    let hung = tokio::time::timeout(Duration::from_millis(200), t.feature_get(&f)).await;
+    assert!(hung.is_err(), "the read was meant to hang");
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["light"]["reserved"], Value::Null, "{page}");
+    assert_eq!(rulings_logged(&fake), 1, "{:?}", fake.kinds());
+}
+
+#[tokio::test]
+async fn a_dropped_accept_is_finished_by_a_later_read() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    act(&t, Role::Reviewer, &f, propose("P1")).await.unwrap();
+    let v = version(&t, &f).await;
+    // The accept's first record lands and its caller hangs up before the reply.
+    fake.hold_next_publish();
+    let hung = tokio::time::timeout(
+        Duration::from_millis(200),
+        act(&t, Role::OrgAdmin, &f, accept(1, v)),
+    )
+    .await;
+    assert!(hung.is_err(), "the accept was meant to hang");
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["light"]["reserved"], Value::Null, "{page}");
+    assert_eq!(rulings_logged(&fake), 1, "{:?}", fake.kinds());
+}

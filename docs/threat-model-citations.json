@@ -1014,7 +1014,8 @@
   "self.0.broker.publish_all_if(WORK_EVENTS, payloads, guess),"
  ],
  "tracker/src/tracker/features.rs#Tracker::finish_parked": [
-  "if let Settled::Kept = self.settle_accept(core, &u).await {"
+  "while let Some(u) = core.unfinished.get(i).cloned() {",
+  "match self.settle_accept(core, &u).await {"
  ],
  "tracker/src/tracker/features.rs#Tracker::settle_accept": [
   "Ok((records, _)) => records.iter().any(|(o, p)| *o == u.at && *p == u.accepted),",
