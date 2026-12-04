@@ -4555,6 +4555,7 @@ impl State {
             | WorkRecord::ProposalAccepted { .. }
             | WorkRecord::ProposalRejected { .. }
             | WorkRecord::FeatureClosed { .. }
+            | WorkRecord::CommandsRead { .. }
             | WorkRecord::FeatureReopened { .. } => self.feature_step(offset, rec)?,
             WorkRecord::LoginChallenge { .. }
             | WorkRecord::LoginMapped { .. }

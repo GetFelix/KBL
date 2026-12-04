@@ -697,10 +697,41 @@ impl<T: Transport> Source for Github<T> {
                     thread.marked.insert(c.id, Marked { by, url });
                 }
             }
-            if let Some(at) = raw["created_at"].as_str() {
-                thread.created.insert(c.id, at.to_owned());
+            note_comment(&mut thread, raw, c);
+        }
+        Ok(thread)
+    }
+
+    async fn command_thread(
+        &self,
+        id: &IssueRef,
+        since: Option<&str>,
+    ) -> Result<Thread, SourceError> {
+        let mut url = format!(
+            "{}/repos/{}/issues/{}/comments?per_page=100",
+            self.api, id.repo, id.number
+        );
+        if let Some(since) = since {
+            url.push_str("&since=");
+            url.push_str(&percent_encode(since));
+        }
+        let listing = self
+            .pages(url, &BTreeMap::new(), &mut BTreeMap::new())
+            .await?;
+        if listing.denied.is_some() {
+            return Ok(Thread {
+                cut: true,
+                ..Thread::default()
+            });
+        }
+        let mut thread = Thread {
+            cut: listing.items.len() >= MAX_PAGES * 100,
+            ..Thread::default()
+        };
+        for raw in &listing.items {
+            if let Ok(c) = parse_comment(&id.repo, raw) {
+                note_comment(&mut thread, raw, c);
             }
-            thread.comments.push(c);
         }
         Ok(thread)
     }
@@ -1433,6 +1464,17 @@ fn parse_issue(repo: &str, raw: &Value) -> anyhow::Result<Issue> {
         components: Vec::new(),
         scopes: Vec::new(),
     })
+}
+
+/// Adds a listed comment to `thread` with the facts a command needs.
+fn note_comment(thread: &mut Thread, raw: &Value, c: Comment) {
+    if let Some(at) = raw["created_at"].as_str() {
+        thread.created.insert(c.id, at.to_owned());
+    }
+    if let Some(user) = raw["user"]["id"].as_u64() {
+        thread.authors.insert(c.id, user);
+    }
+    thread.comments.push(c);
 }
 
 fn parse_comment(repo: &str, raw: &Value) -> anyhow::Result<Comment> {

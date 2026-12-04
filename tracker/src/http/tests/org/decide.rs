@@ -33,6 +33,17 @@ async fn upstream_feature(o: &OrgApp) -> String {
     f
 }
 
+/// The account ids upstream: a login is only a name, an id is the account.
+fn id_of(login: &str) -> u64 {
+    match login.to_ascii_lowercase().as_str() {
+        "leegh" => 4242,
+        "patgh" => 4243,
+        "kimgh" => 4244,
+        "anngh" => 4245,
+        _ => 1,
+    }
+}
+
 /// A time that is after everything logged so far and not in the future.
 fn later() -> u64 {
     now_ms() + 10_000
@@ -43,7 +54,7 @@ async fn prove(o: &OrgApp, login: &str, code: &str, comment: &str) -> (StatusCod
         &o.app,
         "/v1/ingest/logins/prove",
         Some("tok-i1"),
-        json!({"source": "github", "login": login, "code": code, "comment": comment, "created_ms": later()}),
+        json!({"source": "github", "user_id": id_of(login), "login": login, "code": code, "comment": comment, "created_ms": later()}),
     )
     .await
 }
@@ -66,7 +77,7 @@ async fn map(o: &OrgApp, token: &str, login: &str) {
 
 fn command(f: &str, comment: &str, login: &str, digest: &str) -> Value {
     json!({
-        "feature": f, "comment": comment, "login": login, "proposal": 1,
+        "feature": f, "comment": comment, "user_id": id_of(login), "login": login, "proposal": 1,
         "digest": digest, "created_ms": later(), "edited": false,
     })
 }
@@ -90,11 +101,11 @@ async fn a_person_maps_only_their_own_login_and_an_upstream_user_maps_none() {
     let o = with_deciders().await;
     upstream_feature(&o).await;
     // Another person's login: only an org admin may, and only for a member.
-    let other = json!({"login": "kimgh", "person": "kim"});
+    let other = json!({"login": "kimgh", "user_id": 4244, "person": "kim"});
     let (status, body) = call(&o.app, "/v1/work/logins", Some("tok-lee"), other.clone()).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(why(&body), Some("org_admin_only"));
-    let stranger = json!({"login": "kimgh", "person": "nobody"});
+    let stranger = json!({"login": "kimgh", "user_id": 4244, "person": "nobody"});
     let (status, body) = call(&o.app, "/v1/work/logins", Some("tok-ops"), stranger).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     // The ingest token and an agent are not people.
@@ -109,8 +120,7 @@ async fn a_person_maps_only_their_own_login_and_an_upstream_user_maps_none() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{token}");
     }
     // A mapping written as a record: an org admin's only, never a person's, and never ingest's.
-    let record =
-        json!({"kind": "login_mapped", "source": "github", "login": "mallory", "person": "lee"});
+    let record = json!({"kind": "login_mapped", "source": "github", "user_id": 9, "login": "mallory", "person": "lee"});
     let (status, body) = post(&o.app, "tok-lee", &record).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(why(&body), Some("org_admin_only"));
@@ -154,7 +164,7 @@ async fn a_login_is_mapped_only_by_the_code_its_owner_posts() {
             &o.app,
             "/v1/ingest/logins/prove",
             Some("tok-i1"),
-            json!({"source": "github", "login": "leegh", "code": code, "comment": "55", "created_ms": created, "edited": edited}),
+            json!({"source": "github", "user_id": 4242, "login": "leegh", "code": code, "comment": "55", "created_ms": created, "edited": edited}),
         )
         .await;
         assert_eq!(why(&body), Some("not_proven"), "{status} {body}");
@@ -380,7 +390,7 @@ async fn a_crafted_record_cannot_fake_a_decide() {
     let f = upstream_feature(&o).await;
     map(&o, "tok-lee", "leegh").await;
     let note = json!({
-        "kind": "decide_handled", "item": f, "comment": "900", "login": "leegh", "p": 1,
+        "kind": "decide_handled", "item": f, "comment": "900", "user_id": 4242, "login": "leegh", "p": 1,
         "digest": digest(), "created_ms": later(),
         "outcome": {"result": "committed", "ruling": 1, "person": "lee"}
     });
@@ -428,4 +438,50 @@ async fn without_an_org_log_a_command_commits_nothing() {
     )
     .await;
     assert_ne!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn a_vouch_names_the_numeric_id_and_a_login_alone_is_refused() {
+    let o = with_deciders().await;
+    let f = upstream_feature(&o).await;
+    let by_login = json!({"login": "leegh", "person": "lee"});
+    let (status, body) = call(&o.app, "/v1/work/logins", Some("tok-ops"), by_login).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(why(&body), Some("user_id_required"));
+    let zero = json!({"login": "leegh", "person": "lee", "user_id": 0});
+    let (status, body) = call(&o.app, "/v1/work/logins", Some("tok-ops"), zero).await;
+    assert_eq!(why(&body), Some("user_id_required"), "{status} {body}");
+    let (_, listed) = call(&o.app, "/v1/work/logins/get", Some("tok-ops"), json!({})).await;
+    assert_eq!(listed["logins"], json!([]));
+    let by_id = json!({"login": "leegh", "person": "lee", "user_id": 4242});
+    let (status, body) = call(&o.app, "/v1/work/logins", Some("tok-ops"), by_id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, listed) = call(&o.app, "/v1/work/logins/get", Some("tok-ops"), json!({})).await;
+    assert_eq!(listed["logins"][0]["user_id"], 4242);
+    // The same account commits whatever its login is now.
+    let mut renamed = command(&f, "900", "leegh", &digest());
+    renamed["login"] = json!("lee-renamed");
+    assert_eq!(decide(&o, renamed).await["outcome"], "committed");
+}
+
+#[tokio::test]
+async fn a_new_account_with_a_mapped_accounts_old_login_is_unmapped() {
+    let o = with_deciders().await;
+    let f = upstream_feature(&o).await;
+    map(&o, "tok-lee", "leegh").await;
+    // Lee renames; someone else registers `leegh` and posts /decide.
+    let mut squatter = command(&f, "900", "leegh", &digest());
+    squatter["user_id"] = json!(9999);
+    let got = decide(&o, squatter).await;
+    assert_eq!(got["why"], "unmapped", "{got}");
+    assert_eq!(rulings(&o, &f).await, 0);
+    // Removal by the login it shows still names the one mapping.
+    let (status, body) = call(
+        &o.app,
+        "/v1/work/logins/remove",
+        Some("tok-lee"),
+        json!({"user_id": 4242}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

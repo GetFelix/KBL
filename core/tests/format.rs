@@ -1991,7 +1991,7 @@ fn the_thirtieth_format_stamps_the_feature_records_and_folds_the_ruling_set() {
     // Before the unmap the login maps to her.
     let mid = fold(&log[..60]);
     assert_eq!(
-        mid.login_map("github", "leegh").unwrap().person.as_str(),
+        mid.login_map("github", 7001).unwrap().person.as_str(),
         "lee"
     );
 

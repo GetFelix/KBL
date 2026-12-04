@@ -116,6 +116,14 @@ pub(crate) struct UpFeature {
     /// Logins that started a challenge and have not proven it, lower case.
     #[serde(default)]
     pub(crate) pending_logins: Vec<String>,
+    /// Upstream account ids that map to a person on this source. A command
+    /// from any other account is dropped before it is relayed.
+    #[serde(default)]
+    pub(crate) mapped_users: Vec<u64>,
+    /// Every comment last updated before this time (RFC 3339 UTC) was handled
+    /// already, so the next read starts there.
+    #[serde(default)]
+    pub(crate) commands_through: Option<String>,
 }
 
 /// A committed ruling to tell the upstream issue about, as committed.
@@ -171,6 +179,8 @@ pub(crate) enum Appended {
 pub(crate) struct DecideRelay {
     pub(crate) feature: ItemId,
     pub(crate) comment: String,
+    /// The comment author's numeric id upstream, which the mapping is matched on.
+    pub(crate) user_id: u64,
     pub(crate) login: String,
     pub(crate) proposal: u32,
     pub(crate) digest: String,
@@ -182,6 +192,7 @@ pub(crate) struct DecideRelay {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProofRelay {
     pub(crate) source: String,
+    pub(crate) user_id: u64,
     pub(crate) login: String,
     pub(crate) code: String,
     pub(crate) comment: String,
@@ -462,7 +473,8 @@ impl Tracker for Http {
 
     async fn decide(&self, r: &DecideRelay) -> Result<Relayed> {
         let body = json!({
-            "feature": r.feature, "comment": r.comment, "login": r.login,
+            "feature": r.feature, "comment": r.comment,
+            "user_id": r.user_id, "login": r.login,
             "proposal": r.proposal, "digest": r.digest,
             "created_ms": r.created_ms, "edited": r.edited,
         });
@@ -471,7 +483,7 @@ impl Tracker for Http {
 
     async fn prove_login(&self, r: &ProofRelay) -> Result<Relayed> {
         let body = json!({
-            "source": r.source, "login": r.login, "code": r.code,
+            "source": r.source, "user_id": r.user_id, "login": r.login, "code": r.code,
             "comment": r.comment, "created_ms": r.created_ms, "edited": r.edited,
         });
         self.relay("/v1/ingest/logins/prove", &body).await

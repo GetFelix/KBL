@@ -1269,6 +1269,7 @@ async fn decidable(fake: &Fake) -> (Tracker<Fake>, ItemId) {
     t.ingest_record(key("ingest"), proposed).await.unwrap();
     let map = WorkRecord::LoginMapped {
         source: "github".into(),
+        user_id: LEE_ID,
         login: "leegh".into(),
         person: key("lee"),
         proof: None,
@@ -1277,10 +1278,14 @@ async fn decidable(fake: &Fake) -> (Tracker<Fake>, ItemId) {
     (t, f)
 }
 
+/// `leegh`'s numeric id upstream.
+const LEE_ID: u64 = 4242;
+
 fn command(f: &ItemId, comment: &str) -> kbl_core::work_fold::DecideCmd {
     kbl_core::work_fold::DecideCmd {
         item: f.clone(),
         comment: comment.into(),
+        user_id: LEE_ID,
         login: "leegh".into(),
         p: 1,
         digest: kbl_core::work_fold::decide_digest("P1", "from upstream")[..16].into(),
@@ -1354,4 +1359,40 @@ async fn the_grant_is_asked_for_the_mapped_person_and_a_no_writes_only_a_note() 
         .await
         .unwrap_err();
     assert_eq!(why(err), "wrong_source");
+}
+
+#[tokio::test]
+async fn a_note_the_fold_refuses_cannot_take_the_ruling_with_it() {
+    let fake = Fake::default();
+    let (t, f) = decidable(&fake).await;
+    fake.lose_next_publish_reply(WORK_EVENTS);
+    let err = t
+        .ingest_decide(key("ingest"), None, None, command(&f, "900"), |_, _, _| {
+            true
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Felix(_)), "{err}");
+    // Only the accept is on the log. Before anyone finishes it, the person
+    // maps the login away (another tracker's write), so the fold will not
+    // take the note.
+    fake.inject(&WorkLogged::new(
+        now_ms(),
+        key("lee"),
+        Actor::Person,
+        WorkRecord::LoginUnmapped {
+            source: "github".into(),
+            user_id: LEE_ID,
+        },
+    ));
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["rulings"][0]["by"], "lee", "{page}");
+    assert_eq!(
+        page["decides"],
+        json!([]),
+        "the note is lost, the ruling is not"
+    );
+    let core = t.0.core.lock().await;
+    assert_eq!(core.state.features[&f].reserved(), None);
+    assert!(core.unfinished.is_empty());
 }

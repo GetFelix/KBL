@@ -212,6 +212,8 @@ async fn features<B: Broker>(
 struct DecideBody {
     feature: kbl_core::names::ItemId,
     comment: String,
+    /// The comment author's numeric id upstream, which the mapping is matched on.
+    user_id: u64,
     login: String,
     #[serde(default)]
     proposal: u32,
@@ -250,6 +252,7 @@ async fn decide<B: Broker>(
     let cmd = kbl_core::work_fold::DecideCmd {
         item: b.feature,
         comment: b.comment,
+        user_id: b.user_id,
         login: b.login,
         p: b.proposal,
         digest: b.digest.to_ascii_lowercase(),
@@ -276,6 +279,7 @@ async fn decide<B: Broker>(
 #[serde(deny_unknown_fields)]
 struct ProveBody {
     source: String,
+    user_id: u64,
     login: String,
     code: String,
     comment: String,
@@ -297,6 +301,7 @@ async fn prove_login<B: Broker>(call: Call<B>, Json(b): Json<ProveBody>) -> Resp
                 w.key,
                 w.source.as_deref(),
                 b.source,
+                b.user_id,
                 &b.login,
                 &b.code,
                 b.comment,

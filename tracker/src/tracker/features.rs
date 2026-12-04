@@ -128,8 +128,9 @@ pub(super) struct Unfinished {
     /// The `proposal_accepted` as it was sent.
     accepted: Vec<u8>,
     ruling: WorkLogged,
-    /// The record that went with the accept, written with the ruling: the
-    /// note a `/decide` command leaves, so the command is not left unhandled.
+    /// The note a `/decide` command leaves, written after the ruling as a
+    /// write of its own. It is best effort: a refusal of the note cannot
+    /// undo or hold back the ruling.
     then: Option<WorkLogged>,
 }
 
@@ -743,8 +744,9 @@ impl<B: Broker> Tracker<B> {
     /// a lost reply can leave the first record alone on the log, so the ruling
     /// is parked in `unfinished` until the log shows how much landed.
     ///
-    /// `then` is written in the same batch after the ruling, as the tracker's
-    /// own record under the name it carries.
+    /// `then` is written after the ruling, as the tracker's own record under
+    /// the name it carries, in a batch of its own: the fold may refuse it (the
+    /// mapping it names can be gone by then) without costing the ruling.
     pub(super) async fn append_accept(
         &self,
         core: &mut Core,
@@ -774,14 +776,13 @@ impl<B: Broker> Tracker<B> {
             }
             None => None,
         };
-        logged.extend(then.clone());
         let parked = Unfinished {
             feature: feature.clone(),
             proposal,
             at: Self::next_offset(core),
             accepted: logged[0].encode(),
             ruling,
-            then,
+            then: then.clone(),
         };
         let same = |u: &Unfinished| u.feature == *feature && u.proposal == proposal;
         core.unfinished.retain(|u| !same(u));
@@ -800,7 +801,19 @@ impl<B: Broker> Tracker<B> {
         if req.is_some() {
             request_keys::landed();
         }
+        self.write_note(core, then).await;
         Ok(offset)
+    }
+
+    /// Writes the note that went with an accept, if any. The ruling is already
+    /// on the log, so a failure here is logged and nothing else.
+    async fn write_note(&self, core: &mut Core, note: Option<WorkLogged>) {
+        let Some(note) = note else {
+            return;
+        };
+        if let Err(e) = self.write_logged(core, &[note]).await {
+            eprintln!("kbl-tracker: the note of a committed /decide was not written: {e}");
+        }
     }
 
     /// The offset the next append is conditional on.
@@ -925,11 +938,14 @@ impl<B: Broker> Tracker<B> {
         if !ours {
             return Settled::Gone;
         }
-        let rest: Vec<WorkLogged> = std::iter::once(u.ruling.clone())
-            .chain(u.then.clone())
-            .collect();
-        match self.write_logged(core, &rest).await {
-            Ok(_) => Settled::Gone,
+        match self
+            .write_logged(core, std::slice::from_ref(&u.ruling))
+            .await
+        {
+            Ok(_) => {
+                self.write_note(core, u.then.clone()).await;
+                Settled::Gone
+            }
             Err(e @ (Error::Felix(_) | Error::Unavailable(_))) => {
                 eprintln!("kbl-tracker: writing a lost accept's ruling failed: {e}");
                 Settled::Kept

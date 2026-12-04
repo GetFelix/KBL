@@ -635,10 +635,10 @@ async fn ingest_never_writes_anything_that_rules() {
     let s = rig.tracker.state();
     let f = &s.features[&id("f1")];
     assert!(f.rulings.is_empty() && f.closed.is_none());
-    // The `/decide` comment is a command, so it is not a proposal; from a
-    // login nobody mapped it is refused and noted.
+    // The `/decide` comment is a command, so it is not a proposal; from an
+    // account nobody mapped it is dropped without a note.
     assert_eq!(f.proposals.len(), 1);
-    assert_eq!(f.decides.len(), 1);
+    assert!(f.decides.is_empty());
     assert!(
         f.proposals
             .iter()

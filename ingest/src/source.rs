@@ -113,6 +113,9 @@ pub(crate) struct Thread {
     /// When each comment was first written, as the source spells it. Empty
     /// where the source does not say, so such a source relays no command.
     pub(crate) created: BTreeMap<u64, String>,
+    /// The numeric id of each comment's author. A login can be renamed and
+    /// taken by someone else; the id is the account.
+    pub(crate) authors: BTreeMap<u64, u64>,
     /// The listing stopped short of the issue's last comment, so one missing
     /// from it may still be there.
     pub(crate) cut: bool,
@@ -426,6 +429,23 @@ pub(crate) trait Source: Send + Sync {
         known: &BTreeSet<u64>,
     ) -> impl Future<Output = Result<Thread, SourceError>> + Send {
         let _ = (id, known);
+        async {
+            Ok(Thread {
+                cut: true,
+                ..Thread::default()
+            })
+        }
+    }
+
+    /// The comments of `id` last updated at or after `since` (RFC 3339 UTC),
+    /// or all of them with none, oldest first, for the commands in them. A
+    /// source that cannot list by update time reads as an empty, cut thread.
+    fn command_thread(
+        &self,
+        id: &IssueRef,
+        since: Option<&str>,
+    ) -> impl Future<Output = Result<Thread, SourceError>> + Send {
+        let _ = (id, since);
         async {
             Ok(Thread {
                 cut: true,

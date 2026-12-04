@@ -234,12 +234,20 @@ pub const LOGIN_CHALLENGE_TTL_MS: u64 = 60 * 60 * 1000;
 pub const DECIDE_MAX_AGE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// The shortest digest prefix a `/decide` command may carry, in hex digits.
 pub const MIN_DECIDE_DIGEST: usize = 16;
-/// Commands a feature records in all, one login's share of them, and the
-/// room for commands from logins nobody mapped, so strangers cannot fill the
-/// log with notes or crowd out a mapped person's.
-pub const MAX_DECIDES: usize = 200;
-pub const MAX_DECIDES_PER_LOGIN: usize = 10;
+/// How long a refused `/decide` note counts toward the caps below. A commit
+/// never counts, so a decider who rules often is not shut out.
+pub const DECIDE_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
+/// Refused notes a feature takes in one window: all in all, one account's
+/// share of them, and the room for accounts nobody mapped, so strangers
+/// cannot fill the log or crowd out a mapped person's.
+pub const MAX_REFUSED_DECIDES: usize = 200;
+pub const MAX_REFUSED_PER_USER: usize = 10;
 pub const MAX_UNMAPPED_DECIDES: usize = 20;
+/// Notes saying a cap was reached a feature takes in one window. Past it a
+/// command writes nothing.
+pub const MAX_LIMITED_NOTES: usize = 20;
+/// Notes a feature keeps in all, however old. A bound on the log, not a rate.
+pub const MAX_DECIDES: usize = 2000;
 /// Longest reason on a rejected proposal or a feature closed or reopened, in bytes.
 pub const MAX_FEATURE_REASON: usize = 1024;
 /// The most items and the deepest tree a feature's budget may be raised to.
@@ -730,8 +738,11 @@ pub enum SourceChange {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DecideWhy {
-    /// No person is mapped to the comment's login.
+    /// No person is mapped to the comment's account.
     Unmapped,
+    /// The account or the feature reached its share of refused commands in
+    /// the last day. Nothing else about the command was checked.
+    RateLimited,
     /// The login was mapped only after the comment was written.
     BeforeMapping,
     /// The mapped person is no longer a member, or holds no decider grant
@@ -760,7 +771,7 @@ pub enum DecideWhy {
 pub enum DecideOutcome {
     /// It committed ruling `ruling` as `person`.
     Committed { ruling: u32, person: Key },
-    /// It committed nothing. `person` is who the login maps to, if anyone.
+    /// It committed nothing. `person` is who the account maps to, if anyone.
     Refused {
         why: DecideWhy,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1727,19 +1738,23 @@ pub enum WorkRecord {
         login: String,
         digest: String,
     },
-    /// `login` on `source` maps to `person`. With a `proof` (the comment that
+    /// Upstream account `user_id` on `source` maps to `person`. With a `proof` (the comment that
     /// carried the challenge's code) only the tracker writes it; without one
     /// an org admin vouches for it. Format 30.
     LoginMapped {
         source: String,
+        /// The account's numeric id upstream, which the mapping is keyed by.
+        /// A login can be renamed and reused; the id cannot.
+        user_id: u64,
+        /// The login at the time, for display only.
         login: String,
         person: Key,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         proof: Option<String>,
     },
-    /// The person a login maps to, or an org admin, removes the mapping. The
-    /// next `/decide` from that login is refused. Format 30.
-    LoginUnmapped { source: String, login: String },
+    /// The person an account maps to, or an org admin, removes the mapping.
+    /// The next `/decide` from that account is refused. Format 30.
+    LoginUnmapped { source: String, user_id: u64 },
     /// The tracker handled the `/decide` command in upstream comment
     /// `comment`: it committed a ruling or refused for a fixed reason. The
     /// comment id is the dedupe key, so a command acts once. Written only by
@@ -1747,6 +1762,9 @@ pub enum WorkRecord {
     DecideHandled {
         item: ItemId,
         comment: String,
+        /// The comment author's numeric id upstream.
+        user_id: u64,
+        /// The author's login when the comment was read, for display.
         login: String,
         /// The proposal the command named, 0 when it named none.
         p: u32,
@@ -1759,6 +1777,11 @@ pub enum WorkRecord {
         edited: bool,
         outcome: DecideOutcome,
     },
+    /// Ingest read the feature's upstream commands up to `through`, an
+    /// RFC 3339 UTC time (`2026-01-02T03:04:05Z`): every comment last updated
+    /// before it has been handled. The next read starts there. Written only
+    /// by ingest, and it only moves forward. Format 30.
+    CommandsRead { item: ItemId, through: String },
     /// The agent holding `item`, which is under a feature, says it read the
     /// ruling set at `version`. The item's built-on version moves up to it.
     /// Format 30.
@@ -1871,6 +1894,7 @@ impl WorkRecord {
             WorkRecord::LoginMapped { .. } => "login_mapped",
             WorkRecord::LoginUnmapped { .. } => "login_unmapped",
             WorkRecord::DecideHandled { .. } => "decide_handled",
+            WorkRecord::CommandsRead { .. } => "commands_read",
             WorkRecord::RulingsSeen { .. } => "rulings_seen",
             WorkRecord::Unknown => "unknown",
         }
@@ -1955,6 +1979,7 @@ impl WorkRecord {
             | WorkRecord::FeatureClosed { item, .. }
             | WorkRecord::FeatureReopened { item, .. }
             | WorkRecord::DecideHandled { item, .. }
+            | WorkRecord::CommandsRead { item, .. }
             | WorkRecord::RulingsSeen { item, .. } => Some(item),
             WorkRecord::RulesSet { root, .. } | WorkRecord::Refused { item: root, .. } => {
                 root.as_ref()
@@ -2107,6 +2132,7 @@ impl WorkRecord {
             | WorkRecord::LoginMapped { .. }
             | WorkRecord::LoginUnmapped { .. }
             | WorkRecord::DecideHandled { .. }
+            | WorkRecord::CommandsRead { .. }
             | WorkRecord::RulingsSeen { .. }
             | WorkRecord::Proposed {
                 work: WorkKind::Feature | WorkKind::SpecUpdate | WorkKind::Rework,

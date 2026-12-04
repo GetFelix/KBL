@@ -1199,6 +1199,7 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::LoginMapped { .. }
         | WorkRecord::LoginUnmapped { .. }
         | WorkRecord::DecideHandled { .. }
+        | WorkRecord::CommandsRead { .. }
         | WorkRecord::FeatureBudgetRaised { .. }
         | WorkRecord::WritebackPosted { .. }
         | WorkRecord::WritebackRetried { .. }

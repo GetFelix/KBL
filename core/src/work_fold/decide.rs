@@ -1,6 +1,7 @@
 //! `/decide` from an upstream comment (docs/design/feature-spaces.md#upstream):
-//! the mapping from an upstream login to a person, and the commands that
-//! commit a ruling as that person.
+//! the mapping from an upstream account to a person, and the commands that
+//! commit a ruling as that person. An account is its numeric id: a login can be
+//! renamed and then taken by someone else, so it is only ever shown.
 //!
 //! The fold keeps what it can check from the log: the mapping, the proposal,
 //! the digest, the times and the bounds. It cannot read `org.events`, so the
@@ -11,23 +12,26 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::Feature;
 use super::{Reject, State};
 use crate::names::{ItemId, Key};
 use crate::work::{
-    Actor, DECIDE_MAX_AGE_MS, DecideOutcome, DecideWhy, LOGIN_CHALLENGE_TTL_MS, MAX_CHALLENGES,
-    MAX_CHALLENGES_PER_PERSON, MAX_DECIDES, MAX_DECIDES_PER_LOGIN, MAX_FEATURE_FIELD, MAX_LOGIN,
-    MAX_LOGINS, MAX_LOGINS_PER_PERSON, MAX_UNMAPPED_DECIDES, MIN_DECIDE_DIGEST, WorkLogged,
-    WorkRecord,
+    Actor, DECIDE_MAX_AGE_MS, DECIDE_WINDOW_MS, DecideOutcome, DecideWhy, LOGIN_CHALLENGE_TTL_MS,
+    MAX_CHALLENGES, MAX_CHALLENGES_PER_PERSON, MAX_DECIDES, MAX_FEATURE_FIELD, MAX_LIMITED_NOTES,
+    MAX_LOGIN, MAX_LOGINS, MAX_LOGINS_PER_PERSON, MAX_REFUSED_DECIDES, MAX_REFUSED_PER_USER,
+    MAX_UNMAPPED_DECIDES, MIN_DECIDE_DIGEST, WorkLogged, WorkRecord,
 };
 
 /// How far ahead of the tracker's clock a comment's time may be.
 const MAX_SKEW_MS: u64 = 60_000;
 
-/// An upstream login that maps to a person.
+/// An upstream account that maps to a person.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoginMap {
     pub source: String,
-    /// Lower case.
+    /// The account's numeric id upstream. The mapping is matched on this.
+    pub user_id: u64,
+    /// The login when it was mapped, lower case. Shown, never matched.
     pub login: String,
     pub person: Key,
     /// Who wrote the mapping: the person after a proof, or the org admin.
@@ -54,6 +58,7 @@ pub struct LoginChallengeNote {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecideNote {
     pub comment: String,
+    pub user_id: u64,
     pub login: String,
     pub p: u32,
     pub outcome: DecideOutcome,
@@ -66,7 +71,9 @@ pub struct DecideNote {
 pub struct DecideCmd {
     pub item: ItemId,
     pub comment: String,
-    /// Lower case.
+    /// The comment author's numeric id upstream.
+    pub user_id: u64,
+    /// Lower case, for display.
     pub login: String,
     /// The proposal named; 0 when the command named none.
     pub p: u32,
@@ -139,12 +146,60 @@ fn source_ok(source: &str) -> Result<(), Reject> {
     Ok(())
 }
 
+/// What a feature's refused `/decide` notes of the last day add up to for one
+/// account. Commits never count, so a decider who rules often is not shut out.
+struct Window {
+    /// This account's refused notes.
+    own: usize,
+    /// All refused notes.
+    all: usize,
+    /// Refused notes for accounts nobody mapped.
+    unmapped: usize,
+    /// Notes saying a cap was reached.
+    limited: usize,
+}
+
+impl Window {
+    fn of(f: &Feature, user_id: u64, now_ms: u64) -> Self {
+        let mut w = Window {
+            own: 0,
+            all: 0,
+            unmapped: 0,
+            limited: 0,
+        };
+        let recent = f
+            .decides
+            .iter()
+            .filter(|d| d.at_ms.saturating_add(DECIDE_WINDOW_MS) > now_ms);
+        for d in recent {
+            let DecideOutcome::Refused { why, .. } = &d.outcome else {
+                continue;
+            };
+            if *why == DecideWhy::RateLimited {
+                w.limited += 1;
+                continue;
+            }
+            w.all += 1;
+            w.own += usize::from(d.user_id == user_id);
+            w.unmapped += usize::from(*why == DecideWhy::Unmapped);
+        }
+        w
+    }
+
+    /// Whether a command from an account (`unmapped` or not) is over a cap.
+    fn capped(&self, unmapped: bool) -> bool {
+        self.own >= MAX_REFUSED_PER_USER
+            || self.all >= MAX_REFUSED_DECIDES
+            || (unmapped && self.unmapped >= MAX_UNMAPPED_DECIDES)
+    }
+}
+
 impl State {
-    /// The mapping for `login` on `source`.
-    pub fn login_map(&self, source: &str, login: &str) -> Option<&LoginMap> {
+    /// The mapping for upstream account `user_id` on `source`.
+    pub fn login_map(&self, source: &str, user_id: u64) -> Option<&LoginMap> {
         self.logins
             .iter()
-            .find(|m| m.source == source && m.login == login)
+            .find(|m| m.source == source && m.user_id == user_id)
     }
 
     /// Whether `digest` (hex, at least [`MIN_DECIDE_DIGEST`] digits) starts the
@@ -177,40 +232,28 @@ impl State {
         if f.decides.iter().any(|d| d.comment == cmd.comment) {
             return Verdict::Seen;
         }
-        let mapped = self.login_map(&target.source, &cmd.login);
+        let mapped = self.login_map(&target.source, cmd.user_id);
         let person = mapped.map(|m| m.person.clone());
-        let notes = f.decides.len();
-        let own = f.decides.iter().filter(|d| d.login == cmd.login).count();
-        let strangers = f
-            .decides
-            .iter()
-            .filter(|d| {
-                matches!(
-                    d.outcome,
-                    DecideOutcome::Refused {
-                        why: DecideWhy::Unmapped,
-                        ..
-                    }
-                )
-            })
-            .count();
         let refuse = |why| Verdict::Refuse {
             why,
             person: person.clone(),
         };
-        let Some(m) = mapped else {
-            return if strangers >= MAX_UNMAPPED_DECIDES
-                || notes >= MAX_DECIDES
-                || own >= MAX_DECIDES_PER_LOGIN
-            {
-                Verdict::Full
-            } else {
-                refuse(DecideWhy::Unmapped)
-            };
-        };
-        if notes >= MAX_DECIDES || own >= MAX_DECIDES_PER_LOGIN {
+        if f.decides.len() >= MAX_DECIDES {
             return Verdict::Full;
         }
+        // A cap says so in a note the sender can read, as far as the room for
+        // such notes goes.
+        let window = Window::of(f, cmd.user_id, now_ms);
+        if window.capped(mapped.is_none()) {
+            return if window.limited < MAX_LIMITED_NOTES {
+                refuse(DecideWhy::RateLimited)
+            } else {
+                Verdict::Full
+            };
+        }
+        let Some(m) = mapped else {
+            return refuse(DecideWhy::Unmapped);
+        };
         // Checked in this order, so a refusal names the first thing wrong.
         if cmd.created_ms < m.at_ms {
             return refuse(DecideWhy::BeforeMapping);
@@ -258,6 +301,7 @@ impl State {
         let note = |outcome| WorkRecord::DecideHandled {
             item: cmd.item.clone(),
             comment: cmd.comment.clone(),
+            user_id: cmd.user_id,
             login: cmd.login.clone(),
             p: cmd.p,
             digest: cmd.digest.clone(),
@@ -309,13 +353,14 @@ impl State {
     pub fn prove_login(
         &self,
         source: &str,
+        user_id: u64,
         login: &str,
         code: &str,
         created_ms: u64,
         edited: bool,
         now_ms: u64,
     ) -> Option<Key> {
-        if self.login_map(source, login).is_some() || edited {
+        if self.login_map(source, user_id).is_some() || edited {
             return None;
         }
         let digest = challenge_digest(code);
@@ -346,9 +391,6 @@ impl State {
                 if !login_ok(login) || digest.len() != 64 || !is_hex(digest) {
                     return Err(Reject::BadSpec);
                 }
-                if self.login_map(source, login).is_some() {
-                    return Err(Reject::Duplicate);
-                }
                 // A person's newer challenge for the same login replaces the older.
                 let mine = |c: &LoginChallengeNote| c.person == rec.by;
                 let same =
@@ -374,12 +416,13 @@ impl State {
             }
             WorkRecord::LoginMapped {
                 source,
+                user_id,
                 login,
                 person,
                 proof,
             } => {
                 source_ok(source)?;
-                if !login_ok(login) {
+                if !login_ok(login) || *user_id == 0 {
                     return Err(Reject::BadSpec);
                 }
                 match (rec.actor, proof) {
@@ -404,7 +447,7 @@ impl State {
                     }
                     _ => return Err(Reject::ActorNotAllowed),
                 }
-                if self.login_map(source, login).is_some() {
+                if self.login_map(source, *user_id).is_some() {
                     return Err(Reject::Duplicate);
                 }
                 if self.logins.len() >= MAX_LOGINS
@@ -417,6 +460,7 @@ impl State {
                     .retain(|c| !(c.source == *source && c.login == *login));
                 self.logins.push(LoginMap {
                     source: source.clone(),
+                    user_id: *user_id,
                     login: login.clone(),
                     person: person.clone(),
                     by: rec.by.clone(),
@@ -425,14 +469,14 @@ impl State {
                     proof: proof.clone(),
                 });
             }
-            WorkRecord::LoginUnmapped { source, login } => {
+            WorkRecord::LoginUnmapped { source, user_id } => {
                 if rec.actor != Actor::Person {
                     return Err(Reject::ActorNotAllowed);
                 }
                 let Some(i) = self
                     .logins
                     .iter()
-                    .position(|m| m.source == *source && m.login == *login)
+                    .position(|m| m.source == *source && m.user_id == *user_id)
                 else {
                     return Err(Reject::NoChange);
                 };
@@ -441,6 +485,7 @@ impl State {
             WorkRecord::DecideHandled {
                 item,
                 comment,
+                user_id,
                 login,
                 p,
                 digest,
@@ -456,6 +501,7 @@ impl State {
                     rec,
                     item,
                     comment,
+                    *user_id,
                     login,
                     *p,
                     digest,
@@ -476,6 +522,7 @@ impl State {
         rec: &WorkLogged,
         item: &ItemId,
         comment: &str,
+        user_id: u64,
         login: &str,
         p: u32,
         digest: &str,
@@ -495,6 +542,7 @@ impl State {
         if comment.is_empty()
             || comment.len() > 20
             || !comment.bytes().all(|b| b.is_ascii_digit())
+            || user_id == 0
             || !login_ok(login)
             || digest.len() > 64
             || !is_hex(digest)
@@ -504,44 +552,47 @@ impl State {
         if f.decides.iter().any(|d| d.comment == comment) {
             return Err(Reject::Duplicate);
         }
-        let mapped = self.login_map(&target.source, login);
-        let unmapped = matches!(
-            outcome,
-            DecideOutcome::Refused {
-                why: DecideWhy::Unmapped,
-                ..
-            }
-        );
-        let strangers = f
-            .decides
-            .iter()
-            .filter(|d| {
-                matches!(
-                    d.outcome,
-                    DecideOutcome::Refused {
-                        why: DecideWhy::Unmapped,
-                        ..
-                    }
-                )
-            })
-            .count();
-        if f.decides.len() >= MAX_DECIDES
-            || f.decides.iter().filter(|d| d.login == login).count() >= MAX_DECIDES_PER_LOGIN
-            || (unmapped && strangers >= MAX_UNMAPPED_DECIDES)
-        {
+        let mapped = self.login_map(&target.source, user_id);
+        if f.decides.len() >= MAX_DECIDES {
             return Err(Reject::LimitReached);
         }
-        // The person a note names is the one the login maps to, never another.
+        let window = Window::of(f, user_id, rec.at_ms);
+        let capped = window.capped(mapped.is_none());
+        // The person a note names is the one the account maps to, never another.
         match (outcome, mapped) {
+            // A cap note is only true when a cap is reached, and has its own room.
+            (
+                DecideOutcome::Refused {
+                    why: DecideWhy::RateLimited,
+                    person,
+                },
+                m,
+            ) if person.as_ref() == m.map(|m| &m.person) => {
+                if !capped {
+                    return Err(Reject::NotProven);
+                }
+                if window.limited >= MAX_LIMITED_NOTES {
+                    return Err(Reject::LimitReached);
+                }
+            }
             (
                 DecideOutcome::Refused {
                     why: DecideWhy::Unmapped,
                     person: None,
                 },
                 None,
-            ) => {}
+            ) => {
+                if capped {
+                    return Err(Reject::LimitReached);
+                }
+            }
             (DecideOutcome::Refused { why, person }, Some(m))
-                if *why != DecideWhy::Unmapped && person.as_ref() == Some(&m.person) => {}
+                if *why != DecideWhy::Unmapped && person.as_ref() == Some(&m.person) =>
+            {
+                if capped {
+                    return Err(Reject::LimitReached);
+                }
+            }
             (DecideOutcome::Committed { ruling, person }, Some(m)) if *person == m.person => {
                 // Everything that can be read back from the log is read back, so
                 // a record the tracker's own check never saw cannot claim a commit.
@@ -575,6 +626,7 @@ impl State {
         }
         f.decides.push(DecideNote {
             comment: comment.to_owned(),
+            user_id,
             login: login.to_owned(),
             p,
             outcome: outcome.clone(),

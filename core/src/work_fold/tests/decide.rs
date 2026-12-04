@@ -4,13 +4,15 @@
 
 use super::*;
 use crate::work::{
-    DECIDE_MAX_AGE_MS, DecideOutcome, DecideWhy, FORMAT_V30, LOGIN_CHALLENGE_TTL_MS,
-    MAX_CHALLENGES_PER_PERSON, MAX_DECIDES_PER_LOGIN, MAX_LOGINS_PER_PERSON, MAX_UNMAPPED_DECIDES,
-    Source,
+    DECIDE_MAX_AGE_MS, DECIDE_WINDOW_MS, DecideOutcome, DecideWhy, FORMAT_V30,
+    LOGIN_CHALLENGE_TTL_MS, MAX_CHALLENGES_PER_PERSON, MAX_LIMITED_NOTES, MAX_LOGINS_PER_PERSON,
+    MAX_REFUSED_PER_USER, MAX_UNMAPPED_DECIDES, Source,
 };
 use crate::work_fold::{DecideCmd, Verdict, challenge_digest, decide_digest};
 
 const NOW: u64 = 5_000;
+/// `leegh`'s numeric id upstream.
+const LEE: u64 = 4242;
 
 fn log() -> Log {
     let mut l = Log::default();
@@ -66,6 +68,7 @@ fn challenge(l: &mut Log, by: &str, login: &str, code: &str) -> u64 {
 fn proven(l: &mut Log, person: &str, login: &str) -> u64 {
     l.tracker(WorkRecord::LoginMapped {
         source: "github".into(),
+        user_id: LEE,
         login: login.into(),
         person: key(person),
         proof: Some("55".into()),
@@ -86,6 +89,7 @@ fn cmd(comment: &str, login: &str, p: u32, digest: &str) -> DecideCmd {
     DecideCmd {
         item: id("f1"),
         comment: comment.into(),
+        user_id: if login == "leegh" { LEE } else { 1 },
         login: login.into(),
         p,
         digest: digest.into(),
@@ -139,7 +143,7 @@ fn a_login_is_mapped_only_after_its_owner_proves_it() {
     assert_eq!(last(&l), Some(Reject::NotProven));
     proven(&mut l, "lee", "leegh");
     let s = fold(&l.0);
-    assert_eq!(s.login_map("github", "leegh").unwrap().person, key("lee"));
+    assert_eq!(s.login_map("github", LEE).unwrap().person, key("lee"));
     assert!(s.login_challenges.is_empty());
 }
 
@@ -149,6 +153,7 @@ fn nobody_but_the_tracker_proves_and_a_person_cannot_pass_a_proof() {
     challenge(&mut l, "lee", "leegh", "c");
     let map = |proof: Option<&str>| WorkRecord::LoginMapped {
         source: "github".into(),
+        user_id: LEE,
         login: "leegh".into(),
         person: key("lee"),
         proof: proof.map(Into::into),
@@ -174,7 +179,7 @@ fn nobody_but_the_tracker_proves_and_a_person_cannot_pass_a_proof() {
         Actor::Agent,
         WorkRecord::LoginUnmapped {
             source: "github".into(),
-            login: "leegh".into(),
+            user_id: LEE,
         },
     );
     assert_eq!(last(&l), Some(Reject::ActorNotAllowed));
@@ -188,6 +193,7 @@ fn an_admin_vouched_mapping_stands_and_a_login_maps_once() {
         Actor::Person,
         WorkRecord::LoginMapped {
             source: "github".into(),
+            user_id: LEE,
             login: "leegh".into(),
             person: key("lee"),
             proof: None,
@@ -196,13 +202,12 @@ fn an_admin_vouched_mapping_stands_and_a_login_maps_once() {
     assert_eq!(last(&l), None);
     let again = |person: &str| WorkRecord::LoginMapped {
         source: "github".into(),
+        user_id: LEE,
         login: "leegh".into(),
         person: key(person),
         proof: None,
     };
     l.push("ops", Actor::Person, again("kim"));
-    assert_eq!(last(&l), Some(Reject::Duplicate));
-    challenge(&mut l, "kim", "leegh", "c");
     assert_eq!(last(&l), Some(Reject::Duplicate));
     assert_eq!(fold(&l.0).logins[0].by, key("ops"));
 }
@@ -213,7 +218,7 @@ fn a_mapping_is_revoked_and_the_next_command_is_refused() {
     assert!(matches!(verdict(&l, &good()), Verdict::Commit { .. }));
     l.person(WorkRecord::LoginUnmapped {
         source: "github".into(),
-        login: "leegh".into(),
+        user_id: LEE,
     });
     assert!(fold(&l.0).logins.is_empty());
     assert_eq!(
@@ -225,7 +230,7 @@ fn a_mapping_is_revoked_and_the_next_command_is_refused() {
     );
     l.person(WorkRecord::LoginUnmapped {
         source: "github".into(),
-        login: "leegh".into(),
+        user_id: LEE,
     });
     assert_eq!(last(&l), Some(Reject::NoChange));
 }
@@ -251,6 +256,7 @@ fn logins_and_challenges_are_bounded_and_spelled_plainly() {
     for i in 0..MAX_LOGINS_PER_PERSON {
         l.person(WorkRecord::LoginMapped {
             source: "github".into(),
+            user_id: 100 + i as u64,
             login: format!("l{i}"),
             person: key("lee"),
             proof: None,
@@ -259,6 +265,7 @@ fn logins_and_challenges_are_bounded_and_spelled_plainly() {
     assert_eq!(last(&l), None);
     l.person(WorkRecord::LoginMapped {
         source: "github".into(),
+        user_id: 999,
         login: "more".into(),
         person: key("lee"),
         proof: None,
@@ -273,30 +280,30 @@ fn an_old_challenge_proves_nothing() {
     let s = fold(&l.0);
     let at = s.login_challenges[0].at_ms;
     assert_eq!(
-        s.prove_login("github", "leegh", "c", at + 5, false, at + 10),
+        s.prove_login("github", LEE, "leegh", "c", at + 5, false, at + 10),
         Some(key("lee"))
     );
     let late = at + LOGIN_CHALLENGE_TTL_MS + 1;
     assert_eq!(
-        s.prove_login("github", "leegh", "c", at + 5, false, late),
+        s.prove_login("github", LEE, "leegh", "c", at + 5, false, late),
         None
     );
     // A comment older than the challenge, an edited one and a wrong code fail.
     assert_eq!(
-        s.prove_login("github", "leegh", "c", at, false, at + 10),
+        s.prove_login("github", LEE, "leegh", "c", at, false, at + 10),
         None
     );
     assert_eq!(
-        s.prove_login("github", "leegh", "c", at + 5, true, at + 10),
+        s.prove_login("github", LEE, "leegh", "c", at + 5, true, at + 10),
         None
     );
     assert_eq!(
-        s.prove_login("github", "leegh", "d", at + 5, false, at + 10),
+        s.prove_login("github", LEE, "leegh", "d", at + 5, false, at + 10),
         None
     );
     // Another login's comment cannot use the code.
     assert_eq!(
-        s.prove_login("github", "other", "c", at + 5, false, at + 10),
+        s.prove_login("github", LEE, "other", "c", at + 5, false, at + 10),
         None
     );
 }
@@ -332,6 +339,7 @@ fn the_same_comment_acts_once() {
     l.tracker(WorkRecord::DecideHandled {
         item: id("f1"),
         comment: "900".into(),
+        user_id: LEE,
         login: "leegh".into(),
         p: 1,
         digest: c.digest.clone(),
@@ -430,7 +438,13 @@ fn every_check_refuses_with_its_reason() {
     );
     // A login nobody mapped, in any case.
     assert_eq!(
-        verdict(&l, &with(&|c| c.login = "mallory".into())),
+        verdict(
+            &l,
+            &with(&|c| {
+                c.login = "mallory".into();
+                c.user_id = 1;
+            })
+        ),
         Verdict::Refuse {
             why: DecideWhy::Unmapped,
             person: None
@@ -469,6 +483,7 @@ fn only_the_trackers_actor_writes_a_note_and_it_must_be_backed() {
     let note = |outcome| WorkRecord::DecideHandled {
         item: id("f1"),
         comment: "901".into(),
+        user_id: LEE,
         login: "leegh".into(),
         p: 1,
         digest: c.digest.clone(),
@@ -508,6 +523,7 @@ fn a_ruling_cannot_stand_for_two_commands() {
     l.tracker(WorkRecord::DecideHandled {
         item: id("f1"),
         comment: "902".into(),
+        user_id: LEE,
         login: "leegh".into(),
         p: 1,
         digest: c.digest.clone(),
@@ -534,6 +550,7 @@ fn a_command_note_needs_a_plain_comment_id_and_login() {
         l.tracker(WorkRecord::DecideHandled {
             item: id("f1"),
             comment: comment.into(),
+            user_id: LEE,
             login: login.into(),
             p: 1,
             digest: String::new(),
@@ -550,29 +567,32 @@ fn a_command_note_needs_a_plain_comment_id_and_login() {
 }
 
 #[test]
-fn notes_are_bounded_per_login_and_for_strangers() {
+fn refused_notes_are_bounded_per_account_and_for_strangers_in_a_day() {
     let mut l = mapped();
     let c = good();
     // Decide proposal 1, then every later command is a refused note.
     run(&mut l, &c);
-    for i in 1..MAX_DECIDES_PER_LOGIN {
+    for i in 1..=MAX_REFUSED_PER_USER {
         let n = DecideCmd {
             comment: format!("{}", 1000 + i),
             ..c.clone()
         };
-        assert!(matches!(run(&mut l, &n), Verdict::Refuse { .. }), "{i}");
+        assert_eq!(run(&mut l, &n), refused(DecideWhy::AlreadyDecided), "{i}");
     }
     assert_eq!(last(&l), None);
+    // Over the share: a note says so instead of nothing.
     let over = DecideCmd {
         comment: "2000".into(),
         ..c.clone()
     };
-    assert_eq!(verdict(&l, &over), Verdict::Full);
-    // Strangers share a smaller room, and a mapped login keeps its own.
+    assert_eq!(run(&mut l, &over), refused(DecideWhy::RateLimited));
+    assert_eq!(last(&l), None);
+    // Strangers share a smaller room, and a mapped account keeps its own.
     let mut l = mapped();
     for i in 0..MAX_UNMAPPED_DECIDES {
         let n = DecideCmd {
             comment: format!("{}", 3000 + i),
+            user_id: 100 + i as u64,
             login: format!("s{i}"),
             ..c.clone()
         };
@@ -591,11 +611,171 @@ fn notes_are_bounded_per_login_and_for_strangers() {
     assert_eq!(last(&l), None);
     let n = DecideCmd {
         comment: "4000".into(),
+        user_id: 500,
         login: "late".into(),
         ..c.clone()
     };
-    assert_eq!(verdict(&l, &n), Verdict::Full);
+    assert_eq!(
+        run(&mut l, &n),
+        Verdict::Refuse {
+            why: DecideWhy::RateLimited,
+            person: None
+        }
+    );
     assert!(matches!(verdict(&l, &c), Verdict::Commit { .. }));
+}
+
+#[test]
+fn a_decider_who_rules_many_times_is_never_capped() {
+    // Successes do not count: fifteen proposals, fifteen commits.
+    let mut l = mapped();
+    for p in 1..=15u32 {
+        if p > 1 {
+            proposal(&mut l, p);
+        }
+        let d = decide_digest(&format!("P{p}"), &format!("body {p}"));
+        let c = cmd(&format!("{}", 900 + p), "leegh", p, &d[..16]);
+        let v = run(&mut l, &c);
+        assert_eq!(v, Verdict::Commit { person: key("lee") }, "{p}");
+    }
+    assert_eq!(last(&l), None);
+    assert_eq!(fold(&l.0).features[&id("f1")].rulings.len(), 15);
+}
+
+#[test]
+fn a_refusal_stops_counting_after_a_day() {
+    let mut l = mapped();
+    let c = good();
+    run(&mut l, &c);
+    for i in 1..=MAX_REFUSED_PER_USER {
+        let n = DecideCmd {
+            comment: format!("{}", 1000 + i),
+            ..c.clone()
+        };
+        run(&mut l, &n);
+    }
+    let over = DecideCmd {
+        comment: "2000".into(),
+        ..c.clone()
+    };
+    assert_eq!(verdict(&l, &over), refused(DecideWhy::RateLimited));
+    let s = fold(&l.0);
+    let later = s.decide_verdict(&over, NOW + DECIDE_WINDOW_MS + 1_000, |_| true);
+    assert_eq!(later, refused(DecideWhy::AlreadyDecided));
+}
+
+#[test]
+fn notes_that_say_a_cap_was_reached_have_a_room_of_their_own() {
+    let mut l = mapped();
+    let c = good();
+    run(&mut l, &c);
+    for i in 1..=MAX_REFUSED_PER_USER {
+        run(
+            &mut l,
+            &DecideCmd {
+                comment: format!("{}", 1000 + i),
+                ..c.clone()
+            },
+        );
+    }
+    for i in 0..MAX_LIMITED_NOTES {
+        let n = DecideCmd {
+            comment: format!("{}", 2000 + i),
+            ..c.clone()
+        };
+        assert_eq!(run(&mut l, &n), refused(DecideWhy::RateLimited), "{i}");
+    }
+    let last_one = DecideCmd {
+        comment: "9000".into(),
+        ..c.clone()
+    };
+    assert_eq!(verdict(&l, &last_one), Verdict::Full);
+    // A forged cap note for an account under its cap is refused by the fold.
+    let mut l = mapped();
+    l.tracker(WorkRecord::DecideHandled {
+        item: id("f1"),
+        comment: "700".into(),
+        user_id: LEE,
+        login: "leegh".into(),
+        p: 1,
+        digest: String::new(),
+        created_ms: 1_000,
+        edited: false,
+        outcome: DecideOutcome::Refused {
+            why: DecideWhy::RateLimited,
+            person: Some(key("lee")),
+        },
+    });
+    assert_eq!(last(&l), Some(Reject::NotProven));
+}
+
+#[test]
+fn a_mapping_follows_the_account_id_not_the_login() {
+    // Alice maps, then renames. A new account takes her old login and posts
+    // /decide: it is another id, so it is unmapped.
+    let mut l = mapped();
+    assert!(matches!(verdict(&l, &good()), Verdict::Commit { .. }));
+    let squatter = DecideCmd {
+        user_id: LEE + 1,
+        ..good()
+    };
+    assert_eq!(squatter.login, "leegh");
+    assert_eq!(
+        verdict(&l, &squatter),
+        Verdict::Refuse {
+            why: DecideWhy::Unmapped,
+            person: None
+        }
+    );
+    // The note it leaves names the squatter's id, never the mapped person.
+    run(&mut l, &squatter);
+    let s = fold(&l.0);
+    assert_eq!(s.features[&id("f1")].decides[0].user_id, LEE + 1);
+    // Alice's new login still commits.
+    let renamed = DecideCmd {
+        comment: "901".into(),
+        login: "alice-new".into(),
+        ..good()
+    };
+    assert!(matches!(verdict(&l, &renamed), Verdict::Commit { .. }));
+    // A second mapping of the same id is a duplicate, whatever the login.
+    l.person(WorkRecord::LoginMapped {
+        source: "github".into(),
+        user_id: LEE,
+        login: "other".into(),
+        person: key("kim"),
+        proof: None,
+    });
+    assert_eq!(last(&l), Some(Reject::Duplicate));
+}
+
+#[test]
+fn the_commands_watermark_moves_only_forward_and_only_ingest_writes_it() {
+    let mut l = log();
+    let read = |t: &str| WorkRecord::CommandsRead {
+        item: id("f1"),
+        through: t.into(),
+    };
+    l.person(read("2026-01-02T03:04:05Z"));
+    assert_eq!(last(&l), Some(Reject::ActorNotAllowed));
+    l.tracker(read("2026-01-02T03:04:05Z"));
+    assert_eq!(
+        fold(&l.0).features[&id("f1")].commands_through.as_deref(),
+        Some("2026-01-02T03:04:05Z")
+    );
+    l.tracker(read("2026-01-02T03:04:05Z"));
+    assert_eq!(last(&l), Some(Reject::NoChange));
+    l.tracker(read("2026-01-01T00:00:00Z"));
+    assert_eq!(last(&l), Some(Reject::NoChange));
+    for bad in ["", "2026-01-02 03:04:05", "2026-01-02T03:04:05.5Z", "later"] {
+        l.tracker(read(bad));
+        assert_eq!(last(&l), Some(Reject::BadSpec), "{bad:?}");
+    }
+    l.tracker(read("2026-01-03T00:00:00Z"));
+    assert_eq!(
+        fold(&l.0).features[&id("f1")].commands_through.as_deref(),
+        Some("2026-01-03T00:00:00Z")
+    );
 }
 
 #[test]

@@ -1425,6 +1425,7 @@ fn feature_record(record: &WorkRecord) -> bool {
             | WorkRecord::LoginMapped { .. }
             | WorkRecord::LoginUnmapped { .. }
             | WorkRecord::DecideHandled { .. }
+            | WorkRecord::CommandsRead { .. }
             | WorkRecord::FeatureClosed { .. }
             | WorkRecord::FeatureReopened { .. }
             | WorkRecord::Proposed {

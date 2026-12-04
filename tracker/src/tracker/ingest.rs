@@ -51,7 +51,8 @@ fn allowed(record: &WorkRecord) -> bool {
         WorkRecord::SpecFetched { .. }
         | WorkRecord::ProposalSourceChanged { .. }
         | WorkRecord::WritebackPosted { .. }
-        | WorkRecord::WritebackFailed { .. } => true,
+        | WorkRecord::WritebackFailed { .. }
+        | WorkRecord::CommandsRead { .. } => true,
         // A policy acceptance is the tracker's own write, never ingest's.
         WorkRecord::Accepted { admitted_by, .. } => admitted_by.is_none(),
         WorkRecord::IntakeTier { .. } => true,
@@ -125,7 +126,8 @@ fn source_ids(state: &kbl_core::work_fold::State, record: &WorkRecord) -> Vec<St
     | WorkRecord::SpecFetched { item, .. }
     | WorkRecord::ProposalSourceChanged { item, .. }
     | WorkRecord::WritebackPosted { item, .. }
-    | WorkRecord::WritebackFailed { item, .. } = record
+    | WorkRecord::WritebackFailed { item, .. }
+    | WorkRecord::CommandsRead { item, .. } = record
         && let Some(t) = state.items.get(item).and_then(|it| it.target.as_ref())
     {
         ids.push(format!("{}:{}", t.source, t.repo));
@@ -326,6 +328,7 @@ impl<B: Broker> Tracker<B> {
                     | WorkRecord::ProposalSourceChanged { .. }
                     | WorkRecord::WritebackPosted { .. }
                     | WorkRecord::WritebackFailed { .. }
+                    | WorkRecord::CommandsRead { .. }
             ) {
                 let item = record
                     .item()
@@ -794,6 +797,12 @@ impl<B: Broker> Tracker<B> {
                 .map(|c| c.login.as_str())
                 .collect();
             let decided: Vec<&str> = f.decides.iter().map(|d| d.comment.as_str()).collect();
+            // Accounts that map to a person, so ingest drops a command from
+            // anyone else before it costs a request or a note.
+            let mapped: Vec<u64> = (core.state.logins.iter())
+                .filter(|m| m.source == t.source)
+                .map(|m| m.user_id)
+                .collect();
             out.push(json!({
                 "item": id,
                 "source": t.source,
@@ -802,6 +811,8 @@ impl<B: Broker> Tracker<B> {
                 "writebacks": writebacks,
                 "decided": decided,
                 "pending_logins": pending,
+                "mapped_users": mapped,
+                "commands_through": f.commands_through,
                 "spec": spec,
                 "unfetched": unfetched,
                 "proposals": proposals,

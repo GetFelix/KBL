@@ -781,6 +781,25 @@ impl<S: Source> Source for Fenced<S> {
         .await
     }
 
+    async fn command_thread(
+        &self,
+        id: &IssueRef,
+        since: Option<&str>,
+    ) -> Result<crate::source::Thread, SourceError> {
+        if !self.lessee.names(&id.repo) {
+            return Ok(crate::source::Thread {
+                cut: true,
+                ..Default::default()
+            });
+        }
+        self.lessee.check(Some(&id.repo))?;
+        scoped(
+            vec![id.repo.to_owned()],
+            self.inner.command_thread(id, since),
+        )
+        .await
+    }
+
     async fn file_at(
         &self,
         repo: &str,

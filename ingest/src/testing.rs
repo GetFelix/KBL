@@ -586,6 +586,14 @@ impl Tracker for Fake {
                         .filter(|c| c.source == t.source)
                         .map(|c| c.login.clone())
                         .collect(),
+                    mapped_users: i
+                        .state
+                        .logins
+                        .iter()
+                        .filter(|m| m.source == t.source)
+                        .map(|m| m.user_id)
+                        .collect(),
+                    commands_through: f.commands_through.clone(),
                     writebacks: f
                         .writebacks
                         .iter()
@@ -613,6 +621,7 @@ impl Tracker for Fake {
         let cmd = kbl_core::work_fold::DecideCmd {
             item: r.feature.clone(),
             comment: r.comment.clone(),
+            user_id: r.user_id,
             login: r.login.to_ascii_lowercase(),
             p: r.proposal,
             digest: r.digest.clone(),
@@ -676,6 +685,7 @@ impl Tracker for Fake {
             let i = self.0.lock().unwrap();
             i.state.prove_login(
                 &r.source,
+                r.user_id,
                 &r.login.to_ascii_lowercase(),
                 &r.code,
                 r.created_ms,
@@ -691,6 +701,7 @@ impl Tracker for Fake {
         };
         let record = WorkRecord::LoginMapped {
             source: r.source.clone(),
+            user_id: r.user_id,
             login: r.login.to_ascii_lowercase(),
             person,
             proof: Some(r.comment.clone()),

@@ -15,9 +15,26 @@ const POST: &str = "/repos/GetFelix/felix/issues/9/comments";
 const LINK_AT: &str = "2027-01-15T08:00:30Z";
 const DECIDE_AT: &str = "2027-01-15T08:01:00Z";
 
+/// `leegh`'s account id upstream. A login is only a name.
+const LEE_ID: u64 = 4242;
+
+fn uid(login: &str) -> u64 {
+    match login.to_ascii_lowercase().as_str() {
+        "leegh" => LEE_ID,
+        "ana" => 1,
+        "mallory" => 666,
+        _ => 90_000,
+    }
+}
+
 /// A comment that was written at `at` and never edited.
 fn said(id: u64, author: &str, body: &str, at: &str) -> Value {
+    said_by(id, author, uid(author), body, at)
+}
+
+fn said_by(id: u64, author: &str, user_id: u64, body: &str, at: &str) -> Value {
     let mut c = comment(id, author, body, 0);
+    c["user"]["id"] = json!(user_id);
     c["created_at"] = json!(at);
     c["updated_at"] = json!(at);
     c
@@ -82,7 +99,7 @@ async fn mapped(rig: &Rig, ingest: &Ingest<Github<Script>, Fake>) {
     ingest.poll(false).await.unwrap();
     let s = rig.tracker.state();
     assert_eq!(
-        s.login_map("github", "leegh").unwrap().person.as_str(),
+        s.login_map("github", LEE_ID).unwrap().person.as_str(),
         "lee"
     );
 }
@@ -127,19 +144,15 @@ async fn a_mapped_deciders_comment_commits_the_proposal_once() {
 }
 
 #[tokio::test]
-async fn a_login_nobody_mapped_leaves_a_refusal_and_no_ruling() {
+async fn a_login_nobody_mapped_leaves_no_ruling_and_no_note() {
     let rig = proposed();
     rig.tracker.grant("lee", true);
     talk(&rig, vec![said(900, "mallory", &decide_line(1), DECIDE_AT)]);
     rig.ingest(json!([admit_rule()])).poll(false).await.unwrap();
     assert_eq!(rulings(&rig), 0);
-    assert_eq!(
-        notes(&rig),
-        [DecideOutcome::Refused {
-            why: DecideWhy::Unmapped,
-            person: None
-        }]
-    );
+    // Dropped before it is relayed: no request, no note.
+    assert_eq!(rig.tracker.relays(), 0);
+    assert!(notes(&rig).is_empty());
     assert_eq!(
         proposals(&rig, "f1")[0].state,
         kbl_core::work_fold::ProposalState::Open
@@ -189,7 +202,7 @@ async fn a_wrong_digest_a_wrong_number_or_an_edited_command_commits_nothing() {
     rig.tracker.grant("lee", true);
     let other = decide_digest("P1", "other text")[..16].to_owned();
     let mut edited = said(903, "leegh", &decide_line(1), DECIDE_AT);
-    edited["updated_at"] = json!("2027-01-15T08:05:00Z");
+    edited["updated_at"] = json!("2027-01-15T08:01:30Z");
     talk(
         &rig,
         vec![
@@ -219,7 +232,10 @@ async fn a_wrong_digest_a_wrong_number_or_an_edited_command_commits_nothing() {
     assert_eq!(rulings(&rig), 0);
     // A command edited after it was first read does not count either: only
     // the version ingest first saw was handled, whatever it says now.
-    talk(&rig, vec![said(904, "leegh", &decide_line(1), DECIDE_AT)]);
+    talk(
+        &rig,
+        vec![said(904, "leegh", &decide_line(1), "2027-01-15T08:01:35Z")],
+    );
     ingest.poll(false).await.unwrap();
     assert_eq!(rulings(&rig), 1);
     let mut later = said(904, "leegh", "/decide 1 0000000000000000", DECIDE_AT);
@@ -342,36 +358,189 @@ async fn a_comment_that_only_mentions_a_command_is_not_one() {
     );
 }
 
+/// `n` seconds past 08:00:30, after the mapping and the proposal.
+fn at(n: u64) -> String {
+    let n = n + 30;
+    format!("2027-01-15T08:{:02}:{:02}Z", n / 60 % 60, n % 60)
+}
+
+/// When the junk was posted: after the mapping, before the real command.
+const JUNK_AT: &str = "2027-01-15T08:00:40Z";
+
 #[tokio::test]
-async fn commands_are_relayed_in_bounded_numbers_and_a_full_feature_is_not_asked_again() {
+async fn commands_from_a_mapped_decider_are_relayed_in_bounded_numbers() {
     let rig = proposed();
     let ingest = rig.ingest(json!([admit_rule()]));
-    let strangers: Vec<Value> = (0..40)
-        .map(|i| said(1000 + i, &format!("s{i}"), &decide_line(1), DECIDE_AT))
+    mapped(&rig, &ingest).await;
+    rig.tracker.grant("lee", true);
+    let before = rig.tracker.relays();
+    let own: Vec<Value> = (0..40)
+        .map(|i| said(1000 + i, "leegh", &decide_line(1), &at(i)))
         .collect();
-    thread(&rig, strangers);
+    talk(&rig, own);
     ingest.poll(false).await.unwrap();
     // At most 5 for the feature in one poll.
-    assert_eq!(rig.tracker.relays(), 5);
+    assert_eq!(rig.tracker.relays() - before, 5);
     for _ in 0..20 {
         ingest.poll(false).await.unwrap();
     }
-    // The tracker keeps notes for 20 strangers and no more.
-    assert_eq!(notes(&rig).len(), kbl_core::work::MAX_UNMAPPED_DECIDES);
+    // One commit, then refusals up to the day's share, then notes saying so,
+    // then nothing: the rest are told "full" once and left alone.
+    let all = notes(&rig);
+    assert!(matches!(all[0], DecideOutcome::Committed { .. }));
+    let refused_notes = all
+        .iter()
+        .filter(|o| {
+            matches!(
+                o,
+                DecideOutcome::Refused { why, .. } if *why != DecideWhy::RateLimited
+            )
+        })
+        .count();
+    let limited = all.len() - 1 - refused_notes;
+    assert_eq!(refused_notes, kbl_core::work::MAX_REFUSED_PER_USER);
+    assert_eq!(limited, kbl_core::work::MAX_LIMITED_NOTES);
     let sent = rig.tracker.relays();
-    for _ in 0..3 {
-        ingest.poll(false).await.unwrap();
-    }
-    // The comments past the cap were told "full" once and are left alone.
-    assert!(
-        rig.tracker.relays() <= sent + 5,
-        "{} then {}",
-        sent,
-        rig.tracker.relays()
-    );
-    let after = rig.tracker.relays();
     ingest.poll(false).await.unwrap();
-    assert_eq!(rig.tracker.relays(), after);
+    assert_eq!(rig.tracker.relays(), sent);
+}
+
+#[tokio::test]
+async fn commands_from_unmapped_accounts_are_dropped_before_any_count_or_note() {
+    let rig = proposed();
+    let ingest = rig.ingest(json!([admit_rule()]));
+    let strangers: Vec<Value> = (0..40)
+        .map(|i| {
+            said_by(
+                1000 + i,
+                &format!("s{i}"),
+                5000 + i,
+                &decide_line(1),
+                JUNK_AT,
+            )
+        })
+        .collect();
+    thread(&rig, strangers);
+    ingest.poll(false).await.unwrap();
+    assert_eq!(rig.tracker.relays(), 0);
+    assert!(notes(&rig).is_empty());
+}
+
+#[tokio::test]
+async fn a_pile_of_junk_commands_cannot_hide_a_real_one() {
+    let rig = proposed();
+    let ingest = rig.ingest(json!([admit_rule()]));
+    mapped(&rig, &ingest).await;
+    rig.tracker.grant("lee", true);
+    // 2000 comments from accounts nobody mapped fill the listing's cap. The
+    // real command is the 2001st, so the first read does not see it.
+    let mut junk: Vec<Value> = (0..1999)
+        .map(|i| {
+            said_by(
+                2000 + i,
+                &format!("j{i}"),
+                7000 + i,
+                &decide_line(1),
+                JUNK_AT,
+            )
+        })
+        .collect();
+    let real = said(900_000, "leegh", &decide_line(1), DECIDE_AT);
+    let mut all = vec![said(7, "ana", "body one", "2027-01-15T07:00:00Z")];
+    all.append(&mut junk);
+    let proposal_comments = all.clone();
+    thread(&rig, all);
+    let before = rig.tracker.relays();
+    ingest.poll(false).await.unwrap();
+    assert_eq!(rig.tracker.relays(), before);
+    assert_eq!(rulings(&rig), 0);
+    // The watermark moved past what was read, though the listing was cut.
+    let through = rig.tracker.state().features[&id("f1")]
+        .commands_through
+        .clone();
+    let through = through.expect("a watermark");
+    assert_eq!(through, JUNK_AT);
+    // GitHub lists by update time: only what changed since the watermark.
+    let mut later: Vec<Value> = proposal_comments
+        .into_iter()
+        .filter(|c| c["updated_at"].as_str().unwrap() >= through.as_str())
+        .collect();
+    later.push(real);
+    thread(&rig, later);
+    ingest.poll(false).await.unwrap();
+    assert_eq!(rulings(&rig), 1);
+    let sent = rig.gh.sent();
+    assert!(
+        sent.iter()
+            .any(|r| r.url.contains("/comments?per_page=100&since=")),
+        "the second read asks only for what changed"
+    );
+    // A restart loses the saved state and the in-memory cache and sends nothing again.
+    rig.tracker.forget_saved();
+    let relays = rig.tracker.relays();
+    rig.ingest(json!([admit_rule()])).poll(false).await.unwrap();
+    assert_eq!(rig.tracker.relays(), relays);
+    assert_eq!(rulings(&rig), 1);
+}
+
+#[tokio::test]
+async fn a_restart_between_the_junk_and_the_real_command_loses_neither() {
+    let rig = proposed();
+    let ingest = rig.ingest(json!([admit_rule()]));
+    mapped(&rig, &ingest).await;
+    rig.tracker.grant("lee", true);
+    let junk: Vec<Value> = (0..30)
+        .map(|i| {
+            said_by(
+                2000 + i,
+                &format!("j{i}"),
+                7000 + i,
+                &decide_line(1),
+                JUNK_AT,
+            )
+        })
+        .collect();
+    talk(&rig, junk.clone());
+    ingest.poll(false).await.unwrap();
+    let relays = rig.tracker.relays();
+    drop(ingest);
+    // The worker restarts; the real command arrives after.
+    let mut now = junk;
+    now.push(said(900_000, "leegh", &decide_line(1), DECIDE_AT));
+    talk(&rig, now);
+    rig.ingest(json!([admit_rule()])).poll(false).await.unwrap();
+    assert_eq!(rulings(&rig), 1);
+    assert_eq!(rig.tracker.relays(), relays + 1);
+}
+
+#[tokio::test]
+async fn a_new_account_with_a_mapped_accounts_old_login_is_not_that_person() {
+    let rig = proposed();
+    let ingest = rig.ingest(json!([admit_rule()]));
+    mapped(&rig, &ingest).await;
+    rig.tracker.grant("lee", true);
+    // Lee's account (4242) renamed; a new account (31337) now holds `leegh`.
+    talk(
+        &rig,
+        vec![said_by(900, "leegh", 31_337, &decide_line(1), DECIDE_AT)],
+    );
+    let before = rig.tracker.relays();
+    ingest.poll(false).await.unwrap();
+    assert_eq!(rig.tracker.relays(), before);
+    assert_eq!(rulings(&rig), 0);
+    // The renamed account still commits under its new login.
+    talk(
+        &rig,
+        vec![said_by(
+            901,
+            "lee-renamed",
+            LEE_ID,
+            &decide_line(1),
+            DECIDE_AT,
+        )],
+    );
+    ingest.poll(false).await.unwrap();
+    assert_eq!(rulings(&rig), 1);
 }
 
 #[tokio::test]

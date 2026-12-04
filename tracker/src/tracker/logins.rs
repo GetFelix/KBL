@@ -47,6 +47,13 @@ fn norm(login: &str) -> String {
     login.to_ascii_lowercase()
 }
 
+/// How a removal names the mapping.
+#[derive(Clone, Copy)]
+pub(crate) enum Account<'a> {
+    Id(u64),
+    Login(&'a str),
+}
+
 impl<B: Broker> Tracker<B> {
     /// A person asks to prove that they own `login` on `source`. The code is
     /// returned once and kept only as its hash: the login must post it upstream.
@@ -72,16 +79,19 @@ impl<B: Broker> Tracker<B> {
         }))
     }
 
-    /// An org admin maps `login` to `person` without a proof.
+    /// An org admin maps upstream account `user_id` (shown as `login`) to
+    /// `person` without a proof. The id is what is matched, so the admin names it.
     pub(crate) async fn login_vouch(
         &self,
         admin: Key,
         person: Key,
         source: String,
+        user_id: u64,
         login: &str,
     ) -> Result<Value, Error> {
         let record = WorkRecord::LoginMapped {
             source,
+            user_id,
             login: norm(login),
             person,
             proof: None,
@@ -89,28 +99,36 @@ impl<B: Broker> Tracker<B> {
         self.person_record(admin, record).await
     }
 
-    /// Removes a mapping. Its person, or an org admin (`admin`), may; nobody
-    /// else, so a person cannot unmap someone else's login.
+    /// Removes a mapping, named by account id or by the login it shows. Its
+    /// person, or an org admin (`admin`), may; nobody else, so a person cannot
+    /// unmap someone else's account. A login two mappings show names none.
     pub(crate) async fn login_remove(
         &self,
         by: Key,
         admin: bool,
         source: String,
-        login: &str,
+        who: Account<'_>,
     ) -> Result<Value, Error> {
-        let login = norm(login);
         self.begin().await?;
         let offset = {
             let mut core = self.0.core.lock().await;
-            let Some(m) = core.state.login_map(&source, &login) else {
+            let mut found = core.state.logins.iter().filter(|m| {
+                m.source == source
+                    && match who {
+                        Account::Id(id) => m.user_id == id,
+                        Account::Login(l) => m.login == norm(l),
+                    }
+            });
+            let (Some(m), None) = (found.next(), found.next()) else {
                 return Err(refused("no_change"));
             };
+            let user_id = m.user_id;
             if !admin && m.person != by {
                 return Err(Error::Forbidden {
                     why: "person_or_org_admin_required".into(),
                 });
             }
-            let record = WorkRecord::LoginUnmapped { source, login };
+            let record = WorkRecord::LoginUnmapped { source, user_id };
             self.append(&mut core, Actor::Person, by, record).await?
         };
         self.sync_ready().await;
@@ -137,6 +155,7 @@ impl<B: Broker> Tracker<B> {
         by: Key,
         tied: Option<&str>,
         source: String,
+        user_id: u64,
         login: &str,
         code: &str,
         comment: String,
@@ -150,14 +169,20 @@ impl<B: Broker> Tracker<B> {
         self.begin().await?;
         let mapped = {
             let mut core = self.0.core.lock().await;
-            let Some(person) =
-                core.state
-                    .prove_login(&source, &login, code, created_ms, edited, now_ms())
-            else {
+            let Some(person) = core.state.prove_login(
+                &source,
+                user_id,
+                &login,
+                code,
+                created_ms,
+                edited,
+                now_ms(),
+            ) else {
                 return Err(refused("not_proven"));
             };
             let record = WorkRecord::LoginMapped {
                 source,
+                user_id,
                 login,
                 person: person.clone(),
                 proof: Some(comment),
