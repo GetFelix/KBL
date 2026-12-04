@@ -31,7 +31,7 @@ async fn featured(fake: &Fake) -> (Tracker<Fake>, ItemId) {
 }
 
 async fn act(t: &Tracker<Fake>, role: Role, f: &ItemId, act: FeatureAct) -> Result<Value, Error> {
-    t.feature_act(key("gab"), role, f, act).await
+    t.feature_act(key("gab"), role, None, f, act).await
 }
 
 fn propose(title: &str) -> FeatureAct {
@@ -195,15 +195,15 @@ async fn each_act_needs_its_role() {
     let refusals = [
         (Role::Viewer, thread(), "reviewer_required"),
         (Role::Viewer, propose("P1"), "reviewer_required"),
-        (Role::Admin, commit("D1", v), "decider_required"),
-        (Role::Admin, accept(1, v), "decider_required"),
+        (Role::Triager, commit("D1", v), "decider_required"),
+        (Role::Triager, accept(1, v), "decider_required"),
         (
             Role::Triager,
             FeatureAct::Resolve { entry: 1 },
             "decider_required",
         ),
         (
-            Role::Admin,
+            Role::Triager,
             FeatureAct::LinkSpec {
                 repo: "o/r".into(),
                 path: "docs/spec.md".into(),
@@ -248,7 +248,7 @@ async fn each_act_needs_its_role() {
     let close = FeatureAct::Close {
         reason: "shipped".into(),
     };
-    t.feature_act(key("ana"), Role::Viewer, &f, close)
+    t.feature_act(key("ana"), Role::Viewer, None, &f, close)
         .await
         .unwrap();
 }
@@ -449,4 +449,96 @@ async fn a_dropped_accept_is_finished_by_a_later_read() {
     let page = t.feature_get(&f).await.unwrap();
     assert_eq!(page["light"]["reserved"], Value::Null, "{page}");
     assert_eq!(rulings_logged(&fake), 1, "{:?}", fake.kinds());
+}
+
+fn deciding_acts(v: u64) -> Vec<(&'static str, FeatureAct)> {
+    vec![
+        (
+            "link",
+            FeatureAct::LinkSpec {
+                repo: "o/r".into(),
+                path: "docs/spec.md".into(),
+            },
+        ),
+        ("resolve", FeatureAct::Resolve { entry: 1 }),
+        ("commit", commit("D1", v)),
+        (
+            "supersede",
+            FeatureAct::Commit {
+                title: "D2".into(),
+                text: "D2, in full".into(),
+                expected_version: v,
+                supersedes: Some(1),
+                from_proposal: None,
+            },
+        ),
+        ("accept", accept(1, v)),
+        (
+            "reject",
+            FeatureAct::Reject {
+                proposal: 1,
+                reason: "no".into(),
+            },
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn every_deciding_act_needs_the_owner_a_covering_decider_or_an_admin() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    let v = version(&t, &f).await;
+    let before = fake.kinds().len();
+    let narrowed = || Some(vec!["github:o/other".to_string()]);
+    // Not the owner (ana), not an admin, and no grant that covers github:o/r.
+    for role in [Role::Viewer, Role::Reviewer, Role::Triager] {
+        for grant in [None, narrowed()] {
+            for (name, a) in deciding_acts(v) {
+                let err = t
+                    .feature_act(key("gab"), role, grant.clone(), &f, a)
+                    .await
+                    .unwrap_err();
+                assert!(matches!(&err, Error::Forbidden { .. }), "{name}: {err}");
+                assert_eq!(why(err), "decider_required", "{name}");
+            }
+        }
+    }
+    assert_eq!(fake.kinds().len(), before, "a refused call writes nothing");
+    // Anyone who may decide gets past the check; these acts then fail on a
+    // missing entry, which is not a refusal of the person.
+    let allowed = [
+        (key("ana"), Role::Viewer, None),
+        (key("gab"), Role::Admin, None),
+        (key("gab"), Role::OrgAdmin, None),
+        (key("gab"), Role::Viewer, Some(vec![])),
+        (
+            key("gab"),
+            Role::Viewer,
+            Some(vec!["github:o/r".to_string()]),
+        ),
+    ];
+    for (person, role, grant) in allowed {
+        for (name, a) in deciding_acts(v) {
+            let res = t
+                .feature_act(person.clone(), role, grant.clone(), &f, a)
+                .await;
+            assert!(!matches!(res, Err(Error::Forbidden { .. })), "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_decider_who_is_a_viewer_still_cannot_write_to_the_thread() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    let thread = FeatureAct::Thread {
+        kind: ThreadKind::Question,
+        text: "per key?".into(),
+        reply_to: None,
+    };
+    let err = t
+        .feature_act(key("gab"), Role::Viewer, Some(vec![]), &f, thread)
+        .await
+        .unwrap_err();
+    assert_eq!(why(err), "reviewer_required");
 }

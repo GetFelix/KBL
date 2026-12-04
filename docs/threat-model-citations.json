@@ -609,6 +609,12 @@
  "tracker/src/http/ingest/leases.rs#join": [
   "match tracker.put_group_members(group, &m, version).await {"
  ],
+ "tracker/src/http/members.rs#add": [
+  "if b.role != \"decider\" {"
+ ],
+ "tracker/src/http/members.rs#revoke": [
+  "role: Some(Role::Decider),"
+ ],
  "tracker/src/http/org.rs#org_record": [
   "let (org, by) = match org_admin(&app, req.headers()) {"
  ],
@@ -665,6 +671,9 @@
  ],
  "tracker/src/main.rs#check_listen": [
   "behind_tls_proxy || addr.ip().to_canonical().is_loopback(),"
+ ],
+ "tracker/src/org.rs#Org::decider_in": [
+  "view.state.decider_in(team, person).map(|d| d.repos.clone())"
  ],
  "tracker/src/org/backoff.rs#MAX_BACKOFF_MS": [
   "pub(crate) const MAX_BACKOFF_MS: u64 = 3_600_000;"
@@ -1003,10 +1012,11 @@
   "role >= Role::Admin || f.owner == *person,"
  ],
  "tracker/src/tracker/features.rs#may_decide": [
-  "role == Role::OrgAdmin"
+  "if role >= Role::Admin || feature.owner == *person {",
+  "decider.is_some_and(covers)"
  ],
  "tracker/src/tracker/features.rs#Tracker::feature_act": [
-  "allowed(&act, role, &person, f)?;",
+  "allowed(&act, role, &person, f, target, decider.as_deref())?;",
   "records.iter_mut().for_each(redact_record);"
  ],
  "tracker/src/tracker/features.rs#Tracker::write_logged": [

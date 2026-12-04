@@ -115,13 +115,19 @@ async fn act<B: Broker>(
         Ok(found) => found,
         Err(res) => return *res,
     };
+    // Read from the org log, never from the body.
+    let decider = (call.teams.org()).and_then(|o| o.org.decider_in(call.team.name(), &person));
     if let FeatureAct::Owner { owner } = &act
         && !call.teams.is_member(&call.team, owner)
     {
         return not_member();
     }
     let done = call
-        .keyed(rk, call.tracker().feature_act(person, role, &feature, act))
+        .keyed(
+            rk,
+            call.tracker()
+                .feature_act(person, role, decider, &feature, act),
+        )
         .await;
     let moved = matches!(&done, Err(Error::Refused { why }) if why == "rulings_moved");
     let mut res = reply(done);

@@ -34,16 +34,21 @@ pub(crate) struct TrackerArgs {
     team: Option<String>,
     #[arg(long, env = "KBL_TRACKER_URL", default_value = "http://127.0.0.1:8790")]
     tracker_url: String,
-    /// An organization admin's tracker token.
+    /// An organization admin's tracker token. `member` also takes a team admin's.
     #[arg(long, env = "KBL_TRACKER_TOKEN", hide_env_values = true)]
     tracker_token: String,
 }
 
 impl TrackerArgs {
     fn url(&self, namespace: &str, rest: &str) -> String {
+        self.team_url(namespace, &format!("agents{rest}"))
+    }
+
+    /// `/v1/teams/{team}/{tail}` on the tracker.
+    pub(crate) fn team_url(&self, namespace: &str, tail: &str) -> String {
         let team = self.team.as_deref().unwrap_or(namespace);
         format!(
-            "{}/v1/teams/{team}/agents{rest}",
+            "{}/v1/teams/{team}/{tail}",
             self.tracker_url.trim_end_matches('/')
         )
     }
@@ -94,7 +99,7 @@ pub(crate) async fn run(namespace: &str, command: AgentCommand) -> Result<()> {
     Ok(())
 }
 
-async fn send(req: reqwest::RequestBuilder, tracker: &TrackerArgs) -> Result<Value> {
+pub(crate) async fn send(req: reqwest::RequestBuilder, tracker: &TrackerArgs) -> Result<Value> {
     let response = req
         .bearer_auth(&tracker.tracker_token)
         .timeout(std::time::Duration::from_secs(30))

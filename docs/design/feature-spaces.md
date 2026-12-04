@@ -1,8 +1,8 @@
 # Feature spaces
 
 Design for issue [#514](https://github.com/GetFelix/KBL/issues/514). Status: the records, their fold and the light are built in
-`kbl-core` (log format 30, step 1 below), and so are the person routes (step 2), with an org admin as the only decider
-until the decider grant (step 3). Spec publishing and everything after it are not.
+`kbl-core` (log format 30, step 1 below), and so are the person routes (step 2) and the decider grant (step 3).
+Spec publishing and everything after it are not.
 
 A feature is bigger than one issue. Its spec is in a pull request, the argument about it is scattered over issue
 comments, a chat and a call, and nobody can say which of the answers stuck. Agents then build against whichever

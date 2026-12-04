@@ -46,17 +46,17 @@ const MAX_RULES_BODY: usize = MAX_RULES_RECORD_BYTES + 4 * 1024;
 const MAX_SMALL_BODY: usize = 64 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Power {
+pub(super) enum Power {
     Viewer,
     TeamAdmin,
     OrgAdmin,
 }
 
 /// Who is calling, in which team, and what they may do there.
-struct Who<B> {
-    org: Arc<Org<B>>,
-    team: TeamName,
-    by: Key,
+pub(super) struct Who<B> {
+    pub(super) org: Arc<Org<B>>,
+    pub(super) team: TeamName,
+    pub(super) by: Key,
 }
 
 /// Serves `/v1/teams/{team}/connections...`, `/sources...` and `/rule-templates...`.
@@ -114,7 +114,7 @@ pub(super) async fn route<B: Broker>(
 }
 
 /// The caller in `team`, refused unless they hold at least `need`.
-fn who<B: Broker>(
+pub(super) fn who<B: Broker>(
     app: &Arc<App<B>>,
     team: &str,
     headers: &HeaderMap,
@@ -187,7 +187,10 @@ fn who<B: Broker>(
 }
 
 /// The body as `T`, read only after the caller was let in.
-async fn body<T: DeserializeOwned>(req: Request, limit: usize) -> Result<T, Box<Response>> {
+pub(super) async fn body<T: DeserializeOwned>(
+    req: Request,
+    limit: usize,
+) -> Result<T, Box<Response>> {
     let bytes = to_bytes(req.into_body(), limit).await.map_err(|_| {
         Box::new(refused(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -211,7 +214,7 @@ fn view<B: Broker, T>(who: &Who<B>, f: impl FnOnce(&OrgState) -> T) -> Result<T,
         .ok_or_else(|| Box::new(super::org_unavailable()))
 }
 
-async fn write<B: Broker>(who: &Who<B>, record: OrgRecord) -> Response {
+pub(super) async fn write<B: Broker>(who: &Who<B>, record: OrgRecord) -> Response {
     match who.org.append(who.by.clone(), record).await {
         Ok((applied, offset)) => Json(json!({
             "changed": applied == Applied::Changed,

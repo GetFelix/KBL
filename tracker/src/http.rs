@@ -50,6 +50,7 @@ mod auth;
 mod exchange;
 mod features;
 pub(crate) mod ingest;
+mod members;
 mod org;
 mod sources;
 
@@ -353,6 +354,19 @@ async fn in_team<B: Broker>(work: Router, app: Arc<App<B>>, req: Request) -> Res
         let res = agents::route(app, &team, &rest, req).await;
         record_request(
             "/v1/teams/{team}/agents/{*rest}",
+            method.as_str(),
+            res.status(),
+            started.elapsed(),
+        );
+        return res;
+    }
+    if rest == "members" || rest.starts_with("members/") {
+        let (team, rest) = (team.to_owned(), rest.to_owned());
+        let method = req.method().clone();
+        let started = std::time::Instant::now();
+        let res = members::route(app, &team, &rest, req).await;
+        record_request(
+            "/v1/teams/{team}/members/{*rest}",
             method.as_str(),
             res.status(),
             started.elapsed(),

@@ -35,8 +35,12 @@ pub const ORG_FORMAT_V2: u32 = 2;
 /// reference on `connection_set`.
 pub const ORG_FORMAT_V3: u32 = 3;
 
+/// Adds the `decider` grant: `role_granted` with role `decider`, and
+/// `role_revoked` with a `role`.
+pub const ORG_FORMAT_V4: u32 = 4;
+
 /// The highest format this build reads and writes.
-pub const ORG_FORMAT: u32 = ORG_FORMAT_V3;
+pub const ORG_FORMAT: u32 = ORG_FORMAT_V4;
 
 /// Bounds one `connection_set`, so no single record makes the org fold slow.
 pub const MAX_CONNECTION_SOURCES: usize = 1000;
@@ -236,9 +240,14 @@ impl<'de> Deserialize<'de> for TokenHash {
 
 /// What a member may do in a team, lowest first. Each role adds to the one
 /// before it. `OrgAdmin` is the one role outside any team.
+///
+/// `Decider` is not on the ladder: it is a second grant held beside a member's
+/// role, so no member's role is ever `Decider`. It sorts first so a comparison
+/// against a rung can never let it through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
+    Decider,
     Viewer,
     Reviewer,
     Triager,
@@ -278,11 +287,14 @@ pub enum OrgRecord {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         repos: Vec<String>,
     },
-    /// A person leaves a team, or loses `org_admin`.
+    /// A person leaves a team, or loses `org_admin`. With `role: decider` only
+    /// the decider grant ends and the member stays.
     RoleRevoked {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         team: Option<TeamName>,
         person: Key,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<Role>,
     },
     /// An agent and its token, bound to one team.
     AgentAdded {
@@ -422,6 +434,11 @@ impl OrgRecord {
     pub fn format(&self) -> u32 {
         // No wildcard: a new kind does not compile until it names its format.
         match self {
+            OrgRecord::RoleGranted {
+                role: Role::Decider,
+                ..
+            }
+            | OrgRecord::RoleRevoked { role: Some(_), .. } => ORG_FORMAT_V4,
             OrgRecord::TeamCreated { .. }
             | OrgRecord::PersonAdded { .. }
             | OrgRecord::RoleGranted { .. }
