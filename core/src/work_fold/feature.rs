@@ -21,8 +21,8 @@ use crate::work::{
     MAX_OPEN_PER_AGENT, MAX_OPEN_UPSTREAM_PROPOSALS, MAX_PROPOSALS, MAX_PROPOSALS_PER_AGENT,
     MAX_PUBLISHED, MAX_RULING_TEXT, MAX_RULING_TITLE, MAX_RULINGS, MAX_THREAD_ENTRIES,
     MAX_THREAD_FINDINGS, MAX_THREAD_FINDINGS_PER_ATTEMPT, MAX_THREAD_TEXT, MAX_TITLE,
-    MAX_UPSTREAM_NAME, MAX_UPSTREAM_PROPOSALS, MAX_UPSTREAM_URL, Source, SourceChange, Target,
-    ThreadKind, WorkKind, WorkLogged, WorkRecord,
+    MAX_UPSTREAM_NAME, MAX_UPSTREAM_PROPOSALS_PER_MARKER, MAX_UPSTREAM_URL, Source, SourceChange,
+    Target, ThreadKind, WorkKind, WorkLogged, WorkRecord,
 };
 
 /// A feature as its records left it.
@@ -485,17 +485,22 @@ impl State {
         ArtifactId::parse(digest).map_err(|_| Reject::BadSpec)?;
         let upstream = || {
             f.proposals.iter().filter_map(|q| match &q.source {
-                Some(Source::Upstream { comment, .. }) => Some((q, comment)),
+                Some(Source::Upstream {
+                    comment, marked_by, ..
+                }) => Some((q, comment, marked_by)),
                 _ => None,
             })
         };
         // Any state: a rejected proposal is not made again by the next sync.
-        if upstream().any(|(_, c)| c == comment) {
+        if upstream().any(|(_, c, _)| c == comment) {
             return Err(Reject::Duplicate);
         }
-        if upstream().count() >= MAX_UPSTREAM_PROPOSALS
+        // The open count frees as proposals are decided; one writer's lifetime
+        // share does not, and does not touch another writer's.
+        if upstream().filter(|(_, _, m)| *m == marked_by).count()
+            >= MAX_UPSTREAM_PROPOSALS_PER_MARKER
             || upstream()
-                .filter(|(q, _)| q.state == ProposalState::Open)
+                .filter(|(q, _, _)| q.state == ProposalState::Open)
                 .count()
                 >= MAX_OPEN_UPSTREAM_PROPOSALS
         {

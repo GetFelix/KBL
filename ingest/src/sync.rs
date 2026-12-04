@@ -208,7 +208,18 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             }
         }
         self.retry_waiting(p).await?;
-        self.features().await?;
+        // A rate limit here must not skip the pull request reads: they carry
+        // merges and checks, and the next phases hit the limit themselves if
+        // it still holds.
+        let features = self.features(p).await;
+        let held = match features {
+            Ok(()) => None,
+            Err(e @ SourceError::RateLimited { .. }) => {
+                eprintln!("kbl-ingest: the feature pass hit a rate limit: {e}");
+                Some(e)
+            }
+            Err(e) => return Err(e),
+        };
         if self.source.reads_pull_requests() {
             self.pull_requests(p).await?;
             self.foreign_pull_requests(p).await?;
@@ -236,7 +247,8 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         prune(p);
         p.state.cursors.extend(cursors);
         // Last, so a rate limit here holds up nothing else.
-        self.releases(p).await
+        self.releases(p).await?;
+        held.map_or(Ok(()), Err)
     }
 
     /// Tells the tracker which repos cannot be read, when that changes. Only

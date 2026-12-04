@@ -6,7 +6,7 @@ use super::*;
 use crate::artifact::ArtifactId;
 use crate::work::{
     FORMAT_V30, MAX_OPEN_AGENT_PROPOSALS, MAX_OPEN_PER_AGENT, MAX_OPEN_UPSTREAM_PROPOSALS,
-    MAX_UPSTREAM_PROPOSALS, Source, SourceChange,
+    MAX_UPSTREAM_PROPOSALS_PER_MARKER, Source, SourceChange,
 };
 
 const COMMIT: &str = "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3";
@@ -313,22 +313,51 @@ fn open_upstream_proposals_are_capped_and_deciding_frees_room() {
     assert_eq!(proposals(&l), cap as usize + 1);
 }
 
+fn marked_by(comment: u64, who: &str) -> Source {
+    let mut src = upstream(comment);
+    if let Source::Upstream { marked_by, .. } = &mut src {
+        *marked_by = who.into();
+    }
+    src
+}
+
 #[test]
-fn upstream_proposals_have_a_lifetime_cap_apart_from_the_agents() {
+fn one_writers_lifetime_share_is_capped_and_decided_ones_still_count() {
     let mut l = log();
-    // Decided ones free the open count, not the lifetime count.
-    for c in 1..=MAX_UPSTREAM_PROPOSALS as u32 {
-        l.tracker(proposal(c, Some(upstream(u64::from(c)))));
+    // Decided ones free the open count, not the writer's share.
+    for c in 1..=MAX_UPSTREAM_PROPOSALS_PER_MARKER as u32 {
+        l.tracker(proposal(c, Some(marked_by(u64::from(c), "ana"))));
+        assert_eq!(last(&l), None, "proposal {c}");
         l.person(WorkRecord::ProposalRejected {
             item: id("f1"),
             p: c,
             reason: "no".into(),
         });
     }
-    assert_eq!(proposals(&l), MAX_UPSTREAM_PROPOSALS);
-    let next = MAX_UPSTREAM_PROPOSALS as u32 + 1;
-    l.tracker(proposal(next, Some(upstream(5000))));
+    let next = MAX_UPSTREAM_PROPOSALS_PER_MARKER as u32 + 1;
+    l.tracker(proposal(next, Some(marked_by(5000, "ana"))));
     assert_eq!(last(&l), Some(Reject::LimitReached));
+    // Another writer's marks are not stopped by it.
+    l.tracker(proposal(next, Some(marked_by(5001, "bo"))));
+    assert_eq!(proposals(&l), MAX_UPSTREAM_PROPOSALS_PER_MARKER + 1);
+}
+
+#[test]
+fn rejections_free_open_room_beyond_the_old_lifetime_cap() {
+    let mut l = log();
+    // Two writers, each below their share, together past the old lifetime cap
+    // of 50, with the open room freed each time.
+    for c in 1..=40u32 {
+        let who = if c % 2 == 0 { "ana" } else { "bo" };
+        l.tracker(proposal(c, Some(marked_by(u64::from(c), who))));
+        assert_eq!(last(&l), None, "proposal {c}");
+        l.person(WorkRecord::ProposalRejected {
+            item: id("f1"),
+            p: c,
+            reason: "no".into(),
+        });
+    }
+    assert_eq!(proposals(&l), 40);
 }
 
 #[test]

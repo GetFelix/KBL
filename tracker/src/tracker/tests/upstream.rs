@@ -235,7 +235,10 @@ async fn a_closed_feature_drops_upstream_proposals_and_listing() {
         .ingest_record(key("ingest-gh"), proposal(&f, "7", "x", None))
         .await;
     assert_eq!(refusal(e), "feature_closed");
-    let listed = t.ingest_features(Some("github"), None).await.unwrap();
+    let listed = t
+        .ingest_features(Some("github"), None, &FeatureWant::default())
+        .await
+        .unwrap();
     assert_eq!(listed["features"], json!([]));
 }
 
@@ -282,7 +285,10 @@ async fn a_spec_copy_must_be_one_ingest_stored_and_names_a_published_commit() {
     // Twice stores once.
     t.ingest_spec_put("the spec").await.unwrap();
     // The listing asks for the commit until a copy is recorded.
-    let listed = t.ingest_features(Some("github"), None).await.unwrap();
+    let listed = t
+        .ingest_features(Some("github"), None, &FeatureWant::default())
+        .await
+        .unwrap();
     assert_eq!(listed["features"][0]["unfetched"], json!([COMMIT]));
     assert_eq!(
         listed["features"][0]["spec"],
@@ -291,7 +297,10 @@ async fn a_spec_copy_must_be_one_ingest_stored_and_names_a_published_commit() {
     t.ingest_record(key("ingest-gh"), rec).await.unwrap();
     let page = t.feature_get(&f).await.unwrap();
     assert_eq!(page["published"][0]["digest"], json!(digest));
-    let listed = t.ingest_features(Some("github"), None).await.unwrap();
+    let listed = t
+        .ingest_features(Some("github"), None, &FeatureWant::default())
+        .await
+        .unwrap();
     assert_eq!(listed["features"][0]["unfetched"], json!([]));
     // A commit nobody published.
     let other = WorkRecord::SpecFetched {
@@ -329,7 +338,10 @@ async fn the_listing_shows_a_worker_its_own_source_and_what_it_read() {
     )
     .await
     .unwrap();
-    let mine = t.ingest_features(Some("github"), None).await.unwrap();
+    let mine = t
+        .ingest_features(Some("github"), None, &FeatureWant::default())
+        .await
+        .unwrap();
     let p = &mine["features"][0]["proposals"][0];
     assert_eq!(
         (
@@ -340,11 +352,14 @@ async fn the_listing_shows_a_worker_its_own_source_and_what_it_read() {
         (json!("7"), json!(true), json!("removed"))
     );
     assert_eq!(mine["features"][0]["upstream"], "o/r#9");
-    let theirs = t.ingest_features(Some("jira"), None).await.unwrap();
+    let theirs = t
+        .ingest_features(Some("jira"), None, &FeatureWant::default())
+        .await
+        .unwrap();
     assert_eq!(theirs["features"], json!([]));
     let closed = BTreeSet::from(["github:o/r".to_owned()]);
     let shut = t
-        .ingest_features(Some("github"), Some(&closed))
+        .ingest_features(Some("github"), Some(&closed), &FeatureWant::default())
         .await
         .unwrap();
     assert_eq!(shut["features"], json!([]));
@@ -371,7 +386,7 @@ async fn a_spec_in_a_repo_the_team_closed_is_neither_listed_nor_recorded() {
     // The feature's own repo stays open; only the spec's is closed.
     let closed = BTreeSet::from(["github:o/specs".to_owned()]);
     let listed = t
-        .ingest_features(Some("github"), Some(&closed))
+        .ingest_features(Some("github"), Some(&closed), &FeatureWant::default())
         .await
         .unwrap();
     assert_eq!(listed["features"][0]["spec"], Value::Null);
@@ -388,4 +403,176 @@ async fn a_spec_in_a_repo_the_team_closed_is_neither_listed_nor_recorded() {
     t.ingest_record_checked(key("ingest-gh"), Some("github"), rec, None)
         .await
         .unwrap();
+}
+
+/// A feature on `source` / `repo`, made by a person.
+async fn another(t: &Tracker<Fake>, source: &str, repo: &str) -> ItemId {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let new = NewFeature {
+        title: format!("Another {n}"),
+        source: source.into(),
+        repo: repo.into(),
+        owner: key("ana"),
+        upstream: None,
+        items: None,
+        max_depth: None,
+    };
+    let made = t
+        .feature_create(key("gab"), Role::Triager, new)
+        .await
+        .unwrap();
+    ItemId::new(made["item"].as_str().unwrap()).unwrap()
+}
+
+fn listed_items(v: &Value) -> Vec<String> {
+    let mut items: Vec<String> = v["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["item"].as_str().unwrap().to_owned())
+        .collect();
+    items.sort();
+    items
+}
+
+fn repos(names: &[&str]) -> Option<BTreeSet<String>> {
+    Some(names.iter().map(|n| (*n).to_owned()).collect())
+}
+
+#[tokio::test]
+async fn the_listing_is_cut_to_the_workers_repos_before_it_is_limited() {
+    let fake = Fake::default();
+    let (t, mine) = featured(&fake).await;
+    // Two other worker's features sort anywhere; with a limit of one they must not crowd mine out.
+    let mut others = Vec::new();
+    for _ in 0..3 {
+        others.push(another(&t, "github", "o/other").await);
+    }
+    let want = FeatureWant {
+        repos: repos(&["o/r"]),
+        limit: 1,
+        ..FeatureWant::default()
+    };
+    let listed = t
+        .ingest_features(Some("github"), None, &want)
+        .await
+        .unwrap();
+    assert_eq!(listed_items(&listed), [mine.to_string()]);
+    let want = FeatureWant {
+        repos: repos(&["o/other"]),
+        limit: 10,
+        ..FeatureWant::default()
+    };
+    let listed = t
+        .ingest_features(Some("github"), None, &want)
+        .await
+        .unwrap();
+    let mut expect: Vec<String> = others.iter().map(ToString::to_string).collect();
+    expect.sort();
+    assert_eq!(listed_items(&listed), expect);
+}
+
+#[tokio::test]
+async fn an_untied_worker_is_not_starved_by_other_sources() {
+    let fake = Fake::default();
+    let (t, mine) = featured(&fake).await;
+    for _ in 0..3 {
+        another(&t, "jira", "o/r").await;
+    }
+    let want = FeatureWant {
+        source: Some("github".into()),
+        repos: repos(&["o/r"]),
+        limit: 1,
+        ..FeatureWant::default()
+    };
+    let listed = t.ingest_features(None, None, &want).await.unwrap();
+    assert_eq!(listed_items(&listed), [mine.to_string()]);
+}
+
+#[tokio::test]
+async fn the_listing_pages_after_a_cursor_and_wraps() {
+    let fake = Fake::default();
+    let (t, first) = featured(&fake).await;
+    let mut all = vec![first.to_string()];
+    for _ in 0..4 {
+        all.push(another(&t, "github", "o/r").await.to_string());
+    }
+    all.sort();
+    let mut seen = Vec::new();
+    let mut after: Option<String> = None;
+    // Two per page: three pages cover five features, wrapping back on the third.
+    for _ in 0..3 {
+        let want = FeatureWant {
+            after: after.clone(),
+            limit: 2,
+            ..FeatureWant::default()
+        };
+        let page = t
+            .ingest_features(Some("github"), None, &want)
+            .await
+            .unwrap();
+        let items: Vec<String> = page["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["item"].as_str().unwrap().to_owned())
+            .collect();
+        after = items.last().cloned();
+        seen.extend(items);
+    }
+    assert_eq!(seen[..5], all[..]);
+    assert_eq!(seen[5], all[0]);
+}
+
+#[tokio::test]
+async fn a_spec_copy_is_stored_only_while_a_published_commit_waits_for_one() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    // Nothing published: nothing to copy.
+    let e = t.ingest_spec_put("the spec").await;
+    assert_eq!(refusal(e), "not_wanted");
+    let digest = ArtifactId::of(b"the spec").as_str().to_owned();
+    t.feature_act(
+        key("ana"),
+        Role::OrgAdmin,
+        None,
+        &f,
+        FeatureAct::LinkSpec {
+            repo: "o/r".into(),
+            path: "docs/spec.md".into(),
+        },
+    )
+    .await
+    .unwrap();
+    t.feature_act(
+        key("ana"),
+        Role::OrgAdmin,
+        None,
+        &f,
+        FeatureAct::Publish {
+            commit: COMMIT.into(),
+            covers: vec![],
+            resplit: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        t.ingest_spec_put("the spec").await.unwrap()["digest"],
+        json!(digest)
+    );
+    t.ingest_record(
+        key("ingest-gh"),
+        WorkRecord::SpecFetched {
+            item: f,
+            commit: COMMIT.into(),
+            digest,
+        },
+    )
+    .await
+    .unwrap();
+    // The commit has its copy: nothing waits again.
+    let e = t.ingest_spec_put("other bytes").await;
+    assert_eq!(refusal(e), "not_wanted");
 }

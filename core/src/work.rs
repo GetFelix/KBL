@@ -206,9 +206,11 @@ pub const MAX_PROPOSALS_PER_AGENT: usize = 20;
 pub const MAX_OPEN_PER_AGENT: usize = 3;
 /// Most open proposals all agents have on one feature, so a decider's queue stays short.
 pub const MAX_OPEN_AGENT_PROPOSALS: usize = 30;
-/// Most proposals upstream comments ever make on one feature, decided or not.
-/// Counted apart from the agents', so a noisy issue cannot use up their room.
-pub const MAX_UPSTREAM_PROPOSALS: usize = 50;
+/// Most proposals upstream comments ever make on one feature from one marking
+/// writer, decided or not. Counted apart from the agents', so a noisy issue
+/// cannot use up their room, and per writer, so one writer's marks cannot
+/// use up another's. Decided proposals free open room, never this share.
+pub const MAX_UPSTREAM_PROPOSALS_PER_MARKER: usize = 20;
 /// Most upstream proposals open on one feature at a time.
 pub const MAX_OPEN_UPSTREAM_PROPOSALS: usize = 10;
 /// Longest upstream author, comment id or marker account on a proposal, in bytes.

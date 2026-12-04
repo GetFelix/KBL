@@ -341,7 +341,7 @@ Each session needs a token of its own; `kbl-tool agent add` makes one
 | `POST /v1/ingest/records` `{record}` | ingest | Appends an upstream sync record (`imported`, `accepted`, `context`, `linked`, `unlinked` of an edge ingest made, `updated`, `left_scope`, `returned_to_scope`, `reopened`, a `triage` or `augment` `proposed`, a `closed` as completed or upstream, and for a feature an upstream `ruling_proposed`, a `spec_fetched` and a `proposal_source_changed`, never a ruling, an accept, a reject or a publish) as the tracker's role under ingest's name, if the fold accepts it. A `context` with the same text as the entry already holds, on an entry no agent wrote, logs nothing and answers `unchanged: true` with the entry's offset, so an ingest that lost its saved state and writes every open root's entries again does not grow the log |
 | `GET /v1/ingest/roots` | ingest | Every imported root: item, source, upstream id, stage, whether it is closed, whether upstream sync (not a person) closed it (and whether that close was a merge) or last reopened it, whether upstream sync took it out of scope (`left_scope_by_sync`), whether it has children, whether an agent holds it, its pull request, when it was first claimed, its pull request status, and whether its current open request has a merge recommendation, green checks, and no open review fixes (`merge_ready`) |
 | `GET /v1/ingest/features` | ingest | The open [features](design/feature-spaces.md#upstream) of the worker's source (every source for a token tied to none): item, repo, upstream issue, the spec link, the published commits that still have no stored copy (at most 3, newest first) and the proposals already made from upstream comments with the digest of each comment as first read. A feature whose repo, or whose spec's repo, the team closed is left out, and so is a closed feature. At most 100 |
-| `POST /v1/ingest/specs` `{text}` | ingest | Stores a spec copy, at most 256 KiB, under the hash of its bytes and answers `{digest}`. The same bytes store once. A `spec_fetched` record may name only a digest stored here |
+| `POST /v1/ingest/specs` `{text}` | ingest | Stores a spec copy, at most 256 KiB, under the hash of its bytes and answers `{digest}`. The same bytes store once. It stores only while an open feature has a published commit still waiting for a copy; otherwise it answers `not_wanted`. A `spec_fetched` record may name only a digest stored here |
 | `GET`, `PUT /v1/ingest/state/{source}` | ingest | Ingest's saved state (cursor and bookkeeping), kept in the `work.tracker` cache. A `PUT` names the version it read and is refused with `stale_state` if another save came first |
 | `GET`, `PUT /v1/ingest/backoff/{pool}` | ingest | A budget pool's shared backoff, kept in the org's cache. `PUT {"wait_s": 120}` holds every worker of the pool off for that long (the later time wins, at most an hour); both answer `{"remaining_ms"}`. Refused with 403 unless one of the caller's team's connections spends the pool |
 | `GET /v1/me` | person | The person's teams and role in each. A person in the token file is an org admin: `{"person": "gabriel", "org_admin": true, "current_format": 24, "teams": [{"team": "default", "role": "admin", "review_limit": 3, "log_format": 24}]}`. `log_format` is the format the team's log is at, null while the team is not serving; `current_format` is the highest this build writes ([formats](upgrades.md#formats)) |
@@ -601,8 +601,11 @@ becomes a proposal that names its source: the comment's link, its author, the ac
 digest of the body. Its title is the comment's first line and its text the comment, as written, with known secret shapes
 cut and a note when it was cut for length. Ingest never words, ranks or suggests a ruling. A comment is proposed once,
 even after a decider rejected it, and our own comments are never proposed. If the comment is later edited or deleted,
-the proposal keeps its text and shows that its source changed. A feature takes at most 10 open upstream proposals and 50
-in all, counted apart from the agents', and one poll adds at most 5 to a feature, 20 in a repo and 100 in all. A closed
+the proposal keeps its text and shows that its source changed. A rocket counts only if it came after the comment's last
+edit: when the author edits a marked comment that is not yet proposed, the writer rockets it again. A feature takes at
+most 10 open upstream proposals, and at most 20 in all from one marking writer, counted apart from the agents'. A
+rejection frees open room and never a writer's share, and one writer's share does not stop another's. One poll adds at
+most 5 to a feature, 20 in a repo and 100 in all. A closed
 feature is not read, and a repo the worker's rules do not name is neither read nor fetched from.
 
 Publishing is a person's act: an agent can neither publish nor move the published commit. A ruling is **covered** once
@@ -1226,8 +1229,11 @@ Feature spaces add two reads to each poll, for the open features whose repo a ru
 the feature's upstream issue. Both are reads, so the credential needs nothing new beyond reading contents and
 collaborator permissions on the repo, and a source that cannot read them (Jira, Azure DevOps, GitLab) proposes and
 copies nothing. The marker on GitHub is the `rocket` reaction, added by an account with `admin` or `write` access; a
-reaction from anyone else counts for nothing. Ingest keeps no state for this: what it already did is read back from the
-feature, so a lost state or a second worker repeats nothing.
+reaction from anyone else counts for nothing. What it already did is read back from the
+feature, so a lost state or a second worker repeats nothing. Ingest reads at most 50 features a poll and keeps only the
+last one it read, so the next poll goes on after it and wraps: with more than 50 open features each is read within
+ceil(n / 50) polls. Comments already proposed cost no request, a login's access is asked once a poll, and a thread
+reads at most 500 unproposed rocketed comments and keeps 20 confirmed ones.
 
 Ingest's saved state keeps an entry for each open issue, each transferred
 issue, and each closed issue still waiting on its pull request. An issue that is closed

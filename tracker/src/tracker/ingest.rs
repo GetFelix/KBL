@@ -19,6 +19,17 @@ use std::collections::{BTreeSet, HashMap};
 const MAX_LISTED_FEATURES: usize = 100;
 const MAX_UNFETCHED: usize = 3;
 
+/// What a worker asks the features listing for. Every field narrows or pages;
+/// none widens what its token and the team's closed sources allow.
+#[derive(Default)]
+pub(crate) struct FeatureWant {
+    pub(crate) source: Option<String>,
+    pub(crate) repos: Option<BTreeSet<String>>,
+    /// The last feature item the worker read; the page starts after it.
+    pub(crate) after: Option<String>,
+    pub(crate) limit: usize,
+}
+
 /// Longest saved state: a cache value, not a log.
 const MAX_STATE_BYTES: usize = 4 << 20;
 
@@ -677,11 +688,14 @@ impl<B: Broker> Tracker<B> {
 
     /// The open features ingest works on: the upstream issue to read, the spec
     /// to copy and what it already read. A worker tied to a source sees that
-    /// source's features, and none whose repo is in `closed`.
+    /// source's features, and none whose repo is in `closed`. The page is cut
+    /// from what the worker asked for (`want`) before it is limited, so
+    /// another worker's features never take its places.
     pub(crate) async fn ingest_features(
         &self,
         tied: Option<&str>,
         closed: Option<&BTreeSet<String>>,
+        want: &FeatureWant,
     ) -> Result<Value, Error> {
         self.begin().await?;
         let core = self.0.core.lock().await;
@@ -690,13 +704,27 @@ impl<B: Broker> Tracker<B> {
         };
         let mut ids: Vec<&ItemId> = core.state.features.keys().collect();
         ids.sort();
+        // Past the cursor first, then wrapped around to the start.
+        let split = want
+            .after
+            .as_deref()
+            .map_or(0, |a| ids.partition_point(|id| id.as_str() <= a));
+        ids.rotate_left(split);
+        let limit = match want.limit {
+            0 => MAX_LISTED_FEATURES,
+            n => n.min(MAX_LISTED_FEATURES),
+        };
         let mut out = Vec::new();
         for id in ids {
             let f = &core.state.features[id];
             let Some(t) = core.state.items.get(id).and_then(|it| it.target.as_ref()) else {
                 continue;
             };
-            if f.closed.is_some() || tied.is_some_and(|s| s != t.source) || shut(&t.source, &t.repo)
+            if f.closed.is_some()
+                || tied.is_some_and(|s| s != t.source)
+                || want.source.as_deref().is_some_and(|s| s != t.source)
+                || want.repos.as_ref().is_some_and(|r| !r.contains(&t.repo))
+                || shut(&t.source, &t.repo)
             {
                 continue;
             }
@@ -738,7 +766,7 @@ impl<B: Broker> Tracker<B> {
                 "unfetched": unfetched,
                 "proposals": proposals,
             }));
-            if out.len() >= MAX_LISTED_FEATURES {
+            if out.len() >= limit {
                 break;
             }
         }
@@ -746,12 +774,25 @@ impl<B: Broker> Tracker<B> {
     }
 
     /// Stores a spec copy under its content hash and answers with the hash.
-    /// The same bytes twice store once.
+    /// The same bytes twice store once. A hash is only known after the copy is
+    /// read, so the gate is that some open feature has a published commit
+    /// still waiting for its copy; with none waiting nothing is stored.
     pub(crate) async fn ingest_spec_put(&self, text: &str) -> Result<Value, Error> {
         if text.len() > kbl_core::work::MAX_SPEC_BYTES {
             return Err(refused("too_big"));
         }
         let digest = kbl_core::artifact::ArtifactId::of(text.as_bytes());
+        self.begin().await?;
+        let waiting = {
+            let core = self.0.core.lock().await;
+            core.state
+                .features
+                .values()
+                .any(|f| f.closed.is_none() && f.published.iter().any(|c| c.digest.is_none()))
+        };
+        if !waiting {
+            return Err(refused("not_wanted"));
+        }
         match self
             .0
             .broker

@@ -94,7 +94,7 @@ fn thread(rig: &Rig, comments: Vec<Value>) {
         rig.gh.on(
             "GET",
             &format!("/comments/{id}/reactions"),
-            ok(json!([{ "content": "rocket", "user": { "login": "ana" } }])),
+            ok(json!([{ "content": "rocket", "created_at": "2099-01-01T00:00:00Z", "user": { "login": "ana" } }])),
         );
     }
     rig.gh.on(
@@ -475,7 +475,7 @@ async fn one_noisy_repo_cannot_take_the_polls_room_from_another() {
             rig.gh.on(
                 "GET",
                 &format!("/comments/{}/reactions", c["id"]),
-                ok(json!([{ "content": "rocket", "user": { "login": "ana" } }])),
+                ok(json!([{ "content": "rocket", "created_at": "2099-01-01T00:00:00Z", "user": { "login": "ana" } }])),
             );
         }
     }
@@ -496,7 +496,7 @@ async fn one_noisy_repo_cannot_take_the_polls_room_from_another() {
     rig.gh.on(
         "GET",
         "/comments/9001/reactions",
-        ok(json!([{ "content": "rocket", "user": { "login": "ana" } }])),
+        ok(json!([{ "content": "rocket", "created_at": "2099-01-01T00:00:00Z", "user": { "login": "ana" } }])),
     );
     rig.gh.on(
         "GET",
@@ -603,7 +603,7 @@ async fn a_gone_issue_or_a_failed_read_wedges_nothing() {
     rig.gh.on(
         "GET",
         "/comments/5/reactions",
-        ok(json!([{ "content": "rocket", "user": { "login": "ana" } }])),
+        ok(json!([{ "content": "rocket", "created_at": "2099-01-01T00:00:00Z", "user": { "login": "ana" } }])),
     );
     rig.gh.on(
         "GET",
@@ -660,4 +660,113 @@ async fn an_edit_after_a_decision_is_not_sent_at_all() {
     // After a decision an edit changes nothing, so nothing is even asked.
     assert_eq!(rig.tracker.count("proposal_source_changed"), 0);
     assert_eq!(rig.tracker.refused(), 0);
+}
+
+/// `n` features of `repo`, ids `{prefix}{000}`, each seeded by issue `n` of the rig's repo.
+fn many_features(rig: &Rig, prefix: &str, repo: &str, count: u64) {
+    for n in 1..=count {
+        feature(
+            rig,
+            &format!("{prefix}{n:03}"),
+            repo,
+            "github",
+            Some(&format!("{repo}#{n}")),
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_open_feature_is_read_within_a_few_polls_however_many_there_are() {
+    let rig = featured_rig();
+    many_features(&rig, "fz", "GetFelix/felix", 120);
+    rig.gh.on("GET", "/comments?", ok(json!([])));
+    let ingest = rig.ingest(json!([admit_rule()]));
+    let read = |n: u64| reads(&rig, &format!("/issues/{n}/comments"));
+    ingest.poll(false).await.unwrap();
+    assert_eq!((read(1), read(50), read(51)), (1, 1, 0));
+    // The next poll goes on where the last stopped.
+    ingest.poll(false).await.unwrap();
+    assert_eq!((read(51), read(100), read(101)), (1, 1, 0));
+    ingest.poll(false).await.unwrap();
+    assert!((1..=120).all(|n| read(n) >= 1));
+    // The end of the list wraps back to the start and the page stays full.
+    assert_eq!((read(120), read(1), read(30), read(31)), (1, 2, 2, 1));
+    ingest.poll(false).await.unwrap();
+    assert_eq!((read(31), read(80), read(81)), (2, 2, 1));
+}
+
+#[tokio::test]
+async fn another_workers_features_do_not_take_this_workers_places() {
+    let rig = featured_rig();
+    // 60 features in a repo this worker does not serve sort ahead of its own.
+    many_features(&rig, "fa", "GetFelix/other", 60);
+    feature(
+        &rig,
+        "fz1",
+        "GetFelix/felix",
+        "github",
+        Some("GetFelix/felix#9"),
+    );
+    thread(&rig, vec![comment(1, "lee", "Per stream.", 1)]);
+    rig.ingest(json!([admit_rule()])).poll(false).await.unwrap();
+    assert_eq!(proposals(&rig, "fz1").len(), 1);
+    assert_eq!(reads(&rig, "/GetFelix/other/"), 0);
+}
+
+#[tokio::test]
+async fn one_markers_used_up_share_does_not_stop_another_markers_comment() {
+    let rig = featured_rig();
+    f1(&rig);
+    // `ana` already has her whole lifetime share, all decided.
+    for c in 1..=kbl_core::work::MAX_UPSTREAM_PROPOSALS_PER_MARKER as u32 {
+        rig.tracker.tracker(WorkRecord::RulingProposed {
+            item: id("f1"),
+            p: c,
+            title: format!("old {c}"),
+            text: format!("old {c}"),
+            source: Some(Origin::Upstream {
+                source: "github".into(),
+                repo: "GetFelix/felix".into(),
+                issue: "GetFelix/felix#9".into(),
+                comment: format!("{}", 1000 + c),
+                author: "lee".into(),
+                url: "https://github.com/GetFelix/felix/issues/9#issuecomment-1".into(),
+                digest: digest(&format!("old {c}")),
+                marked_by: "ana".into(),
+            }),
+        });
+        rig.tracker.person(WorkRecord::ProposalRejected {
+            item: id("f1"),
+            p: c,
+            reason: "no".into(),
+        });
+    }
+    thread(
+        &rig,
+        vec![
+            comment(1, "lee", "Marked by ana.", 1),
+            comment(2, "lee", "Marked by bo.", 1),
+        ],
+    );
+    rig.gh.on(
+        "GET",
+        "/comments/2/reactions",
+        ok(json!([{ "content": "rocket", "created_at": "2099-01-01T00:00:00Z", "user": { "login": "bo" } }])),
+    );
+    rig.gh.on(
+        "GET",
+        "/collaborators/bo/permission",
+        ok(json!({ "permission": "write" })),
+    );
+    rig.ingest(json!([admit_rule()])).poll(false).await.unwrap();
+    let comments: Vec<String> = proposals(&rig, "f1")
+        .iter()
+        .filter_map(|p| match &p.source {
+            Some(Origin::Upstream { comment, .. }) if p.state == ProposalState::Open => {
+                Some(comment.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(comments, ["2"]);
 }

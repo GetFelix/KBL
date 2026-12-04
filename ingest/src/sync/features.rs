@@ -3,19 +3,20 @@
 //! proposals for a decider. Ingest never writes a ruling, and everything it
 //! reads is bounded before it is sent (docs/design/feature-spaces.md).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use kbl_core::artifact::ArtifactId;
-use kbl_core::work::{MAX_OPEN_UPSTREAM_PROPOSALS, MAX_UPSTREAM_PROPOSALS, WorkRecord};
+use kbl_core::work::{MAX_OPEN_UPSTREAM_PROPOSALS, WorkRecord};
 use kbl_core::work::{MAX_RULING_TEXT, MAX_RULING_TITLE, MAX_SPEC_BYTES, Source, SourceChange};
 
 use super::Ingest;
+use super::Poll;
 use crate::github::cut_bytes;
 use crate::source::{Comment, IssueRef, Source as Upstream, SourceError, Thread};
-use crate::tracker_api::{Appended, Tracker, UpFeature};
+use crate::tracker_api::{Appended, FeatureQuery, Tracker, UpFeature};
 
-/// Features read in one poll. The tracker lists them in a fixed order, so a
-/// source with more waits on the same ones: raise it before adding repos.
+/// Features read in one poll. The tracker pages them from where the last poll
+/// stopped and wraps, so every open feature is read within ceil(n / this) polls.
 const MAX_FEATURES_PER_POLL: usize = 50;
 /// New proposals one feature takes in one poll.
 pub(super) const NEW_PER_FEATURE: usize = 5;
@@ -32,8 +33,14 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
     /// One pass over the open features of this source: spec copies, then
     /// proposals. A feature whose read fails is left for the next poll; only a
     /// rate limit or a closed fence ends the pass.
-    pub(super) async fn features(&self) -> Result<(), SourceError> {
-        let listed = match self.tracker.features().await {
+    pub(super) async fn features(&self, p: &mut Poll) -> Result<(), SourceError> {
+        let query = FeatureQuery {
+            source: self.source.name(),
+            repos: &self.settings.repos,
+            after: p.state.features_after.as_deref(),
+            limit: MAX_FEATURES_PER_POLL,
+        };
+        let listed = match self.tracker.features(&query).await {
             Ok(l) => l,
             Err(e) => {
                 eprintln!("kbl-ingest: could not list the features: {e:#}");
@@ -42,9 +49,11 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
         };
         let mut made = 0;
         let mut per_repo: std::collections::HashMap<String, usize> = Default::default();
+        // The tracker filters too; this keeps a grant the worker lacks out
+        // even if an older tracker listed it.
+        let page = listed.len();
         let ours = listed
             .into_iter()
-            // Only what this worker's connection names: the grant is per (source, repo).
             .filter(|f| f.source == self.source.name() && self.settings.repos.contains(&f.repo))
             .take(MAX_FEATURES_PER_POLL);
         for f in ours {
@@ -66,6 +75,11 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                     Err(e) => eprintln!("kbl-ingest: feature {}: {e}", f.item),
                 }
             }
+            p.state.features_after = Some(f.item.to_string());
+        }
+        // A short page reached the end of the list: start over next poll.
+        if page < MAX_FEATURES_PER_POLL {
+            p.state.features_after = None;
         }
         Ok(())
     }
@@ -114,13 +128,13 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
         if issue.repo != f.repo {
             return Ok(0);
         }
-        let thread = self.source.proposal_thread(&issue).await?;
-        self.note_changes(f, &thread).await?;
         let known: HashSet<&str> = f.proposals.iter().map(|q| q.comment.as_str()).collect();
+        let seen: BTreeSet<u64> = known.iter().filter_map(|c| c.parse().ok()).collect();
+        let thread = self.source.proposal_thread(&issue, &seen).await?;
+        self.note_changes(f, &thread).await?;
         let open = f.proposals.iter().filter(|q| q.open).count();
         let mut left = room
             .min(NEW_PER_FEATURE)
-            .min(MAX_UPSTREAM_PROPOSALS.saturating_sub(f.proposals.len()))
             .min(MAX_OPEN_UPSTREAM_PROPOSALS.saturating_sub(open));
         let mut made = 0;
         for c in &thread.comments {
@@ -143,8 +157,9 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                     made += 1;
                     left -= 1;
                 }
-                // Full for now: the rest wait until a decider clears room.
-                Sent::Full => break,
+                // One marker's share or the open room is used up; a comment
+                // another writer marked may still fit.
+                Sent::Full => {}
                 Sent::Refused => {}
             }
         }

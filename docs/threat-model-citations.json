@@ -1088,14 +1088,19 @@
   "if *source != target.source",
   "|| f.upstream.as_deref() != Some(issue.as_str())",
   "if !url.starts_with(\"https://\") && !url.starts_with(\"http://\") {",
-  "if upstream().any(|(_, c)| c == comment) {"
+  "if upstream().any(|(_, c, _)| c == comment) {",
+  "if upstream().filter(|(_, _, m)| *m == marked_by).count()",
+  ">= MAX_UPSTREAM_PROPOSALS_PER_MARKER"
  ],
  "tracker/src/tracker/ingest.rs#ingest_features": [
   ".filter(|l| !shut(&t.source, &l.repo))",
-  "if f.closed.is_some() || tied.is_some_and(|s| s != t.source) || shut(&t.source, &t.repo)"
+  "|| want.source.as_deref().is_some_and(|s| s != t.source)",
+  "|| want.repos.as_ref().is_some_and(|r| !r.contains(&t.repo))",
+  "ids.rotate_left(split);"
  ],
  "tracker/src/tracker/ingest.rs#ingest_spec_put": [
-  "if text.len() > kbl_core::work::MAX_SPEC_BYTES {"
+  "if text.len() > kbl_core::work::MAX_SPEC_BYTES {",
+  "return Err(refused(\"not_wanted\"));"
  ],
  "ingest/src/github.rs#file_at": [
   "if !(in_repo && clean && sha) {",
@@ -1108,14 +1113,19 @@
   "if !self.settings.repos.contains(&spec.repo) {"
  ],
  "ingest/src/github.rs#proposal_thread": [
-  "candidates.truncate(MAX_MARKED_READ);"
+  "if !skip && rocketed && scanned < MAX_SCANNED && thread.marked.len() < MAX_MARKED_READ {",
+  "let skip = known.contains(&c.id)"
  ],
  "ingest/src/github.rs#marker_with_write": [
-  "if res.status == 200 && matches!(level, \"admin\" | \"write\") {",
-  ".take(MAX_REACTORS)"
+  ".filter(|r| r[\"created_at\"].as_str().is_some_and(|t| t >= updated_at))"
+ ],
+ "ingest/src/github.rs#may_write": [
+  "let yes = res.status == 200 && matches!(level, \"admin\" | \"write\");",
+  "if let Some(known) = self.writers.lock().expect(\"writers\").get(&key) {"
  ],
  "ingest/src/sync/features.rs#features": [
   ".filter(|f| f.source == self.source.name() && self.settings.repos.contains(&f.repo))",
+  "after: p.state.features_after.as_deref(),",
   ".min(NEW_PER_REPO.saturating_sub(per_repo.get(&f.repo).copied().unwrap_or(0)));"
  ]
 }

@@ -274,7 +274,8 @@ never written into the spec cannot go unnoticed.
 - **Signal to proposal.** Ingest watches the feature's upstream issue, the one named at creation. A marker on a comment
   becomes a `ruling_proposed` with `source.kind = upstream`. The marker belongs to the source's adapter. GitHub comments
   have no labels, so the GitHub marker is the `rocket` reaction (a thumbs-up in passing must not propose anything),
-  from an account with `admin` or `write` on the repo, which ingest asks the API for. A source that does label comments
+  from an account with `admin` or `write` on the repo, which ingest asks the API for. The rocket must be newer than the
+  comment's last edit, so an edit asks the writer to rocket again. A source that does label comments
   can use a label later, and one with no marker (Jira, Azure DevOps, GitLab) proposes nothing. Only the issue named at
   creation is read: a record to add more issues is not built.
 - **What ingest may write.** An upstream proposal, `spec_fetched` and `proposal_source_changed`, as the tracker's
@@ -285,8 +286,10 @@ never written into the spec cannot go unnoticed.
   only a dedupe key, so a re-sync, a restart that lost ingest's state or a second worker never proposes a comment
   twice, even one a decider rejected. The title is the comment's first line and the text the comment as written (cut
   with a note past 1.9 KiB), so the tracker words nothing. Everything from upstream is bounded before the fold: field
-  lengths, a web link only, 10 open and 50 in all per feature (apart from the agents'), and per poll 5 a feature,
-  20 a repo and 100 in all.
+  lengths, a web link only, 10 open per feature and 20 in all per marking writer (apart from the agents'), and per poll
+  5 a feature, 20 a repo and 100 in all. The features listing is cut to the worker's source and repos before it is
+  limited and pages with a cursor, so no feature waits behind another worker's; comments already proposed are skipped
+  before any request.
 - **Frozen text.** The comment body is copied into the proposal at the moment ingest reads it, with its digest. If the
   comment is edited before a decider looks, ingest writes `proposal_source_changed` and the proposal shows "source
   comment changed since proposed" beside the text it was made with. An edit back to the original clears the flag, and

@@ -127,6 +127,16 @@ pub(crate) struct UpProposal {
     pub(crate) change: Option<kbl_core::work::SourceChange>,
 }
 
+/// Which open features to list: this worker's source and repos, the page
+/// after `after` (wrapping to the start), at most `limit`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FeatureQuery<'a> {
+    pub(crate) source: &'a str,
+    pub(crate) repos: &'a [String],
+    pub(crate) after: Option<&'a str>,
+    pub(crate) limit: usize,
+}
+
 /// What the tracker did with a record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Appended {
@@ -143,8 +153,12 @@ pub(crate) trait Tracker: Send + Sync {
 
     fn append(&self, record: &WorkRecord) -> impl Future<Output = Result<Appended>> + Send;
 
-    /// The open features of this worker's source.
-    fn features(&self) -> impl Future<Output = Result<Vec<UpFeature>>> + Send;
+    /// A page of the open features of this worker's source and repos, in item
+    /// order, starting after `query.after` and wrapping past the last.
+    fn features(
+        &self,
+        query: &FeatureQuery<'_>,
+    ) -> impl Future<Output = Result<Vec<UpFeature>>> + Send;
 
     /// Stores a spec copy and returns its artifact id.
     fn put_spec(&self, text: &str) -> impl Future<Output = Result<String>> + Send;
@@ -321,11 +335,21 @@ impl Tracker for Http {
         })
     }
 
-    async fn features(&self) -> Result<Vec<UpFeature>> {
+    async fn features(&self, query: &FeatureQuery<'_>) -> Result<Vec<UpFeature>> {
+        let mut params = vec![
+            ("source", query.source.to_owned()),
+            ("repos", query.repos.join(",")),
+            ("limit", query.limit.to_string()),
+        ];
+        if let Some(after) = query.after {
+            params.push(("after", after.to_owned()));
+        }
         let (status, body) = self
             .send(
                 "/v1/ingest/features",
-                self.client.get(format!("{}/v1/ingest/features", self.base)),
+                self.client
+                    .get(format!("{}/v1/ingest/features", self.base))
+                    .query(&params),
             )
             .await?;
         match status {

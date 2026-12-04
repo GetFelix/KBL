@@ -2,7 +2,7 @@
 //! which system an item came from: an adapter lists what changed since a
 //! cursor, fetches one issue, maps its links, and writes back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::time::Duration;
@@ -402,12 +402,14 @@ pub(crate) trait Source: Send + Sync {
 
     /// The comments of `id` and the ones marked as a ruling proposal. The
     /// marker counts only from an account with write access to the repo. A
-    /// source with no marker reads as an empty, cut thread.
+    /// source with no marker reads as an empty, cut thread. Comments in
+    /// `known` (already proposed) are not looked at for a marker.
     fn proposal_thread(
         &self,
         id: &IssueRef,
+        known: &BTreeSet<u64>,
     ) -> impl Future<Output = Result<Thread, SourceError>> + Send {
-        let _ = id;
+        let _ = (id, known);
         async {
             Ok(Thread {
                 cut: true,

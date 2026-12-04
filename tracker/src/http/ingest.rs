@@ -22,6 +22,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use super::{App, Call, Caller, StatusCode, denied, refused, reply};
 use crate::config::Worker;
 use crate::felix::Broker;
+use crate::tracker::FeatureWant;
 
 pub(super) fn routes<B: Broker>() -> Router<Arc<App<B>>> {
     Router::new()
@@ -156,8 +157,22 @@ struct SpecBody {
     text: String,
 }
 
-/// `GET /v1/ingest/features`: the open features of the worker's source.
-async fn features<B: Broker>(State(app): State<Arc<App<B>>>, call: Call<B>) -> Response {
+#[derive(Deserialize, Default)]
+struct FeatureParams {
+    source: Option<String>,
+    /// The repos the worker serves, comma separated.
+    repos: Option<String>,
+    after: Option<String>,
+    limit: Option<usize>,
+}
+
+/// `GET /v1/ingest/features`: a page of the open features of the worker's
+/// source and repos, after the last one it read.
+async fn features<B: Broker>(
+    State(app): State<Arc<App<B>>>,
+    call: Call<B>,
+    Query(params): Query<FeatureParams>,
+) -> Response {
     let w = match call.worker() {
         Ok(w) => w,
         Err(d) => return denied(d),
@@ -171,7 +186,21 @@ async fn features<B: Broker>(State(app): State<Arc<App<B>>>, call: Call<B>) -> R
     };
     reply(
         call.tracker()
-            .ingest_features(w.source.as_deref(), closed.as_deref())
+            .ingest_features(
+                w.source.as_deref(),
+                closed.as_deref(),
+                &FeatureWant {
+                    source: params.source,
+                    repos: params.repos.map(|r| {
+                        r.split(',')
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    }),
+                    after: params.after,
+                    limit: params.limit.unwrap_or(0),
+                },
+            )
             .await,
     )
 }

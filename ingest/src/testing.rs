@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 
 use crate::github::{Req, Res, Transport};
 use crate::tracker_api::{
-    Appended, Flake, Listed, Prerequisite, Root, Saved, Tracker, UpFeature, UpProposal, UpSpec,
+    Appended, FeatureQuery, Flake, Listed, Prerequisite, Root, Saved, Tracker, UpFeature,
+    UpProposal, UpSpec,
 };
 
 /// The Fake tracker's clock at offset zero: 2027-01-15T08:00:00Z.
@@ -495,16 +496,22 @@ impl Fake {
 }
 
 impl Tracker for Fake {
-    async fn features(&self) -> Result<Vec<UpFeature>> {
+    async fn features(&self, query: &FeatureQuery<'_>) -> Result<Vec<UpFeature>> {
         let i = self.0.lock().unwrap();
         let mut ids: Vec<&ItemId> = i.state.features.keys().collect();
         ids.sort();
+        // Past `after` first, then wrapped around to the start.
+        let split = query
+            .after
+            .map_or(0, |a| ids.partition_point(|id| id.as_str() <= a));
+        ids.rotate_left(split);
         Ok(ids
             .into_iter()
             .filter_map(|id| {
                 let f = &i.state.features[id];
                 let t = i.state.items.get(id)?.target.as_ref()?;
-                if f.closed.is_some() {
+                if f.closed.is_some() || t.source != query.source || !query.repos.contains(&t.repo)
+                {
                     return None;
                 }
                 let mut unfetched: Vec<String> = Vec::new();
@@ -542,6 +549,7 @@ impl Tracker for Fake {
                         .collect(),
                 })
             })
+            .take(query.limit)
             .collect())
     }
 
