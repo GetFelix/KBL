@@ -5,8 +5,9 @@
 use super::*;
 use crate::work::{
     FORMAT_V30, MAX_FINDINGS_PER_AGENT, MAX_OPEN_AGENT_PROPOSALS, MAX_OPEN_PER_AGENT,
-    MAX_PROPOSALS, MAX_PROPOSALS_PER_AGENT, MAX_THREAD_FINDINGS, MAX_THREAD_FINDINGS_PER_ATTEMPT,
-    Source, ThreadKind,
+    MAX_OPEN_PER_PERSON, MAX_OPEN_PERSON_PROPOSALS, MAX_PROPOSALS, MAX_PROPOSALS_PER_AGENT,
+    MAX_PROPOSALS_PER_PERSON, MAX_THREAD_FINDINGS, MAX_THREAD_FINDINGS_PER_ATTEMPT, Source,
+    ThreadKind,
 };
 
 fn src(agent: &str, item: &str, attempt: u32) -> Source {
@@ -538,4 +539,57 @@ fn a_person_proposal_serializes_as_before_and_a_source_round_trips() {
     assert_eq!(serde_json::from_str::<WorkRecord>(&json).unwrap(), with);
     assert_eq!(with.format(), FORMAT_V30);
     assert_eq!(finding(1, None).format(), FORMAT_V30);
+}
+
+fn by_person(l: &mut Log, who: &str) {
+    let p = state(l).features[&id("f1")].proposals.len() as u32 + 1;
+    l.push(who, Actor::Person, proposal(p, None));
+}
+
+#[test]
+fn a_person_has_at_most_five_open_and_a_reject_frees_a_slot() {
+    let mut l = held(0);
+    for _ in 0..MAX_OPEN_PER_PERSON {
+        by_person(&mut l, "ana");
+    }
+    assert_eq!(rejected(&l), None);
+    by_person(&mut l, "ana");
+    assert_eq!(rejected(&l), Some(Reject::LimitReached));
+    l.person(reject(1));
+    by_person(&mut l, "ana");
+    assert_eq!(open_of(&l), MAX_OPEN_PER_PERSON);
+    // Another person is not held back by it.
+    by_person(&mut l, "ben");
+    assert_eq!(open_of(&l), MAX_OPEN_PER_PERSON + 1);
+}
+
+#[test]
+fn all_people_together_cannot_fill_the_deciders_queue() {
+    let people = MAX_OPEN_PERSON_PROPOSALS / MAX_OPEN_PER_PERSON + 1;
+    let mut l = held(1);
+    for i in 1..=people {
+        for _ in 0..MAX_OPEN_PER_PERSON {
+            by_person(&mut l, &format!("p{i}"));
+        }
+    }
+    assert_eq!(open_of(&l), MAX_OPEN_PERSON_PROPOSALS);
+    assert_eq!(rejected(&l), Some(Reject::LimitReached));
+    // An agent is not held back by it.
+    let p = state(&l).features[&id("f1")].proposals.len() as u32 + 1;
+    l.agent("w1", proposal(p, Some(src("w1", "t1", 1))));
+    assert_eq!(open_of(&l), MAX_OPEN_PERSON_PROPOSALS + 1);
+}
+
+#[test]
+fn a_persons_share_holds_after_its_proposals_are_rejected() {
+    let mut l = held(0);
+    for p in 1..=MAX_PROPOSALS_PER_PERSON as u32 {
+        by_person(&mut l, "ana");
+        l.person(reject(p));
+    }
+    assert_eq!(rejected(&l), None);
+    by_person(&mut l, "ana");
+    assert_eq!(rejected(&l), Some(Reject::LimitReached));
+    by_person(&mut l, "ben");
+    assert_eq!(open_of(&l), 1);
 }

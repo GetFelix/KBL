@@ -23,6 +23,7 @@ use serde_json::{Map, Value, json};
 use crate::work::{CallError, TrackerApi, message};
 use table::{Kind, Param, Route, TOOLS, Tool};
 
+mod status;
 mod table;
 
 pub(crate) struct Person<T> {
@@ -86,7 +87,9 @@ impl<T: TrackerApi> Person<T> {
             return Err("give at least one of title, tier, depends_on or split".into());
         }
         let reply = match tool.route {
-            Route::Post(path) => self.api.call(&self.path(path), Value::Object(body)).await,
+            Route::Post(path) | Route::Read(path) => {
+                self.api.call(&self.path(path), Value::Object(body)).await
+            }
             Route::Get(path) => {
                 let mut path = self.path(path);
                 if let Some(limit) = body.get("limit") {
@@ -94,6 +97,10 @@ impl<T: TrackerApi> Person<T> {
                 }
                 self.api.get(&path).await
             }
+        };
+        let reply = match tool.name {
+            "feature_status" => reply.map(|r| status::bound(&r)),
+            _ => reply,
         };
         reply.map(|r| r.to_string()).map_err(message)
     }

@@ -135,6 +135,14 @@ from a person's token only. Person MCP tools get `feature_status`, which reads w
 `feature_propose_ruling`. The deciding tools are not exposed over MCP at all. The button and the REST route are the
 only paths, which is the third decision.
 
+Decided in the build for person tools: `feature_status` posts to `features/get` and cuts the answer to at most 40
+current rulings, 20 open proposals, 20 unresolved thread entries and 5 published commits, and says in `omitted` what it
+left out. It returns only fields the page records and ranks nothing. `feature_propose_ruling` takes `feature`, `title`
+and `text` and posts to the propose route, so it writes `ruling_proposed` as the token's person with no `source`, under
+the same reviewer check as the page's button. A person's proposals are bounded like an agent's: at most 5 open and 20 in
+all per person on a feature, and 30 open from all people, counted apart from the agents' and upstream's room. A decider
+rejects one to free the slot.
+
 ## Who may do what
 
 The existing roles are `viewer`, `reviewer`, `triager`, `admin` and `org_admin`

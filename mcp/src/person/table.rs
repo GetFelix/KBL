@@ -36,6 +36,8 @@ pub(super) enum Route {
     Post(&'static str),
     /// A read: the arguments are the query.
     Get(&'static str),
+    /// A read that takes its arguments as a body. It writes nothing, so it has no `request_key`.
+    Read(&'static str),
 }
 
 pub(super) struct Tool {
@@ -50,6 +52,13 @@ const ITEM: Param = Param {
     kind: Kind::Text,
     required: true,
     about: "The item's id.",
+};
+
+const FEATURE: Param = Param {
+    name: "feature",
+    kind: Kind::Text,
+    required: true,
+    about: "The feature's id.",
 };
 
 pub(super) const TOOLS: &[Tool] = &[
@@ -478,6 +487,32 @@ pub(super) const TOOLS: &[Tool] = &[
                 kind: Kind::Number,
                 required: false,
                 about: "The offset of triage's answer you read. Needed with `depends_on` or `split`.",
+            },
+        ],
+    },
+    Tool {
+        name: "feature_status",
+        about: "Read a feature's page: its owner, light, spec, the current rulings, the open proposals, the unresolved thread entries and the built work a newer ruling may affect. It reads what the feature page shows and ranks nothing. Long lists are cut and `omitted` says how many were left out.",
+        route: Route::Read("/v1/work/features/get"),
+        params: &[FEATURE],
+    },
+    Tool {
+        name: "feature_propose_ruling",
+        about: "Suggest a ruling on a feature, in your name. It commits nothing: the feature's owner or a decider reads it and accepts or rejects it in KBL. You can have at most 5 open on one feature, 20 in all.",
+        route: Route::Post("/v1/work/features/rulings/propose"),
+        params: &[
+            FEATURE,
+            Param {
+                name: "title",
+                kind: Kind::Text,
+                required: true,
+                about: "A short name for the ruling.",
+            },
+            Param {
+                name: "text",
+                kind: Kind::Text,
+                required: true,
+                about: "What you suggest is decided, in your words.",
             },
         ],
     },

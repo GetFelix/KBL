@@ -19,7 +19,8 @@ use crate::names::{ItemId, Key};
 use crate::work::{
     Actor, MAX_AFFECTS, MAX_COMMIT, MAX_COVERS, MAX_FEATURE_DEPTH, MAX_FEATURE_FIELD,
     MAX_FEATURE_ITEMS, MAX_FEATURE_REASON, MAX_FINDINGS_PER_AGENT, MAX_OPEN_AGENT_PROPOSALS,
-    MAX_OPEN_PER_AGENT, MAX_OPEN_UPSTREAM_PROPOSALS, MAX_PROPOSALS, MAX_PROPOSALS_PER_AGENT,
+    MAX_OPEN_PER_AGENT, MAX_OPEN_PER_PERSON, MAX_OPEN_PERSON_PROPOSALS,
+    MAX_OPEN_UPSTREAM_PROPOSALS, MAX_PROPOSALS, MAX_PROPOSALS_PER_AGENT, MAX_PROPOSALS_PER_PERSON,
     MAX_PUBLISHED, MAX_RULING_TEXT, MAX_RULING_TITLE, MAX_RULINGS, MAX_THREAD_ENTRIES,
     MAX_THREAD_FINDINGS, MAX_THREAD_FINDINGS_PER_ATTEMPT, MAX_THREAD_TEXT, MAX_TITLE,
     MAX_UPSTREAM_NAME, MAX_UPSTREAM_PROPOSALS_PER_MARKER, MAX_UPSTREAM_URL, MAX_WRITEBACK_RETRIES,
@@ -952,7 +953,18 @@ impl State {
                     return Err(Reject::LimitReached);
                 }
                 match (rec.actor, source) {
-                    (Actor::Person, None) => {}
+                    (Actor::Person, None) => {
+                        let people = || f.proposals.iter().filter(|q| q.source.is_none());
+                        let mine = |q: &&RulingProposal| q.by == by;
+                        let open = |q: &&RulingProposal| q.state == ProposalState::Open;
+                        // The share is lifetime; the open counts free as proposals are decided.
+                        if people().filter(mine).count() >= MAX_PROPOSALS_PER_PERSON
+                            || people().filter(open).count() >= MAX_OPEN_PERSON_PROPOSALS
+                            || people().filter(open).filter(mine).count() >= MAX_OPEN_PER_PERSON
+                        {
+                            return Err(Reject::LimitReached);
+                        }
+                    }
                     (Actor::Agent, Some(src @ Source::Agent { .. })) => {
                         self.check_source(id, rec, src)?;
                         let agents = || {
