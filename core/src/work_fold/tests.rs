@@ -3220,6 +3220,7 @@ mod specs;
 mod spend;
 mod trust;
 mod update_branch;
+mod upstream;
 mod waits;
 mod workers;
 

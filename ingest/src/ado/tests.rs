@@ -939,6 +939,7 @@ mod signing {
             body: Some(json!([])),
             tail: None,
             anon: false,
+            raw: None,
         };
         let got = t.send(patch).await.unwrap();
         assert_eq!(got.body["type"], "application/json-patch+json");

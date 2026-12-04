@@ -1,0 +1,271 @@
+//! Feature spaces upstream: copy each published spec commit into the
+//! tracker, and turn comments that someone with write access marked into
+//! proposals for a decider. Ingest never writes a ruling, and everything it
+//! reads is bounded before it is sent (docs/design/feature-spaces.md).
+
+use std::collections::{BTreeSet, HashSet};
+
+use kbl_core::artifact::ArtifactId;
+use kbl_core::work::{MAX_OPEN_UPSTREAM_PROPOSALS, WorkRecord};
+use kbl_core::work::{MAX_RULING_TEXT, MAX_RULING_TITLE, MAX_SPEC_BYTES, Source, SourceChange};
+
+use super::Ingest;
+use super::Poll;
+use crate::github::cut_bytes;
+use crate::source::{Comment, IssueRef, Source as Upstream, SourceError, Thread};
+use crate::tracker_api::{Appended, FeatureQuery, Tracker, UpFeature};
+
+/// Features read in one poll. The tracker pages them from where the last poll
+/// stopped and wraps, so every open feature is read within ceil(n / this) polls.
+const MAX_FEATURES_PER_POLL: usize = 50;
+/// New proposals one feature takes in one poll.
+pub(super) const NEW_PER_FEATURE: usize = 5;
+/// New proposals one repo takes in one poll, so a noisy repo leaves room for the others.
+pub(super) const NEW_PER_REPO: usize = 20;
+/// New proposals a poll makes in all.
+const NEW_PER_POLL: usize = 100;
+/// A comment longer than this is cut. The record limit is 2048 bytes and the
+/// tracker cuts secret shapes after, which can only shorten the text.
+pub(super) const TEXT_CUT: usize = MAX_RULING_TEXT - 128;
+pub(super) const CUT_NOTE: &str = "\n[cut: the comment is longer; the link has the rest]";
+
+impl<S: Upstream, T: Tracker> Ingest<S, T> {
+    /// One pass over the open features of this source: spec copies, then
+    /// proposals. A feature whose read fails is left for the next poll; only a
+    /// rate limit or a closed fence ends the pass.
+    pub(super) async fn features(&self, p: &mut Poll) -> Result<(), SourceError> {
+        let query = FeatureQuery {
+            source: self.source.name(),
+            repos: &self.settings.repos,
+            after: p.state.features_after.as_deref(),
+            limit: MAX_FEATURES_PER_POLL,
+        };
+        let listed = match self.tracker.features(&query).await {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("kbl-ingest: could not list the features: {e:#}");
+                return Ok(());
+            }
+        };
+        let mut made = 0;
+        let mut per_repo: std::collections::HashMap<String, usize> = Default::default();
+        // The tracker filters too; this keeps a grant the worker lacks out
+        // even if an older tracker listed it.
+        let page = listed.len();
+        let ours = listed
+            .into_iter()
+            .filter(|f| f.source == self.source.name() && self.settings.repos.contains(&f.repo))
+            .take(MAX_FEATURES_PER_POLL);
+        for f in ours {
+            for step in [Step::Spec, Step::Proposals] {
+                let room = NEW_PER_POLL
+                    .saturating_sub(made)
+                    .min(NEW_PER_REPO.saturating_sub(per_repo.get(&f.repo).copied().unwrap_or(0)));
+                let done = match step {
+                    Step::Spec => self.copy_specs(&f).await.map(|()| 0),
+                    Step::Proposals => self.propose_from_comments(&f, room).await,
+                };
+                match done {
+                    Ok(n) => {
+                        made += n;
+                        *per_repo.entry(f.repo.clone()).or_default() += n;
+                    }
+                    Err(e @ SourceError::RateLimited { .. }) => return Err(e),
+                    Err(e) if crate::lease::is_fenced(&e) => return Err(e),
+                    Err(e) => eprintln!("kbl-ingest: feature {}: {e}", f.item),
+                }
+            }
+            p.state.features_after = Some(f.item.to_string());
+        }
+        // A short page reached the end of the list: start over next poll.
+        if page < MAX_FEATURES_PER_POLL {
+            p.state.features_after = None;
+        }
+        Ok(())
+    }
+
+    /// Stores the file at each published commit that has no copy yet. A file
+    /// that is gone, too big or not text leaves the commit without a copy.
+    async fn copy_specs(&self, f: &UpFeature) -> Result<(), SourceError> {
+        let Some(spec) = &f.spec else {
+            return Ok(());
+        };
+        // The spec's repo is read under the same grant as the feature's.
+        if !self.settings.repos.contains(&spec.repo) {
+            return Ok(());
+        }
+        for commit in &f.unfetched {
+            let Some(text) = self
+                .source
+                .file_at(&spec.repo, &spec.path, commit, MAX_SPEC_BYTES)
+                .await?
+            else {
+                continue;
+            };
+            let digest = self.tracker.put_spec(&text).await?;
+            let record = WorkRecord::SpecFetched {
+                item: f.item.clone(),
+                commit: commit.clone(),
+                digest,
+            };
+            self.send(&record).await?;
+        }
+        Ok(())
+    }
+
+    /// Reads the feature's upstream issue: new marked comments become
+    /// proposals (at most `room`), and a proposal whose comment changed or
+    /// went away says so. Returns how many proposals it made.
+    async fn propose_from_comments(
+        &self,
+        f: &UpFeature,
+        room: usize,
+    ) -> Result<usize, SourceError> {
+        let Some(issue) = f.upstream.as_deref().and_then(IssueRef::parse) else {
+            return Ok(0);
+        };
+        // The feature's issue lives in the feature's repo, which is granted.
+        if issue.repo != f.repo {
+            return Ok(0);
+        }
+        let known: HashSet<&str> = f.proposals.iter().map(|q| q.comment.as_str()).collect();
+        let seen: BTreeSet<u64> = known.iter().filter_map(|c| c.parse().ok()).collect();
+        let thread = self.source.proposal_thread(&issue, &seen).await?;
+        self.note_changes(f, &thread).await?;
+        let open = f.proposals.iter().filter(|q| q.open).count();
+        let mut left = room
+            .min(NEW_PER_FEATURE)
+            .min(MAX_OPEN_UPSTREAM_PROPOSALS.saturating_sub(open));
+        let mut made = 0;
+        for c in &thread.comments {
+            if left == 0 {
+                break;
+            }
+            let Some(marked) = thread.marked.get(&c.id) else {
+                continue;
+            };
+            // Our own write-back comment is never a proposal.
+            if known.contains(c.id.to_string().as_str())
+                || self.own.contains(&c.author.to_ascii_lowercase())
+                || c.body.trim().is_empty()
+            {
+                continue;
+            }
+            let record = proposal(f, &issue, c, &marked.by, &marked.url);
+            match self.send(&record).await? {
+                Sent::Written => {
+                    made += 1;
+                    left -= 1;
+                }
+                // One marker's share or the open room is used up; a comment
+                // another writer marked may still fit.
+                Sent::Full => {}
+                Sent::Refused => {}
+            }
+        }
+        Ok(made)
+    }
+
+    /// Records, once per change, that a proposal's comment was edited or deleted.
+    async fn note_changes(&self, f: &UpFeature, thread: &Thread) -> Result<(), SourceError> {
+        for q in f.proposals.iter().filter(|q| q.open) {
+            let now = thread
+                .comments
+                .iter()
+                .find(|c| c.id.to_string() == q.comment);
+            let want = match now {
+                Some(c) => {
+                    let digest = digest_of(&c.body);
+                    (digest != q.digest).then_some(SourceChange::Edited { digest })
+                }
+                // A cut listing may simply not have reached the comment.
+                None if thread.cut => continue,
+                None => Some(SourceChange::Removed),
+            };
+            if want == q.change {
+                continue;
+            }
+            // Back to the text it was read with is an edit to the first digest.
+            let change = want.unwrap_or(SourceChange::Edited {
+                digest: q.digest.clone(),
+            });
+            let record = WorkRecord::ProposalSourceChanged {
+                item: f.item.clone(),
+                p: q.p,
+                change,
+            };
+            self.send(&record).await?;
+        }
+        Ok(())
+    }
+
+    async fn send(&self, record: &WorkRecord) -> Result<Sent, SourceError> {
+        Ok(match self.tracker.append(record).await? {
+            Appended::Written => Sent::Written,
+            Appended::Refused(why) if why == "limit_reached" => Sent::Full,
+            Appended::Refused(why) => {
+                eprintln!("kbl-ingest: a {} record was refused: {why}", record.kind());
+                Sent::Refused
+            }
+        })
+    }
+}
+
+enum Step {
+    Spec,
+    Proposals,
+}
+
+enum Sent {
+    Written,
+    Full,
+    Refused,
+}
+
+fn digest_of(body: &str) -> String {
+    ArtifactId::of(body.as_bytes()).as_str().to_owned()
+}
+
+/// The proposal for a marked comment: its first line as the title and the
+/// body as the text, both as written. The tracker numbers it.
+fn proposal(
+    f: &UpFeature,
+    issue: &IssueRef,
+    c: &Comment,
+    marked_by: &str,
+    url: &str,
+) -> WorkRecord {
+    let body = c.body.trim();
+    let title = body
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(|l| cut_bytes(l, MAX_RULING_TITLE))
+        .unwrap_or_default();
+    let text = if body.len() > TEXT_CUT {
+        format!("{}{CUT_NOTE}", cut_bytes(body, TEXT_CUT - CUT_NOTE.len()))
+    } else {
+        body.to_owned()
+    };
+    let author = if c.author.is_empty() {
+        "ghost"
+    } else {
+        &c.author
+    };
+    WorkRecord::RulingProposed {
+        item: f.item.clone(),
+        p: 0,
+        title,
+        text,
+        source: Some(Source::Upstream {
+            source: f.source.clone(),
+            repo: f.repo.clone(),
+            issue: issue.to_string(),
+            comment: c.id.to_string(),
+            author: author.to_owned(),
+            url: url.to_owned(),
+            digest: digest_of(&c.body),
+            marked_by: marked_by.to_owned(),
+        }),
+    }
+}

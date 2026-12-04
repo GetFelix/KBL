@@ -1,0 +1,578 @@
+//! What the ingest token may write on a feature: an upstream proposal, a spec
+//! copy and a changed-source note, and no ruling (docs/design/feature-spaces.md#upstream).
+
+use std::collections::BTreeSet;
+
+use kbl_core::artifact::ArtifactId;
+use kbl_core::org::Role;
+use kbl_core::work::{FORMAT_V30, Source, SourceChange};
+
+use super::*;
+use crate::tracker::features::{FeatureAct, NewFeature};
+
+const COMMIT: &str = "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3";
+
+/// A format 30 tracker with feature `f` on `github` / `o/r`, upstream issue `o/r#9`.
+async fn featured(fake: &Fake) -> (Tracker<Fake>, ItemId) {
+    let t = start(fake).await;
+    t.person_record(key("gab"), WorkRecord::FormatRaised { to: FORMAT_V30 })
+        .await
+        .unwrap();
+    let new = NewFeature {
+        title: "Retention windows".into(),
+        source: "github".into(),
+        repo: "o/r".into(),
+        owner: key("ana"),
+        upstream: Some("o/r#9".into()),
+        items: None,
+        max_depth: None,
+    };
+    let made = t
+        .feature_create(key("gab"), Role::Triager, new)
+        .await
+        .unwrap();
+    let id = ItemId::new(made["item"].as_str().unwrap()).unwrap();
+    (t, id)
+}
+
+fn upstream(comment: &str, body: &str) -> Source {
+    Source::Upstream {
+        source: "github".into(),
+        repo: "o/r".into(),
+        issue: "o/r#9".into(),
+        comment: comment.into(),
+        author: "lee".into(),
+        url: format!("https://github.com/o/r/issues/9#issuecomment-{comment}"),
+        digest: ArtifactId::of(body.as_bytes()).as_str().to_owned(),
+        marked_by: "ana".into(),
+    }
+}
+
+fn proposal(f: &ItemId, comment: &str, text: &str, source: Option<Source>) -> WorkRecord {
+    WorkRecord::RulingProposed {
+        item: f.clone(),
+        // Ingest does not number its proposals; the tracker does.
+        p: 0,
+        title: "Keep windows per stream".into(),
+        text: text.into(),
+        source: source.or_else(|| Some(upstream(comment, text))),
+    }
+}
+
+fn refusal(e: Result<Value, Error>) -> String {
+    match e {
+        Err(Error::Refused { why }) => why,
+        Err(e) => format!("{e}"),
+        Ok(v) => panic!("accepted: {v}"),
+    }
+}
+
+#[tokio::test]
+async fn the_tracker_numbers_an_upstream_proposal_and_cuts_secrets_from_it() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    let text = format!("Use the key {token} per stream");
+    t.ingest_record(key("ingest-gh"), proposal(&f, "7", &text, None))
+        .await
+        .unwrap();
+    t.ingest_record(key("ingest-gh"), proposal(&f, "8", "second", None))
+        .await
+        .unwrap();
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["proposals"][0]["p"], 1);
+    assert_eq!(page["proposals"][1]["p"], 2);
+    assert_eq!(page["proposals"][0]["by"], "ingest-gh");
+    assert_eq!(page["proposals"][0]["source"]["kind"], "upstream");
+    assert!(
+        !page["proposals"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("ghp_")
+    );
+    // Nothing was committed.
+    assert_eq!(page["rulings"], json!([]));
+    // The same comment again is not a second proposal.
+    let again = t
+        .ingest_record(key("ingest-gh"), proposal(&f, "7", &text, None))
+        .await;
+    assert_eq!(refusal(again), "duplicate");
+}
+
+#[tokio::test]
+async fn ingest_writes_no_record_that_rules_or_closes() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    t.ingest_record(key("ingest-gh"), proposal(&f, "7", "x", None))
+        .await
+        .unwrap();
+    let before = fake.kinds().len();
+    let attempts = [
+        WorkRecord::RulingCommitted {
+            item: f.clone(),
+            n: 1,
+            title: "D1".into(),
+            text: "ruling".into(),
+            supersedes: None,
+            from_proposal: None,
+            expected_version: 1,
+            affects: vec![],
+        },
+        WorkRecord::ProposalAccepted {
+            item: f.clone(),
+            p: 1,
+            ruling: 1,
+        },
+        WorkRecord::ProposalRejected {
+            item: f.clone(),
+            p: 1,
+            reason: "no".into(),
+        },
+        WorkRecord::SpecPublished {
+            item: f.clone(),
+            commit: COMMIT.into(),
+            covers: vec![],
+            resplit: false,
+        },
+        WorkRecord::FeatureClosed {
+            item: f.clone(),
+            reason: "done".into(),
+        },
+        WorkRecord::ThreadEntry {
+            item: f.clone(),
+            n: 1,
+            entry_kind: kbl_core::work::ThreadKind::Comment,
+            text: "hi".into(),
+            reply_to: None,
+            source: None,
+        },
+    ];
+    for rec in attempts {
+        let kind = rec.kind();
+        let e = t.ingest_record(key("ingest-gh"), rec).await;
+        assert_eq!(refusal(e), "not_allowed", "{kind}");
+    }
+    assert_eq!(fake.kinds().len(), before);
+}
+
+#[tokio::test]
+async fn ingest_cannot_speak_as_an_agent_or_a_person() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    let agent = Source::Agent {
+        agent: key("w1"),
+        item: f.clone(),
+        attempt: 1,
+    };
+    let e = t
+        .ingest_record(key("ingest-gh"), proposal(&f, "7", "x", Some(agent)))
+        .await;
+    assert_eq!(refusal(e), "not_allowed");
+    let none = WorkRecord::RulingProposed {
+        item: f.clone(),
+        p: 0,
+        title: "t".into(),
+        text: "x".into(),
+        source: None,
+    };
+    let e = t.ingest_record(key("ingest-gh"), none).await;
+    assert_eq!(refusal(e), "not_allowed");
+}
+
+#[tokio::test]
+async fn a_worker_tied_to_another_source_or_a_closed_repo_writes_nothing() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    let rec = proposal(&f, "7", "x", None);
+    let e = t
+        .ingest_record_in(key("ingest-jira"), Some("jira"), rec.clone())
+        .await;
+    assert_eq!(refusal(e), "wrong_source");
+    let closed = BTreeSet::from(["github:o/r".to_owned()]);
+    let e = t
+        .ingest_record_checked(key("ingest-gh"), Some("github"), rec.clone(), Some(&closed))
+        .await;
+    assert_eq!(refusal(e), "source_closed");
+    // A proposal for an item that is no feature is refused before the fold.
+    let stray = proposal(&ItemId::new("nope").unwrap(), "7", "x", None);
+    let e = t.ingest_record(key("ingest-gh"), stray).await;
+    assert_eq!(refusal(e), "not_a_feature");
+    t.ingest_record_in(key("ingest-gh"), Some("github"), rec)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_oversized_upstream_field_is_refused_before_the_fold() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    let mut src = upstream("7", "x");
+    if let Source::Upstream { author, .. } = &mut src {
+        *author = "a".repeat(10_000);
+    }
+    let e = t
+        .ingest_record(key("ingest-gh"), proposal(&f, "7", "x", Some(src)))
+        .await;
+    assert!(matches!(e, Err(Error::Invalid(_))), "{e:?}");
+}
+
+#[tokio::test]
+async fn a_closed_feature_drops_upstream_proposals_and_listing() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    t.feature_act(
+        key("ana"),
+        Role::Reviewer,
+        None,
+        &f,
+        FeatureAct::Close {
+            reason: "shipped".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let e = t
+        .ingest_record(key("ingest-gh"), proposal(&f, "7", "x", None))
+        .await;
+    assert_eq!(refusal(e), "feature_closed");
+    let listed = t
+        .ingest_features(Some("github"), None, &FeatureWant::default())
+        .await
+        .unwrap();
+    assert_eq!(listed["features"], json!([]));
+}
+
+#[tokio::test]
+async fn a_spec_copy_must_be_one_ingest_stored_and_names_a_published_commit() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    t.feature_act(
+        key("ana"),
+        Role::OrgAdmin,
+        None,
+        &f,
+        FeatureAct::LinkSpec {
+            repo: "o/r".into(),
+            path: "docs/spec.md".into(),
+        },
+    )
+    .await
+    .unwrap();
+    t.feature_act(
+        key("ana"),
+        Role::OrgAdmin,
+        None,
+        &f,
+        FeatureAct::Publish {
+            commit: COMMIT.into(),
+            covers: vec![],
+            resplit: false,
+        },
+    )
+    .await
+    .unwrap();
+    let digest = ArtifactId::of(b"the spec").as_str().to_owned();
+    let rec = WorkRecord::SpecFetched {
+        item: f.clone(),
+        commit: COMMIT.into(),
+        digest: digest.clone(),
+    };
+    // Named but never stored: the page would point at nothing.
+    let e = t.ingest_record(key("ingest-gh"), rec.clone()).await;
+    assert_eq!(refusal(e), "no_such_copy");
+    let stored = t.ingest_spec_put("the spec").await.unwrap();
+    assert_eq!(stored["digest"], json!(digest));
+    // Twice stores once.
+    t.ingest_spec_put("the spec").await.unwrap();
+    // The listing asks for the commit until a copy is recorded.
+    let listed = t
+        .ingest_features(Some("github"), None, &FeatureWant::default())
+        .await
+        .unwrap();
+    assert_eq!(listed["features"][0]["unfetched"], json!([COMMIT]));
+    assert_eq!(
+        listed["features"][0]["spec"],
+        json!({"repo": "o/r", "path": "docs/spec.md"})
+    );
+    t.ingest_record(key("ingest-gh"), rec).await.unwrap();
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["published"][0]["digest"], json!(digest));
+    let listed = t
+        .ingest_features(Some("github"), None, &FeatureWant::default())
+        .await
+        .unwrap();
+    assert_eq!(listed["features"][0]["unfetched"], json!([]));
+    // A commit nobody published.
+    let other = WorkRecord::SpecFetched {
+        item: f,
+        commit: "8d2f0b5c3e4a516273849506b7c8d9e0f1a2b3c4".into(),
+        digest,
+    };
+    let e = t.ingest_record(key("ingest-gh"), other).await;
+    assert_eq!(refusal(e), "bad_spec");
+}
+
+#[tokio::test]
+async fn a_spec_copy_over_the_cap_is_not_stored() {
+    let fake = Fake::default();
+    let (t, _) = featured(&fake).await;
+    let big = "x".repeat(kbl_core::work::MAX_SPEC_BYTES + 1);
+    let e = t.ingest_spec_put(&big).await;
+    assert_eq!(refusal(e), "too_big");
+}
+
+#[tokio::test]
+async fn the_listing_shows_a_worker_its_own_source_and_what_it_read() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    t.ingest_record(key("ingest-gh"), proposal(&f, "7", "x", None))
+        .await
+        .unwrap();
+    t.ingest_record(
+        key("ingest-gh"),
+        WorkRecord::ProposalSourceChanged {
+            item: f.clone(),
+            p: 1,
+            change: SourceChange::Removed,
+        },
+    )
+    .await
+    .unwrap();
+    let mine = t
+        .ingest_features(Some("github"), None, &FeatureWant::default())
+        .await
+        .unwrap();
+    let p = &mine["features"][0]["proposals"][0];
+    assert_eq!(
+        (
+            p["comment"].clone(),
+            p["open"].clone(),
+            p["change"]["state"].clone()
+        ),
+        (json!("7"), json!(true), json!("removed"))
+    );
+    assert_eq!(mine["features"][0]["upstream"], "o/r#9");
+    let theirs = t
+        .ingest_features(Some("jira"), None, &FeatureWant::default())
+        .await
+        .unwrap();
+    assert_eq!(theirs["features"], json!([]));
+    let closed = BTreeSet::from(["github:o/r".to_owned()]);
+    let shut = t
+        .ingest_features(Some("github"), Some(&closed), &FeatureWant::default())
+        .await
+        .unwrap();
+    assert_eq!(shut["features"], json!([]));
+}
+
+#[tokio::test]
+async fn a_spec_in_a_repo_the_team_closed_is_neither_listed_nor_recorded() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    let admin = |act| t.feature_act(key("ana"), Role::OrgAdmin, None, &f, act);
+    admin(FeatureAct::LinkSpec {
+        repo: "o/specs".into(),
+        path: "docs/spec.md".into(),
+    })
+    .await
+    .unwrap();
+    admin(FeatureAct::Publish {
+        commit: COMMIT.into(),
+        covers: vec![],
+        resplit: false,
+    })
+    .await
+    .unwrap();
+    // The feature's own repo stays open; only the spec's is closed.
+    let closed = BTreeSet::from(["github:o/specs".to_owned()]);
+    let listed = t
+        .ingest_features(Some("github"), Some(&closed), &FeatureWant::default())
+        .await
+        .unwrap();
+    assert_eq!(listed["features"][0]["spec"], Value::Null);
+    let stored = t.ingest_spec_put("the spec").await.unwrap();
+    let rec = WorkRecord::SpecFetched {
+        item: f.clone(),
+        commit: COMMIT.into(),
+        digest: stored["digest"].as_str().unwrap().into(),
+    };
+    let e = t
+        .ingest_record_checked(key("ingest-gh"), Some("github"), rec.clone(), Some(&closed))
+        .await;
+    assert_eq!(refusal(e), "source_closed");
+    t.ingest_record_checked(key("ingest-gh"), Some("github"), rec, None)
+        .await
+        .unwrap();
+}
+
+/// A feature on `source` / `repo`, made by a person.
+async fn another(t: &Tracker<Fake>, source: &str, repo: &str) -> ItemId {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let new = NewFeature {
+        title: format!("Another {n}"),
+        source: source.into(),
+        repo: repo.into(),
+        owner: key("ana"),
+        upstream: None,
+        items: None,
+        max_depth: None,
+    };
+    let made = t
+        .feature_create(key("gab"), Role::Triager, new)
+        .await
+        .unwrap();
+    ItemId::new(made["item"].as_str().unwrap()).unwrap()
+}
+
+fn listed_items(v: &Value) -> Vec<String> {
+    let mut items: Vec<String> = v["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["item"].as_str().unwrap().to_owned())
+        .collect();
+    items.sort();
+    items
+}
+
+fn repos(names: &[&str]) -> Option<BTreeSet<String>> {
+    Some(names.iter().map(|n| (*n).to_owned()).collect())
+}
+
+#[tokio::test]
+async fn the_listing_is_cut_to_the_workers_repos_before_it_is_limited() {
+    let fake = Fake::default();
+    let (t, mine) = featured(&fake).await;
+    // Two other worker's features sort anywhere; with a limit of one they must not crowd mine out.
+    let mut others = Vec::new();
+    for _ in 0..3 {
+        others.push(another(&t, "github", "o/other").await);
+    }
+    let want = FeatureWant {
+        repos: repos(&["o/r"]),
+        limit: 1,
+        ..FeatureWant::default()
+    };
+    let listed = t
+        .ingest_features(Some("github"), None, &want)
+        .await
+        .unwrap();
+    assert_eq!(listed_items(&listed), [mine.to_string()]);
+    let want = FeatureWant {
+        repos: repos(&["o/other"]),
+        limit: 10,
+        ..FeatureWant::default()
+    };
+    let listed = t
+        .ingest_features(Some("github"), None, &want)
+        .await
+        .unwrap();
+    let mut expect: Vec<String> = others.iter().map(ToString::to_string).collect();
+    expect.sort();
+    assert_eq!(listed_items(&listed), expect);
+}
+
+#[tokio::test]
+async fn an_untied_worker_is_not_starved_by_other_sources() {
+    let fake = Fake::default();
+    let (t, mine) = featured(&fake).await;
+    for _ in 0..3 {
+        another(&t, "jira", "o/r").await;
+    }
+    let want = FeatureWant {
+        source: Some("github".into()),
+        repos: repos(&["o/r"]),
+        limit: 1,
+        ..FeatureWant::default()
+    };
+    let listed = t.ingest_features(None, None, &want).await.unwrap();
+    assert_eq!(listed_items(&listed), [mine.to_string()]);
+}
+
+#[tokio::test]
+async fn the_listing_pages_after_a_cursor_and_wraps() {
+    let fake = Fake::default();
+    let (t, first) = featured(&fake).await;
+    let mut all = vec![first.to_string()];
+    for _ in 0..4 {
+        all.push(another(&t, "github", "o/r").await.to_string());
+    }
+    all.sort();
+    let mut seen = Vec::new();
+    let mut after: Option<String> = None;
+    // Two per page: three pages cover five features, wrapping back on the third.
+    for _ in 0..3 {
+        let want = FeatureWant {
+            after: after.clone(),
+            limit: 2,
+            ..FeatureWant::default()
+        };
+        let page = t
+            .ingest_features(Some("github"), None, &want)
+            .await
+            .unwrap();
+        let items: Vec<String> = page["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["item"].as_str().unwrap().to_owned())
+            .collect();
+        after = items.last().cloned();
+        seen.extend(items);
+    }
+    assert_eq!(seen[..5], all[..]);
+    assert_eq!(seen[5], all[0]);
+}
+
+#[tokio::test]
+async fn a_spec_copy_is_stored_only_while_a_published_commit_waits_for_one() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    // Nothing published: nothing to copy.
+    let e = t.ingest_spec_put("the spec").await;
+    assert_eq!(refusal(e), "not_wanted");
+    let digest = ArtifactId::of(b"the spec").as_str().to_owned();
+    t.feature_act(
+        key("ana"),
+        Role::OrgAdmin,
+        None,
+        &f,
+        FeatureAct::LinkSpec {
+            repo: "o/r".into(),
+            path: "docs/spec.md".into(),
+        },
+    )
+    .await
+    .unwrap();
+    t.feature_act(
+        key("ana"),
+        Role::OrgAdmin,
+        None,
+        &f,
+        FeatureAct::Publish {
+            commit: COMMIT.into(),
+            covers: vec![],
+            resplit: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        t.ingest_spec_put("the spec").await.unwrap()["digest"],
+        json!(digest)
+    );
+    t.ingest_record(
+        key("ingest-gh"),
+        WorkRecord::SpecFetched {
+            item: f,
+            commit: COMMIT.into(),
+            digest,
+        },
+    )
+    .await
+    .unwrap();
+    // The commit has its copy: nothing waits again.
+    let e = t.ingest_spec_put("other bytes").await;
+    assert_eq!(refusal(e), "not_wanted");
+}

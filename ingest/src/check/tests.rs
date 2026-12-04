@@ -904,6 +904,7 @@ async fn the_ado_guard_lets_through_one_query_and_nothing_else() {
             body: Some(q.clone()),
             tail: None,
             anon: false,
+            raw: None,
         },
     ];
     for req in refused {

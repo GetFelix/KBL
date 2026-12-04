@@ -993,6 +993,7 @@ fn patch_req(url: String, body: Value) -> Req {
         body: Some(body),
         tail: None,
         anon: false,
+        raw: None,
     }
 }
 

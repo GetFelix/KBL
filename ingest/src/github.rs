@@ -19,8 +19,8 @@ use kbl_core::work::{
 };
 
 use crate::source::{
-    Changes, Closed, Comment, Cursor, Failure, Fetched, Issue, IssueRef, Links, MainRun,
-    PullRequest, Release, Releases, Source, SourceError, WriteBack,
+    Changes, Closed, Comment, Cursor, Failure, Fetched, Issue, IssueRef, Links, MainRun, Marked,
+    PullRequest, Release, Releases, Source, SourceError, Thread, WriteBack,
 };
 use crate::sync::tail;
 
@@ -32,6 +32,16 @@ pub(crate) use transport::{Req, Res, Transport};
 /// Pages followed in one listing before the cursor stops where they ended.
 const MAX_PAGES: usize = 20;
 const REVIEWS_PER_PAGE: usize = 100;
+/// The reaction that marks a comment as a ruling proposal. A rocket is rare
+/// enough that a thumbs-up in passing does not propose anything.
+const PROPOSAL_REACTION: &str = "rocket";
+/// Confirmed candidates (a writer's rocket) one thread read keeps.
+const MAX_MARKED_READ: usize = 20;
+/// Unproposed rocketed comments whose reactions one thread read looks at, so
+/// a thread full of unconfirmed rockets costs a bounded number of calls.
+const MAX_SCANNED: usize = 500;
+/// Rocket reactions read on one comment.
+const MAX_REACTORS: usize = 100;
 /// Release pages read looking for the first release before a merge: 500 releases.
 const RELEASE_PAGES: usize = 5;
 /// The longest a rate-limit wait is trusted to be; a bogus header must not park the worker for days.
@@ -45,6 +55,8 @@ pub(crate) struct Github<T> {
     limited_until: Mutex<Option<u64>>,
     /// `repo list` pairs already reported as not offered, so each is logged once.
     unoffered: Mutex<BTreeSet<String>>,
+    /// Whether a login may write to a repo, as answered this poll.
+    writers: Mutex<BTreeMap<(String, String), bool>>,
 }
 
 impl<T: Transport> Github<T> {
@@ -55,6 +67,7 @@ impl<T: Transport> Github<T> {
             own,
             limited_until: Mutex::new(None),
             unoffered: Mutex::new(BTreeSet::new()),
+            writers: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -163,6 +176,60 @@ impl<T: Transport> Github<T> {
 }
 
 impl<T: Transport> Github<T> {
+    /// The first account whose rocket on the comment came after its last
+    /// edit and who has write access to `repo`, if any. A rocket older than
+    /// the comment's text was given to a version the writer did not see. An
+    /// answer that is not a clear "yes" counts as no.
+    async fn marker_with_write(
+        &self,
+        repo: &str,
+        comment: u64,
+        updated_at: &str,
+    ) -> Result<Option<String>, SourceError> {
+        let url = format!(
+            "{}/repos/{repo}/issues/comments/{comment}/reactions?content={PROPOSAL_REACTION}&per_page={MAX_REACTORS}",
+            self.api
+        );
+        let res = self.call(Req::get(url)).await?;
+        if res.status != 200 {
+            return Ok(None);
+        }
+        let reactors: Vec<String> = res
+            .body
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["content"].as_str() == Some(PROPOSAL_REACTION))
+            // ISO 8601 UTC strings order the same as the instants.
+            .filter(|r| r["created_at"].as_str().is_some_and(|t| t >= updated_at))
+            .filter_map(|r| r["user"]["login"].as_str().map(str::to_owned))
+            .collect();
+        for login in reactors {
+            if self.may_write(repo, &login).await? {
+                return Ok(Some(login));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether `login` has write access to `repo`. Asked once per poll.
+    async fn may_write(&self, repo: &str, login: &str) -> Result<bool, SourceError> {
+        let key = (repo.to_owned(), login.to_ascii_lowercase());
+        if let Some(known) = self.writers.lock().expect("writers").get(&key) {
+            return Ok(*known);
+        }
+        let url = format!(
+            "{}/repos/{repo}/collaborators/{}/permission",
+            self.api,
+            percent_encode(login)
+        );
+        let res = self.call(Req::get(url)).await?;
+        let level = res.body["permission"].as_str().unwrap_or_default();
+        let yes = res.status == 200 && matches!(level, "admin" | "write");
+        self.writers.lock().expect("writers").insert(key, yes);
+        Ok(yes)
+    }
+
     /// Every commit status on `sha`, paged. `incomplete` is set when fewer
     /// came back than GitHub counts. `None` when the call failed.
     async fn commit_statuses(&self, repo: &str, sha: &str) -> Result<Option<Value>, SourceError> {
@@ -266,6 +333,8 @@ impl<T: Transport> Source for Github<T> {
         repos: &[String],
         cursors: &BTreeMap<String, Cursor>,
     ) -> Result<Changes, SourceError> {
+        // A new poll: a login's access is asked again.
+        self.writers.lock().expect("writers").clear();
         let mut out = Changes::default();
         for repo in repos {
             let old = cursors.get(repo).cloned().unwrap_or_default();
@@ -581,6 +650,102 @@ impl<T: Transport> Source for Github<T> {
             _ => {}
         }
         Ok(links)
+    }
+
+    async fn proposal_thread(
+        &self,
+        id: &IssueRef,
+        known: &BTreeSet<u64>,
+    ) -> Result<Thread, SourceError> {
+        let url = format!(
+            "{}/repos/{}/issues/{}/comments?per_page=100",
+            self.api, id.repo, id.number
+        );
+        let listing = self
+            .pages(url, &BTreeMap::new(), &mut BTreeMap::new())
+            .await?;
+        if listing.denied.is_some() {
+            return Ok(Thread {
+                cut: true,
+                ..Thread::default()
+            });
+        }
+        let mut thread = Thread {
+            cut: listing.items.len() >= MAX_PAGES * 100,
+            ..Thread::default()
+        };
+        let mut scanned = 0;
+        for raw in &listing.items {
+            let Ok(c) = parse_comment(&id.repo, raw) else {
+                continue;
+            };
+            // Filter before any call: what is already proposed, our own
+            // comments and empty ones never cost a request.
+            let skip = known.contains(&c.id)
+                || c.body.trim().is_empty()
+                || self.own.iter().any(|o| o.eq_ignore_ascii_case(&c.author));
+            let rocketed = raw["reactions"][PROPOSAL_REACTION].as_u64().unwrap_or(0) > 0;
+            if !skip && rocketed && scanned < MAX_SCANNED && thread.marked.len() < MAX_MARKED_READ {
+                scanned += 1;
+                if let Some(by) = self
+                    .marker_with_write(&id.repo, c.id, &c.updated_at)
+                    .await?
+                {
+                    let url = raw["html_url"].as_str().unwrap_or_default().to_owned();
+                    thread.marked.insert(c.id, Marked { by, url });
+                }
+            }
+            thread.comments.push(c);
+        }
+        Ok(thread)
+    }
+
+    async fn file_at(
+        &self,
+        repo: &str,
+        path: &str,
+        commit: &str,
+        max: usize,
+    ) -> Result<Option<String>, SourceError> {
+        let plain = |p: &str| {
+            !p.is_empty()
+                && p != "."
+                && p != ".."
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        };
+        let in_repo = repo
+            .split_once('/')
+            .is_some_and(|(o, n)| plain(o) && plain(n));
+        let segments: Vec<&str> = path.split('/').collect();
+        // A path with a dot segment, a backslash or a control byte names
+        // nothing a person linked on purpose.
+        let clean = segments
+            .iter()
+            .all(|s| !s.is_empty() && *s != "." && *s != "..")
+            && !path.bytes().any(|b| b == b'\\' || b.is_ascii_control());
+        let sha = commit.len() == 40
+            && commit
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if !(in_repo && clean && sha) {
+            return Ok(None);
+        }
+        let encoded: Vec<String> = segments.iter().map(|s| percent_encode(s)).collect();
+        let url = format!(
+            "{}/repos/{repo}/contents/{}?ref={commit}",
+            self.api,
+            encoded.join("/")
+        );
+        let res = self.call(Req::file(url, max)).await?;
+        let raw = res
+            .headers
+            .get("content-type")
+            .is_some_and(|t| t.contains("raw"));
+        Ok(match (res.status, res.body.as_str()) {
+            (200, Some(text)) if raw && text.len() <= max => Some(text.to_owned()),
+            _ => None,
+        })
     }
 
     async fn open_issue(
@@ -1093,6 +1258,19 @@ pub(crate) fn cut_bytes(s: &str, max: usize) -> String {
         end -= 1;
     }
     s[..end].to_owned()
+}
+
+/// `s` with everything but letters, digits and `-._~` as `%XX`.
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 fn rate_limit_wait(res: &Res) -> Option<Duration> {

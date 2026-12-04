@@ -2,7 +2,8 @@
 
 Design for issue [#514](https://github.com/GetFelix/KBL/issues/514). Status: the records, their fold and the light are built in
 `kbl-core` (log format 30, step 1 below), and so are the person routes (step 2), the decider grant (step 3), the claim
-contract (step 4), stale work (step 5) and publishing a spec with its split and the spec update a ruling opens. Everything after them is not.
+contract (step 4), stale work (step 5), publishing a spec with its split and the spec update a ruling opens, agent proposals (step 7)
+and ingest's spec copy and upstream proposals (step 8). Everything after them is not.
 
 A feature is bigger than one issue. Its spec is in a pull request, the argument about it is scattered over issue
 comments, a chat and a call, and nobody can say which of the answers stuck. Agents then build against whichever
@@ -63,11 +64,13 @@ that does not know the format refuses to start on the log, as for every other fo
 | `feature_created` | `title`, `owner` (a person), `source`, `repo`, `items`, `max_depth`, optional `upstream` (an issue id) | A person: triager or above |
 | `feature_owner_set` | `owner` | Admin |
 | `spec_linked` | `repo`, `path`, at most 256 bytes each. Linking another file clears the published commits | Owner or decider |
-| `spec_published` | `commit` (40 lowercase hex), `covers` (ruling numbers, at most 40), `resplit` (a flag, default false). The publisher is the record's `by`. The `digest` of the file comes with ingest's fetch (step 8) | Owner or decider |
+| `spec_published` | `commit` (40 lowercase hex), `covers` (ruling numbers, at most 40), `resplit` (a flag, default false). The publisher is the record's `by`. The `digest` of the file comes later, in ingest's `spec_fetched` | Owner or decider |
 | `thread_entry` | `n`, `entry_kind` (`comment` or `question` from a person, `finding` from an agent), `text` (at most 4 KiB), `reply_to`. The author is the record's `by` | A reviewer or above. An agent holding an item under the feature may write `finding` entries, at most 5 an attempt |
 | `thread_resolved` | `entry` | Owner or decider |
 | `ruling_committed` | `n`, `title` (at most 120 bytes), `text` (at most 2 KiB), `supersedes` (a ruling number or none), `from_proposal` (a proposal or none), `expected_version`; `affects` (items, at most 100) comes with step 5. The committer is the record's `by`, and the fold keeps the newest published commit at that point as the ruling's `spec_commit` | A person who is the owner or a decider |
 | `ruling_proposed` | `p`, `title`, `text`, and `source` (see below) for an agent's or an upstream proposal. The proposer is the record's `by`; a person's proposal has no `source` | An agent holding an item under the feature, a person, or ingest |
+| `spec_fetched` | `commit`, `digest` (an artifact id of the file's bytes) | Ingest only |
+| `proposal_source_changed` | `p`, `change`: `edited` with the new body's `digest`, or `removed` | Ingest only |
 | `proposal_accepted` | `p`, `ruling` (the number the commit took) | Owner or decider |
 | `proposal_rejected` | `p`, `reason` (at most 1 KiB) | Owner or decider |
 | `feature_closed`, `feature_reopened` | `reason` | Owner or admin |
@@ -105,7 +108,7 @@ Each route runs the permission check before the append, so a refused call writes
 | `POST /v1/work/features/proposals/reject` `{feature, proposal, reason}` | `proposal_rejected` | Owner, decider |
 | `POST /v1/work/features/close`, `.../reopen` `{feature, reason}` | `feature_closed`, `feature_reopened` | Owner, admin |
 | `POST /v1/work/features/get` `{feature}` | None. Reads the page's data: spec, thread, ruling set, proposals, light | Viewer or above |
-| `POST /v1/ingest/records` | `ruling_proposed` with an upstream source | Ingest token. It may write this kind and no other feature record |
+| `POST /v1/ingest/records` | `ruling_proposed` with an upstream source, `spec_fetched`, `proposal_source_changed` | Ingest token. It may write these three kinds and no other feature record. `GET /v1/ingest/features` and `POST /v1/ingest/specs` are its reads and its copy store |
 
 Accept is one conditional append of two records, `proposal_accepted` then `ruling_committed`, folded together before
 either is written. Felix may keep only the first after an answer is lost on a `Quorum` stream. The tracker then writes
@@ -247,7 +250,10 @@ person-only record: an agent can neither publish nor move the published commit.
 - When ingest has a connection to the spec's repo, it fetches the file at the commit, up to 256 KiB, stores it in the
   artifact cache by content hash, and records the hash as `digest`. The page shows that copy, so it shows exactly the
   bytes of the commit even if the branch moves or the file is later deleted. A fetch that fails leaves `digest` empty and
-  the page links the commit instead. The fetch is a read of a file, not a model call.
+  the page links the commit instead. The fetch is a read of a file, not a model call. The copy is stored in the team's
+  cache through the tracker, which holds the only Felix connection, under the same content hash an artifact has, and a
+  `spec_fetched` may name only a copy stored there. Only a repo the worker's rules name is read, and the path must be
+  plain segments.
 
 ## Updating the spec after a decision
 
@@ -265,15 +271,29 @@ never written into the spec cannot go unnoticed.
 
 ## Upstream
 
-- **Signal to proposal.** Ingest watches the feature's upstream issue (the one named at creation, plus any the owner
-  adds). A marker on a comment becomes a `ruling_proposed` with `source.kind = upstream`. The marker is configured
-  per source. GitHub comments have no labels, so the GitHub marker is a reaction. This is a point the decisions did
-  not settle: the issue says "a `decision` label on a GitHub comment", and that does not exist. Reaction is proposed
-  here, from an account with write access to the repo (ingest checks the permission through the API). A source
-  that does label comments can use a label later.
+- **Signal to proposal.** Ingest watches the feature's upstream issue, the one named at creation. A marker on a comment
+  becomes a `ruling_proposed` with `source.kind = upstream`. The marker belongs to the source's adapter. GitHub comments
+  have no labels, so the GitHub marker is the `rocket` reaction (a thumbs-up in passing must not propose anything),
+  from an account with `admin` or `write` on the repo, which ingest asks the API for. The rocket must be newer than the
+  comment's last edit, so an edit asks the writer to rocket again. A source that does label comments
+  can use a label later, and one with no marker (Jira, Azure DevOps, GitLab) proposes nothing. Only the issue named at
+  creation is read: a record to add more issues is not built.
+- **What ingest may write.** An upstream proposal, `spec_fetched` and `proposal_source_changed`, as the tracker's
+  actor. The fold takes those three kinds from that actor only and refuses an upstream source from anyone else, so
+  neither ingest nor a crafted record through a person route commits, accepts, rejects, supersedes, publishes or
+  closes anything, or passes itself off as a person's or an agent's proposal.
+- **Identity and bounds.** A proposal is numbered by the tracker. Nothing upstream picks an id: the comment's id is
+  only a dedupe key, so a re-sync, a restart that lost ingest's state or a second worker never proposes a comment
+  twice, even one a decider rejected. The title is the comment's first line and the text the comment as written (cut
+  with a note past 1.9 KiB), so the tracker words nothing. Everything from upstream is bounded before the fold: field
+  lengths, a web link only, 10 open per feature and 20 in all per marking writer (apart from the agents'), and per poll
+  5 a feature, 20 a repo and 100 in all. The features listing is cut to the worker's source and repos before it is
+  limited and pages with a cursor, so no feature waits behind another worker's; comments already proposed are skipped
+  before any request.
 - **Frozen text.** The comment body is copied into the proposal at the moment ingest reads it, with its digest. If the
-  comment is edited before a decider looks, ingest adds a `context` entry on the feature saying "source comment changed
-  since proposed", and the proposal still shows the text it was made with. After commit, edits change nothing.
+  comment is edited before a decider looks, ingest writes `proposal_source_changed` and the proposal shows "source
+  comment changed since proposed" beside the text it was made with. An edit back to the original clears the flag, and
+  a deleted comment shows "source removed". After a decision, edits change nothing and are not even sent.
 - **Proposer and author are different people.** The proposal shows the comment's author and the account that added the
   marker. The ruling's `committer` is always the decider who clicked.
 - **Write back.** After the commit, the tracker queues a write-back and ingest posts one comment on the upstream issue:
@@ -505,7 +525,7 @@ and the docs it touches. S is under 300 changed lines, M up to 800, L more.
 6. Publish and split: `spec_published`, the `split` item on first publish and `resplit`, the `spec_update` kind and the
    `covers` rule. M
 7. Agent proposals: `work_propose_ruling`, the proposal caps, `finding` entries. S
-8. Ingest: spec fetch into the artifact cache, the upstream marker to `ruling_proposed`, the changed-source flag, closed
+8. Ingest: spec fetch into the content-addressed copy store, the upstream marker to `ruling_proposed`, the changed-source flag, closed
    feature drop. M
 9. Write-back: the queued record and ingest's idempotent comment with the issues: write requirement in
    [Running the ingest worker](../work-tracker.md#running-the-ingest-worker). S

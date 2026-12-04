@@ -172,6 +172,8 @@ pub const FORMAT_V30: u32 = 30;
 
 /// Longest repo, path, upstream issue or source on a feature record, in bytes.
 pub const MAX_FEATURE_FIELD: usize = 256;
+/// Largest spec file ingest stores a copy of, in bytes.
+pub const MAX_SPEC_BYTES: usize = 256 * 1024;
 /// Longest ruling or proposal title, in bytes.
 pub const MAX_RULING_TITLE: usize = 120;
 /// Longest ruling or proposal text, in bytes.
@@ -204,6 +206,17 @@ pub const MAX_PROPOSALS_PER_AGENT: usize = 20;
 pub const MAX_OPEN_PER_AGENT: usize = 3;
 /// Most open proposals all agents have on one feature, so a decider's queue stays short.
 pub const MAX_OPEN_AGENT_PROPOSALS: usize = 30;
+/// Most proposals upstream comments ever make on one feature from one marking
+/// writer, decided or not. Counted apart from the agents', so a noisy issue
+/// cannot use up their room, and per writer, so one writer's marks cannot
+/// use up another's. Decided proposals free open room, never this share.
+pub const MAX_UPSTREAM_PROPOSALS_PER_MARKER: usize = 20;
+/// Most upstream proposals open on one feature at a time.
+pub const MAX_OPEN_UPSTREAM_PROPOSALS: usize = 10;
+/// Longest upstream author, comment id or marker account on a proposal, in bytes.
+pub const MAX_UPSTREAM_NAME: usize = 128;
+/// Longest upstream link on a proposal, in bytes.
+pub const MAX_UPSTREAM_URL: usize = 512;
 /// Longest reason on a rejected proposal or a feature closed or reopened, in bytes.
 pub const MAX_FEATURE_REASON: usize = 1024;
 /// The most items and the deepest tree a feature's budget may be raised to.
@@ -648,10 +661,11 @@ pub enum ThreadKind {
     Finding,
 }
 
-/// Who an agent's thread entry or proposal speaks for: the agent, the item it
-/// holds under the feature and the attempt it holds it on. The tracker takes
-/// all three from the token and the claim, never from a body, and the fold
-/// checks them against the hold. Format 30.
+/// Who a thread entry or proposal speaks for. An agent's names the agent, the
+/// item it holds under the feature and the attempt it holds it on: the tracker
+/// takes all three from the token and the claim, never from a body, and the
+/// fold checks them against the hold. An upstream one comes from ingest alone.
+/// Format 30.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Source {
@@ -660,6 +674,32 @@ pub enum Source {
         item: ItemId,
         attempt: u32,
     },
+    /// A comment on the feature's upstream issue that someone with write
+    /// access marked. Written only by ingest. `digest` is the artifact id of
+    /// the comment body as it was read, `comment` its id upstream (the key
+    /// that keeps a re-sync from proposing it twice), `author` who wrote it
+    /// and `marked_by` who added the marker.
+    Upstream {
+        source: String,
+        repo: String,
+        issue: String,
+        comment: String,
+        author: String,
+        url: String,
+        digest: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        marked_by: String,
+    },
+}
+
+/// How an upstream proposal's source differs now from when it was read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SourceChange {
+    /// The comment was edited; `digest` is the artifact id of its body now.
+    Edited { digest: String },
+    /// The comment is gone.
+    Removed,
 }
 
 /// What triage could not settle by itself.
@@ -1538,9 +1578,10 @@ pub enum WorkRecord {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         affects: Vec<ItemId>,
     },
-    /// A person or an agent suggests a ruling as proposal `p`, numbered from
-    /// one. It commits nothing until a person accepts it. An agent's carries
-    /// a `source`; a person's has none. Format 30.
+    /// A person, an agent or ingest suggests a ruling as proposal `p`,
+    /// numbered from one. It commits nothing until a person accepts it. An
+    /// agent's carries an agent `source`, ingest's an upstream one and a
+    /// person's none. Format 30.
     RulingProposed {
         item: ItemId,
         p: u32,
@@ -1548,6 +1589,21 @@ pub enum WorkRecord {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<Source>,
+    },
+    /// Ingest read the spec file at published `commit` and stored it under
+    /// `digest`, an artifact id. Written only by ingest. Format 30.
+    SpecFetched {
+        item: ItemId,
+        commit: String,
+        digest: String,
+    },
+    /// Ingest saw that the comment behind upstream proposal `p` changed or
+    /// went away after it was read. Written only by ingest. The proposal
+    /// keeps the text it was made with. Format 30.
+    ProposalSourceChanged {
+        item: ItemId,
+        p: u32,
+        change: SourceChange,
     },
     /// A person accepts proposal `p` as ruling number `ruling`. Written in one
     /// append with the `ruling_committed` that carries it. Format 30.
@@ -1677,6 +1733,8 @@ impl WorkRecord {
             WorkRecord::ItemMarkedStale { .. } => "item_marked_stale",
             WorkRecord::FeatureBudgetRaised { .. } => "feature_budget_raised",
             WorkRecord::RulingProposed { .. } => "ruling_proposed",
+            WorkRecord::SpecFetched { .. } => "spec_fetched",
+            WorkRecord::ProposalSourceChanged { .. } => "proposal_source_changed",
             WorkRecord::ProposalAccepted { .. } => "proposal_accepted",
             WorkRecord::ProposalRejected { .. } => "proposal_rejected",
             WorkRecord::FeatureClosed { .. } => "feature_closed",
@@ -1755,6 +1813,8 @@ impl WorkRecord {
             | WorkRecord::ItemMarkedStale { item, .. }
             | WorkRecord::FeatureBudgetRaised { item, .. }
             | WorkRecord::RulingProposed { item, .. }
+            | WorkRecord::SpecFetched { item, .. }
+            | WorkRecord::ProposalSourceChanged { item, .. }
             | WorkRecord::ProposalAccepted { item, .. }
             | WorkRecord::ProposalRejected { item, .. }
             | WorkRecord::FeatureClosed { item, .. }
@@ -1895,6 +1955,8 @@ impl WorkRecord {
             | WorkRecord::ItemMarkedStale { .. }
             | WorkRecord::FeatureBudgetRaised { .. }
             | WorkRecord::RulingProposed { .. }
+            | WorkRecord::SpecFetched { .. }
+            | WorkRecord::ProposalSourceChanged { .. }
             | WorkRecord::ProposalAccepted { .. }
             | WorkRecord::ProposalRejected { .. }
             | WorkRecord::FeatureClosed { .. }

@@ -770,3 +770,349 @@ fn the_failing_output_is_the_failed_checks_own_text() {
     assert_eq!(failing_output(None, Some(&statuses), &f), "queue timed out");
     assert_eq!(failing_output(None, None, &f), "");
 }
+
+fn thread_comment(id: u64, issue: u64, body: &str, rockets: u64) -> Value {
+    let mut c = fixture("comment");
+    c["id"] = json!(id);
+    c["issue_url"] = json!(format!(
+        "https://api.github.com/repos/GetFelix/felix/issues/{issue}"
+    ));
+    c["html_url"] = json!(format!(
+        "https://github.com/GetFelix/felix/issues/{issue}#issuecomment-{id}"
+    ));
+    c["body"] = json!(body);
+    c["reactions"] = json!({ "rocket": rockets, "+1": 3 });
+    c
+}
+
+/// After the fixture comment's last edit.
+const LATER: &str = "2026-11-10T12:00:00Z";
+
+fn reactors(logins: &[&str]) -> Res {
+    ok(Value::Array(
+        logins
+            .iter()
+            .map(|l| json!({ "content": "rocket", "created_at": LATER, "user": { "login": l } }))
+            .collect(),
+    ))
+}
+
+fn can(level: &str) -> Res {
+    ok(json!({ "permission": level }))
+}
+
+const THREAD: &str = "/repos/GetFelix/felix/issues/9/comments?";
+
+#[tokio::test]
+async fn a_comment_counts_as_marked_only_when_someone_with_write_access_reacted() {
+    let gh = Script::default();
+    gh.on(
+        "GET",
+        THREAD,
+        ok(json!([
+            thread_comment(1, 9, "no reaction", 0),
+            thread_comment(2, 9, "read-only reactor", 1),
+            thread_comment(3, 9, "writer", 1),
+            thread_comment(4, 9, "second reactor writes", 2),
+        ])),
+    );
+    gh.on("GET", "/comments/2/reactions", reactors(&["rae"]));
+    gh.on("GET", "/comments/3/reactions", reactors(&["ana"]));
+    gh.on("GET", "/comments/4/reactions", reactors(&["rae", "bo"]));
+    gh.on("GET", "/collaborators/rae/permission", can("read"));
+    gh.on("GET", "/collaborators/ana/permission", can("admin"));
+    gh.on("GET", "/collaborators/bo/permission", can("write"));
+    let thread = github(&gh)
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .await
+        .unwrap();
+    assert_eq!(thread.comments.len(), 4);
+    let marked: Vec<_> = thread
+        .marked
+        .iter()
+        .map(|(id, m)| (*id, m.by.as_str()))
+        .collect();
+    assert_eq!(marked, [(3, "ana"), (4, "bo")]);
+    assert!(thread.marked[&3].url.ends_with("#issuecomment-3"));
+    assert!(!thread.cut);
+    // Only the marker reaction is read, and comments with none cost no request.
+    assert!(
+        gh.sent()
+            .iter()
+            .all(|r| !r.url.contains("/comments/1/reactions"))
+    );
+    assert!(
+        gh.sent()
+            .iter()
+            .filter(|r| r.url.contains("/reactions"))
+            .all(|r| r.url.contains("content=rocket"))
+    );
+}
+
+#[tokio::test]
+async fn an_unclear_permission_answer_is_not_write_access() {
+    let gh = Script::default();
+    gh.on(
+        "GET",
+        THREAD,
+        ok(json!([
+            thread_comment(3, 9, "x", 1),
+            thread_comment(4, 9, "y", 1)
+        ])),
+    );
+    gh.on("GET", "/comments/3/reactions", reactors(&["ana"]));
+    gh.on("GET", "/comments/4/reactions", reactors(&["bo"]));
+    // 404 for a login that is no collaborator, and a level that is not write.
+    gh.on("GET", "/collaborators/ana/permission", status(404, &[]));
+    gh.on("GET", "/collaborators/bo/permission", can("triage"));
+    let thread = github(&gh)
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .await
+        .unwrap();
+    assert!(thread.marked.is_empty());
+}
+
+#[tokio::test]
+async fn the_work_one_thread_read_does_is_bounded() {
+    let gh = Script::default();
+    let comments: Vec<Value> = (1..=600).map(|i| thread_comment(i, 9, "x", 1)).collect();
+    gh.on("GET", THREAD, ok(Value::Array(comments)));
+    gh.on("GET", "/reactions", reactors(&["u0"]));
+    gh.on("GET", "/permission", can("read"));
+    let thread = github(&gh)
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .await
+        .unwrap();
+    assert!(thread.marked.is_empty());
+    let sent = gh.sent();
+    let reads = sent.iter().filter(|r| r.url.contains("/reactions")).count();
+    assert_eq!(reads, MAX_SCANNED);
+    // One login, asked once, however many comments it rocketed.
+    let checks = sent
+        .iter()
+        .filter(|r| r.url.contains("/permission"))
+        .count();
+    assert_eq!(checks, 1);
+}
+
+#[tokio::test]
+async fn early_unconfirmed_rockets_do_not_use_up_the_candidates_of_a_later_writer() {
+    let gh = Script::default();
+    let mut comments: Vec<Value> = (1..=30).map(|i| thread_comment(i, 9, "x", 1)).collect();
+    comments.push(thread_comment(31, 9, "the one", 1));
+    gh.on("GET", THREAD, ok(Value::Array(comments)));
+    gh.on("GET", "/reactions", reactors(&["rae"]));
+    gh.on("GET", "/comments/31/reactions", reactors(&["ana"]));
+    gh.on("GET", "/collaborators/rae/permission", can("read"));
+    gh.on("GET", "/collaborators/ana/permission", can("write"));
+    let thread = github(&gh)
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .await
+        .unwrap();
+    assert_eq!(thread.marked.keys().copied().collect::<Vec<_>>(), [31]);
+}
+
+#[tokio::test]
+async fn comments_already_proposed_cost_nothing_and_do_not_use_up_the_candidates() {
+    let gh = Script::default();
+    let mut comments: Vec<Value> = (1..=25).map(|i| thread_comment(i, 9, "x", 1)).collect();
+    comments.push(thread_comment(26, 9, "new", 1));
+    gh.on("GET", THREAD, ok(Value::Array(comments)));
+    gh.on("GET", "/reactions", reactors(&["ana"]));
+    gh.on("GET", "/collaborators/ana/permission", can("write"));
+    let known: BTreeSet<u64> = (1..=25).collect();
+    let thread = github(&gh)
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &known)
+        .await
+        .unwrap();
+    assert_eq!(thread.marked.keys().copied().collect::<Vec<_>>(), [26]);
+    let sent = gh.sent();
+    let reads: Vec<_> = sent
+        .iter()
+        .filter(|r| r.url.contains("/reactions"))
+        .collect();
+    assert_eq!(reads.len(), 1);
+    assert!(reads[0].url.contains("/comments/26/"));
+}
+
+#[tokio::test]
+async fn candidates_stop_at_the_cap_once_confirmed() {
+    let gh = Script::default();
+    let comments: Vec<Value> = (1..=30).map(|i| thread_comment(i, 9, "x", 1)).collect();
+    gh.on("GET", THREAD, ok(Value::Array(comments)));
+    gh.on("GET", "/reactions", reactors(&["ana"]));
+    gh.on("GET", "/collaborators/ana/permission", can("write"));
+    let thread = github(&gh)
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .await
+        .unwrap();
+    assert_eq!(thread.marked.len(), MAX_MARKED_READ);
+}
+
+#[tokio::test]
+async fn a_rocket_older_than_the_comments_last_edit_does_not_mark_it() {
+    let gh = Script::default();
+    let mut edited = thread_comment(1, 9, "edited after the rocket", 1);
+    edited["updated_at"] = json!("2026-11-10T13:00:00Z");
+    gh.on("GET", THREAD, ok(json!([edited])));
+    gh.on("GET", "/comments/1/reactions", reactors(&["ana"]));
+    gh.on("GET", "/collaborators/ana/permission", can("write"));
+    let thread = github(&gh)
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .await
+        .unwrap();
+    assert!(thread.marked.is_empty());
+    // The writer rockets the new version.
+    gh.on(
+        "GET",
+        "/comments/1/reactions",
+        ok(
+            json!([{ "content": "rocket", "created_at": "2026-11-10T13:30:00Z",
+            "user": { "login": "ana" } }]),
+        ),
+    );
+    let thread = github(&gh)
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .await
+        .unwrap();
+    assert!(thread.marked.contains_key(&1));
+}
+
+#[tokio::test]
+async fn many_non_writer_rockets_before_a_writers_still_mark_the_comment() {
+    let gh = Script::default();
+    gh.on("GET", THREAD, ok(json!([thread_comment(1, 9, "x", 6)])));
+    gh.on(
+        "GET",
+        "/comments/1/reactions",
+        reactors(&["a", "b", "c", "d", "e", "ana"]),
+    );
+    for l in ["a", "b", "c", "d", "e"] {
+        gh.on(
+            "GET",
+            &format!("/collaborators/{l}/permission"),
+            can("read"),
+        );
+    }
+    gh.on("GET", "/collaborators/ana/permission", can("write"));
+    let thread = github(&gh)
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .await
+        .unwrap();
+    assert_eq!(thread.marked[&1].by, "ana");
+}
+
+#[tokio::test]
+async fn a_listing_that_filled_every_page_is_cut_and_a_denied_one_reads_as_empty() {
+    let gh = Script::default();
+    let page: Vec<Value> = (0..100).map(|i| thread_comment(i + 1, 9, "x", 0)).collect();
+    gh.on(
+        "GET",
+        THREAD,
+        with(
+            ok(Value::Array(page)),
+            &[(
+                "link",
+                "<https://api.github.com/repos/GetFelix/felix/issues/9/comments?per_page=100&page=2>; rel=\"next\"",
+            )],
+        ),
+    );
+    let thread = github(&gh)
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .await
+        .unwrap();
+    assert!(thread.cut && thread.comments.len() == MAX_PAGES * 100);
+    // The issue moved or the credential lost the repo.
+    let gone = Script::default();
+    gone.on("GET", THREAD, status(404, &[]));
+    let thread = github(&gone)
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .await
+        .unwrap();
+    assert!(thread.cut && thread.comments.is_empty());
+}
+
+const SHA: &str = "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3";
+
+fn raw(text: &str) -> Res {
+    with(
+        ok(json!(text)),
+        &[(
+            "content-type",
+            "application/vnd.github.raw+json; charset=utf-8",
+        )],
+    )
+}
+
+#[tokio::test]
+async fn a_file_is_read_raw_at_the_commit_with_a_byte_cap() {
+    let gh = Script::default();
+    gh.on("GET", "/contents/docs/design/spec%20one.md", raw("# Spec"));
+    let got = github(&gh)
+        .file_at("GetFelix/felix", "docs/design/spec one.md", SHA, 1000)
+        .await
+        .unwrap();
+    assert_eq!(got.as_deref(), Some("# Spec"));
+    let sent = gh.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].url,
+        format!(
+            "https://api.github.com/repos/GetFelix/felix/contents/docs/design/spec%20one.md?ref={SHA}"
+        )
+    );
+    // The transport reads at most the cap, so a larger file never arrives whole.
+    assert_eq!(sent[0].raw, Some(1000));
+}
+
+#[tokio::test]
+async fn a_file_that_is_missing_big_or_not_a_file_is_no_copy() {
+    let gh = Script::default();
+    let g = github(&gh);
+    let read = |path: &'static str| {
+        let g = &g;
+        async move { g.file_at("GetFelix/felix", path, SHA, 10).await.unwrap() }
+    };
+    gh.on("GET", "/contents/gone.md", status(404, &[]));
+    assert_eq!(read("gone.md").await, None);
+    // The transport answers 413 past the cap.
+    gh.on("GET", "/contents/big.md", status(413, &[]));
+    assert_eq!(read("big.md").await, None);
+    // A directory listing is JSON, not raw text.
+    gh.on(
+        "GET",
+        "/contents/docs",
+        with(ok(json!("[]")), &[("content-type", "application/json")]),
+    );
+    assert_eq!(read("docs").await, None);
+    // A body over the cap that a test transport let through is still refused.
+    gh.on("GET", "/contents/long.md", raw("0123456789ab"));
+    assert_eq!(read("long.md").await, None);
+}
+
+#[tokio::test]
+async fn a_path_that_climbs_or_a_commit_that_is_not_hex_is_never_requested() {
+    let gh = Script::default();
+    gh.on("GET", "/contents/", raw("secret"));
+    let g = github(&gh);
+    for path in ["../x", "a/../x", "a//b", "./a", "", "a\\b", "a\nb", "/abs"] {
+        let got = g.file_at("GetFelix/felix", path, SHA, 100).await.unwrap();
+        assert_eq!(got, None, "{path:?}");
+    }
+    for commit in [
+        "main",
+        "7C1E9A4B2D3F405162738495A6B7C8D9E0F1A2B3",
+        "7c1e9a4",
+    ] {
+        let got = g
+            .file_at("GetFelix/felix", "a.md", commit, 100)
+            .await
+            .unwrap();
+        assert_eq!(got, None, "{commit}");
+    }
+    for repo in ["GetFelix", "../felix", "a/b/c", "x/y?z=1"] {
+        let got = g.file_at(repo, "a.md", SHA, 100).await.unwrap();
+        assert_eq!(got, None, "{repo}");
+    }
+    assert!(gh.sent().is_empty());
+}

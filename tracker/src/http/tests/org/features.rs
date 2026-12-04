@@ -19,6 +19,8 @@ fn feature_records() -> Vec<Value> {
         json!({"kind": "thread_resolved", "item": F, "entry": 1}),
         json!({"kind": "ruling_committed", "item": F, "n": 1, "title": "D1", "text": "d", "expected_version": 0}),
         json!({"kind": "ruling_proposed", "item": F, "p": 1, "title": "P1", "text": "p"}),
+        json!({"kind": "spec_fetched", "item": F, "commit": commit, "digest": "b-mXcCjMmOz5XV1OgkeNqCWs1zAHbofvCWyf4lneUlhRc"}),
+        json!({"kind": "proposal_source_changed", "item": F, "p": 1, "change": {"state": "removed"}}),
         json!({"kind": "proposal_accepted", "item": F, "p": 1, "ruling": 2}),
         json!({"kind": "proposal_rejected", "item": F, "p": 1, "reason": "no"}),
         json!({"kind": "feature_closed", "item": F, "reason": "done"}),
@@ -817,4 +819,90 @@ async fn only_a_decider_for_the_repo_accepts_or_rejects_an_agent_proposal() {
     let now = page(&o.app, &f).await;
     assert_eq!(now["rulings"][1]["from_proposal"], 1);
     assert_eq!(now["rulings"][1]["by"], "lee");
+}
+
+fn upstream_proposal(f: &str) -> Value {
+    json!({
+        "kind": "ruling_proposed", "item": f, "p": 1, "title": "P1", "text": "from upstream",
+        "source": {
+            "kind": "upstream", "source": "github", "repo": "o/r", "issue": "o/r#9",
+            "comment": "7", "author": "lee",
+            "url": "https://github.com/o/r/issues/9#issuecomment-7",
+            "digest": "b-mXcCjMmOz5XV1OgkeNqCWs1zAHbofvCWyf4lneUlhRc", "marked_by": "ana"
+        }
+    })
+}
+
+#[tokio::test]
+async fn the_records_route_cannot_write_what_only_ingest_writes() {
+    let o = org_app().await;
+    let f = featured(&o.app).await;
+    let before = page(&o.app, &f).await;
+    // Even an org admin's crafted record is refused by the fold: an upstream
+    // source is ingest's, and so are the spec copy and the changed-source note.
+    let records = [
+        upstream_proposal(&f),
+        json!({"kind": "spec_fetched", "item": f, "commit": "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3", "digest": "b-mXcCjMmOz5XV1OgkeNqCWs1zAHbofvCWyf4lneUlhRc"}),
+        json!({"kind": "proposal_source_changed", "item": f, "p": 1, "change": {"state": "removed"}}),
+    ];
+    for record in records {
+        let (status, body) = post(&o.app, "tok-ops", &record).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{record}: {body}");
+        assert_eq!(why(&body), Some("actor_not_allowed"), "{record}");
+    }
+    assert_eq!(page(&o.app, &f).await["proposals"], before["proposals"]);
+}
+
+#[tokio::test]
+async fn the_ingest_token_proposes_for_a_feature_and_rules_on_nothing() {
+    let o = org_app().await;
+    let raise = json!({"kind": "format_raised", "to": kbl_core::work::FORMAT_V30});
+    post(&o.app, "tok-ops", &raise).await;
+    let (_, made) = call(
+        &o.app,
+        "/v1/work/features",
+        Some("tok-ops"),
+        json!({"title": "Retention windows", "repo": "o/r", "upstream": "o/r#9"}),
+    )
+    .await;
+    let f = made["item"].as_str().unwrap().to_owned();
+    let (status, body) = call(
+        &o.app,
+        "/v1/ingest/records",
+        Some("tok-i1"),
+        json!({ "record": upstream_proposal(&f) }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let shown = page(&o.app, &f).await;
+    assert_eq!(shown["proposals"][0]["source"]["kind"], "upstream");
+    assert_eq!(shown["rulings"], json!([]));
+    for record in [
+        json!({"kind": "ruling_committed", "item": f, "n": 1, "title": "D", "text": "d", "expected_version": 0}),
+        json!({"kind": "proposal_accepted", "item": f, "p": 1, "ruling": 1}),
+        json!({"kind": "feature_closed", "item": f, "reason": "x"}),
+    ] {
+        let (status, body) = call(
+            &o.app,
+            "/v1/ingest/records",
+            Some("tok-i1"),
+            json!({ "record": record }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{record}: {body}");
+        assert_eq!(why(&body), Some("not_allowed"), "{record}");
+    }
+    // And its listing is its own: a person's token gets none of it.
+    let (status, _) = get_json(&o.app, "/v1/ingest/features", Some("tok-ops")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, listed) = get_json(&o.app, "/v1/ingest/features", Some("tok-i1")).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["features"][0]["proposals"][0]["comment"], "7");
+    let spec = json!({"text": "spec"});
+    let (status, _) = call(&o.app, "/v1/ingest/specs", Some("tok-ops"), spec.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // This test broker keeps no cache, so the ingest token gets past the
+    // gate and no further; the store itself is covered in the tracker tests.
+    let (status, _) = call(&o.app, "/v1/ingest/specs", Some("tok-i1"), spec).await;
+    assert_ne!(status, StatusCode::FORBIDDEN);
 }

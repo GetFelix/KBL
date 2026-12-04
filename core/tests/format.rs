@@ -1890,6 +1890,8 @@ fn the_thirtieth_format_stamps_the_feature_records_and_folds_the_ruling_set() {
             (30, Reject::FeatureClosed),
             (37, Reject::NotHolder),
             (38, Reject::ActorNotAllowed),
+            (42, Reject::ActorNotAllowed),
+            (43, Reject::ActorNotAllowed),
         ]
     );
     let f1 = ItemId::new("f1").unwrap();
@@ -1921,15 +1923,26 @@ fn the_thirtieth_format_stamps_the_feature_records_and_folds_the_ruling_set() {
     let end = s.feature_light(&f1).unwrap();
     assert_eq!(
         (end.light, end.open_proposals.clone()),
-        (Light::Red, vec![3])
+        (Light::Red, vec![3, 4])
     );
     assert!(end.open_questions.is_empty());
     let p3 = f.proposal(3).unwrap();
     assert_eq!(p3.by.as_str(), "w3");
-    assert!(p3.source.is_some() && f.proposal(4).is_none());
+    assert!(p3.source.is_some() && f.proposals.len() == 4);
     assert_eq!(f.thread.len(), 3);
     assert_eq!(f.thread[2].kind, kbl_core::work::ThreadKind::Finding);
     assert_eq!(f.current().map(|r| r.n).collect::<Vec<_>>(), [1, 2, 4, 5]);
+    // Ingest, writing as the tracker, proposed from the upstream issue,
+    // stored a copy of the last published spec and noted that the comment was
+    // edited. It cannot commit a ruling, and a person cannot pose as upstream.
+    let p4 = f.proposal(4).unwrap();
+    assert!(matches!(
+        p4.source,
+        Some(kbl_core::work::Source::Upstream { .. })
+    ));
+    assert!(p4.source_change.is_some() && p4.text.starts_with("Keep the cache"));
+    assert!(f.published[2].digest.is_some() && f.published[0].digest.is_none());
+    assert!(f.proposal(5).is_none() && f.ruling(6).is_none());
     // The first publish opened a split, the last one asked for another, and
     // each ruling committed with the spec linked opened a spec update.
     let under = |work| {

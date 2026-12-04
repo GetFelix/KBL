@@ -110,6 +110,10 @@ pub(crate) struct State {
     /// after it. Missing starts at the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reconcile_after: Option<String>,
+    /// The last feature the feature pass read, so the next poll goes on after
+    /// it and wraps. Missing starts at the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) features_after: Option<String>,
     /// Merged roots a link waits on, by upstream id, until one ships.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) awaiting: BTreeMap<String, Awaiting>,

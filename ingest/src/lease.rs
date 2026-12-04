@@ -761,6 +761,44 @@ impl<S: Source> Source for Fenced<S> {
         scoped(vec![id.repo.to_owned()], self.inner.issue_comments(id)).await
     }
 
+    async fn proposal_thread(
+        &self,
+        id: &IssueRef,
+        known: &std::collections::BTreeSet<u64>,
+    ) -> Result<crate::source::Thread, SourceError> {
+        // A repo another worker leases is that worker's to read.
+        if !self.lessee.names(&id.repo) {
+            return Ok(crate::source::Thread {
+                cut: true,
+                ..Default::default()
+            });
+        }
+        self.lessee.check(Some(&id.repo))?;
+        scoped(
+            vec![id.repo.to_owned()],
+            self.inner.proposal_thread(id, known),
+        )
+        .await
+    }
+
+    async fn file_at(
+        &self,
+        repo: &str,
+        path: &str,
+        commit: &str,
+        max: usize,
+    ) -> Result<Option<String>, SourceError> {
+        if !self.lessee.names(repo) {
+            return Ok(None);
+        }
+        self.lessee.check(Some(repo))?;
+        scoped(
+            vec![repo.to_owned()],
+            self.inner.file_at(repo, path, commit, max),
+        )
+        .await
+    }
+
     async fn links(&self, id: &IssueRef) -> Result<Links, SourceError> {
         self.lessee.check(Some(&id.repo))?;
         scoped(vec![id.repo.to_owned()], self.inner.links(id)).await

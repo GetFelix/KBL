@@ -18,10 +18,11 @@ use crate::names::{ItemId, Key};
 use crate::work::{
     Actor, MAX_AFFECTS, MAX_COMMIT, MAX_COVERS, MAX_FEATURE_DEPTH, MAX_FEATURE_FIELD,
     MAX_FEATURE_ITEMS, MAX_FEATURE_REASON, MAX_FINDINGS_PER_AGENT, MAX_OPEN_AGENT_PROPOSALS,
-    MAX_OPEN_PER_AGENT, MAX_PROPOSALS, MAX_PROPOSALS_PER_AGENT, MAX_PUBLISHED, MAX_RULING_TEXT,
-    MAX_RULING_TITLE, MAX_RULINGS, MAX_THREAD_ENTRIES, MAX_THREAD_FINDINGS,
-    MAX_THREAD_FINDINGS_PER_ATTEMPT, MAX_THREAD_TEXT, MAX_TITLE, Source, Target, ThreadKind,
-    WorkKind, WorkLogged, WorkRecord,
+    MAX_OPEN_PER_AGENT, MAX_OPEN_UPSTREAM_PROPOSALS, MAX_PROPOSALS, MAX_PROPOSALS_PER_AGENT,
+    MAX_PUBLISHED, MAX_RULING_TEXT, MAX_RULING_TITLE, MAX_RULINGS, MAX_THREAD_ENTRIES,
+    MAX_THREAD_FINDINGS, MAX_THREAD_FINDINGS_PER_ATTEMPT, MAX_THREAD_TEXT, MAX_TITLE,
+    MAX_UPSTREAM_NAME, MAX_UPSTREAM_PROPOSALS_PER_MARKER, MAX_UPSTREAM_URL, Source, SourceChange,
+    Target, ThreadKind, WorkKind, WorkLogged, WorkRecord,
 };
 
 /// A feature as its records left it.
@@ -68,6 +69,9 @@ pub struct SpecCommit {
     pub covers: Vec<u32>,
     pub by: Key,
     pub at: u64,
+    /// The artifact id of the file at this commit, once ingest has stored it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
 }
 
 /// A thread entry. Its text stays in the record at `at`.
@@ -121,6 +125,9 @@ pub struct RulingProposal {
     /// The offset of the accept or reject.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_at: Option<u64>,
+    /// How an upstream proposal's comment differs now. The proposal keeps its text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_change: Option<SourceChange>,
 }
 
 /// Why an item is stale and the `rework` item that redoes it. The item is
@@ -415,7 +422,10 @@ impl State {
             agent,
             item,
             attempt,
-        } = src;
+        } = src
+        else {
+            return Err(Reject::ActorNotAllowed);
+        };
         if *agent != rec.by {
             return Err(Reject::ActorNotAllowed);
         }
@@ -429,9 +439,81 @@ impl State {
         }
     }
 
+    /// Whether an upstream proposal `src` may be added to feature `id`: it names
+    /// the feature's own source, repo and upstream issue, no earlier proposal
+    /// came from the same comment, and the feature's room for upstream
+    /// proposals is not used up. Agents' proposals are counted apart.
+    fn check_upstream(&self, id: &ItemId, src: &Source, f: &Feature) -> Result<(), Reject> {
+        let Source::Upstream {
+            source,
+            repo,
+            issue,
+            comment,
+            author,
+            url,
+            digest,
+            marked_by,
+        } = src
+        else {
+            return Err(Reject::ActorNotAllowed);
+        };
+        let target = self
+            .items
+            .get(id)
+            .and_then(|it| it.target.as_ref())
+            .ok_or(Reject::NotAFeature)?;
+        if *source != target.source
+            || *repo != target.repo
+            || f.upstream.as_deref() != Some(issue.as_str())
+        {
+            return Err(Reject::BadSpec);
+        }
+        if comment.is_empty() || author.is_empty() || url.is_empty() {
+            return Err(Reject::MissingField);
+        }
+        if comment.len() > MAX_UPSTREAM_NAME
+            || author.len() > MAX_UPSTREAM_NAME
+            || marked_by.len() > MAX_UPSTREAM_NAME
+            || url.len() > MAX_UPSTREAM_URL
+        {
+            return Err(Reject::TooLong);
+        }
+        // The page links it, so it must be a web link and nothing a browser runs.
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            return Err(Reject::BadSpec);
+        }
+        ArtifactId::parse(digest).map_err(|_| Reject::BadSpec)?;
+        let upstream = || {
+            f.proposals.iter().filter_map(|q| match &q.source {
+                Some(Source::Upstream {
+                    comment, marked_by, ..
+                }) => Some((q, comment, marked_by)),
+                _ => None,
+            })
+        };
+        // Any state: a rejected proposal is not made again by the next sync.
+        if upstream().any(|(_, c, _)| c == comment) {
+            return Err(Reject::Duplicate);
+        }
+        // The open count frees as proposals are decided; one writer's lifetime
+        // share does not, and does not touch another writer's.
+        if upstream().filter(|(_, _, m)| *m == marked_by).count()
+            >= MAX_UPSTREAM_PROPOSALS_PER_MARKER
+            || upstream()
+                .filter(|(q, _, _)| q.state == ProposalState::Open)
+                .count()
+                >= MAX_OPEN_UPSTREAM_PROPOSALS
+        {
+            return Err(Reject::LimitReached);
+        }
+        Ok(())
+    }
+
     /// Folds one feature record. Every refusal comes before the first change.
     pub(super) fn feature_step(&mut self, offset: u64, rec: &WorkLogged) -> Result<(), Reject> {
-        // An agent writes only a proposal or a finding, and ingest nothing yet.
+        // An agent writes only a proposal or a finding. Ingest, which writes as
+        // the tracker, writes only an upstream proposal and the two records
+        // about what it read. The per-kind checks below say who may write each.
         let by_agent = matches!(
             &rec.record,
             WorkRecord::RulingProposed { .. }
@@ -440,7 +522,22 @@ impl State {
                     ..
                 }
         );
-        if rec.actor != Actor::Person && !(rec.actor == Actor::Agent && by_agent) {
+        let by_ingest = matches!(
+            &rec.record,
+            WorkRecord::RulingProposed { .. }
+                | WorkRecord::SpecFetched { .. }
+                | WorkRecord::ProposalSourceChanged { .. }
+        );
+        let only_ingest = matches!(
+            &rec.record,
+            WorkRecord::SpecFetched { .. } | WorkRecord::ProposalSourceChanged { .. }
+        );
+        let allowed = match rec.actor {
+            Actor::Person => !only_ingest,
+            Actor::Agent => by_agent,
+            Actor::Tracker => by_ingest,
+        };
+        if !allowed {
             return Err(Reject::ActorNotAllowed);
         }
         if let WorkRecord::FeatureCreated {
@@ -587,6 +684,7 @@ impl State {
                     covers: covers.clone(),
                     by,
                     at: offset,
+                    digest: None,
                 });
                 // Past the cap the oldest commit leaves. What it covered stays
                 // covered, but only the rulings still current: a superseded one
@@ -792,9 +890,13 @@ impl State {
                 }
                 match (rec.actor, source) {
                     (Actor::Person, None) => {}
-                    (Actor::Agent, Some(src)) => {
+                    (Actor::Agent, Some(src @ Source::Agent { .. })) => {
                         self.check_source(id, rec, src)?;
-                        let agents = || f.proposals.iter().filter(|q| q.source.is_some());
+                        let agents = || {
+                            f.proposals
+                                .iter()
+                                .filter(|q| matches!(q.source, Some(Source::Agent { .. })))
+                        };
                         let mine = |q: &&RulingProposal| q.by == by;
                         let open = |q: &&RulingProposal| q.state == ProposalState::Open;
                         // The share is lifetime; the open counts free as proposals are decided.
@@ -804,6 +906,9 @@ impl State {
                         {
                             return Err(Reject::LimitReached);
                         }
+                    }
+                    (Actor::Tracker, Some(src @ Source::Upstream { .. })) => {
+                        self.check_upstream(id, src, f)?;
                     }
                     _ => return Err(Reject::ActorNotAllowed),
                 }
@@ -816,7 +921,50 @@ impl State {
                     source: source.clone(),
                     state: ProposalState::Open,
                     decided_at: None,
+                    source_change: None,
                 });
+            }
+            WorkRecord::SpecFetched { commit, digest, .. } => {
+                ArtifactId::parse(digest).map_err(|_| Reject::BadSpec)?;
+                let of = |c: &&SpecCommit| c.commit == *commit;
+                if !f.published.iter().any(|c| c.commit == *commit) {
+                    return Err(Reject::BadSpec);
+                }
+                // The first copy stands: a commit names one file's bytes.
+                if f.published
+                    .iter()
+                    .filter(of)
+                    .any(|c| c.digest.as_ref().is_some_and(|d| d != digest))
+                {
+                    return Err(Reject::Duplicate);
+                }
+                if f.published.iter().filter(of).all(|c| c.digest.is_some()) {
+                    return Err(Reject::NoChange);
+                }
+                for c in &mut self.feature_mut(id)?.published {
+                    if c.commit == *commit {
+                        c.digest = Some(digest.clone());
+                    }
+                }
+            }
+            WorkRecord::ProposalSourceChanged { p, change, .. } => {
+                let i = open_proposal(f, *p)?;
+                let prop = &f.proposals[i];
+                let Some(Source::Upstream { digest: first, .. }) = &prop.source else {
+                    return Err(Reject::NotAProposal);
+                };
+                // Back to the text it was read with is no change at all.
+                let next = match change {
+                    SourceChange::Edited { digest } => {
+                        ArtifactId::parse(digest).map_err(|_| Reject::BadSpec)?;
+                        (digest != first).then(|| change.clone())
+                    }
+                    SourceChange::Removed => Some(change.clone()),
+                };
+                if next == prop.source_change {
+                    return Err(Reject::NoChange);
+                }
+                self.feature_mut(id)?.proposals[i].source_change = next;
             }
             WorkRecord::ProposalAccepted { p, ruling, .. } => {
                 let i = open_proposal(f, *p)?;
