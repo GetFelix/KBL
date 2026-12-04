@@ -1892,6 +1892,9 @@ fn the_thirtieth_format_stamps_the_feature_records_and_folds_the_ruling_set() {
             (38, Reject::ActorNotAllowed),
             (42, Reject::ActorNotAllowed),
             (43, Reject::ActorNotAllowed),
+            (45, Reject::ActorNotAllowed),
+            (48, Reject::ActorNotAllowed),
+            (49, Reject::Duplicate),
         ]
     );
     let f1 = ItemId::new("f1").unwrap();
@@ -1943,6 +1946,16 @@ fn the_thirtieth_format_stamps_the_feature_records_and_folds_the_ruling_set() {
     assert!(p4.source_change.is_some() && p4.text.starts_with("Keep the cache"));
     assert!(f.published[2].digest.is_some() && f.published[0].digest.is_none());
     assert!(f.proposal(5).is_none() && f.ruling(6).is_none());
+    // Each commit queued a comment for the upstream issue. Only ingest's
+    // records settle one: the first is posted once, the second failed and a
+    // person put it back, and a person cannot post or ingest retry.
+    let wb = |n: u32| f.writebacks.iter().find(|w| w.ruling == n).unwrap();
+    assert!(matches!(
+        wb(1).state,
+        kbl_core::work_fold::WriteBackState::Posted { .. }
+    ));
+    assert_eq!(wb(2).state, kbl_core::work_fold::WriteBackState::Queued);
+    assert_eq!(wb(2).retries, 1);
     // The first publish opened a split, the last one asked for another, and
     // each ruling committed with the spec linked opened a spec update.
     let under = |work| {

@@ -107,6 +107,20 @@ pub(crate) struct UpFeature {
     pub(crate) unfetched: Vec<String>,
     #[serde(default)]
     pub(crate) proposals: Vec<UpProposal>,
+    /// Committed rulings whose comment on the upstream issue is still queued.
+    #[serde(default)]
+    pub(crate) writebacks: Vec<UpWriteBack>,
+}
+
+/// A committed ruling to tell the upstream issue about, as committed.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct UpWriteBack {
+    pub(crate) ruling: u32,
+    pub(crate) title: String,
+    pub(crate) text: String,
+    pub(crate) committer: String,
+    #[serde(default)]
+    pub(crate) supersedes: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

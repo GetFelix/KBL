@@ -8,7 +8,7 @@ use kbl_core::names::{ItemId, Key};
 use kbl_core::work::{
     Actor, CloseWhy, PrPhase, ReviewPass, ReviewSpec, Source, WorkKind, WorkRecord,
 };
-use kbl_core::work_fold::State;
+use kbl_core::work_fold::{State, WriteBackState};
 use serde_json::{Value, json};
 
 use super::{Error, TextRead, Tracker};
@@ -18,6 +18,8 @@ use std::collections::{BTreeSet, HashMap};
 /// Features one listing names, and spec commits it asks to copy for each.
 const MAX_LISTED_FEATURES: usize = 100;
 const MAX_UNFETCHED: usize = 3;
+/// Queued write-backs one feature shows in a listing.
+const MAX_LISTED_WRITEBACKS: usize = 5;
 
 /// What a worker asks the features listing for. Every field narrows or pages;
 /// none widens what its token and the team's closed sources allow.
@@ -46,7 +48,10 @@ fn allowed(record: &WorkRecord) -> bool {
         WorkRecord::RulingProposed { source, .. } => {
             matches!(source, Some(Source::Upstream { .. }))
         }
-        WorkRecord::SpecFetched { .. } | WorkRecord::ProposalSourceChanged { .. } => true,
+        WorkRecord::SpecFetched { .. }
+        | WorkRecord::ProposalSourceChanged { .. }
+        | WorkRecord::WritebackPosted { .. }
+        | WorkRecord::WritebackFailed { .. } => true,
         // A policy acceptance is the tracker's own write, never ingest's.
         WorkRecord::Accepted { admitted_by, .. } => admitted_by.is_none(),
         WorkRecord::IntakeTier { .. } => true,
@@ -118,7 +123,9 @@ fn source_ids(state: &kbl_core::work_fold::State, record: &WorkRecord) -> Vec<St
     // the repo the spec is read from.
     if let WorkRecord::RulingProposed { item, .. }
     | WorkRecord::SpecFetched { item, .. }
-    | WorkRecord::ProposalSourceChanged { item, .. } = record
+    | WorkRecord::ProposalSourceChanged { item, .. }
+    | WorkRecord::WritebackPosted { item, .. }
+    | WorkRecord::WritebackFailed { item, .. } = record
         && let Some(t) = state.items.get(item).and_then(|it| it.target.as_ref())
     {
         ids.push(format!("{}:{}", t.source, t.repo));
@@ -272,7 +279,10 @@ impl<B: Broker> Tracker<B> {
             return Err(refused("wrong_source"));
         }
         // Secret shapes in a comment are cut as in any proposal.
-        if matches!(record, WorkRecord::RulingProposed { .. }) {
+        if matches!(
+            record,
+            WorkRecord::RulingProposed { .. } | WorkRecord::WritebackFailed { .. }
+        ) {
             kbl_core::redact::redact_record(&mut record);
         }
         // The copy a `spec_fetched` names must be one ingest stored here.
@@ -314,6 +324,8 @@ impl<B: Broker> Tracker<B> {
                 WorkRecord::RulingProposed { .. }
                     | WorkRecord::SpecFetched { .. }
                     | WorkRecord::ProposalSourceChanged { .. }
+                    | WorkRecord::WritebackPosted { .. }
+                    | WorkRecord::WritebackFailed { .. }
             ) {
                 let item = record
                     .item()
@@ -757,11 +769,30 @@ impl<B: Broker> Tracker<B> {
                     _ => None,
                 })
                 .collect();
+            // The committed text is what ingest copies, verbatim; nothing else
+            // from a ruling is read. Oldest first, a few at a time.
+            let writebacks: Vec<Value> = f
+                .writebacks
+                .iter()
+                .filter(|w| w.state == WriteBackState::Queued)
+                .filter_map(|w| {
+                    let r = f.ruling(w.ruling)?;
+                    Some(json!({
+                        "ruling": r.n,
+                        "title": r.title,
+                        "text": r.text,
+                        "committer": r.by,
+                        "supersedes": r.supersedes,
+                    }))
+                })
+                .take(MAX_LISTED_WRITEBACKS)
+                .collect();
             out.push(json!({
                 "item": id,
                 "source": t.source,
                 "repo": t.repo,
                 "upstream": f.upstream,
+                "writebacks": writebacks,
                 "spec": spec,
                 "unfetched": unfetched,
                 "proposals": proposals,

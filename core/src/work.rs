@@ -217,6 +217,9 @@ pub const MAX_OPEN_UPSTREAM_PROPOSALS: usize = 10;
 pub const MAX_UPSTREAM_NAME: usize = 128;
 /// Longest upstream link on a proposal, in bytes.
 pub const MAX_UPSTREAM_URL: usize = 512;
+/// Times a person may retry one failed write-back, so a ruling that can never
+/// be posted does not loop through ingest for good.
+pub const MAX_WRITEBACK_RETRIES: u8 = 5;
 /// Longest reason on a rejected proposal or a feature closed or reopened, in bytes.
 pub const MAX_FEATURE_REASON: usize = 1024;
 /// The most items and the deepest tree a feature's budget may be raised to.
@@ -1605,6 +1608,25 @@ pub enum WorkRecord {
         p: u32,
         change: SourceChange,
     },
+    /// Ingest posted the comment that tells the feature's upstream issue about
+    /// committed ruling `ruling`, or found its own earlier one. `url` is the
+    /// comment's link. Written only by ingest. Format 30.
+    WritebackPosted {
+        item: ItemId,
+        ruling: u32,
+        url: String,
+    },
+    /// Ingest gave up posting the comment for `ruling`: the issue is gone or
+    /// locked, the credential cannot comment, or tries ran out. `why` is shown
+    /// to the owner. Written only by ingest. Format 30.
+    WritebackFailed {
+        item: ItemId,
+        ruling: u32,
+        why: String,
+    },
+    /// A person puts a failed write-back of `ruling` back in the queue.
+    /// Format 30.
+    WritebackRetried { item: ItemId, ruling: u32 },
     /// A person accepts proposal `p` as ruling number `ruling`. Written in one
     /// append with the `ruling_committed` that carries it. Format 30.
     ProposalAccepted { item: ItemId, p: u32, ruling: u32 },
@@ -1735,6 +1757,9 @@ impl WorkRecord {
             WorkRecord::RulingProposed { .. } => "ruling_proposed",
             WorkRecord::SpecFetched { .. } => "spec_fetched",
             WorkRecord::ProposalSourceChanged { .. } => "proposal_source_changed",
+            WorkRecord::WritebackPosted { .. } => "writeback_posted",
+            WorkRecord::WritebackFailed { .. } => "writeback_failed",
+            WorkRecord::WritebackRetried { .. } => "writeback_retried",
             WorkRecord::ProposalAccepted { .. } => "proposal_accepted",
             WorkRecord::ProposalRejected { .. } => "proposal_rejected",
             WorkRecord::FeatureClosed { .. } => "feature_closed",
@@ -1815,6 +1840,9 @@ impl WorkRecord {
             | WorkRecord::RulingProposed { item, .. }
             | WorkRecord::SpecFetched { item, .. }
             | WorkRecord::ProposalSourceChanged { item, .. }
+            | WorkRecord::WritebackPosted { item, .. }
+            | WorkRecord::WritebackFailed { item, .. }
+            | WorkRecord::WritebackRetried { item, .. }
             | WorkRecord::ProposalAccepted { item, .. }
             | WorkRecord::ProposalRejected { item, .. }
             | WorkRecord::FeatureClosed { item, .. }
@@ -1957,6 +1985,9 @@ impl WorkRecord {
             | WorkRecord::RulingProposed { .. }
             | WorkRecord::SpecFetched { .. }
             | WorkRecord::ProposalSourceChanged { .. }
+            | WorkRecord::WritebackPosted { .. }
+            | WorkRecord::WritebackFailed { .. }
+            | WorkRecord::WritebackRetried { .. }
             | WorkRecord::ProposalAccepted { .. }
             | WorkRecord::ProposalRejected { .. }
             | WorkRecord::FeatureClosed { .. }

@@ -271,6 +271,19 @@ pub(crate) fn mark(item: &str, kind: &str, key: &str) -> String {
     format!("<!-- kbl:{item}:{kind}:{key} -->")
 }
 
+/// What became of the comment that tells a feature's issue about a ruling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Decided {
+    /// Posted now, at this link.
+    Posted(String),
+    /// Our own comment with the mark was already there, at this link: an
+    /// earlier post landed and its answer was lost.
+    Found(String),
+    /// The source will never take it: the issue is gone or locked, the
+    /// credential may not comment, or the source cannot comment at all.
+    Refused(String),
+}
+
 #[derive(Debug)]
 pub(crate) enum SourceError {
     /// The system asked us to wait.
@@ -430,6 +443,24 @@ pub(crate) trait Source: Send + Sync {
     ) -> impl Future<Output = Result<Option<String>, SourceError>> + Send {
         let _ = (repo, path, commit, max);
         async { Ok(None) }
+    }
+
+    /// Posts `body` as one comment on a feature's upstream issue, unless a
+    /// comment of our own credential that ends with `mark` is already there.
+    /// The mark is the last line of `body`. A source that cannot comment
+    /// refuses.
+    fn post_decision(
+        &self,
+        issue: &IssueRef,
+        body: &str,
+        mark: &str,
+    ) -> impl Future<Output = Result<Decided, SourceError>> + Send {
+        let _ = (issue, body, mark);
+        async {
+            Ok(Decided::Refused(
+                "this source cannot comment on an issue".into(),
+            ))
+        }
     }
 
     /// Opens an issue in `repo` as our own credential and says which it is.

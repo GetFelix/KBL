@@ -338,9 +338,9 @@ Each session needs a token of its own; `kbl-tool agent add` makes one
 | `POST /v1/work/release` `{item, claim?, attempt?, reason, usage}` | agent | Writes `released`, then hands the delivery back. Answers with the record's `offset` |
 | `POST /v1/work/give_up` `{item, claim?, attempt?, reason, usage}` | agent | Writes `gave_up`, then hands the delivery back, or acks it when the item is out of tries. Answers with the record's `offset` |
 | `POST /v1/work/records` `{record}` | person | Appends a record a person may write, if the fold accepts it |
-| `POST /v1/ingest/records` `{record}` | ingest | Appends an upstream sync record (`imported`, `accepted`, `context`, `linked`, `unlinked` of an edge ingest made, `updated`, `left_scope`, `returned_to_scope`, `reopened`, a `triage` or `augment` `proposed`, a `closed` as completed or upstream, and for a feature an upstream `ruling_proposed`, a `spec_fetched` and a `proposal_source_changed`, never a ruling, an accept, a reject or a publish) as the tracker's role under ingest's name, if the fold accepts it. A `context` with the same text as the entry already holds, on an entry no agent wrote, logs nothing and answers `unchanged: true` with the entry's offset, so an ingest that lost its saved state and writes every open root's entries again does not grow the log |
+| `POST /v1/ingest/records` `{record}` | ingest | Appends an upstream sync record (`imported`, `accepted`, `context`, `linked`, `unlinked` of an edge ingest made, `updated`, `left_scope`, `returned_to_scope`, `reopened`, a `triage` or `augment` `proposed`, a `closed` as completed or upstream, and for a feature an upstream `ruling_proposed`, a `spec_fetched`, a `proposal_source_changed` and the outcome of a ruling's comment as `writeback_posted` or `writeback_failed`, never a ruling, an accept, a reject or a publish) as the tracker's role under ingest's name, if the fold accepts it. A `context` with the same text as the entry already holds, on an entry no agent wrote, logs nothing and answers `unchanged: true` with the entry's offset, so an ingest that lost its saved state and writes every open root's entries again does not grow the log |
 | `GET /v1/ingest/roots` | ingest | Every imported root: item, source, upstream id, stage, whether it is closed, whether upstream sync (not a person) closed it (and whether that close was a merge) or last reopened it, whether upstream sync took it out of scope (`left_scope_by_sync`), whether it has children, whether an agent holds it, its pull request, when it was first claimed, its pull request status, and whether its current open request has a merge recommendation, green checks, and no open review fixes (`merge_ready`) |
-| `GET /v1/ingest/features` | ingest | The open [features](design/feature-spaces.md#upstream) of the worker's source (every source for a token tied to none): item, repo, upstream issue, the spec link, the published commits that still have no stored copy (at most 3, newest first) and the proposals already made from upstream comments with the digest of each comment as first read. A feature whose repo, or whose spec's repo, the team closed is left out, and so is a closed feature. At most 100 |
+| `GET /v1/ingest/features` | ingest | The open [features](design/feature-spaces.md#upstream) of the worker's source (every source for a token tied to none): item, repo, upstream issue, the spec link, the published commits that still have no stored copy (at most 3, newest first) and the proposals already made from upstream comments with the digest of each comment as first read, and the committed rulings whose comment on the issue is still queued (at most 5, with the committed title and text, the committer and the ruling it supersedes). A feature whose repo, or whose spec's repo, the team closed is left out, and so is a closed feature. At most 100 |
 | `POST /v1/ingest/specs` `{text}` | ingest | Stores a spec copy, at most 256 KiB, under the hash of its bytes and answers `{digest}`. The same bytes store once. It stores only while an open feature has a published commit still waiting for a copy; otherwise it answers `not_wanted`. A `spec_fetched` record may name only a digest stored here |
 | `GET`, `PUT /v1/ingest/state/{source}` | ingest | Ingest's saved state (cursor and bookkeeping), kept in the `work.tracker` cache. A `PUT` names the version it read and is refused with `stale_state` if another save came first |
 | `GET`, `PUT /v1/ingest/backoff/{pool}` | ingest | A budget pool's shared backoff, kept in the org's cache. `PUT {"wait_s": 120}` holds every worker of the pool off for that long (the later time wins, at most an hour); both answer `{"remaining_ms"}`. Refused with 403 unless one of the caller's team's connections spends the pool |
@@ -568,7 +568,7 @@ the team's token file with no grant is `org_admin` when the tracker runs without
 | Call | Records | Who |
 |---|---|---|
 | `POST /v1/work/features` `{title, repo, source?, owner?, upstream?, items?, max_depth?}` | `feature_created`. Answers with the new `item`. `source` defaults to `github`, `owner` to the caller and must be in the team, and the budget to 60 items and depth 4, at most 200 and 6 | Triager or above |
-| `POST /v1/work/features/get` `{feature}` | None. The page's data: `title`, `owner`, `spec`, `published`, `thread` (each entry with its `text`), every ruling in `rulings`, the ruling set's numbers in `current`, `proposals`, `version`, `built` (the commit panel's list, see below), `closed` and the `light`. A published commit carries `digest` once ingest has stored a copy of its file, and an upstream proposal carries `source_change` when its comment was edited or deleted | Any person of the team |
+| `POST /v1/work/features/get` `{feature}` | None. The page's data: `title`, `owner`, `spec`, `published`, `thread` (each entry with its `text`), every ruling in `rulings`, the ruling set's numbers in `current`, `proposals`, `version`, `built` (the commit panel's list, see below), `closed` and the `light`. A published commit carries `digest` once ingest has stored a copy of its file, and an upstream proposal carries `source_change` when its comment was edited or deleted, and `writebacks` lists each committed ruling's comment on the upstream issue as queued, posted (with its link) or failed (with the reason) | Any person of the team |
 | `POST /v1/work/features/owner` `{feature, owner}` | `feature_owner_set` | Team admin or above |
 | `POST /v1/work/features/spec/link` `{feature, repo, path}` | `spec_linked` | A decider |
 | `POST /v1/work/features/spec/publish` `{feature, commit, covers?, resplit?}` | `spec_published`: the spec is ready to build at `commit` (40 lowercase hex digits), and `covers` lists the ruling numbers it writes in (at most 40, each a ruling the feature has). The first commit after a link opens a `split` item; `resplit: true` opens another for a later commit. The answer carries `split`, the new item, or `split_refused: "over_budget"` when the budget could not pay for it. The publish still lands | A decider |
@@ -582,6 +582,7 @@ the team's token file with no grant is `org_admin` when the tracker runs without
 | `POST /v1/work/features/stale` `{feature, items, why}` | `item_marked_stale`. Marks built items stale by hand | A decider |
 | `POST /v1/work/features/budget` `{feature, items?, max_depth?}` | `feature_budget_raised`. `items` is the tree's total, as at creation, and `max_depth` the depth; either may be left as it is. Answers with the totals now | The owner, or team admin and above |
 | `POST /v1/work/features/close`, `.../reopen` `{feature, reason}` | `feature_closed`, `feature_reopened` | The owner, or team admin and above |
+| `POST /v1/work/features/rulings/writeback/retry` `{feature, ruling}` | `writeback_retried`. Puts a failed [write-back comment](#running-the-ingest-worker) back in ingest's queue; at most 5 times for a ruling | The owner, or team admin and above |
 
 An agent holding an item under a feature may propose a ruling and leave findings. Both are written by the agent routes
 and bound to what the agent holds: the proposal's `source` names the agent from the token, the item and the attempt,
@@ -1224,16 +1225,32 @@ undone the same way, unless the close was the merge of the item's pull request
 (`closed_by_merge`). An imported root is saved as tracked only after its context
 and admission are written, so a poll that fails partway resumes them.
 
-Feature spaces add two reads to each poll, for the open features whose repo a rule names
-([Feature spaces](#feature-spaces)): the spec file at each published commit that has no copy yet, and the comments of
-the feature's upstream issue. Both are reads, so the credential needs nothing new beyond reading contents and
-collaborator permissions on the repo, and a source that cannot read them (Jira, Azure DevOps, GitLab) proposes and
-copies nothing. The marker on GitHub is the `rocket` reaction, added by an account with `admin` or `write` access; a
+Feature spaces add two reads and one write to each poll, for the open features whose repo a rule names
+([Feature spaces](#feature-spaces)): the spec file at each published commit that has no copy yet, the comments of
+the feature's upstream issue, and one comment on that issue for each committed ruling. The reads need contents and
+collaborator permissions on the repo. The write needs issues: write on it, which is a new requirement of its own
+and not covered by `open_prerequisites`; without it the comment is refused and shows as a failed write-back on the
+feature (below). A source that cannot read them (Jira, Azure DevOps, GitLab) proposes and copies nothing, and one that
+cannot comment records its write-backs as failed. The marker on GitHub is the `rocket` reaction, added by an account with `admin` or `write` access; a
 reaction from anyone else counts for nothing. What it already did is read back from the
 feature, so a lost state or a second worker repeats nothing. Ingest reads at most 50 features a poll and keeps only the
 last one it read, so the next poll goes on after it and wraps: with more than 50 open features each is read within
 ceil(n / 50) polls. Comments already proposed cost no request, a login's access is asked once a poll, and a thread
 reads at most 500 unproposed rocketed comments and keeps 20 confirmed ones.
+
+The write-back for a ruling is queued by the fold when the ruling is committed, on a feature that has an upstream
+issue. Ingest posts one comment on that issue, "Decision committed by *person*: D4", with the committed title and
+text copied inside a code fence, the feature id and a hidden mark naming the feature and ruling as its last line.
+Before it posts, ingest lists the issue's comments and looks for one of its own logins that ends with the mark, so a
+post whose answer was lost, a crash between the post and its record, a restart and a second worker all find the
+comment and record it instead of posting again. Then `writeback_posted` records its link and the queue entry is done.
+A superseding ruling gets its own comment, which says what it supersedes; earlier comments are never edited or
+deleted. A poll posts at most 3 comments for a feature, 5 in a repo and 20 in all. A refusal (the issue is gone or
+locked, the credential may not comment, or the source cannot comment) is recorded as `writeback_failed` at once, any
+other error is retried after 2, 4 and 8 polls and then recorded failed, and a rate limit or a closed fence does not
+count as a try. A failed write-back stays on the feature with its reason, leaves the queue and does not touch the
+light; the feature's owner or an admin puts it back with `POST /v1/work/features/rulings/writeback/retry`, up to 5
+times for a ruling. Our own comment is never proposed back.
 
 Ingest's saved state keeps an entry for each open issue, each transferred
 issue, and each closed issue still waiting on its pull request. An issue that is closed

@@ -19,8 +19,8 @@ use kbl_core::work::{
 };
 
 use crate::source::{
-    Changes, Closed, Comment, Cursor, Failure, Fetched, Issue, IssueRef, Links, MainRun, Marked,
-    PullRequest, Release, Releases, Source, SourceError, Thread, WriteBack,
+    Changes, Closed, Comment, Cursor, Decided, Failure, Fetched, Issue, IssueRef, Links, MainRun,
+    Marked, PullRequest, Release, Releases, Source, SourceError, Thread, WriteBack,
 };
 use crate::sync::tail;
 
@@ -948,6 +948,65 @@ impl<T: Transport> Source for Github<T> {
             return Err(anyhow!("could not comment on {pr}: {}", out.status).into());
         }
         Ok(())
+    }
+
+    async fn post_decision(
+        &self,
+        issue: &IssueRef,
+        body: &str,
+        mark: &str,
+    ) -> Result<Decided, SourceError> {
+        // A post cut short may have landed, so look for our own comment with
+        // the mark first. Only our login counts, so nobody else's text can
+        // pass for it, and a mark is the last line, so quoting one inside a
+        // ruling's text cannot either.
+        let list = format!(
+            "{}/repos/{}/issues/{}/comments?per_page=100",
+            self.api, issue.repo, issue.number
+        );
+        let listing = self
+            .pages(list, &BTreeMap::new(), &mut BTreeMap::new())
+            .await?;
+        if let Some(code) = listing.denied {
+            return Ok(Decided::Refused(format!(
+                "GitHub answered {code} when the comments were read"
+            )));
+        }
+        for raw in &listing.items {
+            let Ok(c) = parse_comment(&issue.repo, raw) else {
+                continue;
+            };
+            if c.body.trim_end().ends_with(mark)
+                && self.own.iter().any(|o| o.eq_ignore_ascii_case(&c.author))
+            {
+                let url = raw["html_url"].as_str().unwrap_or_default();
+                return Ok(Decided::Found(url.to_owned()));
+            }
+        }
+        // A listing cut at the page limit may hide the comment. Better not to
+        // post than to post twice.
+        if listing.items.len() >= MAX_PAGES * 100 {
+            return Err(anyhow!(
+                "the comments of {issue} are too many to check for an earlier post"
+            )
+            .into());
+        }
+        let post = format!(
+            "{}/repos/{}/issues/{}/comments",
+            self.api, issue.repo, issue.number
+        );
+        let out = self.call(Req::post(post, json!({ "body": body }))).await?;
+        match out.status {
+            201 => {
+                let url = out.body["html_url"].as_str().unwrap_or_default();
+                Ok(Decided::Posted(url.to_owned()))
+            }
+            403 | 404 | 410 | 422 => Ok(Decided::Refused(format!(
+                "GitHub answered {} when {issue} was commented on",
+                out.status
+            ))),
+            s => Err(anyhow!("GitHub answered {s} when {issue} was commented on").into()),
+        }
     }
 
     async fn releases(&self, repo: &str, since_ms: u64) -> Result<Releases, SourceError> {

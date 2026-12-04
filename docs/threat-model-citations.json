@@ -1127,5 +1127,22 @@
   ".filter(|f| f.source == self.source.name() && self.settings.repos.contains(&f.repo))",
   "after: p.state.features_after.as_deref(),",
   ".min(NEW_PER_REPO.saturating_sub(per_repo.get(&f.repo).copied().unwrap_or(0)));"
+ ],
+ "ingest/src/sync/features.rs#post_decisions": [
+  "if issue.repo != f.repo {",
+  "if tried >= room {"
+ ],
+ "ingest/src/sync/features.rs#decision_comment": [
+  "let fence = \"`\".repeat((longest + 1).max(3));"
+ ],
+ "ingest/src/sync/features.rs#propose_from_comments": [
+  "|| self.own.contains(&c.author.to_ascii_lowercase())"
+ ],
+ "ingest/src/github.rs#post_decision": [
+  "if c.body.trim_end().ends_with(mark)",
+  "if listing.items.len() >= MAX_PAGES * 100 {"
+ ],
+ "ingest/src/lease.rs#post_decision": [
+  "self.lessee.check(Some(&issue.repo))?;"
  ]
 }

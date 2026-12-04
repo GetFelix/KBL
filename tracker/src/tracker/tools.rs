@@ -1438,6 +1438,12 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
             bounded("commit", commit, kbl_core::work::MAX_COMMIT)?;
             bounded("digest", digest, kbl_core::work::MAX_UPSTREAM_NAME)
         }
+        WorkRecord::WritebackPosted { url, .. } => {
+            bounded("url", url, kbl_core::work::MAX_UPSTREAM_URL)
+        }
+        WorkRecord::WritebackFailed { why, .. } => {
+            bounded("why", why, kbl_core::work::MAX_FEATURE_REASON)
+        }
         WorkRecord::ProposalSourceChanged {
             change: kbl_core::work::SourceChange::Edited { digest },
             ..

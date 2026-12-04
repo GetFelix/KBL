@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::github::{Req, Res, Transport};
 use crate::tracker_api::{
     Appended, FeatureQuery, Flake, Listed, Prerequisite, Root, Saved, Tracker, UpFeature,
-    UpProposal, UpSpec,
+    UpProposal, UpSpec, UpWriteBack,
 };
 
 /// The Fake tracker's clock at offset zero: 2027-01-15T08:00:00Z.
@@ -546,6 +546,22 @@ impl Tracker for Fake {
                             }),
                             _ => None,
                         })
+                        .collect(),
+                    writebacks: f
+                        .writebacks
+                        .iter()
+                        .filter(|w| w.state == kbl_core::work_fold::WriteBackState::Queued)
+                        .filter_map(|w| {
+                            let r = f.ruling(w.ruling)?;
+                            Some(UpWriteBack {
+                                ruling: r.n,
+                                title: r.title.clone(),
+                                text: r.text.clone(),
+                                committer: r.by.to_string(),
+                                supersedes: r.supersedes,
+                            })
+                        })
+                        .take(5)
                         .collect(),
                 })
             })

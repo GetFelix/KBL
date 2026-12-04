@@ -71,6 +71,8 @@ that does not know the format refuses to start on the log, as for every other fo
 | `ruling_proposed` | `p`, `title`, `text`, and `source` (see below) for an agent's or an upstream proposal. The proposer is the record's `by`; a person's proposal has no `source` | An agent holding an item under the feature, a person, or ingest |
 | `spec_fetched` | `commit`, `digest` (an artifact id of the file's bytes) | Ingest only |
 | `proposal_source_changed` | `p`, `change`: `edited` with the new body's `digest`, or `removed` | Ingest only |
+| `writeback_posted`, `writeback_failed` | `ruling`, and `url` of the comment (at most 512 bytes) or `why` (at most 1 KiB). The queue entry itself is made by the fold when the ruling is committed | Ingest only |
+| `writeback_retried` | `ruling`. Only a failed write-back, at most 5 times | Owner or admin |
 | `proposal_accepted` | `p`, `ruling` (the number the commit took) | Owner or decider |
 | `proposal_rejected` | `p`, `reason` (at most 1 KiB) | Owner or decider |
 | `feature_closed`, `feature_reopened` | `reason` | Owner or admin |
@@ -107,8 +109,9 @@ Each route runs the permission check before the append, so a refused call writes
 | `POST /v1/work/features/proposals/accept` `{feature, proposal, expected_version, text?}` | `proposal_accepted`, then `ruling_committed` | Owner, decider |
 | `POST /v1/work/features/proposals/reject` `{feature, proposal, reason}` | `proposal_rejected` | Owner, decider |
 | `POST /v1/work/features/close`, `.../reopen` `{feature, reason}` | `feature_closed`, `feature_reopened` | Owner, admin |
+| `POST /v1/work/features/rulings/writeback/retry` `{feature, ruling}` | `writeback_retried` | Owner, admin |
 | `POST /v1/work/features/get` `{feature}` | None. Reads the page's data: spec, thread, ruling set, proposals, light | Viewer or above |
-| `POST /v1/ingest/records` | `ruling_proposed` with an upstream source, `spec_fetched`, `proposal_source_changed` | Ingest token. It may write these three kinds and no other feature record. `GET /v1/ingest/features` and `POST /v1/ingest/specs` are its reads and its copy store |
+| `POST /v1/ingest/records` | `ruling_proposed` with an upstream source, `spec_fetched`, `proposal_source_changed`, `writeback_posted`, `writeback_failed` | Ingest token. It may write these five kinds and no other feature record. `GET /v1/ingest/features` and `POST /v1/ingest/specs` are its reads and its copy store |
 
 Accept is one conditional append of two records, `proposal_accepted` then `ruling_committed`, folded together before
 either is written. Felix may keep only the first after an answer is lost on a `Quorum` stream. The tracker then writes
@@ -278,8 +281,9 @@ never written into the spec cannot go unnoticed.
   comment's last edit, so an edit asks the writer to rocket again. A source that does label comments
   can use a label later, and one with no marker (Jira, Azure DevOps, GitLab) proposes nothing. Only the issue named at
   creation is read: a record to add more issues is not built.
-- **What ingest may write.** An upstream proposal, `spec_fetched` and `proposal_source_changed`, as the tracker's
-  actor. The fold takes those three kinds from that actor only and refuses an upstream source from anyone else, so
+- **What ingest may write.** An upstream proposal, `spec_fetched`, `proposal_source_changed`, `writeback_posted` and
+  `writeback_failed`, as the tracker's actor. The fold takes the last four from that actor only and refuses an
+  upstream source from anyone else, so
   neither ingest nor a crafted record through a person route commits, accepts, rejects, supersedes, publishes or
   closes anything, or passes itself off as a person's or an agent's proposal.
 - **Identity and bounds.** A proposal is numbered by the tracker. Nothing upstream picks an id: the comment's id is
@@ -296,12 +300,27 @@ never written into the spec cannot go unnoticed.
   a deleted comment shows "source removed". After a decision, edits change nothing and are not even sent.
 - **Proposer and author are different people.** The proposal shows the comment's author and the account that added the
   marker. The ruling's `committer` is always the decider who clicked.
-- **Write back.** After the commit, the tracker queues a write-back and ingest posts one comment on the upstream issue:
-  "Decision committed by X: D4 ...title", with a link to the feature page. It is tied to the ruling number, so a retry
-  or a second ingest worker posts it once. The comment is written under ingest's own login, which ingest already
-  skips when reading, so it does not come back as a proposal. This is a second write to GitHub beside the draft
+- **Write back.** The fold queues a write-back with the commit itself, for every ruling on a feature that has an
+  upstream issue, so a commit cannot lack one and no separate record can be forged or lost. Ingest posts one comment on
+  that issue: "Decision committed by X: D4", then the committed title and text, copied as they were committed inside
+  a code fence, and the feature id. Control and direction characters are dropped and an `@`, a `#` before a digit and
+  an HTML comment opener are broken with an invisible space as well, so the text cannot ping anyone, close or link an
+  issue or inject markup. The last line is a hidden mark naming the feature and ruling, which is the idempotency tag:
+  before posting, ingest lists the issue's comments and looks for its own comment ending with the mark, so a lost
+  answer, a crash before the record, a restart and a second worker find the comment and record it instead of posting
+  again. `writeback_posted` takes the link once. The comment is written under ingest's own login, which ingest
+  already skips when reading, so it does not come back as a proposal. It goes only to the issue named at creation,
+  in the feature's own repo, through the source's own grant. This is a second write to GitHub beside the draft
   pull request ([Where work comes from](../work-tracker.md#where-work-comes-from-and-its-bounds)), so the credential
-  needs issues: write on the repo. A source with no write permission skips the comment and the ruling stands.
+  needs issues: write on the repo.
+- **When it fails.** A refusal (the issue is gone or locked, the credential may not comment, the source cannot
+  comment) ends in `writeback_failed` with the reason at once, and any other error after 4 tries with 2, 4 and 8
+  polls between them. The ruling stands, the light never reads write-backs, and a failed one leaves the queue. The
+  page shows it to the owner, who puts it back with `writeback_retried` once the cause is fixed, at most 5 times for
+  a ruling. A poll posts at most 3 comments for a feature, 5 in a repo and 20 in all.
+- **A superseding ruling** is a ruling like any other: it gets its own comment, which says "D5 (supersedes D3)".
+  Earlier comments are never edited or deleted. The link to the feature page is left out until the page exists,
+  and the comment names the feature id.
 - **`/decide` later.** A command in an upstream comment from an account KBL maps to a decider could create the
   proposal and, once the button is proven, the commit. What it needs first: a recorded mapping from an upstream login to
   a person, made with the person proof the [Sources design](sources.md) already specifies, so a login that was only
@@ -355,7 +374,7 @@ the tracker:
 | Claims | The same ready streams and one consumer group. `split`, `spec_update` and `rework` items are ordinary ready items |
 | The version in a claim | An offset on `work.events`, the same kind of number as a rules version |
 | Committing under a race | The record's own `expected_version` against the fold, plus the tracker being the sole writer: see below |
-| Write-back | A record on `work.events`, then a call by ingest. The comment carries the ruling number as its idempotency tag |
+| Write-back | Queued by the fold with the commit, settled by a record on `work.events` after a call by ingest. The comment's last line is a hidden mark with the feature and ruling number, its idempotency tag |
 
 The tracker folds every feature's records together with everything else, so a ruling and the claim that carries it
 are in one order: a claim after a commit always sees the commit, because the claim's reply is built from the fold the
@@ -474,7 +493,7 @@ fails without one. The analysis is here first.
 | `spec_published` | A commit id, `covers` | Make a spec look current when it is not, or cover rulings that were never written in | Person only. The commit must be 40 hex. The tracker does not read the file, so `covers` is a person's statement, and it is shown with who made it. Ingest's stored copy shows the bytes the commit held, so a reviewer can check |
 | Thread entries | Text, `reply_to` | Social pressure, markdown or links that mislead, content hiding a ruling | Text is 4 KiB, redacted, and shown as plain text, not rendered as HTML. Nothing in a thread changes a ruling or the light, except a `question` that holds it red until a decider resolves it |
 | Agent `finding` entries | Text | Hold a feature red with a fake open question | Agents write `finding`, never `question`. Findings do not affect the light |
-| Write-back comment | The ruling title | Post attacker-chosen text under the project's login | The comment is built from the ruling number, the committer's name and the title as committed. A title is at most 120 bytes and redacted, and the comment is posted once per ruling |
+| Write-back comment | The ruling's title and text, and the feature's upstream issue | Post attacker-chosen text, pings or closing keywords under the project's login, or post into another repo's issue | The comment copies the committed title and text inside a code fence and neutralizes mentions, references and HTML. It names the issue the feature was created with, in the feature's own repo, and is posted once per ruling (hidden mark, looked up before posting). A person who can create a feature can choose which issue of the repo it names, so the target is bounded by the repo and not by who may comment there |
 | `affects` on a commit | Item ids | Spawn rework for items the ruling does not touch, spending the budget and turning the light red | Owner or decider only, as the commit. Items must be claimed, in the feature and not already stale (`bad_affects` otherwise). At most 100, and each rework draws from the feature's budget, which is capped |
 | `item_marked_stale` | Item ids, `why` | Block a feature by marking work stale | Owner or decider only. The items must be in the feature and claimed |
 | Raising a feature's budget | Items, depth | Remove the bound on work an agent can spawn | Owner or admin only, never above the ceiling. The ceiling is set by an org admin in the tracker's settings |

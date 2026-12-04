@@ -12,8 +12,8 @@ use kbl_core::work::{MAX_RULING_TEXT, MAX_RULING_TITLE, MAX_SPEC_BYTES, Source, 
 use super::Ingest;
 use super::Poll;
 use crate::github::cut_bytes;
-use crate::source::{Comment, IssueRef, Source as Upstream, SourceError, Thread};
-use crate::tracker_api::{Appended, FeatureQuery, Tracker, UpFeature};
+use crate::source::{Comment, Decided, IssueRef, Source as Upstream, SourceError, Thread};
+use crate::tracker_api::{Appended, FeatureQuery, Tracker, UpFeature, UpWriteBack};
 
 /// Features read in one poll. The tracker pages them from where the last poll
 /// stopped and wraps, so every open feature is read within ceil(n / this) polls.
@@ -24,6 +24,18 @@ pub(super) const NEW_PER_FEATURE: usize = 5;
 pub(super) const NEW_PER_REPO: usize = 20;
 /// New proposals a poll makes in all.
 const NEW_PER_POLL: usize = 100;
+/// Ruling comments one feature gets in one poll.
+const WRITEBACKS_PER_FEATURE: usize = 3;
+/// Ruling comments one repo gets in one poll, so one busy repo cannot spend
+/// the request budget the others need.
+const WRITEBACKS_PER_REPO: usize = 5;
+/// Ruling comments a poll posts in all.
+const WRITEBACKS_PER_POLL: usize = 20;
+/// Failed tries at one comment before it is recorded as failed. Each wait is
+/// twice as long in polls as the last.
+const MAX_DECISION_TRIES: u8 = 4;
+/// The most a ruling comment's text may be, in bytes, before the note.
+const DECISION_TEXT_CUT: usize = MAX_RULING_TEXT;
 /// A comment longer than this is cut. The record limit is 2048 bytes and the
 /// tracker cuts secret shapes after, which can only shorten the text.
 pub(super) const TEXT_CUT: usize = MAX_RULING_TEXT - 128;
@@ -48,6 +60,8 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             }
         };
         let mut made = 0;
+        let mut posted = 0;
+        let mut posted_repo: std::collections::HashMap<String, usize> = Default::default();
         let mut per_repo: std::collections::HashMap<String, usize> = Default::default();
         // The tracker filters too; this keeps a grant the worker lacks out
         // even if an older tracker listed it.
@@ -57,13 +71,31 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             .filter(|f| f.source == self.source.name() && self.settings.repos.contains(&f.repo))
             .take(MAX_FEATURES_PER_POLL);
         for f in ours {
-            for step in [Step::Spec, Step::Proposals] {
+            for step in [Step::Spec, Step::Proposals, Step::Decisions] {
                 let room = NEW_PER_POLL
                     .saturating_sub(made)
                     .min(NEW_PER_REPO.saturating_sub(per_repo.get(&f.repo).copied().unwrap_or(0)));
+                let post_room = WRITEBACKS_PER_POLL.saturating_sub(posted).min(
+                    WRITEBACKS_PER_REPO
+                        .saturating_sub(posted_repo.get(&f.repo).copied().unwrap_or(0)),
+                );
+                if matches!(step, Step::Decisions) {
+                    let spent = self.post_decisions(p, &f, post_room).await;
+                    match spent {
+                        Ok((n, stop)) => {
+                            posted += n;
+                            *posted_repo.entry(f.repo.clone()).or_default() += n;
+                            if let Some(e) = stop {
+                                return Err(e);
+                            }
+                        }
+                        Err(e) => eprintln!("kbl-ingest: feature {}: {e}", f.item),
+                    }
+                    continue;
+                }
                 let done = match step {
                     Step::Spec => self.copy_specs(&f).await.map(|()| 0),
-                    Step::Proposals => self.propose_from_comments(&f, room).await,
+                    _ => self.propose_from_comments(&f, room).await,
                 };
                 match done {
                     Ok(n) => {
@@ -166,6 +198,83 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
         Ok(made)
     }
 
+    /// Tells the feature's issue about each queued ruling, at most `room`
+    /// comments. Each is posted once: the comment ends with a mark naming the
+    /// feature and ruling, the source looks for it before it posts, and the
+    /// tracker takes the posted record once. Returns the tries made and a
+    /// rate limit or closed fence that must end the poll.
+    async fn post_decisions(
+        &self,
+        p: &mut Poll,
+        f: &UpFeature,
+        room: usize,
+    ) -> Result<(usize, Option<SourceError>), SourceError> {
+        let Some(issue) = f.upstream.as_deref().and_then(IssueRef::parse) else {
+            return Ok((0, None));
+        };
+        // Only the issue named at creation, in the feature's own repo, which
+        // the grant already covers. A feature naming another repo's issue is
+        // not posted to.
+        if issue.repo != f.repo {
+            return Ok((0, None));
+        }
+        let mut tried = 0;
+        for w in f.writebacks.iter().take(WRITEBACKS_PER_FEATURE) {
+            if tried >= room {
+                break;
+            }
+            let key = format!("{}/{}", f.item, w.ruling);
+            let tries = p.state.decisions.entry(key.clone()).or_default();
+            if tries.wait > 0 {
+                tries.wait -= 1;
+                continue;
+            }
+            tried += 1;
+            let mark = crate::source::mark(f.item.as_str(), "decision", &w.ruling.to_string());
+            let body = decision_comment(f, w, &mark);
+            let outcome = self.source.post_decision(&issue, &body, &mark).await;
+            let record = match outcome {
+                Ok(Decided::Posted(url) | Decided::Found(url)) => {
+                    Some(WorkRecord::WritebackPosted {
+                        item: f.item.clone(),
+                        ruling: w.ruling,
+                        url,
+                    })
+                }
+                Ok(Decided::Refused(why)) => Some(failed(f, w, &why)),
+                // The wait applies to the whole poll; an unknown outcome is
+                // not a failed try, and the next poll looks for the mark.
+                Err(e @ SourceError::RateLimited { .. }) => return Ok((tried, Some(e))),
+                Err(e) if crate::lease::is_fenced(&e) => return Ok((tried, Some(e))),
+                Err(e) => {
+                    eprintln!(
+                        "kbl-ingest: feature {}: comment on D{}: {e}",
+                        f.item, w.ruling
+                    );
+                    let t = p.state.decisions.entry(key.clone()).or_default();
+                    t.tries += 1;
+                    if t.tries >= MAX_DECISION_TRIES {
+                        Some(failed(
+                            f,
+                            w,
+                            &format!("gave up after {} tries: {e}", t.tries),
+                        ))
+                    } else {
+                        t.wait = 1 << t.tries;
+                        None
+                    }
+                }
+            };
+            if let Some(record) = record {
+                // A refusal here is the fold's: another worker's posted record
+                // got there first, or the feature closed. Nothing more to do.
+                self.send(&record).await?;
+                p.state.decisions.remove(&key);
+            }
+        }
+        Ok((tried, None))
+    }
+
     /// Records, once per change, that a proposal's comment was edited or deleted.
     async fn note_changes(&self, f: &UpFeature, thread: &Thread) -> Result<(), SourceError> {
         for q in f.proposals.iter().filter(|q| q.open) {
@@ -214,6 +323,69 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
 enum Step {
     Spec,
     Proposals,
+    Decisions,
+}
+
+fn failed(f: &UpFeature, w: &UpWriteBack, why: &str) -> WorkRecord {
+    WorkRecord::WritebackFailed {
+        item: f.item.clone(),
+        ruling: w.ruling,
+        why: cut_bytes(why, 512),
+    }
+}
+
+/// The comment for a committed ruling. The title and text are copied as
+/// committed, inside a code fence longer than any run of backticks in them,
+/// so nothing in them renders as markup, links, a mention or a reference. A
+/// control or direction character is dropped, and an `@`, a `#` before a
+/// digit and an HTML comment opener are broken with an invisible space as
+/// well, for a reader that ignores the fence. The mark is the last line.
+fn decision_comment(f: &UpFeature, w: &UpWriteBack, mark: &str) -> String {
+    let supersedes = w
+        .supersedes
+        .map(|n| format!(" (supersedes D{n})"))
+        .unwrap_or_default();
+    let title = neutral(&w.title);
+    let text = neutral(&cut_bytes(&w.text, DECISION_TEXT_CUT));
+    let longest = [&title, &text]
+        .iter()
+        .flat_map(|s| s.split(|c| c != '`').map(str::len))
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat((longest + 1).max(3));
+    format!(
+        "Decision committed by {}: D{}{supersedes}\n\n{fence}text\n{title}\n\n{text}\n{fence}\n\nFeature `{}`\n\n{mark}",
+        w.committer, w.ruling, f.item
+    )
+}
+
+fn neutral(s: &str) -> String {
+    const ZW: char = '\u{200b}';
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\n' | '\t' => out.push(c),
+            // Control, zero-width and direction characters.
+            c if c.is_control()
+                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}') =>
+                {}
+            '@' => {
+                out.push(c);
+                out.push(ZW);
+            }
+            '#' if chars.peek().is_some_and(char::is_ascii_digit) => {
+                out.push(c);
+                out.push(ZW);
+            }
+            '<' if chars.peek() == Some(&'!') => {
+                out.push(c);
+                out.push(ZW);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 enum Sent {

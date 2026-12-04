@@ -45,7 +45,7 @@ mod tests;
 
 pub use feature::{
     Feature, FeatureClosure, FeatureLight, Light, ProposalState, Ruling, RulingProposal,
-    SpecCommit, SpecLink, Stale, ThreadNote,
+    SpecCommit, SpecLink, Stale, ThreadNote, WriteBack, WriteBackState,
 };
 pub use human_wait::{HumanWaitStats, KindStats, QueueEntry, WaitKind};
 pub use trust::{MIN_SAMPLE, TrustStats};
@@ -4536,6 +4536,9 @@ impl State {
             | WorkRecord::RulingProposed { .. }
             | WorkRecord::SpecFetched { .. }
             | WorkRecord::ProposalSourceChanged { .. }
+            | WorkRecord::WritebackPosted { .. }
+            | WorkRecord::WritebackFailed { .. }
+            | WorkRecord::WritebackRetried { .. }
             | WorkRecord::ProposalAccepted { .. }
             | WorkRecord::ProposalRejected { .. }
             | WorkRecord::FeatureClosed { .. }
