@@ -436,6 +436,8 @@ export interface Write {
   batch: number;
   kind: WriteKind;
   item: string;
+  /** The offset of the question an answer was for. */
+  question?: number;
   status: WriteStatus;
   /** The tracker's reason for a refusal or failure. */
   reason?: string;
@@ -485,6 +487,8 @@ function stale(kind: Exclude<WriteKind, 'undo'>, id: string, items: readonly Ite
 
 export interface Job {
   item: string;
+  /** The offset of the question an answer is for. */
+  question?: number;
   req: Request | string;
   undo?: Undo;
   noUndo?: string;
@@ -497,13 +501,14 @@ export interface Job {
  */
 export function jobsFor(ids: readonly string[], args: WriteArgs, items: readonly ItemRow[], writes: Writes): Job[] {
   return ids.filter((item) => !pending(writes, item)).map((item) => {
+    const question = args.kind === 'answer' ? args.question : undefined;
     const why = stale(args.kind, item, items);
-    if (why) return { item, req: why };
+    if (why) return { item, question, req: why };
     const before = items.find((i) => i.id === item)!;
     // Triage answering again replaces what the person read; the tracker refuses it, and so do we before sending.
     if (args.kind === 'advice' && before.proposal?.at !== args.proposal) return { item, req: `Triage answered ${item} again since you opened it, so nothing was sent. Read its new answer and adjust that.` };
     const undo = args.kind === 'tier' ? undoFor(before, args.tier) : undefined;
-    return { item, req: request(item, args), undo: typeof undo === 'object' ? undo : undefined, noUndo: typeof undo === 'string' ? undo : undefined };
+    return { item, question, req: request(item, args), undo: typeof undo === 'object' ? undo : undefined, noUndo: typeof undo === 'string' ? undo : undefined };
   });
 }
 
@@ -511,6 +516,17 @@ export function jobsFor(ids: readonly string[], args: WriteArgs, items: readonly
 export function latestFor(w: Writes, item: string): Write | undefined {
   for (let i = w.list.length - 1; i >= 0; i--) if (w.list[i].item === item) return w.list[i];
   return undefined;
+}
+
+/**
+ * Why the newest answer sent for `item`'s open `question` did not land, or null: its last write
+ * was taken, is still pending, or there was none. An answer to an earlier question does not
+ * count. The row keeps its question, so the reason sits beside it.
+ */
+export function answerError(w: Writes, item: string, question: number | null | undefined): string | null {
+  const last = w.list.filter((x) => x.item === item && x.kind === 'answer' && x.question === question).sort((a, b) => b.id - a.id)[0];
+  if (!last || (last.status !== 'refused' && last.status !== 'failed')) return null;
+  return `Not sent: ${last.reason ?? 'the tracker did not take it'}${last.why && last.status === 'refused' ? ` (${last.why})` : ''}`;
 }
 
 export function pending(w: Writes, item: string): boolean {

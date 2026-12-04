@@ -12,11 +12,18 @@ in `src/state.ts` holds only what the view adds (selection, search, open dialogs
 The page opens on **Home**, the place to start a session. A flow strip shows each stage with its count and how
 old its oldest item is against that stage's p50 and p85; the slowest stage (the one the footer names on All work)
 glows, and a stage opens All work filtered to it. Signed in, "Needs you" lists the five oldest items that wait on
-you with their one-click actions and a link to the rest; with none it says you're clear and names the review or
+you with their one-click actions and a link to the rest. A question shows its recorded text and options with
+the default marked (nothing is picked for you), and a free-text field; a digit key or Enter on a focused option
+sends the answer through the same route as Needs you. If the tracker refuses it or cannot be reached, the row stays
+and says why. With nothing waiting it says you're clear and names the review or
 merge most likely to want you next. Signed out it shows what waits on any person (p50 and p85), the review load
 and a Sign in button. "Agents now" lists each worker and hand-started holder with what it holds and its last sign
 of life, with Steer and Stop. Above the strip, a red main and the root blockers that hold the most work back are
-named. A "System" strip beside the red mains flags a source whose last good poll is older than three of its own poll
+named. Signed in, a "Since you were last here" block at the top lists the questions that were asked, the checks
+that went red, the pull requests that merged and the items that finished since your last-seen mark, one templated
+line each (`PR merged: <title>`) that links to the item. The first visit shows nothing and sets the mark; Dismiss
+moves it to now (another tab's Dismiss is picked up). Marks unused for 90 days are removed, and with local storage blocked the block is not shown. The mark is kept in this browser's local storage, per gateway, room and person, and is never written to
+the log, so no one else sees it. A "System" strip beside the red mains flags a source whose last good poll is older than three of its own poll
 intervals, one that has never synced, one running over 5 minutes behind upstream, a repository a source cannot read,
 and an agent token about to expire, each with a link to Sources or Workers; when all is well it is one quiet line, "All sources synced" only if every source reports its sync and lag.
 The tracker log records when a root arrived, not when a poll last succeeded, so until the gateway reports sync times
@@ -317,6 +324,7 @@ has one entry per filter value and per saved view.
 - `src/views.ts`: filters, the view in the address, and saved views. `src/group-by.ts`: the table of Group by keys.
 - `src/home.ts`: what Home shows (flow segments, the top of the queue, what's next, the team's waits, the agents
   now, root blockers, red mains and the system strip), pure and tested in `test/home.test.ts`. `src/ui/home-view.ts` draws it.
+  `src/seen.ts`: the last-seen mark and the "Since you were last here" diff, tested in `test/seen.test.ts`.
 - `src/keys.ts`, `src/palette.ts`, `src/list.ts`: the shortcut registry, palette ranking and stage grouping.
   All pure, tested in `test/`.
 - `src/ui/`: the views (shell, Home, filter bar, list, board, panel, palette, shortcuts, saved-view dialog, status line), `tokens.css` for colour, space and
