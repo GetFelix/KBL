@@ -49,6 +49,7 @@ import {
 } from '../sources.ts';
 import type { Outcome } from '../writes.ts';
 import { ago } from '../card.ts';
+import { accessMessage, refusalMessage, type SourcesAccess } from '../sources-access.ts';
 import { modal } from './dialog.ts';
 import { h } from './dom.ts';
 
@@ -57,7 +58,7 @@ export interface SourcesHandlers {
   call(method: string, path: string, body?: unknown): Promise<{ outcome: Outcome; body: unknown }> | null;
   /** Whether the signed-in person is an org admin, which connecting sources needs. */
   orgAdmin(): boolean;
-  signedIn(): boolean;
+  access(): SourcesAccess;
   signIn(): void;
   /** Open and new roots by upstream place, and the repositories workers cannot read, from the fold; null while it loads. */
   health(): { places: Place[]; stalled: Stalled[] } | null;
@@ -164,10 +165,7 @@ function stateBadge(s: Status): HTMLElement {
   return h('span', { class: `src-state ${s.state}` }, STATE_TEXT[s.state], s.failing ? ` (HTTP ${s.failing})` : '');
 }
 
-function refusal(o: Outcome): string {
-  if (o.status === 'refused') return o.why === 'org_admin_required' ? 'Only an org admin can do this.' : o.reason;
-  return o.status === 'failed' ? o.reason : '';
-}
+const refusal = refusalMessage;
 
 /** The rules editor: a template with overrides, or rules of the source's own as a form or JSON. */
 interface Editor {
@@ -405,7 +403,7 @@ export function sourcesView(on: SourcesHandlers) {
 
   const call = async (method: string, path: string, body?: unknown) => {
     const p = on.call(method, path, body);
-    if (!p) return { outcome: { status: 'failed', reason: 'Sign in to the tracker to manage sources.' } as Outcome, body: null };
+    if (!p) return { outcome: { status: 'failed', reason: accessMessage(on.access()) } as Outcome, body: null };
     return p;
   };
 
@@ -859,7 +857,7 @@ export function sourcesView(on: SourcesHandlers) {
   let coreReady: Core | null = null;
   const render = () => {
     const close = h('button', { type: 'button', class: 'button ghost', onclick: () => m.close() }, 'Close');
-    const signedOut = !on.signedIn();
+    const access = on.access();
     let side: HTMLElement | null = null;
     if (coreReady && pane === 'detail' && detail) side = detailPane(detail);
     else if (coreReady && pane === 'rules' && detail) side = rulesPane(detail, coreReady);
@@ -873,8 +871,8 @@ export function sourcesView(on: SourcesHandlers) {
       : null;
     m.body.replaceChildren(
       h('div', { class: 'dialog-head' }, h('h2', {}, h('span', { class: 'muted' }, 'Settings › '), 'Sources'), close),
-      signedOut
-        ? h('div', { class: 'src-empty' }, h('p', {}, 'Sign in to the tracker to manage sources.'), h('button', { type: 'button', class: 'button primary', onclick: () => { m.close(); on.signIn(); } }, 'Sign in'))
+      access.kind !== 'ready'
+        ? h('div', { class: 'src-empty' }, h('p', {}, accessMessage(access)), ...(access.kind === 'signed-out' ? [h('button', { type: 'button', class: 'button primary', onclick: () => { m.close(); on.signIn(); } }, 'Sign in')] : []))
         : h('div', {},
             tabs('Sources settings', ['Sources', 'Connections', 'Templates'], tab, (i) => { tab = i; pane = i === 0 && detail ? pane : i === 2 && editingTemplate ? 'template' : null; render(); }),
             h('div', { class: side ? 'src-layout split' : 'src-layout' }, panel, side)),
@@ -908,7 +906,7 @@ export function sourcesView(on: SourcesHandlers) {
       m.open();
       render();
       coreReady = await on.core();
-      if (on.signedIn()) await loadAll();
+      if (on.access().kind === 'ready') await loadAll();
       else render();
       m.body.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus();
     },

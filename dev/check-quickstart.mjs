@@ -160,6 +160,38 @@ try {
   );
   check(after.rules[0].already_imported === 1, "the issue is a root in the tracker");
   github.close();
+
+  // Settings > Sources, as the person who signed in through the stand-in IdP: the
+  // session must have a team, and the role Sources needs. Last, because a team
+  // with sources is tracker-managed and ingest above is file-managed.
+  const asMe = async (method, path, body) => {
+    const res = await fetch(`${DASHBOARD}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${session.access_token}`, ...(body ? { "content-type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+  const mine2 = await asMe("GET", "/v1/me");
+  check(mine2.body.teams?.length > 0, `the signed-in person is in a team (got ${JSON.stringify(mine2.body)})`);
+  check(mine2.body.org_admin === true, "the signed-in person is an org admin, which Sources needs");
+  const base = `/v1/teams/${encodeURIComponent(mine2.body.teams[0].team)}`;
+  const listed = await asMe("GET", `${base}/sources?limit=50`);
+  check(listed.status === 200, `the signed-in person lists sources (${listed.status} ${JSON.stringify(listed.body)})`);
+  const connection = { name: "quickstart-check", vendor: "github", group: "quickstart-check", pool: "quickstart-check", secret: "none" };
+  const made = await asMe("POST", `${base}/connections`, connection);
+  check(made.status === 200, `the signed-in person adds a connection (${made.status} ${JSON.stringify(made.body)})`);
+  const source = "github:check/quickstart-sources";
+  const added = await asMe("POST", `${base}/sources`, {
+    connection: connection.name,
+    sources: [{ source, level: "read", rules: [{ name: "bugs", repo: "check/quickstart-sources", mode: "propose", labels_all: ["bug"] }] }],
+  });
+  check(added.status === 200, `the signed-in person adds a source (${added.status} ${JSON.stringify(added.body)})`);
+  const after2 = await asMe("GET", `${base}/sources?limit=50`);
+  check(JSON.stringify(after2.body).includes(source), "the added source is listed");
+  const removed = await asMe("POST", `${base}/sources/remove`, { sources: [source] });
+  check(removed.status === 200, `the source is removed again (${removed.status} ${JSON.stringify(removed.body)})`);
+  check((await asMe("DELETE", `${base}/connections/${connection.name}`)).status === 200, "the connection is removed again");
 } finally {
   rmSync(fileURLToPath(new URL("../.mcp.json", import.meta.url)), { force: true });
   killAll();

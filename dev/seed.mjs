@@ -94,6 +94,31 @@ await request("POST", `${CONTROL_PLANE}/v1/tenants/${TENANT}/namespaces`, {
   body: { namespace: NAMESPACE, display_name: NAMESPACE },
 });
 
+// Teams (and so Settings > Sources) need the organization's namespace, its log and
+// its cache, as `kbl-tool org init` makes them. The tracker adopts this stack's
+// namespace as the first team when it starts with KBL_ORG_NAMESPACE=kbl.
+console.log("organization namespace kbl");
+const orgPath = `${CONTROL_PLANE}/v1/tenants/${TENANT}/namespaces`;
+await request("POST", orgPath, { token: admin, body: { namespace: "kbl", display_name: "kbl" } });
+await request("POST", `${orgPath}/kbl/resources`, {
+  token: admin,
+  body: {
+    streams: [
+      {
+        stream: "org.events",
+        kind: "Stream",
+        shards: 1,
+        replication_factor: 1,
+        retention: { max_age_seconds: null, max_size_bytes: null },
+        consistency: "Leader",
+        delivery: "AtLeastOnce",
+        durable: true,
+      },
+    ],
+    caches: [{ cache: "org.tracker", display_name: "org.tracker", shards: 1, replication_factor: 1, consistency: "Leader" }],
+  },
+});
+
 // The broker runs as uid 65532 and writes its certificate here too.
 await mkdir(STATE, { recursive: true });
 await chmod(STATE, 0o777).catch(() => {});

@@ -73,7 +73,9 @@ the GitHub CLI is signed in; it needs read access to those issues. The script co
 (mode 600, never printed, deleted by `dev/down.sh`) and mounts it read-only into the ingest container. Ingest runs
 `kbl-ingest check` first, then polls; `dev/logs.sh ingest` shows both. Without `KBL_INGEST_REPOS`, or without a token,
 the stack starts as usual and the ingest container exits at once, saying how to turn it on; the end of the script's
-output says the same. A Sources view in the dashboard will replace these variables
+output says the same. The quick start runs the tracker with teams on (`KBL_ORG_NAMESPACE=kbl`, with the organization's
+log made by `dev/seed.mjs`), so after you sign in as `me` Settings > Sources lists and adds sources: `me` is in the
+stack's team and is an org admin. A Sources view in the dashboard will replace the ingest variables
 ([design](docs/design/sources.md)).
 
 **Without building (no npm needed).** Once a release is tagged, its tracker and dashboard images are on ghcr.io, and
