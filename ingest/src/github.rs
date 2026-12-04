@@ -31,6 +31,9 @@ pub(crate) use transport::{Req, Res, Transport};
 
 /// Pages followed in one listing before the cursor stops where they ended.
 const MAX_PAGES: usize = 20;
+/// Pages of a thread one command read takes, after the page holding the
+/// watermark. A longer thread is worked through over several polls.
+const MAX_COMMAND_PAGES: usize = 10;
 const REVIEWS_PER_PAGE: usize = 100;
 /// The reaction that marks a comment as a ruling proposal. A rocket is rare
 /// enough that a thumbs-up in passing does not propose anything.
@@ -177,7 +180,32 @@ impl<T: Transport> Github<T> {
     }
 }
 
+/// One page of an issue's comments.
+struct CommentPage {
+    items: Vec<Value>,
+    /// The listing's last page number, 1 when GitHub names no other.
+    last: usize,
+}
+
 impl<T: Transport> Github<T> {
+    /// One page of comments. None when the thread is not ours to read.
+    async fn comment_page(&self, url: String) -> Result<Option<CommentPage>, SourceError> {
+        let res = self.call(Req::get(url.clone())).await?;
+        match res.status {
+            200 => {}
+            403 | 404 => return Ok(None),
+            s => return Err(anyhow!("GitHub answered {s} to {url}").into()),
+        }
+        Ok(Some(CommentPage {
+            items: res.body.as_array().cloned().unwrap_or_default(),
+            last: res
+                .headers
+                .get("link")
+                .and_then(|l| last_page(l))
+                .unwrap_or(1),
+        }))
+    }
+
     /// The first account whose rocket on the comment came after its last
     /// edit and who has write access to `repo`, if any. A rocket older than
     /// the comment's text was given to a version the writer did not see. An
@@ -702,37 +730,81 @@ impl<T: Transport> Source for Github<T> {
         Ok(thread)
     }
 
-    async fn command_thread(
-        &self,
-        id: &IssueRef,
-        since: Option<&str>,
-    ) -> Result<Thread, SourceError> {
-        let mut url = format!(
-            "{}/repos/{}/issues/{}/comments?per_page=100",
-            self.api, id.repo, id.number
-        );
-        if let Some(since) = since {
-            url.push_str("&since=");
-            url.push_str(&percent_encode(since));
-        }
-        let listing = self
-            .pages(url, &BTreeMap::new(), &mut BTreeMap::new())
-            .await?;
-        if listing.denied.is_some() {
-            return Ok(Thread {
-                cut: true,
-                ..Thread::default()
-            });
-        }
-        let mut thread = Thread {
-            cut: listing.items.len() >= MAX_PAGES * 100,
-            ..Thread::default()
+    async fn command_thread(&self, id: &IssueRef, after: u64) -> Result<Thread, SourceError> {
+        let page_url = |n: usize| {
+            format!(
+                "{}/repos/{}/issues/{}/comments?per_page=100&page={n}",
+                self.api, id.repo, id.number
+            )
         };
-        for raw in &listing.items {
-            if let Ok(c) = parse_comment(&id.repo, raw) {
-                note_comment(&mut thread, raw, c);
+        let mut first = match self.comment_page(page_url(1)).await? {
+            Some(p) => p,
+            None => {
+                return Ok(Thread {
+                    cut: true,
+                    ..Thread::default()
+                });
+            }
+        };
+        // Comment ids rise with creation, so the pages are in id order and
+        // the page holding `after` is found by bisection. A page whose last
+        // comment is above `after` has something new on it.
+        let newest = |p: &CommentPage| p.items.last().and_then(|c| c["id"].as_u64());
+        let last_page = first.last.max(1);
+        let mut start = 1;
+        if after > 0 && newest(&first).is_some_and(|n| n <= after) {
+            let (mut lo, mut hi) = (2, last_page);
+            let mut found = None;
+            let mut kept: Option<CommentPage> = None;
+            while lo <= hi {
+                let mid = lo + (hi - lo) / 2;
+                let Some(p) = self.comment_page(page_url(mid)).await? else {
+                    return Ok(Thread {
+                        cut: true,
+                        ..Thread::default()
+                    });
+                };
+                if newest(&p).is_some_and(|n| n > after) {
+                    found = Some(mid);
+                    kept = Some(p);
+                    hi = mid - 1;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            let Some(at) = found else {
+                return Ok(Thread::default());
+            };
+            start = at;
+            // The page bisection last kept above `after` is the earliest one.
+            if let Some(p) = kept {
+                first = p;
             }
         }
+        let mut thread = Thread::default();
+        let mut page = first;
+        let mut n = start;
+        for read in 0..MAX_COMMAND_PAGES {
+            for raw in &page.items {
+                if raw["id"].as_u64().is_some_and(|i| i > after)
+                    && let Ok(c) = parse_comment(&id.repo, raw)
+                {
+                    note_comment(&mut thread, raw, c);
+                }
+            }
+            if n >= last_page {
+                return Ok(thread);
+            }
+            if read + 1 == MAX_COMMAND_PAGES {
+                break;
+            }
+            n += 1;
+            match self.comment_page(page_url(n)).await? {
+                Some(p) => page = p,
+                None => break,
+            }
+        }
+        thread.cut = true;
         Ok(thread)
     }
 
@@ -1418,6 +1490,18 @@ fn next_link(header: &str) -> Option<String> {
                 .trim_end_matches('>')
                 .to_owned()
         })
+    })
+}
+
+/// The page number of a `Link` header's `rel="last"` entry.
+fn last_page(header: &str) -> Option<usize> {
+    header.split(',').find_map(|part| {
+        let (url, rel) = part.split_once(';')?;
+        rel.contains("rel=\"last\"").then_some(())?;
+        let query = url.split_once('?')?.1.trim_end_matches('>');
+        query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("page=")?.parse().ok())
     })
 }
 

@@ -355,11 +355,16 @@ never written into the spec cannot go unnoticed.
     taken by the fold only when the ruling, the proposal and the mapping back it.
   - *Bounds.* 5 mappings per person, 500 per team, 3 pending codes per person, a code lives an hour. Only refused
     notes count, and for a day: 10 per account, 200 per feature and 20 for accounts nobody mapped. A command over a cap
-    still gets a short `rate_limited` note (20 a day at most); a successful `/decide` never counts. A feature keeps
-    2000 notes in all. Ingest drops a command from an unmapped account before counting it or writing a note, relays
-    5 commands per feature and 20 per poll, and saves a per-feature watermark (`commands_read`) so the next read
-    starts at the comments updated since, which a listing capped at 2000 comments cannot hide. A refusal records a
-    fixed reason, the account and the person, never the comment's text.
+    still gets a short `rate_limited` note (20 a day at most); a successful `/decide` never counts, and no lifetime
+    total closes a feature, so the log grows by at most those notes a day. When even that room is full the command
+    stays pending and runs when the window allows; after 72 hours it gets its `rate_limited` note from a second room of
+    20 a day. Ingest drops a command from an unmapped account before counting it or writing a note (on the second poll
+    that sees it, so a mapping made during a poll is not missed), and relays 5 commands per feature and 20 per poll.
+    Progress is by comment id: the watermark (`commands_read`) is the id up to which every comment reached a final
+    outcome (a ruling, a note, a mapping, or nothing to act on). Comment ids rise with creation, so editing old
+    comments changes nothing and a flood only costs polls: each reads 10 pages past the watermark. Anything not final
+    (a transport error, a cap, `source_closed`, `needs_org_log`, a lost reply) holds it at that comment. A refusal
+    records a fixed reason, the account and the person, never the comment's text.
   - *The ruling and its note.* The accept and the ruling are written first as one batch. The note follows as a write of
     its own, so a note the fold refuses (the mapping was removed after a lost reply) cannot undo or block the ruling.
   - *Write-back.* The ruling is committed through the accept path, so the write-back reuses the queue above.

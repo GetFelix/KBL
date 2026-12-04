@@ -67,9 +67,13 @@ pub(crate) struct Ingest<S, T> {
     interval_s: AtomicU64,
     /// Comment commands relayed this poll, across features.
     relays: AtomicUsize,
-    /// Comments whose command wrote nothing (a full feature, a closed one),
-    /// so the next poll does not send the same ones again. Cleared on a restart.
+    /// Comments the tracker settled, so a poll that reads past them again
+    /// (the watermark waits on an earlier comment) does not send them again.
+    /// Only a cache: cleared on a restart.
     relayed: Mutex<HashSet<String>>,
+    /// Comments (feature, id) dropped once for an author no listing knew yet;
+    /// the next poll's listing makes the drop final.
+    unmapped_seen: Mutex<HashSet<(String, u64)>>,
 }
 
 /// What one poll knows about the tracker's side, kept current as it writes.
@@ -108,6 +112,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             interval_s: AtomicU64::new(60),
             relays: AtomicUsize::new(0),
             relayed: Mutex::default(),
+            unmapped_seen: Mutex::default(),
         }
     }
 

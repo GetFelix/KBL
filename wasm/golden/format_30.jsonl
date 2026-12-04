@@ -60,4 +60,4 @@
 {"v":30,"at_ms":1590,"by":"ingest-gh","actor":"tracker","kind":"decide_handled","item":"f2","comment":"9300","user_id":7001,"login":"leegh","p":1,"digest":"516595d2c9c79abb","created_ms":1535,"outcome":{"result":"refused","why":"already_decided","person":"lee"}}
 {"v":30,"at_ms":1600,"by":"lee","actor":"person","kind":"login_unmapped","source":"github","user_id":7001}
 {"v":30,"at_ms":1610,"by":"ingest-gh","actor":"tracker","kind":"decide_handled","item":"f2","comment":"9400","user_id":7001,"login":"leegh","p":1,"digest":"516595d2c9c79abb","created_ms":1605,"outcome":{"result":"refused","why":"unmapped"}}
-{"v":30,"at_ms":1620,"by":"ingest-gh","actor":"tracker","kind":"commands_read","item":"f2","through":"2026-02-03T04:05:06Z"}
+{"v":30,"at_ms":1620,"by":"ingest-gh","actor":"tracker","kind":"commands_read","item":"f2","through":9400}

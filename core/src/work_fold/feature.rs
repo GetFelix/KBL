@@ -55,10 +55,10 @@ pub struct Feature {
     /// The upstream `/decide` commands handled, committed or refused, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decides: Vec<DecideNote>,
-    /// Ingest has handled every upstream command in a comment last updated
-    /// before this time (RFC 3339 UTC). The next read starts here.
+    /// Every upstream comment with an id at or below this has reached a final
+    /// outcome. The next read starts after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub commands_through: Option<String>,
+    pub commands_through: Option<u64>,
     /// The ruling set's version: the offset of the last record that changed
     /// it, which is the feature's creation until the first ruling.
     pub version: u64,
@@ -1064,18 +1064,15 @@ impl State {
                 };
             }
             WorkRecord::CommandsRead { through, .. } => {
-                if !utc_time(through) {
+                if *through == 0 {
                     return Err(Reject::BadSpec);
                 }
                 // Only forward: a late or replayed record cannot make ingest
                 // read an old thread again.
-                if f.commands_through
-                    .as_deref()
-                    .is_some_and(|t| through.as_str() <= t)
-                {
+                if f.commands_through.is_some_and(|t| *through <= t) {
                     return Err(Reject::NoChange);
                 }
-                self.feature_mut(id)?.commands_through = Some(through.clone());
+                self.feature_mut(id)?.commands_through = Some(*through);
             }
             WorkRecord::WritebackFailed { ruling, why, .. } => {
                 let i = writeback(f, *ruling)?;
@@ -1374,18 +1371,4 @@ fn derived_feature_id(tag: &str, item: &ItemId, at: u64) -> ItemId {
     let hash = ArtifactId::of(format!("feature_item\n{tag}\n{item}\n{at}").as_bytes());
     ItemId::new(format!("{DERIVED_ID_PREFIX}{}", &hash.as_str()[2..22]))
         .expect("hash characters are valid")
-}
-
-/// `2026-01-02T03:04:05Z`: the one spelling of a time the watermark takes, so
-/// comparing two as text is comparing them as times.
-fn utc_time(t: &str) -> bool {
-    let b = t.as_bytes();
-    b.len() == 20
-        && b.iter().enumerate().all(|(i, c)| match i {
-            4 | 7 => *c == b'-',
-            10 => *c == b'T',
-            13 | 16 => *c == b':',
-            19 => *c == b'Z',
-            _ => c.is_ascii_digit(),
-        })
 }

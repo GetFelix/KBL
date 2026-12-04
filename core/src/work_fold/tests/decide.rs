@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::work::{
-    DECIDE_MAX_AGE_MS, DECIDE_WINDOW_MS, DecideOutcome, DecideWhy, FORMAT_V30,
+    DECIDE_HOLD_MS, DECIDE_MAX_AGE_MS, DECIDE_WINDOW_MS, DecideOutcome, DecideWhy, FORMAT_V30,
     LOGIN_CHALLENGE_TTL_MS, MAX_CHALLENGES_PER_PERSON, MAX_LIMITED_NOTES, MAX_LOGINS_PER_PERSON,
     MAX_REFUSED_PER_USER, MAX_UNMAPPED_DECIDES, Source,
 };
@@ -752,30 +752,126 @@ fn a_mapping_follows_the_account_id_not_the_login() {
 #[test]
 fn the_commands_watermark_moves_only_forward_and_only_ingest_writes_it() {
     let mut l = log();
-    let read = |t: &str| WorkRecord::CommandsRead {
+    let read = |t: u64| WorkRecord::CommandsRead {
         item: id("f1"),
-        through: t.into(),
+        through: t,
     };
-    l.person(read("2026-01-02T03:04:05Z"));
+    l.person(read(9_300));
     assert_eq!(last(&l), Some(Reject::ActorNotAllowed));
-    l.tracker(read("2026-01-02T03:04:05Z"));
-    assert_eq!(
-        fold(&l.0).features[&id("f1")].commands_through.as_deref(),
-        Some("2026-01-02T03:04:05Z")
-    );
-    l.tracker(read("2026-01-02T03:04:05Z"));
-    assert_eq!(last(&l), Some(Reject::NoChange));
-    l.tracker(read("2026-01-01T00:00:00Z"));
-    assert_eq!(last(&l), Some(Reject::NoChange));
-    for bad in ["", "2026-01-02 03:04:05", "2026-01-02T03:04:05.5Z", "later"] {
-        l.tracker(read(bad));
-        assert_eq!(last(&l), Some(Reject::BadSpec), "{bad:?}");
+    l.tracker(read(9_300));
+    assert_eq!(fold(&l.0).features[&id("f1")].commands_through, Some(9_300));
+    for back in [9_300, 9_299, 1] {
+        l.tracker(read(back));
+        assert_eq!(last(&l), Some(Reject::NoChange), "{back}");
     }
-    l.tracker(read("2026-01-03T00:00:00Z"));
+    l.tracker(read(0));
+    assert_eq!(last(&l), Some(Reject::BadSpec));
+    l.tracker(read(9_301));
+    assert_eq!(fold(&l.0).features[&id("f1")].commands_through, Some(9_301));
+}
+
+/// A tracker note written at `at_ms`, for a command written at `created_ms`.
+fn note_at(l: &mut Log, at_ms: u64, comment: u64, created_ms: u64, why: DecideWhy) {
+    let offset = l.0.len() as u64;
+    let note = WorkRecord::DecideHandled {
+        item: id("f1"),
+        comment: comment.to_string(),
+        user_id: LEE,
+        login: "leegh".into(),
+        p: 1,
+        digest: String::new(),
+        created_ms,
+        edited: false,
+        outcome: DecideOutcome::Refused {
+            why,
+            person: Some(key("lee")),
+        },
+    };
+    l.0.push((
+        offset,
+        WorkLogged::new(at_ms, key("tracker"), Actor::Tracker, note),
+    ));
+}
+
+#[test]
+fn no_lifetime_total_of_notes_closes_a_feature_to_commands() {
+    let mut l = mapped();
+    let day = DECIDE_WINDOW_MS + 1;
+    // 2100 refused notes, each a day after the last, so none is ever capped.
+    for i in 0..2100u64 {
+        note_at(&mut l, (i + 1) * day, 1000 + i, 0, DecideWhy::BadCommand);
+    }
+    assert_eq!(last(&l), None);
+    assert_eq!(fold(&l.0).features[&id("f1")].decides.len(), 2100);
+    let now = 2101 * day;
+    let c = DecideCmd {
+        created_ms: now - 1_000,
+        ..good()
+    };
+    assert!(matches!(
+        fold(&l.0).decide_verdict(&c, now, |_| true),
+        Verdict::Commit { .. }
+    ));
+}
+
+#[test]
+fn a_command_a_cap_keeps_waiting_gets_a_note_after_three_days_in_a_room_of_its_own() {
+    let mut l = mapped();
+    let base = 10 * DECIDE_HOLD_MS;
+    for i in 0..MAX_REFUSED_PER_USER as u64 {
+        note_at(&mut l, base + i, 100 + i, base, DecideWhy::BadCommand);
+    }
+    for i in 0..MAX_LIMITED_NOTES as u64 {
+        note_at(
+            &mut l,
+            base + 100 + i,
+            200 + i,
+            base,
+            DecideWhy::RateLimited,
+        );
+    }
+    assert_eq!(last(&l), None);
+    let now = base + 1_000;
+    let fresh = DecideCmd {
+        created_ms: base,
+        ..good()
+    };
+    let aged = DecideCmd {
+        created_ms: base - DECIDE_HOLD_MS - 1,
+        comment: "901".into(),
+        ..good()
+    };
+    let s = fold(&l.0);
+    // A new command waits: the ordinary room is full.
+    assert_eq!(s.decide_verdict(&fresh, now, |_| true), Verdict::Full);
+    // One that has waited three days is answered.
     assert_eq!(
-        fold(&l.0).features[&id("f1")].commands_through.as_deref(),
-        Some("2026-01-03T00:00:00Z")
+        s.decide_verdict(&aged, now, |_| true),
+        refused(DecideWhy::RateLimited)
     );
+    // The late room is as big as the ordinary one and no bigger.
+    for i in 0..MAX_LIMITED_NOTES as u64 {
+        note_at(
+            &mut l,
+            base + 200 + i,
+            300 + i,
+            aged.created_ms,
+            DecideWhy::RateLimited,
+        );
+    }
+    assert_eq!(last(&l), None);
+    assert_eq!(
+        fold(&l.0).decide_verdict(&aged, now, |_| true),
+        Verdict::Full
+    );
+    note_at(
+        &mut l,
+        base + 300,
+        400,
+        aged.created_ms,
+        DecideWhy::RateLimited,
+    );
+    assert_eq!(last(&l), Some(Reject::LimitReached));
 }
 
 #[test]

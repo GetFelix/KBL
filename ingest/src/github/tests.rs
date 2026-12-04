@@ -1151,3 +1151,42 @@ async fn a_listing_denied_by_a_secondary_limit_is_a_wait_not_a_denial() {
     let c = github(&gh).changed(&repos(), &none()).await.unwrap();
     assert!(!c.denied.is_empty());
 }
+
+fn numbered(n: u64) -> Vec<Value> {
+    (1..=n)
+        .map(|i| {
+            json!({
+                "id": i,
+                "issue_url": "https://api.github.com/repos/o/r/issues/9",
+                "user": { "login": "u", "id": 1 },
+                "body": "b",
+                "created_at": "2027-01-15T08:00:00Z",
+                "updated_at": "2027-01-15T08:00:00Z",
+            })
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_command_read_starts_at_the_page_holding_the_watermark_and_stops_at_its_bound() {
+    let gh = Script::default();
+    gh.on_paged("GET", "/repos/o/r/issues/9/comments?", numbered(3500));
+    let g = github(&gh);
+    let issue = IssueRef::new("o/r", 9);
+    // Nothing after the last comment: no page past the probes is read.
+    let t = g.command_thread(&issue, 3500).await.unwrap();
+    assert!(t.comments.is_empty() && !t.cut);
+    // From the middle: ids above the watermark only, 10 pages at most.
+    let before = gh.sent().len();
+    let t = g.command_thread(&issue, 1234).await.unwrap();
+    let ids: Vec<u64> = t.comments.iter().map(|c| c.id).collect();
+    assert_eq!(ids.first(), Some(&1235));
+    assert_eq!(ids.len(), 966);
+    assert!(t.cut);
+    let reads = gh.sent().len() - before;
+    assert!(reads <= 1 + 6 + 10, "{reads}");
+    // The tail of the thread is read whole.
+    let t = g.command_thread(&issue, 3000).await.unwrap();
+    assert_eq!(t.comments.len(), 500);
+    assert!(!t.cut);
+}

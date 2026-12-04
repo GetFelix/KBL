@@ -16,10 +16,10 @@ use super::Feature;
 use super::{Reject, State};
 use crate::names::{ItemId, Key};
 use crate::work::{
-    Actor, DECIDE_MAX_AGE_MS, DECIDE_WINDOW_MS, DecideOutcome, DecideWhy, LOGIN_CHALLENGE_TTL_MS,
-    MAX_CHALLENGES, MAX_CHALLENGES_PER_PERSON, MAX_DECIDES, MAX_FEATURE_FIELD, MAX_LIMITED_NOTES,
-    MAX_LOGIN, MAX_LOGINS, MAX_LOGINS_PER_PERSON, MAX_REFUSED_DECIDES, MAX_REFUSED_PER_USER,
-    MAX_UNMAPPED_DECIDES, MIN_DECIDE_DIGEST, WorkLogged, WorkRecord,
+    Actor, DECIDE_HOLD_MS, DECIDE_MAX_AGE_MS, DECIDE_WINDOW_MS, DecideOutcome, DecideWhy,
+    LOGIN_CHALLENGE_TTL_MS, MAX_CHALLENGES, MAX_CHALLENGES_PER_PERSON, MAX_FEATURE_FIELD,
+    MAX_LIMITED_NOTES, MAX_LOGIN, MAX_LOGINS, MAX_LOGINS_PER_PERSON, MAX_REFUSED_DECIDES,
+    MAX_REFUSED_PER_USER, MAX_UNMAPPED_DECIDES, MIN_DECIDE_DIGEST, WorkLogged, WorkRecord,
 };
 
 /// How far ahead of the tracker's clock a comment's time may be.
@@ -88,7 +88,8 @@ pub struct DecideCmd {
 pub enum Verdict {
     /// Already handled: nothing to write.
     Seen,
-    /// The feature's room for notes is used up: nothing to write.
+    /// A cap is in force and its notes have no room left: nothing to write,
+    /// and the command stays pending until the window frees room.
     Full,
     /// The feature is closed or unknown.
     Closed,
@@ -147,7 +148,9 @@ fn source_ok(source: &str) -> Result<(), Reject> {
 }
 
 /// What a feature's refused `/decide` notes of the last day add up to for one
-/// account. Commits never count, so a decider who rules often is not shut out.
+/// account. Commits never count, so a decider who rules often is not shut out,
+/// and nothing counts for longer than the window, so no total can close a
+/// feature to commands.
 struct Window {
     /// This account's refused notes.
     own: usize,
@@ -184,6 +187,15 @@ impl Window {
             w.unmapped += usize::from(*why == DecideWhy::Unmapped);
         }
         w
+    }
+
+    /// Whether a note saying a cap was reached may be written for a command
+    /// written at `created_ms` and handled at `now_ms`. A command that has
+    /// waited [`DECIDE_HOLD_MS`] may use a second room of the same size, so
+    /// a cap that stays in force never leaves a command with no answer.
+    fn room_for_cap_note(&self, created_ms: u64, now_ms: u64) -> bool {
+        let waited = now_ms.saturating_sub(created_ms) > DECIDE_HOLD_MS;
+        self.limited < MAX_LIMITED_NOTES * (1 + usize::from(waited))
     }
 
     /// Whether a command from an account (`unmapped` or not) is over a cap.
@@ -238,14 +250,11 @@ impl State {
             why,
             person: person.clone(),
         };
-        if f.decides.len() >= MAX_DECIDES {
-            return Verdict::Full;
-        }
         // A cap says so in a note the sender can read, as far as the room for
         // such notes goes.
         let window = Window::of(f, cmd.user_id, now_ms);
         if window.capped(mapped.is_none()) {
-            return if window.limited < MAX_LIMITED_NOTES {
+            return if window.room_for_cap_note(cmd.created_ms, now_ms) {
                 refuse(DecideWhy::RateLimited)
             } else {
                 Verdict::Full
@@ -554,9 +563,6 @@ impl State {
             return Err(Reject::Duplicate);
         }
         let mapped = self.login_map(&target.source, user_id);
-        if f.decides.len() >= MAX_DECIDES {
-            return Err(Reject::LimitReached);
-        }
         let window = Window::of(f, user_id, rec.at_ms);
         let capped = window.capped(mapped.is_none());
         // The person a note names is the one the account maps to, never another.
@@ -572,7 +578,7 @@ impl State {
                 if !capped {
                     return Err(Reject::NotProven);
                 }
-                if window.limited >= MAX_LIMITED_NOTES {
+                if !window.room_for_cap_note(created_ms, rec.at_ms) {
                     return Err(Reject::LimitReached);
                 }
             }

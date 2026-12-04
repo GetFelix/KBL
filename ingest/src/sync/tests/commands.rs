@@ -379,13 +379,14 @@ async fn commands_from_a_mapped_decider_are_relayed_in_bounded_numbers() {
         .collect();
     talk(&rig, own);
     ingest.poll(false).await.unwrap();
-    // At most 5 for the feature in one poll.
+    // At most 5 for the feature in one poll, and the watermark waits for the sixth.
     assert_eq!(rig.tracker.relays() - before, 5);
+    assert_eq!(through(&rig), Some(1004));
     for _ in 0..20 {
         ingest.poll(false).await.unwrap();
     }
     // One commit, then refusals up to the day's share, then notes saying so,
-    // then nothing: the rest are told "full" once and left alone.
+    // then nothing.
     let all = notes(&rig);
     assert!(matches!(all[0], DecideOutcome::Committed { .. }));
     let refused_notes = all
@@ -400,9 +401,12 @@ async fn commands_from_a_mapped_decider_are_relayed_in_bounded_numbers() {
     let limited = all.len() - 1 - refused_notes;
     assert_eq!(refused_notes, kbl_core::work::MAX_REFUSED_PER_USER);
     assert_eq!(limited, kbl_core::work::MAX_LIMITED_NOTES);
-    let sent = rig.tracker.relays();
+    // The rest wait for the window, and each poll asks once for all of them:
+    // an account a cap turned away is not asked about twice in a poll.
+    let (sent, written) = (rig.tracker.relays(), all.len());
     ingest.poll(false).await.unwrap();
-    assert_eq!(rig.tracker.relays(), sent);
+    assert_eq!(rig.tracker.relays(), sent + 1);
+    assert_eq!(notes(&rig).len(), written);
 }
 
 #[tokio::test]
@@ -426,61 +430,91 @@ async fn commands_from_unmapped_accounts_are_dropped_before_any_count_or_note() 
     assert!(notes(&rig).is_empty());
 }
 
-#[tokio::test]
-async fn a_pile_of_junk_commands_cannot_hide_a_real_one() {
-    let rig = proposed();
-    let ingest = rig.ingest(json!([admit_rule()]));
-    mapped(&rig, &ingest).await;
-    rig.tracker.grant("lee", true);
-    // 2000 comments from accounts nobody mapped fill the listing's cap. The
-    // real command is the 2001st, so the first read does not see it.
-    let mut junk: Vec<Value> = (0..1999)
+/// `n` comments from accounts nobody mapped, ids from `first`.
+fn junk(first: u64, n: u64) -> Vec<Value> {
+    (0..n)
         .map(|i| {
             said_by(
-                2000 + i,
+                first + i,
                 &format!("j{i}"),
                 7000 + i,
                 &decide_line(1),
                 JUNK_AT,
             )
         })
-        .collect();
-    let real = said(900_000, "leegh", &decide_line(1), DECIDE_AT);
+        .collect()
+}
+
+fn through(rig: &Rig) -> Option<u64> {
+    rig.tracker.state().features[&id("f1")].commands_through
+}
+
+#[tokio::test]
+async fn editing_two_thousand_old_comments_cannot_freeze_the_watermark() {
+    let rig = proposed();
+    let ingest = rig.ingest(json!([admit_rule()]));
+    mapped(&rig, &ingest).await;
+    rig.tracker.grant("lee", true);
     let mut all = vec![said(7, "ana", "body one", "2027-01-15T07:00:00Z")];
-    all.append(&mut junk);
-    let proposal_comments = all.clone();
-    thread(&rig, all);
+    all.extend(junk(2000, 2000));
+    thread(&rig, all.clone());
     let before = rig.tracker.relays();
-    ingest.poll(false).await.unwrap();
+    // Each poll reads a bounded number of pages, so passing 2000 takes a few.
+    for _ in 0..12 {
+        ingest.poll(false).await.unwrap();
+        if through(&rig) == Some(3999) {
+            break;
+        }
+    }
+    assert_eq!(through(&rig), Some(3999));
     assert_eq!(rig.tracker.relays(), before);
-    assert_eq!(rulings(&rig), 0);
-    // The watermark moved past what was read, though the listing was cut.
-    let through = rig.tracker.state().features[&id("f1")]
-        .commands_through
-        .clone();
-    let through = through.expect("a watermark");
-    assert_eq!(through, JUNK_AT);
-    // GitHub lists by update time: only what changed since the watermark.
-    let mut later: Vec<Value> = proposal_comments
-        .into_iter()
-        .filter(|c| c["updated_at"].as_str().unwrap() >= through.as_str())
-        .collect();
-    later.push(real);
-    thread(&rig, later);
+    // The attacker edits every one of them, and the real command follows.
+    for c in &mut all {
+        c["updated_at"] = json!("2027-01-15T08:30:00Z");
+    }
+    all.push(said(900_000, "leegh", &decide_line(1), DECIDE_AT));
+    thread(&rig, all);
     ingest.poll(false).await.unwrap();
     assert_eq!(rulings(&rig), 1);
-    let sent = rig.gh.sent();
-    assert!(
-        sent.iter()
-            .any(|r| r.url.contains("/comments?per_page=100&since=")),
-        "the second read asks only for what changed"
-    );
+    assert_eq!(through(&rig), Some(900_000));
     // A restart loses the saved state and the in-memory cache and sends nothing again.
     rig.tracker.forget_saved();
     let relays = rig.tracker.relays();
     rig.ingest(json!([admit_rule()])).poll(false).await.unwrap();
     assert_eq!(rig.tracker.relays(), relays);
     assert_eq!(rulings(&rig), 1);
+}
+
+#[tokio::test]
+async fn a_flood_longer_than_one_polls_pages_still_reaches_a_later_command() {
+    let rig = proposed();
+    let ingest = rig.ingest(json!([admit_rule()]));
+    mapped(&rig, &ingest).await;
+    rig.tracker.grant("lee", true);
+    let mut all = vec![said(7, "ana", "body one", "2027-01-15T07:00:00Z")];
+    // 3500 comments are 35 pages: more than a poll reads after the watermark.
+    all.extend(junk(2000, 3500));
+    all.push(said(900_000, "leegh", &decide_line(1), DECIDE_AT));
+    thread(&rig, all);
+    let mut polls = 0;
+    while rulings(&rig) == 0 {
+        polls += 1;
+        assert!(polls <= 12, "no ruling after {polls} polls");
+        ingest.poll(false).await.unwrap();
+    }
+    assert!(polls > 1, "one poll cannot read that far");
+    // No poll read more than the bound: the proposals' own listing, the
+    // command pages and the few probes that find the watermark's page.
+    let comment_reads = rig
+        .gh
+        .sent()
+        .iter()
+        .filter(|r| r.url.contains("/issues/9/comments?"))
+        .count();
+    assert!(
+        comment_reads <= polls * (20 + 10 + 8) + 4,
+        "{comment_reads}"
+    );
 }
 
 #[tokio::test]
@@ -568,4 +602,144 @@ async fn nothing_but_the_write_back_is_written_upstream() {
             .all(|w| w.starts_with("POST") && w.ends_with("/issues/9/comments")),
         "{writes:?}"
     );
+}
+
+/// Feature f1 where `leegh` is mapped and may decide, and the thread holds
+/// only the comments given.
+async fn decider() -> (Rig, Ingest<Github<Script>, Fake>) {
+    let rig = proposed();
+    let ingest = rig.ingest(json!([admit_rule()]));
+    mapped(&rig, &ingest).await;
+    rig.tracker.grant("lee", true);
+    (rig, ingest)
+}
+
+fn answer(outcome: &str, why: Option<&str>) -> Result<crate::tracker_api::Relayed, &'static str> {
+    Ok(crate::tracker_api::Relayed {
+        outcome: outcome.into(),
+        why: why.map(str::to_owned),
+    })
+}
+
+#[tokio::test]
+async fn a_refusal_about_the_request_or_a_lost_reply_holds_the_command_until_it_lands() {
+    for reply in [
+        answer("error", Some("source_closed")),
+        answer("error", Some("needs_org_log")),
+        answer("error", Some("lost")),
+        answer("error", Some("a_reason_nobody_knew")),
+        answer("unsupported", None),
+        Err("the tracker answered 502"),
+    ] {
+        let (rig, ingest) = decider().await;
+        talk(&rig, vec![said(900, "leegh", &decide_line(1), DECIDE_AT)]);
+        rig.tracker.reply_next(reply.clone());
+        // The first try fails or is refused for a reason that says nothing
+        // about the comment: it is neither noted nor passed.
+        let _ = ingest.poll(false).await;
+        assert_eq!(rulings(&rig), 0, "{reply:?}");
+        assert!(notes(&rig).is_empty(), "{reply:?}");
+        assert!(through(&rig).is_none_or(|t| t < 900), "{reply:?}");
+        ingest.poll(false).await.unwrap();
+        assert_eq!(rulings(&rig), 1, "{reply:?}");
+        assert_eq!(through(&rig), Some(900));
+    }
+}
+
+#[tokio::test]
+async fn a_command_held_for_a_cap_commits_when_the_window_frees_room() {
+    let (rig, ingest) = decider().await;
+    // 10 refusals fill the account's share, 20 more get the note that says so.
+    let mut bad: Vec<Value> = (0..30)
+        .map(|i| said(1000 + i, "leegh", "/decide 1 0000000000000000", &at(i)))
+        .collect();
+    bad.push(said(2000, "leegh", &decide_line(1), &at(40)));
+    talk(&rig, bad);
+    for _ in 0..12 {
+        ingest.poll(false).await.unwrap();
+    }
+    assert_eq!(rulings(&rig), 0);
+    // The command is pending: no note, and the watermark waits at it.
+    assert_eq!(notes(&rig).len(), 30);
+    assert_eq!(through(&rig), Some(1999));
+    // Retried every poll, and never counted as handled.
+    ingest.poll(false).await.unwrap();
+    assert_eq!(rulings(&rig), 0);
+    rig.tracker.advance(25 * 60 * 60 * 1000);
+    ingest.poll(false).await.unwrap();
+    assert_eq!(rulings(&rig), 1);
+    assert_eq!(through(&rig), Some(2000));
+}
+
+#[tokio::test]
+async fn a_valid_command_during_a_cap_gets_a_note_when_the_cap_has_room_for_one() {
+    let (rig, ingest) = decider().await;
+    let mut bad: Vec<Value> = (0..10)
+        .map(|i| said(1000 + i, "leegh", "/decide 1 0000000000000000", &at(i)))
+        .collect();
+    bad.push(said(2000, "leegh", &decide_line(1), &at(40)));
+    talk(&rig, bad);
+    for _ in 0..6 {
+        ingest.poll(false).await.unwrap();
+    }
+    assert_eq!(rulings(&rig), 0);
+    let all = notes(&rig);
+    assert!(matches!(
+        all.last(),
+        Some(DecideOutcome::Refused {
+            why: DecideWhy::RateLimited,
+            ..
+        })
+    ));
+    assert_eq!(through(&rig), Some(2000));
+}
+
+#[tokio::test]
+async fn a_command_from_an_account_mapped_after_the_listing_still_commits() {
+    let (rig, ingest) = decider().await;
+    // The listing this poll starts from is older than the mapping.
+    rig.tracker.hide_mappings(true);
+    talk(&rig, vec![said(900, "leegh", &decide_line(1), DECIDE_AT)]);
+    ingest.poll(false).await.unwrap();
+    assert_eq!(rulings(&rig), 0);
+    assert!(through(&rig).is_none_or(|t| t < 900));
+    // The next poll's listing has the mapping.
+    rig.tracker.hide_mappings(false);
+    ingest.poll(false).await.unwrap();
+    assert_eq!(rulings(&rig), 1);
+    assert_eq!(through(&rig), Some(900));
+    // A stranger is dropped for good on the second sight.
+    rig.tracker.hide_mappings(false);
+    talk(
+        &rig,
+        vec![
+            said(900, "leegh", &decide_line(1), DECIDE_AT),
+            said_by(901, "s", 5000, &decide_line(1), DECIDE_AT),
+        ],
+    );
+    ingest.poll(false).await.unwrap();
+    assert_eq!(through(&rig), Some(900));
+    ingest.poll(false).await.unwrap();
+    assert_eq!(through(&rig), Some(901));
+}
+
+#[tokio::test]
+async fn a_login_code_posted_after_the_listing_is_read_again() {
+    let rig = proposed();
+    let ingest = rig.ingest(json!([admit_rule()]));
+    // The code comment is on the thread, but the challenge it answers is not
+    // in this poll's listing.
+    thread(&rig, vec![said(50, "LeeGH", "/kbl-link code1", LINK_AT)]);
+    ingest.poll(false).await.unwrap();
+    assert!(through(&rig).is_none_or(|t| t < 50));
+    rig.tracker.person_as(
+        "lee",
+        WorkRecord::LoginChallenge {
+            source: "github".into(),
+            login: "leegh".into(),
+            digest: challenge_digest("code1"),
+        },
+    );
+    ingest.poll(false).await.unwrap();
+    assert_eq!(through(&rig), Some(50));
 }

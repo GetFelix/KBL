@@ -254,8 +254,10 @@ pub const MAX_UNMAPPED_DECIDES: usize = 20;
 /// Notes saying a cap was reached a feature takes in one window. Past it a
 /// command writes nothing.
 pub const MAX_LIMITED_NOTES: usize = 20;
-/// Notes a feature keeps in all, however old. A bound on the log, not a rate.
-pub const MAX_DECIDES: usize = 2000;
+/// How long a command that a cap kept from getting a note waits before it
+/// gets a `rate_limited` one anyway. Those late notes have their own room of
+/// [`MAX_LIMITED_NOTES`] a window, on top of the ordinary one.
+pub const DECIDE_HOLD_MS: u64 = 72 * 60 * 60 * 1000;
 /// Longest reason on a rejected proposal or a feature closed or reopened, in bytes.
 pub const MAX_FEATURE_REASON: usize = 1024;
 /// The most items and the deepest tree a feature's budget may be raised to.
@@ -1785,11 +1787,13 @@ pub enum WorkRecord {
         edited: bool,
         outcome: DecideOutcome,
     },
-    /// Ingest read the feature's upstream commands up to `through`, an
-    /// RFC 3339 UTC time (`2026-01-02T03:04:05Z`): every comment last updated
-    /// before it has been handled. The next read starts there. Written only
-    /// by ingest, and it only moves forward. Format 30.
-    CommandsRead { item: ItemId, through: String },
+    /// Ingest finished the feature's upstream comments up to `through`, a
+    /// comment id: every comment with an id at or below it has reached a
+    /// final outcome (a note, a mapping, or nothing to do). Ids grow with
+    /// creation, so editing an old comment moves nothing. The next read
+    /// starts after it. Written only by ingest, and it only moves forward.
+    /// Format 30.
+    CommandsRead { item: ItemId, through: u64 },
     /// The agent holding `item`, which is under a feature, says it read the
     /// ruling set at `version`. The item's built-on version moves up to it.
     /// Format 30.

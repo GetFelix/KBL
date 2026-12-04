@@ -119,8 +119,13 @@ On a feature's upstream issue, ingest reads the first line of each comment for t
 KBL person. Ingest does not judge either: it relays the comment's id, author, times and whether it was edited, and
 the tracker decides. It relays the author's numeric account id too, and drops a `/decide` from any account that is
 not mapped before it counts. It relays at most 5 commands per feature and 20 per poll, and `/kbl-link` only from a
-login that has a code waiting. After each read it saves how far it got (`commands_read`), so the next poll asks GitHub
-only for comments updated since. An org admin who vouches for an account must give its numeric id, which `gh api
+login that has a code waiting. It keeps a watermark per feature (`commands_read`): the id of the newest comment such that it and every older one
+reached a final outcome. Ids rise with creation, so editing old comments moves nothing, and a flood of comments slows
+a poll (it reads 10 pages past the watermark) without ever freezing it. Only a final outcome moves the watermark: a
+ruling, a note saying why not, a command already handled, a login mapped, or a comment with no command in it. A
+transport error, a feature at its cap, a source closed to the worker, a missing org log or a lost reply holds it at
+that comment and the command is tried again next poll. A comment from an account the listing did not know is dropped
+only on the second poll that sees it, so a mapping made while a poll ran does not lose its first command. An org admin who vouches for an account must give its numeric id, which `gh api
 users/<login> --jq .id` prints; a login alone is refused. A tracker with no org log answers `needs_org_log`, and then `/decide` does nothing. Setup is in
 [the work tracker guide](work-tracker.md#running-the-ingest-worker).
 

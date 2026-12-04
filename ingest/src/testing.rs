@@ -66,6 +66,34 @@ struct Route {
     method: &'static str,
     contains: String,
     answers: VecDeque<Res>,
+    /// A listing served 100 to a page, with GitHub's `Link` header.
+    items: Option<Vec<Value>>,
+}
+
+/// The page `url` asks for of `items`, as GitHub answers it.
+fn page_of(url: &str, items: &[Value]) -> Res {
+    const PER_PAGE: usize = 100;
+    let (base, query) = url.split_once('?').unwrap_or((url, ""));
+    let page: usize = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("page=")?.parse().ok())
+        .unwrap_or(1);
+    let last = items.len().div_ceil(PER_PAGE).max(1);
+    let mut res = ok(Value::Array(
+        items
+            .iter()
+            .skip((page - 1) * PER_PAGE)
+            .take(PER_PAGE)
+            .cloned()
+            .collect(),
+    ));
+    let at = |n: usize| format!("<{base}?per_page=100&page={n}>");
+    let mut link = vec![format!("{}; rel=\"last\"", at(last))];
+    if page < last {
+        link.push(format!("{}; rel=\"next\"", at(page + 1)));
+    }
+    res.headers.insert("link".into(), link.join(", "));
+    res
 }
 
 #[derive(Default)]
@@ -89,6 +117,7 @@ impl Script {
             method,
             contains: contains.to_owned(),
             answers: VecDeque::from([answer]),
+            items: None,
         });
     }
 
@@ -101,6 +130,21 @@ impl Script {
             method,
             contains: contains.to_owned(),
             answers: VecDeque::from(answers),
+            items: None,
+        });
+    }
+
+    /// Answers requests whose URL contains `contains` with the page of `items`
+    /// the URL names, 100 to a page, replacing earlier answers.
+    pub(crate) fn on_paged(&self, method: &'static str, contains: &str, items: Vec<Value>) {
+        let mut net = self.0.lock().unwrap();
+        net.routes
+            .retain(|r| !(r.method == method && r.contains == contains));
+        net.routes.push(Route {
+            method,
+            contains: contains.to_owned(),
+            answers: VecDeque::new(),
+            items: Some(items),
         });
     }
 
@@ -134,6 +178,7 @@ impl Transport for Script {
             })
             .max_by_key(|r| r.contains.len());
         let res = match best {
+            Some(r) if r.items.is_some() => page_of(&req.url, r.items.as_deref().unwrap()),
             Some(r) if r.answers.len() > 1 => r.answers.pop_front().unwrap(),
             Some(r) => r.answers[0].clone(),
             None => status(404, &[]),
@@ -178,6 +223,12 @@ struct Inner {
     deciders: HashSet<String>,
     /// Commands relayed to `/v1/ingest/decide` and `/v1/ingest/logins/prove`.
     decides_sent: usize,
+    /// The tracker's clock runs this far ahead of its log.
+    ahead_ms: u64,
+    /// The listing leaves out every mapping, as one taken before they landed.
+    hide_mappings: bool,
+    /// Answers to the next relayed commands, in turn, instead of the fold's.
+    replies: VecDeque<Result<Relayed, &'static str>>,
 }
 
 /// A tracker that folds what it is given, so a record the real fold would refuse is refused here.
@@ -206,6 +257,9 @@ impl Default for Fake {
             specs: BTreeMap::new(),
             deciders: HashSet::new(),
             decides_sent: 0,
+            ahead_ms: 0,
+            hide_mappings: false,
+            replies: VecDeque::new(),
         })))
     }
 }
@@ -215,7 +269,7 @@ impl Fake {
         let mut i = self.0.lock().unwrap();
         let offset = i.log.len() as u64;
         let logged = WorkLogged::new(
-            CLOCK_START_MS + offset,
+            CLOCK_START_MS + offset + i.ahead_ms,
             Key::new(by).unwrap(),
             actor,
             record,
@@ -273,7 +327,23 @@ impl Fake {
 
     /// The tracker's clock now: a little after the last record.
     fn now_locked(&self, i: &Inner) -> u64 {
-        CLOCK_START_MS + i.log.len() as u64 + 100_000
+        CLOCK_START_MS + i.log.len() as u64 + 100_000 + i.ahead_ms
+    }
+
+    /// The tracker's clock moves `ms` on.
+    pub(crate) fn advance(&self, ms: u64) {
+        self.0.lock().unwrap().ahead_ms += ms;
+    }
+
+    /// The feature listing leaves out every login mapping while `hide` is set.
+    pub(crate) fn hide_mappings(&self, hide: bool) {
+        self.0.lock().unwrap().hide_mappings = hide;
+    }
+
+    /// The next relayed command gets this answer (an error is a transport
+    /// failure) and reaches no fold.
+    pub(crate) fn reply_next(&self, reply: Result<Relayed, &'static str>) {
+        self.0.lock().unwrap().replies.push_back(reply);
     }
 
     /// An agent's record, which must be accepted.
@@ -590,7 +660,7 @@ impl Tracker for Fake {
                         .state
                         .logins
                         .iter()
-                        .filter(|m| m.source == t.source)
+                        .filter(|m| m.source == t.source && !i.hide_mappings)
                         .map(|m| m.user_id)
                         .collect(),
                     commands_through: f.commands_through.clone(),
@@ -617,7 +687,13 @@ impl Tracker for Fake {
     }
 
     async fn decide(&self, r: &DecideRelay) -> Result<Relayed> {
-        self.0.lock().unwrap().decides_sent += 1;
+        {
+            let mut i = self.0.lock().unwrap();
+            i.decides_sent += 1;
+            if let Some(reply) = i.replies.pop_front() {
+                return reply.map_err(|e| anyhow::anyhow!(e));
+            }
+        }
         let cmd = kbl_core::work_fold::DecideCmd {
             item: r.feature.clone(),
             comment: r.comment.clone(),

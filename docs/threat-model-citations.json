@@ -204,7 +204,7 @@
  "core/src/work_fold/decide.rs#State::decide_handled": [
   "let r = f.ruling(*ruling).ok_or(Reject::NotProven)?;",
   "&& r.via.is_none();",
-  "if window.limited >= MAX_LIMITED_NOTES {"
+  "if !window.room_for_cap_note(created_ms, rec.at_ms) {"
  ],
  "core/src/work_fold/decide.rs#State::decide_step": [
   "if rec.actor != Actor::Person {",
@@ -364,6 +364,9 @@
   ".any(|o| o.eq_ignore_ascii_case(&format!(\"{app}[bot]\")))",
   "if own.iter().any(|o| o.eq_ignore_ascii_case(by)) {"
  ],
+ "ingest/src/github.rs#command_thread": [
+  "let last_page = first.last.max(1);"
+ ],
  "ingest/src/github.rs#file_at": [
   "if !(in_repo && clean && sha) {",
   "(200, Some(text)) if raw && text.len() <= max => Some(text.to_owned()),"
@@ -490,6 +493,10 @@
  ],
  "ingest/src/sync.rs#write_back": [
   ".filter(|pr| self.may_write_to(&key, pr));"
+ ],
+ "ingest/src/sync/features.rs#Ingest::relay_commands": [
+  "self.first_sight(f, c.id)",
+  "!final_for_decide(&done)"
  ],
  "ingest/src/sync/features.rs#copy_specs": [
   "if !self.settings.repos.contains(&spec.repo) {"

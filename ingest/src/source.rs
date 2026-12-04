@@ -437,15 +437,17 @@ pub(crate) trait Source: Send + Sync {
         }
     }
 
-    /// The comments of `id` last updated at or after `since` (RFC 3339 UTC),
-    /// or all of them with none, oldest first, for the commands in them. A
-    /// source that cannot list by update time reads as an empty, cut thread.
+    /// The comments of `id` with an id above `after`, oldest first, for the
+    /// commands in them. A source reads at most a fixed number of pages a
+    /// call, starting where `after` is, so a long thread is worked through
+    /// over several calls (`cut` says more is left). A source that cannot
+    /// list comments by id reads as an empty, cut thread.
     fn command_thread(
         &self,
         id: &IssueRef,
-        since: Option<&str>,
+        after: u64,
     ) -> impl Future<Output = Result<Thread, SourceError>> + Send {
-        let _ = (id, since);
+        let _ = (id, after);
         async {
             Ok(Thread {
                 cut: true,

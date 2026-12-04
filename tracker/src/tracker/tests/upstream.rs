@@ -735,11 +735,11 @@ async fn the_listing_carries_the_mapped_accounts_and_the_commands_watermark() {
     )
     .await
     .unwrap();
-    let read = |through: &str| WorkRecord::CommandsRead {
+    let read = |through: u64| WorkRecord::CommandsRead {
         item: f.clone(),
-        through: through.into(),
+        through,
     };
-    t.ingest_record(key("ingest-gh"), read("2026-03-04T05:06:07Z"))
+    t.ingest_record(key("ingest-gh"), read(9_300))
         .await
         .unwrap();
     let got = t
@@ -748,14 +748,10 @@ async fn the_listing_carries_the_mapped_accounts_and_the_commands_watermark() {
         .unwrap();
     let one = &got["features"][0];
     assert_eq!(one["mapped_users"], json!([4242]));
-    assert_eq!(one["commands_through"], "2026-03-04T05:06:07Z");
+    assert_eq!(one["commands_through"], 9_300);
     // It only moves forward, and a person's token cannot write it.
-    let back = t
-        .ingest_record(key("ingest-gh"), read("2026-03-04T05:06:06Z"))
-        .await;
+    let back = t.ingest_record(key("ingest-gh"), read(9_299)).await;
     assert_eq!(refusal(back), "no_change");
-    let by_person = t
-        .person_record(key("gab"), read("2026-04-04T05:06:07Z"))
-        .await;
+    let by_person = t.person_record(key("gab"), read(9_400)).await;
     assert_eq!(refusal(by_person), "actor_not_allowed");
 }

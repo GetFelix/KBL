@@ -14,7 +14,7 @@ use super::Poll;
 use crate::github::cut_bytes;
 use crate::source::{Comment, Decided, IssueRef, Source as Upstream, SourceError, Thread};
 use crate::tracker_api::{
-    Appended, DecideRelay, FeatureQuery, ProofRelay, Tracker, UpFeature, UpWriteBack,
+    Appended, DecideRelay, FeatureQuery, ProofRelay, Relayed, Tracker, UpFeature, UpWriteBack,
 };
 
 /// Features read in one poll. The tracker pages them from where the last poll
@@ -221,15 +221,26 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
     /// comment says about itself (its author's id, its time, whether it was
     /// edited) and the tracker decides everything else.
     ///
+    /// Progress is by comment id. The tracker keeps a watermark: every comment
+    /// at or below it reached a final outcome. Ids rise with creation, and an
+    /// edit to an old comment changes no id, so a flood of junk can slow a
+    /// poll (it reads a bounded number of pages) but never freezes the
+    /// watermark. Comments above it are read in id order. Only a final
+    /// outcome lets the watermark pass a comment: a note written, a mapping
+    /// made, a settled refusal, or nothing to act on. Anything else holds it
+    /// at that comment, and the comments after it are still relayed, once:
+    /// a cap, a transport error, a refusal that is not about the comment
+    /// (source closed, no org log, a lost reply), a feature full of notes.
+    ///
     /// Anyone can type `/decide`, so a command counts only when its author's
-    /// account maps to a person: any other is dropped here, before it is
-    /// counted or noted, and cannot crowd out a real one. At most
-    /// [`COMMANDS_PER_FEATURE`] a feature, [`COMMANDS_PER_POLL`] in all. The
-    /// comments read are saved as a watermark in the tracker's log, so the
-    /// next poll starts there. `read` is the whole-thread listing the
-    /// proposals were read from; only when it hit the listing's cap, and the
-    /// comments past the cap are what the watermark is for, is the thread read
-    /// again from the watermark.
+    /// account maps to a person: any other is dropped before it is counted or
+    /// noted, and cannot crowd out a real one. The mapping comes from the
+    /// listing taken before the thread was read, so the drop is final only
+    /// when an earlier poll saw the same comment unmapped too; the first
+    /// sighting holds the watermark for one poll. At most
+    /// [`COMMANDS_PER_FEATURE`] a feature, [`COMMANDS_PER_POLL`] in all.
+    /// `read` is the whole-thread listing the proposals were read from; only
+    /// when it was cut is the thread read again from the watermark.
     async fn relay_commands(
         &self,
         f: &UpFeature,
@@ -237,153 +248,181 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
         issue: &IssueRef,
     ) -> Result<(), SourceError> {
         use std::sync::atomic::Ordering::Relaxed;
+        let through = f.commands_through.unwrap_or(0);
         let newer;
-        let thread = match &f.commands_through {
-            Some(since) if read.cut => {
-                newer = self.source.command_thread(issue, Some(since)).await?;
-                &newer
-            }
-            _ => read,
+        let thread = if read.cut {
+            newer = self.source.command_thread(issue, through).await?;
+            &newer
+        } else {
+            read
         };
         let handled: HashSet<&str> = f.decided.iter().map(String::as_str).collect();
         let mapped: HashSet<u64> = f.mapped_users.iter().copied().collect();
         let mut left = COMMANDS_PER_FEATURE;
-        // The first comment whose command waits for a later poll.
-        let mut held = None;
-        for (i, c) in thread.comments.iter().enumerate() {
+        // Accounts a cap already turned away this poll: more from them would
+        // only spend relays on the same answer.
+        let mut capped: HashSet<u64> = HashSet::new();
+        // The newest comment read, and the first one still waiting.
+        let mut last = through;
+        let mut held: Option<u64> = None;
+        let mut failed = None;
+        let mut comments: Vec<&Comment> =
+            thread.comments.iter().filter(|c| c.id > through).collect();
+        comments.sort_by_key(|c| c.id);
+        for c in comments {
             let id = c.id.to_string();
             let login = c.author.to_ascii_lowercase();
             // Our own comments are never commands, and a settled one is not
-            // sent again, nor one the watermark says was read.
+            // sent again.
             if self.own.contains(&login)
                 || handled.contains(id.as_str())
-                || f.commands_through
-                    .as_deref()
-                    .is_some_and(|t| c.updated_at.as_str() < t)
+                || self.relayed.lock().expect("relayed lock").contains(&id)
             {
+                last = c.id;
                 continue;
             }
             let Some(command) = command_of(&c.body) else {
+                last = c.id;
                 continue;
             };
             // A source that does not say when a comment was written, or who
-            // wrote it, relays none.
-            let Some(created_at) = thread.created.get(&c.id) else {
+            // wrote it, relays none, and never will.
+            let created_ms = thread
+                .created
+                .get(&c.id)
+                .and_then(|t| crate::github::parse_utc_ms(t));
+            let (Some(created_ms), Some(&user_id)) = (created_ms, thread.authors.get(&c.id)) else {
+                last = c.id;
                 continue;
             };
-            let Some(created_ms) = crate::github::parse_utc_ms(created_at) else {
-                continue;
-            };
-            let Some(&user_id) = thread.authors.get(&c.id) else {
-                continue;
-            };
-            let edited = c.updated_at != *created_at;
-            match command {
+            let edited = thread
+                .created
+                .get(&c.id)
+                .is_some_and(|t| c.updated_at != *t);
+            let wait = match command {
                 Command::Decide { proposal, digest } => {
-                    if !mapped.contains(&user_id)
-                        || self.relayed.lock().expect("relayed lock").contains(&id)
-                    {
-                        continue;
-                    }
-                    if left == 0 || self.relays.load(Relaxed) >= COMMANDS_PER_POLL {
-                        held = Some(i);
+                    if !mapped.contains(&user_id) {
+                        self.first_sight(f, c.id)
+                    } else if capped.contains(&user_id) {
+                        true
+                    } else if left == 0 || self.relays.load(Relaxed) >= COMMANDS_PER_POLL {
+                        held.get_or_insert(c.id);
                         break;
-                    }
-                    left -= 1;
-                    self.relays.fetch_add(1, Relaxed);
-                    let relay = DecideRelay {
-                        feature: f.item.clone(),
-                        comment: id.clone(),
-                        user_id,
-                        login,
-                        proposal,
-                        digest,
-                        created_ms,
-                        edited,
-                    };
-                    let done = self.tracker.decide(&relay).await?;
-                    // Nothing was written for these: the room for notes is used
-                    // up, the feature is closed, or the tracker would not take it.
-                    // Only a cache: the watermark is what keeps them from coming back.
-                    if matches!(
-                        done.outcome.as_str(),
-                        "full" | "closed" | "error" | "unsupported"
-                    ) {
-                        let mut seen = self.relayed.lock().expect("relayed lock");
-                        if seen.len() >= MAX_RELAYED {
-                            seen.clear();
+                    } else {
+                        left -= 1;
+                        self.relays.fetch_add(1, Relaxed);
+                        let relay = DecideRelay {
+                            feature: f.item.clone(),
+                            comment: id.clone(),
+                            user_id,
+                            login,
+                            proposal,
+                            digest,
+                            created_ms,
+                            edited,
+                        };
+                        match self.tracker.decide(&relay).await {
+                            Ok(done) => {
+                                if done.outcome == "full" {
+                                    capped.insert(user_id);
+                                }
+                                !final_for_decide(&done)
+                            }
+                            Err(e) => {
+                                failed = Some(e);
+                                true
+                            }
                         }
-                        seen.insert(id);
                     }
                 }
                 Command::Link { code } => {
                     // Only a login that started a challenge: any other comment
                     // would cost a request for nothing.
                     if !f.pending_logins.contains(&login) {
-                        continue;
-                    }
-                    if left == 0 || self.relays.load(Relaxed) >= COMMANDS_PER_POLL {
-                        held = Some(i);
+                        self.first_sight(f, c.id)
+                    } else if left == 0 || self.relays.load(Relaxed) >= COMMANDS_PER_POLL {
+                        held.get_or_insert(c.id);
                         break;
+                    } else {
+                        left -= 1;
+                        self.relays.fetch_add(1, Relaxed);
+                        let relay = ProofRelay {
+                            source: f.source.clone(),
+                            user_id,
+                            login,
+                            code,
+                            comment: id.clone(),
+                            created_ms,
+                            edited,
+                        };
+                        match self.tracker.prove_login(&relay).await {
+                            Ok(done) => !final_for_link(&done),
+                            Err(e) => {
+                                failed = Some(e);
+                                true
+                            }
+                        }
                     }
-                    left -= 1;
-                    self.relays.fetch_add(1, Relaxed);
-                    let relay = ProofRelay {
-                        source: f.source.clone(),
-                        user_id,
-                        login,
-                        code,
-                        comment: id,
-                        created_ms,
-                        edited,
-                    };
-                    self.tracker.prove_login(&relay).await?;
                 }
+            };
+            last = c.id;
+            if wait {
+                held.get_or_insert(c.id);
+            } else {
+                self.settle(&id);
+            }
+            if failed.is_some() {
+                break;
             }
         }
-        self.mark_commands_read(f, thread, held).await
+        // Nothing past a comment that still waits counts as done.
+        let through_now = held.map_or(last, |h| h - 1);
+        self.unmapped_seen
+            .lock()
+            .expect("unmapped lock")
+            .retain(|(item, id)| *item != f.item.to_string() || *id > through_now);
+        self.mark_commands_read(f, through_now).await?;
+        match failed {
+            Some(e) => Err(e.into()),
+            None => Ok(()),
+        }
     }
 
-    /// Saves how far the thread was handled. Comments are listed by the time
-    /// they were last updated, so everything before the earliest one still
-    /// waiting (or the newest one read) is done. A listing cut short is only
-    /// known up to the creation time of its last comment: the ones past it
-    /// were written after that.
-    async fn mark_commands_read(
-        &self,
-        f: &UpFeature,
-        thread: &Thread,
-        held: Option<usize>,
-    ) -> Result<(), SourceError> {
-        let updated = |from: usize| {
-            thread.comments[from..]
-                .iter()
-                .map(|c| c.updated_at.as_str())
-        };
-        let mut through = match held {
-            Some(i) => updated(i).min(),
-            None => updated(0).max(),
-        };
-        if thread.cut {
-            let last = thread
-                .comments
-                .last()
-                .and_then(|c| thread.created.get(&c.id))
-                .map(String::as_str);
-            let Some(last) = last else {
-                return Ok(());
-            };
-            through = Some(through.map_or(last, |t| t.min(last)));
+    /// Whether a comment dropped for its author (unmapped, or a login with no
+    /// challenge) must wait one more poll. The listing the author was checked
+    /// against was taken before the thread was read, so a mapping or a
+    /// challenge made in between is not in it. A comment seen unmapped in an
+    /// earlier poll was checked against a listing taken after it was
+    /// written, so the drop is final.
+    fn first_sight(&self, f: &UpFeature, comment: u64) -> bool {
+        let mut seen = self.unmapped_seen.lock().expect("unmapped lock");
+        if seen.len() >= MAX_RELAYED {
+            seen.clear();
         }
-        let Some(through) = through else {
-            return Ok(());
-        };
-        if !is_utc_time(through) || f.commands_through.as_deref().is_some_and(|t| through <= t) {
+        !seen.remove(&(f.item.to_string(), comment)) && {
+            seen.insert((f.item.to_string(), comment));
+            true
+        }
+    }
+
+    /// Remembers that the tracker settled a comment, so a poll that has to
+    /// read past it again does not send it again. Only a cache.
+    fn settle(&self, id: &str) {
+        let mut seen = self.relayed.lock().expect("relayed lock");
+        if seen.len() >= MAX_RELAYED {
+            seen.clear();
+        }
+        seen.insert(id.to_owned());
+    }
+
+    /// Saves how far the thread is done, when it moved.
+    async fn mark_commands_read(&self, f: &UpFeature, through: u64) -> Result<(), SourceError> {
+        if through == 0 || f.commands_through.is_some_and(|t| through <= t) {
             return Ok(());
         }
         let record = WorkRecord::CommandsRead {
             item: f.item.clone(),
-            through: through.to_owned(),
+            through,
         };
         self.send(&record).await?;
         Ok(())
@@ -522,6 +561,23 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             }
         })
     }
+}
+
+/// Whether the tracker's answer to a `/decide` is final: a ruling, a note
+/// that says why not, a command it already handled, a feature that closed.
+/// A full feature, a refusal about the request (source closed, no org log)
+/// or a lost reply is not: the command is still owed an answer.
+fn final_for_decide(r: &Relayed) -> bool {
+    matches!(
+        r.outcome.as_str(),
+        "committed" | "seen" | "refused" | "closed"
+    )
+}
+
+/// Whether the tracker's answer to a login proof is final: mapped, or a proof
+/// that cannot hold now or later.
+fn final_for_link(r: &Relayed) -> bool {
+    r.outcome == "mapped" || (r.outcome == "error" && r.why.as_deref() == Some("not_proven"))
 }
 
 /// A command a comment's first line carries.
@@ -689,17 +745,4 @@ fn proposal(
             marked_by: marked_by.to_owned(),
         }),
     }
-}
-
-/// `2026-01-02T03:04:05Z`, the one spelling the tracker's watermark takes.
-fn is_utc_time(t: &str) -> bool {
-    let b = t.as_bytes();
-    b.len() == 20
-        && b.iter().enumerate().all(|(i, c)| match i {
-            4 | 7 => *c == b'-',
-            10 => *c == b'T',
-            13 | 16 => *c == b':',
-            19 => *c == b'Z',
-            _ => c.is_ascii_digit(),
-        })
 }

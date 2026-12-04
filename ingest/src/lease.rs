@@ -784,7 +784,7 @@ impl<S: Source> Source for Fenced<S> {
     async fn command_thread(
         &self,
         id: &IssueRef,
-        since: Option<&str>,
+        after: u64,
     ) -> Result<crate::source::Thread, SourceError> {
         if !self.lessee.names(&id.repo) {
             return Ok(crate::source::Thread {
@@ -795,7 +795,7 @@ impl<S: Source> Source for Fenced<S> {
         self.lessee.check(Some(&id.repo))?;
         scoped(
             vec![id.repo.to_owned()],
-            self.inner.command_thread(id, since),
+            self.inner.command_thread(id, after),
         )
         .await
     }

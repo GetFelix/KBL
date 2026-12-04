@@ -88,7 +88,7 @@ pub(super) fn comment(id: u64, author: &str, body: &str, rockets: u64) -> Value 
 
 /// Everyone who reacted is `ana`, who may write.
 pub(super) fn thread(rig: &Rig, comments: Vec<Value>) {
-    rig.gh.on("GET", THREAD, ok(Value::Array(comments.clone())));
+    rig.gh.on_paged("GET", THREAD, comments.clone());
     for c in comments {
         let id = c["id"].as_u64().unwrap();
         rig.gh.on(

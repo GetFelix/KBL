@@ -120,10 +120,10 @@ pub(crate) struct UpFeature {
     /// from any other account is dropped before it is relayed.
     #[serde(default)]
     pub(crate) mapped_users: Vec<u64>,
-    /// Every comment last updated before this time (RFC 3339 UTC) was handled
-    /// already, so the next read starts there.
+    /// Every comment with an id at or below this reached a final outcome, so
+    /// the next read starts after it.
     #[serde(default)]
-    pub(crate) commands_through: Option<String>,
+    pub(crate) commands_through: Option<u64>,
 }
 
 /// A committed ruling to tell the upstream issue about, as committed.

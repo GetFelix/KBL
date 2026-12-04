@@ -1272,7 +1272,9 @@ person who may decide the feature at that moment. To map a login, call `POST /v1
 once with a code. Post `/kbl-link <code>` from that login on one of the feature's issues and the next poll maps it.
 The digest is the `decide_digest` of the proposal on `POST /v1/work/features/get`. Only the first line of a comment is
 read, a comment that was edited never counts, and a refusal shows on the feature with its reason and the login. A command from an account nobody mapped is dropped
-without a note. Only refusals count toward a daily cap (10 per account, 200 per feature), never a commit.
+without a note. Only refusals count toward a daily cap (10 per account, 200 per feature), never a commit, and no
+lifetime total closes a feature. A command a cap or an outage holds back is not lost: ingest keeps its place by comment
+id and asks again each poll until the command is committed or noted.
 It needs the org log, since the grant is read from it. See
 [the design](design/feature-spaces.md#upstream) for what is checked.
 
