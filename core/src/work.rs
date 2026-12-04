@@ -207,7 +207,7 @@ pub const MAX_OPEN_PER_AGENT: usize = 3;
 /// Most open proposals all agents have on one feature, so a decider's queue stays short.
 pub const MAX_OPEN_AGENT_PROPOSALS: usize = 30;
 /// Most proposals one person ever makes on one feature, decided or not, so one person cannot
-/// use up the list.
+/// use up the list. With the 500-proposal list bound, it takes 25 people to fill the list.
 pub const MAX_PROPOSALS_PER_PERSON: usize = 20;
 /// Most open proposals one person has on one feature.
 pub const MAX_OPEN_PER_PERSON: usize = 5;
