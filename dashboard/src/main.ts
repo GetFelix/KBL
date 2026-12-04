@@ -641,10 +641,7 @@ const sourcesBox = sourcesView({
       return r;
     });
   },
-  access: () => {
-    const s = store.get().tracker;
-    return sourcesAccess(tracker !== null && s.kind === 'signed-in' ? s.person : null, trackerTeam);
-  },
+  access: () => sourcesAccess(store.get().tracker, tracker !== null, trackerTeam),
   orgAdmin: () => orgAdmin,
   signIn: () => signInBox.open(),
   // Status from a log still being read would undercount, so it shows once live.
