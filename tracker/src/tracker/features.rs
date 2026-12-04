@@ -7,8 +7,8 @@ use kbl_core::artifact::ArtifactId;
 use kbl_core::org::Role;
 use kbl_core::redact::redact_record;
 use kbl_core::work::{
-    DEFAULT_FEATURE_DEPTH, DEFAULT_FEATURE_ITEMS, MAX_FEATURE_DEPTH, MAX_FEATURE_ITEMS, Target,
-    ThreadKind,
+    DEFAULT_FEATURE_DEPTH, DEFAULT_FEATURE_ITEMS, MAX_FEATURE_DEPTH, MAX_FEATURE_ITEMS, Source,
+    Target, ThreadKind,
 };
 use kbl_core::work_fold::{Budget, Feature, ProposalState, State};
 
@@ -173,6 +173,11 @@ fn allowed(
 ) -> Result<(), Error> {
     let (ok, why) = match act {
         FeatureAct::Owner { .. } => (role >= Role::Admin, "admin_required"),
+        // A finding is an agent's entry; a person's token never writes one.
+        FeatureAct::Thread {
+            kind: ThreadKind::Finding,
+            ..
+        } => (false, "agents_write_findings"),
         FeatureAct::Thread { .. } | FeatureAct::Propose { .. } => {
             (role >= Role::Reviewer, "reviewer_required")
         }
@@ -244,6 +249,7 @@ fn records_for(
                 entry_kind: kind,
                 text,
                 reply_to,
+                source: None,
             };
             (vec![rec], json!({ "n": n }))
         }
@@ -283,6 +289,7 @@ fn records_for(
                     p,
                     title,
                     text,
+                    source: None,
                 }],
                 json!({ "proposal": p }),
             )
@@ -445,6 +452,95 @@ impl<B: Broker> Tracker<B> {
             answer["seen"] = json!({ "version": version, "offset": offset });
         }
         answer["built_on"] = json!(core.state.items[item].rulings_built_on);
+        Ok(answer)
+    }
+
+    /// The agent holding `item` proposes a ruling on the feature above it. The
+    /// agent comes from the token and the item and attempt from the claim, so
+    /// the proposal names who really held it. It commits nothing: only a
+    /// decider's accept does.
+    pub(crate) async fn agent_propose(
+        &self,
+        agent: &AgentName,
+        item: &ItemId,
+        title: String,
+        text: String,
+    ) -> Result<Value, Error> {
+        self.agent_feature_note(agent, item, "ruling_proposed", |f, feature, source| {
+            let p = next(f.proposals.len());
+            let rec = WorkRecord::RulingProposed {
+                item: feature,
+                p,
+                title,
+                text,
+                source: Some(source),
+            };
+            (rec, json!({ "proposal": p }))
+        })
+        .await
+    }
+
+    /// The agent holding `item` leaves a finding on the thread of the feature
+    /// above it. It never holds the light.
+    pub(crate) async fn agent_finding(
+        &self,
+        agent: &AgentName,
+        item: &ItemId,
+        text: String,
+    ) -> Result<Value, Error> {
+        self.agent_feature_note(agent, item, "feature_finding", |f, feature, source| {
+            let n = next(f.thread.len());
+            let rec = WorkRecord::ThreadEntry {
+                item: feature,
+                n,
+                entry_kind: ThreadKind::Finding,
+                text,
+                reply_to: None,
+                source: Some(source),
+            };
+            (rec, json!({ "n": n }))
+        })
+        .await
+    }
+
+    /// Writes one record for the holder of `item` on its feature, numbered
+    /// under the core lock so the number is the fold's next one.
+    async fn agent_feature_note(
+        &self,
+        agent: &AgentName,
+        item: &ItemId,
+        op: &str,
+        build: impl FnOnce(&Feature, ItemId, Source) -> (WorkRecord, Value),
+    ) -> Result<Value, Error> {
+        self.begin().await?;
+        let mut core = self.0.core.lock().await;
+        let attempt = tools::held(&core, agent, item)?;
+        let feature = core
+            .state
+            .feature_of(item)
+            .filter(|r| *r != item)
+            .cloned()
+            .ok_or_else(|| Error::Refused {
+                why: "not_under_a_feature".into(),
+            })?;
+        let f = core
+            .state
+            .features
+            .get(&feature)
+            .ok_or_else(|| Error::Refused {
+                why: "not_a_feature".into(),
+            })?;
+        let source = Source::Agent {
+            agent: agent_key(agent),
+            item: item.clone(),
+            attempt,
+        };
+        let (record, mut answer) = build(f, feature.clone(), source);
+        let offset = self
+            .agent_append(&mut core, agent, item, op, record)
+            .await?;
+        answer["feature"] = json!(feature);
+        answer["offset"] = json!(offset);
         Ok(answer)
     }
 

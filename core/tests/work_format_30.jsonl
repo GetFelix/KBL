@@ -31,3 +31,9 @@
 {"v":30,"at_ms":1290,"by":"ana","actor":"person","kind":"ruling_committed","item":"f1","n":6,"title":"Late","text":"Too late for this feature.","expected_version":17}
 {"v":30,"at_ms":1300,"by":"ana","actor":"person","kind":"feature_reopened","item":"f1","reason":"One more check before the release."}
 {"v":30,"at_ms":1310,"by":"ana","actor":"person","kind":"spec_published","item":"f1","commit":"9e3a1c6d4f5b627384950617c8d9e0f1a2b3c4d5","covers":[],"resplit":true}
+{"v":30,"at_ms":1320,"by":"ana","actor":"person","kind":"proposed","item":"c3","parent":"f1","key":"cache","work":"test","title":"test the cache path"}
+{"v":30,"at_ms":1330,"by":"w3","actor":"agent","kind":"claimed","item":"c3","attempt":1,"deadline_ms":1800000090000}
+{"v":30,"at_ms":1340,"by":"w3","actor":"agent","kind":"ruling_proposed","item":"f1","p":3,"title":"Cache per segment","text":"The cache has to follow the window, so key it per segment.","source":{"kind":"agent","agent":"w3","item":"c3","attempt":1}}
+{"v":30,"at_ms":1350,"by":"w3","actor":"agent","kind":"thread_entry","item":"f1","n":3,"entry_kind":"finding","text":"D2 and the cache disagree on the key.","source":{"kind":"agent","agent":"w3","item":"c3","attempt":1}}
+{"v":30,"at_ms":1360,"by":"w3","actor":"agent","kind":"ruling_proposed","item":"f1","p":4,"title":"Not mine","text":"Another attempt's name.","source":{"kind":"agent","agent":"w3","item":"c3","attempt":2}}
+{"v":30,"at_ms":1370,"by":"ana","actor":"person","kind":"thread_entry","item":"f1","n":4,"entry_kind":"finding","text":"A person cannot write a finding."}

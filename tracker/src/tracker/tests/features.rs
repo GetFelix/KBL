@@ -398,6 +398,7 @@ async fn a_lost_accept_does_not_finish_someone_elses_accept_of_the_proposal() {
             entry_kind: ThreadKind::Comment,
             text: "meanwhile".into(),
             reply_to: None,
+            source: None,
         },
     );
     written_elsewhere(
@@ -1007,4 +1008,221 @@ async fn an_oversized_list_is_refused_before_the_fold_and_writes_nothing() {
     let err = act(&t, Role::OrgAdmin, &f, stale).await.unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err}");
     assert_eq!(fake.kinds().len(), before);
+}
+
+/// Feature `f` with a ruling and item `t1` under it, held by `w1`.
+async fn held_by_w1(fake: &Fake) -> (Tracker<Fake>, ItemId, ItemId) {
+    let (t, f, t1) = built(fake).await;
+    assert_eq!(claim(&t, "w1").await["claimed"], true);
+    (t, f, t1)
+}
+
+#[tokio::test]
+async fn the_holder_proposes_as_itself_and_the_proposal_waits_for_a_decider() {
+    let fake = Fake::default();
+    let (t, f, t1) = held_by_w1(&fake).await;
+    let before = version(&t, &f).await;
+    let done = t
+        .agent_propose(&agent("w1"), &t1, "Per segment".into(), "windows".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        (done["proposal"].as_u64(), done["feature"].as_str()),
+        (Some(1), Some(f.as_str()))
+    );
+    assert_eq!(fake.kinds().last().unwrap(), "ruling_proposed");
+    let page = t.feature_get(&f).await.unwrap();
+    let p = &page["proposals"][0];
+    assert_eq!(p["by"], "w1");
+    assert_eq!(
+        p["source"],
+        json!({"kind": "agent", "agent": "w1", "item": t1, "attempt": 1})
+    );
+    // Nothing is committed and the set did not move.
+    assert_eq!(page["current"], json!([1]));
+    assert_eq!(page["version"], before);
+    assert_eq!(page["light"]["open_proposals"], json!([1]));
+    // A decider accepts it as written, and the ruling names it.
+    let v = version(&t, &f).await;
+    act(&t, Role::OrgAdmin, &f, accept(1, v)).await.unwrap();
+    assert_eq!(
+        t.feature_get(&f).await.unwrap()["rulings"][1]["from_proposal"],
+        1
+    );
+}
+
+#[tokio::test]
+async fn only_the_holder_of_an_item_under_a_feature_proposes() {
+    let fake = Fake::default();
+    let (t, _f, t1) = held_by_w1(&fake).await;
+    let before = fake.kinds().len();
+    let other = t
+        .agent_propose(&agent("w2"), &t1, "T".into(), "x".into())
+        .await
+        .unwrap_err();
+    assert!(matches!(other, Error::NotHeld(_)), "{other}");
+    seed_in_felix(&t, "a1").await;
+    let free = claim(&t, "w3").await;
+    assert_eq!(free["item"]["id"], "a1");
+    let err = t
+        .agent_propose(&agent("w3"), &item("a1"), "T".into(), "x".into())
+        .await
+        .unwrap_err();
+    assert_eq!(why(err), "not_under_a_feature");
+    let err = t
+        .agent_finding(&agent("w3"), &item("a1"), "x".into())
+        .await
+        .unwrap_err();
+    assert_eq!(why(err), "not_under_a_feature");
+    assert!(
+        !fake.kinds()[before..]
+            .iter()
+            .any(|k| k == "ruling_proposed" || k == "thread_entry")
+    );
+}
+
+#[tokio::test]
+async fn an_agent_proposal_over_the_cap_or_the_size_writes_nothing() {
+    let fake = Fake::default();
+    let (t, f, t1) = held_by_w1(&fake).await;
+    let w1 = agent("w1");
+    for i in 1..=3 {
+        t.agent_propose(&w1, &t1, format!("P{i}"), "x".into())
+            .await
+            .unwrap();
+    }
+    let proposals = || {
+        fake.kinds()
+            .iter()
+            .filter(|k| *k == "ruling_proposed")
+            .count()
+    };
+    let err = t
+        .agent_propose(&w1, &t1, "P4".into(), "x".into())
+        .await
+        .unwrap_err();
+    assert_eq!(why(err), "limit_reached");
+    let long = "t".repeat(kbl_core::work::MAX_RULING_TITLE + 1);
+    let err = t
+        .agent_propose(&w1, &t1, long, "x".into())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err}");
+    let err = t
+        .agent_propose(&w1, &t1, "T".into(), String::new())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err}");
+    assert_eq!(proposals(), 3);
+    // A decider's reject frees a slot.
+    let reject = FeatureAct::Reject {
+        proposal: 1,
+        reason: "no".into(),
+    };
+    act(&t, Role::OrgAdmin, &f, reject).await.unwrap();
+    t.agent_propose(&w1, &t1, "P4".into(), "x".into())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_proposal_has_secret_shapes_redacted() {
+    let fake = Fake::default();
+    let (t, f, t1) = held_by_w1(&fake).await;
+    let secret = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
+    let text = format!("use the token {secret} for it");
+    t.agent_propose(&agent("w1"), &t1, "T".into(), text)
+        .await
+        .unwrap();
+    let page = t.feature_get(&f).await.unwrap();
+    let kept = page["proposals"][0]["text"].as_str().unwrap();
+    assert!(
+        !kept.contains(&secret) && kept.contains("[redacted]"),
+        "{kept}"
+    );
+}
+
+#[tokio::test]
+async fn a_finding_is_left_by_the_holder_read_back_in_context_and_never_by_a_person() {
+    let fake = Fake::default();
+    let (t, f, t1) = held_by_w1(&fake).await;
+    let w1 = agent("w1");
+    let done = t
+        .agent_finding(&w1, &t1, "D1 and the cache disagree".into())
+        .await
+        .unwrap();
+    assert_eq!(done["n"], 1);
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["thread"][0]["kind"], "finding");
+    assert_eq!(page["thread"][0]["by"], "w1");
+    assert_eq!(
+        page["thread"][0]["text"]["text"],
+        "D1 and the cache disagree"
+    );
+    // It does not hold the light.
+    assert_eq!(page["light"]["open_questions"], json!([]));
+    // The holder reads it back with its context.
+    let ctx = t.context_read(&w1, &t1).await.unwrap();
+    assert_eq!(
+        ctx["findings"][0]["text"]["text"],
+        "D1 and the cache disagree"
+    );
+    // A person's token never writes one, whatever the role.
+    let err = act(
+        &t,
+        Role::OrgAdmin,
+        &f,
+        FeatureAct::Thread {
+            kind: ThreadKind::Finding,
+            text: "x".into(),
+            reply_to: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, Error::Forbidden { .. }), "{err}");
+    assert_eq!(page["thread"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_agent_cannot_commit_accept_or_reject_by_writing_the_records_itself() {
+    let fake = Fake::default();
+    let (t, f, t1) = held_by_w1(&fake).await;
+    t.agent_propose(&agent("w1"), &t1, "T".into(), "x".into())
+        .await
+        .unwrap();
+    let v = version(&t, &f).await;
+    let records = [
+        WorkRecord::ProposalAccepted {
+            item: f.clone(),
+            p: 1,
+            ruling: 2,
+        },
+        WorkRecord::ProposalRejected {
+            item: f.clone(),
+            p: 1,
+            reason: "no".into(),
+        },
+        WorkRecord::RulingCommitted {
+            item: f.clone(),
+            n: 2,
+            title: "D2".into(),
+            text: "x".into(),
+            supersedes: None,
+            from_proposal: None,
+            expected_version: v,
+            affects: vec![],
+        },
+    ];
+    let before = fake.kinds().len();
+    for record in records {
+        let mut core = t.0.core.lock().await;
+        let err = t
+            .append(&mut core, Actor::Agent, key("w1"), record)
+            .await
+            .unwrap_err();
+        assert_eq!(why(err), "actor_not_allowed");
+    }
+    assert_eq!(fake.kinds().len(), before);
+    assert_eq!(t.feature_get(&f).await.unwrap()["current"], json!([1]));
 }

@@ -3198,6 +3198,7 @@ fn chained_answers_stop_at_the_depth_cap() {
     assert!(fold(&l.0).items[&id(&at)].open_question.is_some());
 }
 
+mod agent_notes;
 mod assignee;
 mod blocks;
 mod card_actions;

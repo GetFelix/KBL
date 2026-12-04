@@ -1888,6 +1888,8 @@ fn the_thirtieth_format_stamps_the_feature_records_and_folds_the_ruling_set() {
             (18, Reject::ProposalClosed),
             (25, Reject::NotReady),
             (30, Reject::FeatureClosed),
+            (37, Reject::NotHolder),
+            (38, Reject::ActorNotAllowed),
         ]
     );
     let f1 = ItemId::new("f1").unwrap();
@@ -1912,7 +1914,22 @@ fn the_thirtieth_format_stamps_the_feature_records_and_folds_the_ruling_set() {
     // The split and the spec updates the fold opened are still open.
     assert_eq!(light(29).light, Light::Amber);
     assert_eq!(light(30).light, Light::Closed);
-    assert_eq!(s.feature_light(&f1).unwrap().light, Light::Amber);
+    assert_eq!(light(33).light, Light::Amber);
+    // An agent holding c3 proposed a ruling and left a finding. The proposal
+    // is open and holds the light red; the finding does not. A proposal that
+    // names another attempt and a finding from a person are refused.
+    let end = s.feature_light(&f1).unwrap();
+    assert_eq!(
+        (end.light, end.open_proposals.clone()),
+        (Light::Red, vec![3])
+    );
+    assert!(end.open_questions.is_empty());
+    let p3 = f.proposal(3).unwrap();
+    assert_eq!(p3.by.as_str(), "w3");
+    assert!(p3.source.is_some() && f.proposal(4).is_none());
+    assert_eq!(f.thread.len(), 3);
+    assert_eq!(f.thread[2].kind, kbl_core::work::ThreadKind::Finding);
+    assert_eq!(f.current().map(|r| r.n).collect::<Vec<_>>(), [1, 2, 4, 5]);
     // The first publish opened a split, the last one asked for another, and
     // each ruling committed with the spec linked opened a spec update.
     let under = |work| {

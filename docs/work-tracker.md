@@ -44,6 +44,8 @@ operations as MCP tools in `kbl-mcp` for agents:
 | `work_post` | Creates a child under the item the agent holds: `split`, `augment`, `question` or `test`. Anything else is a proposal, except `prerequisite`, which is work another repo must do first |
 | `work_rules` | Reads the standing rules in effect for the held item. Read-only |
 | `work_rulings` | For an item under a [feature](design/feature-spaces.md#the-claim-contract): reads the feature's current rulings with their text, the spec commit and the set's version. With `ack: true` it writes `rulings_seen`, so the item's built-on version moves up to the set it read. Refused for an item under no feature |
+| `work_propose_ruling` | `{title, text}` on the feature above the held item: proposes a ruling. It writes `ruling_proposed` as the agent, with the item and attempt it holds, and commits nothing; a decider accepts or rejects it in KBL, and no tool does either. At most 3 of the agent's proposals are open on one feature |
+| `work_feature_finding` | `{text}`: leaves a `finding` on the thread of the feature above the held item, at most 5 an attempt, 20 per agent and 100 unresolved on the feature. It holds no light. `work_context` returns the feature's findings with the item's context |
 | `work_progress` | Records a plan, a branch or a PR |
 | `work_ask` / `work_answer` | Asks a person a question, which parks the item in Needs you and, from format 14, frees the agent, with optional `options` and a `default`. Answers one, with `chosen` or free text, while holding a `question` item under it. See [Questions with choices](#questions-with-choices) |
 | `work_complete` / `work_release` | Finishes the item or hands it back, with the `usage` each model used (see [Cost and spend](#cost-and-spend)). `work_release` takes `why`: `failed` (the default), `waits_on_person` or `waits_on_outside`; see [Questions and waits free the agent](#questions-and-waits-free-the-agent) |
@@ -370,7 +372,7 @@ the same body: the tracker writes nothing and answers with the first write,
 record; it is not a copy of the first answer, which may have carried more.
 Agent routes: `post` (not a `prerequisite`, which is retried by its claim and
 refuses a `request_key`), `link`, `context/add`, `progress`, `decide`,
-`finding`, `verdict`, `triage`, `step`, `edit`, `ask`, `answer`. Person routes:
+`finding`, `verdict`, `triage`, `step`, `edit`, `ask`, `answer`, `rulings`, `rulings/propose` and `rulings/finding`. Person routes:
 `records`, `proposals/accept`, `proposals/edit`, `proposals/reject`,
 `proposals/undo-admission`, `questions/answer`, `note`, `tier`, `close`, `unlink`, `budget`, `prices`,
 `rules`, `flag`, `unflag`, and every `features` write. The `kbl-mcp` tools for these take `request_key` too.
@@ -429,6 +431,8 @@ does not parse, an unknown kind of work or text over the inline limit is a
 | `POST /v1/work/link` `{item, to}` | `item` waits on `to`. The agent must hold `item`, a child of it, or its parent, and both must be in one tree. The edge is refused with `cycle` if `to` already waits on `item`, directly or through other items |
 | `POST /v1/work/rules/read` `{item}` | Reads the rules in effect for the held item |
 | `POST /v1/work/rulings` `{item, ack?}` | Agent only. Reads the ruling set of the feature the held item is under, as `{item, feature, built_on}`. With `ack` it writes `rulings_seen` for the version it read and answers `seen: {version, offset}`. `409` with `why: not_under_a_feature` for an item under no feature |
+| `POST /v1/work/rulings/propose` `{item, title, text}` | Agent only. Writes `ruling_proposed` on the feature the held item is under, as the token's agent, and answers `{proposal, feature, offset}`. `409` with `why: not_under_a_feature`, `feature_closed` or `limit_reached` (3 open from this agent, 30 open from agents, 20 ever from this agent, or 500 proposals on the feature). A person's token is refused |
+| `POST /v1/work/rulings/finding` `{item, text}` | Agent only. Writes a `finding` thread entry, never a reply, and answers `{n, feature, offset}`. At most 5 an attempt and 100 on a feature (`limit_reached`) |
 | `POST /v1/work/context` `{item}` | Reads an item's context entries and the notes people left for the attempt |
 | `POST /v1/work/context/add` `{item, entry, text}` | Writes a context entry on an item the agent holds, or on the parent of a child it holds. An agent replaces only entries it wrote itself: upstream text, the fold's entries and a person's notes stay as written |
 | `POST /v1/work/progress` `{item, note, branch, pr}` | Records progress on the held item |
@@ -570,12 +574,21 @@ the team's token file with no grant is `org_admin` when the tracker runs without
 | `POST /v1/work/features/thread/resolve` `{feature, entry}` | `thread_resolved` | A decider |
 | `POST /v1/work/features/rulings/commit` `{feature, title, text, expected_version, affects?, from_proposal?}` | `ruling_committed`. `from_proposal` writes the ruling an accept reserved, when its own did not land. With a spec linked it also opens a `spec_update` item | A decider |
 | `POST /v1/work/features/rulings/supersede` `{feature, supersedes, title, text, expected_version, affects?}` | `ruling_committed` with `supersedes` | A decider |
-| `POST /v1/work/features/rulings/propose` `{feature, title, text}` | `ruling_proposed` | Reviewer or above |
+| `POST /v1/work/features/rulings/propose` `{feature, title, text}` | `ruling_proposed` | Reviewer or above. A person's proposal has no source; an agent's comes from the agent routes above |
 | `POST /v1/work/features/proposals/accept` `{feature, proposal, expected_version, text?, affects?}` | `proposal_accepted` and `ruling_committed`, in one append. `text` commits an edited text; the proposal keeps its own | A decider |
 | `POST /v1/work/features/proposals/reject` `{feature, proposal, reason}` | `proposal_rejected` | A decider |
 | `POST /v1/work/features/stale` `{feature, items, why}` | `item_marked_stale`. Marks built items stale by hand | A decider |
 | `POST /v1/work/features/budget` `{feature, items?, max_depth?}` | `feature_budget_raised`. `items` is the tree's total, as at creation, and `max_depth` the depth; either may be left as it is. Answers with the totals now | The owner, or team admin and above |
 | `POST /v1/work/features/close`, `.../reopen` `{feature, reason}` | `feature_closed`, `feature_reopened` | The owner, or team admin and above |
+
+An agent holding an item under a feature may propose a ruling and leave findings. Both are written by the agent routes
+and bound to what the agent holds: the proposal's `source` names the agent from the token, the item and the attempt,
+and the fold refuses one whose item the writer does not hold on that attempt. A proposal commits nothing and a finding
+changes no light; only a decider's accept commits. Each agent has at most 3 open proposals on a feature, agents together
+at most 30 open, and one agent makes at most 20 in all, so a decider's queue stays short and one agent cannot use up
+the room. A reject or accept frees open room, not the agent's share. A proposal stays open and decidable after its agent's claim ends, its item closes or the ruling set moves, and a
+decider sees the rulings that landed since. An agent writes `finding` entries, at most 5 an attempt, 20 in all, and
+100 unresolved on a feature (resolving one frees room), and they never hold the light. The tracker proposes and words nothing itself.
 
 Publishing is a person's act: an agent can neither publish nor move the published commit. A ruling is **covered** once
 some published commit lists it in `covers`, and the light stays red while a current ruling is not. The `split` item

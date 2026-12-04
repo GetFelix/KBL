@@ -2,7 +2,9 @@
 //! the light that says whether everything the design asks for is recorded
 //! (docs/design/feature-spaces.md).
 //!
-//! Only a person writes these records at format 30. Who among people may
+//! Only a person writes these records at format 30, except an agent's
+//! `ruling_proposed` and `finding` thread entry, which the fold takes only
+//! from the agent that holds an item under the feature. Who among people may
 //! write which (owner, decider, admin) is the tracker's check: the fold does
 //! not read `org.events`.
 
@@ -15,9 +17,11 @@ use crate::artifact::ArtifactId;
 use crate::names::{ItemId, Key};
 use crate::work::{
     Actor, MAX_AFFECTS, MAX_COMMIT, MAX_COVERS, MAX_FEATURE_DEPTH, MAX_FEATURE_FIELD,
-    MAX_FEATURE_ITEMS, MAX_FEATURE_REASON, MAX_PUBLISHED, MAX_RULING_TEXT, MAX_RULING_TITLE,
-    MAX_RULINGS, MAX_THREAD_ENTRIES, MAX_THREAD_TEXT, MAX_TITLE, Target, ThreadKind, WorkKind,
-    WorkLogged, WorkRecord,
+    MAX_FEATURE_ITEMS, MAX_FEATURE_REASON, MAX_FINDINGS_PER_AGENT, MAX_OPEN_AGENT_PROPOSALS,
+    MAX_OPEN_PER_AGENT, MAX_PROPOSALS, MAX_PROPOSALS_PER_AGENT, MAX_PUBLISHED, MAX_RULING_TEXT,
+    MAX_RULING_TITLE, MAX_RULINGS, MAX_THREAD_ENTRIES, MAX_THREAD_FINDINGS,
+    MAX_THREAD_FINDINGS_PER_ATTEMPT, MAX_THREAD_TEXT, MAX_TITLE, Source, Target, ThreadKind,
+    WorkKind, WorkLogged, WorkRecord,
 };
 
 /// A feature as its records left it.
@@ -75,6 +79,9 @@ pub struct ThreadNote {
     pub at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<u32>,
+    /// Who an agent's `finding` speaks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
     /// The offset of the `thread_resolved` that resolved it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved: Option<u64>,
@@ -107,6 +114,9 @@ pub struct RulingProposal {
     pub text: String,
     pub by: Key,
     pub at: u64,
+    /// The agent, item and attempt behind an agent's proposal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
     pub state: ProposalState,
     /// The offset of the accept or reject.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -398,10 +408,39 @@ impl State {
         Ok(())
     }
 
+    /// Whether `src` is the writer of `rec`: the agent itself, holding an item
+    /// under feature `id` on that attempt. A claim that has ended no longer speaks.
+    fn check_source(&self, id: &ItemId, rec: &WorkLogged, src: &Source) -> Result<(), Reject> {
+        let Source::Agent {
+            agent,
+            item,
+            attempt,
+        } = src;
+        if *agent != rec.by {
+            return Err(Reject::ActorNotAllowed);
+        }
+        let it = self.items.get(item).ok_or(Reject::UnknownItem)?;
+        if item == id || self.feature_of(item) != Some(id) {
+            return Err(Reject::NotAFeature);
+        }
+        match &it.hold {
+            Some(h) if h.by == rec.by && h.attempt == *attempt && it.closed.is_none() => Ok(()),
+            _ => Err(Reject::NotHolder),
+        }
+    }
+
     /// Folds one feature record. Every refusal comes before the first change.
     pub(super) fn feature_step(&mut self, offset: u64, rec: &WorkLogged) -> Result<(), Reject> {
-        // Agents and ingest write feature records only from later formats.
-        if rec.actor != Actor::Person {
+        // An agent writes only a proposal or a finding, and ingest nothing yet.
+        let by_agent = matches!(
+            &rec.record,
+            WorkRecord::RulingProposed { .. }
+                | WorkRecord::ThreadEntry {
+                    entry_kind: ThreadKind::Finding,
+                    ..
+                }
+        );
+        if rec.actor != Actor::Person && !(rec.actor == Actor::Agent && by_agent) {
             return Err(Reject::ActorNotAllowed);
         }
         if let WorkRecord::FeatureCreated {
@@ -575,6 +614,7 @@ impl State {
                 entry_kind,
                 text,
                 reply_to,
+                source,
                 ..
             } => {
                 if count(f.thread.len()) > MAX_THREAD_ENTRIES {
@@ -587,12 +627,39 @@ impl State {
                 if reply_to.is_some_and(|r| r == 0 || r >= *n) {
                     return Err(Reject::UnknownEntry);
                 }
+                match (rec.actor, entry_kind, source) {
+                    (Actor::Person, ThreadKind::Finding, _) => {
+                        return Err(Reject::ActorNotAllowed);
+                    }
+                    (Actor::Agent, ThreadKind::Finding, Some(src)) => {
+                        // A finding stands alone: it answers no one.
+                        if reply_to.is_some() {
+                            return Err(Reject::UnknownEntry);
+                        }
+                        self.check_source(id, rec, src)?;
+                        let mine = |n: &ThreadNote| n.source.as_ref() == Some(src);
+                        let agents = || f.thread.iter().filter(|n| n.source.is_some());
+                        // Only unresolved findings count feature-wide, so a decider
+                        // resolving them frees room; the per-agent share is lifetime.
+                        if agents().filter(|n| n.resolved.is_none()).count() >= MAX_THREAD_FINDINGS
+                            || agents().filter(|n| n.by == by).count() >= MAX_FINDINGS_PER_AGENT
+                            || f.thread.iter().filter(|n| mine(n)).count()
+                                >= MAX_THREAD_FINDINGS_PER_ATTEMPT
+                        {
+                            return Err(Reject::LimitReached);
+                        }
+                    }
+                    (Actor::Person, _, None) => {}
+                    // Anyone else, or a person with a source of their own.
+                    _ => return Err(Reject::ActorNotAllowed),
+                }
                 self.feature_mut(id)?.thread.push(ThreadNote {
                     n: *n,
                     kind: *entry_kind,
                     by,
                     at: offset,
                     reply_to: *reply_to,
+                    source: source.clone(),
                     resolved: None,
                 });
             }
@@ -707,18 +774,46 @@ impl State {
                 self.check_marks(id, items)?;
                 self.mark_stale(offset, id, items, None, None);
             }
-            WorkRecord::RulingProposed { p, title, text, .. } => {
+            WorkRecord::RulingProposed {
+                p,
+                title,
+                text,
+                source,
+                ..
+            } => {
                 if *p != count(f.proposals.len()) {
                     return Err(Reject::BadNumber);
                 }
                 check_text(title, MAX_RULING_TITLE)?;
                 check_text(text, MAX_RULING_TEXT)?;
+                // Length first: the counts below walk the list.
+                if f.proposals.len() >= MAX_PROPOSALS {
+                    return Err(Reject::LimitReached);
+                }
+                match (rec.actor, source) {
+                    (Actor::Person, None) => {}
+                    (Actor::Agent, Some(src)) => {
+                        self.check_source(id, rec, src)?;
+                        let agents = || f.proposals.iter().filter(|q| q.source.is_some());
+                        let mine = |q: &&RulingProposal| q.by == by;
+                        let open = |q: &&RulingProposal| q.state == ProposalState::Open;
+                        // The share is lifetime; the open counts free as proposals are decided.
+                        if agents().filter(mine).count() >= MAX_PROPOSALS_PER_AGENT
+                            || agents().filter(open).count() >= MAX_OPEN_AGENT_PROPOSALS
+                            || agents().filter(open).filter(mine).count() >= MAX_OPEN_PER_AGENT
+                        {
+                            return Err(Reject::LimitReached);
+                        }
+                    }
+                    _ => return Err(Reject::ActorNotAllowed),
+                }
                 self.feature_mut(id)?.proposals.push(RulingProposal {
                     p: *p,
                     title: title.clone(),
                     text: text.clone(),
                     by,
                     at: offset,
+                    source: source.clone(),
                     state: ProposalState::Open,
                     decided_at: None,
                 });

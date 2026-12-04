@@ -202,7 +202,6 @@
   "if it.closed.is_some() {"
  ],
  "core/src/work_fold/feature.rs#State::feature_step": [
-  "if rec.actor != Actor::Person {",
   "if *expected_version != f.version {",
   "if f.ruling(*old).is_none_or(|r| r.superseded_by.is_some()) {",
   "} else if f.current().count() >= MAX_RULINGS {",
@@ -213,7 +212,12 @@
   "if f.closed.is_some() {",
   "if commit.len() > MAX_COMMIT || covers.len() > MAX_COVERS {",
   "if first || *resplit {",
-  "if f.published.len() > MAX_PUBLISHED {"
+  "if f.published.len() > MAX_PUBLISHED {",
+  "if rec.actor != Actor::Person && !(rec.actor == Actor::Agent && by_agent) {",
+  "if f.proposals.len() >= MAX_PROPOSALS {",
+  "|| agents().filter(open).filter(mine).count() >= MAX_OPEN_PER_AGENT",
+  "if agents().filter(mine).count() >= MAX_PROPOSALS_PER_AGENT",
+  "|| agents().filter(|n| n.by == by).count() >= MAX_FINDINGS_PER_AGENT"
  ],
  "core/src/work_fold/feature.rs#State::feature_stage": [
   "} else if self.needs_you(id).is_some() {"
@@ -857,7 +861,8 @@
   "| WorkRecord::GaveUp { reason, .. } => field(\"reason\", reason),",
   "bounded(\"file\", file, MAX_FINDING_FILE)?;",
   "WorkRecord::ReviewVerdict { why, .. } => bounded(\"why\", why, MAX_VERDICT_WHY),",
-  "if commit.len() > kbl_core::work::MAX_COMMIT"
+  "if commit.len() > kbl_core::work::MAX_COMMIT",
+  "bounded(\"title\", title, kbl_core::work::MAX_RULING_TITLE)?;"
  ],
  "tracker/src/tracker/tools.rs#context_add": [
   "&& it.context_agents.get(&entry) != Some(&agent_key(agent))"
@@ -869,7 +874,7 @@
   "if d.options.len() > MAX_OPTIONS {"
  ],
  "tracker/src/tracker/tools.rs#held": [
-  "fn held(core: &Core, agent: &AgentName, item: &ItemId) -> Result<u32, Error> {"
+  "pub(super) fn held(core: &Core, agent: &AgentName, item: &ItemId) -> Result<u32, Error> {"
  ],
  "tracker/src/tracker/tools.rs#link": [
   "if core.state.edges.contains(&(item.clone(), to.clone())) {"
@@ -1037,7 +1042,8 @@
  "tracker/src/tracker/features.rs#allowed": [
   "FeatureAct::Owner { .. } => (role >= Role::Admin, \"admin_required\"),",
   "(role >= Role::Reviewer, \"reviewer_required\")",
-  "role >= Role::Admin || f.owner == *person,"
+  "role >= Role::Admin || f.owner == *person,",
+  "} => (false, \"agents_write_findings\"),"
  ],
  "tracker/src/tracker/features.rs#may_decide": [
   "if role >= Role::Admin || feature.owner == *person {",
@@ -1067,5 +1073,14 @@
  ],
  "core/src/work_fold/feature.rs#State::published_split": [
   ".filter(|(_, i)| i.parent.as_ref() == Some(feature) && i.work == WorkKind::Split)"
+ ],
+ "core/src/work_fold/feature.rs#State::check_source": [
+  "if *agent != rec.by {",
+  "if item == id || self.feature_of(item) != Some(id) {",
+  "Some(h) if h.by == rec.by && h.attempt == *attempt && it.closed.is_none() => Ok(()),"
+ ],
+ "tracker/src/tracker/features.rs#Tracker::agent_feature_note": [
+  "let attempt = tools::held(&core, agent, item)?;",
+  "agent: agent_key(agent),"
  ]
 }

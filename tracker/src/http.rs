@@ -314,6 +314,8 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/classify", post(classify::<B>))
         .route("/v1/work/rules/read", post(rules_read::<B>))
         .route("/v1/work/rulings", post(rulings::<B>))
+        .route("/v1/work/rulings/propose", post(ruling_propose::<B>))
+        .route("/v1/work/rulings/finding", post(ruling_finding::<B>))
         .route("/v1/work/flag", post(flag::<B>))
         .route("/v1/work/unflag", post(unflag::<B>))
         .route("/v1/work/retry", post(retry::<B>))
@@ -1969,6 +1971,53 @@ async fn rulings<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<RulingsBody>) -> 
     match call.agent() {
         Ok(a) => reply(
             call.keyed(rk, call.tracker().rulings_read(&a, &b.item, b.ack))
+                .await,
+        ),
+        Err(d) => denied(d),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RulingProposeBody {
+    item: ItemId,
+    title: String,
+    text: String,
+}
+
+/// An agent proposes a ruling on the feature above the item it holds. It
+/// writes `ruling_proposed` as the agent from the token; a decider decides.
+async fn ruling_propose<B: Broker>(
+    call: Call<B>,
+    Keyed(b, rk): Keyed<RulingProposeBody>,
+) -> Response {
+    match call.agent() {
+        Ok(a) => reply(
+            call.keyed(
+                rk,
+                call.tracker().agent_propose(&a, &b.item, b.title, b.text),
+            )
+            .await,
+        ),
+        Err(d) => denied(d),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RulingFindingBody {
+    item: ItemId,
+    text: String,
+}
+
+/// An agent leaves a finding on the thread of the feature above its item.
+async fn ruling_finding<B: Broker>(
+    call: Call<B>,
+    Keyed(b, rk): Keyed<RulingFindingBody>,
+) -> Response {
+    match call.agent() {
+        Ok(a) => reply(
+            call.keyed(rk, call.tracker().agent_finding(&a, &b.item, b.text))
                 .await,
         ),
         Err(d) => denied(d),

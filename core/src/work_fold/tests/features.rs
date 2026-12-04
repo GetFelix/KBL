@@ -59,6 +59,7 @@ fn propose(p: u32) -> WorkRecord {
         p,
         title: format!("P{p}"),
         text: format!("proposal {p}"),
+        source: None,
     }
 }
 
@@ -86,6 +87,7 @@ fn entry(n: u32, kind: ThreadKind, reply_to: Option<u32>) -> WorkRecord {
         entry_kind: kind,
         text: format!("entry {n}"),
         reply_to,
+        source: None,
     }
 }
 
