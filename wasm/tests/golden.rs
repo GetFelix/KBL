@@ -741,3 +741,26 @@ fn sources_count_open_roots_and_the_last_day_s_arrivals() {
         })
     );
 }
+
+/// `items_json` and `activity_json` write their rows one at a time instead of
+/// serializing one large `Value`; the text must be what serializing that value gives.
+#[test]
+fn row_by_row_json_is_what_one_value_serializes_to() {
+    let canonical = |s: &str| {
+        serde_json::to_string(&serde_json::from_str::<serde_json::Value>(s).unwrap()).unwrap()
+    };
+    for (name, log) in logs() {
+        let mut folder = Folder::new();
+        for (i, l) in log.lines().enumerate() {
+            assert!(folder.apply(i as f64, l.as_bytes()), "{name}:{i}");
+        }
+        let items = folder.items_json();
+        assert_eq!(canonical(&items), items, "{name} items");
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&items).unwrap();
+        for row in &rows {
+            let id = row["id"].as_str().unwrap();
+            let events = folder.activity_json(id);
+            assert_eq!(canonical(&events), events, "{name} {id} activity");
+        }
+    }
+}

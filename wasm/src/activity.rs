@@ -58,7 +58,9 @@ fn hunk_lines(hunk: &str) -> (u64, u64) {
 
 #[derive(Default)]
 pub(crate) struct Activity {
-    by_item: BTreeMap<ItemId, Vec<Value>>,
+    /// Each event as its JSON text: one allocation, not a map and a string per
+    /// field, since the page keeps one for nearly every record of the log.
+    by_item: BTreeMap<ItemId, Vec<Box<str>>>,
     hands: BTreeMap<ItemId, BTreeMap<u32, Hand>>,
 }
 
@@ -227,7 +229,7 @@ impl Activity {
                 v["refused"] = serde_json::to_value(why).expect("plain data serializes");
             }
             let list = self.by_item.entry(item.clone()).or_default();
-            list.push(v);
+            list.push(v.to_string().into_boxed_str());
             if list.len() > MAX_EVENTS {
                 list.remove(0);
             }
@@ -315,7 +317,7 @@ impl Activity {
 
     /// The item's events as a JSON array, oldest first.
     pub(crate) fn json(&self, item: &ItemId) -> String {
-        serde_json::to_string(self.by_item.get(item).map_or(&[][..], Vec::as_slice))
-            .expect("plain data serializes")
+        let events = self.by_item.get(item).map_or(&[][..], Vec::as_slice);
+        format!("[{}]", events.join(","))
     }
 }
