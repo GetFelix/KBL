@@ -218,7 +218,10 @@
   "if agents().filter(mine).count() >= MAX_PROPOSALS_PER_AGENT",
   "|| agents().filter(|n| n.by == by).count() >= MAX_FINDINGS_PER_AGENT",
   "Actor::Tracker => by_ingest,",
-  "Actor::Person => !only_ingest,"
+  "Actor::Person => !only_ingest,",
+  "if people().filter(mine).count() >= MAX_PROPOSALS_PER_PERSON",
+  "|| people().filter(open).count() >= MAX_OPEN_PERSON_PROPOSALS",
+  "|| people().filter(open).filter(mine).count() >= MAX_OPEN_PER_PERSON"
  ],
  "core/src/work_fold/feature.rs#State::feature_stage": [
   "} else if self.needs_you(id).is_some() {"
@@ -428,6 +431,9 @@
  ],
  "mcp/src/person.rs#connect": [
   "if me[\"person\"].as_str().is_none() {"
+ ],
+ "mcp/src/person/status.rs#bound": [
+  "last(thread, THREAD, \"thread\", &mut omitted),"
  ],
  "mcp/src/server.rs#item_or_held": [
   "Some(i) => Ok(i),"
