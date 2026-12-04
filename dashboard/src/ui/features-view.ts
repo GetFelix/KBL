@@ -117,6 +117,8 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
   let lastPage: FeaturePage | undefined;
   let lastCtx = '';
   let replyTo: number | null = null;
+  // A redraw while a dialog is open drops its opener; focus goes to the same control once the dialog is gone.
+  let returnTo: string | null = null;
 
   const finished = (d: Done) => {
     say(d.said);
@@ -381,7 +383,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     fill(spec, 
       h('div', { class: 'section-head' },
         h('h2', { id: 'feature-spec-title' }, 'Spec'),
-        action('Publish commit…', c.publish, (b) => publish.open(f, b), publishReason, { 'data-focus': 'publish' })),
+        action('Publish commit…', c.publish, (b) => { returnTo = b.dataset.focus ?? null; publish.open(f, b); }, publishReason, { 'data-focus': 'publish' })),
       publishReason,
       f.spec
         ? h('p', {}, h('code', {}, f.spec.path), ` in ${f.spec.repo}`, newest ? ` at ${shortCommit(newest.commit)}` : ', nothing published yet', link ? [' ', h('a', { href: link, target: '_blank', rel: 'noopener', 'data-focus': 'spec-link' }, 'Open on GitHub')] : null)
@@ -410,8 +412,8 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
 
     fill(foot, 
       f.closed
-        ? action('Reopen feature', c.reopen, (b) => reason.open('reopen', f, null, b), closeReason, { 'data-focus': 'reopen' })
-        : action('Close feature', c.close, (b) => reason.open('close', f, null, b), closeReason, { 'data-focus': 'close' }),
+        ? action('Reopen feature', c.reopen, (b) => { returnTo = b.dataset.focus ?? null; reason.open('reopen', f, null, b); }, closeReason, { 'data-focus': 'reopen' })
+        : action('Close feature', c.close, (b) => { returnTo = b.dataset.focus ?? null; reason.open('close', f, null, b); }, closeReason, { 'data-focus': 'close' }),
       closeReason,
     );
 
@@ -421,7 +423,10 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     proposeReason.textContent = c.propose.enabled ? '' : c.propose.reason;
     // Shown to anyone who may propose; a person the tracker says may not (a viewer) does not see it.
     proposeForm.hidden = ctx.signedIn && ctx.viewer !== null && !ctx.viewer.propose;
-    if (focused) byFocus(page, focused)?.focus({ preventScroll: true });
+    const back = !focused && returnTo && !isOpen() ? returnTo : null;
+    if (back) returnTo = null;
+    const key = focused ?? back;
+    if (key) byFocus(page, key)?.focus({ preventScroll: true });
   }
 
   function refLink(f: FeaturePage, r: { kind: 'item' | 'proposal' | 'entry' | 'ruling'; id: string }): Node | string {
@@ -470,7 +475,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
       row.open
         ? h('p', { class: 'proposal-actions' },
             action('Accept', row.accept, (b) => openPanel('accept', undefined, p, b), reasonEl, { 'data-focus': `accept:${p.p}` }),
-            action('Reject', row.reject, (b) => reason.open('reject', f, p, b), reasonEl, { 'data-focus': `reject:${p.p}` }))
+            action('Reject', row.reject, (b) => { returnTo = b.dataset.focus ?? null; reason.open('reject', f, p, b); }, reasonEl, { 'data-focus': `reject:${p.p}` }))
         : null);
   }
 
@@ -480,6 +485,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     if (!f) return;
     await refreshTracker(true);
     const built = tracker?.data?.built ?? [];
+    returnTo = opener.dataset.focus ?? null;
     panel.open({ mode, feature: latest?.featurePage ?? f, built, ruling, proposal }, opener);
   }
 

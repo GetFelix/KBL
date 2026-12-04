@@ -1632,7 +1632,7 @@ try {
     check(await page.eval(`document.querySelector('dialog.publish-dialog .field-error').textContent === 'Enter a 40-character commit id, or a link to a commit.'`), 'a branch name is refused in the dialog before anything is sent');
     await page.eval(`document.getElementById('publish-commit').value = 'https://github.com/GetFelix/felix/commit/8d2fab5c3e4a516273849506b7c8d9e0f1a2b3c4'; document.querySelector('dialog.publish-dialog form').requestSubmit(); true`);
     await page.waitFor(`window.__tracker.calls.some((c) => c.url === '/v1/work/features/spec/publish')`);
-    check(await page.eval(`(() => { const c = window.__tracker.calls.findLast((x) => x.url === '/v1/work/features/spec/publish'); return c.body.commit === '8d2fab5c3e4a516273849506b7c8d9e0f1a2b3c4' && c.body.covers.join() === '2'; })()`), 'a pasted commit link is sent as the 40-hex commit, covering the decision no commit covered');
+    check(await page.eval(`(() => { const c = window.__tracker.calls.findLast((x) => x.url === '/v1/work/features/spec/publish'); return c.body.commit === '8d2fab5c3e4a516273849506b7c8d9e0f1a2b3c4' && c.body.covers.join() === '1,2'; })()`), 'a pasted commit link is sent as the 40-hex commit, covering the decisions no commit covered');
     clean();
 
     // G then F from Home opens Features; the sidebar link and the palette do too.
