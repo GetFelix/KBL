@@ -58,13 +58,13 @@ that does not know the format refuses to start on the log, as for every other fo
 
 | Record | Fields | Written by |
 |---|---|---|
-| `feature_created` | `title`, `owner` (a person), `source`, `repo`, optional `upstream` (an issue id) | A person: triager or above |
+| `feature_created` | `title`, `owner` (a person), `source`, `repo`, `items`, `max_depth`, optional `upstream` (an issue id) | A person: triager or above |
 | `feature_owner_set` | `owner` | Admin |
 | `spec_linked` | `repo`, `path`, at most 256 bytes each | Owner or decider |
 | `spec_published` | `commit` (40 hex), `covers` (ruling numbers, at most 40), `publisher`, `digest` of the file at that commit when ingest fetched it | Owner or decider |
 | `thread_entry` | `n`, `kind` (`comment`, `question` or `finding`), `text` (at most 4 KiB), `reply_to`, `author` | A reviewer or above. An agent holding an item under the feature may write `finding` entries, at most 5 an attempt |
 | `thread_resolved` | `entry` | Owner or decider |
-| `ruling_committed` | `n`, `title` (at most 120 bytes), `text` (at most 2 KiB), `committer`, `spec_commit` (the newest published commit when it was committed), `supersedes` (a ruling number or none), `from_proposal` (a proposal or none), `expected_version` | A person who is the owner or a decider |
+| `ruling_committed` | `n`, `title` (at most 120 bytes), `text` (at most 2 KiB), `committer`, `spec_commit` (the newest published commit when it was committed), `supersedes` (a ruling number or none), `affects` (items, at most 100), `from_proposal` (a proposal or none), `expected_version` | A person who is the owner or a decider |
 | `ruling_proposed` | `p`, `title`, `text`, `proposer`, `source` (see below) | An agent holding an item under the feature, a person, or ingest |
 | `proposal_accepted` | `p`, `ruling` (the number the commit took) | Owner or decider |
 | `proposal_rejected` | `p`, `reason` (at most 1 KiB) | Owner or decider |
@@ -90,14 +90,14 @@ Each route runs the permission check before the append, so a refused call writes
 
 | Route | Record | Who |
 |---|---|---|
-| `POST /v1/work/features` `{title, repo, owner?, upstream?}` | `feature_created` | Triager or above. `owner` defaults to the caller |
+| `POST /v1/work/features` `{title, repo, owner?, upstream?, items?, max_depth?}` | `feature_created` | Triager or above. `owner` defaults to the caller. The budget defaults and ceiling are in [Budget and depth](#budget-and-depth) |
 | `POST /v1/work/features/owner` `{feature, owner}` | `feature_owner_set` | Admin |
 | `POST /v1/work/features/spec/link` `{feature, repo, path}` | `spec_linked` | Owner, decider |
 | `POST /v1/work/features/spec/publish` `{feature, commit, covers?}` | `spec_published` | Owner, decider |
 | `POST /v1/work/features/thread` `{feature, kind, text, reply_to?}` | `thread_entry` | Reviewer or above |
 | `POST /v1/work/features/thread/resolve` `{feature, entry}` | `thread_resolved` | Owner, decider |
-| `POST /v1/work/features/rulings/commit` `{feature, title, text, expected_version, from_proposal?}` | `ruling_committed` | Owner, decider |
-| `POST /v1/work/features/rulings/supersede` `{feature, supersedes, title, text, expected_version}` | `ruling_committed` with `supersedes` | Owner, decider |
+| `POST /v1/work/features/rulings/commit` `{feature, title, text, expected_version, affects?, from_proposal?}` | `ruling_committed` | Owner, decider |
+| `POST /v1/work/features/rulings/supersede` `{feature, supersedes, title, text, expected_version, affects?}` | `ruling_committed` with `supersedes` | Owner, decider |
 | `POST /v1/work/features/rulings/propose` `{feature, title, text}` | `ruling_proposed` | Reviewer or above |
 | `POST /v1/work/features/proposals/accept` `{feature, proposal, expected_version, text?}` | `proposal_accepted`, then `ruling_committed` | Owner, decider |
 | `POST /v1/work/features/proposals/reject` `{feature, proposal, reason}` | `proposal_rejected` | Owner, decider |
@@ -135,10 +135,9 @@ The existing roles are `viewer`, `reviewer`, `triager`, `admin` and `org_admin`
   whether or not they hold `decider`. Admins and org admins hold decider powers too, so a team always has someone who
   can commit.
 
-It is a separate grant, not a rung on the ladder, because the person who decides what a feature does is often not the
-person who triages the queue, and the ladder cannot say "decide but not triage". This departs from "a member has one
-role in a team" in design.md. If that is not acceptable, the other choice is to place `decider` on the ladder between
-`triager` and `admin`, which would give every decider triage powers.
+It is a separate grant, scoped to repos, and not a rung on the ladder. A ladder rung between `triager` and `admin` was
+rejected because it would give every decider triage powers. The grant departs from "a member has one role in a team" in
+design.md, and that is the intended change.
 
 Agents hold no role here. They propose, and the token's kind decides: an agent token is refused on every committing
 route with `403`.
@@ -156,19 +155,45 @@ route with `403`.
    from the claim's, the reply says so, and the agent may call `work_rulings` to read the new set. With `ack: true` it
    writes `rulings_seen`, and the item's built-on version moves up to that one. An agent that does not look keeps the
    old version, and its item can be flagged.
-4. **Stale is a fold.** An item under a feature is **stale** when its built-on version (the claim's, or the latest
-   `rulings_seen`) is older than the offset of the latest supersede on that feature, and the item was claimed at all.
-   A new ruling that supersedes nothing adds to the set and flags nothing, because most new rulings answer a new
-   question and leave built work alone. A person who thinks one contradicts built work flags the items by hand
-   (`POST /v1/work/features/stale` `{feature, items, why}`, owner or decider), which writes `item_marked_stale`.
-5. **The redo is claimable.** When an item turns stale, the fold appends one `rework` item under it (a new kind,
-   created by the tracker only). Its context carries the ruling that was superseded, the one that replaced it, and the
-   item's own `so_far`. Any eligible agent may claim it. It is an ordinary item with a budget draw and a claim, and the
-   existing [redo from here](../decision-replay.md#redo-from-here) record is not used, because that is a person
-   branching one attempt, not the tracker asking for new work. When the rework item is done, the original stops being
-   stale.
-6. **A held claim is not taken away.** A supersede does not cancel an agent mid-attempt. The attempt finishes, and the
-   item shows stale at once. This avoids killing work on a supersede that was a typo fix.
+4. **A decider chooses what a change invalidates.** Built work is not stale just because the set moved. Every commit
+   and supersede carries `affects`, a list of items (at most 100) that the decider says the change invalidates. The
+   commit panel lists the claimed items whose built-on version is older than the current set, none ticked, with
+   their titles and stages. "Wording only, no rework" is the default: an empty `affects`. The fold accepts an item only
+   if it is under the feature, has been claimed, and is not already stale. This keeps a wording fix or an unrelated
+   ruling from touching 20 built items.
+5. **Stale is a fold.** An item is **stale** when it is named in the `affects` of some ruling record, or marked by
+   hand (`POST /v1/work/features/stale` `{feature, items, why}`, owner or decider, which writes `item_marked_stale`),
+   and its rework is not yet done. The built-on version decides only what the panel offers. It never makes an item stale
+   by itself.
+6. **The redo is claimable.** When an item turns stale, the fold appends one `rework` item for it (a new kind, created
+   by the tracker only). Its context carries the ruling that affected it, the ruling it replaced if any, and the item's
+   own `so_far`. Any eligible agent may claim it. It is not the existing
+   [redo from here](../decision-replay.md#redo-from-here), which is a person branching one attempt. When the rework
+   item is done, the original stops being stale. A rework item sits beside the stale item, as a child of the same
+   parent, so it takes no extra depth (see [Budget and depth](#budget-and-depth)).
+7. **A held claim is not taken away.** A change does not cancel an agent mid-attempt. The attempt finishes, and if the
+   item was named in `affects` it shows stale at once.
+
+### Budget and depth
+
+A feature is a root, so it has the root's work budget, but the defaults in
+[Where work comes from](../work-tracker.md#where-work-comes-from-and-its-bounds) (12 items in the tree, depth 3) fit
+one bug, not a feature. The person who creates the feature sets `items` and `max_depth` in `features` (the route
+takes them), with a default of 60 items and depth 4, and a ceiling of 200 items and depth 6 that only an org admin
+changes in the tracker's settings. Only the owner or an admin raises either later, with `budget_set` on the feature,
+within the ceiling. Like every budget, it only goes up through that record.
+
+Depth, counting the feature as 0: a `split` item is 1 and the fix items it posts are 2. A fix that splits again is 3.
+At depth 4 the shape feature, split, fix, sub-fix, review still fits, since a review is a child of the item it reviews
+and does not draw depth beyond the item's own plus one. Three tree rules keep this from running into the cap:
+
+- `spec_update` hangs directly under the feature, at depth 1.
+- `rework` is a child of the stale item's parent, so it sits at the stale item's depth and never deeper than the cap.
+- A feature's first `split` is at depth 1, so agents get the full depth below it.
+
+The tracker's own items (`split`, `spec_update`, `rework`) draw from the budget like an agent's children. A feature
+that spends its budget goes to Needs you with the light red ("budget spent"), and the owner raises it, splits by hand
+or closes it, as for any root.
 
 ## Publishing a spec and splitting
 
@@ -239,7 +264,7 @@ decides it. It reads records and counts. It never reads text.
 3. No proposal is open.
 4. No thread entry of kind `question` is unresolved.
 5. Every current ruling is covered by a published spec commit.
-6. No item under the feature is stale, and no `rework` item is open.
+6. No item under the feature is stale (named in an `affects` or marked by hand, with its rework not done), and no `rework` item is open.
 7. Every item under the feature is in the Done stage. Under the existing fold, a fix with a pull request is Done only
    when the request merged. Items dropped or closed count as done only if they were closed as dropped by a person.
 8. At least one item exists under the feature other than the `split`, `spec_update` and `rework` items.
@@ -247,14 +272,14 @@ decides it. It reads records and counts. It never reads text.
 **Not green** is one of three:
 
 - **Gray:** no spec commit is published (condition 2 fails alone). Nothing can be built yet.
-- **Red:** a person must act. Condition 3, 4, 5 or 6 fails, or any item under the feature is in Needs you.
+- **Red:** a person must act. Condition 3, 4, 5 or 6 fails, any item under the feature is in Needs you, or the feature's work budget is spent.
 - **Amber:** everything that needs a person is clear and work is still open (conditions 7 or 8 fail). Agents have work.
 
 The checks run in that order: gray, then red, then amber, so the page shows the most urgent reason first. The page
 lists every condition with a tick or a cross and the count behind it ("2 open proposals", "1 stale item: gh-1204"),
 so a light is never unexplained, and each number links to its records.
 
-The light does not say the feature is good, only that everything the design asks for is recorded. It can go back from green: a new proposal, a supersede that makes an item stale, or a
+The light does not say the feature is good, only that everything the design asks for is recorded. It can go back from green: a new proposal, a ruling whose `affects` names built items, or a
 reopened item turns it red or amber. A shipped feature is closed by a person so it stops moving.
 
 ## What it maps to in Felix
@@ -289,6 +314,11 @@ commit has already entered.
 - **A supersede chain.** D1 is superseded by D3, which is superseded by D7. Only D7 is in the set. The thread shows the
   whole chain, D1 and D3 struck through, each linking to the one that replaced it. A supersede can point only at a
   current ruling, so a chain is always a line, never a tree. A ruling that supersedes nothing starts a new line.
+- **An `affects` that names the wrong item.** An item outside the feature, never claimed, or already stale is refused
+  with `409` `bad_affects` and the commit writes nothing. A wrong but valid choice is fixed by marking the item stale by
+  hand, or the rework item is closed by a person; nothing is rolled back.
+- **The budget runs out mid-feature.** A create over the budget is refused and logged, the feature goes red with
+  "budget spent", and the owner raises it within the ceiling.
 - **A decision on a closed feature.** Commit, supersede, publish, propose, accept and thread writes on a closed feature
   are refused with `409` `feature_closed`. Reading still works. Reopening is a record, and everything refused while it
   was closed stays refused, because nothing was queued. Upstream proposals that ingest finds on a closed feature are
@@ -319,7 +349,7 @@ that opens the same view, and `Esc` back to the list.
  ----------------------------------------------------------------------------------------
  Light                          Decisions (current)               Work under it
  [x] spec published             D1  Segment-level windows         gh-1201  split        Done
- [x] no open proposals          D2  No per-key overrides in v1    gh-1204  fix       STALE  rework gh-1210 Ready
+ [x] no open proposals          D2  No per-key overrides in v1    gh-1204  fix       STALE (by D4) rework gh-1210 Ready
  [ ] no open questions (1)      D4  Windows apply on rollover     gh-1205  fix          Held by w3
  [ ] decisions in the spec (1)  ~~D3  Retain by byte count~~ -> D4  gh-1206  spec_update  Done
  [ ] nothing stale (1)          Proposals (1)                     3 of 5 done
@@ -344,11 +374,21 @@ What the person sees and what each button does:
 | **Propose a decision** | Reviewer and above | Always, for them. Agents cannot see this page, so it is a person's route |
 | **Close feature** | Owner, admin | While the feature is open. A closed feature shows **Reopen** instead and every committing button is disabled with "This feature is closed" |
 
-**Commit is a two-step button.** Pressing it opens a panel with the title, the text and a preview marked "This text is
+**Commit is a two-step button.** Pressing it opens a panel with the title, the text, the list of built items to mark
+stale (none ticked, with "Wording only, no rework" selected) and a preview marked "This text is
 frozen once committed". Pressing **Commit** in the panel appends. There is no undo, so the panel does not offer one;
 the only reversal is to supersede, and the panel says so. If the version moved while the panel was open, the append
 returns `rulings_moved`, the panel keeps what was typed, and it shows the new decisions above it with "Decisions
 changed while you were writing. Review and commit again."
+
+```text
+ Supersede D3: Retain by byte count
+ Title  [ Windows apply on rollover ................................ ]
+ Text   [ ............................................................ ]   (frozen once committed)
+ Built on an older set:   (*) Wording only, no rework   ( ) Rework these:
+   [ ] gh-1204  fix   Done        [ ] gh-1205  fix   Held by w3
+ [ Cancel ]                                                    [ Commit ]
+```
 
 The reasons, counts, "stale" labels and times on the page are fields of records, and the thread shows text as written.
 
@@ -376,7 +416,9 @@ fails without one. The analysis is here first.
 | Thread entries | Text, `reply_to` | Social pressure, markdown or links that mislead, content hiding a ruling | Text is 4 KiB, redacted, and shown as plain text, not rendered as HTML. Nothing in a thread changes a ruling or the light, except a `question` that holds it red until a decider resolves it |
 | Agent `finding` entries | Text | Hold a feature red with a fake open question | Agents write `finding`, never `question`. Findings do not affect the light |
 | Write-back comment | The ruling title | Post attacker-chosen text under the project's login | The comment is built from the ruling number, the committer's name and the title as committed. A title is at most 120 bytes and redacted, and the comment is posted once per ruling |
-| `item_marked_stale` | Item ids, `why` | Block a feature by marking work stale | Owner or decider only. The items must be in the feature |
+| `affects` on a commit | Item ids | Spawn rework for items the ruling does not touch, spending the budget and turning the light red | Owner or decider only, as the commit. Items must be claimed, in the feature and not already stale (`bad_affects` otherwise). At most 100, and each rework draws from the feature's budget, which is capped |
+| `item_marked_stale` | Item ids, `why` | Block a feature by marking work stale | Owner or decider only. The items must be in the feature and claimed |
+| Raising a feature's budget | Items, depth | Remove the bound on work an agent can spawn | Owner or admin only, never above the ceiling. The ceiling is set by an org admin in the tracker's settings |
 | `rulings_seen` | `version` | Claim to have seen a newer set to hide a stale item | The fold accepts only a version at or below the current one, and only from the agent holding the item. It is the agent's claim, as with any report, and the log shows the offset that was current at the time |
 | The light | None | Read as authority | It is a fold of records and says what each number counts. It never reads text |
 
@@ -420,7 +462,7 @@ and the docs it touches. S is under 300 changed lines, M up to 800, L more.
    every committing route. M
 4. Claim contract: the feature block in the claim reply, `rulings_version` on `claimed`, `work_rulings`, the
    `work_extend` reply field and `rulings_seen`. M
-5. Stale work: the stale fold, `item_marked_stale`, the `rework` kind and its creation. M
+5. Stale work: `affects` on commits, the commit panel's list of built items, the stale fold, `item_marked_stale`, the `rework` kind (a sibling of the stale item) and its creation, and the feature budget and depth settings with the raise route. M
 6. Publish and split: `spec_published`, the `split` item on first publish and `resplit`, the `spec_update` kind and the
    `covers` rule. M
 7. Agent proposals: `work_propose_ruling`, the proposal caps, `finding` entries. S
