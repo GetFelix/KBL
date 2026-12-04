@@ -58,6 +58,11 @@ pub(crate) enum FeatureAct {
         repo: String,
         path: String,
     },
+    Publish {
+        commit: String,
+        covers: Vec<u32>,
+        resplit: bool,
+    },
     Thread {
         kind: ThreadKind,
         text: String,
@@ -176,6 +181,7 @@ fn allowed(
             "owner_or_admin_required",
         ),
         FeatureAct::LinkSpec { .. }
+        | FeatureAct::Publish { .. }
         | FeatureAct::Resolve { .. }
         | FeatureAct::Commit { .. }
         | FeatureAct::Stale { .. }
@@ -212,6 +218,19 @@ fn records_for(
         }
         FeatureAct::LinkSpec { repo, path } => {
             (vec![WorkRecord::SpecLinked { item, repo, path }], json!({}))
+        }
+        FeatureAct::Publish {
+            commit,
+            covers,
+            resplit,
+        } => {
+            let rec = WorkRecord::SpecPublished {
+                item,
+                commit,
+                covers,
+                resplit,
+            };
+            (vec![rec], json!({}))
         }
         FeatureAct::Thread {
             kind,
@@ -491,6 +510,11 @@ impl<B: Broker> Tracker<B> {
                 .get(feature)
                 .and_then(|i| i.target.as_ref());
             allowed(&act, role, &person, f, target, decider.as_deref())?;
+            // A split is due on the first commit of a spec, or when asked for.
+            let split_due = match &act {
+                FeatureAct::Publish { resplit, .. } => Some(*resplit || f.published.is_empty()),
+                _ => None,
+            };
             let (mut records, numbers) = records_for(&core.state, feature, f, act)?;
             // People paste tokens too.
             records.iter_mut().for_each(redact_record);
@@ -508,6 +532,14 @@ impl<B: Broker> Tracker<B> {
             answer["kind"] = json!(kind);
             answer["offset"] = json!(offset);
             answer["item"] = json!(feature);
+            if let Some(due) = split_due {
+                match core.state.published_split(feature, offset) {
+                    Some(split) => answer["split"] = json!(split),
+                    // The publish stands; the owner raises the budget and publishes again with `resplit`.
+                    None if due => answer["split_refused"] = json!("over_budget"),
+                    None => {}
+                }
+            }
             answer
         };
         self.sync_ready().await;

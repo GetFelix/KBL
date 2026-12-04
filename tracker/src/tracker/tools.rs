@@ -1368,6 +1368,18 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
         }
         WorkRecord::ResourceLifted { resource } => field("resource", resource),
         // Bounded before the fold, so an oversized list is never walked.
+        WorkRecord::SpecPublished { commit, covers, .. }
+            if commit.len() > kbl_core::work::MAX_COMMIT
+                || covers.len() > kbl_core::work::MAX_COVERS =>
+        {
+            Err(Error::Invalid(format!(
+                "a commit of at most {} bytes and at most {} covers, not {} bytes and {}",
+                kbl_core::work::MAX_COMMIT,
+                kbl_core::work::MAX_COVERS,
+                commit.len(),
+                covers.len()
+            )))
+        }
         WorkRecord::RulingCommitted { affects: items, .. }
         | WorkRecord::ItemMarkedStale { items, .. }
             if items.len() > kbl_core::work::MAX_AFFECTS =>

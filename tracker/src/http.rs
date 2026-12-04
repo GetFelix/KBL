@@ -257,6 +257,10 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
             "/v1/work/features/spec/link",
             post(features::link_spec::<B>),
         )
+        .route(
+            "/v1/work/features/spec/publish",
+            post(features::publish::<B>),
+        )
         .route("/v1/work/features/thread", post(features::thread::<B>))
         .route(
             "/v1/work/features/thread/resolve",

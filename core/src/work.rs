@@ -180,6 +180,10 @@ pub const MAX_RULING_TEXT: usize = 2048;
 pub const MAX_RULINGS: usize = 40;
 /// Most ruling numbers one published spec commit may cover.
 pub const MAX_COVERS: usize = 40;
+/// Published commits a feature keeps. Past it the oldest is folded into the next.
+pub const MAX_PUBLISHED: usize = 200;
+/// Longest commit string a `spec_published` may carry before the fold reads it, in bytes.
+pub const MAX_COMMIT: usize = 64;
 /// Longest thread entry, in bytes.
 pub const MAX_THREAD_TEXT: usize = 4096;
 /// Most thread entries one feature keeps.
@@ -464,6 +468,10 @@ pub enum Actor {
     Tracker,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// What an item asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -492,6 +500,10 @@ pub enum WorkKind {
     /// A feature: a root a person creates that owns a spec, a thread and
     /// rulings. Never claimed; only the items under it are. Format 30.
     Feature,
+    /// Write a ruling into the feature's spec as a pull request. Only the
+    /// fold creates it, under the feature, when a ruling is committed.
+    /// Format 30.
+    SpecUpdate,
     /// Redo the work of an item a ruling made stale. Only the fold creates
     /// it, beside the stale item. Format 30.
     Rework,
@@ -1455,6 +1467,10 @@ pub enum WorkRecord {
         commit: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         covers: Vec<u32>,
+        /// Ask for a new `split` item for this commit. The first commit of a
+        /// spec opens one without asking.
+        #[serde(default, skip_serializing_if = "is_false")]
+        resplit: bool,
     },
     /// Entry `n` on a feature's thread, numbered from 1. Format 30.
     ThreadEntry {
@@ -1848,7 +1864,7 @@ impl WorkRecord {
             | WorkRecord::FeatureReopened { .. }
             | WorkRecord::RulingsSeen { .. }
             | WorkRecord::Proposed {
-                work: WorkKind::Feature | WorkKind::Rework,
+                work: WorkKind::Feature | WorkKind::SpecUpdate | WorkKind::Rework,
                 ..
             } => FORMAT_V30,
             WorkRecord::ReturnedToScope { .. } => FORMAT_V2,

@@ -102,7 +102,13 @@ pub(super) fn text_of(record: &WorkRecord) -> Option<Content> {
         | WorkRecord::Steered { text, .. }
         | WorkRecord::Question { text, .. } => Some(text.clone()),
         WorkRecord::ThreadEntry { text, .. } => Some(Content::Text(text.clone())),
-        // What a `rework` item reads as context `ruling`, and the ruling it replaced as `replaced`.
+        // What a `split`, `spec_update` or `rework` item reads as context `spec`, `published`, `ruling` and `replaced`.
+        WorkRecord::SpecLinked { repo, path, .. } => {
+            Some(Content::Text(format!("Spec file: {path} in {repo}")))
+        }
+        WorkRecord::SpecPublished { commit, .. } => {
+            Some(Content::Text(format!("Spec commit: {commit}")))
+        }
         WorkRecord::RulingCommitted { n, title, text, .. } => {
             Some(Content::Text(format!("D{n}: {title}\n\n{text}")))
         }

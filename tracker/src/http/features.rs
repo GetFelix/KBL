@@ -181,6 +181,31 @@ pub(super) async fn link_spec<B: Broker>(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct PublishBody {
+    feature: ItemId,
+    commit: String,
+    #[serde(default)]
+    covers: Vec<u32>,
+    /// Ask for a new `split` item; the first commit of a spec opens one anyway.
+    #[serde(default)]
+    resplit: bool,
+}
+
+pub(super) async fn publish<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<PublishBody>,
+) -> Response {
+    let publish = FeatureAct::Publish {
+        commit: b.commit,
+        covers: b.covers,
+        resplit: b.resplit,
+    };
+    act(&call, &headers, rk, b.feature, publish).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ThreadBody {
     feature: ItemId,
     kind: ThreadKind,

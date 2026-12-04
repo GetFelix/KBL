@@ -300,8 +300,9 @@ async fn without_an_org_log_a_token_file_person_decides() {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
-const DECIDING: [&str; 7] = [
+const DECIDING: [&str; 8] = [
     "/v1/work/features/spec/link",
+    "/v1/work/features/spec/publish",
     "/v1/work/features/thread/resolve",
     "/v1/work/features/rulings/commit",
     "/v1/work/features/rulings/supersede",
@@ -314,6 +315,9 @@ const DECIDING: [&str; 7] = [
 fn deciding_body(path: &str, f: &str, v: u64) -> Value {
     match path {
         "/v1/work/features/spec/link" => json!({"feature": f, "repo": "o/r", "path": "docs/s.md"}),
+        "/v1/work/features/spec/publish" => {
+            json!({"feature": f, "commit": "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3"})
+        }
         "/v1/work/features/thread/resolve" => json!({"feature": f, "entry": 1}),
         "/v1/work/features/rulings/commit" => {
             json!({"feature": f, "title": "D", "text": "t", "expected_version": v})
@@ -518,6 +522,49 @@ async fn the_rulings_route_is_for_the_agent_holding_the_item() {
     let before = page(&o.app, &f).await;
     let (status, answer) = call(&o.app, "/v1/work/rulings", Some("tok-w1"), body).await;
     assert_ne!(status, StatusCode::OK, "{answer}");
+    assert_eq!(page(&o.app, &f).await, before);
+}
+
+#[tokio::test]
+async fn a_decider_publishes_the_spec_and_gets_the_split() {
+    let o = with_deciders().await;
+    let f = featured(&o.app).await;
+    let link = "/v1/work/features/spec/link";
+    let (status, body) = call(&o.app, link, Some("tok-lee"), deciding_body(link, &f, 0)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let path = "/v1/work/features/spec/publish";
+    let publish = deciding_body(path, &f, 0);
+    let (status, body) = call(&o.app, path, Some("tok-lee"), publish.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["split"].is_string(), "{body}");
+    let page = page(&o.app, &f).await;
+    assert_eq!(page["published"].as_array().unwrap().len(), 1);
+    assert_eq!(page["published"][0]["by"], "lee");
+    // Unknown fields are refused, and `covers` names only known rulings.
+    let mut extra = publish.clone();
+    extra["digest"] = json!("x");
+    let (status, _) = call(&o.app, path, Some("tok-lee"), extra).await;
+    assert!(status.is_client_error());
+    let mut cover = deciding_body(path, &f, 0);
+    cover["commit"] = json!("8d2f0b5c3e4a516273849506b7c8d9e0f1a2b3c4");
+    cover["covers"] = json!([7]);
+    let (status, _) = call(&o.app, path, Some("tok-lee"), cover).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn the_records_route_cannot_open_a_spec_update_or_publish_for_an_agent() {
+    let o = with_deciders().await;
+    let f = featured(&o.app).await;
+    let before = page(&o.app, &f).await;
+    let crafted = json!({"kind": "proposed", "item": "u1", "parent": f, "key": "u", "work": "spec_update", "title": "t"});
+    let (status, body) = post(&o.app, "tok-ops", &crafted).await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    let publish = json!({"kind": "spec_published", "item": f, "commit": "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3"});
+    for token in ["tok-w1", "tok-lee"] {
+        let (status, body) = post(&o.app, token, &publish).await;
+        assert_ne!(status, StatusCode::OK, "{token}: {body}");
+    }
     assert_eq!(page(&o.app, &f).await, before);
 }
 

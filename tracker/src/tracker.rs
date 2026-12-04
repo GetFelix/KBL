@@ -3686,6 +3686,9 @@ fn purpose(work: WorkKind) -> Option<&'static str> {
         WorkKind::UpdateBranch => Some(
             "Update branch: merge the default branch into the root's pull request, resolve the conflicts keeping the intent of both sides, and push to that request. Name in your report every hunk where you had to choose one behaviour over another. Read context branch_conflict for the request's state.",
         ),
+        WorkKind::SpecUpdate => Some(
+            "Spec update: edit the feature's spec so it says what ruling `ruling` decided, and open a pull request for a person to review and merge. Read context ruling for its text and spec for the file. Do not publish the spec; a person does.",
+        ),
         WorkKind::Rework => Some(
             "Rework: a ruling or a person made the item it sits beside stale. Redo that item's work to match the current rulings, and push to its pull request. Read context ruling (or marked) for what changed, replaced for the ruling it replaced, and so_far for where the item had got to.",
         ),
@@ -3698,6 +3701,13 @@ const SEMANTIC_CONFLICT: &str = " Semantic conflict: the head was green before t
 
 /// `purpose` for `item`, with the semantic conflict note on a fix it applies to.
 fn purpose_of(item: &kbl_core::work_fold::Item) -> Option<String> {
+    // A `split` the fold opened for a published spec reads the spec; any other split is an agent's own.
+    if item.work == WorkKind::Split && item.context.keys().any(|k| k.as_str() == "published") {
+        return Some(
+            "Split the feature: read the spec file at the commit in context published, then post `split` children with work_post, one per piece of work, with dependencies where one needs another. You may not publish the spec or create a feature."
+                .to_owned(),
+        );
+    }
     let p = purpose(item.work)?;
     let semantic = item.fix_check.as_ref().is_some_and(|f| f.semantic_conflict);
     Some(if semantic {

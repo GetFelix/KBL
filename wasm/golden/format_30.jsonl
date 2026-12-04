@@ -30,3 +30,4 @@
 {"v":30,"at_ms":1280,"by":"ana","actor":"person","kind":"feature_closed","item":"f1","reason":"Shipped in 0.9."}
 {"v":30,"at_ms":1290,"by":"ana","actor":"person","kind":"ruling_committed","item":"f1","n":6,"title":"Late","text":"Too late for this feature.","expected_version":17}
 {"v":30,"at_ms":1300,"by":"ana","actor":"person","kind":"feature_reopened","item":"f1","reason":"One more check before the release."}
+{"v":30,"at_ms":1310,"by":"ana","actor":"person","kind":"spec_published","item":"f1","commit":"9e3a1c6d4f5b627384950617c8d9e0f1a2b3c4d5","covers":[],"resplit":true}

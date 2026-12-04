@@ -75,6 +75,7 @@ fn publish(commit: &str, covers: Vec<u32>) -> WorkRecord {
         item: id("f1"),
         commit: commit.into(),
         covers,
+        resplit: false,
     }
 }
 
@@ -505,15 +506,14 @@ fn the_light_goes_gray_red_amber_green_and_back() {
         p: 1,
         reason: reason("no"),
     });
-    // Work under the feature: a split item alone is not work, a test item is.
-    l.person(proposed("s1", Some("f1"), "split", WorkKind::Split));
+    // Work under the feature: the split and spec update the fold opened are
+    // not work, a test item is.
     let lt = light(&l);
-    assert_eq!((lt.light, lt.work_items, lt.items), (Light::Amber, 0, 1));
+    assert_eq!((lt.light, lt.work_items, lt.items), (Light::Amber, 0, 2));
     l.person(proposed("t1", Some("f1"), "test", WorkKind::Test));
-    for item in ["s1", "t1"] {
-        l.agent("w1", claimed(item, 1));
-        l.agent("w1", done(item, 1, 0));
-    }
+    l.agent("w1", claimed("t1", 1));
+    l.agent("w1", done("t1", 1, 0));
+    settle(&mut l);
     let lt = light(&l);
     assert_eq!(lt.light, Light::Green, "{lt:?}");
     assert!(lt.not_done.is_empty());
@@ -522,6 +522,7 @@ fn the_light_goes_gray_red_amber_green_and_back() {
     l.person(commit(2, v));
     assert_eq!(light(&l).uncovered, [2]);
     l.person(publish(COMMIT_2, vec![2]));
+    settle(&mut l);
     assert_eq!(light(&l).light, Light::Green);
     // So does open work, and a person's dropped item counts as done.
     l.person(proposed("t2", Some("f1"), "t2", WorkKind::Test));
@@ -535,7 +536,8 @@ fn the_light_goes_gray_red_amber_green_and_back() {
 
 #[test]
 fn an_item_in_needs_you_or_a_spent_budget_holds_the_light_red() {
-    let mut l = created_with(1);
+    // Room for the feature and the split its publish opens, and nothing more.
+    let mut l = created_with(2);
     l.person(link());
     l.person(publish(COMMIT, vec![]));
     l.person(proposed("t1", Some("f1"), "test", WorkKind::Test));
@@ -582,6 +584,21 @@ fn a_refused_feature_record_leaves_no_trace() {
     );
 }
 
+/// Finishes the `split` and `spec_update` items the fold opened under `f1`.
+fn settle(l: &mut Log) {
+    let s = fold(&l.0);
+    let mut open: Vec<String> = (s.items.values())
+        .filter(|i| i.root == id("f1") && i.closed.is_none())
+        .filter(|i| matches!(i.work, WorkKind::Split | WorkKind::SpecUpdate))
+        .map(|i| i.id.to_string())
+        .collect();
+    open.sort();
+    for item in open {
+        l.agent("w1", claimed(&item, 1));
+        l.agent("w1", done(&item, 1, 0));
+    }
+}
+
 /// A published, covered feature with one finished test item: green.
 fn green() -> (Log, u64) {
     green_with(60)
@@ -595,6 +612,7 @@ fn green_with(items: u32) -> (Log, u64) {
     l.person(proposed("t1", Some("f1"), "test", WorkKind::Test));
     l.agent("w1", claimed("t1", 1));
     l.agent("w1", done("t1", 1, 0));
+    settle(&mut l);
     assert_eq!(light(&l).light, Light::Green);
     (l, v)
 }
@@ -698,6 +716,7 @@ fn a_new_spec_file_resets_what_is_published_and_covered() {
     l.person(publish(COMMIT_2, vec![]));
     assert_eq!(light(&l).uncovered, [1]);
     l.person(publish(COMMIT_2, vec![1]));
+    settle(&mut l);
     assert_eq!(light(&l).light, Light::Green);
 }
 
@@ -868,8 +887,9 @@ fn an_affected_item_turns_stale_and_gets_a_rework_beside_it() {
     assert!(item.context.contains_key(&key("ruling")));
     assert_eq!(s.stage(&rw), Some(Stage::Ready));
     // It draws from the feature's budget like any child.
+    // The commit also opens a `spec_update` for the ruling, so two slots go.
     let before = fold(&l.0[..l.0.len() - 1]).budgets[&id("f1")].items_left;
-    assert_eq!(s.budgets[&id("f1")].items_left, before - 1);
+    assert_eq!(s.budgets[&id("f1")].items_left, before - 2);
     let lt = light(&l);
     assert_eq!(
         (lt.light, lt.stale.clone(), lt.open_rework.clone()),
@@ -883,6 +903,7 @@ fn an_affected_item_turns_stale_and_gets_a_rework_beside_it() {
     // The new ruling is not covered by a published commit yet.
     assert_eq!(lt.uncovered, vec![2]);
     l.person(publish(COMMIT_2, vec![2]));
+    settle(&mut l);
     assert_eq!(light(&l).light, Light::Green);
 }
 
@@ -892,7 +913,17 @@ fn an_empty_affects_leaves_built_work_alone() {
     l.person(commit_affecting(2, v, &[]));
     let s = fold(&l.0);
     assert!(s.items.values().all(|i| i.stale.is_none()));
-    assert_eq!(s.items.len(), 2);
+    let built = s
+        .items
+        .values()
+        .filter(|i| {
+            !matches!(
+                i.work,
+                WorkKind::Split | WorkKind::SpecUpdate | WorkKind::Rework
+            )
+        })
+        .count();
+    assert_eq!(built, 2);
     assert!(
         !serde_json::to_string(&commit(1, 1))
             .unwrap()
@@ -972,8 +1003,8 @@ fn affects_is_capped() {
 
 #[test]
 fn a_ruling_the_budget_cannot_rework_for_is_refused_whole() {
-    // A tree of 1 is only the feature: nothing is left for a rework.
-    let (mut l, v) = green_with(1);
+    // The feature, its split and a spec update use every slot.
+    let (mut l, v) = green_with(3);
     l.person(commit_affecting(2, v, &["t1"]));
     assert_eq!(last_rejection(&l), Some(Reject::OverBudget));
     assert_eq!(f1(&fold(&l.0)).rulings.len(), 1);
@@ -1081,6 +1112,7 @@ fn a_dropped_stale_item_stops_holding_the_light_red() {
     let (mut l, v) = green();
     l.person(commit_affecting(2, v, &[]));
     l.person(publish(COMMIT_2, vec![2]));
+    settle(&mut l);
     l.person(proposed("t2", Some("f1"), "more", WorkKind::Test));
     l.agent("w2", claimed("t2", 1));
     l.person(mark(&["t2"]));
