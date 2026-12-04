@@ -166,8 +166,32 @@ pub const FORMAT_V29: u32 = 29;
 /// Most `update_branch` items one root may have, across its pull requests.
 pub const MAX_BRANCH_UPDATES: usize = 16;
 
+/// The format that added feature spaces: a `feature` root with a spec link,
+/// a thread, committed rulings and proposals (docs/design/feature-spaces.md).
+pub const FORMAT_V30: u32 = 30;
+
+/// Longest repo, path, upstream issue or source on a feature record, in bytes.
+pub const MAX_FEATURE_FIELD: usize = 256;
+/// Longest ruling or proposal title, in bytes.
+pub const MAX_RULING_TITLE: usize = 120;
+/// Longest ruling or proposal text, in bytes.
+pub const MAX_RULING_TEXT: usize = 2048;
+/// Most current rulings a feature holds. Every claim under it carries them inline.
+pub const MAX_RULINGS: usize = 40;
+/// Most ruling numbers one published spec commit may cover.
+pub const MAX_COVERS: usize = 40;
+/// Longest thread entry, in bytes.
+pub const MAX_THREAD_TEXT: usize = 4096;
+/// Most thread entries one feature keeps.
+pub const MAX_THREAD_ENTRIES: u32 = 500;
+/// Longest reason on a rejected proposal or a feature closed or reopened, in bytes.
+pub const MAX_FEATURE_REASON: usize = 1024;
+/// The work budget a feature gets when its creator names none.
+pub const DEFAULT_FEATURE_ITEMS: u32 = 60;
+pub const DEFAULT_FEATURE_DEPTH: u8 = 4;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V29;
+pub const FORMAT: u32 = FORMAT_V30;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -460,6 +484,9 @@ pub enum WorkKind {
     /// push to the same request. Only the fold creates it, from a `pr_status`
     /// that shows the request conflicting. Format 29.
     UpdateBranch,
+    /// A feature: a root a person creates that owns a spec, a thread and
+    /// rulings. Never claimed; only the items under it are. Format 30.
+    Feature,
 }
 
 impl WorkKind {
@@ -574,6 +601,15 @@ pub const MAX_ASK_OPTION_LEN: usize = 200;
 
 /// Longest title a record carries, in bytes.
 pub const MAX_TITLE: usize = 4096;
+
+/// What a feature's thread entry is. Only a `question` holds the light red
+/// until it is resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadKind {
+    Comment,
+    Question,
+}
 
 /// What triage could not settle by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1376,6 +1412,88 @@ pub enum WorkRecord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         log: Option<String>,
     },
+    /// A person creates a feature: a root of kind `feature` in `repo` with its
+    /// own work budget. Never claimed. `upstream` names an issue that seeded
+    /// it; it is a link only, so upstream sync never edits or closes the
+    /// feature. Format 30.
+    FeatureCreated {
+        item: ItemId,
+        title: String,
+        owner: Key,
+        source: String,
+        repo: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        upstream: Option<String>,
+        items: u32,
+        max_depth: u8,
+    },
+    /// A person names another owner for a feature. Format 30.
+    FeatureOwnerSet { item: ItemId, owner: Key },
+    /// A person names the file in a repo that holds the feature's spec. Format 30.
+    SpecLinked {
+        item: ItemId,
+        repo: String,
+        path: String,
+    },
+    /// A person publishes a commit of the linked spec as ready to build, and
+    /// says which rulings it writes in. The record's `by` is the publisher.
+    /// Format 30.
+    SpecPublished {
+        item: ItemId,
+        commit: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        covers: Vec<u32>,
+    },
+    /// Entry `n` on a feature's thread, numbered from 1. Format 30.
+    ThreadEntry {
+        item: ItemId,
+        n: u32,
+        entry_kind: ThreadKind,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<u32>,
+    },
+    /// A person marks thread entry `entry` resolved. Format 30.
+    ThreadResolved { item: ItemId, entry: u32 },
+    /// A person commits ruling `n` on a feature, numbered from 1. The text is
+    /// frozen: a ruling changes only by a later one that `supersedes` it.
+    /// `expected_version` is the ruling set's version the committer read; the
+    /// fold refuses the record if the set has moved since. With
+    /// `from_proposal` it is the ruling a `proposal_accepted` just reserved.
+    /// Format 30.
+    RulingCommitted {
+        item: ItemId,
+        n: u32,
+        title: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        supersedes: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_proposal: Option<u32>,
+        expected_version: u64,
+    },
+    /// A person suggests a ruling as proposal `p`, numbered from 1. It commits
+    /// nothing until a person accepts it. Format 30.
+    RulingProposed {
+        item: ItemId,
+        p: u32,
+        title: String,
+        text: String,
+    },
+    /// A person accepts proposal `p` as ruling number `ruling`. Written in one
+    /// append with the `ruling_committed` that carries it. Format 30.
+    ProposalAccepted { item: ItemId, p: u32, ruling: u32 },
+    /// A person turns proposal `p` down. Format 30.
+    ProposalRejected {
+        item: ItemId,
+        p: u32,
+        reason: String,
+    },
+    /// A person closes a feature: nothing more is committed, published,
+    /// proposed or written on its thread until it is reopened. Format 30.
+    FeatureClosed { item: ItemId, reason: String },
+    /// A person reopens a closed feature. Format 30.
+    FeatureReopened { item: ItemId, reason: String },
     /// An operation the tracker refused and logged. Only the tracker writes it.
     Refused {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1461,6 +1579,18 @@ impl WorkRecord {
             WorkRecord::WorkerStopped { .. } => "worker_stopped",
             WorkRecord::WorkerFinished => "worker_finished",
             WorkRecord::WorkerAlive { .. } => "worker_alive",
+            WorkRecord::FeatureCreated { .. } => "feature_created",
+            WorkRecord::FeatureOwnerSet { .. } => "feature_owner_set",
+            WorkRecord::SpecLinked { .. } => "spec_linked",
+            WorkRecord::SpecPublished { .. } => "spec_published",
+            WorkRecord::ThreadEntry { .. } => "thread_entry",
+            WorkRecord::ThreadResolved { .. } => "thread_resolved",
+            WorkRecord::RulingCommitted { .. } => "ruling_committed",
+            WorkRecord::RulingProposed { .. } => "ruling_proposed",
+            WorkRecord::ProposalAccepted { .. } => "proposal_accepted",
+            WorkRecord::ProposalRejected { .. } => "proposal_rejected",
+            WorkRecord::FeatureClosed { .. } => "feature_closed",
+            WorkRecord::FeatureReopened { .. } => "feature_reopened",
             WorkRecord::Unknown => "unknown",
         }
     }
@@ -1523,7 +1653,19 @@ impl WorkRecord {
             | WorkRecord::BudgetSet { root: item, .. }
             | WorkRecord::PrStatus { item, .. }
             | WorkRecord::FlakeRetried { item, .. }
-            | WorkRecord::CheckFailed { item, .. } => Some(item),
+            | WorkRecord::CheckFailed { item, .. }
+            | WorkRecord::FeatureCreated { item, .. }
+            | WorkRecord::FeatureOwnerSet { item, .. }
+            | WorkRecord::SpecLinked { item, .. }
+            | WorkRecord::SpecPublished { item, .. }
+            | WorkRecord::ThreadEntry { item, .. }
+            | WorkRecord::ThreadResolved { item, .. }
+            | WorkRecord::RulingCommitted { item, .. }
+            | WorkRecord::RulingProposed { item, .. }
+            | WorkRecord::ProposalAccepted { item, .. }
+            | WorkRecord::ProposalRejected { item, .. }
+            | WorkRecord::FeatureClosed { item, .. }
+            | WorkRecord::FeatureReopened { item, .. } => Some(item),
             WorkRecord::RulesSet { root, .. } | WorkRecord::Refused { item: root, .. } => {
                 root.as_ref()
             }
@@ -1649,6 +1791,22 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::FeatureCreated { .. }
+            | WorkRecord::FeatureOwnerSet { .. }
+            | WorkRecord::SpecLinked { .. }
+            | WorkRecord::SpecPublished { .. }
+            | WorkRecord::ThreadEntry { .. }
+            | WorkRecord::ThreadResolved { .. }
+            | WorkRecord::RulingCommitted { .. }
+            | WorkRecord::RulingProposed { .. }
+            | WorkRecord::ProposalAccepted { .. }
+            | WorkRecord::ProposalRejected { .. }
+            | WorkRecord::FeatureClosed { .. }
+            | WorkRecord::FeatureReopened { .. }
+            | WorkRecord::Proposed {
+                work: WorkKind::Feature,
+                ..
+            } => FORMAT_V30,
             WorkRecord::ReturnedToScope { .. } => FORMAT_V2,
             WorkRecord::Flagged { .. } => FORMAT_V7,
             WorkRecord::Retried { .. }
