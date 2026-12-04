@@ -543,6 +543,18 @@ async fn only_the_holder_reads_rulings_and_only_under_a_feature() {
     claim(&t, "w1").await;
     let err = t.rulings_read(&agent("w2"), &t1, true).await.unwrap_err();
     assert!(matches!(err, Error::NotHeld(_)), "{err}");
+    // The record itself, written as another agent, is refused by the fold as not_holder.
+    let seen = WorkRecord::RulingsSeen {
+        item: t1.clone(),
+        version: 1,
+    };
+    let mut core = t.0.core.lock().await;
+    let err = t
+        .append(&mut core, Actor::Agent, key("w2"), seen)
+        .await
+        .unwrap_err();
+    drop(core);
+    assert_eq!(why(err), "not_holder");
     let kinds = fake.kinds().len();
     seed_in_felix(&t, "a1").await;
     let free = claim(&t, "w3").await;

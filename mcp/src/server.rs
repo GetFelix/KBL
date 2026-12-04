@@ -824,7 +824,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Keep the claim on the item you hold standing. work_next already does this every 30 seconds; call it only to check the claim."
+        description = "Keep the claim on the item you hold standing. For an item under a feature it also answers `rulings_moved` when a decider changed the set; call work_rulings to read what changed. work_next already does this every 30 seconds; call it only to check the claim."
     )]
     async fn work_extend(
         &self,
