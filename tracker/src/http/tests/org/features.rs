@@ -1070,3 +1070,76 @@ async fn a_viewer_reads_the_page_and_an_agent_or_no_token_does_not() {
         assert!(status.is_client_error(), "{token:?}: {got}");
     }
 }
+
+/// What the page's `viewer` block says for `token`.
+async fn viewer(app: &Router, token: &str, f: &str) -> Value {
+    let (status, body) = call(
+        app,
+        "/v1/work/features/get",
+        Some(token),
+        json!({ "feature": f }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["viewer"].clone()
+}
+
+#[tokio::test]
+async fn the_page_says_what_the_caller_may_do_by_the_checks_the_routes_run() {
+    let o = with_deciders().await;
+    let f = featured(&o.app).await;
+    // An org admin and a decider whose grant covers the repo decide; a grant on another repo and a viewer do not.
+    let ops = viewer(&o.app, "tok-ops", &f).await;
+    assert_eq!(ops["person"], "ops");
+    assert_eq!(ops["role"], "org_admin");
+    for key in ["decide", "comment", "propose", "close", "retry"] {
+        assert_eq!(ops[key], true, "ops {key}");
+    }
+    let lee = viewer(&o.app, "tok-lee", &f).await;
+    assert_eq!(lee["decide"], true);
+    assert_eq!(
+        lee["close"], false,
+        "a decider who does not own it cannot close"
+    );
+    assert_eq!(lee["retry"], false);
+    for who in ["tok-kim", "tok-pat"] {
+        let v = viewer(&o.app, who, &f).await;
+        assert_eq!(v["decide"], false, "{who}");
+        assert_eq!(v["propose"], false, "a viewer cannot propose: {who}");
+        assert_eq!(v["comment"], false, "{who}");
+    }
+    // The route and the page agree on the same call.
+    let body = deciding_body("/v1/work/features/thread/resolve", &f, 0);
+    let (status, _) = call(
+        &o.app,
+        "/v1/work/features/thread/resolve",
+        Some("tok-kim"),
+        body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn the_owner_of_a_feature_may_decide_close_and_retry_without_a_grant() {
+    let o = with_deciders().await;
+    let raise = json!({"kind": "format_raised", "to": kbl_core::work::FORMAT_V30});
+    let (status, body) = post(&o.app, "tok-ops", &raise).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(
+        &o.app,
+        "/v1/work/features",
+        Some("tok-ops"),
+        json!({"title": "Owned", "repo": "o/r", "owner": "pat"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let f = body["item"].as_str().unwrap().to_owned();
+    let pat = viewer(&o.app, "tok-pat", &f).await;
+    assert_eq!(pat["owner"], true);
+    for key in ["decide", "close", "retry"] {
+        assert_eq!(pat[key], true, "{key}");
+    }
+    // Still a viewer: owning a feature does not let a person comment or propose.
+    assert_eq!(pat["propose"], false);
+}

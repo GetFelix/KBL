@@ -4,7 +4,18 @@
 // No `style`: the page's Content-Security-Policy refuses inline style attributes, so set
 // `el.style` properties instead.
 type Attrs = Record<string, string | boolean | undefined | ((e: Event) => void)> & { style?: never };
-type Child = Node | string | null | undefined | false;
+type Child = Node | string | null | undefined | false | Child[];
+
+function add(el: Element, c: Child): void {
+  if (Array.isArray(c)) for (const x of c) add(el, x);
+  else if (c) el.append(c);
+}
+
+/** Replaces what `el` holds with `children`, skipping the empty ones. */
+export function fill(el: Element, ...children: Child[]): void {
+  el.replaceChildren();
+  for (const c of children) add(el, c);
+}
 
 export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ...children: Child[]): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
@@ -13,7 +24,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = 
     else if (v === true) el.setAttribute(k, '');
     else if (typeof v === 'string') el.setAttribute(k, v);
   }
-  for (const c of children) if (c) el.append(c);
+  for (const c of children) add(el, c);
   return el;
 }
 

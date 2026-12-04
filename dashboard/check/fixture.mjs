@@ -81,6 +81,25 @@ export function fixtureLog() {
   return log;
 }
 
+// The work log plus one feature at format 30: a published spec, an open question, a decision whose write-back
+// failed, a proposal, and a reply. Keeps its own function so the other checks' counts stay as they were.
+export function featureLog() {
+  const log = fixtureLog();
+  let at = 1_700_002_000_000;
+  const rec = (r) => log.push({ v: 30, actor: 'person', by: 'maintainer', at_ms: at++, ...r });
+  rec({ kind: 'format_raised', to: 30 });
+  const created = log.length;
+  rec({ kind: 'feature_created', item: 'ft-1', title: 'Retention windows', owner: 'maintainer', source: 'github', repo: 'GetFelix/felix', upstream: 'GetFelix/felix#1200', items: 60, max_depth: 4 });
+  rec({ kind: 'spec_linked', item: 'ft-1', repo: 'GetFelix/felix', path: 'docs/design/retention.md' });
+  rec({ kind: 'spec_published', item: 'ft-1', commit: '7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3', covers: [] });
+  rec({ kind: 'thread_entry', item: 'ft-1', n: 1, entry_kind: 'question', text: 'Do we need per-key overrides?' });
+  rec({ kind: 'thread_entry', item: 'ft-1', n: 2, entry_kind: 'comment', text: 'Not for v1.', reply_to: 1, by: 'lee' });
+  rec({ kind: 'ruling_committed', item: 'ft-1', n: 1, title: 'Segment-level windows', text: 'Retention windows apply to whole segments.', expected_version: created });
+  rec({ kind: 'writeback_failed', item: 'ft-1', ruling: 1, why: 'no write access', actor: 'tracker', by: 'ingest' });
+  rec({ kind: 'ruling_proposed', item: 'ft-1', p: 1, title: 'Windows per stream', text: 'Keep windows per stream, not per segment.', by: 'lee' });
+  return log;
+}
+
 // A log of `n` items spread over every stage, for the performance budget. Each item has an
 // import, and most have triage, acceptance and a claim, so the fold sees about 3.5 records an item.
 export function bigLog(n) {

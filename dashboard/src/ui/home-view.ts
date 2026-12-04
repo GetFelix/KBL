@@ -34,7 +34,7 @@ export const stageSearch = (stage: string): string => encodeView('', { view: 'al
 const NEEDS_YOU = encodeView('', { view: 'inbox', layout: 'list', query: '', filters: {} });
 
 /** The address of a view, keeping the page's own parameters such as the gateway. */
-const viewHref = (search: string): string => toAddress(location.search, { ...decodeView(search), open: null }) || '?';
+const viewHref = (search: string): string => toAddress(location.search, { ...decodeView(search), open: null, feature: null }) || '?';
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 

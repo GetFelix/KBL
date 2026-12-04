@@ -8,13 +8,14 @@
 #![recursion_limit = "256"]
 
 mod activity;
+mod features;
 mod intake;
 mod metrics;
 
 pub use intake::{check_source_rules, check_template_rules, source_id_problem};
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 
 use kbl_core::content::Content;
 use kbl_core::names::ItemId;
@@ -60,6 +61,15 @@ pub struct Folder {
     arrived: BTreeMap<ItemId, u64>,
     /// The vendor and place (`owner/name`, or a Jira project) each imported root came from.
     places: BTreeMap<ItemId, (String, String)>,
+    /// The text of each thread entry the fold took, by offset.
+    thread_texts: features::ThreadTexts,
+    /// Each feature's list row and page read so far. A light scans the items, so
+    /// a record drops only the features it can change, and a redraw with no new
+    /// record reuses them all.
+    feature_rows: RefCell<BTreeMap<ItemId, String>>,
+    feature_pages: RefCell<BTreeMap<ItemId, Option<String>>>,
+    /// How many rows and pages were built, for the tests to count.
+    feature_builds: Cell<u32>,
 }
 
 #[wasm_bindgen]
@@ -81,6 +91,8 @@ impl Folder {
         match read(payload) {
             Ok(rec) => {
                 let before = self.files_offset(&rec);
+                let stale = self.touched_features(&rec);
+                let format = self.state.format();
                 let spent = |s: &State| {
                     rec.record
                         .item()
@@ -125,6 +137,8 @@ impl Folder {
                     self.kept.insert(offset, k);
                 }
                 self.overlaps.take();
+                self.drop_features(stale, &rec, format);
+                features::keep_thread(&self.state, &mut self.thread_texts, offset, &rec);
                 if let Some(item) = rec.record.item() {
                     *self.revs.entry(item.clone()).or_default() += 1;
                 }
@@ -282,6 +296,52 @@ impl Folder {
             row
         });
         json_array(rows)
+    }
+
+    /// How many features the log holds. Cheap: the sidebar asks on every record.
+    pub fn feature_count(&self) -> u32 {
+        u32::try_from(self.state.features.len()).unwrap_or(u32::MAX)
+    }
+
+    /// How many feature rows and pages were built since this folder was made. A
+    /// read that reuses what it holds does not add to it.
+    pub fn feature_builds(&self) -> u32 {
+        self.feature_builds.get()
+    }
+
+    /// One row per feature, in id order: `{id, title, owner, source, repo, upstream,
+    /// spec, version, closed, rulings, light}`. `light` is `State::feature_light`, the
+    /// function the tracker answers its page with, so the two cannot differ.
+    pub fn features_json(&self) -> String {
+        let mut rows = self.feature_rows.borrow_mut();
+        rows.retain(|id, _| self.state.features.contains_key(id));
+        for (id, f) in &self.state.features {
+            rows.entry(id.clone()).or_insert_with(|| {
+                self.feature_builds.set(self.feature_builds.get() + 1);
+                features::row(&self.state, id, f)
+            });
+        }
+        let parts: Vec<&str> = rows.values().map(String::as_str).collect();
+        format!("[{}]", parts.join(","))
+    }
+
+    /// Feature `id` as the log holds it (spec, published commits, thread with text,
+    /// every ruling, proposals, write-backs, the light and the items under it), or
+    /// the text `null` for an id that is no feature. The viewer's own permissions
+    /// are not in the log: the tracker's page read says them.
+    pub fn feature_json(&self, id: &str) -> String {
+        let Ok(id) = ItemId::new(id) else {
+            return "null".into();
+        };
+        self.feature_pages
+            .borrow_mut()
+            .entry(id.clone())
+            .or_insert_with(|| {
+                self.feature_builds.set(self.feature_builds.get() + 1);
+                features::page(&self.state, &self.thread_texts, &id)
+            })
+            .clone()
+            .unwrap_or_else(|| "null".into())
     }
 
     /// What the review limit counts, as `{load, in_review}`: `load` is
@@ -539,9 +599,44 @@ impl Folder {
     pub fn mains_json(&self) -> String {
         serde_json::to_string(&self.state.mains).expect("plain data serializes")
     }
-}
 
-impl Folder {
+    /// Whether no feature row or page has been built, as on a log nobody opened the features of.
+    fn nothing_cached(&self) -> bool {
+        self.feature_rows.borrow().is_empty() && self.feature_pages.borrow().is_empty()
+    }
+
+    /// The features a record can change, read before it applies. `None` when it
+    /// names no item, so any feature might change.
+    fn touched_features(&self, rec: &WorkLogged) -> Option<BTreeSet<ItemId>> {
+        if self.nothing_cached() {
+            return Some(BTreeSet::new());
+        }
+        Some(features::touched(&self.state, rec.record.item()?))
+    }
+
+    /// Drops the rows and pages of the features the applied record can have
+    /// changed: those it touched before and after, or all of them when it names
+    /// no item or raises the format.
+    fn drop_features(&mut self, before: Option<BTreeSet<ItemId>>, rec: &WorkLogged, format: u32) {
+        // Nothing read yet, so nothing to drop; the scans below grow with the log.
+        if self.nothing_cached() {
+            return;
+        }
+        let after = rec.record.item().map(|i| features::touched(&self.state, i));
+        let (Some(before), Some(after), true) = (before, after, self.state.format() == format)
+        else {
+            self.feature_rows.take();
+            self.feature_pages.take();
+            return;
+        };
+        let rows = self.feature_rows.get_mut();
+        let pages = self.feature_pages.get_mut();
+        for id in before.union(&after) {
+            rows.remove(id);
+            pages.remove(id);
+        }
+    }
+
     /// The offset of the `files` entry `rec` would replace, if it writes one.
     fn files_offset(&self, rec: &WorkLogged) -> Option<u64> {
         match &rec.record {

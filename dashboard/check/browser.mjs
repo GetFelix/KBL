@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch, serve } from '../../scripts/lib/browser.mjs';
 import { FOLD_BUDGET_MS, ITEMS, PAINT_BUDGET_MS } from './budget.mjs';
-import { bigLog, fixtureLog } from './fixture.mjs';
+import { bigLog, featureLog, fixtureLog } from './fixture.mjs';
 
 const shots = process.argv[2];
 if (shots) mkdirSync(shots, { recursive: true });
@@ -66,6 +66,8 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
     '/v1/work/questions/answer': (b) => ({ kind: 'answer', item: b.item, question: b.question, text: b.text ?? { text: '' }, chosen: b.chosen, then: { then: 'resume' }, evidence: [] }),
   };
   window.__tracker = { calls: [], refuse: {}, delay: 0, token: 'person-token' };
+  // The next number each feature record takes, a refusal to send back, and who the tracker says the viewer is.
+  window.__ft = { p: 1, n: 1, t: 2, refuse: null, viewer: { person: 'maintainer', role: 'org_admin', owner: true, decide: true, comment: true, propose: true, close: true, retry: true } };
   // The Sources routes (docs/work-tracker.md): connections, sources, rule templates and
   // dry runs, kept in the page. A check is done on its first read, as a worker would answer it.
   const rule = (name, extra = {}) => ({ name, mode: 'propose', ...extra });
@@ -192,6 +194,25 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
     if (init.headers.authorization !== 'Bearer ' + t.token) return res(401, { error: 'the tracker does not know this token' });
     if (url === '/v1/me') return res(200, { person: 'maintainer', org_admin: true, teams: [{ team: 'default', role: 'admin' }] });
     if (url.startsWith('/v1/teams/default/')) return sources(url.slice('/v1/teams/default/'.length), init.method, body, res);
+    // Feature spaces: the tracker's page read says what this person may do; writes append the record they name.
+    if (url === '/v1/work/features/get') return res(200, { version: 0, built: [{ id: 'gh-2219', title: 'Retention deletes a segment a reader still holds', work: 'fix', stage: 'ready', built_on: 1 }], viewer: window.__ft.viewer });
+    if (url.startsWith('/v1/work/features/')) {
+      const f = window.__ft;
+      // The first commit carries the page's real version; a later one after a faked refusal carries the refusal's.
+      if (url.endsWith('rulings/commit') && f.real === undefined) f.real = body.expected_version;
+      if (f.refuse) return res(409, f.refuse);
+      const named = {
+        'rulings/propose': () => ({ kind: 'ruling_proposed', item: body.feature, p: ++f.p, title: body.title, text: body.text }),
+        'rulings/commit': () => ({ kind: 'ruling_committed', item: body.feature, n: ++f.n, title: body.title, text: body.text, expected_version: f.real }),
+        'thread': () => ({ kind: 'thread_entry', item: body.feature, n: ++f.t, entry_kind: body.kind, text: body.text, reply_to: body.reply_to }),
+        'spec/publish': () => ({ kind: 'spec_published', item: body.feature, commit: body.commit, covers: body.covers }),
+        'rulings/writeback/retry': () => ({ kind: 'writeback_retried', item: body.feature, ruling: body.ruling }),
+      }[url.slice('/v1/work/features/'.length)];
+      if (!named) return res(404, { error: 'no such route' });
+      const record = named();
+      window.__push({ v: 30, actor: 'person', by: 'maintainer', at_ms: Date.now(), ...record });
+      return res(200, { kind: record.kind, offset: window.__ws.liveAt - 1 });
+    }
     if (t.refuse[body?.item]) return res(409, t.refuse[body.item]);
     // The real tracker reads an answer's text as content ({ text }) and refuses a bare string.
     if (body && 'text' in body && typeof body.text?.text !== 'string') return res(422, { error: 'text: expected content' });
@@ -1478,6 +1499,156 @@ try {
     await page.eval(`document.querySelector('dialog.src-confirm form').requestSubmit(); true`);
     await page.waitFor(`[...document.querySelectorAll('dialog.sources-settings .src-state')].every((s) => s.textContent === 'Paused')`);
     check(await page.eval(`window.__sources.sources.every((s) => s.paused) && /Paused 4 sources/.test(document.querySelector('.src-status').textContent)`), `${theme}: bulk pause pauses each and the list shows it`);
+    clean();
+  }
+
+  // Feature spaces: the list, a feature page signed out and as two people, the commit panel and its refusals,
+  // the propose form and the keys. Buttons that cannot act stay in the page, say why and are never the only guard.
+  {
+    const FEATURE = `${connected}&view=features`;
+    const PAGE = `${FEATURE}&feature=ft-1`;
+    const stopsOnPage = async () => {
+      await page.eval(`document.activeElement?.blur(); window.scrollTo(0, 0); true`);
+      const stops = [];
+      for (let i = 0; i < 90; i++) {
+        await press(page, 'Tab');
+        const stop = await page.eval(`(() => {
+          const el = document.activeElement;
+          if (!el || el === document.body) return null;
+          const seen = (e) => { const c = getComputedStyle(e); return (c.outlineStyle !== 'none' && parseFloat(c.outlineWidth) > 0) || c.boxShadow !== 'none'; };
+          const ring = seen(el) || (el.closest('.search') ? seen(el.closest('.search')) : false);
+          const r = el.getBoundingClientRect();
+          return { name: el.tagName.toLowerCase() + (el.className ? '.' + String(el.className).split(' ')[0] : ''), ring, onscreen: r.width > 0 && r.height > 0 };
+        })()`);
+        if (!stop) break;
+        stops.push(stop);
+        if (stops.length > 3 && stop.name === stops[0].name && (await focused('.skip'))) break;
+      }
+      return stops;
+    };
+    for (const theme of ['dark', 'light']) {
+      await open(FEATURE, { log: featureLog(), theme });
+      await page.waitFor(live);
+      await page.waitFor(`document.querySelectorAll('.feature-row').length === 1`);
+      check(await page.eval(`document.querySelector('.topbar h1').textContent === 'Features' && document.querySelector('.nav a[data-view=features]').getAttribute('aria-current') === 'page' && document.querySelector('.nav a[data-view=features] .count').textContent === '1'`), `${theme}: Features names itself, is current in the sidebar and counts the feature`);
+      check(await page.eval(`(() => { const r = document.querySelector('.feature-row'); return r.querySelector('.light').textContent.trim() === '■ Red' && r.textContent.includes('Retention windows') && r.textContent.includes('1 open proposal'); })()`), `${theme}: a row shows the light as a word and a shape, with the first reasons`);
+      await axe(`features list ${theme}`);
+      await shoot(`features-list-${theme}`);
+      await open(PAGE, { log: featureLog(), theme });
+      await page.waitFor(live);
+      await page.waitFor(`!!document.querySelector('.feature-name')`);
+      check(await page.eval(`document.querySelector('.topbar h1').textContent === 'Retention windows' && document.querySelectorAll('.condition').length === 8 && !!document.querySelector('.condition[data-ok=false]')`), `${theme}: the page lists every condition of the light with a tick or a cross`);
+      check(await page.eval(`document.querySelectorAll('.ruling:not(.replaced-ruling)').length === 1 && document.querySelector('.writeback').textContent.includes('Not posted upstream: no write access') && document.querySelectorAll('.proposal').length === 1 && document.querySelectorAll('.thread-entry').length === 2`), `${theme}: decisions, a failed write-back, the proposal and the thread are shown`);
+      check(await page.eval(`(() => { const b = document.querySelector('[data-focus=commit]'); return b.getAttribute('aria-disabled') === 'true' && document.getElementById(b.getAttribute('aria-describedby')).textContent === 'Sign in to act.' && !document.querySelector('[data-focus="retry:1"]'); })()`), `${theme}: signed out, Commit stays in the page and says why, and Retry is not offered`);
+      await axe(`feature page signed out ${theme}`);
+      await shoot(`feature-page-${theme}`);
+      const stops = await stopsOnPage();
+      const noRing = stops.filter((st) => !st.ring).map((st) => st.name);
+      const hidden = stops.filter((st) => !st.onscreen).map((st) => st.name);
+      check(stops.length >= 8, `${theme}: Tab reaches the feature page's controls (${stops.length} stops)`);
+      check(noRing.length === 0, `${theme}: every feature page Tab stop shows a focus indicator${noRing.length ? ` (missing on ${[...new Set(noRing)].join(', ')})` : ''}`);
+      check(hidden.length === 0, `${theme}: no feature page Tab stop is an invisible element${hidden.length ? ` (${[...new Set(hidden)].join(', ')})` : ''}`);
+    }
+    const signInAs = async (viewer) => {
+      await open(PAGE, { log: featureLog() });
+      await page.waitFor(live);
+      await page.waitFor(`!!document.querySelector('.feature-name')`);
+      await page.eval(`window.__ft.viewer = ${JSON.stringify(viewer)}; document.querySelector('[data-focus=sign-in]').click(); true`);
+      await page.waitFor(`!!document.querySelector('#tracker-token')`);
+      await page.eval(`document.querySelector('#tracker-token').value = 'person-token'; document.querySelector('.sign-in-dialog form').requestSubmit(); true`);
+      await page.waitFor(`!document.querySelector('.sign-in-dialog').open && !document.querySelector('[data-focus=sign-in]')`);
+    };
+    // A reviewer may comment and propose, and nothing else: the buttons say who to ask.
+    await signInAs({ person: 'lee', role: 'reviewer', owner: false, decide: false, comment: true, propose: true, close: false, retry: false });
+    await page.waitFor(`document.querySelector('[data-focus=commit]').getAttribute('aria-describedby') !== null && document.getElementById(document.querySelector('[data-focus=commit]').getAttribute('aria-describedby')).textContent !== 'Sign in to act.' && !document.querySelector('#propose-title').form.hidden`);
+    check(await page.eval(`document.getElementById(document.querySelector('[data-focus=commit]').getAttribute('aria-describedby')).textContent === 'Only the owner or a decider can commit a decision.'`), 'a reviewer sees Commit disabled with the design’s reason');
+    check(await page.eval(`['supersede:1', 'accept:1', 'reject:1', 'publish', 'close'].every((k) => document.querySelector('[data-focus="' + k + '"]').getAttribute('aria-disabled') === 'true') && !document.querySelector('[data-focus="retry:1"]') && document.querySelector('[data-focus=comment]') === null`), 'a reviewer: Supersede, Accept, Reject, Publish and Close are disabled and Retry is not offered');
+    await page.eval(`document.querySelector('[data-focus=commit]').click(); true`);
+    check(await page.eval(`!document.querySelector('dialog.decision-panel')?.open`), 'a disabled Commit opens nothing when pressed');
+    await axe('feature page reviewer');
+    // The propose form: bounds are named next to the field, and a good proposal goes to the person route.
+    await page.eval(`document.querySelector('#propose-title').form.requestSubmit(); true`);
+    check((await page.eval(`document.querySelector('#propose-title').form.querySelector('.field-error').textContent`)) === 'Write the title.' && (await focused('#propose-title')), 'an empty proposal names the title and puts the focus there');
+    await page.eval(`(() => { const t = document.querySelector('#propose-title'); t.value = 'x'.repeat(121); t.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#propose-text').value = 'body'; t.form.requestSubmit(); return true; })()`);
+    check(await page.eval(`document.querySelector('#propose-title').form.querySelector('.field-error').textContent.includes('121 bytes; at most 120') && document.querySelector('#propose-title-count').hasAttribute('data-over')`), 'a title over 120 bytes is named and counted');
+    await page.eval(`(() => { const t = document.querySelector('#propose-title'); t.value = 'Windows per tenant'; t.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#propose-text').value = 'Keep a window for each tenant.'; t.form.requestSubmit(); return true; })()`);
+    await page.waitFor(`window.__tracker.calls.some((c) => c.url === '/v1/work/features/rulings/propose')`);
+    check(await page.eval(`JSON.stringify(window.__tracker.calls.findLast((c) => c.url === '/v1/work/features/rulings/propose')) === '{"url":"/v1/work/features/rulings/propose","auth":"Bearer person-token","body":{"feature":"ft-1","title":"Windows per tenant","text":"Keep a window for each tenant."}}'`), 'Propose sends the title and text to the person route with the viewer’s token');
+    await page.waitFor(`document.querySelectorAll('.proposal').length === 2`);
+    check(await page.eval(`document.querySelector('#propose-title').value === ''`), 'a sent proposal clears the form');
+    // Keys: C writes to the thread, J and K walk it.
+    await page.eval(`document.activeElement?.blur(); true`);
+    await press(page, 'c');
+    check(await focused('#feature-comment'), 'C focuses the comment box');
+    await page.eval(`document.activeElement.blur(); true`);
+    await press(page, 'j');
+    check(await focused('.thread-entry'), 'J moves to a thread entry');
+    await press(page, 'j');
+    check(await page.eval(`document.activeElement?.dataset.entry === '2'`), 'J moves to the next entry and K back');
+    await page.eval(`(() => { const c = document.querySelector('#feature-comment'); c.value = 'Agreed.'; c.dispatchEvent(new Event('input', { bubbles: true })); c.form.requestSubmit(); return true; })()`);
+    await page.waitFor(`document.querySelectorAll('.thread-entry').length === 3`);
+    check(await page.eval(`window.__tracker.calls.findLast((c) => c.url === '/v1/work/features/thread')?.body.kind === 'comment'`), 'a comment goes to the thread route');
+    // Escape goes back to the list and the focus returns to the feature's row.
+    await page.eval(`document.activeElement?.blur(); true`);
+    await press(page, 'Escape');
+    await page.waitFor(`!location.search.includes('feature=')`);
+    check(await page.eval(`document.activeElement?.dataset.feature === 'ft-1'`), 'Escape returns to the list with the focus on the feature it left');
+
+    // An owner decides: the commit panel by keyboard, its validation, a refusal that keeps what was typed, and the commit.
+    await signInAs({ person: 'maintainer', role: 'org_admin', owner: true, decide: true, comment: true, propose: true, close: true, retry: true });
+    await page.waitFor(`document.querySelector('[data-focus=commit]').getAttribute('aria-disabled') !== 'true'`);
+    check(await page.eval(`['commit', 'supersede:1', 'publish', 'close', 'retry:1'].every((k) => document.querySelector('[data-focus="' + k + '"]').getAttribute('aria-disabled') !== 'true') && !!document.querySelector('[data-focus="accept:1"]') && !!document.querySelector('[data-focus="reject:1"]')`), 'an owner has Commit, Supersede, Accept, Reject, Publish, Close and Retry enabled');
+    await page.eval(`document.activeElement?.blur(); true`);
+    await press(page, 'd');
+    await page.waitFor(`document.querySelector('dialog.decision-panel')?.open`);
+    check(await focused('#decision-title-field'), 'D opens the commit panel with the focus in its title');
+    await page.eval(`document.querySelector('dialog.decision-panel form').requestSubmit(); true`);
+    check((await page.eval(`document.querySelector('dialog.decision-panel .field-error').textContent`)) === 'Write the title.' && (await focused('#decision-title-field')), 'an empty commit names the title and keeps the panel open');
+    const fill = (title, text) => page.eval(`(() => { for (const [id, v] of [['decision-title-field', ${JSON.stringify(title)}], ['decision-text', ${JSON.stringify(text)}]]) { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); } return true; })()`);
+    await fill('Windows apply on rollover', 'A window is checked when a segment rolls over.');
+    check(await page.eval(`document.querySelector('dialog.decision-panel .frozen').textContent.includes('A window is checked') && document.querySelector('dialog.decision-panel .preview').textContent.includes('frozen once committed') && !!document.querySelector('#built-gh-2219')`), 'the panel previews the frozen text and lists the built items');
+    await axe('commit panel');
+    await shoot('commit-panel-dark');
+    await page.eval(`window.__ft.refuse = { error: 'refused: rulings_moved', why: 'rulings_moved', version: 99, rulings: [{ n: 1, title: 'Segment-level windows' }], current: [1] }; document.querySelector('dialog.decision-panel form').requestSubmit(); true`);
+    await page.waitFor(`!document.querySelector('dialog.decision-panel .moved').hidden`);
+    check(await page.eval(`document.querySelector('dialog.decision-panel .moved').textContent.includes('Decisions changed while you were writing. Review and commit again.') && document.getElementById('decision-text').value === 'A window is checked when a segment rolls over.' && document.querySelector('dialog.decision-panel').open`), 'rulings_moved keeps the panel and what was typed, and shows the decisions that changed');
+    await page.eval(`window.__ft.refuse = { error: 'refused: too_many_rulings', why: 'too_many_rulings' }; document.querySelector('dialog.decision-panel form').requestSubmit(); true`);
+    await page.waitFor(`document.querySelector('dialog.decision-panel .field-error').textContent !== ''`);
+    check(await page.eval(`document.querySelector('dialog.decision-panel .field-error').textContent.includes('refused: too_many_rulings')`), 'a refusal shows the tracker’s own words');
+    await page.eval(`window.__ft.refuse = null; document.querySelector('dialog.decision-panel form').requestSubmit(); true`);
+    await page.waitFor(`window.__tracker.calls.some((c) => c.url === '/v1/work/features/rulings/commit' && c.body.title === 'Windows apply on rollover') && !document.querySelector('dialog.decision-panel').open`);
+    check(await page.eval(`window.__tracker.calls.findLast((c) => c.url === '/v1/work/features/rulings/commit').auth === 'Bearer person-token'`), 'Commit sends the typed decision with the viewer’s token');
+    await page.waitFor(`document.querySelectorAll('.ruling:not(.replaced-ruling)').length === 2`);
+    check(await focused('[data-focus=commit]'), 'after a commit the focus is back on the Commit button');
+    // Retry puts the failed write-back back in the queue, and Publish takes a commit or a link to one.
+    await page.eval(`document.querySelector('[data-focus="retry:1"]').click(); true`);
+    await page.waitFor(`window.__tracker.calls.some((c) => c.url === '/v1/work/features/rulings/writeback/retry')`);
+    await page.waitFor(`document.querySelector('.writeback').textContent.includes('Waiting to be posted upstream')`);
+    check(true, 'Retry sends the ruling and the write-back shows it is queued');
+    await page.eval(`document.querySelector('[data-focus=publish]').click(); true`);
+    await page.waitFor(`document.querySelector('dialog.publish-dialog')?.open`);
+    check(await focused('#publish-commit'), 'Publish commit opens with the focus in the commit field');
+    await page.eval(`document.getElementById('publish-commit').value = 'main'; document.querySelector('dialog.publish-dialog form').requestSubmit(); true`);
+    check(await page.eval(`document.querySelector('dialog.publish-dialog .field-error').textContent === 'Enter a 40-character commit id, or a link to a commit.'`), 'a branch name is refused in the dialog before anything is sent');
+    await page.eval(`document.getElementById('publish-commit').value = 'https://github.com/GetFelix/felix/commit/8d2fab5c3e4a516273849506b7c8d9e0f1a2b3c4'; document.querySelector('dialog.publish-dialog form').requestSubmit(); true`);
+    await page.waitFor(`window.__tracker.calls.some((c) => c.url === '/v1/work/features/spec/publish')`);
+    check(await page.eval(`(() => { const c = window.__tracker.calls.findLast((x) => x.url === '/v1/work/features/spec/publish'); return c.body.commit === '8d2fab5c3e4a516273849506b7c8d9e0f1a2b3c4' && c.body.covers.join() === '1,2'; })()`), 'a pasted commit link is sent as the 40-hex commit, covering the decisions no commit covered');
+    clean();
+
+    // G then F from Home opens Features; the sidebar link and the palette do too.
+    await open(connected, { log: featureLog() });
+    await page.waitFor(live);
+    await press(page, 'g');
+    await press(page, 'f');
+    await page.waitFor(`location.search.includes('view=features')`);
+    check(await page.eval(`document.querySelector('.topbar h1').textContent === 'Features'`), 'G then F opens Features');
+    await press(page, 'k', MOD);
+    await page.waitFor(`document.querySelector('.palette-input')`);
+    await page.eval(`(() => { const i = document.querySelector('.palette-input'); i.value = 'Go to feature: Retention'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    check(await page.eval(`document.querySelector('.palette-row .palette-label')?.textContent === 'Go to feature: Retention windows'`), 'the palette lists a feature to go to');
+    await press(page, 'Enter');
+    await page.waitFor(`location.search.includes('feature=ft-1')`);
+    check(await page.eval(`document.activeElement?.classList.contains('feature-name')`), 'going to a feature puts the focus on its name');
     clean();
   }
 
