@@ -188,6 +188,18 @@ pub const MAX_COMMIT: usize = 64;
 pub const MAX_THREAD_TEXT: usize = 4096;
 /// Most thread entries one feature keeps.
 pub const MAX_THREAD_ENTRIES: u32 = 500;
+/// Most `finding` entries agents write on one feature, so they cannot use up the thread.
+pub const MAX_THREAD_FINDINGS: usize = 100;
+/// Most `finding` entries one attempt writes.
+pub const MAX_THREAD_FINDINGS_PER_ATTEMPT: usize = 5;
+/// Most proposals one feature keeps, whoever made them.
+pub const MAX_PROPOSALS: usize = 500;
+/// Most proposals agents make on one feature, so a person can always still propose.
+pub const MAX_AGENT_PROPOSALS: usize = 200;
+/// Most open proposals one agent has on one feature.
+pub const MAX_OPEN_PER_AGENT: usize = 3;
+/// Most open proposals all agents have on one feature, so a decider's queue stays short.
+pub const MAX_OPEN_AGENT_PROPOSALS: usize = 30;
 /// Longest reason on a rejected proposal or a feature closed or reopened, in bytes.
 pub const MAX_FEATURE_REASON: usize = 1024;
 /// The most items and the deepest tree a feature's budget may be raised to.
@@ -623,12 +635,27 @@ pub const MAX_ASK_OPTION_LEN: usize = 200;
 pub const MAX_TITLE: usize = 4096;
 
 /// What a feature's thread entry is. Only a `question` holds the light red
-/// until it is resolved.
+/// until it is resolved. A `finding` is an agent's, never a person's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadKind {
     Comment,
     Question,
+    Finding,
+}
+
+/// Who an agent's thread entry or proposal speaks for: the agent, the item it
+/// holds under the feature and the attempt it holds it on. The tracker takes
+/// all three from the token and the claim, never from a body, and the fold
+/// checks them against the hold. Format 30.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Source {
+    Agent {
+        agent: Key,
+        item: ItemId,
+        attempt: u32,
+    },
 }
 
 /// What triage could not settle by itself.
@@ -1480,6 +1507,9 @@ pub enum WorkRecord {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reply_to: Option<u32>,
+        /// Set on an agent's `finding`, and only there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<Source>,
     },
     /// A person marks thread entry `entry` resolved. Format 30.
     ThreadResolved { item: ItemId, entry: u32 },
@@ -1504,13 +1534,16 @@ pub enum WorkRecord {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         affects: Vec<ItemId>,
     },
-    /// A person suggests a ruling as proposal `p`, numbered from 1. It commits
-    /// nothing until a person accepts it. Format 30.
+    /// A person or an agent suggests a ruling as proposal `p`, numbered from
+    /// one. It commits nothing until a person accepts it. An agent's carries
+    /// a `source`; a person's has none. Format 30.
     RulingProposed {
         item: ItemId,
         p: u32,
         title: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<Source>,
     },
     /// A person accepts proposal `p` as ruling number `ruling`. Written in one
     /// append with the `ruling_committed` that carries it. Format 30.

@@ -16,7 +16,7 @@ use kbl_core::work::{
     Actor, DoneWhen, Evidence, FORMAT_V5, FORMAT_V6, FORMAT_V14, FORMAT_V18, FindingVerdict,
     MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_REVERT_TEST,
     MAX_SCENARIO, MAX_VERDICT_WHY, MergeVerdict, NewPrerequisite, Phase, RefusalReason,
-    RevertCheck, Severity, Target, Then, Unclear, Usage, WorkKind, WorkRecord,
+    RevertCheck, Severity, Target, Then, ThreadKind, Unclear, Usage, WorkKind, WorkRecord,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -483,9 +483,23 @@ impl<B: Broker> Tracker<B> {
                 None => it.human_inputs.clone(),
             };
             let context: Vec<_> = it.context.iter().map(|(e, o)| (e.clone(), *o)).collect();
+            // Agents' findings on the feature above, at most 100.
+            let findings: Vec<(u32, u64)> = core
+                .state
+                .feature_of(item)
+                .filter(|r| *r != item)
+                .and_then(|r| core.state.features.get(r))
+                .map(|f| {
+                    let found = f.thread.iter().filter(|e| e.kind == ThreadKind::Finding);
+                    found.map(|e| (e.n, e.at)).collect()
+                })
+                .unwrap_or_default();
             let mut texts: HashMap<u64, Option<Content>> = HashMap::new();
             let mut missing: Vec<u64> = Vec::new();
-            for o in context.iter().map(|(_, o)| o).chain(&offsets) {
+            for o in (context.iter().map(|(_, o)| o))
+                .chain(&offsets)
+                .chain(findings.iter().map(|(_, o)| o))
+            {
                 if let Some(t) = Self::cached_text(&mut core, *o) {
                     texts.insert(*o, Some(t));
                 } else {
@@ -516,6 +530,10 @@ impl<B: Broker> Tracker<B> {
                 let text = texts.get(o).cloned().flatten();
                 notes.push(json!({ "offset": o, "text": text }));
             }
+            let findings: Vec<Value> = findings
+                .iter()
+                .map(|(n, o)| json!({ "n": n, "text": texts.get(o).cloned().flatten() }))
+                .collect();
             let it = &core.state.items[item];
             // What the item waited on, so a resumed claim knows what landed and where.
             let waited: Vec<Value> = core
@@ -542,6 +560,7 @@ impl<B: Broker> Tracker<B> {
                 "parent": it.parent,
                 "context": entries,
                 "notes": notes,
+                "findings": findings,
                 "open_question": it.open_question,
                 "prerequisites": waited,
             }));
@@ -1117,7 +1136,7 @@ fn asks_no_more(core: &Core, released: bool, done_when: DoneWhen) -> bool {
 }
 
 /// The attempt `agent` holds `item` on, from the log.
-fn held(core: &Core, agent: &AgentName, item: &ItemId) -> Result<u32, Error> {
+pub(super) fn held(core: &Core, agent: &AgentName, item: &ItemId) -> Result<u32, Error> {
     core.state
         .items
         .get(item)
@@ -1379,6 +1398,14 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
                 commit.len(),
                 covers.len()
             )))
+        }
+        // Bounded before the fold, which also bounds them, so no route reaches it with more.
+        WorkRecord::RulingProposed { title, text, .. } => {
+            bounded("title", title, kbl_core::work::MAX_RULING_TITLE)?;
+            bounded("text", text, kbl_core::work::MAX_RULING_TEXT)
+        }
+        WorkRecord::ThreadEntry { text, .. } => {
+            bounded("text", text, kbl_core::work::MAX_THREAD_TEXT)
         }
         WorkRecord::RulingCommitted { affects: items, .. }
         | WorkRecord::ItemMarkedStale { items, .. }

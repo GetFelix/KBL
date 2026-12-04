@@ -64,7 +64,7 @@ that does not know the format refuses to start on the log, as for every other fo
 | `feature_owner_set` | `owner` | Admin |
 | `spec_linked` | `repo`, `path`, at most 256 bytes each. Linking another file clears the published commits | Owner or decider |
 | `spec_published` | `commit` (40 lowercase hex), `covers` (ruling numbers, at most 40), `resplit` (a flag, default false). The publisher is the record's `by`. The `digest` of the file comes with ingest's fetch (step 8) | Owner or decider |
-| `thread_entry` | `n`, `entry_kind` (`comment` or `question`; `finding` comes with step 7), `text` (at most 4 KiB), `reply_to`. The author is the record's `by` | A reviewer or above. An agent holding an item under the feature may write `finding` entries, at most 5 an attempt |
+| `thread_entry` | `n`, `entry_kind` (`comment` or `question` from a person, `finding` from an agent), `text` (at most 4 KiB), `reply_to`. The author is the record's `by` | A reviewer or above. An agent holding an item under the feature may write `finding` entries, at most 5 an attempt |
 | `thread_resolved` | `entry` | Owner or decider |
 | `ruling_committed` | `n`, `title` (at most 120 bytes), `text` (at most 2 KiB), `supersedes` (a ruling number or none), `from_proposal` (a proposal or none), `expected_version`; `affects` (items, at most 100) comes with step 5. The committer is the record's `by`, and the fold keeps the newest published commit at that point as the ruling's `spec_commit` | A person who is the owner or a decider |
 | `ruling_proposed` | `p`, `title`, `text`, and `source` (see below) for an agent's or an upstream proposal. The proposer is the record's `by`; a person's proposal has no `source` | An agent holding an item under the feature, a person, or ingest |
@@ -73,7 +73,7 @@ that does not know the format refuses to start on the log, as for every other fo
 | `feature_closed`, `feature_reopened` | `reason` | Owner or admin |
 | `rulings_seen` | `item`, `version` | An agent holding the item |
 
-A proposal's `source` is one of two shapes: `{kind: "agent", agent, item, attempt}` for an agent, or
+A proposal's `source` is one of two shapes (a `finding` thread entry carries the agent shape too): `{kind: "agent", agent, item, attempt}` for an agent, or
 `{kind: "upstream", source, repo, issue, comment, author, url, digest}` for an upstream signal. The tracker takes
 `proposer` from the token and `agent` and `item` from the claim, so neither is a body field.
 
@@ -120,7 +120,8 @@ The agent tools in `kbl-mcp`:
 | Tool | Does |
 |---|---|
 | `work_rulings` | Reads the ruling set and its version for the feature above the held item, plus the published spec commit and path. Read only. With `ack: true` it also writes `rulings_seen` |
-| `work_propose_ruling` | `{title, text}`. Proposes a ruling on the held item's feature. Writes `ruling_proposed` as the agent. At most 3 open proposals per agent per feature |
+| `work_propose_ruling` | `{title, text}`. Proposes a ruling on the held item's feature. Writes `ruling_proposed` as the agent. At most 3 open proposals per agent per feature, 30 open from all agents and 200 from agents in all, so a decider's queue stays short and people keep room to propose |
+| `work_feature_finding` | `{text}`. Leaves a `finding` on the held item's feature thread, at most 5 an attempt and 100 a feature. It never holds the light |
 | `work_context` | Already exists. `finding` thread entries come back in it |
 
 There is no agent tool to commit, supersede, accept or publish, and no way to ask for one: the fold takes these kinds
@@ -153,6 +154,15 @@ route with `403`.
 All seven points are built. Points 1 to 3 are `feature` and `rulings_version` on the claim reply, `rulings_version` on
 `claimed`, `rulings_moved` on the `work_extend` reply, and `work_rulings` with `ack`. Points 4 to 7 are `affects`, the
 stale fold and the `rework` item.
+
+Decided in the build for agent proposals: an agent's `ruling_proposed` and `finding` carry a `source` of the agent from
+the token, the held item and the attempt, and the fold checks the hold, so a proposal cannot name work its writer does
+not hold. Ids need no derived number: the proposal number comes from the fold's count. Beyond the 3 open per agent, agents
+together have at most 30 open and 200 in all on a feature, and a feature keeps at most 500 proposals; findings are
+at most 5 an attempt and 100 on a feature. A finding answers no entry. These keep a decider's queue short and leave the
+rest of the room to people. A claim that ends, an item that closes or an agent that goes away leaves its proposal open,
+and a decider rejects it to free the slot. `work_feature_finding` is the tool for a finding, and `work_context` returns
+the feature's findings with the item's context.
 
 Decided in the build: `affects` is also on accept, since the ruling an accept writes could not flag work otherwise. A
 list that names a bad item, or that the budget cannot pay a rework each for, refuses the whole record (`bad_affects`,
@@ -437,7 +447,7 @@ fails without one. The analysis is here first.
 |---|---|---|---|
 | Commit, supersede, accept, reject, publish, resolve | Feature, text, title, `expected_version`, `supersedes`, `covers` | Make an agent build the wrong thing by committing a ruling, or silently replace one | Person token only. The fold requires the committer to be the owner, a decider on that repo, an admin or org admin, read from the team's role records, never from the body. `committer` is the token's person. An agent or ingest token gets `403`. `expected_version` must equal the version or the call writes nothing |
 | `supersedes` | A ruling number | Supersede a ruling the committer should not touch, or one already superseded | Must name a current ruling of this feature. Anyone who can commit can supersede, and nobody else can. The old text stays on the log |
-| `work_propose_ruling` | `title`, `text` | Plant an instruction in front of a decider, or fill the queue of proposals | Proposals commit nothing. The agent must hold an item under the feature (the fold checks the claim). At most 3 open per agent per feature. Text is 2 KiB and secret shapes are redacted |
+| `work_propose_ruling` | `title`, `text` | Plant an instruction in front of a decider, or fill the queue of proposals | Proposals commit nothing. The agent must hold an item under the feature (the fold checks the claim). At most 3 open per agent per feature, 30 open from all agents and 200 from agents in all, so people keep room to propose. Text is 2 KiB and secret shapes are redacted |
 | `ruling_proposed` from ingest | The upstream comment body, the marker | Forge a proposal as if a trusted person said it. Make a decider commit an attacker's text | The tracker accepts this kind only from the ingest token, and only for an issue the feature names. The proposer shown is the account that added the marker, and ingest checks that account has write access on the repo. The decider sees the source and author next to the text. A proposal commits nothing |
 | An edited source comment | The comment body after the proposal | Change what is committed after a decider looked | The proposal and the ruling hold a copy, with its digest. The comment is never read again to build a ruling, and a changed source is flagged on the proposal |
 | `spec_published` | A commit id, `covers` | Make a spec look current when it is not, or cover rulings that were never written in | Person only. The commit must be 40 hex. The tracker does not read the file, so `covers` is a person's statement, and it is shown with who made it. Ingest's stored copy shows the bytes the commit held, so a reviewer can check |

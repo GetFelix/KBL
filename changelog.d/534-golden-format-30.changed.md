@@ -1,0 +1,1 @@
+The `format_30` golden log now ends with a held item under the feature, an agent's proposal and finding that fold, and a proposal from the wrong attempt and a finding from a person that the fold refuses. The folded state gains the open proposal, its `source` and the finding. The log is still unreleased, so no released fold result changes.

@@ -923,6 +923,23 @@ impl<B: Broker> Tracker<B> {
         self.0.settings.review_limit
     }
 
+    /// Puts the hold on `item` straight into the log, for a test whose broker
+    /// delivers no lane.
+    #[cfg(test)]
+    pub(crate) async fn hold_for_test(&self, agent: &AgentName, item: &ItemId) {
+        let mut core = self.0.core.lock().await;
+        let claim = WorkRecord::Claimed {
+            item: item.clone(),
+            attempt: 1,
+            deadline_ms: now_ms() + 600_000,
+            direct: false,
+            rulings_version: core.state.rulings_version_of(item),
+        };
+        self.append(&mut core, Actor::Agent, agent_key(agent), claim)
+            .await
+            .unwrap();
+    }
+
     /// Claims the highest-priority ready item for `agent`, waiting up to `wait`.
     #[cfg(test)]
     pub(crate) async fn next(&self, agent: &AgentName, wait: Duration) -> Result<Value, Error> {

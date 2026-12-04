@@ -407,6 +407,28 @@ struct WorkRulingsArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct WorkProposeRulingArgs {
+    /// Defaults to the item you hold. It must be under a feature.
+    item: Option<String>,
+    /// The ruling in at most 120 bytes.
+    title: String,
+    /// What you propose and why, at most 2 KiB. A decider reads it as written.
+    text: String,
+    /// Your own key for this write, 1 to 64 characters of A-Z, a-z, 0-9, - and _. Send it again with the same key and arguments if you did not see the answer: the tracker answers with the first write (`replayed: true`) instead of writing twice.
+    request_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct WorkFeatureFindingArgs {
+    /// Defaults to the item you hold. It must be under a feature.
+    item: Option<String>,
+    /// What you found, at most 4 KiB.
+    text: String,
+    /// Your own key for this write, as for work_propose_ruling.
+    request_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct WorkProgressArgs {
     /// Defaults to the item you hold.
     item: Option<String>,
@@ -819,6 +841,38 @@ impl Server {
         let reply = self
             .work()?
             .tool("/v1/work/rulings", json!({ "item": item, "ack": a.ack }))
+            .await?;
+        Ok(reply.to_string())
+    }
+
+    #[tool(
+        description = "Propose a ruling on the feature the item you hold is under. It commits nothing: a decider reads it in KBL and accepts or rejects it, and you cannot do either. Give a title and the text. At most 3 of yours are open at once on one feature; more is refused as `limit_reached` until a decider answers. Refused for an item you do not hold, an item under no feature, and a closed feature."
+    )]
+    async fn work_propose_ruling(
+        &self,
+        Parameters(a): Parameters<WorkProposeRulingArgs>,
+    ) -> Result<String, String> {
+        let item = self.item_or_held(a.item).await?;
+        let body = json!({ "item": item, "title": a.title, "text": a.text });
+        let reply = self
+            .work()?
+            .tool("/v1/work/rulings/propose", with_key(body, a.request_key))
+            .await?;
+        Ok(reply.to_string())
+    }
+
+    #[tool(
+        description = "Leave a finding on the thread of the feature the item you hold is under: something you found while working that the deciders should know. At most 5 an attempt. A finding commits nothing and does not hold the feature's light. Read the findings back with work_context."
+    )]
+    async fn work_feature_finding(
+        &self,
+        Parameters(a): Parameters<WorkFeatureFindingArgs>,
+    ) -> Result<String, String> {
+        let item = self.item_or_held(a.item).await?;
+        let body = json!({ "item": item, "text": a.text });
+        let reply = self
+            .work()?
+            .tool("/v1/work/rulings/finding", with_key(body, a.request_key))
             .await?;
         Ok(reply.to_string())
     }

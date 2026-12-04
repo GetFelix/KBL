@@ -641,3 +641,180 @@ async fn the_generic_budget_route_leaves_a_features_budget_alone() {
     .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
 }
+
+/// A feature with one ruling and item `t1` under it, and `tok-w1` holding `t1`.
+async fn held_under(o: &OrgApp) -> String {
+    let app = &o.app;
+    let f = featured(app).await;
+    let v = page(app, &f).await["version"].as_u64().unwrap();
+    let commit = json!({"feature": f, "title": "D1", "text": "t", "expected_version": v});
+    let (status, body) = call(
+        app,
+        "/v1/work/features/rulings/commit",
+        Some("tok-ops"),
+        commit,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let under = json!({"kind": "proposed", "item": "t1", "parent": f, "key": "t1", "work": "test", "title": "build"});
+    let (status, body) = post(app, "tok-ops", &under).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let t = o.teams.get("default").unwrap().tracker().unwrap();
+    t.hold_for_test(&AgentName::new("w1").unwrap(), &ItemId::new("t1").unwrap())
+        .await;
+    f
+}
+
+const AGENT_ROUTES: [(&str, &str); 2] = [
+    (
+        "/v1/work/rulings/propose",
+        r#"{"item":"t1","title":"P","text":"x"}"#,
+    ),
+    ("/v1/work/rulings/finding", r#"{"item":"t1","text":"x"}"#),
+];
+
+#[tokio::test]
+async fn the_agent_routes_take_only_the_holding_agent() {
+    let o = org_app().await;
+    let f = held_under(&o).await;
+    let before = page(&o.app, &f).await;
+    for (path, body) in AGENT_ROUTES {
+        let body: Value = serde_json::from_str(body).unwrap();
+        // No token, a person, even an org admin, and an ingest token write nothing.
+        for (token, want) in [
+            (None, StatusCode::UNAUTHORIZED),
+            (Some("tok-ops"), StatusCode::FORBIDDEN),
+            (Some("tok-i1"), StatusCode::FORBIDDEN),
+        ] {
+            let (status, got) = call(&o.app, path, token, body.clone()).await;
+            assert_eq!(status, want, "{path} {token:?}: {got}");
+        }
+        // The body names no agent: an unknown field is refused.
+        let mut forged = body.clone();
+        forged["agent"] = json!("w9");
+        let (status, got) = call(&o.app, path, Some("tok-w1"), forged).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {got}");
+    }
+    let after = page(&o.app, &f).await;
+    assert_eq!(after["proposals"], before["proposals"]);
+    assert_eq!(after["thread"], before["thread"]);
+    // The holder may.
+    let (path, body) = AGENT_ROUTES[0];
+    let (status, got) = call(
+        &o.app,
+        path,
+        Some("tok-w1"),
+        serde_json::from_str(body).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    let (path, body) = AGENT_ROUTES[1];
+    let (status, got) = call(
+        &o.app,
+        path,
+        Some("tok-w1"),
+        serde_json::from_str(body).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    let now = page(&o.app, &f).await;
+    assert_eq!(now["proposals"][0]["source"]["agent"], "w1");
+    assert_eq!(now["thread"][0]["kind"], "finding");
+    assert_eq!(now["version"], before["version"]);
+}
+
+#[tokio::test]
+async fn an_agent_token_decides_nothing_on_any_feature_route() {
+    let o = org_app().await;
+    let f = held_under(&o).await;
+    let (path, body) = AGENT_ROUTES[0];
+    let (status, got) = call(
+        &o.app,
+        path,
+        Some("tok-w1"),
+        serde_json::from_str(body).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    let v = page(&o.app, &f).await["version"].as_u64().unwrap();
+    let routes = [
+        "/v1/work/features/spec/link",
+        "/v1/work/features/spec/publish",
+        "/v1/work/features/thread/resolve",
+        "/v1/work/features/rulings/commit",
+        "/v1/work/features/rulings/supersede",
+        "/v1/work/features/proposals/accept",
+        "/v1/work/features/proposals/reject",
+        "/v1/work/features/stale",
+    ];
+    for path in routes {
+        let (status, got) = call(&o.app, path, Some("tok-w1"), deciding_body(path, &f, v)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {got}");
+    }
+    // A finding is not something a person's route takes either.
+    let thread = json!({"feature": f, "kind": "finding", "text": "x"});
+    let (status, got) = call(
+        &o.app,
+        "/v1/work/features/thread",
+        Some("tok-ops"),
+        thread.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{got}");
+    assert_eq!(why(&got), Some("agents_write_findings"));
+    let (status, _) = call(&o.app, "/v1/work/features/thread", Some("tok-w1"), thread).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // The generic route takes no agent record, and an org admin cannot dress one as an agent's.
+    let forged = json!({"kind": "ruling_proposed", "item": f, "p": 2, "title": "P", "text": "x",
+        "source": {"kind": "agent", "agent": "w1", "item": "t1", "attempt": 1}});
+    for token in ["tok-w1", "tok-ops"] {
+        let (status, got) = post(&o.app, token, &forged).await;
+        assert_ne!(status, StatusCode::OK, "{token}: {got}");
+    }
+    let now = page(&o.app, &f).await;
+    assert_eq!(now["current"], json!([1]));
+    assert_eq!(now["proposals"].as_array().unwrap().len(), 1);
+    assert_eq!(now["proposals"][0]["state"], "open");
+}
+
+#[tokio::test]
+async fn only_a_decider_for_the_repo_accepts_or_rejects_an_agent_proposal() {
+    let o = with_deciders().await;
+    let f = held_under(&o).await;
+    let (path, body) = AGENT_ROUTES[0];
+    let (status, got) = call(
+        &o.app,
+        path,
+        Some("tok-w1"),
+        serde_json::from_str(body).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    let v = page(&o.app, &f).await["version"].as_u64().unwrap();
+    let (accept, reject) = (
+        "/v1/work/features/proposals/accept",
+        "/v1/work/features/proposals/reject",
+    );
+    // A decider narrowed to another repo, a token nobody knows, and no token.
+    for token in [Some("tok-kim"), Some("tok-unknown"), None] {
+        for path in [accept, reject] {
+            let (status, got) = call(&o.app, path, token, deciding_body(path, &f, v)).await;
+            assert!(
+                status == StatusCode::FORBIDDEN || status == StatusCode::UNAUTHORIZED,
+                "{path} {token:?}: {status} {got}"
+            );
+        }
+    }
+    assert_eq!(page(&o.app, &f).await["proposals"][0]["state"], "open");
+    let (status, got) = call(
+        &o.app,
+        accept,
+        Some("tok-lee"),
+        deciding_body(accept, &f, v),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    let now = page(&o.app, &f).await;
+    assert_eq!(now["rulings"][1]["from_proposal"], 1);
+    assert_eq!(now["rulings"][1]["by"], "lee");
+}
