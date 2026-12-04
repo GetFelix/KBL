@@ -281,5 +281,5 @@ export function flowText(f: CumulativeFlow | null): string {
     if (by !== 0 && (!top || Math.abs(by) > Math.abs(top.by))) top = { stage: st, by };
   }
   const moved = top ? ` ${stageLabel(top.stage)} moved most, ${top.by > 0 ? 'up' : 'down'} ${Math.abs(top.by)}.` : '';
-  return `Open items over the last ${f.days.length} days: ${first.total} at the start, ${last.total} now, ${trend}.${moved}${f.partial ? ' The earliest days may undercount.' : ''}`;
+  return `Open items at 24 h steps over the last ${f.days.length} days: ${first.total} at the start, ${last.total} now, ${trend}.${moved}${f.partial ? ' The earliest days may undercount.' : ''}`;
 }

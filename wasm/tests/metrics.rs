@@ -501,3 +501,41 @@ fn a_stay_that_ended_leaves_its_band_and_one_from_before_the_window_still_counts
         "d closed on day 1, e open throughout"
     );
 }
+
+#[test]
+fn a_child_in_its_parents_stage_is_counted_once_under_the_parent() {
+    let mut f = setup();
+    import(&mut f, H, "p", 5);
+    put(
+        &mut f,
+        2 * H,
+        P,
+        json!({ "kind": "accepted", "item": "p", "tier": 1 }),
+    );
+    put(
+        &mut f,
+        3 * H,
+        P,
+        json!({ "kind": "proposed", "item": "kid", "parent": "p", "key": "k1", "work": "split", "title": "child" }),
+    );
+    let r = flow(&f, DAY, 1);
+    let sum: u64 = r["per_day"][0]["counts"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|n| n.as_u64().unwrap())
+        .sum();
+    let items: Value = serde_json::from_str(&f.items_json()).unwrap();
+    let stage_of = |id: &str| {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id)
+            .unwrap()["stage"]
+            .clone()
+    };
+    // The child shares the parent's stage, so the two are one dot, as on the aging chart.
+    assert_eq!(stage_of("kid"), stage_of("p"));
+    assert_eq!(sum, 1, "{r}");
+}

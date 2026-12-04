@@ -29,11 +29,11 @@ Home draws two charts from the same fold, with no estimate in either.
 - **Aging work.** Each open item is a dot in its stage, as high as it has sat there
   (the time since its recorded stage entry). A stage with enough finished stays also
   draws its own p50 (dashed) and p85 (solid) line; a stage without history draws none.
-  A circle is within p50, a triangle past p50, a diamond past p85, so the shape says it
+  A filled circle is within p50, a hollow one has no history to compare to, a triangle past p50, a diamond past p85, so the shape says it
   without the colour. Home draws the 300 oldest dots and says how many it left out.
 - **Cumulative flow.** `flow_json(now_ms, days)` counts the items open in each stage at
-  the end of each of the last 14 days, from the same stage stays as above. Done and
-  Closed items are in no band, so a day's bands sum to the items open then. Each day is
+  each of 14 instants spaced 24 h apart, the last one now (rolling 24 h steps, not calendar days), from the same stage stays as above. A child in the same stage as its parent counts once, under the parent, as on the board. Done and
+  Closed items are in no band, so a bar's bands sum to the items open then. Each instant is
   its own bar: nothing is smoothed between days or projected past today. When the log
   has dropped old stays, the chart says the earliest days may undercount.
 

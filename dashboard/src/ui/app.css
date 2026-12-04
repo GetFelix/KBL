@@ -612,6 +612,8 @@ button.home-more { background: none; border: 0; padding: 0; font: inherit; font-
 .age-dot { cursor: pointer; fill: var(--ok); stroke: var(--panel); stroke-width: 1; }
 .age-dot[data-tone='p50'] { fill: var(--warn); }
 .age-dot[data-tone='p85'] { fill: var(--danger); }
+.age-dot .age-none { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+.age-dot[data-tone='none'] { stroke: none; }
 .age-dot:hover, .age-dot:focus-visible { stroke: var(--text); stroke-width: 2; outline: none; }
 .age-key { margin: var(--space-2) 0 0; display: flex; flex-wrap: wrap; gap: var(--space-3); }
 pattern[data-stage='in_review'] { --band: var(--ok); }

@@ -63,11 +63,12 @@ const AGE_LEFT = 44;
 const AGE_TOP = 12;
 const AGE_BOTTOM = 40;
 
-/** The dot for one item: a circle within the stage's usual time, a triangle past its p50, a diamond past its p85. */
-function dotShape(x: number, y: number, tone: AgePoint['tone']): SVGElement {
+/** The dot for one item: a filled circle within the stage's usual time, a triangle past its p50, a diamond past its p85, a hollow circle when the stage has no history. */
+function dotShape(x: number, y: number, tone: AgePoint['tone'], known: boolean): SVGElement {
   if (tone === 'p85') return svg('path', { d: `M${x} ${y - 5.5} L${x + 5.5} ${y} L${x} ${y + 5.5} L${x - 5.5} ${y} Z` });
   if (tone === 'p50') return svg('path', { d: `M${x} ${y - 5.5} L${x + 5} ${y + 4} L${x - 5} ${y + 4} Z` });
-  return svg('circle', { cx: String(x), cy: String(y), r: '4' });
+  // A stage with no history has nothing to be within, so its dots are hollow.
+  return svg('circle', { cx: String(x), cy: String(y), r: '4', class: known ? undefined : 'age-none' });
 }
 
 /** The pattern each stage's band is filled with, so a band is told apart without its colour. */
@@ -387,23 +388,23 @@ export function homeView(on: HomeHandlers) {
       g.points.forEach((p, k) => {
         const px = Math.round(cx + ((k % 5) - 2) * 11);
         const py = y(p.age);
-        const text = `${p.lead} ${p.title}, ${duration(p.age)} in ${g.label}${p.tone ? `, past p${p.tone.slice(1)}` : ''}`;
-        const a = svg('a', { href: itemHref(p.id, s), class: 'age-dot', 'data-tone': p.tone ?? 'ok', 'data-focus': `age:${p.id}`, 'aria-label': text,
+        const text = `${p.lead} ${p.title}, ${duration(p.age)} in ${g.label}${p.tone ? `, past p${p.tone.slice(1)}` : ''}${g.base ? '' : ', no history for this stage yet'}`;
+        const a = svg('a', { href: itemHref(p.id, s), class: 'age-dot', 'data-tone': p.tone ?? (g.base ? 'ok' : 'none'), 'data-focus': `age:${p.id}`, 'aria-label': text,
           onclick: (e) => {
             const m = e as MouseEvent;
             e.stopPropagation();
             if (m.metaKey || m.ctrlKey || m.shiftKey || m.button !== 0) return;
             e.preventDefault();
             on.open(p.id);
-          } }, dotShape(px, py, p.tone), svg('title', {}, text));
+          } }, dotShape(px, py, p.tone, g.base !== null), svg('title', {}, text));
         parts.push(a);
       });
     });
-    const chart = svg('svg', { viewBox: `0 0 ${AGE_W} ${AGE_H}`, class: 'age-chart', role: 'img', 'aria-label': label, onclick: () => on.metrics() }, ...parts);
+    const chart = svg('svg', { viewBox: `0 0 ${AGE_W} ${AGE_H}`, class: 'age-chart', role: 'group', 'aria-label': label, onclick: () => on.metrics() }, ...parts);
     aging.replaceChildren(
       chartHead('home-aging-title', 'Aging work', 'Each open item by stage, higher is older. Lines are the stage’s own p50 and p85.'),
       s.items.length ? chart : h('p', { class: 'muted home-empty' }, 'No open work.'),
-      h('p', { class: 'muted small age-key' }, h('span', {}, '● within p50'), ' ', h('span', {}, '▲ past p50'), ' ', h('span', {}, '◆ past p85'),
+      h('p', { class: 'muted small age-key' }, h('span', {}, '● within p50'), ' ', h('span', {}, '▲ past p50'), ' ', h('span', {}, '◆ past p85'), ' ', h('span', {}, '○ no history yet'),
         hidden ? h('span', {}, ` · the ${hidden} youngest are not drawn`) : null),
     );
     // Each dot is a link to its item, so a screen reader reads the chart's own summary then the dots.
@@ -419,7 +420,7 @@ export function homeView(on: HomeHandlers) {
     if (key === cfdKey) return;
     cfdKey = key;
     const label = flowText(f);
-    const head = chartHead('home-cfd-title', 'Cumulative flow, 14 days', 'Open items per stage at the end of each day, oldest day first.');
+    const head = chartHead('home-cfd-title', 'Cumulative flow, 14 days', 'Open items per stage, sampled every 24 h back from now: the right bar is now, the left 13 days earlier.');
     if (!f || !f.days.length) {
       cfd.replaceChildren(head, h('p', { class: 'muted home-empty' }, 'No stage history yet.'));
       return;
@@ -441,14 +442,14 @@ export function homeView(on: HomeHandlers) {
         const n = d.counts[stage] ?? 0;
         if (!n) continue;
         const hgt = (n / top) * plotH;
-        const rect = svg('rect', { x: String(Math.round(left + i * bw + 1)), width: String(Math.max(1, Math.round(bw - 2))), y: String((CFD_H - bottom - base - hgt).toFixed(1)), height: String(hgt.toFixed(1)), fill: `url(#cfd-${stage})`, class: 'cfd-band', 'data-stage': stage }, svg('title', {}, `${stageLabel(stage)}: ${n} open at the end of day ${i + 1}`));
+        const rect = svg('rect', { x: String(Math.round(left + i * bw + 1)), width: String(Math.max(1, Math.round(bw - 2))), y: String((CFD_H - bottom - base - hgt).toFixed(1)), height: String(hgt.toFixed(1)), fill: `url(#cfd-${stage})`, class: 'cfd-band', 'data-stage': stage }, svg('title', {}, `${stageLabel(stage)}: ${n} open ${i === f.days.length - 1 ? 'now' : `${(f.days.length - 1 - i) * 24} h before now`}`));
         parts.push(rect);
         base += hgt;
       }
     });
     const last = f.days[f.days.length - 1]!;
-    parts.push(svg('text', { x: String(left), y: String(CFD_H - 6), class: 'age-tick' }, `${f.days.length - 1} days ago`));
-    parts.push(svg('text', { x: String(CFD_W), y: String(CFD_H - 6), class: 'age-tick', 'text-anchor': 'end' }, 'today'));
+    parts.push(svg('text', { x: String(left), y: String(CFD_H - 6), class: 'age-tick' }, `${f.days.length - 1} days before`));
+    parts.push(svg('text', { x: String(CFD_W), y: String(CFD_H - 6), class: 'age-tick', 'text-anchor': 'end' }, 'now'));
     const chart = svg('svg', { viewBox: `0 0 ${CFD_W} ${CFD_H}`, class: 'cfd-chart', role: 'img', 'aria-label': label, onclick: () => on.metrics() }, ...parts);
     const legend = h('ul', { class: 'cfd-legend small' }, ...[...FLOW_BANDS].reverse().map((stage) =>
       h('li', {}, svg('svg', { class: 'cfd-swatch', viewBox: '0 0 12 12', 'aria-hidden': 'true' }, svg('rect', { width: '12', height: '12', fill: `url(#cfd-${stage})`, class: 'cfd-band', 'data-stage': stage })),

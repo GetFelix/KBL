@@ -17,7 +17,7 @@ merge most likely to want you next. Signed out it shows what waits on any person
 and a Sign in button. "Agents now" lists each worker and hand-started holder with what it holds and its last sign
 of life, with Steer and Stop. Above the strip, a red main and the root blockers that hold the most work back are
 named. Under the strip, "Aging work" plots every open item by stage against its age with the stage's own p50 and p85
-lines, and "Cumulative flow" stacks the open items per stage for each of the last 14 days; both open Metrics.
+lines, and "Cumulative flow" stacks the open items per stage at 24 h steps over the last 14 days; both open Metrics.
 Home never ranks people or agents and shows no busy percentage. All work, Needs you and Blocked stay in
 the sidebar; `O` comes back to Home.
 

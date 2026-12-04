@@ -178,13 +178,13 @@ test('the cumulative flow counts open items per stage per day from the wasm fold
   assert.equal(f.days[0]!.end_ms, D);
   assert.equal(f.partial, false);
   const text = flowText(f);
-  assert.match(text, /Open items over the last 3 days: 1 at the start, 1 now, unchanged\./);
+  assert.match(text, /Open items at 24 h steps over the last 3 days: 1 at the start, 1 now, unchanged\./);
 });
 
 test('the cumulative flow reads a plain answer, and says so when the fold cannot give one', () => {
   const f = cumulativeFlow({ flowJson: () => JSON.stringify({ partial: true, per_day: [{ end_ms: 1, counts: { ready: 2, triage: 1 } }, { end_ms: 2, counts: { ready: 5, triage: 1, held: 1 } }] }) }, 2, 2)!;
   assert.deepEqual(f.days.map((d) => d.total), [3, 7]);
-  assert.equal(flowText(f), 'Open items over the last 2 days: 3 at the start, 7 now, up 4. Ready moved most, up 3. The earliest days may undercount.');
+  assert.equal(flowText(f), 'Open items at 24 h steps over the last 2 days: 3 at the start, 7 now, up 4. Ready moved most, up 3. The earliest days may undercount.');
   assert.equal(cumulativeFlow({ flowJson: () => 'nope' }, 0), null);
   assert.equal(cumulativeFlow({ flowJson: () => '{}' }, 0), null);
   assert.equal(flowText(null), 'Cumulative flow: no history yet.');
