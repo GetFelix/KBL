@@ -185,7 +185,7 @@ export function inboxActions(on: InboxHandlers) {
         strips.set(item.id, kept);
       }
       // A refused or failed answer leaves the row as it was and says why, until the next one is sent.
-      const failed = inboxKind(item) === 'question' ? answerError(s.writes, item.id) : null;
+      const failed = inboxKind(item) === 'question' ? answerError(s.writes, item.id, item.question) : null;
       // Said once per failure, so a later form check is not overwritten by it.
       if (failed !== null && kept.status.dataset.shown !== failed) {
         kept.status.textContent = failed;

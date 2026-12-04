@@ -506,15 +506,28 @@ test('taking back a policy acceptance is offered only on a ready root the policy
 });
 
 test('a refused or failed answer is reported for its item until a newer answer is taken or pending', () => {
-  const ans = (id: number, item: string, status: Write['status'], extra: Partial<Write> = {}): Write => ({ id, batch: id, kind: 'answer', item, status, ...extra });
+  const ans = (id: number, item: string, status: Write['status'], extra: Partial<Write> = {}): Write => ({ id, batch: id, kind: 'answer', item, question: 7, status, ...extra });
   let ws = putWrite(NO_WRITES, ans(1, 'a', 'failed', { reason: 'The tracker is not reachable.' }));
-  assert.equal(answerError(ws, 'a'), 'Not sent: The tracker is not reachable.');
-  assert.equal(answerError(ws, 'b'), null, 'another item is unaffected');
+  assert.equal(answerError(ws, 'a', 7), 'Not sent: The tracker is not reachable.');
+  assert.equal(answerError(ws, 'b', 7), null, 'another item is unaffected');
   ws = putWrite(ws, ans(2, 'a', 'refused', { reason: 'That question is closed.', why: 'not_open_question' }));
-  assert.equal(answerError(ws, 'a'), 'Not sent: That question is closed. (not_open_question)');
+  assert.equal(answerError(ws, 'a', 7), 'Not sent: That question is closed. (not_open_question)');
   ws = putWrite(ws, ans(3, 'a', 'pending'));
-  assert.equal(answerError(ws, 'a'), null, 'a retry in flight clears it');
+  assert.equal(answerError(ws, 'a', 7), null, 'a retry in flight clears it');
   ws = putWrite(ws, ans(3, 'a', 'ok'));
-  assert.equal(answerError(ws, 'a'), null);
-  assert.equal(answerError(putWrite(NO_WRITES, { id: 1, batch: 1, kind: 'accept', item: 'a', status: 'failed', reason: 'x' }), 'a'), null, 'only answers count');
+  assert.equal(answerError(ws, 'a', 7), null);
+  assert.equal(answerError(putWrite(NO_WRITES, { id: 1, batch: 1, kind: 'accept', item: 'a', status: 'failed', reason: 'x' }), 'a', 7), null, 'only answers count');
+});
+
+test('a refused answer is not shown under a newer question on the same item', () => {
+  const ws = putWrite(NO_WRITES, { id: 1, batch: 1, kind: 'answer', item: 'a', question: 7, status: 'refused', reason: 'Closed.', why: 'not_open_question' });
+  assert.equal(answerError(ws, 'a', 7), 'Not sent: Closed. (not_open_question)');
+  assert.equal(answerError(ws, 'a', 12), null, 'the item asks again at offset 12');
+  assert.equal(answerError(ws, 'a', null), null);
+});
+
+test('an answer job carries the question it answers, refused or not', () => {
+  const asked = item({ id: 'a', stage: 'needs_you', needs: 'question', question: 7, options: ['x'] });
+  assert.equal(jobsFor(['a'], { kind: 'answer', question: 7, text: '', chosen: 'x' }, [asked], NO_WRITES)[0].question, 7);
+  assert.equal(jobsFor(['a'], { kind: 'answer', question: 7, text: '', chosen: 'x' }, [{ ...asked, stage: 'ready', needs: null }], NO_WRITES)[0].question, 7);
 });
