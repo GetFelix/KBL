@@ -16,7 +16,12 @@ you with their one-click actions and a link to the rest; with none it says you'r
 merge most likely to want you next. Signed out it shows what waits on any person (p50 and p85), the review load
 and a Sign in button. "Agents now" lists each worker and hand-started holder with what it holds and its last sign
 of life, with Steer and Stop. Above the strip, a red main and the root blockers that hold the most work back are
-named. Home never ranks people or agents and shows no busy percentage. All work, Needs you and Blocked stay in
+named. A "System" strip beside the red mains flags a source whose last good poll is older than three of its own poll
+intervals, one that has never synced, one running over 5 minutes behind upstream, a repository a source cannot read,
+and an agent token about to expire, each with a link to Sources or Workers; when all is well it is one quiet line.
+The tracker log records when a root arrived, not when a poll last succeeded, so until the gateway reports sync times
+and token expiry the strip shows only the unreadable repositories and says it has no sync times.
+Home never ranks people or agents and shows no busy percentage. All work, Needs you and Blocked stay in
 the sidebar; `O` comes back to Home.
 
 Two open items whose `files` context entries share a path each get a flag on their row and a "Same files"
@@ -311,7 +316,7 @@ has one entry per filter value and per saved view.
   and the write list. `src/tracker.ts`: the REST client. Both pure, tested in `test/writes.test.ts`.
 - `src/views.ts`: filters, the view in the address, and saved views. `src/group-by.ts`: the table of Group by keys.
 - `src/home.ts`: what Home shows (flow segments, the top of the queue, what's next, the team's waits, the agents
-  now, root blockers and red mains), pure and tested in `test/home.test.ts`. `src/ui/home-view.ts` draws it.
+  now, root blockers, red mains and the system strip), pure and tested in `test/home.test.ts`. `src/ui/home-view.ts` draws it.
 - `src/keys.ts`, `src/palette.ts`, `src/list.ts`: the shortcut registry, palette ranking and stage grouping.
   All pure, tested in `test/`.
 - `src/ui/`: the views (shell, Home, filter bar, list, board, panel, palette, shortcuts, saved-view dialog, status line), `tokens.css` for colour, space and

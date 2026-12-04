@@ -4,7 +4,7 @@
 // the inbox or the Workers dialog already shows; nothing ranks a person or an agent.
 import { ago, holdsUpText, lead } from '../card.ts';
 import type { MainRow } from '../fold.ts';
-import { FLEET_TOP, FLOW, fleet, flowSegments, nextUp, queueTop, redMains, rootBlockers, WAITS, waitSummary, type FleetLine, type Segment } from '../home.ts';
+import { FLEET_TOP, FLOW, fleet, flowSegments, nextUp, queueTop, redMains, rootBlockers, systemHealth, WAITS, waitSummary, type FleetLine, type Segment } from '../home.ts';
 import { inboxKind, kindLabel } from '../inbox.ts';
 import { baselines, bindingStage, duration } from '../metrics.ts';
 import { reviewFull, toAddress, type ViewState } from '../state.ts';
@@ -21,6 +21,8 @@ export interface HomeHandlers extends InboxHandlers {
   stop(workers: string[]): Promise<string | null>;
   /** Opens the Workers dialog, which lists every worker. */
   workers(): void;
+  /** Opens the Sources dialog. */
+  sources(): void;
 }
 
 /** All work filtered to one stage, as a query string. */
@@ -137,7 +139,10 @@ export function homeView(on: HomeHandlers) {
   const alerts = h('section', { class: 'home-alerts', 'aria-labelledby': 'home-alerts-title' });
   let alertsKey = '';
 
-  el.append(alerts, flow, h('div', { class: 'home-grid' }, queue, fleetBox));
+  const system = h('section', { class: 'home-system home-card', 'aria-labelledby': 'home-system-title' });
+  let systemKey = '';
+
+  el.append(alerts, system, flow, h('div', { class: 'home-grid' }, queue, fleetBox));
 
   let latest!: ViewState;
 
@@ -330,6 +335,29 @@ export function homeView(on: HomeHandlers) {
     ].filter((n) => n !== null));
   };
 
+  const renderSystem = (s: ViewState, now: number) => {
+    const sys = systemHealth(s.sources ?? { sources: [], stalled: [] }, s.workers ?? [], now);
+    // Time-based flags change by the minute at most, so one key per minute is enough.
+    const key = JSON.stringify([sys, Math.floor(now / 60_000)]);
+    if (key === systemKey) return;
+    systemKey = key;
+    system.hidden = !sys.flags.length && !sys.quiet;
+    if (system.hidden) return;
+    const focused = system.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
+    const open = (to: 'sources' | 'workers') => (to === 'sources' ? on.sources() : on.workers());
+    system.replaceChildren(
+      h('div', { class: 'home-head' }, h('h2', { id: 'home-system-title' }, 'System'), sys.flags.length ? h('span', { class: 'count muted' }, ` ${sys.flags.length}`) : null),
+      sys.flags.length
+        ? h('ul', { class: 'system-list' }, ...sys.flags.map((f) =>
+            h('li', { class: 'system-flag', 'data-kind': f.kind },
+              h('span', { class: 'status-icon', 'aria-hidden': 'true' }, '▲'),
+              h('span', {}, f.text),
+              h('button', { type: 'button', class: 'home-more system-open', 'data-focus': `${f.kind}:${f.subject}`, onclick: () => open(f.to) }, f.to === 'sources' ? 'Sources →' : 'Workers →'))))
+        : h('p', { class: 'system-quiet muted small' }, h('span', { class: 'status-icon', 'aria-hidden': 'true' }, '✓'), ` ${sys.quiet}`),
+    );
+    if (focused) byFocus(system, focused)?.focus({ preventScroll: true });
+  };
+
   function render(s: ViewState) {
     latest = s;
     const now = Date.now();
@@ -340,6 +368,7 @@ export function homeView(on: HomeHandlers) {
     if (binding.textContent !== text) binding.textContent = text;
     binding.hidden = !text;
     renderAlerts(s);
+    renderSystem(s, now);
     renderQueue(s, now);
     renderFleet(s, now);
   }

@@ -17,6 +17,8 @@ export interface WorkerRow {
   finished: boolean;
   /** When its supervisor last recorded the process as running (`worker_alive`, format 26); null if never. */
   alive_ms: number | null;
+  /** When its token stops working, when the gateway reports it. Absent when it does not. */
+  token_expires_ms?: number | null;
   holds: { item: string; attempt: number } | null;
 }
 

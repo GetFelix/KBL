@@ -3,10 +3,10 @@
 // and baseline here is one the board or the inbox already shows. Nothing ranks a person or
 // an agent, and nothing says how busy an agent is. No DOM here.
 import { beat, type Beat } from './card.ts';
-import type { ItemRow, MainRow } from './fold.ts';
+import type { ItemRow, MainRow, Sources } from './fold.ts';
 import { inboxFor, inboxKind, oldestFirst, type Waiting } from './inbox.ts';
 import { nestedIds } from './list.ts';
-import { ageTone, slowestStage, stageAge, type AgeTone, type Baseline } from './metrics.ts';
+import { ageTone, duration, slowestStage, stageAge, type AgeTone, type Baseline } from './metrics.ts';
 import { stageLabel } from './stages.ts';
 import { stateOf, type WorkerRow } from './workers.ts';
 import { assigneePerson } from './writes.ts';
@@ -174,3 +174,68 @@ export function rootBlockers(items: readonly ItemRow[], n = 3): ItemRow[] {
 
 /** The default branches that are red: one blocks every merge into its repo. */
 export const redMains = (rows: readonly MainRow[] | undefined): MainRow[] => (rows ?? []).filter((m) => m.state === 'red');
+
+/** How often a source is assumed to poll when the gateway does not say: the SLO's "a good poll at least every 5 minutes". */
+export const DEFAULT_POLL_MS = 5 * 60_000;
+/** A source is stale once its last good poll is older than this many poll intervals. */
+export const STALE_POLLS = 3;
+/** Ingest lag past which a source is flagged, the same 5 minutes the lag SLO names. */
+export const LAG_LIMIT_MS = 5 * 60_000;
+/** A token expiring within this long is flagged. */
+export const TOKEN_WINDOW_MS = 2 * 60_000;
+
+/** One thing the System strip flags. It names a source, a repository or a token holder's name for the token, never a score. */
+export interface SystemFlag {
+  kind: 'stale' | 'never' | 'lag' | 'unreadable' | 'token';
+  /** The source id, or the worker whose token it is. */
+  subject: string;
+  /** Where the flag leads: the Sources or Workers dialog. */
+  to: 'sources' | 'workers';
+  /** The whole sentence, so the warning does not rest on colour. */
+  text: string;
+}
+
+export interface SystemHealth {
+  flags: SystemFlag[];
+  /** Sources the gateway reported a sync for. Zero means sync freshness is not known, not that it is fine. */
+  reported: number;
+  /** The one quiet line when nothing is flagged, or null when there is nothing to say. */
+  quiet: string | null;
+}
+
+/**
+ * Where each source and agent token stand, from recorded timestamps only. A source is stale when
+ * its last good poll is older than `STALE_POLLS` of its own interval, never-synced when it reports
+ * none, lagging past `LAG_LIMIT_MS`; a repository it cannot read is flagged as the fold records it.
+ * A source or token with no report from the gateway is left out rather than guessed at.
+ */
+export function systemHealth(src: Sources, workers: readonly WorkerRow[], now: number): SystemHealth {
+  const flags: SystemFlag[] = [];
+  let reported = 0;
+  for (const s of src.sources) {
+    const sync = s.sync;
+    if (!sync) continue;
+    reported++;
+    if (sync.last_ms === null) {
+      flags.push({ kind: 'never', subject: s.source, to: 'sources', text: `${s.source} has not synced yet` });
+      continue;
+    }
+    const age = Math.max(0, now - sync.last_ms);
+    const poll = sync.poll_ms && sync.poll_ms > 0 ? sync.poll_ms : DEFAULT_POLL_MS;
+    if (age > STALE_POLLS * poll) flags.push({ kind: 'stale', subject: s.source, to: 'sources', text: `${s.source} last synced ${duration(age)} ago, over ${STALE_POLLS} polls of ${duration(poll)}` });
+    if (sync.lag_ms != null && sync.lag_ms > LAG_LIMIT_MS) flags.push({ kind: 'lag', subject: s.source, to: 'sources', text: `${s.source} is ${duration(sync.lag_ms)} behind upstream` });
+  }
+  for (const x of src.stalled) flags.push({ kind: 'unreadable', subject: x.source, to: 'sources', text: `${x.source} cannot read ${x.repo} (HTTP ${x.status})` });
+  for (const w of workers) {
+    if (w.stopped_ms !== null || w.token_expires_ms == null) continue;
+    const left = w.token_expires_ms - now;
+    if (left > TOKEN_WINDOW_MS) continue;
+    flags.push({ kind: 'token', subject: w.worker, to: 'workers', text: left <= 0 ? `The token of ${w.worker} has expired` : `The token of ${w.worker} expires in ${duration(left)}` });
+  }
+  let quiet: string | null = null;
+  if (!flags.length) {
+    if (reported > 0) quiet = 'All sources synced';
+    else if (src.sources.length || src.stalled.length) quiet = 'No source has a problem. The gateway does not report sync times yet.';
+  }
+  return { flags, reported, quiet };
+}
