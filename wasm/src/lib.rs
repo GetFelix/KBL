@@ -600,9 +600,17 @@ impl Folder {
         serde_json::to_string(&self.state.mains).expect("plain data serializes")
     }
 
+    /// Whether no feature row or page has been built, as on a log nobody opened the features of.
+    fn nothing_cached(&self) -> bool {
+        self.feature_rows.borrow().is_empty() && self.feature_pages.borrow().is_empty()
+    }
+
     /// The features a record can change, read before it applies. `None` when it
     /// names no item, so any feature might change.
     fn touched_features(&self, rec: &WorkLogged) -> Option<BTreeSet<ItemId>> {
+        if self.nothing_cached() {
+            return Some(BTreeSet::new());
+        }
         Some(features::touched(&self.state, rec.record.item()?))
     }
 
@@ -610,6 +618,10 @@ impl Folder {
     /// changed: those it touched before and after, or all of them when it names
     /// no item or raises the format.
     fn drop_features(&mut self, before: Option<BTreeSet<ItemId>>, rec: &WorkLogged, format: u32) {
+        // Nothing read yet, so nothing to drop; the scans below grow with the log.
+        if self.nothing_cached() {
+            return;
+        }
         let after = rec.record.item().map(|i| features::touched(&self.state, i));
         let (Some(before), Some(after), true) = (before, after, self.state.format() == format)
         else {
