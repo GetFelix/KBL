@@ -1571,7 +1571,7 @@ try {
     check(await page.eval(`document.querySelector('#propose-title').form.querySelector('.field-error').textContent.includes('121 bytes; at most 120') && document.querySelector('#propose-title-count').hasAttribute('data-over')`), 'a title over 120 bytes is named and counted');
     await page.eval(`(() => { const t = document.querySelector('#propose-title'); t.value = 'Windows per tenant'; t.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('#propose-text').value = 'Keep a window for each tenant.'; t.form.requestSubmit(); return true; })()`);
     await page.waitFor(`window.__tracker.calls.some((c) => c.url === '/v1/work/features/rulings/propose')`);
-    check(await page.eval(`JSON.stringify(window.__tracker.calls.at(-1)) === '{"url":"/v1/work/features/rulings/propose","auth":"Bearer person-token","body":{"feature":"ft-1","title":"Windows per tenant","text":"Keep a window for each tenant."}}'`), 'Propose sends the title and text to the person route with the viewer’s token');
+    check(await page.eval(`JSON.stringify(window.__tracker.calls.findLast((c) => c.url === '/v1/work/features/rulings/propose')) === '{"url":"/v1/work/features/rulings/propose","auth":"Bearer person-token","body":{"feature":"ft-1","title":"Windows per tenant","text":"Keep a window for each tenant."}}'`), 'Propose sends the title and text to the person route with the viewer’s token');
     await page.waitFor(`document.querySelectorAll('.proposal').length === 2`);
     check(await page.eval(`document.querySelector('#propose-title').value === ''`), 'a sent proposal clears the form');
     // Keys: C writes to the thread, J and K walk it.
@@ -1585,7 +1585,7 @@ try {
     check(await page.eval(`document.activeElement?.dataset.entry === '2'`), 'J moves to the next entry and K back');
     await page.eval(`(() => { const c = document.querySelector('#feature-comment'); c.value = 'Agreed.'; c.dispatchEvent(new Event('input', { bubbles: true })); c.form.requestSubmit(); return true; })()`);
     await page.waitFor(`document.querySelectorAll('.thread-entry').length === 3`);
-    check(await page.eval(`window.__tracker.calls.at(-1).url === '/v1/work/features/thread' && window.__tracker.calls.at(-1).body.kind === 'comment'`), 'a comment goes to the thread route');
+    check(await page.eval(`window.__tracker.calls.findLast((c) => c.url === '/v1/work/features/thread')?.body.kind === 'comment'`), 'a comment goes to the thread route');
     // Escape goes back to the list and the focus returns to the feature's row.
     await page.eval(`document.activeElement?.blur(); true`);
     await press(page, 'Escape');
@@ -1614,13 +1614,13 @@ try {
     await page.waitFor(`document.querySelector('dialog.decision-panel .field-error').textContent !== ''`);
     check(await page.eval(`document.querySelector('dialog.decision-panel .field-error').textContent.includes('refused: too_many_rulings')`), 'a refusal shows the tracker’s own words');
     await page.eval(`window.__ft.refuse = null; document.querySelector('dialog.decision-panel form').requestSubmit(); true`);
-    await page.waitFor(`window.__tracker.calls.at(-1).url === '/v1/work/features/rulings/commit' && !document.querySelector('dialog.decision-panel').open`);
-    check(await page.eval(`window.__tracker.calls.at(-1).body.title === 'Windows apply on rollover' && window.__tracker.calls.at(-1).auth === 'Bearer person-token'`), 'Commit sends the typed decision with the viewer’s token');
+    await page.waitFor(`window.__tracker.calls.some((c) => c.url === '/v1/work/features/rulings/commit' && c.body.title === 'Windows apply on rollover') && !document.querySelector('dialog.decision-panel').open`);
+    check(await page.eval(`window.__tracker.calls.findLast((c) => c.url === '/v1/work/features/rulings/commit').auth === 'Bearer person-token'`), 'Commit sends the typed decision with the viewer’s token');
     await page.waitFor(`document.querySelectorAll('.ruling:not(.replaced-ruling)').length === 2`);
     check(await focused('[data-focus=commit]'), 'after a commit the focus is back on the Commit button');
     // Retry puts the failed write-back back in the queue, and Publish takes a commit or a link to one.
     await page.eval(`document.querySelector('[data-focus="retry:1"]').click(); true`);
-    await page.waitFor(`window.__tracker.calls.at(-1).url === '/v1/work/features/rulings/writeback/retry'`);
+    await page.waitFor(`window.__tracker.calls.some((c) => c.url === '/v1/work/features/rulings/writeback/retry')`);
     await page.waitFor(`document.querySelector('.writeback').textContent.includes('Waiting to be posted upstream')`);
     check(true, 'Retry sends the ruling and the write-back shows it is queued');
     await page.eval(`document.querySelector('[data-focus=publish]').click(); true`);
@@ -1629,8 +1629,8 @@ try {
     await page.eval(`document.getElementById('publish-commit').value = 'main'; document.querySelector('dialog.publish-dialog form').requestSubmit(); true`);
     check(await page.eval(`document.querySelector('dialog.publish-dialog .field-error').textContent === 'Enter a 40-character commit id, or a link to a commit.'`), 'a branch name is refused in the dialog before anything is sent');
     await page.eval(`document.getElementById('publish-commit').value = 'https://github.com/GetFelix/felix/commit/8d2fab5c3e4a516273849506b7c8d9e0f1a2b3c4'; document.querySelector('dialog.publish-dialog form').requestSubmit(); true`);
-    await page.waitFor(`window.__tracker.calls.at(-1).url === '/v1/work/features/spec/publish'`);
-    check(await page.eval(`window.__tracker.calls.at(-1).body.commit === '8d2fab5c3e4a516273849506b7c8d9e0f1a2b3c4' && window.__tracker.calls.at(-1).body.covers.join() === '2'`), 'a pasted commit link is sent as the 40-hex commit, covering the decision no commit covered');
+    await page.waitFor(`window.__tracker.calls.some((c) => c.url === '/v1/work/features/spec/publish')`);
+    check(await page.eval(`(() => { const c = window.__tracker.calls.findLast((x) => x.url === '/v1/work/features/spec/publish'); return c.body.commit === '8d2fab5c3e4a516273849506b7c8d9e0f1a2b3c4' && c.body.covers.join() === '2'; })()`), 'a pasted commit link is sent as the 40-hex commit, covering the decision no commit covered');
     clean();
 
     // G then F from Home opens Features; the sidebar link and the palette do too.
