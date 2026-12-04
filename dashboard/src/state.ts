@@ -54,9 +54,13 @@ export interface ViewState {
   connection: Connection;
   /** The host of the gateway this tab sends its token to, shown beside the connection status. */
   gateway?: string;
+  /** The room that gateway follows; a mark kept for "since you were last here" is per room. */
+  room?: string;
   /** True once the page has read the whole log and gone live, so an empty list means the log is empty. */
   synced: boolean;
   items: ItemRow[];
+  /** The log offset the fold has read to, which "since you were last here" marks. */
+  head?: number;
   /** The Blocked items with what each waits on, from the same fold as `items`. */
   blocked: BlockedRow[];
   /** File overlaps per item, from the same fold as `items`. */
@@ -123,7 +127,7 @@ export interface WaitOnPerson {
 
 export type Action =
   | { type: 'connection'; connection: Connection }
-  | { type: 'items'; items: ItemRow[]; blocked: BlockedRow[]; overlaps: Overlaps; stories?: Stories; handoffs?: Handoffs; reviewLoad?: ReviewLoad; mains?: MainRow[]; stageTimes?: StageTime[]; flow?: CumulativeFlow; waitOnPerson?: WaitOnPerson; workers?: WorkerRow[]; sources?: Sources; questions?: ReadonlyMap<number, string>; waiting?: ReadonlyMap<string, Waiting>; activity?: Activities }
+  | { type: 'items'; head?: number; items: ItemRow[]; blocked: BlockedRow[]; overlaps: Overlaps; stories?: Stories; handoffs?: Handoffs; reviewLoad?: ReviewLoad; mains?: MainRow[]; stageTimes?: StageTime[]; flow?: CumulativeFlow; waitOnPerson?: WaitOnPerson; workers?: WorkerRow[]; sources?: Sources; questions?: ReadonlyMap<number, string>; waiting?: ReadonlyMap<string, Waiting>; activity?: Activities }
   | { type: 'kind'; kind: InboxKind | null }
   /** What happened on the open item, read when it opens or the log moves. */
   | { type: 'activity'; activity: Activities }
@@ -133,7 +137,7 @@ export type Action =
   | { type: 'write'; write: Write }
   | { type: 'tracker'; tracker: TrackerState }
   /** The gateway host a single sign-on session follows. */
-  | { type: 'gateway'; gateway: string }
+  | { type: 'gateway'; gateway: string; room?: string }
   | { type: 'view'; view: View }
   | { type: 'query'; query: string }
   | { type: 'select'; id: string | null }
@@ -185,6 +189,7 @@ export function reduce(s: ViewState, a: Action): ViewState {
         sources: a.sources ?? s.sources,
         questions: a.questions ?? s.questions,
         activity: a.activity ?? s.activity,
+        head: a.head ?? s.head,
         waiting: a.waiting ?? s.waiting,
         marked: s.marked.filter((id) => a.items.some((i) => i.id === id)),
       };
@@ -203,7 +208,7 @@ export function reduce(s: ViewState, a: Action): ViewState {
     case 'tracker':
       return { ...s, tracker: a.tracker };
     case 'gateway':
-      return { ...s, gateway: a.gateway };
+      return { ...s, gateway: a.gateway, room: a.room ?? s.room };
     case 'view':
       return settled({ ...s, view: a.view });
     case 'kind':

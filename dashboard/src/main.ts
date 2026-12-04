@@ -90,6 +90,7 @@ const initial: ViewState = {
   // Without a view link the page first asks the tracker whether someone is signed in.
   connection: refusal ? { kind: 'stopped', reason: refusal, advice: null } : { kind: 'loading', what: 'history' },
   gateway: roomName && token ? gatewayHost(gatewayUrl) : undefined,
+  room: roomName && token ? roomName : undefined,
   synced: false,
   items: [],
   blocked: [],
@@ -141,7 +142,7 @@ const targets = (): string[] => {
  */
 async function send(kind: WriteKind, jobs: Job[]) {
   const batch = ++batches;
-  const list = jobs.map((j) => ({ id: ++writeIds, batch, kind, item: j.item, status: 'pending' as const, undo: j.undo, noUndo: j.noUndo }));
+  const list = jobs.map((j) => ({ id: ++writeIds, batch, kind, item: j.item, question: j.question, status: 'pending' as const, undo: j.undo, noUndo: j.noUndo }));
   for (const w of list) store.dispatch({ type: 'write', write: w });
   for (const [i, j] of jobs.entries()) {
     const w = list[i];
@@ -772,7 +773,7 @@ async function main(url: string, room: string, token: () => string | null, sso: 
   const snapshot = () => {
     const rows = items(sink);
     const m = metrics(sink, Date.now(), BASELINE_DAYS);
-    return { type: 'items' as const, items: rows, blocked: blocked(sink), overlaps: overlapNotes(sink), stories: stories(sink), handoffs: handoffs(sink), reviewLoad: reviewLoad(sink), mains: mains(sink), flow: readFlow(), stageTimes: m?.stages, waitOnPerson: m?.supervision.wait_on_person, workers: workers(sink), sources: sources(sink, Date.now()), questions: new Map(questions), waiting: trackWaiting(store.get().waiting, rows, sink.at()), activity: openActivity(sink) };
+    return { type: 'items' as const, head: sink.at(), items: rows, blocked: blocked(sink), overlaps: overlapNotes(sink), stories: stories(sink), handoffs: handoffs(sink), reviewLoad: reviewLoad(sink), mains: mains(sink), flow: readFlow(), stageTimes: m?.stages, waitOnPerson: m?.supervision.wait_on_person, workers: workers(sink), sources: sources(sink, Date.now()), questions: new Map(questions), waiting: trackWaiting(store.get().waiting, rows, sink.at()), activity: openActivity(sink) };
   };
   // Redraw once per frame however many records arrive.
   let queued = false;
@@ -874,7 +875,7 @@ async function startSso() {
     store.dispatch({ type: 'connection', connection: { kind: 'setup' } });
     return;
   }
-  store.dispatch({ type: 'gateway', gateway: gatewayHost(s.gateway.url) });
+  store.dispatch({ type: 'gateway', gateway: gatewayHost(s.gateway.url), room: s.gateway.room });
   void main(s.gateway.url, s.gateway.room, () => keeper?.current?.idToken ?? null, true);
 }
 
