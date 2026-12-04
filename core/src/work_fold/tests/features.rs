@@ -3,13 +3,18 @@
 
 use super::*;
 use crate::work::{
-    FORMAT_V29, FORMAT_V30, MAX_AFFECTS, MAX_RULINGS, MAX_THREAD_ENTRIES, ThreadKind,
+    FORMAT_V29, FORMAT_V30, MAX_AFFECTS, MAX_FEATURE_DEPTH, MAX_FEATURE_ITEMS, MAX_RULINGS,
+    MAX_THREAD_ENTRIES, ThreadKind,
 };
 
 const COMMIT: &str = "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3";
 const COMMIT_2: &str = "8d2f0b5c3e4a516273849506b7c8d9e0f1a2b3c4";
 
 fn feature(item: &str) -> WorkRecord {
+    feature_with(item, 60)
+}
+
+fn feature_with(item: &str, items: u32) -> WorkRecord {
     WorkRecord::FeatureCreated {
         item: id(item),
         title: "Retention windows".into(),
@@ -17,7 +22,7 @@ fn feature(item: &str) -> WorkRecord {
         source: "github".into(),
         repo: "GetFelix/felix".into(),
         upstream: None,
-        items: 60,
+        items,
         max_depth: 4,
     }
 }
@@ -89,9 +94,14 @@ fn reason(r: &str) -> String {
 
 /// A log at format 30 with feature `f1`, created at offset 1.
 fn created() -> Log {
+    created_with(60)
+}
+
+/// The same with a tree of `items`, root included.
+fn created_with(items: u32) -> Log {
     let mut l = Log::default();
     l.person(WorkRecord::FormatRaised { to: FORMAT_V30 });
-    l.person(feature("f1"));
+    l.person(feature_with("f1", items));
     l
 }
 
@@ -525,7 +535,7 @@ fn the_light_goes_gray_red_amber_green_and_back() {
 
 #[test]
 fn an_item_in_needs_you_or_a_spent_budget_holds_the_light_red() {
-    let mut l = created();
+    let mut l = created_with(1);
     l.person(link());
     l.person(publish(COMMIT, vec![]));
     l.person(proposed("t1", Some("f1"), "test", WorkKind::Test));
@@ -545,13 +555,6 @@ fn an_item_in_needs_you_or_a_spent_budget_holds_the_light_red() {
     });
     assert_eq!(light(&l).light, Light::Amber);
     // An agent's post past the budget marks it spent.
-    l.person(WorkRecord::BudgetSet {
-        root: id("f1"),
-        items_left: 0,
-        max_depth: 4,
-        cost_left_micros: 1_000_000,
-        redos_per_item: 3,
-    });
     l.agent("w1", claimed("t1", 1));
     l.agent("w1", proposed("t3", Some("t1"), "more", WorkKind::Test));
     assert_eq!(last_rejection(&l), Some(Reject::OverBudget));
@@ -581,7 +584,11 @@ fn a_refused_feature_record_leaves_no_trace() {
 
 /// A published, covered feature with one finished test item: green.
 fn green() -> (Log, u64) {
-    let mut l = created();
+    green_with(60)
+}
+
+fn green_with(items: u32) -> (Log, u64) {
+    let mut l = created_with(items);
     l.person(link());
     let v = l.person(commit(1, 1));
     l.person(publish(COMMIT, vec![1]));
@@ -965,14 +972,8 @@ fn affects_is_capped() {
 
 #[test]
 fn a_ruling_the_budget_cannot_rework_for_is_refused_whole() {
-    let (mut l, v) = green();
-    l.person(WorkRecord::BudgetSet {
-        root: id("f1"),
-        items_left: 0,
-        max_depth: 4,
-        cost_left_micros: 1_000_000,
-        redos_per_item: 3,
-    });
+    // A tree of 1 is only the feature: nothing is left for a rework.
+    let (mut l, v) = green_with(1);
     l.person(commit_affecting(2, v, &["t1"]));
     assert_eq!(last_rejection(&l), Some(Reject::OverBudget));
     assert_eq!(f1(&fold(&l.0)).rulings.len(), 1);
@@ -1073,4 +1074,116 @@ fn an_item_whose_rework_was_dropped_upstream_stays_stale_until_named_again() {
     let at = l.person(commit_affecting(3, v, &["t1"]));
     assert!(rejections(&l).iter().all(|r| r.0 < at));
     assert_eq!(light(&l).open_rework.len(), 1);
+}
+
+#[test]
+fn a_dropped_stale_item_stops_holding_the_light_red() {
+    let (mut l, v) = green();
+    l.person(commit_affecting(2, v, &[]));
+    l.person(publish(COMMIT_2, vec![2]));
+    l.person(proposed("t2", Some("f1"), "more", WorkKind::Test));
+    l.agent("w2", claimed("t2", 1));
+    l.person(mark(&["t2"]));
+    let rw = rework_of(&l, "t2");
+    assert_eq!(light(&l).light, Light::Red);
+    // The rework closes with a reason the fold does not know, then the item is dropped.
+    l.person(WorkRecord::Closed {
+        item: rw,
+        why: crate::work::CloseWhy::Upstream,
+    });
+    assert_eq!(light(&l).stale, vec![id("t2")], "still wanted, still stale");
+    l.person(WorkRecord::Closed {
+        item: id("t2"),
+        why: crate::work::CloseWhy::Dismissed,
+    });
+    let lt = light(&l);
+    assert_eq!(
+        (lt.light, lt.stale, lt.open_rework),
+        (Light::Green, vec![], vec![])
+    );
+}
+
+#[test]
+fn a_rework_for_a_dropped_item_is_not_work_to_wait_on() {
+    let (mut l, _) = green();
+    l.person(proposed("t2", Some("f1"), "more", WorkKind::Test));
+    l.agent("w2", claimed("t2", 1));
+    l.person(mark(&["t2"]));
+    l.person(WorkRecord::Closed {
+        item: id("t2"),
+        why: crate::work::CloseWhy::Dismissed,
+    });
+    assert_eq!(light(&l).open_rework, vec![]);
+}
+
+#[test]
+fn the_generic_budget_set_never_touches_a_feature() {
+    let (mut l, _) = green();
+    let set = |items_left, max_depth| WorkRecord::BudgetSet {
+        root: id("f1"),
+        items_left,
+        max_depth,
+        cost_left_micros: 1,
+        redos_per_item: 1,
+    };
+    let before = fold(&l.0).budgets[&id("f1")].clone();
+    l.person(set(0, 4));
+    l.person(set(9_000, 200));
+    assert_eq!(
+        rejections(&l).iter().map(|r| r.1).collect::<Vec<_>>(),
+        [Reject::FeatureItem, Reject::FeatureItem]
+    );
+    assert_eq!(fold(&l.0).budgets[&id("f1")], before);
+}
+
+#[test]
+fn a_feature_budget_only_goes_up_and_stops_at_the_ceiling() {
+    let (mut l, _) = green();
+    let raise = |items_left, max_depth| WorkRecord::FeatureBudgetRaised {
+        item: id("f1"),
+        items_left,
+        max_depth,
+    };
+    let now = fold(&l.0).budgets[&id("f1")].clone();
+    l.person(raise(now.items_left + 10, 5));
+    assert_eq!(last_rejection(&l), None);
+    let b = fold(&l.0).budgets[&id("f1")].clone();
+    assert_eq!((b.items_left, b.max_depth), (now.items_left + 10, 5));
+    let used = fold(&l.0).items.len() as u32;
+    for bad in [
+        raise(b.items_left - 1, 5),
+        raise(b.items_left, 4),
+        raise(MAX_FEATURE_ITEMS, 5),
+        raise(b.items_left, MAX_FEATURE_DEPTH + 1),
+    ] {
+        l.person(bad);
+        assert_eq!(last_rejection(&l), Some(Reject::BadBudget));
+    }
+    assert_eq!(fold(&l.0).budgets[&id("f1")], b);
+    // Exactly at the ceiling is allowed.
+    let n = fold(&l.0).rejections.len();
+    l.person(raise(MAX_FEATURE_ITEMS - used, MAX_FEATURE_DEPTH));
+    assert_eq!(fold(&l.0).rejections.len(), n);
+    l.agent("w1", raise(1, 5));
+    assert_eq!(last_rejection(&l), Some(Reject::ActorNotAllowed));
+}
+
+#[test]
+fn an_oversized_affects_is_refused_before_it_is_walked() {
+    let (mut l, v) = green();
+    let ids: Vec<String> = (0..60_000).map(|i| format!("x{i}")).collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let start = std::time::Instant::now();
+    l.person(commit_affecting(2, v, &refs));
+    l.person(mark(&refs));
+    assert_eq!(
+        rejections(&l)
+            .iter()
+            .rev()
+            .take(2)
+            .map(|r| r.1)
+            .collect::<Vec<_>>(),
+        [Reject::BadAffects, Reject::BadAffects]
+    );
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
 }

@@ -573,3 +573,24 @@ async fn the_budget_goes_up_for_the_owner_or_an_admin_and_never_past_the_ceiling
     let (status, _) = go(json!({"feature": f})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn the_generic_budget_route_leaves_a_features_budget_alone() {
+    let o = with_deciders().await;
+    let f = featured(&o.app).await;
+    let body = json!({"root": f, "items_left": 0, "max_depth": 6, "cost_left_micros": 1, "redos_per_item": 1});
+    // A viewer, a decider and an org admin: none may write a feature's budget this way.
+    for token in ["tok-pat", "tok-lee", "tok-ops"] {
+        let (status, answer) = call(&o.app, "/v1/work/budget", Some(token), body.clone()).await;
+        assert_ne!(status, StatusCode::OK, "{token}: {answer}");
+    }
+    // The feature's own route still raises it.
+    let (status, answer) = call(
+        &o.app,
+        "/v1/work/features/budget",
+        Some("tok-ops"),
+        json!({"feature": f, "items": 80}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}

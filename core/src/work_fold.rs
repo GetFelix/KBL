@@ -1059,6 +1059,8 @@ pub enum Reject {
     /// An `affects` or hand-marked list that is empty, too long, repeats an
     /// item, or names one outside the feature, never claimed, or already stale.
     BadAffects,
+    /// A feature budget raise that lowers a limit or passes the ceiling.
+    BadBudget,
 }
 
 /// What a triage policy acceptance changed on a root.
@@ -4013,6 +4015,11 @@ impl State {
                 if rec.actor != Actor::Person {
                     return Err(Reject::ActorNotAllowed);
                 }
+                // A feature's budget moves only by `feature_budget_raised`, so
+                // the ceiling and the raise-only rule bind every writer.
+                if self.features.contains_key(root) {
+                    return Err(Reject::FeatureItem);
+                }
                 let b = self.budgets.get_mut(root).ok_or(Reject::UnknownItem)?;
                 *b = Budget {
                     items_left: *items_left,
@@ -4524,6 +4531,7 @@ impl State {
             | WorkRecord::ThreadResolved { .. }
             | WorkRecord::RulingCommitted { .. }
             | WorkRecord::ItemMarkedStale { .. }
+            | WorkRecord::FeatureBudgetRaised { .. }
             | WorkRecord::RulingProposed { .. }
             | WorkRecord::ProposalAccepted { .. }
             | WorkRecord::ProposalRejected { .. }

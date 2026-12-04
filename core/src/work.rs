@@ -186,6 +186,9 @@ pub const MAX_THREAD_TEXT: usize = 4096;
 pub const MAX_THREAD_ENTRIES: u32 = 500;
 /// Longest reason on a rejected proposal or a feature closed or reopened, in bytes.
 pub const MAX_FEATURE_REASON: usize = 1024;
+/// The most items and the deepest tree a feature's budget may be raised to.
+pub const MAX_FEATURE_ITEMS: u32 = 200;
+pub const MAX_FEATURE_DEPTH: u8 = 6;
 /// Most items one ruling or one hand-marking may make stale.
 pub const MAX_AFFECTS: usize = 100;
 /// The work budget a feature gets when its creator names none.
@@ -1509,6 +1512,14 @@ pub enum WorkRecord {
         items: Vec<ItemId>,
         why: String,
     },
+    /// A person raises a feature's work budget. The generic `budget_set`
+    /// does not apply to a feature root, so only this record, which never
+    /// lowers a limit or passes the ceiling, changes it. Format 30.
+    FeatureBudgetRaised {
+        item: ItemId,
+        items_left: u32,
+        max_depth: u8,
+    },
     /// A person closes a feature: nothing more is committed, published,
     /// proposed or written on its thread until it is reopened. Format 30.
     FeatureClosed { item: ItemId, reason: String },
@@ -1611,6 +1622,7 @@ impl WorkRecord {
             WorkRecord::ThreadResolved { .. } => "thread_resolved",
             WorkRecord::RulingCommitted { .. } => "ruling_committed",
             WorkRecord::ItemMarkedStale { .. } => "item_marked_stale",
+            WorkRecord::FeatureBudgetRaised { .. } => "feature_budget_raised",
             WorkRecord::RulingProposed { .. } => "ruling_proposed",
             WorkRecord::ProposalAccepted { .. } => "proposal_accepted",
             WorkRecord::ProposalRejected { .. } => "proposal_rejected",
@@ -1688,6 +1700,7 @@ impl WorkRecord {
             | WorkRecord::ThreadResolved { item, .. }
             | WorkRecord::RulingCommitted { item, .. }
             | WorkRecord::ItemMarkedStale { item, .. }
+            | WorkRecord::FeatureBudgetRaised { item, .. }
             | WorkRecord::RulingProposed { item, .. }
             | WorkRecord::ProposalAccepted { item, .. }
             | WorkRecord::ProposalRejected { item, .. }
@@ -1827,6 +1840,7 @@ impl WorkRecord {
             | WorkRecord::ThreadResolved { .. }
             | WorkRecord::RulingCommitted { .. }
             | WorkRecord::ItemMarkedStale { .. }
+            | WorkRecord::FeatureBudgetRaised { .. }
             | WorkRecord::RulingProposed { .. }
             | WorkRecord::ProposalAccepted { .. }
             | WorkRecord::ProposalRejected { .. }

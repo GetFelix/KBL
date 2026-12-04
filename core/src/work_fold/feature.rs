@@ -13,9 +13,9 @@ use super::{
 };
 use crate::names::{ItemId, Key};
 use crate::work::{
-    Actor, MAX_AFFECTS, MAX_COVERS, MAX_FEATURE_FIELD, MAX_FEATURE_REASON, MAX_RULING_TEXT,
-    MAX_RULING_TITLE, MAX_RULINGS, MAX_THREAD_ENTRIES, MAX_THREAD_TEXT, MAX_TITLE, Target,
-    ThreadKind, WorkKind, WorkLogged, WorkRecord,
+    Actor, MAX_AFFECTS, MAX_COVERS, MAX_FEATURE_DEPTH, MAX_FEATURE_FIELD, MAX_FEATURE_ITEMS,
+    MAX_FEATURE_REASON, MAX_RULING_TEXT, MAX_RULING_TITLE, MAX_RULINGS, MAX_THREAD_ENTRIES,
+    MAX_THREAD_TEXT, MAX_TITLE, Target, ThreadKind, WorkKind, WorkLogged, WorkRecord,
 };
 
 /// A feature as its records left it.
@@ -177,6 +177,11 @@ impl Feature {
     }
 }
 
+/// Whether `it` is still wanted: open, or finished as done. A dropped item is not.
+fn wanted(it: &Item) -> bool {
+    matches!(it.closed, None | Some(Closure::Completed | Closure::Merged))
+}
+
 /// The index of 1-based number `n`.
 fn index(n: u32) -> Option<usize> {
     usize::try_from(n.checked_sub(1)?).ok()
@@ -284,7 +289,7 @@ impl State {
             .collect();
         let not_done: Vec<ItemId> = under
             .iter()
-            .filter(|i| !self.finished(i))
+            .filter(|i| !self.finished(i) && !self.moot_rework(i))
             .map(|i| i.id.clone())
             .collect();
         let stale: Vec<ItemId> = under
@@ -295,6 +300,7 @@ impl State {
         let open_rework: Vec<ItemId> = under
             .iter()
             .filter(|i| i.work == WorkKind::Rework && i.closed.is_none())
+            .filter(|i| !self.moot_rework(i))
             .map(|i| i.id.clone())
             .collect();
         let work_items = under
@@ -619,6 +625,26 @@ impl State {
                 f.version = offset;
                 self.mark_stale(offset, id, affects, Some(*n), *supersedes);
             }
+            WorkRecord::FeatureBudgetRaised {
+                items_left,
+                max_depth,
+                ..
+            } => {
+                let b = self.budgets.get(id).ok_or(Reject::UnknownItem)?;
+                let used = self.items.values().filter(|i| i.root == *id).count();
+                let total = u64::from(*items_left) + used as u64;
+                if *items_left < b.items_left
+                    || *max_depth < b.max_depth
+                    || *max_depth > MAX_FEATURE_DEPTH
+                    || total > u64::from(MAX_FEATURE_ITEMS)
+                {
+                    return Err(Reject::BadBudget);
+                }
+                let b = self.budgets.get_mut(id).ok_or(Reject::UnknownItem)?;
+                b.items_left = *items_left;
+                b.max_depth = *max_depth;
+                self.item_mut(id)?.over_budget = false;
+            }
             WorkRecord::ItemMarkedStale { items, why, .. } => {
                 check_reason(why)?;
                 if items.is_empty() {
@@ -688,23 +714,36 @@ impl State {
         }
     }
 
-    /// Whether `it` is stale: marked, and its rework not done.
-    pub fn is_stale(&self, it: &Item) -> bool {
-        it.stale
+    /// A `rework` item for an item since dropped: nothing left to redo, so it
+    /// never holds the light.
+    fn moot_rework(&self, it: &Item) -> bool {
+        it.rework_of
             .as_ref()
-            .and_then(|s| self.items.get(&s.rework))
-            .is_some_and(|r| !self.finished(r))
+            .and_then(|o| self.items.get(o))
+            .is_some_and(|o| !wanted(o))
+    }
+
+    /// Whether `it` is stale: marked, still wanted (open or done, not
+    /// dropped), and its rework not done.
+    pub fn is_stale(&self, it: &Item) -> bool {
+        wanted(it)
+            && it
+                .stale
+                .as_ref()
+                .and_then(|s| self.items.get(&s.rework))
+                .is_some_and(|r| !self.finished(r))
     }
 
     /// Whether `items` may be marked stale under feature `id`: each is under
     /// it, was claimed, is open or done (not dropped), is no rework item and
     /// has no open rework, and the budget pays for one rework each.
     fn check_marks(&self, id: &ItemId, items: &[ItemId]) -> Result<(), Reject> {
-        let repeats = items
-            .iter()
-            .enumerate()
-            .any(|(i, n)| items[..i].contains(n));
-        if items.len() > MAX_AFFECTS || repeats {
+        // The length first: the repeat check must never run on an oversized list.
+        if items.len() > MAX_AFFECTS {
+            return Err(Reject::BadAffects);
+        }
+        let mut seen = std::collections::HashSet::with_capacity(items.len());
+        if !items.iter().all(|n| seen.insert(n)) {
             return Err(Reject::BadAffects);
         }
         for n in items {

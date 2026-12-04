@@ -504,7 +504,7 @@ record if the fold accepts it:
 | `POST /v1/work/close` `{item, why?}` | `closed`, with `merged`, `completed`, `dismissed` or `upstream` (default `dismissed`). Open descendants are cancelled |
 | `POST /v1/work/unlink` `{item, to}` | `unlinked` |
 | `POST /v1/work/relate` `{item, to}` / `POST /v1/work/unrelate` `{item, to}` | `related` / `unrelated`: a soft link between two items that holds neither back, shown on both. [Format 18](upgrades.md#formats); below it, refused with `format`. See [Related items](#related-items) |
-| `POST /v1/work/budget` `{root, items_left, max_depth, cost_left_micros, redos_per_item}` | `budget_set`, the only way a budget goes up |
+| `POST /v1/work/budget` `{root, items_left, max_depth, cost_left_micros, redos_per_item}` | `budget_set` (not for a feature root, which `features/budget` raises), the only way a budget goes up |
 | `POST /v1/work/workers` `{worker, vendor?, profile?, model?}` (agent token) | `worker_started`. Registers a worker named `<your name>-<suffix>` that acts for you, and returns its token once. Capped by `KBL_MAX_WORKERS` per supervisor (default 8) and `KBL_MAX_TEAM_WORKERS` per team (default 32), refused with `worker_cap` past them. [Format 21](upgrades.md#formats); see [supervise](design/supervise.md) |
 | `POST /v1/work/workers/stop` `{worker}` (agent or person token) | `worker_stopped`. The worker's token stops working and the item it holds goes back in the same call, at no cost to its tries (a stop whose release did not land is finished by the next sweep). The dashboard's Workers dialog sends it with the viewer's person token. When a supervisor is revoked, removed or given another token, the tracker stops its workers and releases their holds at no cost to the items' tries |
 | `POST /v1/work/workers/finish` `{}` (a worker's token) | `worker_finished`. The worker says it is done: it ends like a stop, and anything it holds goes back and spends a try. Refused for any other token. [Format 24](upgrades.md#formats); see [supervise](design/supervise.md#hook-workers-that-finish) |
@@ -573,7 +573,7 @@ the team's token file with no grant is `org_admin` when the tracker runs without
 | `POST /v1/work/features/proposals/accept` `{feature, proposal, expected_version, text?, affects?}` | `proposal_accepted` and `ruling_committed`, in one append. `text` commits an edited text; the proposal keeps its own | A decider |
 | `POST /v1/work/features/proposals/reject` `{feature, proposal, reason}` | `proposal_rejected` | A decider |
 | `POST /v1/work/features/stale` `{feature, items, why}` | `item_marked_stale`. Marks built items stale by hand | A decider |
-| `POST /v1/work/features/budget` `{feature, items?, max_depth?}` | `budget_set` on the feature. `items` is the tree's total, as at creation, and `max_depth` the depth; either may be left as it is. Answers with the totals now | The owner, or team admin and above |
+| `POST /v1/work/features/budget` `{feature, items?, max_depth?}` | `feature_budget_raised`. `items` is the tree's total, as at creation, and `max_depth` the depth; either may be left as it is. Answers with the totals now | The owner, or team admin and above |
 | `POST /v1/work/features/close`, `.../reopen` `{feature, reason}` | `feature_closed`, `feature_reopened` | The owner, or team admin and above |
 
 A decider is the feature's owner, a team admin or org admin, or a person granted `decider` for the feature's repo
@@ -610,7 +610,8 @@ item's last decision. Its claim reply names the stale item in `rework_of`. A hel
 finishes, and the item shows stale at once.
 
 When the rework is done, or a person closes it as done or dropped, the item stops being stale. If the rework was closed
-some other way, the item stays stale and a new `affects` or marking can name it again. The light reads both: a stale
+some other way, the item stays stale while it is wanted and a new `affects` or marking can name it again. An item that
+is dropped is no longer stale, and its rework no longer holds the light. The light reads both: a stale
 item or an open `rework` item holds it red, and a `rework` item is not counted as the feature's work.
 
 `features/budget` raises the work budget a feature has. It never lowers it, and it refuses a total above 200 items or a

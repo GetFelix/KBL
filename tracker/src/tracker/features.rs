@@ -6,14 +6,13 @@
 use kbl_core::artifact::ArtifactId;
 use kbl_core::org::Role;
 use kbl_core::redact::redact_record;
-use kbl_core::work::{DEFAULT_FEATURE_DEPTH, DEFAULT_FEATURE_ITEMS, Target, ThreadKind};
+use kbl_core::work::{
+    DEFAULT_FEATURE_DEPTH, DEFAULT_FEATURE_ITEMS, MAX_FEATURE_DEPTH, MAX_FEATURE_ITEMS, Target,
+    ThreadKind,
+};
 use kbl_core::work_fold::{Budget, Feature, ProposalState, State};
 
 use super::*;
-
-/// The most items and the deepest tree a feature's creator may give it.
-pub(crate) const MAX_FEATURE_ITEMS: u32 = 200;
-pub(crate) const MAX_FEATURE_DEPTH: u8 = 6;
 
 /// A feature a person creates.
 pub(crate) struct NewFeature {
@@ -330,8 +329,7 @@ fn raise_budget(
     let Budget {
         items_left,
         max_depth: depth,
-        cost_left_micros,
-        redos_per_item,
+        ..
     } = state
         .budgets
         .get(&item)
@@ -353,12 +351,10 @@ fn raise_budget(
     if (items, max_depth) == (total, depth) {
         return Err(refused("no_change"));
     }
-    let record = WorkRecord::BudgetSet {
-        root: item,
+    let record = WorkRecord::FeatureBudgetRaised {
+        item,
         items_left: items - used,
         max_depth,
-        cost_left_micros,
-        redos_per_item,
     };
     Ok((
         vec![record],

@@ -222,7 +222,7 @@
   "Some(h) if h.by == rec.by && it.closed.is_none() => {}"
  ],
  "core/src/work_fold/feature.rs#State::check_marks": [
-  "if items.len() > MAX_AFFECTS || repeats {",
+  "if items.len() > MAX_AFFECTS {",
   "Err(Reject::OverBudget)"
  ],
  "core/src/work_fold/feature.rs#State::is_stale": [

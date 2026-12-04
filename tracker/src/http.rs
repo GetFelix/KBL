@@ -1398,6 +1398,7 @@ fn feature_record(record: &WorkRecord) -> bool {
             | WorkRecord::ThreadResolved { .. }
             | WorkRecord::RulingCommitted { .. }
             | WorkRecord::ItemMarkedStale { .. }
+            | WorkRecord::FeatureBudgetRaised { .. }
             | WorkRecord::RulingProposed { .. }
             | WorkRecord::ProposalAccepted { .. }
             | WorkRecord::ProposalRejected { .. }

@@ -199,7 +199,7 @@ A feature is a root, so it has the root's work budget, but the defaults in
 [Where work comes from](../work-tracker.md#where-work-comes-from-and-its-bounds) (12 items in the tree, depth 3) fit
 one bug, not a feature. The person who creates the feature sets `items` and `max_depth` in `features` (the route
 takes them), with a default of 60 items and depth 4, and a ceiling of 200 items and depth 6 that only an org admin
-changes in the tracker's settings. Only the owner or an admin raises either later, with `budget_set` on the feature,
+changes in the tracker's settings. Only the owner or an admin raises either later, with `feature_budget_raised` (the generic `budget_set` is refused for a feature),
 within the ceiling. Like every budget, it only goes up through that record.
 
 Depth, counting the feature as 0: a `split` item is 1 and the fix items it posts are 2. A fix that splits again is 3.

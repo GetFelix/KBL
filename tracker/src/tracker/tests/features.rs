@@ -816,7 +816,7 @@ async fn the_owner_or_an_admin_raises_the_budget_and_nobody_lowers_it() {
     let done = act(&t, Role::Admin, &f, raise(Some(80), Some(5)))
         .await
         .unwrap();
-    assert_eq!(done["kind"], "budget_set");
+    assert_eq!(done["kind"], "feature_budget_raised");
     {
         let core = t.0.core.lock().await;
         let b = &core.state.budgets[&f];
@@ -840,4 +840,25 @@ async fn the_owner_or_an_admin_raises_the_budget_and_nobody_lowers_it() {
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err}");
+}
+
+#[tokio::test]
+async fn an_oversized_list_is_refused_before_the_fold_and_writes_nothing() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    let v = version(&t, &f).await;
+    let ids: Vec<ItemId> = (0..=100).map(|i| item(&format!("x{i}"))).collect();
+    let refs: Vec<&ItemId> = ids.iter().collect();
+    let before = fake.kinds().len();
+    let err = act(&t, Role::OrgAdmin, &f, commit_affecting("D1", v, &refs))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err}");
+    let stale = FeatureAct::Stale {
+        items: ids.clone(),
+        why: "w".into(),
+    };
+    let err = act(&t, Role::OrgAdmin, &f, stale).await.unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err}");
+    assert_eq!(fake.kinds().len(), before);
 }
