@@ -167,12 +167,25 @@ async fn an_org_admin_proposes_accepts_and_commits_through_the_routes() {
     assert_eq!(why(&body), Some("rulings_moved"));
     assert_eq!(body["version"], p["version"]);
     assert_eq!(body["current"], json!([1]));
-    // `affects` comes with stale work; until then it is refused, not dropped.
+    // `affects` names built items; one that is not is refused, and unknown fields still are.
+    let at = p["version"].clone();
+    let body = json!({"feature": f, "title": "D2", "text": "t", "expected_version": at, "affects": ["a1"]});
+    let (status, body) = call(
+        &o.app,
+        "/v1/work/features/rulings/commit",
+        Some("tok-ops"),
+        body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(why(&body), Some("bad_affects"));
+    let body =
+        json!({"feature": f, "title": "D2", "text": "t", "expected_version": at, "stale": []});
     let (status, _) = call(
         &o.app,
         "/v1/work/features/rulings/commit",
         Some("tok-ops"),
-        json!({"feature": f, "title": "D2", "text": "t", "expected_version": p["version"], "affects": ["a1"]}),
+        body,
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -287,13 +300,14 @@ async fn without_an_org_log_a_token_file_person_decides() {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
-const DECIDING: [&str; 6] = [
+const DECIDING: [&str; 7] = [
     "/v1/work/features/spec/link",
     "/v1/work/features/thread/resolve",
     "/v1/work/features/rulings/commit",
     "/v1/work/features/rulings/supersede",
     "/v1/work/features/proposals/accept",
     "/v1/work/features/proposals/reject",
+    "/v1/work/features/stale",
 ];
 
 /// The body each deciding route takes for `f` at ruling-set version `v`.
@@ -310,6 +324,7 @@ fn deciding_body(path: &str, f: &str, v: u64) -> Value {
         "/v1/work/features/proposals/accept" => {
             json!({"feature": f, "proposal": 1, "expected_version": v})
         }
+        "/v1/work/features/stale" => json!({"feature": f, "items": ["x1"], "why": "w"}),
         _ => json!({"feature": f, "proposal": 1, "reason": "no"}),
     }
 }
@@ -504,4 +519,57 @@ async fn the_rulings_route_is_for_the_agent_holding_the_item() {
     let (status, answer) = call(&o.app, "/v1/work/rulings", Some("tok-w1"), body).await;
     assert_ne!(status, StatusCode::OK, "{answer}");
     assert_eq!(page(&o.app, &f).await, before);
+}
+
+#[tokio::test]
+async fn an_affects_that_names_no_built_item_is_refused_and_writes_nothing() {
+    let o = org_app().await;
+    let f = featured(&o.app).await;
+    let before = page(&o.app, &f).await;
+    let v = before["version"].as_u64().unwrap();
+    let path = "/v1/work/features/rulings/commit";
+    let body =
+        json!({"feature": f, "title": "D", "text": "t", "expected_version": v, "affects": [f]});
+    let (status, answer) = call(&o.app, path, Some("tok-ops"), body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(why(&answer), Some("bad_affects"));
+    assert_eq!(page(&o.app, &f).await, before);
+    // A person marking by hand gets the same answer for an item that is not built.
+    let stale = json!({"feature": f, "items": ["nope"], "why": "w"});
+    let (status, answer) = call(&o.app, "/v1/work/features/stale", Some("tok-ops"), stale).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(why(&answer), Some("bad_affects"));
+}
+
+#[tokio::test]
+async fn the_budget_goes_up_for_the_owner_or_an_admin_and_never_past_the_ceiling() {
+    let o = with_deciders().await;
+    let f = featured(&o.app).await;
+    let path = "/v1/work/features/budget";
+    // Not the owner (ops) or an admin: a decider, a viewer and an agent.
+    for token in ["tok-lee", "tok-pat", "tok-w1"] {
+        let body = json!({"feature": f, "items": 80});
+        let (status, answer) = call(&o.app, path, Some(token), body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{token}: {answer}");
+    }
+    let go = |body: Value| call(&o.app, path, Some("tok-ops"), body);
+    let (status, answer) = go(json!({"feature": f, "items": 80, "max_depth": 5})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        (answer["items"].clone(), answer["max_depth"].clone()),
+        (json!(80), json!(5))
+    );
+    for (body, want) in [
+        (json!({"feature": f, "items": 201}), "over_ceiling"),
+        (json!({"feature": f, "max_depth": 7}), "over_ceiling"),
+        (json!({"feature": f, "items": 79}), "budget_not_raised"),
+        (json!({"feature": f, "max_depth": 4}), "budget_not_raised"),
+        (json!({"feature": f, "items": 80}), "no_change"),
+    ] {
+        let (status, answer) = go(body.clone()).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}: {answer}");
+        assert_eq!(why(&answer), Some(want), "{body}");
+    }
+    let (status, _) = go(json!({"feature": f})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

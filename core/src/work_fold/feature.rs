@@ -8,12 +8,14 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Budget, Closure, DEFAULT_COST_MICROS, DEFAULT_REDOS, Item, Reject, Stage, State};
+use super::{
+    Budget, Closure, DEFAULT_COST_MICROS, DEFAULT_REDOS, Item, Reject, Stage, State, derived_id,
+};
 use crate::names::{ItemId, Key};
 use crate::work::{
-    Actor, MAX_COVERS, MAX_FEATURE_FIELD, MAX_FEATURE_REASON, MAX_RULING_TEXT, MAX_RULING_TITLE,
-    MAX_RULINGS, MAX_THREAD_ENTRIES, MAX_THREAD_TEXT, MAX_TITLE, Target, ThreadKind, WorkKind,
-    WorkLogged, WorkRecord,
+    Actor, MAX_AFFECTS, MAX_COVERS, MAX_FEATURE_FIELD, MAX_FEATURE_REASON, MAX_RULING_TEXT,
+    MAX_RULING_TITLE, MAX_RULINGS, MAX_THREAD_ENTRIES, MAX_THREAD_TEXT, MAX_TITLE, Target,
+    ThreadKind, WorkKind, WorkLogged, WorkRecord,
 };
 
 /// A feature as its records left it.
@@ -107,6 +109,21 @@ pub struct RulingProposal {
     /// The offset of the accept or reject.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_at: Option<u64>,
+}
+
+/// Why an item is stale and the `rework` item that redoes it. The item is
+/// stale until that rework is done.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stale {
+    pub rework: ItemId,
+    /// The offset of the record that made it stale.
+    pub at: u64,
+    /// The ruling whose `affects` named it; none when a person marked it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ruling: Option<u32>,
+    /// The ruling that one superseded, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +220,12 @@ pub struct FeatureLight {
     pub budget_spent: bool,
     /// Items under the feature that are not done, or dropped by a person.
     pub not_done: Vec<ItemId>,
+    /// Items a ruling or a person made stale whose rework is not done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale: Vec<ItemId>,
+    /// `rework` items still open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_rework: Vec<ItemId>,
     /// Items under the feature, and those that are not `split` items.
     pub items: u32,
     pub work_items: u32,
@@ -264,7 +287,20 @@ impl State {
             .filter(|i| !self.finished(i))
             .map(|i| i.id.clone())
             .collect();
-        let work_items = under.iter().filter(|i| i.work != WorkKind::Split).count();
+        let stale: Vec<ItemId> = under
+            .iter()
+            .filter(|i| self.is_stale(i))
+            .map(|i| i.id.clone())
+            .collect();
+        let open_rework: Vec<ItemId> = under
+            .iter()
+            .filter(|i| i.work == WorkKind::Rework && i.closed.is_none())
+            .map(|i| i.id.clone())
+            .collect();
+        let work_items = under
+            .iter()
+            .filter(|i| !matches!(i.work, WorkKind::Split | WorkKind::Rework))
+            .count();
         let budget_spent = root.over_budget;
         let open = f.closed.is_none();
         let spec_published = !f.published.is_empty();
@@ -273,6 +309,8 @@ impl State {
             || reserved.is_some()
             || !open_questions.is_empty()
             || !uncovered.is_empty()
+            || !stale.is_empty()
+            || !open_rework.is_empty()
             || !needs_you.is_empty()
             || budget_spent;
         let light = if !open {
@@ -297,6 +335,8 @@ impl State {
             needs_you,
             budget_spent,
             not_done,
+            stale,
+            open_rework,
             items: u32::try_from(under.len()).unwrap_or(u32::MAX),
             work_items: u32::try_from(work_items).unwrap_or(u32::MAX),
         })
@@ -525,6 +565,7 @@ impl State {
                 supersedes,
                 from_proposal,
                 expected_version,
+                affects,
                 ..
             } => {
                 check_text(title, MAX_RULING_TITLE)?;
@@ -555,6 +596,10 @@ impl State {
                 } else if f.current().count() >= MAX_RULINGS {
                     return Err(Reject::TooManyRulings);
                 }
+                // Checked with the rest, before the ruling lands: a bad item writes nothing.
+                if !affects.is_empty() {
+                    self.check_marks(id, affects)?;
+                }
                 let spec_commit = f.published.last().map(|c| c.commit.clone());
                 let f = self.feature_mut(id)?;
                 if let Some(i) = supersedes.and_then(index) {
@@ -572,6 +617,15 @@ impl State {
                     from_proposal: *from_proposal,
                 });
                 f.version = offset;
+                self.mark_stale(offset, id, affects, Some(*n), *supersedes);
+            }
+            WorkRecord::ItemMarkedStale { items, why, .. } => {
+                check_reason(why)?;
+                if items.is_empty() {
+                    return Err(Reject::BadAffects);
+                }
+                self.check_marks(id, items)?;
+                self.mark_stale(offset, id, items, None, None);
             }
             WorkRecord::RulingProposed { p, title, text, .. } => {
                 if *p != count(f.proposals.len()) {
@@ -631,6 +685,119 @@ impl State {
             Some(Closure::Merged | Closure::Completed) => true,
             Some(Closure::Dismissed | Closure::Rejected) => !it.closed_by_sync,
             Some(Closure::Cancelled | Closure::Upstream) | None => false,
+        }
+    }
+
+    /// Whether `it` is stale: marked, and its rework not done.
+    pub fn is_stale(&self, it: &Item) -> bool {
+        it.stale
+            .as_ref()
+            .and_then(|s| self.items.get(&s.rework))
+            .is_some_and(|r| !self.finished(r))
+    }
+
+    /// Whether `items` may be marked stale under feature `id`: each is under
+    /// it, was claimed, is open or done (not dropped), is no rework item and
+    /// has no open rework, and the budget pays for one rework each.
+    fn check_marks(&self, id: &ItemId, items: &[ItemId]) -> Result<(), Reject> {
+        let repeats = items
+            .iter()
+            .enumerate()
+            .any(|(i, n)| items[..i].contains(n));
+        if items.len() > MAX_AFFECTS || repeats {
+            return Err(Reject::BadAffects);
+        }
+        for n in items {
+            let it = self.items.get(n).ok_or(Reject::BadAffects)?;
+            let open_rework = it
+                .stale
+                .as_ref()
+                .and_then(|s| self.items.get(&s.rework))
+                .is_some_and(|r| r.closed.is_none());
+            let built = !it.paths.is_empty()
+                && matches!(it.closed, None | Some(Closure::Completed | Closure::Merged));
+            if it.root != *id
+                || it.id == *id
+                || it.work == WorkKind::Rework
+                || !built
+                || open_rework
+            {
+                return Err(Reject::BadAffects);
+            }
+        }
+        let b = self.budgets.get(id).ok_or(Reject::UnknownItem)?;
+        let deepest = items
+            .iter()
+            .filter_map(|n| self.items.get(n))
+            .map(|i| i.depth)
+            .max();
+        let pays = u32::try_from(items.len()).is_ok_and(|n| n <= b.items_left)
+            && deepest.is_none_or(|d| d <= b.max_depth)
+            && (items.is_empty() || b.cost_left_micros > 0);
+        if pays {
+            Ok(())
+        } else {
+            Err(Reject::OverBudget)
+        }
+    }
+
+    /// Marks each of `items` stale and opens its `rework` item beside it,
+    /// paid from the feature's budget. `check_marks` has passed.
+    fn mark_stale(
+        &mut self,
+        offset: u64,
+        feature: &ItemId,
+        items: &[ItemId],
+        ruling: Option<u32>,
+        replaced: Option<u32>,
+    ) {
+        let replaced_at = replaced
+            .and_then(|n| self.features.get(feature)?.ruling(n))
+            .map(|r| r.at);
+        for n in items {
+            let Some(it) = self.items.get(n) else {
+                continue;
+            };
+            let id = derived_id("rework", n, offset);
+            let title: String = format!("Rework: {}", it.title).chars().take(200).collect();
+            let mut r = Self::blank(&id, WorkKind::Rework, &title);
+            r.parent = it.parent.clone();
+            r.root = feature.clone();
+            r.depth = it.depth;
+            r.accepted = true;
+            r.tier = it.tier;
+            r.rework_of = Some(n.clone());
+            // The item's own last decision tells the next agent where it got to.
+            let so_far = it
+                .paths
+                .iter()
+                .rev()
+                .find_map(|p| p.decisions.last())
+                .copied();
+            for (name, at) in [
+                (
+                    if ruling.is_some() { "ruling" } else { "marked" },
+                    Some(offset),
+                ),
+                ("replaced", replaced_at),
+                ("so_far", so_far),
+            ] {
+                if let (Ok(entry), Some(at)) = (Key::new(name), at) {
+                    r.context.insert(entry, at);
+                }
+            }
+            if let Some(b) = self.budgets.get_mut(feature) {
+                b.items_left = b.items_left.saturating_sub(1);
+            }
+            self.new_item(r);
+            if let Some(it) = self.items.get_mut(n) {
+                it.stale = Some(Stale {
+                    rework: id,
+                    at: offset,
+                    ruling,
+                    replaced,
+                });
+            }
         }
     }
 

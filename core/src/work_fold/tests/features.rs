@@ -2,7 +2,9 @@
 //! chain, proposals, `expected_version`, and the light.
 
 use super::*;
-use crate::work::{FORMAT_V29, FORMAT_V30, MAX_RULINGS, MAX_THREAD_ENTRIES, ThreadKind};
+use crate::work::{
+    FORMAT_V29, FORMAT_V30, MAX_AFFECTS, MAX_RULINGS, MAX_THREAD_ENTRIES, ThreadKind,
+};
 
 const COMMIT: &str = "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3";
 const COMMIT_2: &str = "8d2f0b5c3e4a516273849506b7c8d9e0f1a2b3c4";
@@ -29,6 +31,7 @@ fn commit(n: u32, version: u64) -> WorkRecord {
         supersedes: None,
         from_proposal: None,
         expected_version: version,
+        affects: vec![],
     }
 }
 
@@ -41,6 +44,7 @@ fn supersede(n: u32, old: u32, version: u64) -> WorkRecord {
         supersedes: Some(old),
         from_proposal: None,
         expected_version: version,
+        affects: vec![],
     }
 }
 
@@ -277,6 +281,7 @@ fn an_accept_reserves_the_next_ruling_for_its_own_commit() {
         supersedes: None,
         from_proposal: Some(2),
         expected_version: 1,
+        affects: vec![],
     });
     let landed = l.person(WorkRecord::RulingCommitted {
         item: id("f1"),
@@ -286,6 +291,7 @@ fn an_accept_reserves_the_next_ruling_for_its_own_commit() {
         supersedes: None,
         from_proposal: Some(1),
         expected_version: 1,
+        affects: vec![],
     });
     let again = l.person(WorkRecord::ProposalAccepted {
         item: id("f1"),
@@ -621,6 +627,7 @@ fn a_reservation_at_the_cap_clears_with_a_supersede() {
         supersedes,
         from_proposal: Some(1),
         expected_version: v,
+        affects: vec![],
     };
     let full = l.person(from(None));
     assert_eq!(last_rejection(&l), Some(Reject::TooManyRulings));
@@ -796,4 +803,274 @@ fn rulings_seen_needs_format_30() {
     let rec = seen("t1", 1);
     assert_eq!(rec.format(), FORMAT_V30);
     assert_eq!(rec.kind(), "rulings_seen");
+}
+
+fn commit_affecting(n: u32, version: u64, affects: &[&str]) -> WorkRecord {
+    let WorkRecord::RulingCommitted { .. } = commit(n, version) else {
+        unreachable!()
+    };
+    WorkRecord::RulingCommitted {
+        item: id("f1"),
+        n,
+        title: format!("D{n}"),
+        text: format!("ruling {n}"),
+        supersedes: None,
+        from_proposal: None,
+        expected_version: version,
+        affects: affects.iter().map(|a| id(a)).collect(),
+    }
+}
+
+fn mark(items: &[&str]) -> WorkRecord {
+    WorkRecord::ItemMarkedStale {
+        item: id("f1"),
+        items: items.iter().map(|a| id(a)).collect(),
+        why: "the retention unit changed".into(),
+    }
+}
+
+fn rework_of(l: &Log, item: &str) -> ItemId {
+    fold(&l.0).items[&id(item)]
+        .stale
+        .as_ref()
+        .expect("the item is stale")
+        .rework
+        .clone()
+}
+
+/// The green feature of `green()` with a second ruling that names `t1`.
+fn staled() -> Log {
+    let (mut l, v) = green();
+    l.person(commit_affecting(2, v, &["t1"]));
+    l
+}
+
+#[test]
+fn an_affected_item_turns_stale_and_gets_a_rework_beside_it() {
+    let mut l = staled();
+    assert_eq!(last_rejection(&l), None);
+    let s = fold(&l.0);
+    let rw = rework_of(&l, "t1");
+    let item = &s.items[&rw];
+    assert_eq!(item.work, WorkKind::Rework);
+    assert_eq!(item.parent, s.items[&id("t1")].parent);
+    assert_eq!(item.depth, s.items[&id("t1")].depth);
+    assert_eq!(item.rework_of, Some(id("t1")));
+    assert!(item.accepted && item.closed.is_none());
+    // It reads the ruling that affected it, and what the item had done.
+    assert!(item.context.contains_key(&key("ruling")));
+    assert_eq!(s.stage(&rw), Some(Stage::Ready));
+    // It draws from the feature's budget like any child.
+    let before = fold(&l.0[..l.0.len() - 1]).budgets[&id("f1")].items_left;
+    assert_eq!(s.budgets[&id("f1")].items_left, before - 1);
+    let lt = light(&l);
+    assert_eq!(
+        (lt.light, lt.stale.clone(), lt.open_rework.clone()),
+        (Light::Red, vec![id("t1")], vec![rw.clone()])
+    );
+    // The rework is the one the redo agent takes; done, the original is not stale.
+    l.agent("w2", claimed(rw.as_str(), 1));
+    l.agent("w2", done(rw.as_str(), 1, 0));
+    let lt = light(&l);
+    assert_eq!((lt.stale, lt.open_rework), (vec![], vec![]));
+    // The new ruling is not covered by a published commit yet.
+    assert_eq!(lt.uncovered, vec![2]);
+    l.person(publish(COMMIT_2, vec![2]));
+    assert_eq!(light(&l).light, Light::Green);
+}
+
+#[test]
+fn an_empty_affects_leaves_built_work_alone() {
+    let (mut l, v) = green();
+    l.person(commit_affecting(2, v, &[]));
+    let s = fold(&l.0);
+    assert!(s.items.values().all(|i| i.stale.is_none()));
+    assert_eq!(s.items.len(), 2);
+    assert!(
+        !serde_json::to_string(&commit(1, 1))
+            .unwrap()
+            .contains("affects"),
+        "an empty list is not written, so old records keep their bytes"
+    );
+    // A record from before `affects` decodes with none.
+    let old = r#"{"kind":"ruling_committed","item":"f1","n":1,"title":"t","text":"x","expected_version":1}"#;
+    let WorkRecord::RulingCommitted { affects, .. } = serde_json::from_str(old).unwrap() else {
+        panic!("not a ruling")
+    };
+    assert!(affects.is_empty());
+}
+
+#[test]
+fn an_affects_that_names_a_wrong_item_writes_no_ruling() {
+    let (mut l, v) = green();
+    // An item that was never claimed, one in another tree, the feature, and an unknown id.
+    l.person(proposed("t2", Some("f1"), "later", WorkKind::Test));
+    l.person(imported("r9"));
+    l.person(WorkRecord::Accepted {
+        item: id("r9"),
+        tier: None,
+        triage_skipped: None,
+        admitted_by: None,
+    });
+    for bad in [&["t2"][..], &["r9"], &["f1"], &["nope"], &["t1", "t1"]] {
+        let at = l.person(commit_affecting(2, v, bad));
+        assert_eq!(last_rejection(&l), Some(Reject::BadAffects), "{bad:?}");
+        assert_eq!(fold(&l.0).rejections.last().unwrap().offset, at);
+    }
+    let s = fold(&l.0);
+    assert_eq!(f1(&s).rulings.len(), 1);
+    assert_eq!(f1(&s).version, v);
+    assert!(s.items[&id("t1")].stale.is_none());
+    // A good list still lands, so the version was not burnt.
+    l.person(commit_affecting(2, v, &["t1"]));
+    assert_eq!(f1(&fold(&l.0)).rulings.len(), 2);
+}
+
+#[test]
+fn an_item_already_stale_cannot_be_named_again() {
+    let mut l = staled();
+    let v = f1(&fold(&l.0)).version;
+    l.person(commit_affecting(3, v, &["t1"]));
+    assert_eq!(last_rejection(&l), Some(Reject::BadAffects));
+    l.person(mark(&["t1"]));
+    assert_eq!(last_rejection(&l), Some(Reject::BadAffects));
+    // The rework item itself is not built work to redo.
+    let rw = rework_of(&l, "t1");
+    l.person(mark(&[rw.as_str()]));
+    assert_eq!(last_rejection(&l), Some(Reject::BadAffects));
+    // Once a person closes the rework, the item can be named again.
+    l.person(WorkRecord::Closed {
+        item: rw,
+        why: crate::work::CloseWhy::Dismissed,
+    });
+    assert_eq!(light(&l).stale, vec![]);
+    let first = rework_of(&l, "t1");
+    let at = l.person(commit_affecting(3, v, &["t1"]));
+    assert!(
+        rejections(&l).iter().all(|r| r.0 < at),
+        "{:?}",
+        rejections(&l)
+    );
+    assert_ne!(rework_of(&l, "t1"), first);
+}
+
+#[test]
+fn affects_is_capped() {
+    let (mut l, v) = green();
+    let ids: Vec<String> = (0..=MAX_AFFECTS).map(|i| format!("x{i}")).collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    l.person(commit_affecting(2, v, &refs));
+    assert_eq!(last_rejection(&l), Some(Reject::BadAffects));
+}
+
+#[test]
+fn a_ruling_the_budget_cannot_rework_for_is_refused_whole() {
+    let (mut l, v) = green();
+    l.person(WorkRecord::BudgetSet {
+        root: id("f1"),
+        items_left: 0,
+        max_depth: 4,
+        cost_left_micros: 1_000_000,
+        redos_per_item: 3,
+    });
+    l.person(commit_affecting(2, v, &["t1"]));
+    assert_eq!(last_rejection(&l), Some(Reject::OverBudget));
+    assert_eq!(f1(&fold(&l.0)).rulings.len(), 1);
+}
+
+#[test]
+fn a_person_marks_items_stale_by_hand() {
+    let (mut l, v) = green();
+    l.person(mark(&["t1"]));
+    assert_eq!(last_rejection(&l), None);
+    let s = fold(&l.0);
+    let st = s.items[&id("t1")].stale.as_ref().unwrap();
+    assert_eq!((st.ruling, st.replaced), (None, None));
+    assert!(
+        s.items[&rework_of(&l, "t1")]
+            .context
+            .contains_key(&key("marked"))
+    );
+    // The ruling set did not move.
+    assert_eq!(f1(&s).version, v);
+    assert_eq!(light(&l).light, Light::Red);
+    assert_eq!(mark(&["t1"]).format(), FORMAT_V30);
+}
+
+#[test]
+fn marking_stale_is_a_persons_and_needs_a_list_and_a_reason() {
+    let (mut l, _) = green();
+    l.agent("w1", mark(&["t1"]));
+    l.tracker(mark(&["t1"]));
+    l.person(mark(&[]));
+    l.person(WorkRecord::ItemMarkedStale {
+        item: id("f1"),
+        items: vec![id("t1")],
+        why: String::new(),
+    });
+    assert_eq!(
+        rejections(&l)[rejections(&l).len() - 4..]
+            .iter()
+            .map(|r| r.1)
+            .collect::<Vec<_>>(),
+        [
+            Reject::ActorNotAllowed,
+            Reject::ActorNotAllowed,
+            Reject::BadAffects,
+            Reject::MissingField
+        ]
+    );
+    assert!(fold(&l.0).items[&id("t1")].stale.is_none());
+    l.person(WorkRecord::FeatureClosed {
+        item: id("f1"),
+        reason: reason("shipped"),
+    });
+    l.person(mark(&["t1"]));
+    assert_eq!(last_rejection(&l), Some(Reject::FeatureClosed));
+}
+
+#[test]
+fn only_the_tracker_makes_a_rework_item() {
+    let (mut l, _) = green();
+    l.person(proposed("rw1", Some("f1"), "redo", WorkKind::Rework));
+    assert_eq!(last_rejection(&l), Some(Reject::FeatureItem));
+    l.agent("w1", proposed("rw2", Some("t1"), "redo", WorkKind::Rework));
+    assert_eq!(last_rejection(&l), Some(Reject::FeatureItem));
+    assert_eq!(
+        proposed("rw1", Some("f1"), "redo", WorkKind::Rework).format(),
+        FORMAT_V30
+    );
+}
+
+#[test]
+fn a_rework_item_does_not_count_as_the_features_work() {
+    let (mut l, _) = green();
+    l.person(mark(&["t1"]));
+    let rw = rework_of(&l, "t1");
+    l.agent("w2", claimed(rw.as_str(), 1));
+    l.agent("w2", done(rw.as_str(), 1, 0));
+    assert_eq!(light(&l).work_items, 1);
+    assert_eq!(light(&l).light, Light::Green);
+}
+
+#[test]
+fn an_item_whose_rework_was_dropped_upstream_stays_stale_until_named_again() {
+    let mut l = staled();
+    l.person(publish(COMMIT_2, vec![2]));
+    let rw = rework_of(&l, "t1");
+    // Closed with a reason that is not a person's drop or a finish: not done.
+    l.person(WorkRecord::Closed {
+        item: rw,
+        why: crate::work::CloseWhy::Upstream,
+    });
+    let lt = light(&l);
+    assert_eq!(
+        (lt.light, lt.stale, lt.open_rework),
+        (Light::Red, vec![id("t1")], vec![])
+    );
+    // No rework is open, so the item can be named for a new one.
+    let v = f1(&fold(&l.0)).version;
+    let at = l.person(commit_affecting(3, v, &["t1"]));
+    assert!(rejections(&l).iter().all(|r| r.0 < at));
+    assert_eq!(light(&l).open_rework.len(), 1);
 }

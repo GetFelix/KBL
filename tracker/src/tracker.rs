@@ -3686,6 +3686,9 @@ fn purpose(work: WorkKind) -> Option<&'static str> {
         WorkKind::UpdateBranch => Some(
             "Update branch: merge the default branch into the root's pull request, resolve the conflicts keeping the intent of both sides, and push to that request. Name in your report every hunk where you had to choose one behaviour over another. Read context branch_conflict for the request's state.",
         ),
+        WorkKind::Rework => Some(
+            "Rework: a ruling or a person made the item it sits beside stale. Redo that item's work to match the current rulings, and push to its pull request. Read context ruling (or marked) for what changed, replaced for the ruling it replaced, and so_far for where the item had got to.",
+        ),
         _ => None,
     }
 }
@@ -3747,6 +3750,8 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
             "fix_main": item.and_then(|i| i.fix_main.as_ref()),
             // The conflicting request to bring up to date; its state is context `branch_conflict`.
             "update_branch": item.and_then(|i| i.update_branch.as_ref()),
+            // The stale item to redo.
+            "rework_of": item.and_then(|i| i.rework_of.as_ref()),
             "context": item.map(|i| i.context.keys().collect::<Vec<_>>()),
             "purpose": item.and_then(purpose_of),
         },

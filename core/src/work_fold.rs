@@ -45,7 +45,7 @@ mod tests;
 
 pub use feature::{
     Feature, FeatureClosure, FeatureLight, Light, ProposalState, Ruling, RulingProposal,
-    SpecCommit, SpecLink, ThreadNote,
+    SpecCommit, SpecLink, Stale, ThreadNote,
 };
 pub use human_wait::{HumanWaitStats, KindStats, QueueEntry, WaitKind};
 pub use trust::{MIN_SAMPLE, TrustStats};
@@ -878,6 +878,14 @@ pub struct Item {
     /// On an `update_branch` item: the conflicting request it was opened for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_branch: Option<BranchConflict>,
+    /// On an item a ruling or a person made stale: why, and the `rework` item
+    /// that redoes it. It stays after the rework is done, and the item is
+    /// stale only until then. Format 30.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale: Option<Stale>,
+    /// On a `rework` item: the stale item it redoes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rework_of: Option<ItemId>,
     /// When the first claim on the item was logged, in the tracker's clock.
     #[serde(default)]
     pub first_claim_ms: Option<u64>,
@@ -1048,6 +1056,9 @@ pub enum Reject {
     /// A spec commit that is not 40 lowercase hex digits, or covers that
     /// repeat, are too many, or name no ruling of the feature.
     BadSpec,
+    /// An `affects` or hand-marked list that is empty, too long, repeats an
+    /// item, or names one outside the feature, never claimed, or already stale.
+    BadAffects,
 }
 
 /// What a triage policy acceptance changed on a root.
@@ -1763,6 +1774,7 @@ impl State {
                 | WorkKind::FixCheck
                 | WorkKind::FixMain
                 | WorkKind::UpdateBranch
+                | WorkKind::Rework
         ) {
             return &[];
         }
@@ -2334,6 +2346,8 @@ impl State {
             fix_check: None,
             fix_main: None,
             update_branch: None,
+            stale: None,
+            rework_of: None,
             first_claim_ms: None,
             rulings_built_on: None,
             cost_micros: 0,
@@ -4509,6 +4523,7 @@ impl State {
             | WorkRecord::ThreadEntry { .. }
             | WorkRecord::ThreadResolved { .. }
             | WorkRecord::RulingCommitted { .. }
+            | WorkRecord::ItemMarkedStale { .. }
             | WorkRecord::RulingProposed { .. }
             | WorkRecord::ProposalAccepted { .. }
             | WorkRecord::ProposalRejected { .. }
@@ -5257,7 +5272,7 @@ impl State {
             return Err(Reject::Duplicate);
         }
         // Only `feature_created` makes a feature.
-        if work == WorkKind::Feature {
+        if matches!(work, WorkKind::Feature | WorkKind::Rework) {
             return Err(Reject::FeatureItem);
         }
         if (work == WorkKind::Review) != review.is_some() {

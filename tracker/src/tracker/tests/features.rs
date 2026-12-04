@@ -48,6 +48,7 @@ fn commit(title: &str, expected_version: u64) -> FeatureAct {
         expected_version,
         supersedes: None,
         from_proposal: None,
+        affects: vec![],
     }
 }
 
@@ -56,6 +57,7 @@ fn accept(proposal: u32, expected_version: u64) -> FeatureAct {
         proposal,
         expected_version,
         text: None,
+        affects: vec![],
     }
 }
 
@@ -175,6 +177,7 @@ async fn a_commit_on_a_set_that_moved_is_refused_and_writes_nothing() {
         expected_version: v,
         supersedes: Some(1),
         from_proposal: None,
+        affects: vec![],
     };
     act(&t, Role::OrgAdmin, &f, sup).await.unwrap();
     let page = t.feature_get(&f).await.unwrap();
@@ -461,6 +464,13 @@ fn deciding_acts(v: u64) -> Vec<(&'static str, FeatureAct)> {
             },
         ),
         ("resolve", FeatureAct::Resolve { entry: 1 }),
+        (
+            "stale",
+            FeatureAct::Stale {
+                items: vec![],
+                why: "w".into(),
+            },
+        ),
         ("commit", commit("D1", v)),
         (
             "supersede",
@@ -470,6 +480,7 @@ fn deciding_acts(v: u64) -> Vec<(&'static str, FeatureAct)> {
                 expected_version: v,
                 supersedes: Some(1),
                 from_proposal: None,
+                affects: vec![],
             },
         ),
         ("accept", accept(1, v)),
@@ -689,4 +700,140 @@ async fn only_the_holder_reads_rulings_and_only_under_a_feature() {
     assert_eq!(why(err), "not_under_a_feature");
     assert!(fake.kinds().len() >= kinds);
     assert!(!fake.kinds().iter().any(|k| k == "rulings_seen"));
+}
+
+fn commit_affecting(title: &str, expected_version: u64, items: &[&ItemId]) -> FeatureAct {
+    FeatureAct::Commit {
+        title: title.into(),
+        text: format!("{title}, in full"),
+        expected_version,
+        supersedes: None,
+        from_proposal: None,
+        affects: items.iter().map(|i| (*i).clone()).collect(),
+    }
+}
+
+#[tokio::test]
+async fn a_commit_that_names_a_built_item_makes_it_stale_and_opens_its_rework() {
+    let fake = Fake::default();
+    let (t, f, t1) = built(&fake).await;
+    claim(&t, "w1").await;
+    // An item nobody claimed has nothing built to redo, so the panel never lists it.
+    let later = WorkRecord::Proposed {
+        item: item("t2"),
+        parent: Some(f.clone()),
+        key: key("t2"),
+        work: kbl_core::work::WorkKind::Test,
+        title: "not yet".into(),
+        review: None,
+    };
+    t.person_record(key("gab"), later).await.unwrap();
+    let v = version(&t, &f).await;
+    // The panel offers the item once the set has moved past what it was built on.
+    act(&t, Role::OrgAdmin, &f, commit("D2", v)).await.unwrap();
+    let v = version(&t, &f).await;
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["built"].as_array().unwrap().len(), 1);
+    assert_eq!(page["built"][0]["id"], json!(t1));
+    assert!(page["built"][0]["built_on"].as_u64().unwrap() < v);
+    // None is ticked: a commit with no `affects` touches nothing.
+    assert_eq!(page["light"].get("stale"), None);
+    act(&t, Role::OrgAdmin, &f, commit_affecting("D3", v, &[&t1]))
+        .await
+        .unwrap();
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["light"]["stale"], json!([t1]));
+    assert_eq!(
+        page["built"],
+        json!([]),
+        "a stale item is not offered again"
+    );
+    let rework = {
+        let core = t.0.core.lock().await;
+        core.state.items[&t1].stale.as_ref().unwrap().rework.clone()
+    };
+    // The agent that takes the rework is told what it redoes.
+    let reply = claim(&t, "w2").await;
+    assert_eq!(reply["item"]["id"], json!(rework), "{reply}");
+    assert_eq!(reply["item"]["work"], "rework");
+    assert_eq!(reply["item"]["rework_of"], json!(t1));
+    let purpose = reply["item"]["purpose"].as_str().unwrap();
+    assert!(purpose.starts_with("Rework:"));
+    let context = reply["item"]["context"].as_array().unwrap();
+    assert!(context.contains(&json!("ruling")));
+}
+
+#[tokio::test]
+async fn a_commit_naming_an_unbuilt_item_is_refused_and_writes_nothing() {
+    let fake = Fake::default();
+    let (t, f, t1) = built(&fake).await;
+    // Never claimed.
+    let v = version(&t, &f).await;
+    let before = fake.kinds().len();
+    let err = act(&t, Role::OrgAdmin, &f, commit_affecting("D2", v, &[&t1]))
+        .await
+        .unwrap_err();
+    assert_eq!(why(err), "bad_affects");
+    assert_eq!(fake.kinds().len(), before);
+    assert_eq!(version(&t, &f).await, v);
+}
+
+#[tokio::test]
+async fn marking_stale_by_hand_is_for_a_decider() {
+    let fake = Fake::default();
+    let (t, f, t1) = built(&fake).await;
+    claim(&t, "w1").await;
+    let mark = |items: Vec<ItemId>| FeatureAct::Stale {
+        items,
+        why: "the unit changed".into(),
+    };
+    for role in [Role::Viewer, Role::Reviewer, Role::Triager] {
+        let err = act(&t, role, &f, mark(vec![t1.clone()])).await.unwrap_err();
+        assert!(matches!(&err, Error::Forbidden { .. }), "{err}");
+    }
+    assert!(!fake.kinds().contains(&"item_marked_stale".to_string()));
+    // The owner is a decider on their own feature.
+    t.feature_act(key("ana"), Role::Viewer, None, &f, mark(vec![t1.clone()]))
+        .await
+        .unwrap();
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["light"]["stale"], json!([t1]));
+}
+
+#[tokio::test]
+async fn the_owner_or_an_admin_raises_the_budget_and_nobody_lowers_it() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    let raise = |items, max_depth| FeatureAct::Budget { items, max_depth };
+    for role in [Role::Viewer, Role::Reviewer, Role::Triager] {
+        let err = act(&t, role, &f, raise(Some(80), None)).await.unwrap_err();
+        assert!(matches!(&err, Error::Forbidden { .. }), "{err}");
+    }
+    let done = act(&t, Role::Admin, &f, raise(Some(80), Some(5)))
+        .await
+        .unwrap();
+    assert_eq!(done["kind"], "budget_set");
+    {
+        let core = t.0.core.lock().await;
+        let b = &core.state.budgets[&f];
+        // The feature root holds one slot of the 80.
+        assert_eq!((b.items_left, b.max_depth), (79, 5));
+    }
+    // The owner may too, and the ceiling holds for everyone.
+    t.feature_act(key("ana"), Role::Viewer, None, &f, raise(Some(90), None))
+        .await
+        .unwrap();
+    for (a, want) in [
+        (raise(Some(201), None), "over_ceiling"),
+        (raise(None, Some(7)), "over_ceiling"),
+        (raise(Some(89), None), "budget_not_raised"),
+        (raise(None, Some(4)), "budget_not_raised"),
+        (raise(Some(90), Some(5)), "no_change"),
+    ] {
+        assert_eq!(why(act(&t, Role::Admin, &f, a).await.unwrap_err()), want);
+    }
+    let err = act(&t, Role::Admin, &f, raise(None, None))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err}");
 }
