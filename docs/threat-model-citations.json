@@ -216,7 +216,8 @@
   "if rec.actor != Actor::Person && !(rec.actor == Actor::Agent && by_agent) {",
   "if f.proposals.len() >= MAX_PROPOSALS {",
   "|| agents().filter(open).filter(mine).count() >= MAX_OPEN_PER_AGENT",
-  "if all >= MAX_THREAD_FINDINGS"
+  "if agents().filter(mine).count() >= MAX_PROPOSALS_PER_AGENT",
+  "|| agents().filter(|n| n.by == by).count() >= MAX_FINDINGS_PER_AGENT"
  ],
  "core/src/work_fold/feature.rs#State::feature_stage": [
   "} else if self.needs_you(id).is_some() {"

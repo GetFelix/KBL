@@ -4,8 +4,9 @@
 
 use super::*;
 use crate::work::{
-    FORMAT_V30, MAX_AGENT_PROPOSALS, MAX_OPEN_AGENT_PROPOSALS, MAX_OPEN_PER_AGENT, MAX_PROPOSALS,
-    MAX_THREAD_FINDINGS, MAX_THREAD_FINDINGS_PER_ATTEMPT, Source, ThreadKind,
+    FORMAT_V30, MAX_FINDINGS_PER_AGENT, MAX_OPEN_AGENT_PROPOSALS, MAX_OPEN_PER_AGENT,
+    MAX_PROPOSALS, MAX_PROPOSALS_PER_AGENT, MAX_THREAD_FINDINGS, MAX_THREAD_FINDINGS_PER_ATTEMPT,
+    Source, ThreadKind,
 };
 
 fn src(agent: &str, item: &str, attempt: u32) -> Source {
@@ -51,6 +52,15 @@ fn reject(p: u32) -> WorkRecord {
 
 /// Feature `f1` with `agents` items `t1`.. under it, each held by `w1`.. on attempt 1.
 fn held(agents: usize) -> Log {
+    held_by(agents, |i| format!("w{i}"))
+}
+
+/// Like `held`, but one agent `w1` holds every item.
+fn held_by_one(items: usize) -> Log {
+    held_by(items, |_| "w1".to_string())
+}
+
+fn held_by(agents: usize, who: impl Fn(usize) -> String) -> Log {
     let mut l = Log::default();
     l.person(WorkRecord::FormatRaised { to: FORMAT_V30 });
     l.person(WorkRecord::FeatureCreated {
@@ -70,7 +80,7 @@ fn held(agents: usize) -> Log {
             &format!("k{i}"),
             WorkKind::Test,
         ));
-        l.agent(&format!("w{i}"), claimed(&format!("t{i}"), 1));
+        l.agent(&who(i), claimed(&format!("t{i}"), 1));
     }
     l
 }
@@ -207,11 +217,10 @@ fn all_agents_together_cannot_fill_the_deciders_queue() {
 }
 
 #[test]
-fn agents_cannot_use_up_the_proposals_a_person_may_still_make() {
+fn an_agents_share_holds_after_its_proposals_are_rejected() {
     let mut l = held(1);
     let mut p = 0;
-    // One agent proposing and being turned down, again and again.
-    for _ in 0..MAX_AGENT_PROPOSALS {
+    for _ in 0..MAX_PROPOSALS_PER_AGENT {
         p += 1;
         l.agent("w1", proposal(p, Some(src("w1", "t1", 1))));
         l.person(reject(p));
@@ -219,17 +228,67 @@ fn agents_cannot_use_up_the_proposals_a_person_may_still_make() {
     assert_eq!(rejected(&l), None);
     l.agent("w1", proposal(p + 1, Some(src("w1", "t1", 1))));
     assert_eq!(rejected(&l), Some(Reject::LimitReached));
-    // The rest of the room is a person's.
-    for _ in MAX_AGENT_PROPOSALS..MAX_PROPOSALS {
+    // A person still proposes.
+    l.person(proposal(p + 1, None));
+    assert_eq!(open_of(&l), 1);
+}
+
+#[test]
+fn one_agent_at_its_share_does_not_stop_another() {
+    let mut l = held(2);
+    let mut p = 0;
+    for _ in 0..MAX_PROPOSALS_PER_AGENT {
         p += 1;
-        l.person(proposal(p, None));
+        l.agent("w1", proposal(p, Some(src("w1", "t1", 1))));
+        l.person(reject(p));
+    }
+    l.agent("w2", proposal(p + 1, Some(src("w2", "t2", 1))));
+    assert_eq!(rejected(&l), None);
+    assert_eq!(open_of(&l), 1);
+}
+
+#[test]
+fn a_reject_frees_room_in_the_feature_wide_open_count() {
+    let agents = MAX_OPEN_AGENT_PROPOSALS / MAX_OPEN_PER_AGENT + 1;
+    let mut l = held(agents);
+    for i in 1..agents {
+        for _ in 0..MAX_OPEN_PER_AGENT {
+            let p = state(&l).features[&id("f1")].proposals.len() as u32 + 1;
+            let who = format!("w{i}");
+            l.agent(&who, proposal(p, Some(src(&who, &format!("t{i}"), 1))));
+        }
+    }
+    assert_eq!(open_of(&l), MAX_OPEN_AGENT_PROPOSALS);
+    let last = format!("w{agents}");
+    let s = src(&last, &format!("t{agents}"), 1);
+    let p = MAX_OPEN_AGENT_PROPOSALS as u32 + 1;
+    l.agent(&last, proposal(p, Some(s.clone())));
+    assert_eq!(rejected(&l), Some(Reject::LimitReached));
+    l.person(reject(1));
+    l.agent(&last, proposal(p, Some(s)));
+    assert_eq!(open_of(&l), MAX_OPEN_AGENT_PROPOSALS);
+}
+
+#[test]
+fn agents_cannot_use_up_the_proposal_list_a_person_may_still_use() {
+    // 25 agents at their share fill the list; a person is held back only by the list bound.
+    let agents = MAX_PROPOSALS / MAX_PROPOSALS_PER_AGENT;
+    let mut l = held(agents);
+    let mut p = 0;
+    for i in 1..=agents {
+        let who = format!("w{i}");
+        for _ in 0..MAX_PROPOSALS_PER_AGENT {
+            p += 1;
+            l.agent(&who, proposal(p, Some(src(&who, &format!("t{i}"), 1))));
+            l.person(reject(p));
+        }
     }
     assert_eq!(state(&l).features[&id("f1")].proposals.len(), MAX_PROPOSALS);
+    assert_eq!(rejected(&l), None);
     let refused = state(&l).rejections.len();
     l.person(proposal(p + 1, None));
     assert_eq!(state(&l).rejections.len(), refused + 1);
     assert_eq!(rejected(&l), Some(Reject::LimitReached));
-    assert_eq!(state(&l).features[&id("f1")].proposals.len(), MAX_PROPOSALS);
 }
 
 #[test]
@@ -392,11 +451,18 @@ fn an_attempt_writes_at_most_five_findings() {
     assert_eq!(rejected(&l), Some(Reject::LimitReached));
 }
 
+fn resolve(n: u32) -> WorkRecord {
+    WorkRecord::ThreadResolved {
+        item: id("f1"),
+        entry: n,
+    }
+}
+
 #[test]
-fn findings_cannot_use_up_the_thread() {
+fn unresolved_findings_are_capped_feature_wide_and_resolving_frees_room() {
     let items = MAX_THREAD_FINDINGS / MAX_THREAD_FINDINGS_PER_ATTEMPT + 1;
     let mut l = held(items);
-    for i in 1..=items {
+    for i in 1..items {
         for _ in 0..MAX_THREAD_FINDINGS_PER_ATTEMPT {
             let n = state(&l).features[&id("f1")].thread.len() as u32 + 1;
             let s = src(&format!("w{i}"), &format!("t{i}"), 1);
@@ -407,17 +473,59 @@ fn findings_cannot_use_up_the_thread() {
         state(&l).features[&id("f1")].thread.len(),
         MAX_THREAD_FINDINGS
     );
+    assert_eq!(rejected(&l), None);
+    let last = format!("w{items}");
+    let s = src(&last, &format!("t{items}"), 1);
+    l.agent(
+        &last,
+        finding(MAX_THREAD_FINDINGS as u32 + 1, Some(s.clone())),
+    );
     assert_eq!(rejected(&l), Some(Reject::LimitReached));
-    // A person can still write.
-    l.person(note(
-        MAX_THREAD_FINDINGS as u32 + 1,
-        ThreadKind::Question,
-        None,
-    ));
+    // A decider resolving one frees the room.
+    l.person(resolve(1));
+    l.agent(&last, finding(MAX_THREAD_FINDINGS as u32 + 1, Some(s)));
     assert_eq!(
         state(&l).features[&id("f1")].thread.len(),
         MAX_THREAD_FINDINGS + 1
     );
+}
+
+#[test]
+fn an_agents_finding_share_holds_after_its_findings_are_resolved() {
+    let items = MAX_FINDINGS_PER_AGENT / MAX_THREAD_FINDINGS_PER_ATTEMPT + 1;
+    let mut l = held_by_one(items);
+    let mut n = 0;
+    for i in 1..=items - 1 {
+        for _ in 0..MAX_THREAD_FINDINGS_PER_ATTEMPT {
+            n += 1;
+            l.agent("w1", finding(n, Some(src("w1", &format!("t{i}"), 1))));
+            l.person(resolve(n));
+        }
+    }
+    assert_eq!(rejected(&l), None);
+    l.agent(
+        "w1",
+        finding(n + 1, Some(src("w1", &format!("t{items}"), 1))),
+    );
+    assert_eq!(rejected(&l), Some(Reject::LimitReached));
+}
+
+#[test]
+fn one_agent_at_its_finding_share_does_not_stop_another() {
+    let items = MAX_FINDINGS_PER_AGENT / MAX_THREAD_FINDINGS_PER_ATTEMPT;
+    let mut l = held_by_one(items);
+    l.person(proposed("t99", Some("f1"), "k99", WorkKind::Test));
+    l.agent("w2", claimed("t99", 1));
+    let mut n = 0;
+    for i in 1..=items {
+        for _ in 0..MAX_THREAD_FINDINGS_PER_ATTEMPT {
+            n += 1;
+            l.agent("w1", finding(n, Some(src("w1", &format!("t{i}"), 1))));
+        }
+    }
+    assert_eq!(rejected(&l), None);
+    l.agent("w2", finding(n + 1, Some(src("w2", "t99", 1))));
+    assert_eq!(rejected(&l), None);
 }
 
 #[test]

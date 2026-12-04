@@ -188,14 +188,18 @@ pub const MAX_COMMIT: usize = 64;
 pub const MAX_THREAD_TEXT: usize = 4096;
 /// Most thread entries one feature keeps.
 pub const MAX_THREAD_ENTRIES: u32 = 500;
-/// Most `finding` entries agents write on one feature, so they cannot use up the thread.
+/// Most unresolved `finding` entries agents have on one feature. Resolving one frees room.
 pub const MAX_THREAD_FINDINGS: usize = 100;
+/// Most `finding` entries one agent ever writes on one feature, resolved or not, so one agent
+/// cannot fill the feature-wide room for the rest.
+pub const MAX_FINDINGS_PER_AGENT: usize = 20;
 /// Most `finding` entries one attempt writes.
 pub const MAX_THREAD_FINDINGS_PER_ATTEMPT: usize = 5;
 /// Most proposals one feature keeps, whoever made them.
 pub const MAX_PROPOSALS: usize = 500;
-/// Most proposals agents make on one feature, so a person can always still propose.
-pub const MAX_AGENT_PROPOSALS: usize = 200;
+/// Most proposals one agent ever makes on one feature, decided or not. With the 500-proposal
+/// list bound, it takes 25 agents to fill the list.
+pub const MAX_PROPOSALS_PER_AGENT: usize = 20;
 /// Most open proposals one agent has on one feature.
 pub const MAX_OPEN_PER_AGENT: usize = 3;
 /// Most open proposals all agents have on one feature, so a decider's queue stays short.

@@ -16,11 +16,12 @@ use super::{Budget, Closure, DEFAULT_COST_MICROS, DEFAULT_REDOS, Item, Reject, S
 use crate::artifact::ArtifactId;
 use crate::names::{ItemId, Key};
 use crate::work::{
-    Actor, MAX_AFFECTS, MAX_AGENT_PROPOSALS, MAX_COMMIT, MAX_COVERS, MAX_FEATURE_DEPTH,
-    MAX_FEATURE_FIELD, MAX_FEATURE_ITEMS, MAX_FEATURE_REASON, MAX_OPEN_AGENT_PROPOSALS,
-    MAX_OPEN_PER_AGENT, MAX_PROPOSALS, MAX_PUBLISHED, MAX_RULING_TEXT, MAX_RULING_TITLE,
-    MAX_RULINGS, MAX_THREAD_ENTRIES, MAX_THREAD_FINDINGS, MAX_THREAD_FINDINGS_PER_ATTEMPT,
-    MAX_THREAD_TEXT, MAX_TITLE, Source, Target, ThreadKind, WorkKind, WorkLogged, WorkRecord,
+    Actor, MAX_AFFECTS, MAX_COMMIT, MAX_COVERS, MAX_FEATURE_DEPTH, MAX_FEATURE_FIELD,
+    MAX_FEATURE_ITEMS, MAX_FEATURE_REASON, MAX_FINDINGS_PER_AGENT, MAX_OPEN_AGENT_PROPOSALS,
+    MAX_OPEN_PER_AGENT, MAX_PROPOSALS, MAX_PROPOSALS_PER_AGENT, MAX_PUBLISHED, MAX_RULING_TEXT,
+    MAX_RULING_TITLE, MAX_RULINGS, MAX_THREAD_ENTRIES, MAX_THREAD_FINDINGS,
+    MAX_THREAD_FINDINGS_PER_ATTEMPT, MAX_THREAD_TEXT, MAX_TITLE, Source, Target, ThreadKind,
+    WorkKind, WorkLogged, WorkRecord,
 };
 
 /// A feature as its records left it.
@@ -637,8 +638,11 @@ impl State {
                         }
                         self.check_source(id, rec, src)?;
                         let mine = |n: &ThreadNote| n.source.as_ref() == Some(src);
-                        let all = f.thread.iter().filter(|n| n.source.is_some()).count();
-                        if all >= MAX_THREAD_FINDINGS
+                        let agents = || f.thread.iter().filter(|n| n.source.is_some());
+                        // Only unresolved findings count feature-wide, so a decider
+                        // resolving them frees room; the per-agent share is lifetime.
+                        if agents().filter(|n| n.resolved.is_none()).count() >= MAX_THREAD_FINDINGS
+                            || agents().filter(|n| n.by == by).count() >= MAX_FINDINGS_PER_AGENT
                             || f.thread.iter().filter(|n| mine(n)).count()
                                 >= MAX_THREAD_FINDINGS_PER_ATTEMPT
                         {
@@ -793,7 +797,8 @@ impl State {
                         let agents = || f.proposals.iter().filter(|q| q.source.is_some());
                         let mine = |q: &&RulingProposal| q.by == by;
                         let open = |q: &&RulingProposal| q.state == ProposalState::Open;
-                        if agents().count() >= MAX_AGENT_PROPOSALS
+                        // The share is lifetime; the open counts free as proposals are decided.
+                        if agents().filter(mine).count() >= MAX_PROPOSALS_PER_AGENT
                             || agents().filter(open).count() >= MAX_OPEN_AGENT_PROPOSALS
                             || agents().filter(open).filter(mine).count() >= MAX_OPEN_PER_AGENT
                         {
