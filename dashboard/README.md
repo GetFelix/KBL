@@ -326,6 +326,11 @@ has one entry per filter value and per saved view.
   checks again and its refusal text is shown. A commit whose set moved keeps what you typed and shows the
   decisions that changed. Propose a decision takes a title (120 bytes) and text (2048) and writes
   `ruling_proposed`; it commits nothing. `view=features` and `feature=<id>` are in the address.
+  The rows are read from the fold only for the Features view and the palette, and a record rebuilds only the
+  lights of the features it touches, so a busy log costs Home nothing. Text from upstream, agents and other
+  people loses bidi override characters and control characters before it is shown. A record that changes a
+  feature's owner or closes it makes the page ask the tracker again, so the buttons follow another person's
+  change. A role change lives in the org log, which the page does not follow, so it shows on the next read.
 - **Phones.** Below 720 px the sidebar is a drawer behind the Menu button. While it is open the page behind it
   is inert under a backdrop and `Tab` stays inside it; `Esc`, the backdrop or a choice closes it.
 

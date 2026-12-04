@@ -3,6 +3,7 @@
 // Everything shown is a field the log recorded. The light is the fold's own `feature_light`, read
 // through the wasm build; nothing here recomputes it, ranks a person or calls a model.
 import { outcome, type Outcome, type Request } from './writes.ts';
+import { plain, plainDeep } from './plain-text.ts';
 
 /** The caps the fold enforces (core/src/work.rs), so a form refuses what the tracker would. */
 export const LIMITS = {
@@ -572,16 +573,16 @@ const WHY: Readonly<Record<string, string>> = {
 
 /** What a person reads for a refused or failed write: the plain sentence for a known `why`, then the tracker's own words. */
 export function refusalText(o: Exclude<Outcome, { status: 'ok' }>): string {
-  if (o.status === 'failed') return o.reason;
-  const plain = WHY[o.why];
-  return plain && !o.reason.includes(plain) ? `${plain} (${o.reason})` : o.reason;
+  if (o.status === 'failed') return plain(o.reason);
+  const known = WHY[o.why];
+  return plain(known && !o.reason.includes(known) ? `${known} (${o.reason})` : o.reason);
 }
 
 /** The decisions `rulings_moved` carries back, as the tracker's refusal body gives them. */
 export function movedRulings(body: unknown): { version: number; rulings: Ruling[]; current: number[] } | null {
   const b = body as { why?: unknown; version?: unknown; rulings?: unknown; current?: unknown } | null;
   if (b?.why !== 'rulings_moved' || typeof b.version !== 'number' || !Array.isArray(b.rulings) || !Array.isArray(b.current)) return null;
-  return { version: b.version, rulings: b.rulings as Ruling[], current: b.current as number[] };
+  return { version: b.version, rulings: plainDeep(b.rulings as Ruling[]), current: b.current as number[] };
 }
 
 /** Reads the tracker's page read: the viewer, the built items and the version, or null for a body this page does not read. */
@@ -591,14 +592,14 @@ export function parseTrackerPage(body: unknown): TrackerPage | null {
   if (!v || typeof v.person !== 'string' || typeof v.role !== 'string' || typeof b?.version !== 'number') return null;
   const flag = (x: unknown) => x === true;
   const built = Array.isArray(b.built) ? (b.built as BuiltItem[]).filter((i) => typeof i?.id === 'string') : [];
-  return { viewer: { person: v.person, role: v.role, owner: flag(v.owner), decide: flag(v.decide), comment: flag(v.comment), propose: flag(v.propose), close: flag(v.close), retry: flag(v.retry) }, built, version: b.version };
+  return plainDeep({ viewer: { person: v.person, role: v.role, owner: flag(v.owner), decide: flag(v.decide), comment: flag(v.comment), propose: flag(v.propose), close: flag(v.close), retry: flag(v.retry) }, built, version: b.version });
 }
 
 /** The fold's rows as the list takes them, or [] for text this build does not read. */
 export function parseRows(json: string): FeatureRow[] {
   try {
     const rows: unknown = JSON.parse(json);
-    return Array.isArray(rows) ? (rows as FeatureRow[]) : [];
+    return Array.isArray(rows) ? plainDeep(rows as FeatureRow[]) : [];
   } catch {
     return [];
   }
@@ -608,7 +609,7 @@ export function parseRows(json: string): FeatureRow[] {
 export function parsePage(json: string): FeaturePage | null {
   try {
     const page: unknown = JSON.parse(json);
-    return page && typeof page === 'object' ? (page as FeaturePage) : null;
+    return page && typeof page === 'object' ? plainDeep(page as FeaturePage) : null;
   } catch {
     return null;
   }
@@ -620,4 +621,27 @@ export function featureOutcome(status: number | null, body: unknown, network = '
   const why = (body as { why?: unknown } | null)?.why;
   if (o.status === 'refused' && status === 403 && typeof why === 'string') return { status: 'refused', why, reason: o.reason };
   return o;
+}
+
+/**
+ * What the viewer's permissions on a feature depend on in the log: who owns it and whether it is closed. When
+ * another person's record changes either, the tracker is asked again, so a button follows without a click.
+ */
+export const viewerStamp = (page: Pick<FeaturePage, 'id' | 'owner' | 'closed'>): string => `${page.id}|${page.owner}|${page.closed ? 'closed' : 'open'}`;
+
+/**
+ * `run` that ignores a call while an earlier one is still out or `busy` says its result is up. A key pressed twice
+ * before the first answer must not open the same panel twice.
+ */
+export function onceAtATime<A extends unknown[]>(busy: () => boolean, run: (...args: A) => Promise<void>): (...args: A) => Promise<void> {
+  let running = false;
+  return async (...args) => {
+    if (running || busy()) return;
+    running = true;
+    try {
+      await run(...args);
+    } finally {
+      running = false;
+    }
+  };
 }

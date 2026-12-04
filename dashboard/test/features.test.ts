@@ -30,8 +30,10 @@ import {
   writebackText,
   type ControlContext,
   type FeaturePage,
+  viewerStamp,
   type Viewer,
 } from '../src/features.ts';
+import { plain } from '../src/plain-text.ts';
 import { fromAddress, reduce, toAddress, type ViewState } from '../src/state.ts';
 import { decodeView, encodeView } from '../src/views.ts';
 
@@ -358,9 +360,122 @@ test('reading 10000 items and 30 features stays cheap, and a repeat read costs n
   console.log(`# features_json over 10000 items and 30 features: ${firstMs.toFixed(1)} ms, repeat ${againMs.toFixed(2)} ms`);
   assert.ok(firstMs < 500, `${firstMs.toFixed(0)} ms for one feature list read`);
   assert.ok(againMs < firstMs / 2 || againMs < 1, 'a read with no new record reuses the last one');
-  // A new record makes the next read compute again.
+  assert.equal(f.feature_builds(), 30, 'the first read builds each light once');
+  // A record about one feature rebuilds that feature's light and no other.
   send({ kind: 'spec_linked', item: 'feat-0', repo: 'GetFelix/felix', path: 'docs/x.md' });
+  assert.equal(JSON.parse(f.features_json()).length, 30);
+  assert.equal(f.feature_builds(), 31, 'one record, one light');
   assert.notEqual(f.feature_json('feat-0'), 'null');
+});
+
+test('a redraw on Home reads no feature, the Features view reads the rows, and a record rebuilds one light', async () => {
+  const { bigLog } = await import('../check/fixture.mjs');
+  const { featureReader } = await import('../src/feature-read.ts');
+  const f = new Folder();
+  const log = bigLog(10_000) as object[];
+  log.forEach((r, i) => f.apply(i, encoder.encode(JSON.stringify(r))));
+  let at = log.length;
+  const send = (r: object) => assert.ok(f.apply(at++, encoder.encode(JSON.stringify({ v: 30, at_ms: 9e12, by: 'ana', actor: 'person', ...r }))));
+  send({ kind: 'format_raised', to: 30, by: 'gabriel' });
+  for (let i = 0; i < 30; i++) send({ kind: 'feature_created', item: `feat-${i}`, title: `Feature ${i}`, owner: 'ana', source: 'github', repo: 'GetFelix/felix', items: 60, max_depth: 4 });
+  const calls = { rows: 0, page: 0 };
+  const source = { featureCount: () => f.feature_count(), featuresJson: () => (calls.rows++, f.features_json()), featureJson: (id: string) => (calls.page++, f.feature_json(id)) };
+  let view: { view: 'home' | 'features'; feature: string | null } = { view: 'home', feature: null };
+  let palette = false;
+  const got: { count: number; features?: unknown[]; page?: unknown }[] = [];
+  const read = featureReader(source, () => view, () => palette, (r) => got.push(r));
+  read();
+  read();
+  assert.deepEqual([calls.rows, calls.page, f.feature_builds()], [0, 0, 0], 'Home builds no light');
+  assert.equal(got[0]?.count, 30, 'the sidebar still has its count');
+  assert.equal(got[0]?.features, undefined);
+  send({ kind: 'spec_linked', item: 'feat-1', repo: 'GetFelix/felix', path: 'docs/x.md' });
+  read();
+  assert.equal(f.feature_builds(), 0, 'a record on Home still builds nothing');
+  view = { view: 'features', feature: null };
+  read();
+  assert.equal(got.at(-1)?.features?.length, 30);
+  assert.equal(f.feature_builds(), 30);
+  send({ kind: 'spec_linked', item: 'feat-2', repo: 'GetFelix/felix', path: 'docs/x.md' });
+  read();
+  assert.equal(f.feature_builds(), 31, 'a record about one feature recomputes one light');
+  view = { view: 'home', feature: null };
+  palette = true;
+  read();
+  assert.equal(got.at(-1)?.features?.length, 30, 'the palette lists the features');
+  palette = false;
+  read(true);
+  assert.equal(got.at(-1)?.features?.length, 30, 'a palette about to open reads them');
+});
+
+test('a second D before the first answer does not open the panel twice, and one that is up is left alone', async () => {
+  const { onceAtATime } = await import('../src/features.ts');
+  let opened = 0;
+  let answer: () => void = () => {};
+  const answered = new Promise<void>((r) => (answer = r));
+  let up = false;
+  const open = onceAtATime(() => up, async () => {
+    await answered;
+    opened++;
+  });
+  const first = open();
+  const second = open();
+  answer();
+  await Promise.all([first, second]);
+  assert.equal(opened, 1);
+  up = true;
+  await open();
+  assert.equal(opened, 1, 'an open panel is not reopened over what was typed');
+  up = false;
+  await open();
+  assert.equal(opened, 2, 'it opens again once it is closed');
+});
+
+test('another person closing or reassigning a feature changes what the viewer may do, so the stamp moves; a comment does not', () => {
+  const page = { id: 'f1', owner: 'ana', closed: null };
+  assert.notEqual(viewerStamp(page), viewerStamp({ ...page, owner: 'lee' }));
+  assert.notEqual(viewerStamp(page), viewerStamp({ ...page, closed: { by: 'lee' } as never }));
+  assert.equal(viewerStamp(page), viewerStamp({ ...page }));
+  const f = fold([...base, { kind: 'thread_entry', item: 'f1', n: 1, entry_kind: 'comment', text: 'hi', by: 'lee' }]);
+  const before = parsePage(fold(base).feature_json('f1'))!;
+  assert.equal(viewerStamp(parsePage(f.feature_json('f1'))!), viewerStamp(before));
+});
+
+test('a feature read signs out on a refused token as a write does, and a role refusal does not', async () => {
+  const { featureCalls } = await import('../src/feature-calls.ts');
+  const signedOut = { outcome: { status: 'refused', why: 'signed_out', reason: 'The tracker does not know this token. Sign in again.', signedOut: true }, body: null };
+  const role = { outcome: { status: 'refused', why: 'decider_required', reason: 'Only a decider can do this.' }, body: null };
+  let answer: object = signedOut;
+  const api = { feature: async () => answer as never };
+  let current: typeof api | null = api;
+  const outs: string[] = [];
+  const calls = featureCalls(() => current, (r) => outs.push(r));
+  assert.equal(await calls.read('f1'), 'The tracker does not know this token. Sign in again.');
+  assert.deepEqual(outs, ['The tracker does not know this token. Sign in again.']);
+  answer = role;
+  await calls.read('f1');
+  assert.equal(outs.length, 1, 'a role refusal keeps the person signed in');
+  answer = signedOut;
+  const late = { feature: async () => { current = null; return signedOut as never; } };
+  current = late;
+  await calls.read('f1');
+  assert.equal(outs.length, 1, 'a token the person has already replaced is not signed out again');
+  current = null;
+  assert.equal(await calls.read('f1'), 'Not signed in to the tracker.');
+});
+
+test('bidi overrides and control characters in upstream text never reach the page data', () => {
+  const rlo = 'Retention \u202Egnp.exe\u202C \u2066x\u2069\u0007\u009b';
+  const row = parseRows(JSON.stringify([{ id: 'f1', title: rlo, owner: 'a\u202Eb', light: { light: 'gray' } }]))[0]!;
+  assert.equal(row.title, 'Retention gnp.exe x');
+  assert.equal(row.owner, 'ab');
+  const page = parsePage(JSON.stringify({ id: 'f1', title: 'T', proposals: [{ p: 1, title: 'a\u202Eb', text: 'line one\nline\ttwo\r\u0000end' }], writebacks: [{ state: { state: 'failed', why: 'x\u202Ey' } }] }))!;
+  assert.equal(page.proposals[0]!.title, 'ab');
+  assert.equal(page.proposals[0]!.text, 'line one\nline\ttwoend', 'newlines and tabs stay, a carriage return and NUL go');
+  assert.equal((page.writebacks[0] as { state: { why: string } }).state.why, 'xy');
+  assert.equal(plain('a\u202Eb\nc', false), 'abc', 'a single line has no newline either');
+  assert.equal(refusalText({ status: 'failed', reason: 'no \u202Eanswer' }), 'no answer');
+  assert.equal(parseTrackerPage({ version: 1, viewer: { person: 'le\u202Ee', role: 'viewer' } })?.viewer.person, 'lee');
 });
 
 test('the palette lists Commit decision, Publish spec commit and Propose a decision only on a feature page, and a Go to feature entry for each feature', async () => {

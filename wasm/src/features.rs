@@ -2,7 +2,7 @@
 //! Every number comes from `State`, so the light the page shows is the one the
 //! tracker computes: nothing here decides it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kbl_core::names::ItemId;
 use kbl_core::work::{WorkLogged, WorkRecord};
@@ -44,29 +44,50 @@ fn spec(f: &Feature) -> Value {
     }
 }
 
-/// One row per feature, in id order: what the list shows.
-pub(crate) fn list(state: &State) -> String {
-    let rows: Vec<Value> = state
-        .features
-        .iter()
-        .map(|(id, f)| {
-            let target = state.items.get(id).and_then(|i| i.target.as_ref());
-            json!({
-                "id": id,
-                "title": title(state, id),
-                "owner": f.owner,
-                "source": target.map(|t| &t.source),
-                "repo": target.map(|t| &t.repo),
-                "upstream": f.upstream,
-                "spec": spec(f),
-                "version": f.version,
-                "closed": f.closed.is_some(),
-                "rulings": f.current().count(),
-                "light": state.feature_light(id),
-            })
-        })
-        .collect();
-    serde_json::to_string(&rows).expect("plain data serializes")
+/// The features whose row or page a record about `item` can change, read from
+/// `state` as it stands: the item's own feature, and the feature of anything
+/// whose light reads the item (what waits on it, and the stale or rework items
+/// that name it). Asked before and after the record, since it can move an item.
+pub(crate) fn touched(state: &State, item: &ItemId) -> BTreeSet<ItemId> {
+    let mut out = BTreeSet::new();
+    let mut add = |i: &ItemId| {
+        if let Some(f) = state.feature_of(i) {
+            out.insert(f.clone());
+        }
+    };
+    add(item);
+    for (from, to) in &state.edges {
+        if to == item {
+            add(from);
+        }
+    }
+    for i in state.items.values() {
+        let names = i.rework_of.as_ref() == Some(item)
+            || i.stale.as_ref().is_some_and(|s| s.rework == *item);
+        if names {
+            add(&i.id);
+        }
+    }
+    out
+}
+
+/// One feature's list row: what the list shows.
+pub(crate) fn row(state: &State, id: &ItemId, f: &Feature) -> String {
+    let target = state.items.get(id).and_then(|i| i.target.as_ref());
+    let row = json!({
+        "id": id,
+        "title": title(state, id),
+        "owner": f.owner,
+        "source": target.map(|t| &t.source),
+        "repo": target.map(|t| &t.repo),
+        "upstream": f.upstream,
+        "spec": spec(f),
+        "version": f.version,
+        "closed": f.closed.is_some(),
+        "rulings": f.current().count(),
+        "light": state.feature_light(id),
+    });
+    serde_json::to_string(&row).expect("plain data serializes")
 }
 
 fn under(state: &State, id: &ItemId) -> Vec<Value> {

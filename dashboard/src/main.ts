@@ -22,7 +22,8 @@ import { boardEdge, flatten, laneEdge, markedShown, move, moveBoard, moveLanes, 
 import type { Outcome, Request } from './writes.ts';
 import { adviceFor, createStore, fromAddress, toAddress, type Density, type View, type ViewState } from './state.ts';
 import { deleteView, parseSaved, renameView, saveView, type SavedView } from './views.ts';
-import { parsePage, parseRows, type FeaturePage, type FeatureRow } from './features.ts';
+import { featureCalls } from './feature-calls.ts';
+import { featureReader } from './feature-read.ts';
 import { helpView } from './ui/help-view.ts';
 import { paletteView } from './ui/palette-view.ts';
 import { shell } from './ui/shell.ts';
@@ -330,18 +331,13 @@ const closeItem = () => {
 };
 
 /** A feature write or read through the viewer's token. A refused token signs out, as for any write; a role refusal does not. */
-const featureSend = async (req: Request): Promise<{ outcome: Outcome; body: unknown }> => {
-  const t = tracker;
-  if (!t) return { outcome: { status: 'failed', reason: 'Not signed in to the tracker.' }, body: null };
-  const r = await t.feature(req);
-  if (r.outcome.status === 'refused' && r.outcome.signedOut && t === tracker) {
-    tracker = null;
-    forgetPerson();
-    store.dispatch({ type: 'tracker', tracker: { kind: 'refused', reason: r.outcome.reason } });
-  }
-  return r;
-};
-const featureRead = async (feature: string) => (tracker ? tracker.featurePage(feature) : 'Not signed in to the tracker.');
+const featureCall = featureCalls(() => tracker, (reason) => {
+  tracker = null;
+  forgetPerson();
+  store.dispatch({ type: 'tracker', tracker: { kind: 'refused', reason } });
+});
+const featureSend = featureCall.send;
+const featureRead = featureCall.read;
 
 const openFeature = (id: string | null) => {
   store.dispatch({ type: 'feature', id });
@@ -353,11 +349,17 @@ const showView = (view: View) => {
   ui.main.focus();
 };
 
+// The palette lists the features, so it reads them first: they are not kept current while nothing shows them.
+const openPalette = (query?: string) => {
+  readFeatures?.(true);
+  palette.open(query);
+};
+
 const run = (id: CommandId): void => {
   const s = store.get();
   switch (id) {
     case 'palette':
-      return palette.open();
+      return openPalette();
     case 'help':
       return help.open();
     case 'spend':
@@ -425,7 +427,7 @@ const run = (id: CommandId): void => {
     case 'filter': {
       const first = s.view === 'home' ? null : ui.filters.first();
       // Nothing recorded a facet yet: the palette says so rather than the key doing nothing.
-      return first ? first.focus() : palette.open('filter');
+      return first ? first.focus() : openPalette('filter');
     }
     case 'clearFilters':
       return store.dispatch({ type: 'clearFilters' });
@@ -451,7 +453,7 @@ const run = (id: CommandId): void => {
     case 'view-features':
       return showView('features');
     case 'goFeature':
-      return palette.open('Go to feature');
+      return openPalette('Go to feature');
     case 'commitDecision':
     case 'publishSpec':
     case 'proposeDecision':
@@ -724,7 +726,7 @@ store.subscribe(paint);
 
 // The open item's events and its children's, read from the fold: when the log moves (see `redraw`)
 // and when another item opens.
-let readFeatures: (() => void) | null = null;
+let readFeatures: ((force?: boolean) => void) | null = null;
 let readActivity: (() => Activities) | null = null;
 let activityFor: string | null = null;
 store.subscribe((s) => {
@@ -835,30 +837,13 @@ async function main(url: string, room: string, token: () => string | null, sso: 
     const m = metrics(sink, Date.now(), BASELINE_DAYS);
     return { type: 'items' as const, head: sink.at(), items: rows, blocked: blocked(sink), overlaps: overlapNotes(sink), stories: stories(sink), handoffs: handoffs(sink), reviewLoad: reviewLoad(sink), mains: mains(sink), flow: readFlow(), stageTimes: m?.stages, waitOnPerson: m?.supervision.wait_on_person, workers: workers(sink), sources: sources(sink, Date.now()), questions: new Map(questions), waiting: trackWaiting(store.get().waiting, rows, sink.at()), activity: openActivity(sink) };
   };
-  // The features, read only when the log holds some, and handed on only when their text changed, so a record
-  // about something else does not redraw a feature page someone is typing in.
-  let rowsRead: { json: string; rows: FeatureRow[] } = { json: '', rows: [] };
-  let pageRead: { id: string; json: string; page: FeaturePage | null } | null = null;
-  readFeatures = () => {
-    const s = store.get();
-    const count = sink.featureCount();
-    let features: FeatureRow[] | undefined;
-    if (count > 0) {
-      const json = sink.featuresJson();
-      if (json !== rowsRead.json) rowsRead = { json, rows: parseRows(json) };
-      features = rowsRead.rows;
-    } else if (rowsRead.rows.length) {
-      rowsRead = { json: '', rows: [] };
-      features = rowsRead.rows;
-    }
-    let page: FeaturePage | null | undefined;
-    if (s.view === 'features' && s.feature) {
-      const json = sink.featureJson(s.feature);
-      if (!pageRead || pageRead.id !== s.feature || pageRead.json !== json) pageRead = { id: s.feature, json, page: parsePage(json) };
-      page = pageRead.page;
-    }
-    store.dispatch({ type: 'features', count, features, page });
-  };
+  // Rows are parsed only for the Features view and the palette, the open page only on its page.
+  readFeatures = featureReader(
+    sink,
+    () => store.get(),
+    () => palette.isOpen(),
+    (r) => store.dispatch({ type: 'features', ...r }),
+  );
   // Redraw once per frame however many records arrive.
   let queued = false;
   const redraw = () => {

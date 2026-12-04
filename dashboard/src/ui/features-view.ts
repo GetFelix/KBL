@@ -32,6 +32,8 @@ import {
   type FeaturePage,
   type FeatureRow,
   type LightName,
+  onceAtATime,
+  viewerStamp,
   type TrackerPage,
 } from '../features.ts';
 import { stageLabel } from '../stages.ts';
@@ -162,7 +164,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
               h('li', { class: 'feature-row-item' },
                 go(featureHref(f.id), () => on.openFeature(f.id), { class: 'feature-row', 'data-focus': `feature:${f.id}`, 'data-feature': f.id },
                   lightChip(f.light.light),
-                  h('span', { class: 'feature-title' }, f.title ?? f.id),
+                  h('span', { class: 'feature-title', dir: 'auto' }, f.title ?? f.id),
                   h('span', { class: 'muted small feature-why' }, lightReason(f.light)),
                   h('span', { class: 'muted small feature-meta' }, [`owner ${f.owner}`, f.repo, f.spec?.commit ? `spec @ ${shortCommit(f.spec.commit)}` : 'no spec commit', plural(f.rulings, 'decision')].filter(Boolean).join(' · '))))))
         : h('div', { class: 'empty' },
@@ -405,7 +407,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
           h('span', { class: 'kind-tag' }, e.kind === 'finding' ? 'finding (agent)' : e.kind),
           e.reply_to ? ` · reply to #${e.reply_to}` : '',
           e.kind === 'question' ? (e.resolved ? ' · resolved' : ' · open') : ''),
-        h('p', { class: 'thread-text' }, e.text ?? '(text not read)'),
+        h('p', { class: 'thread-text', dir: 'auto' }, e.text ?? '(text not read)'),
         h('p', { class: 'thread-actions' },
           e.kind === 'finding' ? null : h('button', { type: 'button', class: 'button ghost small', 'data-focus': `reply:${e.n}`, onclick: () => (setReply(e.n), commentText.focus()) }, 'Reply'),
           e.kind === 'question' && !e.resolved ? action('Resolve', c.resolve, () => void resolve(f, e.n), resolveReason, { 'data-focus': `resolve:${e.n}` }) : null))))] : [h('p', { class: 'muted' }, 'Nothing said yet.')]));
@@ -442,9 +444,9 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     const text = writebackText(back);
     const url = back?.state.state === 'posted' ? safeUrl(back.state.url) : null;
     return h('li', { class: row.current ? 'ruling' : 'ruling replaced-ruling', 'data-ruling': String(r.n), tabindex: '-1', 'data-focus': `ruling:${r.n}` },
-      h('p', {}, h('strong', {}, `D${r.n}`), ' ', row.current ? h('span', { class: 'ruling-title' }, r.title) : h('s', { class: 'ruling-title' }, r.title),
+      h('p', {}, h('strong', {}, `D${r.n}`), ' ', row.current ? h('span', { class: 'ruling-title', dir: 'auto' }, r.title) : h('s', { class: 'ruling-title', dir: 'auto' }, r.title),
         row.replacement ? [` replaced by `, h('button', { type: 'button', class: 'link-button', 'data-focus': `to:${row.replacement.n}`, onclick: () => page.querySelector<HTMLElement>(`[data-ruling="${row.replacement!.n}"]`)?.focus() }, `D${row.replacement.n}`)] : null),
-      h('p', { class: 'ruling-text' }, r.text),
+      h('p', { class: 'ruling-text', dir: 'auto' }, r.text),
       h('p', { class: 'muted small' },
         `committed by ${r.by}`,
         r.spec_commit ? ` · spec ${shortCommit(r.spec_commit)}` : ' · before any spec commit',
@@ -469,7 +471,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     const url = p.source?.kind === 'upstream' ? safeUrl(p.source.url) : null;
     return h('li', { class: 'proposal', 'data-proposal': String(p.p), tabindex: '-1', 'data-focus': `proposal:${p.p}`, 'data-state': row.open ? 'open' : row.became ? 'accepted' : 'rejected' },
       h('p', {}, h('strong', {}, `P${p.p}`), ' ', p.title, row.became ? ` (accepted as D${row.became})` : row.open ? '' : ' (rejected)'),
-      h('p', { class: 'ruling-text' }, p.text),
+      h('p', { class: 'ruling-text', dir: 'auto' }, p.text),
       h('p', { class: 'muted small' }, row.source, url ? [' · ', h('a', { href: url, target: '_blank', rel: 'noopener', 'data-focus': `src:${p.p}` }, 'source comment')] : null),
       row.flag ? h('p', { class: 'source-flag small' }, row.flag) : null,
       row.open
@@ -480,14 +482,14 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
   }
 
   /** Reads what the tracker says now, then opens the panel, so the built list and the permissions are current. */
-  async function openPanel(mode: 'commit' | 'supersede' | 'accept' | 'finish', ruling: ReturnType<typeof rulingRows>[number]['ruling'] | undefined, proposal: FeaturePage['proposals'][number] | undefined, opener: HTMLElement) {
+  const openPanel = onceAtATime(() => panel.isOpen(), async (mode: 'commit' | 'supersede' | 'accept' | 'finish', ruling: ReturnType<typeof rulingRows>[number]['ruling'] | undefined, proposal: FeaturePage['proposals'][number] | undefined, opener: HTMLElement) => {
     const f = latest?.featurePage;
     if (!f) return;
     await refreshTracker(true);
     const built = tracker?.data?.built ?? [];
     returnTo = opener.dataset.focus ?? null;
     panel.open({ mode, feature: latest?.featurePage ?? f, built, ruling, proposal }, opener);
-  }
+  });
 
   async function resolve(f: FeaturePage, n: number) {
     const { outcome } = await on.send(resolveRequest(f.id, n));
@@ -502,6 +504,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
   }
 
   let formsFor: string | null = null;
+  let viewerFor = '';
   let lastFeature: string | null = null;
   let msgKey = '';
 
@@ -534,6 +537,10 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
       }
       return;
     }
+    // Another person's record can change what this one may do; the tracker's answer follows it.
+    const stamp = viewerStamp(f);
+    if (viewerFor && viewerFor !== stamp && viewerFor.startsWith(`${f.id}|`)) void refreshTracker(true);
+    viewerFor = stamp;
     msgKey = '';
     msg.hidden = true;
     body.hidden = false;

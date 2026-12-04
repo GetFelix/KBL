@@ -115,3 +115,50 @@ fn a_page_for_an_id_that_is_no_feature_is_null_and_text_is_kept() {
             .any(|i| i["id"] == "c1")
     );
 }
+
+#[test]
+fn a_record_rebuilds_only_the_features_it_touches() {
+    let mut folder = Folder::new();
+    let mut at = 0.0;
+    let mut send = |folder: &mut Folder, line: &str| {
+        assert!(folder.apply(at, line.as_bytes()), "{line}");
+        at += 1.0;
+    };
+    send(
+        &mut folder,
+        r#"{"v":30,"at_ms":1000,"by":"ana","actor":"person","kind":"format_raised","to":30}"#,
+    );
+    for id in ["f1", "f2"] {
+        send(
+            &mut folder,
+            &format!(
+                r#"{{"v":30,"at_ms":1010,"by":"ana","actor":"person","kind":"feature_created","item":"{id}","title":"T","owner":"ana","source":"github","repo":"GetFelix/felix","items":60,"max_depth":4}}"#
+            ),
+        );
+    }
+    assert_eq!(folder.feature_count(), 2);
+    folder.features_json();
+    assert_eq!(folder.feature_builds(), 2, "the first read builds both");
+    folder.features_json();
+    assert_eq!(
+        folder.feature_builds(),
+        2,
+        "a read with no new record builds nothing"
+    );
+    let note = |item: &str, n: u32| {
+        format!(
+            r#"{{"v":30,"at_ms":2000,"by":"ana","actor":"person","kind":"thread_entry","item":"{item}","n":{n},"entry_kind":"comment","text":"hi"}}"#
+        )
+    };
+    send(&mut folder, &note("f2", 1));
+    let rows: Vec<Value> = serde_json::from_str(&folder.features_json()).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        folder.feature_builds(),
+        3,
+        "one feature's record rebuilds one row"
+    );
+    send(&mut folder, &note("f1", 1));
+    folder.features_json();
+    assert_eq!(folder.feature_builds(), 4);
+}
