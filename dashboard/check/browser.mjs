@@ -198,10 +198,12 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
     if (url === '/v1/work/features/get') return res(200, { version: 0, built: [{ id: 'gh-2219', title: 'Retention deletes a segment a reader still holds', work: 'fix', stage: 'ready', built_on: 1 }], viewer: window.__ft.viewer });
     if (url.startsWith('/v1/work/features/')) {
       const f = window.__ft;
+      // The first commit carries the page's real version; a later one after a faked refusal carries the refusal's.
+      if (url.endsWith('rulings/commit') && f.real === undefined) f.real = body.expected_version;
       if (f.refuse) return res(409, f.refuse);
       const named = {
         'rulings/propose': () => ({ kind: 'ruling_proposed', item: body.feature, p: ++f.p, title: body.title, text: body.text }),
-        'rulings/commit': () => ({ kind: 'ruling_committed', item: body.feature, n: ++f.n, title: body.title, text: body.text, expected_version: body.expected_version }),
+        'rulings/commit': () => ({ kind: 'ruling_committed', item: body.feature, n: ++f.n, title: body.title, text: body.text, expected_version: f.real }),
         'thread': () => ({ kind: 'thread_entry', item: body.feature, n: ++f.t, entry_kind: body.kind, text: body.text, reply_to: body.reply_to }),
         'spec/publish': () => ({ kind: 'spec_published', item: body.feature, commit: body.commit, covers: body.covers }),
         'rulings/writeback/retry': () => ({ kind: 'writeback_retried', item: body.feature, ruling: body.ruling }),
