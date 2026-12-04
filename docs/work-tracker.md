@@ -3436,3 +3436,7 @@ The first source is GetFelix/felix. Only issues labelled `agent-ok` are
 imported as claimable, and replication and storage safety work stays out. An
 agent works in its own worktree and opens a pull request, which goes through
 the same review and CI as any other. The tracker never merges.
+
+## Why the ready groups are durable
+
+The tracker creates the ready groups with durable claims and sets them again on every start, so a group made by an older KBL is switched too. An agent that claimed an item must not see it handed to someone else after a failover, and Felix's leader-held claims live in the leader's memory, so a new leader would give the item out again. Setting claims needs the `group.manage` permission on the tracker's token. Until the pinned `felix-client` has `group_configure_stream`, the tracker's call is a no-op, which is safe because Felix before 0.8 has only durable claims.
