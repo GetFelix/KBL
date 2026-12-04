@@ -109,11 +109,14 @@ pub(crate) fn may_decide(
     if role >= Role::Admin || feature.owner == *person {
         return true;
     }
+    // Matched as a pair: "github:Org" with repo "x" is not "github" with "Org:x".
     let covers = |repos: &[String]| {
         repos.is_empty()
             || target.is_some_and(|t| {
-                let source = format!("{}:{}", t.source, t.repo);
-                repos.contains(&source)
+                repos.iter().any(|r| {
+                    r.split_once(':')
+                        .is_some_and(|(s, repo)| s == t.source && repo == t.repo)
+                })
             })
     };
     decider.is_some_and(covers)

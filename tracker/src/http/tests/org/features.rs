@@ -189,7 +189,7 @@ async fn a_viewer_does_not_commit_and_an_agent_writes_nothing() {
     let v = page(&o.app, &f).await["version"].as_u64().unwrap();
     let commit = json!({"feature": f, "title": "D1", "text": "t", "expected_version": v});
     let thread = json!({"feature": f, "kind": "comment", "text": "hi"});
-    // A person of the token file with no grant on the org log is a team admin.
+    // With an org log, a person of the token file with no role on it has none.
     let (status, body) = call(
         &o.app,
         "/v1/work/features/thread",
@@ -197,8 +197,9 @@ async fn a_viewer_does_not_commit_and_an_agent_writes_nothing() {
         thread.clone(),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    // Granted viewer on the org log, the same person may not write on the thread.
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(why(&body), Some("not_a_team_person"));
+    // Granted viewer on the org log, the person may not write on the thread.
     let org = &o.teams.org().unwrap().org;
     let added = OrgRecord::PersonAdded {
         person: Key::new("lee").unwrap(),
@@ -441,4 +442,47 @@ async fn the_owner_decides_on_their_own_feature_and_only_there() {
         let (status, body) = call(&o.app, path, Some("tok-pat"), deciding_body(path, f, v)).await;
         assert_eq!(status, want, "{body}");
     }
+}
+
+#[tokio::test]
+async fn a_person_whose_role_was_revoked_is_refused_on_every_feature_route() {
+    let o = with_deciders().await;
+    let f = featured(&o.app).await;
+    let org = &o.teams.org().unwrap().org;
+    let revoke = OrgRecord::RoleRevoked {
+        team: Some(name("default")),
+        person: Key::new("lee").unwrap(),
+        role: None,
+    };
+    org.append(Key::new("ops").unwrap(), revoke).await.unwrap();
+    let before = page(&o.app, &f).await;
+    let v = before["version"].as_u64().unwrap();
+    let mut routes: Vec<(&str, Value)> = DECIDING
+        .iter()
+        .map(|p| (*p, deciding_body(p, &f, v)))
+        .collect();
+    routes.extend([
+        (
+            "/v1/work/features/owner",
+            json!({"feature": f, "owner": "lee"}),
+        ),
+        (
+            "/v1/work/features/close",
+            json!({"feature": f, "reason": "r"}),
+        ),
+        (
+            "/v1/work/features/reopen",
+            json!({"feature": f, "reason": "r"}),
+        ),
+        (
+            "/v1/work/features/thread",
+            json!({"feature": f, "kind": "comment", "text": "t"}),
+        ),
+    ]);
+    for (path, body) in routes {
+        let (status, answer) = call(&o.app, path, Some("tok-lee"), body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {answer}");
+        assert_eq!(why(&answer), Some("not_a_team_person"), "{path}");
+    }
+    assert_eq!(page(&o.app, &f).await, before);
 }

@@ -10,21 +10,20 @@ use super::*;
 use crate::tracker::features::{FeatureAct, NewFeature};
 
 /// The caller's person and role in the call's team: an org admin by token,
-/// then the role the org log grants, then a person of the team's token file.
-/// Without an org log that person is an org admin, as `/v1/me` says; with
-/// one, an admin of the team.
+/// then the role the org log grants. With an org log a token-file person with
+/// no role there has none, so a revoked person stays revoked, as in
+/// `sources.rs#who`. Without an org log a person of the team's token file is
+/// an org admin, as `/v1/me` says.
 fn role_of<B: Broker>(call: &Call<B>, headers: &HeaderMap) -> Result<(Key, Role), Box<Response>> {
     let person = call.person().map_err(|d| Box::new(denied(d)))?;
     if bearer(headers).is_some_and(|t| call.teams.org_admin(t).is_some()) {
         return Ok((person, Role::OrgAdmin));
     }
-    let granted = (call.teams.org()).and_then(|o| o.org.role_in(call.team.name(), &person));
-    let file_role = if call.teams.org().is_some() {
-        Role::Admin
-    } else {
-        Role::OrgAdmin
+    let granted = match call.teams.org() {
+        Some(o) => o.org.role_in(call.team.name(), &person),
+        None => call.team.has_file_person(&person).then_some(Role::OrgAdmin),
     };
-    match granted.or_else(|| call.team.has_file_person(&person).then_some(file_role)) {
+    match granted {
         Some(role) => Ok((person, role)),
         None => Err(Box::new(refused(
             StatusCode::FORBIDDEN,

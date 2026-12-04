@@ -571,6 +571,9 @@
   "let p = codes.remove(TokenHash::of(code).as_str())?;",
   "(p.until > now).then_some((p.worker, p.token))"
  ],
+ "tracker/src/http/features.rs#role_of": [
+  "Some(o) => o.org.role_in(call.team.name(), &person),"
+ ],
  "tracker/src/http/ingest.rs#closed_to": [
   "let (at, set) = org.with_view(|state, at| (at, Arc::new(state.closed_to(team))))?;"
  ],
@@ -994,10 +997,6 @@
  ],
  "tracker/src/auth/settings.rs#read_secret": [
   "mode == 0o600 || mode == 0o400,"
- ],
- "tracker/src/http/features.rs#role_of": [
-  "match granted.or_else(|| call.team.has_file_person(&person).then_some(file_role)) {",
-  "let file_role = if call.teams.org().is_some() {"
  ],
  "tracker/src/http/features.rs#act": [
   "&& !call.teams.is_member(&call.team, owner)"

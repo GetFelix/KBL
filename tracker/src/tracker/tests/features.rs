@@ -542,3 +542,34 @@ async fn a_decider_who_is_a_viewer_still_cannot_write_to_the_thread() {
         .unwrap_err();
     assert_eq!(why(err), "reviewer_required");
 }
+
+#[tokio::test]
+async fn a_grant_matches_the_source_and_repo_as_a_pair() {
+    let fake = Fake::default();
+    let t = start(&fake).await;
+    t.person_record(key("gab"), WorkRecord::FormatRaised { to: FORMAT_V30 })
+        .await
+        .unwrap();
+    let new = NewFeature {
+        title: "Odd".into(),
+        source: "github:Org".into(),
+        repo: "x".into(),
+        owner: key("ana"),
+        upstream: None,
+        items: None,
+        max_depth: None,
+    };
+    let made = t
+        .feature_create(key("gab"), Role::Triager, new)
+        .await
+        .unwrap();
+    let f = ItemId::new(made["item"].as_str().unwrap()).unwrap();
+    let v = version(&t, &f).await;
+    // "github:Org:x" is the grant for source "github", repo "Org:x", not this feature.
+    let grant = Some(vec!["github:Org:x".to_string()]);
+    let err = t
+        .feature_act(key("lee"), Role::Viewer, grant, &f, commit("D1", v))
+        .await
+        .unwrap_err();
+    assert_eq!(why(err), "decider_required");
+}
