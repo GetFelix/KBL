@@ -1,0 +1,436 @@
+# Feature spaces
+
+Design for issue [#514](https://github.com/GetFelix/KBL/issues/514). Status: proposed, nothing here is built.
+
+A feature is bigger than one issue. Its spec is in a pull request, the argument about it is scattered over issue
+comments, a chat and a call, and nobody can say which of the answers stuck. Agents then build against whichever
+answer they read last. This page designs a **feature space**: one place per feature that holds the spec, a
+discussion thread, the decisions that were committed, and a light that turns green when the recorded work says the
+feature is ready.
+
+The tracker still runs no model. It stores records and folds them. Splitting a feature, drafting a spec change,
+triage and redoing stale work are claimable items that external agents take. The page shows recorded fields only,
+and the green light is a fold over recorded state, never a verdict someone generated.
+
+The three decisions in the issue are settled and this page works inside them:
+
+1. The spec lives in the repo, as a design doc reviewed in pull requests. KBL links it and versions it by commit.
+   Updating the spec after a decision is claimable work: an agent drafts the pull request, a person merges it.
+2. The feature owner and a `decider` role commit decisions and are the only ones who supersede one. Agents never
+   commit. They propose, and a person accepts. Every decision records who committed it.
+3. Only the button in KBL commits. An upstream signal shows up as a proposed decision that a decider confirms in KBL.
+   KBL writes "Decision committed by X" back upstream. The committed text is a frozen copy. A `/decide` command can
+   follow once the button is proven.
+
+**Terms**
+
+- **Feature:** a root item of kind `feature`. It owns a spec link, a thread and a set of decisions, and the work under it.
+- **Ruling:** one committed decision. The record kind and the API say `ruling`, and the dashboard says "Decision".
+  The word is different on purpose: the tracker already has a `decision` record and a `decide` tool, which are an
+  agent's own reasoning inside one attempt ([decision-replay.md](../decision-replay.md#what-gets-recorded)). A ruling
+  is a person's commitment about a whole feature. The two never share a record, a route or a tool name.
+- **Ruling set:** the rulings not yet superseded. Its **version** is the offset of the last record that changed it.
+- **Proposal:** a ruling someone suggested and a decider has not yet accepted or rejected.
+- **Spec commit:** a git commit of the spec file that a person published to the feature.
+
+## What a feature is
+
+A feature is a root. Its descendants are ordinary items: `split` items, the fix roots under them, reviews, questions.
+Because it is a root, it already has what a tree needs: a budget, the depth cap, "the parent cannot complete while a
+child is open", and the dashboard's tree view. Nothing is invented for grouping.
+
+A feature differs from other roots in four ways:
+
+- A person creates it. Ingest never does, and an agent cannot post one. (A GitHub issue can seed one: the creating
+  person names the issue, and it becomes the feature's upstream link.)
+- It is never claimed. It has no fix, so `work_next` skips it. Only the items under it are claimed.
+- It has a spec link, a thread and rulings, which are the records below.
+- Its stage is shown as a light (see [The green light](#the-green-light)) as well as the usual board stage.
+
+It belongs to one team and one repo for its spec. Work under it in other repos goes through the existing
+[prerequisite](../work-tracker.md#prerequisites-in-another-repo) path.
+
+## Records
+
+All records go on the team's `work.events` with the feature's item id, and need a new log format. A tracker
+that does not know the format refuses to start on the log, as for every other format
+([upgrades.md](../upgrades.md#formats)). Old logs are unchanged: a team with no feature has none of these records.
+
+| Record | Fields | Written by |
+|---|---|---|
+| `feature_created` | `title`, `owner` (a person), `source`, `repo`, optional `upstream` (an issue id) | A person: triager or above |
+| `feature_owner_set` | `owner` | Admin |
+| `spec_linked` | `repo`, `path`, at most 256 bytes each | Owner or decider |
+| `spec_published` | `commit` (40 hex), `covers` (ruling numbers, at most 40), `publisher`, `digest` of the file at that commit when ingest fetched it | Owner or decider |
+| `thread_entry` | `n`, `kind` (`comment`, `question` or `finding`), `text` (at most 4 KiB), `reply_to`, `author` | A reviewer or above. An agent holding an item under the feature may write `finding` entries, at most 5 an attempt |
+| `thread_resolved` | `entry` | Owner or decider |
+| `ruling_committed` | `n`, `title` (at most 120 bytes), `text` (at most 2 KiB), `committer`, `spec_commit` (the newest published commit when it was committed), `supersedes` (a ruling number or none), `from_proposal` (a proposal or none), `expected_version` | A person who is the owner or a decider |
+| `ruling_proposed` | `p`, `title`, `text`, `proposer`, `source` (see below) | An agent holding an item under the feature, a person, or ingest |
+| `proposal_accepted` | `p`, `ruling` (the number the commit took) | Owner or decider |
+| `proposal_rejected` | `p`, `reason` (at most 1 KiB) | Owner or decider |
+| `feature_closed`, `feature_reopened` | `reason` | Owner or admin |
+| `rulings_seen` | `item`, `version` | An agent holding the item |
+
+A proposal's `source` is one of two shapes: `{kind: "agent", agent, item, attempt}` for an agent, or
+`{kind: "upstream", source, repo, issue, comment, author, url, digest}` for an upstream signal. The tracker takes
+`proposer` from the token and `agent` and `item` from the claim, so neither is a body field.
+
+A ruling is frozen. `text` is written once, with known secret shapes replaced by `[redacted]` the same way a note is,
+and no record edits it. A ruling is changed only by superseding it. `supersedes` points at another ruling, and the
+fold marks that one superseded by this one. A ruling cannot be removed. To retract one, supersede it with a ruling
+whose text says so. The old text stays on the log and on the page, struck through.
+
+A proposal from upstream carries a copy of the comment body in `text` and a `digest` of the body as it was read.
+Nothing later reads the comment again to build a ruling.
+
+## Routes
+
+All person routes take the usual `request_key`. Under teams they sit at `/v1/teams/{team}/work/...` like the others.
+Each route runs the permission check before the append, so a refused call writes nothing.
+
+| Route | Record | Who |
+|---|---|---|
+| `POST /v1/work/features` `{title, repo, owner?, upstream?}` | `feature_created` | Triager or above. `owner` defaults to the caller |
+| `POST /v1/work/features/owner` `{feature, owner}` | `feature_owner_set` | Admin |
+| `POST /v1/work/features/spec/link` `{feature, repo, path}` | `spec_linked` | Owner, decider |
+| `POST /v1/work/features/spec/publish` `{feature, commit, covers?}` | `spec_published` | Owner, decider |
+| `POST /v1/work/features/thread` `{feature, kind, text, reply_to?}` | `thread_entry` | Reviewer or above |
+| `POST /v1/work/features/thread/resolve` `{feature, entry}` | `thread_resolved` | Owner, decider |
+| `POST /v1/work/features/rulings/commit` `{feature, title, text, expected_version, from_proposal?}` | `ruling_committed` | Owner, decider |
+| `POST /v1/work/features/rulings/supersede` `{feature, supersedes, title, text, expected_version}` | `ruling_committed` with `supersedes` | Owner, decider |
+| `POST /v1/work/features/rulings/propose` `{feature, title, text}` | `ruling_proposed` | Reviewer or above |
+| `POST /v1/work/features/proposals/accept` `{feature, proposal, expected_version, text?}` | `proposal_accepted`, then `ruling_committed` | Owner, decider |
+| `POST /v1/work/features/proposals/reject` `{feature, proposal, reason}` | `proposal_rejected` | Owner, decider |
+| `POST /v1/work/features/close`, `.../reopen` `{feature, reason}` | `feature_closed`, `feature_reopened` | Owner, admin |
+| `POST /v1/work/features/get` `{feature}` | None. Reads the page's data: spec, thread, ruling set, proposals, light | Viewer or above |
+| `POST /v1/ingest/records` | `ruling_proposed` with an upstream source | Ingest token. It may write this kind and no other feature record |
+
+Accept is one append of two records, `proposal_accepted` then `ruling_committed`, so a crash cannot leave a proposal
+accepted with no ruling. `text` on accept lets the decider commit an edited version. The proposal keeps its original
+text, and the ruling records `from_proposal`, so the page shows both.
+
+The agent tools in `kbl-mcp`:
+
+| Tool | Does |
+|---|---|
+| `work_rulings` | Reads the ruling set and its version for the feature above the held item, plus the published spec commit and path. Read only. With `ack: true` it also writes `rulings_seen` |
+| `work_propose_ruling` | `{title, text}`. Proposes a ruling on the held item's feature. Writes `ruling_proposed` as the agent. At most 3 open proposals per agent per feature |
+| `work_context` | Already exists. `finding` thread entries come back in it |
+
+There is no agent tool to commit, supersede, accept or publish, and no way to ask for one: the fold takes these kinds
+from a person's token only. Person MCP tools get `feature_status`, which reads what `features/get` reads, and
+`feature_propose_ruling`. The deciding tools are not exposed over MCP at all. The button and the REST route are the
+only paths, which is the third decision.
+
+## Who may do what
+
+The existing roles are `viewer`, `reviewer`, `triager`, `admin` and `org_admin`
+([Roles inside a team](../design.md#roles-inside-a-team)). A member has one of them. A feature adds one thing:
+
+- **`decider`** is a second grant, held beside the member's role. Granting it writes `role_granted` on `org.events` with
+  role `decider`, like any role, and records who granted it. An admin can grant it. It can be narrowed to some repos,
+  as #120's roles can. A decider can commit, supersede, accept and reject proposals, and publish spec commits for the
+  features in those repos. It adds nothing else: a decider who is a viewer still cannot answer a question.
+- **The feature owner** is one person named on the feature. The owner has the decider powers on that one feature
+  whether or not they hold `decider`. Admins and org admins hold decider powers too, so a team always has someone who
+  can commit.
+
+It is a separate grant, not a rung on the ladder, because the person who decides what a feature does is often not the
+person who triages the queue, and the ladder cannot say "decide but not triage". This departs from "a member has one
+role in a team" in design.md. If that is not acceptable, the other choice is to place `decider` on the ladder between
+`triager` and `admin`, which would give every decider triage powers.
+
+Agents hold no role here. They propose, and the token's kind decides: an agent token is refused on every committing
+route with `403`.
+
+## The claim contract
+
+1. **A claim carries the set.** Every claim of an item under a feature carries `feature: {id, spec: {repo, path,
+   commit}, version, rulings: [{n, title, text}]}`, next to the standing rules. The text travels inline, as rules do:
+   a short summary would let an agent misread what was decided. The set is capped so this stays small: at most 40
+   current rulings of 2 KiB each, so a claim adds at most about 80 KiB. A commit that would pass 40 is refused with
+   `too_many_rulings`, and the decider supersedes one first.
+2. **The claim records the version.** The `claimed` record gets `rulings_version`, the version in the reply. This is
+   what the item was built on.
+3. **A moved set is visible while working.** `work_extend` answers with the current `rulings_version`. If it differs
+   from the claim's, the reply says so, and the agent may call `work_rulings` to read the new set. With `ack: true` it
+   writes `rulings_seen`, and the item's built-on version moves up to that one. An agent that does not look keeps the
+   old version, and its item can be flagged.
+4. **Stale is a fold.** An item under a feature is **stale** when its built-on version (the claim's, or the latest
+   `rulings_seen`) is older than the offset of the latest supersede on that feature, and the item was claimed at all.
+   A new ruling that supersedes nothing adds to the set and flags nothing, because most new rulings answer a new
+   question and leave built work alone. A person who thinks one contradicts built work flags the items by hand
+   (`POST /v1/work/features/stale` `{feature, items, why}`, owner or decider), which writes `item_marked_stale`.
+5. **The redo is claimable.** When an item turns stale, the fold appends one `rework` item under it (a new kind,
+   created by the tracker only). Its context carries the ruling that was superseded, the one that replaced it, and the
+   item's own `so_far`. Any eligible agent may claim it. It is an ordinary item with a budget draw and a claim, and the
+   existing [redo from here](../decision-replay.md#redo-from-here) record is not used, because that is a person
+   branching one attempt, not the tracker asking for new work. When the rework item is done, the original stops being
+   stale.
+6. **A held claim is not taken away.** A supersede does not cancel an agent mid-attempt. The attempt finishes, and the
+   item shows stale at once. This avoids killing work on a supersede that was a typo fix.
+
+## Publishing a spec and splitting
+
+A person publishes a spec commit with `spec/publish`. It is the "this spec is ready to build" act, and it is a
+person-only record: an agent can neither publish nor move the published commit.
+
+- Publishing the first commit creates one claimable `split` item under the feature, with the spec's repo, path and
+  commit in its context.
+- The agent that claims it reads the spec at that commit and posts `split` children with `work_post`, exactly as for
+  any split: they draw from the feature's budget, obey the depth cap, and a child with an unfinished dependency is
+  Blocked ([Splitting and ordering](../work-tracker.md#splitting-and-ordering)). The agent cannot publish and cannot
+  create a feature. A bad split is edited or closed like any other child.
+- A later commit creates a new `split` item only when the person asks for one in the publish call (`resplit: true`).
+  Otherwise a published spec edit changes the page and creates no work, so a typo fix does not make an agent re-read
+  the whole spec.
+- When ingest has a connection to the spec's repo, it fetches the file at the commit, up to 256 KiB, stores it in the
+  artifact cache by content hash, and records the hash as `digest`. The page shows that copy, so it shows exactly the
+  bytes of the commit even if the branch moves or the file is later deleted. A fetch that fails leaves `digest` empty and
+  the page links the commit instead. The fetch is a read of a file, not a model call.
+
+## Updating the spec after a decision
+
+Committing a ruling does not change the spec. The tracker creates one claimable `spec_update` item under the feature,
+carrying the ruling's text, the spec's path and the commit the ruling was made against. An agent drafts a pull request
+that edits the spec, links it with `work_progress`, and completes. A person reviews and merges it, as for any pull
+request. KBL never merges.
+
+When the pull request merges, the existing pull-request tracking marks the item done. The person then publishes the
+merge commit and sets `covers` to the ruling numbers it brings in. A ruling is **covered** once some published commit
+lists it. The light stays short of green while any current ruling is uncovered, so a decision made on Tuesday and
+never written into the spec cannot go unnoticed.
+
+## Upstream
+
+- **Signal to proposal.** Ingest watches the feature's upstream issue (the one named at creation, plus any the owner
+  adds). A marker on a comment becomes a `ruling_proposed` with `source.kind = upstream`. The marker is configured
+  per source. GitHub comments have no labels, so the GitHub marker is a reaction. This is a point the decisions did
+  not settle: the issue says "a `decision` label on a GitHub comment", and that does not exist. Reaction is proposed
+  here, from an account with write access to the repo (ingest checks the permission through the API). A source
+  that does label comments can use a label later.
+- **Frozen text.** The comment body is copied into the proposal at the moment ingest reads it, with its digest. If the
+  comment is edited before a decider looks, ingest adds a `context` entry on the feature saying "source comment changed
+  since proposed", and the proposal still shows the text it was made with. After commit, edits change nothing.
+- **Proposer and author are different people.** The proposal shows the comment's author and the account that added the
+  marker. The ruling's `committer` is always the decider who clicked.
+- **Write back.** After the commit, the tracker queues a write-back and ingest posts one comment on the upstream issue:
+  "Decision committed by X: D4 ...title", with a link to the feature page. It is tied to the ruling number, so a retry
+  or a second ingest worker posts it once. The comment is written under ingest's own login, which ingest already
+  skips when reading, so it does not come back as a proposal. This is a second write to GitHub beside the draft
+  pull request ([Where work comes from](../work-tracker.md#where-work-comes-from-and-its-bounds)), so the credential
+  needs issues: write on the repo. A source with no write permission skips the comment and the ruling stands.
+- **`/decide` later.** A command in an upstream comment from an account KBL maps to a decider could create the
+  proposal and, once the button is proven, the commit. What it needs first: a recorded mapping from an upstream login to
+  a person, made with the person proof the [Sources design](sources.md) already specifies, so a login that was only
+  claimed does not count; a check on every command that the mapping and the `decider` grant both still hold; and the
+  same frozen copy. It is not part of this design.
+
+## The green light
+
+The light is computed from the fold of `work.events` by one function, `feature_light(feature)`, in `kbl-core`. The
+tracker, the dashboard (through the wasm build) and the metrics all call that one function, and nothing else
+decides it. It reads records and counts. It never reads text.
+
+**Green** means all of these hold:
+
+1. The feature is open (no later `feature_closed`).
+2. At least one spec commit is published.
+3. No proposal is open.
+4. No thread entry of kind `question` is unresolved.
+5. Every current ruling is covered by a published spec commit.
+6. No item under the feature is stale, and no `rework` item is open.
+7. Every item under the feature is in the Done stage. Under the existing fold, a fix with a pull request is Done only
+   when the request merged. Items dropped or closed count as done only if they were closed as dropped by a person.
+8. At least one item exists under the feature other than the `split`, `spec_update` and `rework` items.
+
+**Not green** is one of three:
+
+- **Gray:** no spec commit is published (condition 2 fails alone). Nothing can be built yet.
+- **Red:** a person must act. Condition 3, 4, 5 or 6 fails, or any item under the feature is in Needs you.
+- **Amber:** everything that needs a person is clear and work is still open (conditions 7 or 8 fail). Agents have work.
+
+The checks run in that order: gray, then red, then amber, so the page shows the most urgent reason first. The page
+lists every condition with a tick or a cross and the count behind it ("2 open proposals", "1 stale item: gh-1204"),
+so a light is never unexplained, and each number links to its records.
+
+The light does not say the feature is good, only that everything the design asks for is recorded. It can go back from green: a new proposal, a supersede that makes an item stale, or a
+reopened item turns it red or amber. A shipped feature is closed by a person so it stops moving.
+
+## What it maps to in Felix
+
+This needs nothing new in Felix. Following the [Felix mapping](../work-tracker.md#the-felix-mapping) for the rest of
+the tracker:
+
+| Part | Felix |
+|---|---|
+| Every record in the [Records](#records) table | `work.events`, the one place a feature's story is read from. The tracker is still the only writer |
+| The ruling set, the open proposals, the light | A fold of `work.events`, held in the tracker's memory, rebuilt on start. Nothing else is stored |
+| The page's data read model | A key in the items cache, `feature/<id>`, written with `cache_put_if` at the version read. It is a projection: delete it and the fold rebuilds it |
+| The spec copy at a commit | An artifact in the artifacts cache, by content hash. Written once, never changed |
+| Claims | The same ready streams and one consumer group. `split`, `spec_update` and `rework` items are ordinary ready items |
+| The version in a claim | An offset on `work.events`, the same kind of number as a rules version |
+| Committing under a race | The record's own `expected_version` against the fold, plus the tracker being the sole writer: see below |
+| Write-back | A record on `work.events`, then a call by ingest. The comment carries the ruling number as its idempotency tag |
+
+The tracker folds every feature's records together with everything else, so a ruling and the claim that carries it
+are in one order: a claim after a commit always sees the commit, because the claim's reply is built from the fold the
+commit has already entered.
+
+## Failure cases
+
+- **Two deciders race.** Both read version 812 and click commit. The tracker is the single writer, so one append lands
+  first, as offset 813. The second carries `expected_version` 812, which the fold finds is no longer the current
+  version, and refuses with `409` `rulings_moved`, writing nothing. The reply holds the current set so the dashboard
+  can show what changed. The decider reads it and commits again. Without this, two people could commit rulings that
+  contradict each other with neither having seen the other.
+- **Two deciders supersede the same ruling.** The second names a ruling that is no longer current, and the fold
+  refuses it with `409` `not_current`. No ruling is superseded twice.
+- **A supersede chain.** D1 is superseded by D3, which is superseded by D7. Only D7 is in the set. The thread shows the
+  whole chain, D1 and D3 struck through, each linking to the one that replaced it. A supersede can point only at a
+  current ruling, so a chain is always a line, never a tree. A ruling that supersedes nothing starts a new line.
+- **A decision on a closed feature.** Commit, supersede, publish, propose, accept and thread writes on a closed feature
+  are refused with `409` `feature_closed`. Reading still works. Reopening is a record, and everything refused while it
+  was closed stays refused, because nothing was queued. Upstream proposals that ingest finds on a closed feature are
+  dropped and not retried, so reopening does not release a pile of old signals.
+- **Close races a commit.** The log orders them. A commit that lands after the close is refused, a commit that landed
+  first stands and shows in the closed feature.
+- **A proposal that arrives after the feature changed.** Accepting needs the current `expected_version`. A proposal
+  made against an older set is still acceptable, but the decider sees the rulings that landed since.
+- **Accepting an already-handled proposal.** A second accept or a reject after an accept is refused `409`
+  `proposal_closed`, so it cannot mint a second ruling.
+- **An agent loses its claim after proposing.** The proposal stays. It is a record by an agent that did hold the item
+  when it wrote it, and a decider reads it as a suggestion.
+- **Spec fetch fails.** The page links the commit and shows no copy. The light is unaffected, since it reads the
+  commit, not the file.
+- **A deleted upstream comment.** The proposal stays with its frozen text and shows "source removed" if ingest sees
+  it gone. Deleting the source does not retract a ruling.
+- **Team under load or a lost lease.** As for every other route: `503`, nothing written.
+
+## The dashboard
+
+Route: `#/features/<id>`, listed in the sidebar under Features, one row per feature with its light. The page follows
+[Dashboard UX](dashboard-ux.md): the conventions of Linear and GitHub, keys that match the shared key map, a link
+that opens the same view, and `Esc` back to the list.
+
+```text
+ Features / Retention windows                                   [ GREEN | AMBER | RED | GRAY ]
+ owner: ana   spec: docs/design/retention.md @ 7c1e9a4 (published by ana, 2 days ago)
+ ----------------------------------------------------------------------------------------
+ Light                          Decisions (current)               Work under it
+ [x] spec published             D1  Segment-level windows         gh-1201  split        Done
+ [x] no open proposals          D2  No per-key overrides in v1    gh-1204  fix       STALE  rework gh-1210 Ready
+ [ ] no open questions (1)      D4  Windows apply on rollover     gh-1205  fix          Held by w3
+ [ ] decisions in the spec (1)  ~~D3  Retain by byte count~~ -> D4  gh-1206  spec_update  Done
+ [ ] nothing stale (1)          Proposals (1)                     3 of 5 done
+ [ ] work done (3 of 5)         P2  from comment by lee (upstream)
+                                    "Keep windows per stream, not per segment"
+ ----------------------------------------------------------------------------------------
+ Spec  (7c1e9a4)                               Thread
+   # Retention windows                           ana   Do we need per-key overrides?  [question]
+   ...                                              lee   Not for v1.  (reply)
+   [ Open on GitHub ]   [ Publish commit... ]      ana   Committed D2 as 'No per-key overrides in v1'
+                                                  [ write a comment ........................ ] [ Comment ]
+```
+
+What the person sees and what each button does:
+
+| Control | Shown to | Enabled when |
+|---|---|---|
+| **Commit decision** | Everyone who can read the feature | Owner, a decider, admin. For everyone else it stays visible and disabled, with "Only the owner or a decider can commit a decision" as its reason, as GitHub does, so a person learns who to ask |
+| **Supersede** (on a current decision) | Same | Same people. Disabled with the same reason otherwise. Not shown on a superseded decision |
+| **Accept** and **Reject** (on a proposal) | Same | Same people. Reject asks for a reason |
+| **Publish commit...** | Same | Owner, decider. Asks for a 40-character commit or a link to one, and the decisions it covers (ticked by default for every uncovered one) |
+| **Propose a decision** | Reviewer and above | Always, for them. Agents cannot see this page, so it is a person's route |
+| **Close feature** | Owner, admin | While the feature is open. A closed feature shows **Reopen** instead and every committing button is disabled with "This feature is closed" |
+
+**Commit is a two-step button.** Pressing it opens a panel with the title, the text and a preview marked "This text is
+frozen once committed". Pressing **Commit** in the panel appends. There is no undo, so the panel does not offer one;
+the only reversal is to supersede, and the panel says so. If the version moved while the panel was open, the append
+returns `rulings_moved`, the panel keeps what was typed, and it shows the new decisions above it with "Decisions
+changed while you were writing. Review and commit again."
+
+The reasons, counts, "stale" labels and times on the page are fields of records, and the thread shows text as written.
+
+Keys: `G` then `F` opens Features. On the feature page `C` focuses the comment box, `D` opens the commit panel for a
+decider, and `J`/`K` move through the thread. The palette lists "Commit decision", "Publish spec commit" and "Go to
+feature" with their keys, as for other commands. Everything is reachable by keyboard, and a state is never shown by
+colour alone: the light has a word, and a stale item has a label.
+
+Metrics gain a count per team of features by light, and the time a proposal waited for a decider (p50 and p85, never a
+mean), under [Metrics](../work-tracker.md#metrics).
+
+## Threats
+
+Every new route, tool and record kind needs a row in [threat-model.md](../threat-model.md) with the build, and CI
+fails without one. The analysis is here first.
+
+| Route or record | What an attacker controls | What they could steer | Check |
+|---|---|---|---|
+| Commit, supersede, accept, reject, publish, resolve | Feature, text, title, `expected_version`, `supersedes`, `covers` | Make an agent build the wrong thing by committing a ruling, or silently replace one | Person token only. The fold requires the committer to be the owner, a decider on that repo, an admin or org admin, read from the team's role records, never from the body. `committer` is the token's person. An agent or ingest token gets `403`. `expected_version` must equal the version or the call writes nothing |
+| `supersedes` | A ruling number | Supersede a ruling the committer should not touch, or one already superseded | Must name a current ruling of this feature. Anyone who can commit can supersede, and nobody else can. The old text stays on the log |
+| `work_propose_ruling` | `title`, `text` | Plant an instruction in front of a decider, or fill the queue of proposals | Proposals commit nothing. The agent must hold an item under the feature (the fold checks the claim). At most 3 open per agent per feature. Text is 2 KiB and secret shapes are redacted |
+| `ruling_proposed` from ingest | The upstream comment body, the marker | Forge a proposal as if a trusted person said it. Make a decider commit an attacker's text | The tracker accepts this kind only from the ingest token, and only for an issue the feature names. The proposer shown is the account that added the marker, and ingest checks that account has write access on the repo. The decider sees the source and author next to the text. A proposal commits nothing |
+| An edited source comment | The comment body after the proposal | Change what is committed after a decider looked | The proposal and the ruling hold a copy, with its digest. The comment is never read again to build a ruling, and a changed source is flagged on the proposal |
+| `spec_published` | A commit id, `covers` | Make a spec look current when it is not, or cover rulings that were never written in | Person only. The commit must be 40 hex. The tracker does not read the file, so `covers` is a person's statement, and it is shown with who made it. Ingest's stored copy shows the bytes the commit held, so a reviewer can check |
+| Thread entries | Text, `reply_to` | Social pressure, markdown or links that mislead, content hiding a ruling | Text is 4 KiB, redacted, and shown as plain text, not rendered as HTML. Nothing in a thread changes a ruling or the light, except a `question` that holds it red until a decider resolves it |
+| Agent `finding` entries | Text | Hold a feature red with a fake open question | Agents write `finding`, never `question`. Findings do not affect the light |
+| Write-back comment | The ruling title | Post attacker-chosen text under the project's login | The comment is built from the ruling number, the committer's name and the title as committed. A title is at most 120 bytes and redacted, and the comment is posted once per ruling |
+| `item_marked_stale` | Item ids, `why` | Block a feature by marking work stale | Owner or decider only. The items must be in the feature |
+| `rulings_seen` | `version` | Claim to have seen a newer set to hide a stale item | The fold accepts only a version at or below the current one, and only from the agent holding the item. It is the agent's claim, as with any report, and the log shows the offset that was current at the time |
+| The light | None | Read as authority | It is a fold of records and says what each number counts. It never reads text |
+
+Abuses these rows do not fully stop, and the plan accepts:
+
+- A decider can commit a bad ruling. The check is who may, not whether it is right. The record names the committer, and
+  a supersede fixes it.
+- `covers` is trusted. A decider can say a ruling is in the spec when it is not. The copy by hash makes it checkable.
+- A person with `reviewer` can write a long thread. The log grows; the cap is 500 entries per feature.
+- Ingest holds the only credential that writes upstream. A stolen one can post the write-back comment on an issue it can
+  already write to. It cannot commit anything.
+
+Gaps to file with the build are the same as the other person routes: no per-person quota on proposals, and tokens are
+long-lived ([#121](https://github.com/GetFelix/KBL/issues/121)).
+
+## Out of scope
+
+- Storing the spec inside KBL. The spec stays in the repo. The same interface could later point at a document KBL holds,
+  and nothing here prevents it.
+- A model deciding, summarising, merging or ranking anything. The tracker, MCP server and dashboard make no model calls.
+- `/decide` from an upstream account. Designed around, not built.
+- Agents committing, accepting or superseding, ever.
+- Editing a committed ruling. The only change is a supersede.
+- A feature spanning several teams. A feature is one team's. Work in another repo is a prerequisite.
+- Features that group existing roots after the fact. A feature owns its descendants from creation. Adding an existing root
+  needs a move, which the tracker does not do.
+- Voting, quorum or several deciders signing one ruling. One decider commits.
+- Merging the spec pull request or publishing the spec commit automatically. A person does both.
+- Notifications. The page and the queue show what needs a person; pushing to email or chat is separate.
+
+## Implementation issues
+
+To be filed after this page is reviewed. They are in build order and each updates [threat-model.md](../threat-model.md)
+and the docs it touches. S is under 300 changed lines, M up to 800, L more.
+
+1. `core`: the feature records, the fold (ruling set and version, supersede chain, proposals, `expected_version`), golden
+   logs, the new format and `feature_light`. L
+2. Tracker: the person routes for features, thread, rulings and proposals, the permission check, `feature_closed`
+   handling. M
+3. The `decider` grant: `role_granted` with the new role, narrowing by repo, `kbl-tool member` support, and the check on
+   every committing route. M
+4. Claim contract: the feature block in the claim reply, `rulings_version` on `claimed`, `work_rulings`, the
+   `work_extend` reply field and `rulings_seen`. M
+5. Stale work: the stale fold, `item_marked_stale`, the `rework` kind and its creation. M
+6. Publish and split: `spec_published`, the `split` item on first publish and `resplit`, the `spec_update` kind and the
+   `covers` rule. M
+7. Agent proposals: `work_propose_ruling`, the proposal caps, `finding` entries. S
+8. Ingest: spec fetch into the artifact cache, the upstream marker to `ruling_proposed`, the changed-source flag, closed
+   feature drop. M
+9. Write-back: the queued record and ingest's idempotent comment with the issues: write requirement in
+   [Running the ingest worker](../work-tracker.md#running-the-ingest-worker). S
+10. Dashboard: the feature list, the feature page, the commit panel and the button states, keys and palette entries,
+    the wasm light. L
+11. Person MCP tools: `feature_status` and `feature_propose_ruling`. S
+12. Metrics and the threat model rows, the tracker's reload test with features, and `dev/check-features.mjs` that runs
+    two deciders racing, a forged upstream proposal and a closed feature against the dev stack. M
+13. `/decide`: the upstream login mapping, its proof and the command. Not before 1 to 10 are proven. M
