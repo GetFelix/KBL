@@ -197,8 +197,9 @@ export interface SystemFlag {
 
 export interface SystemHealth {
   flags: SystemFlag[];
-  /** Sources the gateway reported a sync for. Zero means sync freshness is not known, not that it is fine. */
+  /** Sources the gateway reported a sync for. Fewer than `total` means freshness is not known for the rest, not that it is fine. */
   reported: number;
+  total: number;
   /** The one quiet line when nothing is flagged, or null when there is nothing to say. */
   quiet: string | null;
 }
@@ -212,10 +213,12 @@ export interface SystemHealth {
 export function systemHealth(src: Sources, workers: readonly WorkerRow[], now: number): SystemHealth {
   const flags: SystemFlag[] = [];
   let reported = 0;
+  let lagChecked = 0;
   for (const s of src.sources) {
     const sync = s.sync;
     if (!sync) continue;
     reported++;
+    if (sync.lag_ms != null) lagChecked++;
     if (sync.last_ms === null) {
       flags.push({ kind: 'never', subject: s.source, to: 'sources', text: `${s.source} has not synced yet` });
       continue;
@@ -227,15 +230,16 @@ export function systemHealth(src: Sources, workers: readonly WorkerRow[], now: n
   }
   for (const x of src.stalled) flags.push({ kind: 'unreadable', subject: x.source, to: 'sources', text: `${x.source} cannot read ${x.repo} (HTTP ${x.status})` });
   for (const w of workers) {
-    if (w.stopped_ms !== null || w.token_expires_ms == null) continue;
+    if (w.stopped_ms !== null || w.finished || w.token_expires_ms == null) continue;
     const left = w.token_expires_ms - now;
     if (left > TOKEN_WINDOW_MS) continue;
     flags.push({ kind: 'token', subject: w.worker, to: 'workers', text: left <= 0 ? `The token of ${w.worker} has expired` : `The token of ${w.worker} expires in ${duration(left)}` });
   }
+  const total = src.sources.length;
   let quiet: string | null = null;
-  if (!flags.length) {
-    if (reported > 0) quiet = 'All sources synced';
-    else if (src.sources.length || src.stalled.length) quiet = 'No source has a problem. The gateway does not report sync times yet.';
+  if (!flags.length && total) {
+    if (total && reported === total) quiet = lagChecked === total ? 'All sources synced' : 'All sources report a sync time. Lag is not reported for every source.';
+    else quiet = `${reported} of ${total} sources report sync times.`;
   }
-  return { flags, reported, quiet };
+  return { flags, reported, total, quiet };
 }

@@ -154,15 +154,25 @@ test('system health flags a stale, a never-synced and a lagging source, a source
   assert.ok(h.flags.every((f) => f.text.length > 0 && !/busy|score|rank/i.test(f.text)));
 });
 
-test('a healthy system is one quiet line, and one with no reported sync does not claim to be synced', () => {
-  const ok: Sources = { sources: [{ source: 'github:a', open: 1, arrived: 0, sync: { last_ms: now - 60_000 } }], stalled: [] };
-  const healthy = systemHealth(ok, [], now);
+test('a healthy system is one quiet line, and one that only partly reports sync does not claim to be synced', () => {
+  const full = (source: string) => ({ source, open: 1, arrived: 0, sync: { last_ms: now - 60_000, lag_ms: 1000 } });
+  const healthy = systemHealth({ sources: [full('github:a')], stalled: [] }, [], now);
   assert.deepEqual([healthy.flags, healthy.quiet], [[], 'All sources synced']);
+  const partial = systemHealth({ sources: [full('github:a'), { source: 'github:b', open: 1, arrived: 0 }], stalled: [] }, [], now);
+  assert.equal(partial.quiet, '1 of 2 sources report sync times.');
   const mute = systemHealth({ sources: [{ source: 'github:a', open: 1, arrived: 0 }], stalled: [] }, [], now);
-  assert.equal(mute.reported, 0);
-  assert.equal(mute.quiet, 'No source has a problem. The gateway does not report sync times yet.');
+  assert.equal(mute.quiet, '0 of 1 sources report sync times.');
+  const nolag = systemHealth({ sources: [{ source: 'github:a', open: 1, arrived: 0, sync: { last_ms: now - 60_000 } }], stalled: [] }, [], now);
+  assert.equal(nolag.quiet, 'All sources report a sync time. Lag is not reported for every source.', 'lag was not checked, so the line does not say synced');
   assert.equal(systemHealth({ sources: [], stalled: [] }, [], now).quiet, null, 'no source at all, nothing to say');
+  assert.equal(systemHealth({ sources: [], stalled: [{ source: 'github:a', repo: 'o/r', status: 404 }] }, [], now).quiet, null);
   // The default interval stands in when a source does not report its own.
   const edge = systemHealth({ sources: [{ source: 'github:a', open: 0, arrived: 0, sync: { last_ms: now - 15 * 60_000 } }, { source: 'github:b', open: 0, arrived: 0, sync: { last_ms: now - 16 * 60_000 } }], stalled: [] }, [], now);
   assert.deepEqual(edge.flags.map((f) => f.subject), ['github:b'], 'exactly three polls is not yet stale');
+});
+
+test('a finished or stopped worker has no token to flag', () => {
+  const w = (worker: string, extra: Partial<WorkerRow>): WorkerRow => ({ worker, supervisor: 's', vendor: null, profile: null, model: null, started_ms: 0, stopped_ms: null, finished: false, alive_ms: null, holds: null, token_expires_ms: now - 1, ...extra });
+  const h = systemHealth({ sources: [], stalled: [] }, [w('live', {}), w('done', { stopped_ms: 5, finished: true }), w('finishing', { finished: true })], now);
+  assert.deepEqual(h.flags.map((f) => f.subject), ['live']);
 });

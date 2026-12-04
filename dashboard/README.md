@@ -18,9 +18,9 @@ and a Sign in button. "Agents now" lists each worker and hand-started holder wit
 of life, with Steer and Stop. Above the strip, a red main and the root blockers that hold the most work back are
 named. A "System" strip beside the red mains flags a source whose last good poll is older than three of its own poll
 intervals, one that has never synced, one running over 5 minutes behind upstream, a repository a source cannot read,
-and an agent token about to expire, each with a link to Sources or Workers; when all is well it is one quiet line.
+and an agent token about to expire, each with a link to Sources or Workers; when all is well it is one quiet line, "All sources synced" only if every source reports its sync and lag.
 The tracker log records when a root arrived, not when a poll last succeeded, so until the gateway reports sync times
-and token expiry the strip shows only the unreadable repositories and says it has no sync times.
+and token expiry the strip shows only the unreadable repositories and says how many sources report sync times.
 Home never ranks people or agents and shows no busy percentage. All work, Needs you and Blocked stay in
 the sidebar; `O` comes back to Home.
 
