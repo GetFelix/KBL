@@ -125,6 +125,7 @@ fn every_record() -> Vec<OrgLogged> {
             OrgRecord::RoleRevoked {
                 team: Some(team("payments")),
                 person: key("bo"),
+                role: None,
             },
         ),
     ]
@@ -172,8 +173,8 @@ fn a_log_holds_hashes_never_tokens() {
 
 #[test]
 fn a_newer_format_is_refused_not_skipped() {
-    let newer = br#"{"v":4,"at_ms":1,"by":"ana","kind":"team_created","team":"web"}"#;
-    assert!(matches!(read(newer), Err(OrgReadError::Newer { v: 4 })));
+    let newer = br#"{"v":5,"at_ms":1,"by":"ana","kind":"team_created","team":"web"}"#;
+    assert!(matches!(read(newer), Err(OrgReadError::Newer { v: 5 })));
     let unknown = br#"{"at_ms":1,"by":"ana","kind":"mystery"}"#;
     assert!(matches!(read(unknown), Err(OrgReadError::Malformed(_))));
     let bad_hash = br#"{"at_ms":1,"by":"ana","kind":"agent_added","team":"web","agent":"w1","token_sha256":"abc"}"#;
@@ -249,4 +250,40 @@ fn format_3_kinds_are_stamped_3_and_round_trip() {
         assert!(line.contains(&format!(r#""kind":"{}""#, logged.record.kind())));
         assert_eq!(read(&logged.encode()).unwrap(), logged);
     }
+}
+
+#[test]
+fn the_decider_grant_is_format_4_and_round_trips() {
+    let records = [
+        OrgRecord::RoleGranted {
+            team: Some(team("web")),
+            person: key("bo"),
+            role: Role::Decider,
+            repos: vec!["github:o/r".into()],
+        },
+        OrgRecord::RoleRevoked {
+            team: Some(team("web")),
+            person: key("bo"),
+            role: Some(Role::Decider),
+        },
+    ];
+    for r in records {
+        let logged = OrgLogged::new(1, key("ana"), r);
+        assert_eq!(logged.v, ORG_FORMAT_V4, "{}", logged.record.kind());
+        let line = String::from_utf8(logged.encode()).unwrap();
+        assert!(line.contains(r#""role":"decider""#));
+        assert_eq!(read(&logged.encode()).unwrap(), logged);
+    }
+    // A member's own role stays format 1, so old readers keep reading it.
+    let viewer = OrgLogged::new(
+        1,
+        key("ana"),
+        OrgRecord::RoleGranted {
+            team: Some(team("web")),
+            person: key("bo"),
+            role: Role::Viewer,
+            repos: vec![],
+        },
+    );
+    assert_eq!(viewer.v, ORG_FORMAT_V1);
 }

@@ -13,6 +13,7 @@ use crate::teams::{OrgSide, Starter};
 
 mod features;
 mod leases;
+mod members;
 mod sources;
 
 /// A tracker with teams on: `default` adopted, `tok-ops` its org admin and

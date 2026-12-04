@@ -39,6 +39,8 @@ pub enum Applied {
 pub enum OrgRefusal {
     UnknownTeam,
     UnknownPerson,
+    /// A decider grant for someone who is not a member of the team.
+    NotMember,
     UnknownAgent,
     NameTaken,
     TokenInUse,
@@ -77,6 +79,7 @@ impl OrgRefusal {
         match self {
             OrgRefusal::UnknownTeam => "unknown_team",
             OrgRefusal::UnknownPerson => "unknown_person",
+            OrgRefusal::NotMember => "not_member",
             OrgRefusal::UnknownAgent => "unknown_agent",
             OrgRefusal::NameTaken => "name_taken",
             OrgRefusal::TokenInUse => "token_in_use",
@@ -135,6 +138,14 @@ pub struct Person {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
     pub role: Role,
+    /// Empty is every source of the team.
+    pub repos: Vec<String>,
+    pub granted_by: Key,
+}
+
+/// A person's decider grant in a team, held beside their member role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeciderGrant {
     /// Empty is every source of the team.
     pub repos: Vec<String>,
     pub granted_by: Key,
@@ -202,6 +213,7 @@ pub struct OrgState {
     people: BTreeMap<Key, Person>,
     org_admins: BTreeSet<Key>,
     members: BTreeMap<(TeamName, Key), Member>,
+    deciders: BTreeMap<(TeamName, Key), DeciderGrant>,
     agents: BTreeMap<(TeamName, Key), Agent>,
     ingest: BTreeMap<(TeamName, Key), TokenHash>,
     sources: BTreeMap<String, TeamName>,
@@ -223,6 +235,7 @@ impl Default for OrgState {
             people: BTreeMap::new(),
             org_admins: BTreeSet::new(),
             members: BTreeMap::new(),
+            deciders: BTreeMap::new(),
             agents: BTreeMap::new(),
             ingest: BTreeMap::new(),
             sources: BTreeMap::new(),
@@ -261,6 +274,12 @@ impl OrgState {
 
     pub fn member(&self, team: &TeamName, person: &Key) -> Option<&Member> {
         self.members.get(&(team.clone(), person.clone()))
+    }
+
+    /// The person's decider grant in `team`, if they are still a member.
+    pub fn decider_in(&self, team: &TeamName, person: &Key) -> Option<&DeciderGrant> {
+        self.member(team, person)?;
+        self.deciders.get(&(team.clone(), person.clone()))
     }
 
     /// The person's role in `team`. An org admin is an admin of every team.
@@ -950,6 +969,19 @@ impl OrgState {
                         })
                     }
                     (Some(_), Role::Admin) if !repos.is_empty() => Err(OrgRefusal::RoleScope),
+                    (Some(team), Role::Decider) => {
+                        self.need_team(team)?;
+                        if self.member(team, person).is_none() {
+                            return Err(OrgRefusal::NotMember);
+                        }
+                        if !self.owns_all(team, repos) {
+                            return Err(OrgRefusal::UnknownSource);
+                        }
+                        match self.deciders.get(&(team.clone(), person.clone())) {
+                            Some(d) if d.repos == *repos => Ok(Unchanged),
+                            _ => Ok(Changed),
+                        }
+                    }
                     (Some(team), role) if *role != Role::OrgAdmin => {
                         self.need_team(team)?;
                         if !self.owns_all(team, repos) {
@@ -971,7 +1003,22 @@ impl OrgState {
                     _ => Err(OrgRefusal::RoleScope),
                 }
             }
-            OrgRecord::RoleRevoked { team: None, person } => {
+            OrgRecord::RoleRevoked {
+                team: Some(team),
+                person,
+                role: Some(Role::Decider),
+            } => {
+                self.need_team(team)?;
+                if self.deciders.contains_key(&(team.clone(), person.clone())) {
+                    Ok(Changed)
+                } else {
+                    Ok(Unchanged)
+                }
+            }
+            OrgRecord::RoleRevoked { role: Some(_), .. } => Err(OrgRefusal::RoleScope),
+            OrgRecord::RoleRevoked {
+                team: None, person, ..
+            } => {
                 if !self.is_org_admin(person) {
                     Ok(Unchanged)
                 } else if self.org_admins.len() == 1 {
@@ -983,6 +1030,7 @@ impl OrgState {
             OrgRecord::RoleRevoked {
                 team: Some(team),
                 person,
+                ..
             } => {
                 self.need_team(team)?;
                 match self.member(team, person) {
@@ -1141,6 +1189,20 @@ impl OrgState {
             OrgRecord::RoleGranted {
                 team: Some(team),
                 person,
+                role: Role::Decider,
+                repos,
+            } => {
+                self.deciders.insert(
+                    (team.clone(), person.clone()),
+                    DeciderGrant {
+                        repos: repos.clone(),
+                        granted_by: by,
+                    },
+                );
+            }
+            OrgRecord::RoleGranted {
+                team: Some(team),
+                person,
                 role,
                 repos,
             } => {
@@ -1153,14 +1215,27 @@ impl OrgState {
                     },
                 );
             }
-            OrgRecord::RoleRevoked { team: None, person } => {
+            OrgRecord::RoleRevoked {
+                team: None, person, ..
+            } => {
                 self.org_admins.remove(person);
             }
             OrgRecord::RoleRevoked {
                 team: Some(team),
                 person,
+                role: Some(_),
             } => {
-                self.members.remove(&(team.clone(), person.clone()));
+                self.deciders.remove(&(team.clone(), person.clone()));
+            }
+            OrgRecord::RoleRevoked {
+                team: Some(team),
+                person,
+                role: None,
+            } => {
+                // Leaving the team ends every grant held in it.
+                let key = (team.clone(), person.clone());
+                self.members.remove(&key);
+                self.deciders.remove(&key);
             }
             OrgRecord::AgentAdded {
                 team,

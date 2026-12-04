@@ -6,7 +6,7 @@
 use kbl_core::artifact::ArtifactId;
 use kbl_core::org::Role;
 use kbl_core::redact::redact_record;
-use kbl_core::work::{DEFAULT_FEATURE_DEPTH, DEFAULT_FEATURE_ITEMS, ThreadKind};
+use kbl_core::work::{DEFAULT_FEATURE_DEPTH, DEFAULT_FEATURE_ITEMS, Target, ThreadKind};
 use kbl_core::work_fold::{Feature, ProposalState, State};
 
 use super::*;
@@ -119,15 +119,42 @@ enum Settled {
 }
 
 /// Whether `person` may commit, supersede, accept or reject a ruling, link the
-/// spec and resolve the thread. Only an org admin for now: the decider grant
-/// replaces this with the feature's owner, a decider on its repo, a team admin
-/// and an org admin.
-pub(crate) fn may_decide(role: Role, _person: &Key, _feature: &Feature) -> bool {
-    role == Role::OrgAdmin
+/// spec and resolve the thread on `feature`. The feature's owner, a team or
+/// org admin, and a decider whose grant covers the feature's repo may.
+/// `decider` is the repos of the person's grant: empty is every repo of the
+/// team, and `None` is no grant. The member role alone adds nothing here.
+pub(crate) fn may_decide(
+    role: Role,
+    person: &Key,
+    feature: &Feature,
+    target: Option<&Target>,
+    decider: Option<&[String]>,
+) -> bool {
+    if role >= Role::Admin || feature.owner == *person {
+        return true;
+    }
+    // Matched as a pair: "github:Org" with repo "x" is not "github" with "Org:x".
+    let covers = |repos: &[String]| {
+        repos.is_empty()
+            || target.is_some_and(|t| {
+                repos.iter().any(|r| {
+                    r.split_once(':')
+                        .is_some_and(|(s, repo)| s == t.source && repo == t.repo)
+                })
+            })
+    };
+    decider.is_some_and(covers)
 }
 
 /// Refuses `act` unless `role` (and ownership, for a close) allows it.
-fn allowed(act: &FeatureAct, role: Role, person: &Key, f: &Feature) -> Result<(), Error> {
+fn allowed(
+    act: &FeatureAct,
+    role: Role,
+    person: &Key,
+    f: &Feature,
+    target: Option<&Target>,
+    decider: Option<&[String]>,
+) -> Result<(), Error> {
     let (ok, why) = match act {
         FeatureAct::Owner { .. } => (role >= Role::Admin, "admin_required"),
         FeatureAct::Thread { .. } | FeatureAct::Propose { .. } => {
@@ -141,7 +168,10 @@ fn allowed(act: &FeatureAct, role: Role, person: &Key, f: &Feature) -> Result<()
         | FeatureAct::Resolve { .. }
         | FeatureAct::Commit { .. }
         | FeatureAct::Accept { .. }
-        | FeatureAct::Reject { .. } => (may_decide(role, person, f), "decider_required"),
+        | FeatureAct::Reject { .. } => (
+            may_decide(role, person, f, target, decider),
+            "decider_required",
+        ),
     };
     if ok {
         Ok(())
@@ -345,12 +375,13 @@ impl<B: Broker> Tracker<B> {
         Ok(answer)
     }
 
-    /// Writes what `person` asks of `feature`, if their role allows it and the
-    /// fold takes every record it writes.
+    /// Writes what `person` asks of `feature`, if their role or decider grant
+    /// allows it and the fold takes every record it writes.
     pub(crate) async fn feature_act(
         &self,
         person: Key,
         role: Role,
+        decider: Option<Vec<String>>,
         feature: &ItemId,
         act: FeatureAct,
     ) -> Result<Value, Error> {
@@ -364,7 +395,12 @@ impl<B: Broker> Tracker<B> {
                 .ok_or_else(|| Error::Refused {
                     why: "not_a_feature".into(),
                 })?;
-            allowed(&act, role, &person, f)?;
+            let target = core
+                .state
+                .items
+                .get(feature)
+                .and_then(|i| i.target.as_ref());
+            allowed(&act, role, &person, f, target, decider.as_deref())?;
             let (mut records, numbers) = records_for(feature, f, act)?;
             // People paste tokens too.
             records.iter_mut().for_each(redact_record);

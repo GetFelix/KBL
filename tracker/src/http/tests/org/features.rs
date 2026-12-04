@@ -179,7 +179,7 @@ async fn an_org_admin_proposes_accepts_and_commits_through_the_routes() {
 }
 
 #[tokio::test]
-async fn only_an_org_admin_commits_and_an_agent_writes_nothing() {
+async fn a_viewer_does_not_commit_and_an_agent_writes_nothing() {
     let o = org_app_with(
         r#"{"agents":{"tok-w1":"w1"},"people":{"tok-ops":"ops","tok-lee":"lee"}}"#,
         Some(r#"{"people":{"tok-ops":"ops"}}"#),
@@ -189,16 +189,7 @@ async fn only_an_org_admin_commits_and_an_agent_writes_nothing() {
     let v = page(&o.app, &f).await["version"].as_u64().unwrap();
     let commit = json!({"feature": f, "title": "D1", "text": "t", "expected_version": v});
     let thread = json!({"feature": f, "kind": "comment", "text": "hi"});
-    // A person of the token file with no grant on the org log is a team admin.
-    let (status, body) = call(
-        &o.app,
-        "/v1/work/features/rulings/commit",
-        Some("tok-lee"),
-        commit.clone(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert_eq!(why(&body), Some("decider_required"));
+    // With an org log, a person of the token file with no role on it has none.
     let (status, body) = call(
         &o.app,
         "/v1/work/features/thread",
@@ -206,8 +197,9 @@ async fn only_an_org_admin_commits_and_an_agent_writes_nothing() {
         thread.clone(),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    // Granted viewer on the org log, the same person may not write on the thread.
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(why(&body), Some("not_a_team_person"));
+    // Granted viewer on the org log, the person may not write on the thread.
     let org = &o.teams.org().unwrap().org;
     let added = OrgRecord::PersonAdded {
         person: Key::new("lee").unwrap(),
@@ -293,6 +285,206 @@ async fn without_an_org_log_a_token_file_person_decides() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+const DECIDING: [&str; 6] = [
+    "/v1/work/features/spec/link",
+    "/v1/work/features/thread/resolve",
+    "/v1/work/features/rulings/commit",
+    "/v1/work/features/rulings/supersede",
+    "/v1/work/features/proposals/accept",
+    "/v1/work/features/proposals/reject",
+];
+
+/// The body each deciding route takes for `f` at ruling-set version `v`.
+fn deciding_body(path: &str, f: &str, v: u64) -> Value {
+    match path {
+        "/v1/work/features/spec/link" => json!({"feature": f, "repo": "o/r", "path": "docs/s.md"}),
+        "/v1/work/features/thread/resolve" => json!({"feature": f, "entry": 1}),
+        "/v1/work/features/rulings/commit" => {
+            json!({"feature": f, "title": "D", "text": "t", "expected_version": v})
+        }
+        "/v1/work/features/rulings/supersede" => {
+            json!({"feature": f, "supersedes": 1, "title": "D", "text": "t", "expected_version": v})
+        }
+        "/v1/work/features/proposals/accept" => {
+            json!({"feature": f, "proposal": 1, "expected_version": v})
+        }
+        _ => json!({"feature": f, "proposal": 1, "reason": "no"}),
+    }
+}
+
+/// An org with `ops` as org admin and four viewers: `lee` decides on
+/// `github:o/r`, `kim` only on `github:o/other`, `pat` has no grant, and
+/// `ann` decides everywhere.
+async fn with_deciders() -> OrgApp {
+    let o = org_app_with(
+        r#"{"agents":{"tok-w1":"w1"},"people":{"tok-ops":"ops","tok-lee":"lee","tok-kim":"kim","tok-pat":"pat","tok-ann":"ann"}}"#,
+        Some(r#"{"people":{"tok-ops":"ops"}}"#),
+    )
+    .await;
+    let org = &o.teams.org().unwrap().org;
+    let ops = || Key::new("ops").unwrap();
+    org.append(ops(), OrgRecord::FormatRaised { to: 4 })
+        .await
+        .unwrap();
+    for source in ["github:o/r", "github:o/other"] {
+        let added = OrgRecord::SourceAdded {
+            team: name("default"),
+            source: source.into(),
+        };
+        org.append(ops(), added).await.unwrap();
+    }
+    let grants = [
+        ("lee", vec!["github:o/r"]),
+        ("kim", vec!["github:o/other"]),
+        ("pat", vec![]),
+        ("ann", vec![]),
+    ];
+    for (who, repos) in grants {
+        let person = Key::new(who).unwrap();
+        let added = OrgRecord::PersonAdded {
+            person: person.clone(),
+            token_sha256: TokenHash::of(&format!("org-{who}")),
+            subject: None,
+        };
+        org.append(ops(), added).await.unwrap();
+        let viewer = OrgRecord::RoleGranted {
+            team: Some(name("default")),
+            person: person.clone(),
+            role: Role::Viewer,
+            repos: Vec::new(),
+        };
+        org.append(ops(), viewer).await.unwrap();
+        if who != "pat" {
+            let decider = OrgRecord::RoleGranted {
+                team: Some(name("default")),
+                person,
+                role: Role::Decider,
+                repos: repos.into_iter().map(String::from).collect(),
+            };
+            org.append(ops(), decider).await.unwrap();
+        }
+    }
+    o
+}
+
+#[tokio::test]
+async fn every_deciding_route_refuses_a_caller_without_a_covering_grant() {
+    let o = with_deciders().await;
+    let f = featured(&o.app).await;
+    for path in DECIDING {
+        let before = page(&o.app, &f).await;
+        let v = before["version"].as_u64().unwrap();
+        let body = deciding_body(path, &f, v);
+        // No grant, a grant on another repo, an agent and no token at all.
+        for token in [Some("tok-pat"), Some("tok-kim"), Some("tok-w1"), None] {
+            let (status, answer) = call(&o.app, path, token, body.clone()).await;
+            assert!(
+                matches!(status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED),
+                "{path} {token:?}: {status} {answer}"
+            );
+            if token == Some("tok-pat") || token == Some("tok-kim") {
+                assert_eq!(why(&answer), Some("decider_required"), "{path} {token:?}");
+            }
+        }
+        assert_eq!(page(&o.app, &f).await, before, "{path} wrote");
+        // A decider on the repo and one on every repo get past the check.
+        for token in ["tok-lee", "tok-ann"] {
+            let (status, answer) = call(&o.app, path, Some(token), body.clone()).await;
+            assert_ne!(status, StatusCode::FORBIDDEN, "{path} {token}: {answer}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_decider_on_the_repo_commits_and_a_revoked_one_does_not() {
+    let o = with_deciders().await;
+    let f = featured(&o.app).await;
+    let v = page(&o.app, &f).await["version"].as_u64().unwrap();
+    let commit = deciding_body("/v1/work/features/rulings/commit", &f, v);
+    let path = "/v1/work/features/rulings/commit";
+    let (status, body) = call(&o.app, path, Some("tok-kim"), commit.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(page(&o.app, &f).await["version"].as_u64().unwrap(), v);
+    let (status, body) = call(&o.app, path, Some("tok-lee"), commit.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let now = page(&o.app, &f).await["version"].as_u64().unwrap();
+    let revoke = OrgRecord::RoleRevoked {
+        team: Some(name("default")),
+        person: Key::new("lee").unwrap(),
+        role: Some(Role::Decider),
+    };
+    let org = &o.teams.org().unwrap().org;
+    org.append(Key::new("ops").unwrap(), revoke).await.unwrap();
+    let again = deciding_body(path, &f, now);
+    let (status, body) = call(&o.app, path, Some("tok-lee"), again).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(why(&body), Some("decider_required"));
+}
+
+#[tokio::test]
+async fn the_owner_decides_on_their_own_feature_and_only_there() {
+    let o = with_deciders().await;
+    let theirs = featured(&o.app).await;
+    let (status, body) = call(
+        &o.app,
+        "/v1/work/features",
+        Some("tok-ops"),
+        json!({"title": "Pat's", "repo": "o/r", "owner": "pat"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mine = body["item"].as_str().unwrap().to_owned();
+    let path = "/v1/work/features/rulings/commit";
+    for (f, want) in [(&mine, StatusCode::OK), (&theirs, StatusCode::FORBIDDEN)] {
+        let v = page(&o.app, f).await["version"].as_u64().unwrap();
+        let (status, body) = call(&o.app, path, Some("tok-pat"), deciding_body(path, f, v)).await;
+        assert_eq!(status, want, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_person_whose_role_was_revoked_is_refused_on_every_feature_route() {
+    let o = with_deciders().await;
+    let f = featured(&o.app).await;
+    let org = &o.teams.org().unwrap().org;
+    let revoke = OrgRecord::RoleRevoked {
+        team: Some(name("default")),
+        person: Key::new("lee").unwrap(),
+        role: None,
+    };
+    org.append(Key::new("ops").unwrap(), revoke).await.unwrap();
+    let before = page(&o.app, &f).await;
+    let v = before["version"].as_u64().unwrap();
+    let mut routes: Vec<(&str, Value)> = DECIDING
+        .iter()
+        .map(|p| (*p, deciding_body(p, &f, v)))
+        .collect();
+    routes.extend([
+        (
+            "/v1/work/features/owner",
+            json!({"feature": f, "owner": "lee"}),
+        ),
+        (
+            "/v1/work/features/close",
+            json!({"feature": f, "reason": "r"}),
+        ),
+        (
+            "/v1/work/features/reopen",
+            json!({"feature": f, "reason": "r"}),
+        ),
+        (
+            "/v1/work/features/thread",
+            json!({"feature": f, "kind": "comment", "text": "t"}),
+        ),
+    ]);
+    for (path, body) in routes {
+        let (status, answer) = call(&o.app, path, Some("tok-lee"), body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {answer}");
+        assert_eq!(why(&answer), Some("not_a_team_person"), "{path}");
+    }
+    assert_eq!(page(&o.app, &f).await, before);
 }
 
 #[tokio::test]

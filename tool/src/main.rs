@@ -8,6 +8,7 @@ mod agents;
 mod backup;
 mod experiment;
 mod felix;
+mod members;
 mod prices;
 mod run;
 mod source;
@@ -88,6 +89,9 @@ enum Command {
     /// Add, list and revoke a team's agents on the tracker.
     #[command(subcommand)]
     Agent(agents::AgentCommand),
+    /// Grant or revoke a team member's decider role on the tracker.
+    #[command(subcommand)]
+    Member(members::MemberCommand),
     /// Set up an upstream source for the ingest worker.
     #[command(subcommand)]
     Source(source::SourceCommand),
@@ -207,6 +211,7 @@ async fn serve() -> Result<()> {
         Command::Team(TeamCommand::Create(args)) => teams::team_create(target, args).await,
         Command::Prices(PricesCommand::Import(args)) => prices::import(target, args).await,
         Command::Agent(command) => agents::run(&target.namespace, command).await,
+        Command::Member(command) => members::run(&target.namespace, command).await,
         Command::Source(command) => source::run(command),
     }
 }

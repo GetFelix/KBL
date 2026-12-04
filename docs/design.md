@@ -300,7 +300,7 @@ The rules that hold today still hold:
 | Team | A group of people and agents with its own queue. One team is one Felix namespace, and its name is the namespace's name | A `team_created` record on `org.events`. The team's work is in its namespace's `work.events` |
 | Person | Someone who signs in. A person is org-wide and can belong to several teams | `person_added` on `org.events`, with the hash of their tracker token and, optionally, their OIDC subject |
 | Member | A person in one team, with one role there | `role_granted` on `org.events`, naming the team, the person, the role and who granted it |
-| Role | What a member may do in the team: `viewer`, `reviewer`, `triager` or `admin` ([#120](https://github.com/GetFelix/KBL/issues/120)). `org_admin` is the one role outside any team | On `role_granted` |
+| Role | What a member may do in the team: `viewer`, `reviewer`, `triager` or `admin` ([#120](https://github.com/GetFelix/KBL/issues/120)). `org_admin` is the one role outside any team. `decider` is a second grant held beside the role, for the [feature spaces](design/feature-spaces.md#who-may-do-what) | On `role_granted` |
 | Agent | A name and a token, bound to exactly one team ([#181](https://github.com/GetFelix/KBL/issues/181)) | `agent_added` on `org.events`, with the token's hash and the person who added it |
 | Source | An upstream repo or project (`github:GetFelix/felix`) owned by exactly one team | `source_added` on `org.events` |
 | Ingest worker | A token bound to one team, for that team's sources | `ingest_added` on `org.events` |
@@ -429,6 +429,8 @@ and grants, using the caller's Felix sign-in (`KBL_ID_TOKEN`).
 | `kbl-tool member add <person> --team <team> --role <role> [--subject <oidc sub>]` | The team's admins, and org admins | `POST /v1/teams/{team}/members`. A new person gets `person_added` and a tracker token, printed once. Then `role_granted`. With `--subject`, it also assigns the person the team's viewer role in Felix for the dashboard |
 | `kbl-tool agent add <name> --team <team>` | The team's triagers and admins (org admins until roles exist). Built | `POST /v1/teams/{team}/agents`. Writes `agent_added` and prints the token once. The token works on the next call |
 | `kbl-tool agent revoke <name> --team <team>` | The person who added it, and team admins (org admins until roles exist). Built | `agent_revoked`. Every hold of that agent in the team is released with the reason `revoked`, as a lapsed claim is |
+| `kbl-tool member add <person> --team <team> --role decider [--repo <source>]...` | The team's admins, and org admins | Built for the decider grant only. `POST /v1/teams/{team}/members` writes `role_granted` with role `decider` for a member, covering the sources named or every source of the team. Needs org format 4 |
+| `kbl-tool member remove <person> --team <team> --role decider` | The team's admins, and org admins | Built. `DELETE /v1/teams/{team}/members/{person}/decider` writes `role_revoked` with role `decider`; the member stays |
 | `kbl-tool member remove <person> --team <team>` | Team admins, org admins | `role_revoked`, then removes the Felix assignment, which ends the person's open dashboard streams (revocation, security.md in Felix) |
 | `kbl-tool source add <source> --team <team>` | Team admins | `source_added`. Refused when another team owns the source |
 | `kbl-tool ingest add <name> --team <team>` | Team admins | `ingest_added`, prints the token once |

@@ -209,6 +209,7 @@ fn the_last_admin_of_a_team_stays() {
     let revoke = OrgRecord::RoleRevoked {
         team: Some(team("payments")),
         person: key("ana"),
+        role: None,
     };
     assert_eq!(run(&mut s, revoke.clone()), Err(OrgRefusal::LastAdmin));
     assert_eq!(
@@ -232,6 +233,7 @@ fn the_last_org_admin_stays_and_revoking_a_non_member_is_a_no_op() {
     let revoke = |p: &str| OrgRecord::RoleRevoked {
         team: None,
         person: key(p),
+        role: None,
     };
     run(&mut s, org("ana")).unwrap();
     assert_eq!(run(&mut s, revoke("ana")), Err(OrgRefusal::LastOrgAdmin));
@@ -241,6 +243,7 @@ fn the_last_org_admin_stays_and_revoking_a_non_member_is_a_no_op() {
     let none = OrgRecord::RoleRevoked {
         team: Some(team("web")),
         person: key("bo"),
+        role: None,
     };
     assert_eq!(run(&mut s, none), Ok(Applied::Unchanged));
 }
@@ -613,4 +616,133 @@ fn a_connection_names_its_sources_own_vendor() {
     assert_eq!(s.check(&log(jira)), Err(OrgRefusal::UnknownSource));
     s.apply(&log(connection("a", "gh", "g1", &["github:o/one"])))
         .unwrap();
+}
+
+fn decider(t: &str, p: &str, repos: &[&str]) -> OrgRecord {
+    OrgRecord::RoleGranted {
+        team: Some(team(t)),
+        person: key(p),
+        role: Role::Decider,
+        repos: repos.iter().map(|r| r.to_string()).collect(),
+    }
+}
+
+fn decider_revoked(t: &str, p: &str) -> OrgRecord {
+    OrgRecord::RoleRevoked {
+        team: Some(team(t)),
+        person: key(p),
+        role: Some(Role::Decider),
+    }
+}
+
+fn raise_to_4(s: &mut OrgState) {
+    s.apply(&log(OrgRecord::FormatRaised { to: 4 })).unwrap();
+}
+
+fn run4(state: &mut OrgState, r: OrgRecord) -> Result<Applied, OrgRefusal> {
+    run(state, r)
+}
+
+#[test]
+fn a_decider_grant_waits_for_format_4() {
+    let mut s = base();
+    run(&mut s, grant_role("payments", "bo", Role::Viewer)).unwrap();
+    assert_eq!(
+        run4(&mut s, decider("payments", "bo", &[])),
+        Err(OrgRefusal::Format)
+    );
+    raise_to_4(&mut s);
+    assert_eq!(
+        run4(&mut s, decider("payments", "bo", &[])),
+        Ok(Applied::Changed)
+    );
+}
+
+#[test]
+fn a_decider_is_held_beside_the_member_role_and_narrows_by_repo() {
+    let mut s = base();
+    raise_to_4(&mut s);
+    run(&mut s, grant_role("payments", "bo", Role::Viewer)).unwrap();
+    run(
+        &mut s,
+        OrgRecord::SourceAdded {
+            team: team("payments"),
+            source: "github:a/b".into(),
+        },
+    )
+    .unwrap();
+    let p = team("payments");
+    assert!(s.decider_in(&p, &key("bo")).is_none());
+    run4(&mut s, decider("payments", "bo", &["github:a/b"])).unwrap();
+    let held = s.decider_in(&p, &key("bo")).unwrap();
+    assert_eq!(held.repos, vec!["github:a/b".to_string()]);
+    assert_eq!(held.granted_by, key("ana"));
+    // Still a viewer: the grant adds nothing else.
+    assert_eq!(s.role_in(&p, &key("bo")), Some(Role::Viewer));
+    assert_eq!(
+        run4(&mut s, decider("payments", "bo", &["github:a/b"])),
+        Ok(Applied::Unchanged)
+    );
+    // A new member role keeps the grant.
+    run(&mut s, grant_role("payments", "bo", Role::Triager)).unwrap();
+    assert!(s.decider_in(&p, &key("bo")).is_some());
+    run4(&mut s, decider("payments", "bo", &[])).unwrap();
+    assert!(s.decider_in(&p, &key("bo")).unwrap().repos.is_empty());
+}
+
+#[test]
+fn a_decider_grant_needs_a_member_and_sources_the_team_owns() {
+    let mut s = base();
+    raise_to_4(&mut s);
+    assert_eq!(
+        run4(&mut s, decider("payments", "bo", &[])),
+        Err(OrgRefusal::NotMember)
+    );
+    run(&mut s, grant_role("payments", "bo", Role::Viewer)).unwrap();
+    assert_eq!(
+        run4(&mut s, decider("payments", "bo", &["github:x/y"])),
+        Err(OrgRefusal::UnknownSource)
+    );
+    let org_wide = OrgRecord::RoleGranted {
+        team: None,
+        person: key("bo"),
+        role: Role::Decider,
+        repos: vec![],
+    };
+    assert_eq!(run4(&mut s, org_wide), Err(OrgRefusal::RoleScope));
+}
+
+#[test]
+fn revoking_the_decider_keeps_the_member_and_leaving_ends_the_grant() {
+    let mut s = base();
+    raise_to_4(&mut s);
+    let p = team("payments");
+    run(&mut s, grant_role("payments", "bo", Role::Reviewer)).unwrap();
+    run4(&mut s, decider("payments", "bo", &[])).unwrap();
+    assert_eq!(
+        run4(&mut s, decider_revoked("payments", "bo")),
+        Ok(Applied::Changed)
+    );
+    assert!(s.decider_in(&p, &key("bo")).is_none());
+    assert_eq!(s.role_in(&p, &key("bo")), Some(Role::Reviewer));
+    assert_eq!(
+        run4(&mut s, decider_revoked("payments", "bo")),
+        Ok(Applied::Unchanged)
+    );
+    run4(&mut s, decider("payments", "bo", &[])).unwrap();
+    let leave = OrgRecord::RoleRevoked {
+        team: Some(p.clone()),
+        person: key("bo"),
+        role: None,
+    };
+    run(&mut s, leave).unwrap();
+    // Joining again does not bring the old grant back.
+    run(&mut s, grant_role("payments", "bo", Role::Reviewer)).unwrap();
+    assert!(s.decider_in(&p, &key("bo")).is_none());
+    let other = OrgRecord::RoleRevoked {
+        team: Some(p),
+        person: key("bo"),
+        role: Some(Role::Admin),
+    };
+    assert_eq!(run4(&mut s, other), Err(OrgRefusal::RoleScope));
 }

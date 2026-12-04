@@ -197,6 +197,13 @@ impl<B: Broker> Org<B> {
         view.state.role_in(team, person)
     }
 
+    /// The repos of `person`'s decider grant in `team`, empty for every repo,
+    /// or `None` without a grant.
+    pub(crate) fn decider_in(&self, team: &TeamName, person: &Key) -> Option<Vec<String>> {
+        let view = self.view.read().expect("org view lock");
+        view.state.decider_in(team, person).map(|d| d.repos.clone())
+    }
+
     /// The token hash of `agent` in `team` while it is not revoked. Refused
     /// while the lease does not back the fold, so silence is never read as gone.
     pub(crate) fn agent_token(

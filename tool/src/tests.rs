@@ -100,6 +100,75 @@ fn agent_commands_parse_and_the_team_defaults_to_the_namespace() {
 }
 
 #[test]
+fn member_commands_name_the_decider_role_and_its_repos() {
+    let cli = Cli::try_parse_from([
+        "kbl-tool",
+        "member",
+        "add",
+        "bo",
+        "--team",
+        "payments",
+        "--role",
+        "decider",
+        "--repo",
+        "github:o/a",
+        "--repo",
+        "github:o/b",
+        "--tracker-token",
+        "t",
+    ])
+    .unwrap();
+    let Command::Member(members::MemberCommand::Add(args)) = cli.command else {
+        panic!("not an add");
+    };
+    let body = members::add_body(&args);
+    assert_eq!(
+        body,
+        serde_json::json!({"person": "bo", "role": "decider", "repos": ["github:o/a", "github:o/b"]})
+    );
+    let said = members::added_line(&args, &serde_json::json!({"changed": true}));
+    assert_eq!(said, "bo is a decider on github:o/a, github:o/b");
+    let all = Cli::try_parse_from([
+        "kbl-tool",
+        "member",
+        "add",
+        "bo",
+        "--role",
+        "decider",
+        "--tracker-token",
+        "t",
+    ])
+    .unwrap();
+    let Command::Member(members::MemberCommand::Add(all)) = all.command else {
+        panic!("not an add");
+    };
+    assert_eq!(members::add_body(&all)["repos"], serde_json::json!([]));
+    let rm = [
+        "kbl-tool",
+        "member",
+        "remove",
+        "bo",
+        "--role",
+        "decider",
+        "--tracker-token",
+        "t",
+    ];
+    assert!(Cli::try_parse_from(rm).is_ok());
+    // Only the decider role is written here, so a ladder role is refused up front.
+    let other = [
+        "kbl-tool",
+        "member",
+        "add",
+        "bo",
+        "--role",
+        "admin",
+        "--tracker-token",
+        "t",
+    ];
+    assert!(Cli::try_parse_from(other).is_err());
+}
+
+#[test]
 fn agent_list_shows_holds_and_revoked_agents() {
     let body = serde_json::json!({ "agents": [
         { "agent": "w1", "revoked": false, "holds": ["a1"] },

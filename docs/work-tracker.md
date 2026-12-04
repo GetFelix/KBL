@@ -574,9 +574,15 @@ the team's token file with no grant is `org_admin` when the tracker runs without
 | `POST /v1/work/features/proposals/reject` `{feature, proposal, reason}` | `proposal_rejected` | A decider |
 | `POST /v1/work/features/close`, `.../reopen` `{feature, reason}` | `feature_closed`, `feature_reopened` | The owner, or team admin and above |
 
-A decider is an org admin for now, which includes every person of the token file when there is no org log. The [decider grant](design/feature-spaces.md#who-may-do-what) adds the feature's
-owner, a person granted `decider` on the repo, and team admins. An agent's or ingest's token gets `403` on every call
-here.
+A decider is the feature's owner, a team admin or org admin, or a person granted `decider` for the feature's repo
+(`source:repo`, such as `github:GetFelix/felix`). A grant with no repos covers every source of the team. The member
+role alone adds nothing: a viewer who is a decider still cannot answer a question. A caller who may not decide gets
+`403` with `why: decider_required` and nothing is written. An agent's or ingest's token gets `403` on every call here.
+Without an org log, every person of the token file is an org admin.
+
+The grant is a `role_granted` record with role `decider` on `org.events`, at org format 4 (an org admin raises it with
+`format_raised`). It sits beside the member's role and a later role for the person leaves it alone. Leaving the team
+ends it.
 
 `expected_version` is the `version` the person read. If a ruling landed since, the commit or accept is `409`
 `rulings_moved`, writes nothing, and the answer carries the set as it is now in `version`, `rulings` and `current`.
@@ -1431,6 +1437,8 @@ with the record's offset.
 | `POST /v1/org/teams` `{team, display_name?}` | `org_admin` | `team_created`. The tracker then creates the team's streams and group if they are missing, takes its lease and serves it. Answers `{team, created, offset, serving}`; a team already on the log answers `created: false`. Built |
 | `POST /v1/teams/{team}/members` `{person, role, repos?, subject?}` | Team `admin` | `person_added` for a new person, with a new token answered once; then `role_granted`. `repos` narrows the role to some of the team's repos |
 | `DELETE /v1/teams/{team}/members/{person}` | Team `admin` | `role_revoked` |
+| `POST /v1/teams/{team}/members` `{person, role: "decider", repos?}` | Team `admin`, `org_admin`. Built for `decider` only | `role_granted` with role `decider` for a person who is already a member, with `repos` as sources the team owns. Answers `{changed, offset}`. `409` with `why: format` until the org is at format 4, `not_member`, `unknown_person` or `unknown_source` as the log refuses. Any other `role` is `400` `role_not_supported` for now |
+| `DELETE /v1/teams/{team}/members/{person}/decider` | Team `admin`, `org_admin`. Built | `role_revoked` with role `decider`. The member keeps their role. Answers `{changed, offset}` |
 | `POST /v1/teams/{team}/agents` `{agent}` | `org_admin` today; team `triager` once roles exist | `agent_added`, with a new token answered once: `{team, agent, token, offset}`. Built |
 | `GET /v1/teams/{team}/agents` | `org_admin` today; team `viewer` once roles exist | Nothing. Names, who added each, whether each is revoked, and what each holds. Token-file agents are listed with `token_file: true`; one whose name was revoked while minted carries `revoked_minted: true` instead of a second row. Built |
 | `DELETE /v1/teams/{team}/agents/{agent}` | `org_admin` today; whoever added it, or team `admin`, once roles exist | `agent_revoked`, then a `released` with the reason `revoked` on the team's log for each hold. Answers `{revoked, released, offset}`. Built |
