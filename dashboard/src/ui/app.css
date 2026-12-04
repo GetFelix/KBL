@@ -618,7 +618,10 @@ button.home-more { background: none; border: 0; padding: 0; font: inherit; font-
 .age-dot[data-tone='p85'] { fill: var(--danger); }
 .age-dot .age-none { fill: none; stroke: var(--muted); stroke-width: 1.5; }
 .age-dot[data-tone='none'] { stroke: none; }
-.age-dot:hover, .age-dot:focus-visible { stroke: var(--text); stroke-width: 2; outline: none; }
+.age-dot:hover, .age-dot:focus-visible { stroke: var(--text); stroke-width: 2; }
+/* The ring is on the link, which is what the keyboard check measures; the heavier stroke on the dot backs it up where a browser skips outlines on SVG children. */
+.age-dot:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.age-dot:focus-visible > :not(title) { stroke: var(--focus); stroke-width: 3; }
 .age-key { margin: var(--space-2) 0 0; display: flex; flex-wrap: wrap; gap: var(--space-3); }
 pattern[data-stage='in_review'] { --band: var(--ok); }
 pattern[data-stage='held'] { --band: var(--accent-ink); }
