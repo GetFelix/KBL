@@ -573,6 +573,26 @@ impl Broker for Fake {
         Ok(ConditionalWrite::Written { offset })
     }
 
+    /// Like Felix on a `Quorum` stream: the records land in order, and a
+    /// publish that fails partway leaves the ones before it (see
+    /// `fail_publishes_to_after`).
+    async fn publish_all_if(
+        &self,
+        stream: &str,
+        payloads: Vec<Vec<u8>>,
+        expected: u64,
+    ) -> anyhow::Result<ConditionalWrite> {
+        let mut payloads = payloads.into_iter();
+        let first = payloads.next().expect("a batch holds a record");
+        let written = self.publish_if(stream, first, expected).await?;
+        if matches!(written, ConditionalWrite::Written { .. }) {
+            for p in payloads {
+                self.publish_now(stream, p)?;
+            }
+        }
+        Ok(written)
+    }
+
     async fn read_from(&self, stream: &str, from: u64) -> anyhow::Result<Vec<(u64, Vec<u8>)>> {
         let gated = std::mem::take(&mut self.net.lock().unwrap().gate_read);
         if gated {
@@ -2711,6 +2731,7 @@ async fn rules_read_answers_only_the_holder_and_matches_the_claim() {
 mod assignee;
 mod blocks;
 mod facets;
+mod features;
 mod fix_check;
 mod fix_main;
 mod fresh_log;

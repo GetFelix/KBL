@@ -1,0 +1,588 @@
+//! A person's writes to a feature space and the read of its page
+//! (docs/design/feature-spaces.md#routes). Each write is built under the core
+//! lock, so the thread entry, proposal and ruling numbers it carries are the
+//! fold's next ones, and who may act is checked against the feature as folded.
+
+use kbl_core::artifact::ArtifactId;
+use kbl_core::org::Role;
+use kbl_core::redact::redact_record;
+use kbl_core::work::{DEFAULT_FEATURE_DEPTH, DEFAULT_FEATURE_ITEMS, ThreadKind};
+use kbl_core::work_fold::{Feature, ProposalState};
+
+use super::*;
+
+/// The most items and the deepest tree a feature's creator may give it.
+pub(crate) const MAX_FEATURE_ITEMS: u32 = 200;
+pub(crate) const MAX_FEATURE_DEPTH: u8 = 6;
+
+/// A feature a person creates.
+pub(crate) struct NewFeature {
+    pub(crate) title: String,
+    pub(crate) source: String,
+    pub(crate) repo: String,
+    pub(crate) owner: Key,
+    pub(crate) upstream: Option<String>,
+    pub(crate) items: Option<u32>,
+    pub(crate) max_depth: Option<u8>,
+}
+
+/// What a person asks of a feature that exists.
+pub(crate) enum FeatureAct {
+    Owner {
+        owner: Key,
+    },
+    LinkSpec {
+        repo: String,
+        path: String,
+    },
+    Thread {
+        kind: ThreadKind,
+        text: String,
+        reply_to: Option<u32>,
+    },
+    Resolve {
+        entry: u32,
+    },
+    Commit {
+        title: String,
+        text: String,
+        expected_version: u64,
+        supersedes: Option<u32>,
+        from_proposal: Option<u32>,
+    },
+    Propose {
+        title: String,
+        text: String,
+    },
+    Accept {
+        proposal: u32,
+        expected_version: u64,
+        text: Option<String>,
+    },
+    Reject {
+        proposal: u32,
+        reason: String,
+    },
+    Close {
+        reason: String,
+    },
+    Reopen {
+        reason: String,
+    },
+}
+
+/// An accept whose reply was lost. Its `proposal_accepted` may be on the log
+/// without the ruling after it, which would hold the feature's next ruling
+/// number for good. The tracker writes the ruling once it sees that record at
+/// `at`, the offset the accept was conditional on, and forgets the entry once
+/// the log shows anything else there.
+#[derive(Clone)]
+pub(super) struct Unfinished {
+    feature: ItemId,
+    proposal: u32,
+    at: u64,
+    /// The `proposal_accepted` as it was sent.
+    accepted: Vec<u8>,
+    ruling: WorkLogged,
+}
+
+/// What became of a parked accept.
+enum Settled {
+    /// The ruling landed, or the entry no longer applies.
+    Gone,
+    /// Not known yet: the log was not readable, or the write may still land.
+    Kept,
+}
+
+/// Whether `person` may commit, supersede, accept or reject a ruling, link the
+/// spec and resolve the thread. Only an org admin for now: the decider grant
+/// replaces this with the feature's owner, a decider on its repo, a team admin
+/// and an org admin.
+pub(crate) fn may_decide(role: Role, _person: &Key, _feature: &Feature) -> bool {
+    role == Role::OrgAdmin
+}
+
+/// Refuses `act` unless `role` (and ownership, for a close) allows it.
+fn allowed(act: &FeatureAct, role: Role, person: &Key, f: &Feature) -> Result<(), Error> {
+    let (ok, why) = match act {
+        FeatureAct::Owner { .. } => (role >= Role::Admin, "admin_required"),
+        FeatureAct::Thread { .. } | FeatureAct::Propose { .. } => {
+            (role >= Role::Reviewer, "reviewer_required")
+        }
+        FeatureAct::Close { .. } | FeatureAct::Reopen { .. } => (
+            role >= Role::Admin || f.owner == *person,
+            "owner_or_admin_required",
+        ),
+        FeatureAct::LinkSpec { .. }
+        | FeatureAct::Resolve { .. }
+        | FeatureAct::Commit { .. }
+        | FeatureAct::Accept { .. }
+        | FeatureAct::Reject { .. } => (may_decide(role, person, f), "decider_required"),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Forbidden { why: why.into() })
+    }
+}
+
+/// The number after `len` entries, as the fold counts them.
+fn next(len: usize) -> u32 {
+    u32::try_from(len).map_or(u32::MAX, |n| n.saturating_add(1))
+}
+
+/// The records `act` writes on feature `item`, and the numbers to answer with.
+fn records_for(
+    item: &ItemId,
+    f: &Feature,
+    act: FeatureAct,
+) -> Result<(Vec<WorkRecord>, Value), Error> {
+    let item = item.clone();
+    let ruling = next(f.rulings.len());
+    Ok(match act {
+        FeatureAct::Owner { owner } => {
+            (vec![WorkRecord::FeatureOwnerSet { item, owner }], json!({}))
+        }
+        FeatureAct::LinkSpec { repo, path } => {
+            (vec![WorkRecord::SpecLinked { item, repo, path }], json!({}))
+        }
+        FeatureAct::Thread {
+            kind,
+            text,
+            reply_to,
+        } => {
+            let n = next(f.thread.len());
+            let rec = WorkRecord::ThreadEntry {
+                item,
+                n,
+                entry_kind: kind,
+                text,
+                reply_to,
+            };
+            (vec![rec], json!({ "n": n }))
+        }
+        FeatureAct::Resolve { entry } => {
+            (vec![WorkRecord::ThreadResolved { item, entry }], json!({}))
+        }
+        FeatureAct::Commit {
+            title,
+            text,
+            expected_version,
+            supersedes,
+            from_proposal,
+        } => {
+            let rec = WorkRecord::RulingCommitted {
+                item,
+                n: ruling,
+                title,
+                text,
+                supersedes,
+                from_proposal,
+                expected_version,
+            };
+            (vec![rec], json!({ "ruling": ruling }))
+        }
+        FeatureAct::Propose { title, text } => {
+            let p = next(f.proposals.len());
+            (
+                vec![WorkRecord::RulingProposed {
+                    item,
+                    p,
+                    title,
+                    text,
+                }],
+                json!({ "proposal": p }),
+            )
+        }
+        FeatureAct::Accept {
+            proposal,
+            expected_version,
+            text,
+        } => {
+            let prop = f.proposal(proposal).ok_or_else(|| Error::Refused {
+                why: "unknown_entry".into(),
+            })?;
+            let accepted = WorkRecord::ProposalAccepted {
+                item: item.clone(),
+                p: proposal,
+                ruling,
+            };
+            // The decider may commit an edited text; the proposal keeps its own.
+            let committed = WorkRecord::RulingCommitted {
+                item,
+                n: ruling,
+                title: prop.title.clone(),
+                text: text.unwrap_or_else(|| prop.text.clone()),
+                supersedes: None,
+                from_proposal: Some(proposal),
+                expected_version,
+            };
+            (
+                vec![accepted, committed],
+                json!({ "proposal": proposal, "ruling": ruling }),
+            )
+        }
+        FeatureAct::Reject { proposal, reason } => (
+            vec![WorkRecord::ProposalRejected {
+                item,
+                p: proposal,
+                reason,
+            }],
+            json!({ "proposal": proposal }),
+        ),
+        FeatureAct::Close { reason } => {
+            (vec![WorkRecord::FeatureClosed { item, reason }], json!({}))
+        }
+        FeatureAct::Reopen { reason } => (
+            vec![WorkRecord::FeatureReopened { item, reason }],
+            json!({}),
+        ),
+    })
+}
+
+/// A new feature's id: the person, the time and the title, hashed.
+fn feature_id(person: &Key, title: &str) -> ItemId {
+    let hash = ArtifactId::of(format!("feature\n{person}\n{}\n{title}", now_ms()).as_bytes());
+    ItemId::new(format!("f{}", &hash.as_str()[2..22])).expect("hash characters are valid")
+}
+
+impl<B: Broker> Tracker<B> {
+    /// Creates a feature owned by `new.owner`, for a triager or above.
+    pub(crate) async fn feature_create(
+        &self,
+        person: Key,
+        role: Role,
+        new: NewFeature,
+    ) -> Result<Value, Error> {
+        if role < Role::Triager {
+            return Err(Error::Forbidden {
+                why: "triager_required".into(),
+            });
+        }
+        let items = new.items.unwrap_or(DEFAULT_FEATURE_ITEMS);
+        let max_depth = new.max_depth.unwrap_or(DEFAULT_FEATURE_DEPTH);
+        if items > MAX_FEATURE_ITEMS || max_depth > MAX_FEATURE_DEPTH {
+            return Err(Error::Invalid(format!(
+                "a feature takes at most {MAX_FEATURE_ITEMS} items and depth {MAX_FEATURE_DEPTH}"
+            )));
+        }
+        let item = feature_id(&person, &new.title);
+        let mut record = WorkRecord::FeatureCreated {
+            item: item.clone(),
+            title: new.title,
+            owner: new.owner,
+            source: new.source,
+            repo: new.repo,
+            upstream: new.upstream,
+            items,
+            max_depth,
+        };
+        redact_record(&mut record);
+        let mut answer = self.person_record(person, record).await?;
+        answer["item"] = json!(item);
+        Ok(answer)
+    }
+
+    /// Writes what `person` asks of `feature`, if their role allows it and the
+    /// fold takes every record it writes.
+    pub(crate) async fn feature_act(
+        &self,
+        person: Key,
+        role: Role,
+        feature: &ItemId,
+        act: FeatureAct,
+    ) -> Result<Value, Error> {
+        self.begin().await?;
+        let mut answer = {
+            let mut core = self.0.core.lock().await;
+            let f = core
+                .state
+                .features
+                .get(feature)
+                .ok_or_else(|| Error::Refused {
+                    why: "not_a_feature".into(),
+                })?;
+            allowed(&act, role, &person, f)?;
+            let (mut records, numbers) = records_for(feature, f, act)?;
+            // People paste tokens too.
+            records.iter_mut().for_each(redact_record);
+            let kind = records[0].kind();
+            let offset = if let [WorkRecord::ProposalAccepted { p, .. }, _] = records.as_slice() {
+                let p = *p;
+                self.append_accept(&mut core, person, feature, p, records)
+                    .await?
+            } else {
+                let record = records.pop().expect("an act writes a record");
+                self.append(&mut core, Actor::Person, person, record)
+                    .await?
+            };
+            let mut answer = numbers;
+            answer["kind"] = json!(kind);
+            answer["offset"] = json!(offset);
+            answer["item"] = json!(feature);
+            answer
+        };
+        self.sync_ready().await;
+        if let Some(o) = answer.as_object_mut() {
+            o.retain(|_, v| !v.is_null());
+        }
+        Ok(answer)
+    }
+
+    /// A feature's page: owner, spec, published commits, thread with texts,
+    /// every ruling, proposals, the ruling set's version and the light.
+    pub(crate) async fn feature_get(&self, feature: &ItemId) -> Result<Value, Error> {
+        self.begin().await?;
+        let (f, light, title, mut texts, missing) = {
+            let mut core = self.0.core.lock().await;
+            let s = &core.state;
+            let f = s
+                .features
+                .get(feature)
+                .cloned()
+                .ok_or_else(|| Error::Refused {
+                    why: "not_a_feature".into(),
+                })?;
+            let light = s.feature_light(feature);
+            let title = s.items.get(feature).map(|i| i.title.clone());
+            let mut texts = HashMap::new();
+            let mut missing = Vec::new();
+            for e in &f.thread {
+                match Self::cached_text(&mut core, e.at) {
+                    Some(t) => {
+                        texts.insert(e.at, t);
+                    }
+                    None => missing.push(e.at),
+                }
+            }
+            (f, light, title, texts, missing)
+        };
+        if !missing.is_empty() {
+            for (o, read) in self.read_texts(&missing).await? {
+                if let TextRead::Text(t) = read {
+                    texts.insert(o, t);
+                }
+            }
+        }
+        let thread: Vec<Value> = f
+            .thread
+            .iter()
+            .map(|e| {
+                let mut v = json!(e);
+                v["text"] = json!(texts.get(&e.at));
+                v
+            })
+            .collect();
+        let current: Vec<u32> = f.current().map(|r| r.n).collect();
+        let proposals_open: Vec<u32> = (f.proposals.iter())
+            .filter(|p| p.state == ProposalState::Open)
+            .map(|p| p.p)
+            .collect();
+        Ok(json!({
+            "item": feature,
+            "title": title,
+            "owner": f.owner,
+            "upstream": f.upstream,
+            "spec": f.spec,
+            "published": f.published,
+            "thread": thread,
+            "rulings": f.rulings,
+            "current": current,
+            "proposals": f.proposals,
+            "open_proposals": proposals_open,
+            "version": f.version,
+            "closed": f.closed,
+            "light": light,
+        }))
+    }
+
+    /// Appends an accept's `proposal_accepted` and `ruling_committed` in one
+    /// conditional write at consecutive offsets. Both are folded first, so a
+    /// refusal of either writes nothing. Felix answers a written batch whole;
+    /// a lost reply can leave the first record alone on the log, so the ruling
+    /// is parked in `unfinished` until the log shows how much landed.
+    async fn append_accept(
+        &self,
+        core: &mut Core,
+        by: Key,
+        feature: &ItemId,
+        proposal: u32,
+        records: Vec<WorkRecord>,
+    ) -> Result<u64, Error> {
+        self.writable()?;
+        self.finish_parked(core).await;
+        let req = request_keys::current();
+        let at_ms = now_ms();
+        let mut logged = Vec::with_capacity(records.len());
+        for (i, record) in records.into_iter().enumerate() {
+            tools::check_sizes(&record)?;
+            // Only the first record carries the request key, as for any call.
+            let key = if i == 0 { req.clone() } else { None };
+            logged
+                .push(WorkLogged::new(at_ms, by.clone(), Actor::Person, record).with_request(key));
+        }
+        let parked = Unfinished {
+            feature: feature.clone(),
+            proposal,
+            at: Self::next_offset(core),
+            accepted: logged[0].encode(),
+            ruling: logged.last().expect("an accept writes two records").clone(),
+        };
+        let same = |u: &Unfinished| u.feature == *feature && u.proposal == proposal;
+        core.unfinished.retain(|u| !same(u));
+        core.unfinished.push(parked);
+        // Before the write: a caller that drops this call leaves the entry for later calls.
+        self.0.parked.store(true, Ordering::SeqCst);
+        let written = self.write_logged(core, &logged).await;
+        // Kept only when Felix's answer was lost: the batch may be half on the log.
+        if !matches!(written, Err(Error::Felix(_))) {
+            core.unfinished.retain(|u| !same(u));
+        }
+        self.0
+            .parked
+            .store(!core.unfinished.is_empty(), Ordering::SeqCst);
+        let offset = written?;
+        if req.is_some() {
+            request_keys::landed();
+        }
+        Ok(offset)
+    }
+
+    /// The offset the next append is conditional on.
+    fn next_offset(core: &Core) -> u64 {
+        core.state.at.map_or(0, |a| a + 1).max(core.tail)
+    }
+
+    /// Writes `logged` in one conditional append at the next offsets, folding
+    /// every record first on a copy of the state, so a refusal changes nothing.
+    async fn write_logged(&self, core: &mut Core, logged: &[WorkLogged]) -> Result<u64, Error> {
+        self.writable()?;
+        let guess = Self::next_offset(core);
+        let mut trial = core.state.clone();
+        for (at, l) in (guess..).zip(logged) {
+            trial
+                .try_apply(at, l)
+                .map_err(|why| refusal(&trial, why, l))?;
+        }
+        core.state = trial;
+        let payloads = logged.iter().map(WorkLogged::encode).collect();
+        // As in `append`: a caller that drops this mid-write leaves the state stale.
+        let mut unanswered = Unanswered {
+            lease: &self.0.lease,
+            armed: true,
+        };
+        let written = self
+            .io(
+                None,
+                self.0.broker.publish_all_if(WORK_EVENTS, payloads, guess),
+            )
+            .await;
+        unanswered.armed = false;
+        match written {
+            Ok(ConditionalWrite::Written { offset }) => {
+                let last = offset + logged.len() as u64 - 1;
+                core.tail = last + 1;
+                for (at, l) in (offset..).zip(logged) {
+                    core.recall
+                        .remember(at, l, &core.state, &self.0.me, false, false);
+                    if at < last {
+                        if let Some(snap) = core.snap.as_mut() {
+                            snap.carry(at, l);
+                        }
+                    } else {
+                        self.note_landed(core, at, l);
+                    }
+                }
+                Ok(offset)
+            }
+            Ok(ConditionalWrite::Refused { .. }) => {
+                self.lease().refused();
+                Err(Error::Unavailable(format!(
+                    "{WORK_EVENTS} moved under this write; try again"
+                )))
+            }
+            Err(e) => {
+                self.lease().refused();
+                Err(Error::Felix(e))
+            }
+        }
+    }
+
+    /// Finishes parked accepts for a call that has not taken the core lock,
+    /// such as a read. What fails stays parked, and the call never sees it.
+    pub(super) async fn finish_accepts(&self) {
+        if !self.0.parked.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut core = self.0.core.lock().await;
+        self.finish_parked(&mut core).await;
+    }
+
+    /// Writes the ruling of each parked accept whose `proposal_accepted` is
+    /// on the log alone, under the caller's core lock and before its own
+    /// write. Only on a state that matches the log; a failure here is not the
+    /// caller's, so it is logged and the entry kept or dropped.
+    pub(super) async fn finish_parked(&self, core: &mut Core) {
+        if core.unfinished.is_empty() || self.writable().is_err() {
+            return;
+        }
+        // Each entry leaves the list only once it is settled, so a caller
+        // dropped at an await below loses none.
+        let mut i = 0;
+        while let Some(u) = core.unfinished.get(i).cloned() {
+            match self.settle_accept(core, &u).await {
+                Settled::Gone => {
+                    core.unfinished.remove(i);
+                }
+                Settled::Kept => i += 1,
+            }
+        }
+        self.0
+            .parked
+            .store(!core.unfinished.is_empty(), Ordering::SeqCst);
+    }
+
+    async fn settle_accept(&self, core: &mut Core, u: &Unfinished) -> Settled {
+        let Some(f) = core.state.features.get(&u.feature) else {
+            return Settled::Gone;
+        };
+        if f.reserved() != Some(u.proposal) {
+            // Not yet written and nothing else at its offset: it may still land.
+            let open = f.proposal(u.proposal).map(|p| p.state) == Some(ProposalState::Open);
+            return if open && Self::next_offset(core) <= u.at {
+                Settled::Kept
+            } else {
+                Settled::Gone
+            };
+        }
+        // The reservation must be this accept's: another accept of the same
+        // proposal, by another call or tracker, gets no ruling from here.
+        let page = self
+            .io(None, self.0.broker.read_page(WORK_EVENTS, u.at))
+            .await;
+        let ours = match page {
+            Ok((records, _)) => records.iter().any(|(o, p)| *o == u.at && *p == u.accepted),
+            Err(e) => {
+                eprintln!("kbl-tracker: reading a lost accept back failed: {e:#}");
+                return Settled::Kept;
+            }
+        };
+        if !ours {
+            return Settled::Gone;
+        }
+        match self
+            .write_logged(core, std::slice::from_ref(&u.ruling))
+            .await
+        {
+            Ok(_) => Settled::Gone,
+            Err(e @ (Error::Felix(_) | Error::Unavailable(_))) => {
+                eprintln!("kbl-tracker: writing a lost accept's ruling failed: {e}");
+                Settled::Kept
+            }
+            Err(e) => {
+                eprintln!("kbl-tracker: the fold refused a lost accept's ruling: {e}");
+                Settled::Gone
+            }
+        }
+    }
+}
