@@ -761,7 +761,7 @@ async function main(url: string, room: string, token: () => string | null, sso: 
   const snapshot = () => {
     const rows = items(sink);
     const m = metrics(sink, Date.now(), BASELINE_DAYS);
-    return { type: 'items' as const, items: rows, blocked: blocked(sink), overlaps: overlapNotes(sink), stories: stories(sink), handoffs: handoffs(sink), reviewLoad: reviewLoad(sink), mains: mains(sink), stageTimes: m?.stages, waitOnPerson: m?.supervision.wait_on_person, workers: workers(sink), sources: sources(sink, Date.now()), questions: new Map(questions), waiting: trackWaiting(store.get().waiting, rows, sink.at()), activity: openActivity(sink) };
+    return { type: 'items' as const, head: sink.at(), items: rows, blocked: blocked(sink), overlaps: overlapNotes(sink), stories: stories(sink), handoffs: handoffs(sink), reviewLoad: reviewLoad(sink), mains: mains(sink), stageTimes: m?.stages, waitOnPerson: m?.supervision.wait_on_person, workers: workers(sink), sources: sources(sink, Date.now()), questions: new Map(questions), waiting: trackWaiting(store.get().waiting, rows, sink.at()), activity: openActivity(sink) };
   };
   // Redraw once per frame however many records arrive.
   let queued = false;

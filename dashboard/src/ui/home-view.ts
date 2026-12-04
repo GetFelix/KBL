@@ -7,6 +7,7 @@ import type { MainRow } from '../fold.ts';
 import { FLEET_TOP, FLOW, fleet, flowSegments, nextUp, queueTop, redMains, rootBlockers, WAITS, waitSummary, type FleetLine, type Segment } from '../home.ts';
 import { inboxKind, kindLabel } from '../inbox.ts';
 import { baselines, bindingStage, duration } from '../metrics.ts';
+import { loadMark, markOf, saveMark, seenKey, sinceLast, sinceText, type Mark } from '../seen.ts';
 import { reviewFull, toAddress, type ViewState } from '../state.ts';
 import { stageLabel } from '../stages.ts';
 import { decodeView, encodeView } from '../views.ts';
@@ -137,7 +138,12 @@ export function homeView(on: HomeHandlers) {
   const alerts = h('section', { class: 'home-alerts', 'aria-labelledby': 'home-alerts-title' });
   let alertsKey = '';
 
-  el.append(alerts, flow, h('div', { class: 'home-grid' }, queue, fleetBox));
+  // Since you were last here: the viewer's own mark, private to this browser.
+  const since = h('section', { class: 'home-since home-card', 'aria-labelledby': 'home-since-title' });
+  let sinceKey = '';
+  let marks: { key: string; mark: Mark | null } | null = null;
+
+  el.append(since, alerts, flow, h('div', { class: 'home-grid' }, queue, fleetBox));
 
   let latest!: ViewState;
 
@@ -330,6 +336,41 @@ export function homeView(on: HomeHandlers) {
     ].filter((n) => n !== null));
   };
 
+  const renderSince = (s: ViewState) => {
+    const person = s.tracker.kind === 'signed-in' ? s.tracker.person : null;
+    // Items still loading are not a state to mark, and a viewer who is not signed in has no mark.
+    if (!person || !s.synced || s.head === undefined) {
+      since.hidden = true;
+      return;
+    }
+    const key = seenKey(s.gateway, person);
+    if (marks?.key !== key) marks = { key, mark: loadMark(key) };
+    // The first visit marks the head and shows nothing, not the whole history.
+    if (!marks.mark) {
+      marks.mark = markOf(s.items, s.head);
+      saveMark(key, marks.mark);
+    }
+    const entries = sinceLast(s.items, marks.mark);
+    const sig = JSON.stringify([key, entries, location.search]);
+    since.hidden = entries.length === 0;
+    if (sig === sinceKey) return;
+    sinceKey = sig;
+    const focused = since.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
+    since.replaceChildren(
+      h('div', { class: 'home-head' },
+        h('h2', { id: 'home-since-title' }, 'Since you were last here', h('span', { class: 'count muted' }, ` ${entries.length}`)),
+        h('p', { class: 'muted small' }, 'Kept in this browser only. Dismiss moves it forward.'),
+        h('button', { type: 'button', class: 'button ghost small home-since-dismiss', 'data-focus': 'since-dismiss', onclick: () => {
+          marks = { key, mark: markOf(latest.items, latest.head!) };
+          saveMark(key, marks.mark!);
+          render(latest);
+        } }, 'Dismiss')),
+      h('ul', { class: 'home-since-list' }, ...entries.map((e) =>
+        h('li', {}, go(itemHref(e.item, s), () => on.open(e.item), { class: 'home-link', 'data-kind': e.kind, 'data-focus': `since:${e.item}:${e.kind}` }, sinceText(e))))),
+    );
+    if (focused) byFocus(since, focused)?.focus({ preventScroll: true });
+  };
+
   function render(s: ViewState) {
     latest = s;
     const now = Date.now();
@@ -339,6 +380,7 @@ export function homeView(on: HomeHandlers) {
     const text = s.items.length ? bindingStage(s.items, now, base, paused) : '';
     if (binding.textContent !== text) binding.textContent = text;
     binding.hidden = !text;
+    renderSince(s);
     renderAlerts(s);
     renderQueue(s, now);
     renderFleet(s, now);

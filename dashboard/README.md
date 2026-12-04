@@ -16,7 +16,11 @@ you with their one-click actions and a link to the rest; with none it says you'r
 merge most likely to want you next. Signed out it shows what waits on any person (p50 and p85), the review load
 and a Sign in button. "Agents now" lists each worker and hand-started holder with what it holds and its last sign
 of life, with Steer and Stop. Above the strip, a red main and the root blockers that hold the most work back are
-named. Home never ranks people or agents and shows no busy percentage. All work, Needs you and Blocked stay in
+named. Signed in, a "Since you were last here" block at the top lists the questions that were asked, the checks
+that went red, the pull requests that merged and the items that finished since your last-seen mark, one templated
+line each (`PR merged: <title>`) that links to the item. The first visit shows nothing and sets the mark; Dismiss
+moves it to now. The mark is kept in this browser's local storage, per gateway and person, and is never written to
+the log, so no one else sees it. Home never ranks people or agents and shows no busy percentage. All work, Needs you and Blocked stay in
 the sidebar; `O` comes back to Home.
 
 Two open items whose `files` context entries share a path each get a flag on their row and a "Same files"
@@ -312,6 +316,7 @@ has one entry per filter value and per saved view.
 - `src/views.ts`: filters, the view in the address, and saved views. `src/group-by.ts`: the table of Group by keys.
 - `src/home.ts`: what Home shows (flow segments, the top of the queue, what's next, the team's waits, the agents
   now, root blockers and red mains), pure and tested in `test/home.test.ts`. `src/ui/home-view.ts` draws it.
+  `src/seen.ts`: the last-seen mark and the "Since you were last here" diff, tested in `test/seen.test.ts`.
 - `src/keys.ts`, `src/palette.ts`, `src/list.ts`: the shortcut registry, palette ranking and stage grouping.
   All pure, tested in `test/`.
 - `src/ui/`: the views (shell, Home, filter bar, list, board, panel, palette, shortcuts, saved-view dialog, status line), `tokens.css` for colour, space and
