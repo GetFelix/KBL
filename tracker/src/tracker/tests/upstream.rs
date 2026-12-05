@@ -720,6 +720,43 @@ async fn only_the_owner_or_an_admin_puts_a_failed_write_back_back() {
 }
 
 #[tokio::test]
+async fn the_listing_carries_the_mapped_accounts_and_the_commands_watermark() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    t.person_record(
+        key("ops"),
+        WorkRecord::LoginMapped {
+            source: "github".into(),
+            user_id: 4242,
+            login: "leegh".into(),
+            person: key("lee"),
+            proof: None,
+        },
+    )
+    .await
+    .unwrap();
+    let read = |through: u64| WorkRecord::CommandsRead {
+        item: f.clone(),
+        through,
+    };
+    t.ingest_record(key("ingest-gh"), read(9_300))
+        .await
+        .unwrap();
+    let got = t
+        .ingest_features(Some("github"), None, &FeatureWant::default())
+        .await
+        .unwrap();
+    let one = &got["features"][0];
+    assert_eq!(one["mapped_users"], json!([4242]));
+    assert_eq!(one["commands_through"], 9_300);
+    // It only moves forward, and a person's token cannot write it.
+    let back = t.ingest_record(key("ingest-gh"), read(9_299)).await;
+    assert_eq!(refusal(back), "no_change");
+    let by_person = t.person_record(key("gab"), read(9_400)).await;
+    assert_eq!(refusal(by_person), "actor_not_allowed");
+}
+
+#[tokio::test]
 async fn a_restart_on_a_log_with_features_proposals_rulings_and_upstream_records_serves_the_same_pages()
  {
     let fake = Fake::default();

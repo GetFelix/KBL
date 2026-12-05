@@ -39,6 +39,7 @@ use crate::felix::{Broker, ConditionalWrite, ExtendError, holder_token};
 pub(crate) mod features;
 mod ingest;
 pub(crate) use ingest::FeatureWant;
+pub(crate) mod logins;
 pub(crate) mod reads;
 mod request_keys;
 pub(crate) mod selection;

@@ -9,6 +9,7 @@ use crate::testing::{Fake, Script, cut, fixture, issue, labels, ok, status};
 
 const LIST: &str = "/repos/GetFelix/felix/issues?";
 
+mod commands;
 mod decisions;
 mod facts;
 mod features;
@@ -55,6 +56,27 @@ fn rig() -> Rig {
 }
 
 impl Rig {
+    /// The worker with `/decide` and `/kbl-link` reading set as given.
+    fn ingest_decide(&self, on: bool) -> Ingest<Github<Script>, Fake> {
+        let cfg = config(json!([admit_rule()]));
+        let repos = cfg.repos();
+        Ingest::new(
+            Github::new(
+                "https://api.github.com",
+                self.gh.clone(),
+                vec!["KBL[bot]".into()],
+            ),
+            self.tracker.clone(),
+            Settings {
+                rules: cfg.rules,
+                repos,
+                reconcile_period: None,
+                release_compares: cfg.release_compares_per_poll,
+                decide_commands: on,
+            },
+        )
+    }
+
     fn ingest(&self, rules: Value) -> Ingest<Github<Script>, Fake> {
         let cfg = config(rules);
         let repos = cfg.repos();
@@ -70,6 +92,7 @@ impl Rig {
                 repos,
                 reconcile_period: None,
                 release_compares: cfg.release_compares_per_poll,
+                decide_commands: true,
             },
         )
     }
@@ -2509,6 +2532,7 @@ impl Rig {
                 repos,
                 reconcile_period: None,
                 release_compares: compares,
+                decide_commands: true,
             },
         )
     }

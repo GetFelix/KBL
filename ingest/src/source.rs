@@ -110,9 +110,22 @@ pub(crate) struct Thread {
     pub(crate) comments: Vec<Comment>,
     /// Marked comments by id.
     pub(crate) marked: BTreeMap<u64, Marked>,
+    /// When each comment was first written, as the source spells it. Empty
+    /// where the source does not say, so such a source relays no command.
+    pub(crate) created: BTreeMap<u64, String>,
+    /// The numeric id of each comment's author. A login can be renamed and
+    /// taken by someone else; the id is the account.
+    pub(crate) authors: BTreeMap<u64, u64>,
     /// The listing stopped short of the issue's last comment, so one missing
     /// from it may still be there.
     pub(crate) cut: bool,
+    /// The watermark may pass no comment above this id: the read could not
+    /// show that no earlier comment was deleted while its pages were fetched
+    /// (a deletion shifts a comment from one page into a page already read).
+    /// None where the source lists by a stable position.
+    pub(crate) through_cap: Option<u64>,
+    /// Requests the read made, for the poll's budget.
+    pub(crate) requests: usize,
 }
 
 /// Where polling resumes. Opaque to the engine except that it is saved with
@@ -413,7 +426,7 @@ pub(crate) trait Source: Send + Sync {
         async { Ok(None) }
     }
 
-    /// The comments of `id` and the ones marked as a ruling proposal. The
+    /// The comments of `id` (in at most `requests` calls) and the ones marked as a ruling proposal. The
     /// marker counts only from an account with write access to the repo. A
     /// source with no marker reads as an empty, cut thread. Comments in
     /// `known` (already proposed) are not looked at for a marker.
@@ -421,8 +434,29 @@ pub(crate) trait Source: Send + Sync {
         &self,
         id: &IssueRef,
         known: &BTreeSet<u64>,
+        requests: usize,
     ) -> impl Future<Output = Result<Thread, SourceError>> + Send {
-        let _ = (id, known);
+        let _ = (id, known, requests);
+        async {
+            Ok(Thread {
+                cut: true,
+                ..Thread::default()
+            })
+        }
+    }
+
+    /// The comments of `id` with an id above `after`, oldest first, for the
+    /// commands in them. A source makes at most `pages` requests a call,
+    /// starting where `after` is, so a long thread is worked through over
+    /// several calls (`cut` says more is left). A source that cannot list
+    /// comments by id reads as an empty, cut thread.
+    fn command_thread(
+        &self,
+        id: &IssueRef,
+        after: u64,
+        pages: usize,
+    ) -> impl Future<Output = Result<Thread, SourceError>> + Send {
+        let _ = (id, after, pages);
         async {
             Ok(Thread {
                 cut: true,

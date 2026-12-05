@@ -23,5 +23,20 @@
     "spec_published": true,
     "uncovered": [],
     "work_items": 2
+  },
+  "f2": {
+    "budget_spent": false,
+    "items": 0,
+    "light": "gray",
+    "needs_you": [],
+    "not_done": [],
+    "open": true,
+    "open_proposals": [],
+    "open_questions": [],
+    "spec_published": false,
+    "uncovered": [
+      1
+    ],
+    "work_items": 0
   }
 }

@@ -765,6 +765,7 @@ impl<S: Source> Source for Fenced<S> {
         &self,
         id: &IssueRef,
         known: &std::collections::BTreeSet<u64>,
+        requests: usize,
     ) -> Result<crate::source::Thread, SourceError> {
         // A repo another worker leases is that worker's to read.
         if !self.lessee.names(&id.repo) {
@@ -776,7 +777,27 @@ impl<S: Source> Source for Fenced<S> {
         self.lessee.check(Some(&id.repo))?;
         scoped(
             vec![id.repo.to_owned()],
-            self.inner.proposal_thread(id, known),
+            self.inner.proposal_thread(id, known, requests),
+        )
+        .await
+    }
+
+    async fn command_thread(
+        &self,
+        id: &IssueRef,
+        after: u64,
+        pages: usize,
+    ) -> Result<crate::source::Thread, SourceError> {
+        if !self.lessee.names(&id.repo) {
+            return Ok(crate::source::Thread {
+                cut: true,
+                ..Default::default()
+            });
+        }
+        self.lessee.check(Some(&id.repo))?;
+        scoped(
+            vec![id.repo.to_owned()],
+            self.inner.command_thread(id, after, pages),
         )
         .await
     }

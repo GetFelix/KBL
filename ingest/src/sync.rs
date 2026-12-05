@@ -10,7 +10,8 @@
 //! The upstream-change table is in docs/work-tracker.md.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -54,6 +55,9 @@ pub(crate) struct Settings {
     pub(crate) reconcile_period: Option<Duration>,
     /// Release-step requests one poll may make: pull request reads and compares.
     pub(crate) release_compares: u32,
+    /// Whether comments are read for `/decide` and `/kbl-link` commands.
+    /// Off, proposals still sync and no command is read or relayed.
+    pub(crate) decide_commands: bool,
 }
 
 pub(crate) struct Ingest<S, T> {
@@ -64,6 +68,20 @@ pub(crate) struct Ingest<S, T> {
     own: HashSet<String>,
     /// Seconds between polls now, which sizes the reconcile slice.
     interval_s: AtomicU64,
+    /// Comment commands relayed this poll, across features.
+    relays: AtomicUsize,
+    /// Comments the tracker settled, so a poll that reads past them again
+    /// (the watermark waits on an earlier comment) does not send them again.
+    /// Only a cache: cleared on a restart.
+    relayed: Mutex<HashSet<String>>,
+    /// Which poll's feature listing (and so mapping snapshot) is current.
+    snapshot: AtomicU64,
+    /// Comment pages this poll may still read across features.
+    pages: AtomicUsize,
+    /// Per feature, what a comment-command read leaves for the next one.
+    /// One small entry a feature, whatever a thread holds. Only a cache:
+    /// cleared on a restart, which delays a drop and loses nothing.
+    reads: Mutex<HashMap<String, features::Pending>>,
 }
 
 /// What one poll knows about the tracker's side, kept current as it writes.
@@ -100,6 +118,11 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             settings,
             own,
             interval_s: AtomicU64::new(60),
+            relays: AtomicUsize::new(0),
+            relayed: Mutex::default(),
+            snapshot: AtomicU64::new(0),
+            pages: AtomicUsize::new(0),
+            reads: Mutex::default(),
         }
     }
 

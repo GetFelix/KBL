@@ -50,6 +50,7 @@ mod auth;
 mod exchange;
 mod features;
 pub(crate) mod ingest;
+mod logins;
 mod members;
 mod org;
 mod sources;
@@ -295,6 +296,9 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
             "/v1/work/features/rulings/writeback/retry",
             post(features::retry_writeback::<B>),
         )
+        .route("/v1/work/logins", post(logins::map::<B>))
+        .route("/v1/work/logins/remove", post(logins::remove::<B>))
+        .route("/v1/work/logins/get", post(logins::list::<B>))
         .route(
             "/v1/work/proposals/undo-admission",
             post(undo_admission::<B>),
@@ -1418,6 +1422,11 @@ fn feature_record(record: &WorkRecord) -> bool {
             | WorkRecord::WritebackRetried { .. }
             | WorkRecord::ProposalAccepted { .. }
             | WorkRecord::ProposalRejected { .. }
+            | WorkRecord::LoginChallenge { .. }
+            | WorkRecord::LoginMapped { .. }
+            | WorkRecord::LoginUnmapped { .. }
+            | WorkRecord::DecideHandled { .. }
+            | WorkRecord::CommandsRead { .. }
             | WorkRecord::FeatureClosed { .. }
             | WorkRecord::FeatureReopened { .. }
             | WorkRecord::Proposed {

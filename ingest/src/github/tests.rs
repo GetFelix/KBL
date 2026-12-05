@@ -823,7 +823,7 @@ async fn a_comment_counts_as_marked_only_when_someone_with_write_access_reacted(
     gh.on("GET", "/collaborators/ana/permission", can("admin"));
     gh.on("GET", "/collaborators/bo/permission", can("write"));
     let thread = github(&gh)
-        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new(), 40)
         .await
         .unwrap();
     assert_eq!(thread.comments.len(), 4);
@@ -866,7 +866,7 @@ async fn an_unclear_permission_answer_is_not_write_access() {
     gh.on("GET", "/collaborators/ana/permission", status(404, &[]));
     gh.on("GET", "/collaborators/bo/permission", can("triage"));
     let thread = github(&gh)
-        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new(), 40)
         .await
         .unwrap();
     assert!(thread.marked.is_empty());
@@ -880,7 +880,7 @@ async fn the_work_one_thread_read_does_is_bounded() {
     gh.on("GET", "/reactions", reactors(&["u0"]));
     gh.on("GET", "/permission", can("read"));
     let thread = github(&gh)
-        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new(), 40)
         .await
         .unwrap();
     assert!(thread.marked.is_empty());
@@ -906,7 +906,7 @@ async fn early_unconfirmed_rockets_do_not_use_up_the_candidates_of_a_later_write
     gh.on("GET", "/collaborators/rae/permission", can("read"));
     gh.on("GET", "/collaborators/ana/permission", can("write"));
     let thread = github(&gh)
-        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new(), 40)
         .await
         .unwrap();
     assert_eq!(thread.marked.keys().copied().collect::<Vec<_>>(), [31]);
@@ -922,7 +922,7 @@ async fn comments_already_proposed_cost_nothing_and_do_not_use_up_the_candidates
     gh.on("GET", "/collaborators/ana/permission", can("write"));
     let known: BTreeSet<u64> = (1..=25).collect();
     let thread = github(&gh)
-        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &known)
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &known, 40)
         .await
         .unwrap();
     assert_eq!(thread.marked.keys().copied().collect::<Vec<_>>(), [26]);
@@ -943,7 +943,7 @@ async fn candidates_stop_at_the_cap_once_confirmed() {
     gh.on("GET", "/reactions", reactors(&["ana"]));
     gh.on("GET", "/collaborators/ana/permission", can("write"));
     let thread = github(&gh)
-        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new(), 40)
         .await
         .unwrap();
     assert_eq!(thread.marked.len(), MAX_MARKED_READ);
@@ -958,7 +958,7 @@ async fn a_rocket_older_than_the_comments_last_edit_does_not_mark_it() {
     gh.on("GET", "/comments/1/reactions", reactors(&["ana"]));
     gh.on("GET", "/collaborators/ana/permission", can("write"));
     let thread = github(&gh)
-        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new(), 40)
         .await
         .unwrap();
     assert!(thread.marked.is_empty());
@@ -972,7 +972,7 @@ async fn a_rocket_older_than_the_comments_last_edit_does_not_mark_it() {
         ),
     );
     let thread = github(&gh)
-        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new(), 40)
         .await
         .unwrap();
     assert!(thread.marked.contains_key(&1));
@@ -996,7 +996,7 @@ async fn many_non_writer_rockets_before_a_writers_still_mark_the_comment() {
     }
     gh.on("GET", "/collaborators/ana/permission", can("write"));
     let thread = github(&gh)
-        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new(), 40)
         .await
         .unwrap();
     assert_eq!(thread.marked[&1].by, "ana");
@@ -1005,28 +1005,20 @@ async fn many_non_writer_rockets_before_a_writers_still_mark_the_comment() {
 #[tokio::test]
 async fn a_listing_that_filled_every_page_is_cut_and_a_denied_one_reads_as_empty() {
     let gh = Script::default();
-    let page: Vec<Value> = (0..100).map(|i| thread_comment(i + 1, 9, "x", 0)).collect();
-    gh.on(
-        "GET",
-        THREAD,
-        with(
-            ok(Value::Array(page)),
-            &[(
-                "link",
-                "<https://api.github.com/repos/GetFelix/felix/issues/9/comments?per_page=100&page=2>; rel=\"next\"",
-            )],
-        ),
-    );
+    let all: Vec<Value> = (0..2500)
+        .map(|i| thread_comment(i + 1, 9, "x", 0))
+        .collect();
+    gh.on_paged("GET", THREAD, all);
     let thread = github(&gh)
-        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new(), 20)
         .await
         .unwrap();
-    assert!(thread.cut && thread.comments.len() == MAX_PAGES * 100);
+    assert!(thread.cut && (1000..2500).contains(&thread.comments.len()));
     // The issue moved or the credential lost the repo.
     let gone = Script::default();
     gone.on("GET", THREAD, status(404, &[]));
     let thread = github(&gone)
-        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
+        .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new(), 40)
         .await
         .unwrap();
     assert!(thread.cut && thread.comments.is_empty());
@@ -1150,4 +1142,97 @@ async fn a_listing_denied_by_a_secondary_limit_is_a_wait_not_a_denial() {
     gh.on("GET", "/issues?", status(403, &[]));
     let c = github(&gh).changed(&repos(), &none()).await.unwrap();
     assert!(!c.denied.is_empty());
+}
+
+fn numbered(n: u64) -> Vec<Value> {
+    (1..=n)
+        .map(|i| {
+            json!({
+                "id": i,
+                "issue_url": "https://api.github.com/repos/o/r/issues/9",
+                "user": { "login": "u", "id": 1 },
+                "body": "b",
+                "created_at": "2027-01-15T08:00:00Z",
+                "updated_at": "2027-01-15T08:00:00Z",
+            })
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_command_read_starts_at_the_page_holding_the_watermark_and_stops_at_its_bound() {
+    let gh = Script::default();
+    gh.on_paged("GET", "/repos/o/r/issues/9/comments?", numbered(3500));
+    let g = github(&gh);
+    let issue = IssueRef::new("o/r", 9);
+    // Nothing after the last comment: no page past the probes is read.
+    let t = g.command_thread(&issue, 3500, 10).await.unwrap();
+    assert!(t.comments.is_empty() && !t.cut);
+    // From the middle: ids above the watermark only, 10 pages at most.
+    let before = gh.sent().len();
+    let t = g.command_thread(&issue, 1234, 30).await.unwrap();
+    let ids: Vec<u64> = t.comments.iter().map(|c| c.id).collect();
+    assert_eq!(ids.first(), Some(&1235));
+    assert!(t.cut && ids.len() > 500);
+    let reads = gh.sent().len() - before;
+    assert!(reads <= 32, "{reads}");
+    // The tail of the thread is read whole.
+    let t = g.command_thread(&issue, 3000, 30).await.unwrap();
+    assert_eq!(t.comments.len(), 500);
+    assert!(!t.cut);
+}
+
+#[tokio::test]
+async fn a_walk_vouches_for_appends_but_not_for_a_deletion_between_its_pages() {
+    let issue = IssueRef::new("o/r", 9);
+    let route = "/repos/o/r/issues/9/comments?";
+    // Comments added while the pages are read leave every position alone.
+    let gh = Script::default();
+    gh.on_paged_then("GET", route, numbered(450), 2, numbered(470));
+    let t = github(&gh).command_thread(&issue, 0, 10).await.unwrap();
+    assert_eq!(t.through_cap, Some(450));
+    assert!(!t.cut);
+    // A deletion shifts the pages after it: a comment is in neither fetch.
+    let gh = Script::default();
+    let mut gone = numbered(450);
+    gone.remove(4);
+    gh.on_paged_then("GET", route, numbered(450), 2, gone);
+    let t = github(&gh).command_thread(&issue, 0, 10).await.unwrap();
+    // The first page was checked before the deletion, so that much counts.
+    assert_eq!(t.through_cap, Some(100));
+    assert!(t.cut);
+    let ids: Vec<u64> = t.comments.iter().map(|c| c.id).collect();
+    assert!(!ids.contains(&201), "the shifted comment is the one lost");
+    // The listing the proposals are read from checks the same way.
+    let gh = Script::default();
+    let mut gone = numbered(450);
+    gone.remove(4);
+    gh.on_paged_then("GET", route, numbered(450), 2, gone);
+    let t = github(&gh)
+        .proposal_thread(&issue, &BTreeSet::new(), 40)
+        .await
+        .unwrap();
+    assert_eq!((t.through_cap, t.cut), (Some(100), true));
+    // One page is one answer: nothing to check.
+    let gh = Script::default();
+    gh.on_paged("GET", route, numbered(60));
+    let t = github(&gh).command_thread(&issue, 0, 10).await.unwrap();
+    assert_eq!((t.through_cap, t.cut, t.requests), (Some(60), false, 1));
+}
+
+#[tokio::test]
+async fn a_thread_that_loses_every_comment_mid_walk_reads_as_empty_not_cut() {
+    let gh = Script::default();
+    gh.on_paged_then(
+        "GET",
+        "/repos/o/r/issues/9/comments?",
+        numbered(150),
+        1,
+        vec![],
+    );
+    let t = github(&gh)
+        .command_thread(&IssueRef::new("o/r", 9), 0, 30)
+        .await
+        .unwrap();
+    assert!(t.comments.is_empty() && !t.cut);
 }

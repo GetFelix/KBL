@@ -32,7 +32,7 @@ fn feature_records() -> Vec<Value> {
     ]
 }
 
-async fn post(app: &Router, token: &str, record: &Value) -> (StatusCode, Value) {
+pub(super) async fn post(app: &Router, token: &str, record: &Value) -> (StatusCode, Value) {
     call(
         app,
         "/v1/work/records",
@@ -111,7 +111,7 @@ async fn featured(app: &Router) -> String {
     body["item"].as_str().unwrap().to_owned()
 }
 
-async fn page(app: &Router, f: &str) -> Value {
+pub(super) async fn page(app: &Router, f: &str) -> Value {
     let (status, body) = call(
         app,
         "/v1/work/features/get",
@@ -341,9 +341,9 @@ fn deciding_body(path: &str, f: &str, v: u64) -> Value {
 /// An org with `ops` as org admin, a reviewer `rae` and four viewers: `lee` decides on
 /// `github:o/r`, `kim` only on `github:o/other`, `pat` has no grant, and
 /// `ann` decides everywhere.
-async fn with_deciders() -> OrgApp {
+pub(super) async fn with_deciders() -> OrgApp {
     let o = org_app_with(
-        r#"{"agents":{"tok-w1":"w1"},"people":{"tok-ops":"ops","tok-lee":"lee","tok-kim":"kim","tok-pat":"pat","tok-ann":"ann","tok-rae":"rae"}}"#,
+        r#"{"agents":{"tok-w1":"w1"},"people":{"tok-ops":"ops","tok-lee":"lee","tok-kim":"kim","tok-pat":"pat","tok-ann":"ann","tok-rae":"rae"},"ingest":{"tok-i1":"i1"}}"#,
         Some(r#"{"people":{"tok-ops":"ops"}}"#),
     )
     .await;
@@ -839,7 +839,7 @@ async fn only_a_decider_for_the_repo_accepts_or_rejects_an_agent_proposal() {
     assert_eq!(now["rulings"][1]["by"], "lee");
 }
 
-fn upstream_proposal(f: &str) -> Value {
+pub(super) fn upstream_proposal(f: &str) -> Value {
     json!({
         "kind": "ruling_proposed", "item": f, "p": 1, "title": "P1", "text": "from upstream",
         "source": {

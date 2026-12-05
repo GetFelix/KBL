@@ -1195,6 +1195,11 @@ pub fn redact_record(record: &mut WorkRecord) {
         WorkRecord::ItemMarkedStale { why, .. } => redact_in(why),
         WorkRecord::WritebackFailed { why, .. } => redact_in(why),
         WorkRecord::RulingsSeen { .. }
+        | WorkRecord::LoginChallenge { .. }
+        | WorkRecord::LoginMapped { .. }
+        | WorkRecord::LoginUnmapped { .. }
+        | WorkRecord::DecideHandled { .. }
+        | WorkRecord::CommandsRead { .. }
         | WorkRecord::FeatureBudgetRaised { .. }
         | WorkRecord::WritebackPosted { .. }
         | WorkRecord::WritebackRetried { .. }

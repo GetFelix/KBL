@@ -511,6 +511,7 @@ async fn drive<S: Source>(source: S, cfg: &Config, lanes: &Lanes, generation: u6
             repos: cfg.repos(),
             reconcile_period: Some(cfg.reconcile_period()),
             release_compares: cfg.release_compares_per_poll,
+            decide_commands: cfg.decide_commands,
         },
     );
     let managed = lanes.managed.as_deref().map(|m| (m, generation));

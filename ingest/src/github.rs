@@ -177,7 +177,272 @@ impl<T: Transport> Github<T> {
     }
 }
 
+/// What [`Github::walk_comments`] read.
+#[derive(Default)]
+struct Walk {
+    items: Vec<Value>,
+    /// Pages are left, or the walk could not vouch for the pages it read.
+    cut: bool,
+    denied: bool,
+    /// A check found a deletion, so the pages after the last passing check
+    /// cannot be vouched for.
+    unstable: bool,
+    /// Every comment up to this id is in `items` or below where it began.
+    safe: u64,
+    requests: usize,
+}
+
+/// One page of an issue's comments.
+#[derive(Clone)]
+struct CommentPage {
+    items: Vec<Value>,
+    /// GitHub names a next page.
+    next: bool,
+    /// The listing's last page number, named on every page but the last.
+    last: Option<usize>,
+}
+
 impl<T: Transport> Github<T> {
+    /// One page of comments. None when the thread is not ours to read.
+    async fn comment_page(&self, url: String) -> Result<Option<CommentPage>, SourceError> {
+        let res = self.call(Req::get(url.clone())).await?;
+        match res.status {
+            200 => {}
+            403 | 404 => return Ok(None),
+            s => return Err(anyhow!("GitHub answered {s} to {url}").into()),
+        }
+        Ok(Some(CommentPage {
+            items: res.body.as_array().cloned().unwrap_or_default(),
+            next: res
+                .headers
+                .get("link")
+                .is_some_and(|l| next_link(l).is_some()),
+            last: res.headers.get("link").and_then(|l| last_page(l)),
+        }))
+    }
+
+    /// Walks an issue's comments by page from the one holding id `after`,
+    /// making at most `budget` requests. Comment ids rise with creation, so
+    /// the pages are in id order and that page is found by bisection.
+    ///
+    /// A page number is a position, and deleting a comment moves every later
+    /// one up a place: a comment on the next page can slide into a page
+    /// already read and appear in no fetch. The walk takes a baseline first
+    /// (the last page: its comment count and last id), and re-reads that page
+    /// after the first fresh page and every 10 after it, checking that last
+    /// comment is still at the same position. Appends leave it there and a
+    /// deletion before it does not. Pages read up to the last passing check
+    /// are consistent with each other, so `safe` is the last id of that
+    /// prefix; a failed check ends the walk there and reports it cut.
+    async fn walk_comments(
+        &self,
+        id: &IssueRef,
+        after: u64,
+        budget: usize,
+    ) -> Result<Walk, SourceError> {
+        // A deletion before the first check leaves nothing verified, but it
+        // happened once: a second walk takes a fresh baseline after it.
+        let mut w = self.walk_once(id, after, budget).await?;
+        let mut spent = w.requests;
+        if w.unstable && w.safe <= after && spent + 8 <= budget {
+            w = self.walk_once(id, after, budget - spent).await?;
+            spent += w.requests;
+        }
+        w.requests = spent;
+        Ok(w)
+    }
+
+    async fn walk_once(
+        &self,
+        id: &IssueRef,
+        after: u64,
+        budget: usize,
+    ) -> Result<Walk, SourceError> {
+        let page_url = |n: usize| {
+            format!(
+                "{}/repos/{}/issues/{}/comments?per_page=100&page={n}",
+                self.api, id.repo, id.number
+            )
+        };
+        let newest = |p: &CommentPage| p.items.last().and_then(|c| c["id"].as_u64());
+        let denied = || {
+            Ok(Walk {
+                denied: true,
+                cut: true,
+                ..Walk::default()
+            })
+        };
+        let Some(first) = self.comment_page(page_url(1)).await? else {
+            return denied();
+        };
+        let mut w = Walk {
+            requests: 1,
+            safe: after,
+            ..Walk::default()
+        };
+        // GitHub names no next page on the last one, and no last page either:
+        // the count comes from the first page's `rel="last"`.
+        if !first.next {
+            w.safe = newest(&first).unwrap_or(0).max(after);
+            w.items = first.items;
+            return Ok(w);
+        }
+        // The first page only said how long the thread is. It was fetched
+        // before the baseline, so it is not read as data.
+        let mut n = first.last.unwrap_or(2);
+        let mut base = None;
+        for _ in 0..3 {
+            if w.requests >= budget {
+                break;
+            }
+            let Some(p) = self.comment_page(page_url(n)).await? else {
+                return denied();
+            };
+            w.requests += 1;
+            if p.next {
+                n = p.last.unwrap_or(n + 1);
+                continue;
+            }
+            if p.items.is_empty() {
+                // The thread shrank past this page: measure it again.
+                let Some(again) = self.comment_page(page_url(1)).await? else {
+                    return denied();
+                };
+                w.requests += 1;
+                if !again.next {
+                    // Every comment is gone: nothing to read, nothing cut.
+                    if again.items.is_empty() {
+                        return Ok(w);
+                    }
+                    n = 1;
+                    base = Some(again);
+                    break;
+                }
+                n = again.last.unwrap_or(2);
+                continue;
+            }
+            base = Some(p);
+            break;
+        }
+        let Some(base) = base else {
+            w.cut = true;
+            return Ok(w);
+        };
+        let at = base.items.len() - 1;
+        let newest_id = newest(&base).unwrap_or(0);
+        if after >= newest_id {
+            w.safe = newest_id;
+            return Ok(w);
+        }
+        // The first page with a comment above `after`; the last page has one.
+        let mut start = 1;
+        let mut kept: Option<CommentPage> = None;
+        if after > 0 {
+            let (mut lo, mut hi) = (1, n);
+            while lo < hi {
+                if w.requests + 2 > budget {
+                    w.cut = true;
+                    return Ok(w);
+                }
+                let mid = lo + (hi - lo) / 2;
+                let Some(p) = self.comment_page(page_url(mid)).await? else {
+                    return denied();
+                };
+                w.requests += 1;
+                if newest(&p).is_some_and(|i| i > after) {
+                    hi = mid;
+                    kept = Some(p);
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            start = lo;
+        }
+        let mut k = start;
+        let mut fresh_page = start < n;
+        let mut page = match kept {
+            Some(p) if start < n => p,
+            _ if start == n => base.clone(),
+            _ => match self.comment_page(page_url(start)).await? {
+                Some(p) => {
+                    w.requests += 1;
+                    p
+                }
+                None => return denied(),
+            },
+        };
+        let mut fresh = 0;
+        let mut verified = 0;
+        let mut stable = true;
+        loop {
+            w.items.append(&mut page.items);
+            if fresh_page {
+                fresh += 1;
+                if fresh == 1 || fresh % 10 == 0 {
+                    if !self.still_at(&page_url(n), at, newest_id, &mut w).await? {
+                        stable = false;
+                        break;
+                    }
+                    verified = w.items.len();
+                }
+            }
+            if k >= n {
+                break;
+            }
+            if w.requests + 2 > budget {
+                w.cut = true;
+                break;
+            }
+            k += 1;
+            if k == n {
+                page = base.clone();
+                fresh_page = false;
+            } else {
+                let Some(p) = self.comment_page(page_url(k)).await? else {
+                    return denied();
+                };
+                w.requests += 1;
+                page = p;
+                fresh_page = true;
+            }
+        }
+        if stable && fresh > 0 && verified < w.items.len() {
+            stable = self.still_at(&page_url(n), at, newest_id, &mut w).await?;
+            if stable {
+                verified = w.items.len();
+            }
+        }
+        if stable {
+            w.safe = newest_id;
+        } else {
+            w.cut = true;
+            w.unstable = true;
+            if let Some(i) = verified
+                .checked_sub(1)
+                .and_then(|i| w.items.get(i))
+                .and_then(|c| c["id"].as_u64())
+            {
+                w.safe = i.min(newest_id).max(after);
+            }
+        }
+        Ok(w)
+    }
+
+    /// Whether the baseline's last comment is still where it was.
+    async fn still_at(
+        &self,
+        url: &str,
+        at: usize,
+        newest_id: u64,
+        w: &mut Walk,
+    ) -> Result<bool, SourceError> {
+        let again = self.comment_page(url.to_owned()).await?;
+        w.requests += 1;
+        Ok(again
+            .and_then(|p| p.items.get(at).and_then(|c| c["id"].as_u64()))
+            .is_some_and(|i| i == newest_id))
+    }
+
     /// The first account whose rocket on the comment came after its last
     /// edit and who has write access to `repo`, if any. A rocket older than
     /// the comment's text was given to a version the writer did not see. An
@@ -658,26 +923,23 @@ impl<T: Transport> Source for Github<T> {
         &self,
         id: &IssueRef,
         known: &BTreeSet<u64>,
+        requests: usize,
     ) -> Result<Thread, SourceError> {
-        let url = format!(
-            "{}/repos/{}/issues/{}/comments?per_page=100",
-            self.api, id.repo, id.number
-        );
-        let listing = self
-            .pages(url, &BTreeMap::new(), &mut BTreeMap::new())
-            .await?;
-        if listing.denied.is_some() {
+        let walk = self.walk_comments(id, 0, requests).await?;
+        if walk.denied {
             return Ok(Thread {
                 cut: true,
                 ..Thread::default()
             });
         }
         let mut thread = Thread {
-            cut: listing.items.len() >= MAX_PAGES * 100,
+            cut: walk.cut,
+            through_cap: Some(walk.safe),
+            requests: walk.requests,
             ..Thread::default()
         };
         let mut scanned = 0;
-        for raw in &listing.items {
+        for raw in &walk.items {
             let Ok(c) = parse_comment(&id.repo, raw) else {
                 continue;
             };
@@ -697,7 +959,30 @@ impl<T: Transport> Source for Github<T> {
                     thread.marked.insert(c.id, Marked { by, url });
                 }
             }
-            thread.comments.push(c);
+            note_comment(&mut thread, raw, c);
+        }
+        Ok(thread)
+    }
+
+    async fn command_thread(
+        &self,
+        id: &IssueRef,
+        after: u64,
+        pages: usize,
+    ) -> Result<Thread, SourceError> {
+        let walk = self.walk_comments(id, after, pages).await?;
+        let mut thread = Thread {
+            cut: walk.cut || walk.denied,
+            through_cap: Some(walk.safe),
+            requests: walk.requests,
+            ..Thread::default()
+        };
+        for raw in &walk.items {
+            if raw["id"].as_u64().is_some_and(|i| i > after)
+                && let Ok(c) = parse_comment(&id.repo, raw)
+            {
+                note_comment(&mut thread, raw, c);
+            }
         }
         Ok(thread)
     }
@@ -1387,6 +1672,18 @@ fn next_link(header: &str) -> Option<String> {
     })
 }
 
+/// The page number of a `Link` header's `rel="last"` entry.
+fn last_page(header: &str) -> Option<usize> {
+    header.split(',').find_map(|part| {
+        let (url, rel) = part.split_once(';')?;
+        rel.contains("rel=\"last\"").then_some(())?;
+        let query = url.split_once('?')?.1.trim_end_matches('>');
+        query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("page=")?.parse().ok())
+    })
+}
+
 /// `owner/repo#n` from a path like `/repos/owner/repo/issues/n`.
 fn issue_path(location: &str) -> Option<IssueRef> {
     let (_, rest) = location.split_once("/repos/")?;
@@ -1430,6 +1727,17 @@ fn parse_issue(repo: &str, raw: &Value) -> anyhow::Result<Issue> {
         components: Vec::new(),
         scopes: Vec::new(),
     })
+}
+
+/// Adds a listed comment to `thread` with the facts a command needs.
+fn note_comment(thread: &mut Thread, raw: &Value, c: Comment) {
+    if let Some(at) = raw["created_at"].as_str() {
+        thread.created.insert(c.id, at.to_owned());
+    }
+    if let Some(user) = raw["user"]["id"].as_u64() {
+        thread.authors.insert(c.id, user);
+    }
+    thread.comments.push(c);
 }
 
 fn parse_comment(repo: &str, raw: &Value) -> anyhow::Result<Comment> {

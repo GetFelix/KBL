@@ -110,6 +110,20 @@ pub(crate) struct UpFeature {
     /// Committed rulings whose comment on the upstream issue is still queued.
     #[serde(default)]
     pub(crate) writebacks: Vec<UpWriteBack>,
+    /// Upstream comments whose `/decide` the tracker already handled.
+    #[serde(default)]
+    pub(crate) decided: Vec<String>,
+    /// Logins that started a challenge and have not proven it, lower case.
+    #[serde(default)]
+    pub(crate) pending_logins: Vec<String>,
+    /// Upstream account ids that map to a person on this source. A command
+    /// from any other account is dropped before it is relayed.
+    #[serde(default)]
+    pub(crate) mapped_users: Vec<u64>,
+    /// Every comment with an id at or below this reached a final outcome, so
+    /// the next read starts after it.
+    #[serde(default)]
+    pub(crate) commands_through: Option<u64>,
 }
 
 /// A committed ruling to tell the upstream issue about, as committed.
@@ -159,6 +173,41 @@ pub(crate) enum Appended {
     Refused(String),
 }
 
+/// A `/decide` comment, as read. Ingest sends the comment's own facts and
+/// nothing it decided: the tracker checks the rest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DecideRelay {
+    pub(crate) feature: ItemId,
+    pub(crate) comment: String,
+    /// The comment author's numeric id upstream, which the mapping is matched on.
+    pub(crate) user_id: u64,
+    pub(crate) login: String,
+    pub(crate) proposal: u32,
+    pub(crate) digest: String,
+    pub(crate) created_ms: u64,
+    pub(crate) edited: bool,
+}
+
+/// A comment carrying a login challenge's code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProofRelay {
+    pub(crate) source: String,
+    pub(crate) user_id: u64,
+    pub(crate) login: String,
+    pub(crate) code: String,
+    pub(crate) comment: String,
+    pub(crate) created_ms: u64,
+    pub(crate) edited: bool,
+}
+
+/// What the tracker did with a relayed comment: `committed`, `refused`,
+/// `seen`, `full`, `closed` or `mapped`, and the reason for a refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Relayed {
+    pub(crate) outcome: String,
+    pub(crate) why: Option<String>,
+}
+
 /// Saved state and the version it was read at.
 pub(crate) type Saved = (Option<Value>, Option<u64>);
 
@@ -176,6 +225,12 @@ pub(crate) trait Tracker: Send + Sync {
 
     /// Stores a spec copy and returns its artifact id.
     fn put_spec(&self, text: &str) -> impl Future<Output = Result<String>> + Send;
+
+    /// Relays a `/decide` comment.
+    fn decide(&self, relay: &DecideRelay) -> impl Future<Output = Result<Relayed>> + Send;
+
+    /// Relays a comment that carries a login challenge's code.
+    fn prove_login(&self, relay: &ProofRelay) -> impl Future<Output = Result<Relayed>> + Send;
 
     fn load(&self, source: &str) -> impl Future<Output = Result<Saved>> + Send;
 
@@ -243,6 +298,33 @@ impl Http {
 }
 
 impl Http {
+    /// A relayed comment: 200 says what became of it, a 409 is a refusal with
+    /// its reason, and a tracker without the route has nothing to do with it.
+    async fn relay(&self, route: &'static str, body: &Value) -> Result<Relayed> {
+        let (status, answer) = self
+            .send(
+                route,
+                self.client.post(format!("{}{route}", self.base)).json(body),
+            )
+            .await?;
+        let word = |k: &str| answer[k].as_str().map(str::to_owned);
+        match status {
+            200 => Ok(Relayed {
+                outcome: word("outcome").unwrap_or_default(),
+                why: word("why"),
+            }),
+            404 | 405 => Ok(Relayed {
+                outcome: "unsupported".into(),
+                why: None,
+            }),
+            409 => Ok(Relayed {
+                outcome: "error".into(),
+                why: word("why"),
+            }),
+            _ => bail!("the tracker answered {status} to a relayed comment: {answer}"),
+        }
+    }
+
     pub(crate) async fn put_json(&self, route: &'static str, body: &Value) -> Result<(u16, Value)> {
         self.send(
             route,
@@ -387,6 +469,24 @@ impl Tracker for Http {
             (200, Some(d)) => Ok(d.to_owned()),
             _ => bail!("could not store a spec copy: {status}: {body}"),
         }
+    }
+
+    async fn decide(&self, r: &DecideRelay) -> Result<Relayed> {
+        let body = json!({
+            "feature": r.feature, "comment": r.comment,
+            "user_id": r.user_id, "login": r.login,
+            "proposal": r.proposal, "digest": r.digest,
+            "created_ms": r.created_ms, "edited": r.edited,
+        });
+        self.relay("/v1/ingest/decide", &body).await
+    }
+
+    async fn prove_login(&self, r: &ProofRelay) -> Result<Relayed> {
+        let body = json!({
+            "source": r.source, "user_id": r.user_id, "login": r.login, "code": r.code,
+            "comment": r.comment, "created_ms": r.created_ms, "edited": r.edited,
+        });
+        self.relay("/v1/ingest/logins/prove", &body).await
     }
 
     async fn append(&self, record: &WorkRecord) -> Result<Appended> {

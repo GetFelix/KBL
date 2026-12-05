@@ -1,0 +1,1 @@
+The `format_30` golden log (format 30 is not yet released) also holds `login_challenge`, `login_mapped`, `login_unmapped` and `decide_handled`, and its folded state in `wasm/golden` carries `decides` on a feature, `via` on a ruling and the login mappings.

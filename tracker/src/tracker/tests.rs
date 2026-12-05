@@ -183,6 +183,15 @@ impl Fake {
             .unwrap_or_default()
     }
 
+    /// Puts `logged` on the work log as another writer would have, without
+    /// the tracker seeing it until it next reads.
+    pub(super) fn inject(&self, logged: &WorkLogged) {
+        let mut net = self.net.lock().unwrap();
+        let log = net.streams.entry(WORK_EVENTS.to_owned()).or_default();
+        let at = log.len() as u64;
+        log.push((at, logged.encode()));
+    }
+
     pub(super) fn kinds(&self) -> Vec<String> {
         self.log()
             .iter()

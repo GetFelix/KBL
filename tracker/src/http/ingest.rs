@@ -30,6 +30,8 @@ pub(super) fn routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/ingest/roots", get(roots::<B>))
         .route("/v1/ingest/features", get(features::<B>))
         .route("/v1/ingest/specs", post(spec_put::<B>))
+        .route("/v1/ingest/decide", post(decide::<B>))
+        .route("/v1/ingest/logins/prove", post(prove_login::<B>))
         .route("/v1/ingest/state/{source}", get(load::<B>).put(save::<B>))
         .route("/v1/ingest/config", get(config::<B>))
         .route("/v1/ingest/leases", put(leases::heartbeat::<B>))
@@ -200,6 +202,111 @@ async fn features<B: Broker>(
                     after: params.after,
                     limit: params.limit.unwrap_or(0),
                 },
+            )
+            .await,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecideBody {
+    feature: kbl_core::names::ItemId,
+    comment: String,
+    /// The comment author's numeric id upstream, which the mapping is matched on.
+    user_id: u64,
+    login: String,
+    #[serde(default)]
+    proposal: u32,
+    #[serde(default)]
+    digest: String,
+    created_ms: u64,
+    #[serde(default)]
+    edited: bool,
+}
+
+/// `POST /v1/ingest/decide`: a `/decide` comment ingest read. It relays the
+/// comment's own facts; the tracker reads the mapping, the proposal and the
+/// decider grant itself, and writes a ruling only if every check holds.
+async fn decide<B: Broker>(
+    State(app): State<Arc<App<B>>>,
+    call: Call<B>,
+    Json(b): Json<DecideBody>,
+) -> Response {
+    let w = match call.worker() {
+        Ok(w) => w,
+        Err(d) => return denied(d),
+    };
+    // Without an org log nobody holds a decider grant, so a command can commit
+    // nothing: the token file's people are not read as deciders here.
+    let Some(o) = call.teams.org() else {
+        return refused(
+            StatusCode::CONFLICT,
+            "/decide needs the org log",
+            "needs_org_log",
+        );
+    };
+    let Some(closed) = closed_to(&app, &o.org, call.team.name()) else {
+        return super::org_unavailable();
+    };
+    let team = call.team.name().clone();
+    let cmd = kbl_core::work_fold::DecideCmd {
+        item: b.feature,
+        comment: b.comment,
+        user_id: b.user_id,
+        login: b.login,
+        p: b.proposal,
+        digest: b.digest.to_ascii_lowercase(),
+        created_ms: b.created_ms,
+        edited: b.edited,
+    };
+    // Read at the moment of the check: a revoked or removed person fails here.
+    let may =
+        |person: &Key, f: &kbl_core::work_fold::Feature, t: Option<&kbl_core::work::Target>| {
+            let Some(role) = o.org.role_in(&team, person) else {
+                return false;
+            };
+            let grant = o.org.decider_in(&team, person);
+            crate::tracker::features::may_decide(role, person, f, t, grant.as_deref())
+        };
+    reply(
+        call.tracker()
+            .ingest_decide(w.key, w.source.as_deref(), Some(&closed), cmd, may)
+            .await,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProveBody {
+    source: String,
+    user_id: u64,
+    login: String,
+    code: String,
+    comment: String,
+    created_ms: u64,
+    #[serde(default)]
+    edited: bool,
+}
+
+/// `POST /v1/ingest/logins/prove`: the comment of `login` that carries a
+/// challenge's code. The tracker maps the login to whoever made the challenge.
+async fn prove_login<B: Broker>(call: Call<B>, Json(b): Json<ProveBody>) -> Response {
+    let w = match call.worker() {
+        Ok(w) => w,
+        Err(d) => return denied(d),
+    };
+    reply(
+        call.tracker()
+            .ingest_prove_login(
+                w.key,
+                w.source.as_deref(),
+                b.source,
+                b.user_id,
+                &b.login,
+                &b.code,
+                b.comment,
+                b.created_ms,
+                b.edited,
             )
             .await,
     )

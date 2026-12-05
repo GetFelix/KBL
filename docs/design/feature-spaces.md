@@ -22,8 +22,8 @@ The three decisions in the issue are settled and this page works inside them:
 2. The feature owner and a `decider` role commit decisions and are the only ones who supersede one. Agents never
    commit. They propose, and a person accepts. Every decision records who committed it.
 3. Only the button in KBL commits. An upstream signal shows up as a proposed decision that a decider confirms in KBL.
-   KBL writes "Decision committed by X" back upstream. The committed text is a frozen copy. A `/decide` command can
-   follow once the button is proven.
+   KBL writes "Decision committed by X" back upstream. The committed text is a frozen copy. A `/decide` command from a mapped decider
+   does the same.
 
 **Terms**
 
@@ -333,11 +333,53 @@ never written into the spec cannot go unnoticed.
 - **A superseding ruling** is a ruling like any other: it gets its own comment, which says "D5 (supersedes D3)".
   Earlier comments are never edited or deleted. The link to the feature page is left out until the page exists,
   and the comment names the feature id.
-- **`/decide` later.** A command in an upstream comment from an account KBL maps to a decider could create the
-  proposal and, once the button is proven, the commit. What it needs first: a recorded mapping from an upstream login to
-  a person, made with the person proof the [Sources design](sources.md) already specifies, so a login that was only
-  claimed does not count; a check on every command that the mapping and the `decider` grant both still hold; and the
-  same frozen copy. It is not part of this design.
+- **`/decide`.** A comment `/decide <proposal> <digest>` on a feature's upstream issue commits that proposal when it
+  comes from an account that maps to a person who may decide this feature now. Ingest only relays the comment's facts;
+  the tracker decides, and the fold re-checks what it can read back from the log.
+  - *Login mapping.* A mapping is keyed by GitHub's numeric account id (`user.id`), never by the login, which can be
+    renamed and then taken by someone else. The login is kept only for display. A person asks for a code (`POST /v1/work/logins`), which is logged only as a SHA-256, and posts
+    `/kbl-link <code>` from the upstream login on one of the feature's issues. The tracker verifies it and writes
+    `login_mapped` with the comment as proof and the id of the comment's author. The person proof of the [Sources design](sources.md) is not built, so
+    this stands in for it. An org admin may vouch for an account with no proof, and must name its numeric id (`gh api users/<login> --jq .id`); a
+    login alone is refused. A mapping is revoked by `login_unmapped`,
+    by the mapped person or an org admin. A person cannot map another's account, and an upstream user cannot create a mapping.
+  - *Authority.* The mapped person must be the feature's owner, an admin or hold a `decider` grant covering the repo,
+    read from the org log when the command arrives. Removing the person or the grant stops their next `/decide`
+    with nothing to clean up. Without an org log a command is refused, because a token file holds no grant.
+  - *The command.* It names the proposal number and the first 16 or more hex digits of the SHA-256 of the proposal's
+    title and text, which the feature page shows. It is refused if the digest does not match, the proposal's source
+    comment changed, the command was edited, is older than 7 days, or was not written after both the mapping and the
+    proposal.
+  - *Once.* The note a command leaves (`decide_handled`) holds the comment id, so a re-sync, a restart or a second
+    worker finds it handled. A command on a decided proposal is a visible `already_decided`. A committed note is
+    taken by the fold only when the ruling, the proposal and the mapping back it.
+  - *Bounds.* 5 mappings per person, 500 per team, 3 pending codes per person, a code lives an hour. Only refused
+    notes count, and for a day: 10 per account, 200 per feature and 20 for accounts nobody mapped. A command over a cap
+    still gets a short `rate_limited` note (20 a day at most); a successful `/decide` never counts, and no lifetime
+    total closes a feature, so the log grows by at most those notes a day. When even that room is full the command
+    stays pending and runs when the window allows; after 72 hours it gets its `rate_limited` note from a second room of
+    20 a day. Ingest drops a command from an unmapped account before counting it or writing a note. It remembers one
+    thing per feature, the highest such comment it held and the poll whose mapping listing held it, and a later poll
+    with a newer listing drops every unmapped comment up to it in one pass, so junk costs one extra visit per batch and
+    no memory per comment. It relays 5 commands per feature and 20 per poll. A command a cap holds also holds later
+    `/decide` comments on the same proposal, so rulings land in comment order; other proposals go on. A command older
+    than 7 days is refused as `too_old`, checked before the caps so a held command does not outlive it. That note counts in
+    the same daily caps as any refusal; over a cap the command is dropped with no note, and either way it is final.
+    Progress is by comment id: the watermark (`commands_read`) is the id up to which every comment reached a final
+    outcome (a ruling, a note, a mapping, or nothing to act on). Comment ids rise with creation, so editing old
+    comments changes nothing and a flood only costs polls: each makes 12 requests past the watermark, or 70 when it is
+    behind (about 30 new pages, 10 comments a second), inside a budget of 300 comment requests a poll charged per
+    request and shared by the features in rotation. Command reading is opt-in (`decide_commands` in `ingest.json`, off
+    by default): off, proposals still sync and no command is read. A page number is a position, so a comment deleted between two page fetches can slide into a page already
+    read: ingest checks that the thread's last comment is still at its place after the first page and every 10 more, and
+    when it is not it relays what it read, moves the watermark to the last page that passed a check, and starts the
+    walk over once with a fresh baseline if none had. Anything not final
+    (a transport error, a cap, `source_closed`, `needs_org_log`, a lost reply) holds it at that comment. A refusal
+    records a fixed reason, the account and the person, never the comment's text.
+  - *The ruling and its note.* The accept and the ruling are written first as one batch. The note follows as a write of
+    its own, so a note the fold refuses (the mapping was removed after a lost reply) cannot undo or block the ruling.
+  - *Write-back.* The ruling is committed through the accept path, so the write-back reuses the queue above.
+  A `/decide` comment is never made into a proposal.
 
 ## The green light
 
@@ -529,7 +571,6 @@ long-lived ([#121](https://github.com/GetFelix/KBL/issues/121)).
 - Storing the spec inside KBL. The spec stays in the repo. The same interface could later point at a document KBL holds,
   and nothing here prevents it.
 - A model deciding, summarising, merging or ranking anything. The tracker, MCP server and dashboard make no model calls.
-- `/decide` from an upstream account. Designed around, not built.
 - Agents committing, accepting or superseding, ever.
 - Editing a committed ruling. The only change is a supersede.
 - A feature spanning several teams. A feature is one team's. Work in another repo is a prerequisite.
@@ -565,4 +606,4 @@ and the docs it touches. S is under 300 changed lines, M up to 800, L more.
 11. Person MCP tools: `feature_status` and `feature_propose_ruling`. S
 12. Metrics and the threat model rows, the tracker's reload test with features, and `dev/check-features.mjs` that runs
     two deciders racing, a forged upstream proposal and a closed feature against the dev stack. M
-13. `/decide`: the upstream login mapping, its proof and the command. Not before 1 to 10 are proven. M
+13. `/decide`: the upstream login mapping, its proof and the command. Built. M

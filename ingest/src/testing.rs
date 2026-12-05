@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use crate::github::{Req, Res, Transport};
 use crate::tracker_api::{
-    Appended, FeatureQuery, Flake, Listed, Prerequisite, Root, Saved, Tracker, UpFeature,
-    UpProposal, UpSpec, UpWriteBack,
+    Appended, DecideRelay, FeatureQuery, Flake, Listed, Prerequisite, ProofRelay, Relayed, Root,
+    Saved, Tracker, UpFeature, UpProposal, UpSpec, UpWriteBack,
 };
 
 /// The Fake tracker's clock at offset zero: 2027-01-15T08:00:00Z.
@@ -66,6 +66,50 @@ struct Route {
     method: &'static str,
     contains: String,
     answers: VecDeque<Res>,
+    /// A listing served 100 to a page, with GitHub's `Link` header.
+    items: Option<Vec<Value>>,
+    /// Once this page has been served, the listing becomes the given items,
+    /// as when a comment is deleted between two page fetches.
+    then: Option<(usize, Vec<Value>)>,
+}
+
+/// The page `url` asks for of `items`, as GitHub answers it.
+fn page_of(url: &str, items: &[Value]) -> Res {
+    const PER_PAGE: usize = 100;
+    let (base, query) = url.split_once('?').unwrap_or((url, ""));
+    let page: usize = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("page=")?.parse().ok())
+        .unwrap_or(1);
+    let per_page: usize = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("per_page=")?.parse().ok())
+        .unwrap_or(PER_PAGE);
+    let last = items.len().div_ceil(per_page).max(1);
+    let mut res = ok(Value::Array(
+        items
+            .iter()
+            .skip((page - 1) * per_page)
+            .take(per_page)
+            .cloned()
+            .collect(),
+    ));
+    // GitHub's own headers: no `prev` or `first` on the first page, no
+    // `next` or `last` on the last, and no header at all for one page.
+    let at = |n: usize| format!("<{base}?per_page={per_page}&page={n}>");
+    let mut link = Vec::new();
+    if page > 1 {
+        link.push(format!("{}; rel=\"prev\"", at(page - 1)));
+        link.push(format!("{}; rel=\"first\"", at(1)));
+    }
+    if page < last {
+        link.push(format!("{}; rel=\"next\"", at(page + 1)));
+        link.push(format!("{}; rel=\"last\"", at(last)));
+    }
+    if !link.is_empty() {
+        res.headers.insert("link".into(), link.join(", "));
+    }
+    res
 }
 
 #[derive(Default)]
@@ -89,6 +133,8 @@ impl Script {
             method,
             contains: contains.to_owned(),
             answers: VecDeque::from([answer]),
+            then: None,
+            items: None,
         });
     }
 
@@ -101,7 +147,44 @@ impl Script {
             method,
             contains: contains.to_owned(),
             answers: VecDeque::from(answers),
+            then: None,
+            items: None,
         });
+    }
+
+    /// Answers requests whose URL contains `contains` with the page of `items`
+    /// the URL names, 100 to a page, replacing earlier answers.
+    pub(crate) fn on_paged(&self, method: &'static str, contains: &str, items: Vec<Value>) {
+        let mut net = self.0.lock().unwrap();
+        net.routes
+            .retain(|r| !(r.method == method && r.contains == contains));
+        net.routes.push(Route {
+            method,
+            contains: contains.to_owned(),
+            answers: VecDeque::new(),
+            then: None,
+            items: Some(items),
+        });
+    }
+
+    /// Like [`Script::on_paged`], but once `page` has been served the listing
+    /// becomes `then`, as when a comment is deleted between two page fetches.
+    pub(crate) fn on_paged_then(
+        &self,
+        method: &'static str,
+        contains: &str,
+        items: Vec<Value>,
+        page: usize,
+        then: Vec<Value>,
+    ) {
+        self.on_paged(method, contains, items);
+        let mut net = self.0.lock().unwrap();
+        let route = net
+            .routes
+            .iter_mut()
+            .find(|r| r.method == method && r.contains == contains)
+            .expect("route");
+        route.then = Some((page, then));
     }
 
     pub(crate) fn sent(&self) -> Vec<Req> {
@@ -134,6 +217,15 @@ impl Transport for Script {
             })
             .max_by_key(|r| r.contains.len());
         let res = match best {
+            Some(r) if r.items.is_some() => {
+                let res = page_of(&req.url, r.items.as_deref().unwrap());
+                if let Some((page, _)) = &r.then
+                    && req.url.contains(&format!("page={page}"))
+                {
+                    r.items = r.then.take().map(|(_, items)| items);
+                }
+                res
+            }
             Some(r) if r.answers.len() > 1 => r.answers.pop_front().unwrap(),
             Some(r) => r.answers[0].clone(),
             None => status(404, &[]),
@@ -174,6 +266,16 @@ struct Inner {
     roots_show_open: bool,
     /// Spec copies stored, by artifact id.
     specs: BTreeMap<String, String>,
+    /// People who hold the decider grant right now, as the org log would say.
+    deciders: HashSet<String>,
+    /// Commands relayed to `/v1/ingest/decide` and `/v1/ingest/logins/prove`.
+    decides_sent: usize,
+    /// The tracker's clock runs this far ahead of its log.
+    ahead_ms: u64,
+    /// The listing leaves out every mapping, as one taken before they landed.
+    hide_mappings: bool,
+    /// Answers to the next relayed commands, in turn, instead of the fold's.
+    replies: VecDeque<Result<Relayed, &'static str>>,
 }
 
 /// A tracker that folds what it is given, so a record the real fold would refuse is refused here.
@@ -200,6 +302,11 @@ impl Default for Fake {
             refused: 0,
             roots_show_open: false,
             specs: BTreeMap::new(),
+            deciders: HashSet::new(),
+            decides_sent: 0,
+            ahead_ms: 0,
+            hide_mappings: false,
+            replies: VecDeque::new(),
         })))
     }
 }
@@ -209,7 +316,7 @@ impl Fake {
         let mut i = self.0.lock().unwrap();
         let offset = i.log.len() as u64;
         let logged = WorkLogged::new(
-            CLOCK_START_MS + offset,
+            CLOCK_START_MS + offset + i.ahead_ms,
             Key::new(by).unwrap(),
             actor,
             record,
@@ -243,6 +350,47 @@ impl Fake {
         }
         i.log.push((offset, logged));
         Ok(())
+    }
+
+    /// A person's record under their own name, which must be accepted.
+    pub(crate) fn person_as(&self, by: &str, record: WorkRecord) {
+        self.push(by, Actor::Person, record).expect("accepted");
+    }
+
+    /// Whether `by` holds the decider grant from now on, as the org log says.
+    pub(crate) fn grant(&self, by: &str, held: bool) {
+        let mut i = self.0.lock().unwrap();
+        if held {
+            i.deciders.insert(by.to_owned());
+        } else {
+            i.deciders.remove(by);
+        }
+    }
+
+    /// Commands the worker relayed to the tracker.
+    pub(crate) fn relays(&self) -> usize {
+        self.0.lock().unwrap().decides_sent
+    }
+
+    /// The tracker's clock now: a little after the last record.
+    fn now_locked(&self, i: &Inner) -> u64 {
+        CLOCK_START_MS + i.log.len() as u64 + 100_000 + i.ahead_ms
+    }
+
+    /// The tracker's clock moves `ms` on.
+    pub(crate) fn advance(&self, ms: u64) {
+        self.0.lock().unwrap().ahead_ms += ms;
+    }
+
+    /// The feature listing leaves out every login mapping while `hide` is set.
+    pub(crate) fn hide_mappings(&self, hide: bool) {
+        self.0.lock().unwrap().hide_mappings = hide;
+    }
+
+    /// The next relayed command gets this answer (an error is a transport
+    /// failure) and reaches no fold.
+    pub(crate) fn reply_next(&self, reply: Result<Relayed, &'static str>) {
+        self.0.lock().unwrap().replies.push_back(reply);
     }
 
     /// An agent's record, which must be accepted.
@@ -547,6 +695,22 @@ impl Tracker for Fake {
                             _ => None,
                         })
                         .collect(),
+                    decided: f.decides.iter().map(|d| d.comment.clone()).collect(),
+                    pending_logins: i
+                        .state
+                        .login_challenges
+                        .iter()
+                        .filter(|c| c.source == t.source)
+                        .map(|c| c.login.clone())
+                        .collect(),
+                    mapped_users: i
+                        .state
+                        .logins
+                        .iter()
+                        .filter(|m| m.source == t.source && !i.hide_mappings)
+                        .map(|m| m.user_id)
+                        .collect(),
+                    commands_through: f.commands_through,
                     writebacks: f
                         .writebacks
                         .iter()
@@ -567,6 +731,110 @@ impl Tracker for Fake {
             })
             .take(query.limit)
             .collect())
+    }
+
+    async fn decide(&self, r: &DecideRelay) -> Result<Relayed> {
+        {
+            let mut i = self.0.lock().unwrap();
+            i.decides_sent += 1;
+            if let Some(reply) = i.replies.pop_front() {
+                return reply.map_err(|e| anyhow::anyhow!(e));
+            }
+        }
+        let cmd = kbl_core::work_fold::DecideCmd {
+            item: r.feature.clone(),
+            comment: r.comment.clone(),
+            user_id: r.user_id,
+            login: r.login.to_ascii_lowercase(),
+            p: r.proposal,
+            digest: r.digest.clone(),
+            created_ms: r.created_ms,
+            edited: r.edited,
+        };
+        // The tracker's own steps: the verdict from the fold, the grant from
+        // the org log, then the records in the order it writes them.
+        let (verdict, records) = {
+            let i = self.0.lock().unwrap();
+            let verdict = i.state.decide_verdict(&cmd, self.now_locked(&i), |p| {
+                i.deciders.contains(p.as_str())
+            });
+            let records = i.state.decide_records(&cmd, &verdict);
+            (verdict, records)
+        };
+        let person = match &verdict {
+            kbl_core::work_fold::Verdict::Commit { person } => Some(person.to_string()),
+            _ => None,
+        };
+        for record in records {
+            let (by, actor) = match (&record, &person) {
+                (WorkRecord::DecideHandled { .. }, _) => ("ingest-gh".to_owned(), Actor::Tracker),
+                (_, Some(p)) => (p.clone(), Actor::Person),
+                _ => unreachable!("only a commit writes a ruling"),
+            };
+            self.push(&by, actor, record)
+                .map_err(|why| anyhow::anyhow!("refused: {why}"))?;
+        }
+        use kbl_core::work_fold::Verdict;
+        Ok(match verdict {
+            Verdict::Commit { .. } => Relayed {
+                outcome: "committed".into(),
+                why: None,
+            },
+            Verdict::Refuse { why, .. } => Relayed {
+                outcome: "refused".into(),
+                why: serde_json::to_value(why)
+                    .unwrap()
+                    .as_str()
+                    .map(str::to_owned),
+            },
+            Verdict::Seen => Relayed {
+                outcome: "seen".into(),
+                why: None,
+            },
+            Verdict::Full => Relayed {
+                outcome: "full".into(),
+                why: None,
+            },
+            Verdict::Closed => Relayed {
+                outcome: "closed".into(),
+                why: None,
+            },
+        })
+    }
+
+    async fn prove_login(&self, r: &ProofRelay) -> Result<Relayed> {
+        self.0.lock().unwrap().decides_sent += 1;
+        let who = {
+            let i = self.0.lock().unwrap();
+            i.state.prove_login(
+                &r.source,
+                r.user_id,
+                &r.login.to_ascii_lowercase(),
+                &r.code,
+                r.created_ms,
+                r.edited,
+                self.now_locked(&i),
+            )
+        };
+        let Some(person) = who else {
+            return Ok(Relayed {
+                outcome: "error".into(),
+                why: Some("not_proven".into()),
+            });
+        };
+        let record = WorkRecord::LoginMapped {
+            source: r.source.clone(),
+            user_id: r.user_id,
+            login: r.login.to_ascii_lowercase(),
+            person,
+            proof: Some(r.comment.clone()),
+        };
+        self.push("ingest-gh", Actor::Tracker, record)
+            .map_err(|why| anyhow::anyhow!("refused: {why}"))?;
+        Ok(Relayed {
+            outcome: "mapped".into(),
+            why: None,
+        })
     }
 
     async fn put_spec(&self, text: &str) -> Result<String> {

@@ -1895,6 +1895,9 @@ fn the_thirtieth_format_stamps_the_feature_records_and_folds_the_ruling_set() {
             (45, Reject::ActorNotAllowed),
             (48, Reject::ActorNotAllowed),
             (49, Reject::Duplicate),
+            (54, Reject::ActorNotAllowed),
+            (55, Reject::ActorNotAllowed),
+            (59, Reject::Duplicate),
         ]
     );
     let f1 = ItemId::new("f1").unwrap();
@@ -1976,6 +1979,31 @@ fn the_thirtieth_format_stamps_the_feature_records_and_folds_the_ruling_set() {
     };
     assert_eq!(under(kbl_core::work::WorkKind::SpecUpdate), 5);
     assert_eq!(under(kbl_core::work::WorkKind::Split), 3);
+
+    // Feature f2: `lee` proved her login after a challenge and the tracker's
+    // note of a `/decide` committed D1 as her. A person cannot pass a proof or
+    // write a note, a comment acts once, and after the unmap the next command
+    // from that login is refused as unmapped.
+    let f2 = ItemId::new("f2").unwrap();
+    let g = &s.features[&f2];
+    assert_eq!(g.rulings.len(), 1);
+    assert_eq!(g.ruling(1).unwrap().by.as_str(), "lee");
+    assert_eq!(g.ruling(1).unwrap().via.as_deref(), Some("9300"));
+    assert_eq!(g.decides.len(), 2);
+    assert!(s.logins.is_empty() && s.login_challenges.is_empty());
+    assert!(matches!(
+        g.decides[1].outcome,
+        kbl_core::work::DecideOutcome::Refused {
+            why: kbl_core::work::DecideWhy::Unmapped,
+            person: None
+        }
+    ));
+    // Before the unmap the login maps to her.
+    let mid = fold(&log[..60]);
+    assert_eq!(
+        mid.login_map("github", 7001).unwrap().person.as_str(),
+        "lee"
+    );
 
     // A reader at format 29 takes none of it.
     let old = log
