@@ -1,1 +1,0 @@
-The `format_30` golden log (format 30 is not yet released) also holds `writeback_posted`, `writeback_failed` and `writeback_retried`, and its folded state in `wasm/golden` carries a `writebacks` list on each feature that has an upstream issue.

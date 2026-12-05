@@ -1,1 +1,0 @@
-The `format_30` golden log now ends with a `spec_published` that asks for a split, and its folded state gains the `split` and `spec_update` items the fold opens for the first publish, the resplit and each committed ruling. The log is still unreleased, so no released fold result changes.

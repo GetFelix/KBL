@@ -1,1 +1,0 @@
-Design for the spec editor (0.5.0): editing a feature's docs as pull requests, OpenAPI and JSON Schema forms, derived dependencies, a dependency graph, flowcharts and a call graph, with twelve build steps.
