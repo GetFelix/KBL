@@ -18,7 +18,12 @@ sends the answer through the same route as Needs you. If the tracker refuses it 
 and says why. With nothing waiting it says you're clear and names the review or
 merge most likely to want you next. Signed out it shows what waits on any person (p50 and p85), the review load
 and a Sign in button. "Agents now" lists each worker and hand-started holder with what it holds and its last sign
-of life, with Steer and Stop. Above the strip, a red main and the root blockers that hold the most work back are
+of life, with Steer and Stop. "Looks stuck" lists items, longest in their stage first, each with the recorded
+reason: held on attempt 3 or later; held with both its time in stage and the time since the last tracker write or
+heartbeat past the stage's p85 (never for a stage with too little history); marked stale by a decision or by hand
+with the rework not done; or a rework item still open. A hold's flags go when the item moves stage or the hold ends,
+the list shows eight until you ask for the rest, and it is hidden when empty. A quiet holder is not necessarily
+stuck, and no row names an agent. Above the strip, a red main and the root blockers that hold the most work back are
 named. Signed in, a "Since you were last here" block at the top lists the questions that were asked, the checks
 that went red, the pull requests that merged and the items that finished since your last-seen mark, one templated
 line each (`PR merged: <title>`) that links to the item. The first visit shows nothing and sets the mark; Dismiss

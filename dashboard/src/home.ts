@@ -3,7 +3,7 @@
 // and baseline here is one the board or the inbox already shows. Nothing ranks a person or
 // an agent, and nothing says how busy an agent is. No DOM here.
 import { beat, lead, type Beat } from './card.ts';
-import { lightGlyph, lightWord, redReasons, type FeatureRow, type LightName } from './features.ts';
+import { lightGlyph, lightWord, redReasons, staleText, type FeatureRow, type LightName } from './features.ts';
 import { plain } from './plain-text.ts';
 import type { ItemRow, MainRow, Sources } from './fold.ts';
 import { inboxFor, inboxKind, oldestFirst, type Waiting } from './inbox.ts';
@@ -164,6 +164,62 @@ export function fleet(rows: readonly WorkerRow[], items: readonly ItemRow[], now
     lines.push({ name: i.holder, state: 'working', supervisor: null, hold: hold(i.id, i.held_attempt), beat: beat(i.holder_alive_ms, now), stoppable: false });
   }
   return lines.sort((a, b) => Number(a.state !== 'working') - Number(b.state !== 'working') || a.name.localeCompare(b.name) || (a.hold?.item ?? '').localeCompare(b.hold?.item ?? ''));
+}
+
+/** A hold on this attempt or a later one is listed. */
+export const STUCK_ATTEMPT = 3;
+/** The stage's own percentile that a held item's time in stage and silence must both pass. */
+export const STUCK_QUANTILE = 'p85';
+/** How many listed items Home shows before the viewer asks for the rest. */
+export const STUCK_TOP = 8;
+
+/** One item on the "Looks stuck" list. It names the item and what was recorded, never an agent. */
+export interface StuckLine {
+  id: string;
+  lead: string;
+  title: string;
+  stage: string;
+  /** Every rule the item meets, in words. */
+  why: string[];
+}
+
+/**
+ * The items worth a look, from recorded fields only: held on attempt `STUCK_ATTEMPT` or later;
+ * held with both the time in stage and the time since the last tracker write or heartbeat past
+ * the stage's own p85 (a stage with too little history has none); marked stale with the rework
+ * not done; or a rework item still open. A quiet holder is not necessarily stuck, so the words
+ * say what was recorded. Longest in stage first.
+ */
+export function stuckItems(items: readonly ItemRow[], now: number, base: ReadonlyMap<string, Baseline>): StuckLine[] {
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const since = (at: number) => duration(Math.max(0, now - at));
+  const out: { age: number; line: StuckLine }[] = [];
+  for (const i of items) {
+    const age = stageAge(i, now);
+    const why: string[] = [];
+    const held = i.holder && i.held_attempt ? i.held_attempt : null;
+    if (held !== null && held >= STUCK_ATTEMPT) why.push(`attempt ${held}`);
+    const limit = base.get(i.stage)?.[STUCK_QUANTILE];
+    if (held !== null && i.stage === 'held' && age !== null && limit !== undefined && age > limit) {
+      // An older record has no time of a last write, which the fold reads as 0.
+      const wrote = i.active_ms || null;
+      const beaten = i.holder_alive_ms ?? null;
+      const seen = Math.max(wrote ?? 0, beaten ?? 0);
+      if (!seen || now - seen > limit) {
+        const write = wrote === null ? 'no write recorded' : `no write since ${since(wrote)}`;
+        const heartbeat = beaten === null ? '' : `, no heartbeat since ${since(beaten)}`;
+        why.push(`held ${duration(age)}, ${write}${heartbeat}; stage ${STUCK_QUANTILE} is ${duration(limit)}`);
+      }
+    }
+    if (i.stale) why.push(staleText({ stale: i.stale }));
+    if (i.work === 'rework' && i.stage !== 'done' && i.stage !== 'closed') {
+      const of = i.rework_of ? byId.get(i.rework_of) : undefined;
+      // A dropped item leaves nothing to redo, as the feature's light counts it.
+      if (of?.stage !== 'closed') why.push(`rework of ${of ? lead(of) : (i.rework_of ?? 'a stale item')}, not done`);
+    }
+    if (why.length) out.push({ age: age ?? -1, line: { id: i.id, lead: lead(i), title: i.title, stage: i.stage, why } });
+  }
+  return out.sort((a, b) => b.age - a.age || a.line.id.localeCompare(b.line.id)).map((x) => x.line);
 }
 
 /** The open items that hold the most back and wait on nothing themselves: the ones to finish first. */
