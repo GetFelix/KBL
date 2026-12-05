@@ -1661,12 +1661,15 @@ try {
       await page.waitFor(`!!document.querySelector('#tracker-token')`);
       await page.eval(`document.querySelector('#tracker-token').value = 'person-token'; document.querySelector('.sign-in-dialog form').requestSubmit(); true`);
       await page.waitFor(`!document.querySelector('.home-lights').hidden`);
+      // The sign-in dialog and the tracker's answer settle before Tab is pressed: a press while the dialog still closes lands nowhere.
+      await page.waitFor(`!document.querySelector('.sign-in-dialog').open && window.__tracker.calls.some((c) => c.url === '/v1/work/features/mine')`);
       check(await page.eval(`(() => { const r = document.querySelector('.home-light'); return !!r && r.querySelector('.light').textContent.trim() === '■ Red' && r.textContent.includes('Retention windows') && r.textContent.includes('1 open proposal') && r.textContent.includes('1 open question') && r.querySelector('a').getAttribute('href').includes('feature=ft-1'); })()`), `${theme}: Home names the red feature, its light as a word and a shape, and why`);
       check(await page.eval(`window.__tracker.calls.some((c) => c.url === '/v1/work/features/mine' && c.auth === 'Bearer person-token')`), `${theme}: Home asks the tracker which features the person may decide`);
       check(await page.eval(`document.querySelector('.announce').getAttribute('aria-live') === 'polite'`), `${theme}: light changes go to a polite live region`);
       await axe(`home feature lights ${theme}`);
       await shoot(`home-lights-${theme}`);
-      const stops = await stopsOnPage();
+      let stops = await stopsOnPage();
+      if (stops.length === 0) stops = await stopsOnPage();
       const noRing = stops.filter((x) => !x.ring).map((x) => x.name);
       const hidden = stops.filter((x) => !x.onscreen).map((x) => x.name);
       check(stops.length >= 8, `${theme}: Tab reaches Home's controls (${stops.length} stops)`);
