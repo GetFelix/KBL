@@ -19,6 +19,8 @@ export interface InboxHandlers {
   acceptNow(ids: string[], tier: number | null): void;
   confirm(kind: 'accept' | 'reject' | 'close', ids: string[]): void;
   flag(ids: string[], flagged: boolean): void;
+  /** Opens the block dialog for an item released to wait on something outside. */
+  block(item: string): void;
   /** Replaces triage's dependencies and split on the answer at offset `proposal`. */
   advice(item: string, proposal: number, depends_on: string[], split: string[]): void;
   /** Marks the summary of `attempt` accurate or not. */
@@ -157,8 +159,11 @@ export function inboxActions(on: InboxHandlers) {
         editor?.toggle ?? null));
       if (editor) body.push(editor.form);
     } else {
+      if (item.needs === 'flagged' && item.wait) body.push(h('p', { class: 'inbox-question' }, item.wait.reason || 'The release gave no reason.'));
       const actions: HTMLElement[] = [];
-      if (CAN.unflag(item)) actions.push(keyed(actions.length + 1, 'Unflag', 'primary', guard(() => on.flag([id], false)), { 'data-focus': 'unflag' }));
+      const block = CAN.block(item);
+      if (block) actions.push(keyed(actions.length + 1, 'Block until…', 'primary', guard(() => on.block(id)), { 'data-focus': 'block' }));
+      if (CAN.unflag(item)) actions.push(keyed(actions.length + 1, item.needs === 'flagged' && item.wait ? 'Unflag…' : 'Unflag', block ? '' : 'primary', guard(() => on.flag([id], false)), { 'data-focus': 'unflag' }));
       if (CAN.close(item)) actions.push(keyed(actions.length + 1, 'Close…', 'danger', guard(() => on.confirm('close', [id])), { 'data-focus': 'close' }));
       body.push(h('div', { class: 'inbox-row' }, ...actions, h('span', { class: 'muted small' }, 'Open the item for retries, notes and assigning.')));
     }
@@ -178,7 +183,7 @@ export function inboxActions(on: InboxHandlers) {
     strip(item: ItemRow, s: ViewState): HTMLElement {
       latest = s;
       const signedIn = s.tracker.kind === 'signed-in';
-      const sig = [signedIn, item.needs, item.stage, item.question, (item.options ?? []).join('\u0000'), item.default, item.proposed_tier, item.tier, item.flagged, item.proposal?.why, JSON.stringify(item.check_tries ?? []), canAdvise(item) ? adviceBase(item) : '', item.format, handoffKey(item, s.handoffs?.get(item.id))].join('|');
+      const sig = [signedIn, item.needs, item.stage, item.question, (item.options ?? []).join('\u0000'), item.default, item.proposed_tier, item.tier, item.flagged, JSON.stringify(item.wait ?? null), item.proposal?.why, JSON.stringify(item.check_tries ?? []), canAdvise(item) ? adviceBase(item) : '', item.format, handoffKey(item, s.handoffs?.get(item.id))].join('|');
       let kept = strips.get(item.id);
       if (!kept || kept.sig !== sig) {
         kept = { sig, ...build(item, s, signedIn) };

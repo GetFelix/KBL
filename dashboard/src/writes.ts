@@ -6,13 +6,15 @@ import { ADVICE_FORMAT, canAdvise } from './advice.ts';
 import type { ItemRow } from './fold.ts';
 import { decisionAt, type DecisionLine, type Story } from './story.ts';
 
-export type WriteKind = 'accept' | 'reject' | 'tier' | 'close' | 'answer' | 'flag' | 'unflag' | 'rate' | 'take' | 'reassign' | 'steer' | 'advice' | 'redo' | 'needs' | 'unadmit' | 'undo';
+export type WriteKind = 'accept' | 'reject' | 'tier' | 'close' | 'answer' | 'flag' | 'unflag' | 'block' | 'lift_block' | 'rate' | 'take' | 'reassign' | 'steer' | 'advice' | 'redo' | 'needs' | 'unadmit' | 'undo';
 
 export interface Request {
   path: string;
   body: Record<string, unknown>;
   /** Sent first; its offset goes into `body.note`. A redo's note is its own record, which the redo names. */
   note?: Request;
+  /** Sent after this one lands. A block is followed by the unflag, so no agent can claim the item in between. */
+  then?: Request;
 }
 
 /** Why an item is in Needs you, in words, from the fold's `needs`. */
@@ -41,7 +43,8 @@ export const assigneePerson = (i: Pick<ItemRow, 'assignee'>): string | null => (
 export const assigneeAgent = (i: Pick<ItemRow, 'assignee'>): string | null => (i.assignee && 'agent' in i.assignee ? i.assignee.agent : null);
 
 /** Why the item waits on a person, naming who took it when that is the reason. */
-export function needsLine(i: Pick<ItemRow, 'needs' | 'assignee'>): string {
+export function needsLine(i: Pick<ItemRow, 'needs' | 'assignee' | 'wait'>): string {
+  if (i.needs === 'flagged' && i.wait) return i.wait.why === 'waits_on_outside' ? 'An agent released it: it waits on something outside' : 'An agent released it: it waits on a person';
   const who = assigneePerson(i);
   return i.needs === 'taken' && who ? `Taken by ${who}` : needsText(i.needs);
 }
@@ -165,6 +168,56 @@ export function assignTarget(items: readonly ItemRow[], id: string, signedIn: bo
   return signedIn ? item : 'sign-in';
 }
 
+/** The first log format that takes `block_set` and `block_cleared` records. */
+export const BLOCK_FORMAT = 16;
+/** The longest reason and resource name a block takes, and how far ahead it may end, as the fold counts them. */
+export const MAX_BLOCK_REASON = 300;
+export const MAX_BLOCK_RESOURCE = 64;
+export const MAX_BLOCK_MS = 366 * 86_400_000;
+
+/** Whether a person's block holds the item at `now`. */
+export const blockHolds = (i: Pick<ItemRow, 'block'>, now: number): boolean => !!i.block && (i.block.until_ms == null || i.block.until_ms > now);
+
+/** Whether unflagging would hand the item straight back to the agents that released it as a wait. */
+export const unflagReturnsWait = (i: ItemRow, now: number): boolean => i.needs === 'flagged' && !!i.wait && !blockHolds(i, now);
+
+/** `text` cut to at most `max` bytes of UTF-8, on a character boundary. */
+export function clipBytes(text: string, max: number): string {
+  const encoder = new TextEncoder();
+  let out = '';
+  let size = 0;
+  for (const c of text) {
+    size += encoder.encode(c).length;
+    if (size > max) break;
+    out += c;
+  }
+  return out;
+}
+
+export interface BlockFields {
+  reason: string;
+  resource: string;
+  /** A date field's value, `YYYY-MM-DD` or empty. */
+  until: string;
+}
+
+/** What the block dialog would send, or what is wrong with it and in which field. A date means the start of that day where the viewer is. */
+export function checkBlock(f: BlockFields, now: number): Extract<WriteArgs, { kind: 'block' }> | { field: keyof BlockFields; problem: string } {
+  const reason = f.reason.trim();
+  const resource = f.resource.trim();
+  if (resource && (resource.length > MAX_BLOCK_RESOURCE || !/^[A-Za-z0-9_.-]+$/.test(resource))) return { field: 'resource', problem: `Name the resource in up to ${MAX_BLOCK_RESOURCE} letters, digits, - _ or .` };
+  if (!resource && !f.until) return { field: 'resource', problem: 'Name what it waits on, pick a date, or both.' };
+  let until_ms: number | null = null;
+  if (f.until) {
+    until_ms = new Date(`${f.until}T00:00:00`).getTime();
+    if (!Number.isFinite(until_ms) || until_ms <= now) return { field: 'until', problem: 'Pick a date after today.' };
+    if (until_ms - now > MAX_BLOCK_MS) return { field: 'until', problem: 'Pick a date within a year.' };
+  }
+  if (!reason) return { field: 'reason', problem: 'Say why it is blocked.' };
+  if (new TextEncoder().encode(reason).length > MAX_BLOCK_REASON) return { field: 'reason', problem: `Keep the reason within ${MAX_BLOCK_REASON} bytes.` };
+  return { kind: 'block', reason, resource: resource || null, until_ms };
+}
+
 export const FLAG_COMMANDS: ReadonlySet<string> = new Set(['flag', 'unflag']);
 
 /**
@@ -191,6 +244,9 @@ export const CAN: Readonly<Record<Exclude<WriteKind, 'undo' | 'rate' | 'take' | 
   // A log below format 7 refuses every `flagged` record, so neither button shows there.
   flag: (i) => FLAGGABLE_LOG(i) && OPEN(i) && i.accepted === true && i.flagged !== true,
   unflag: (i) => FLAGGABLE_LOG(i) && OPEN(i) && i.flagged === true,
+  // Offered where an agent released the item to wait on something outside: unflagging alone hands it straight back.
+  block: (i) => (i.format ?? 0) >= BLOCK_FORMAT && OPEN(i) && i.needs === 'flagged' && i.wait?.why === 'waits_on_outside',
+  lift_block: (i) => (i.format ?? 0) >= BLOCK_FORMAT && OPEN(i) && blockHolds(i, Date.now()),
 };
 
 export const CLOSE_WHY = [
@@ -207,6 +263,9 @@ export type WriteArgs =
   | { kind: 'answer'; question: number; text: string; chosen: string | null }
   | { kind: 'flag' }
   | { kind: 'unflag' }
+  /** Holds the item back from every agent until a time or until a person lifts it, and takes it out of Needs you. */
+  | { kind: 'block'; reason: string; resource: string | null; until_ms: number | null }
+  | { kind: 'lift_block' }
   /** Takes back an acceptance the triage policy made: the item returns to Triage and the policy leaves it alone. */
   | { kind: 'unadmit' }
   /** Marks the summary an attempt handed off as accurate or not. The latest mark stands. */
@@ -243,6 +302,14 @@ export function request(item: string, a: WriteArgs): Request {
       return { path: '/v1/work/flag', body: { item } };
     case 'unflag':
       return { path: '/v1/work/unflag', body: { item } };
+    case 'block': {
+      const body: Record<string, unknown> = { item, reason: a.reason };
+      if (a.resource !== null) body.resource = a.resource;
+      if (a.until_ms !== null) body.until_ms = a.until_ms;
+      return { path: '/v1/work/block', body, then: { path: '/v1/work/unflag', body: { item } } };
+    }
+    case 'lift_block':
+      return { path: '/v1/work/lift-block', body: { item } };
     case 'unadmit':
       return { path: '/v1/work/proposals/undo-admission', body: { item } };
     case 'rate':
@@ -350,6 +417,19 @@ export function checkPerson(name: string): string | null {
   return name.trim() ? null : 'Write the name of the person.';
 }
 
+/**
+ * Sends `req` and then the request that follows it. A block already set as asked is
+ * refused as `no_change`, so the follow-up still goes: that is how a retry finishes.
+ */
+export async function sendThen(send: (r: Request) => Promise<Outcome>, req: Request): Promise<Outcome> {
+  const first = await send(req);
+  if (!req.then) return first;
+  if (first.status !== 'ok' && !(first.status === 'refused' && first.why === 'no_change')) return first;
+  const next = await send(req.then);
+  if (next.status === 'ok') return next;
+  return { ...next, reason: `It is blocked, so no agent can claim it, but it is still in Needs you: ${next.reason}` };
+}
+
 export type Outcome =
   | { status: 'ok'; offset: number | null }
   | { status: 'refused'; why: string; reason: string; signedOut?: true }
@@ -390,6 +470,9 @@ export const UNDO: Readonly<Record<Exclude<WriteKind, 'undo'>, string | null>> =
   // Each takes the other back, so neither asks first.
   flag: null,
   unflag: null,
+  // Lifting takes a block back, and blocking again sets one.
+  block: null,
+  lift_block: null,
   // Marking the other way replaces the mark, so there is nothing to ask first.
   rate: null,
   // Another assign sets each back, so none asks first.
@@ -548,6 +631,8 @@ const DONE: Readonly<Record<WriteKind, [string, string]>> = {
   advice: ['Adjusting the advice on', 'Adjusted the advice on'],
   needs: ['Setting the needs of', 'Set the needs of'],
   unflag: ['Unflagging', 'Unflagged'],
+  block: ['Blocking', 'Blocked'],
+  lift_block: ['Lifting the block on', 'Lifted the block on'],
   unadmit: ['Taking back the policy acceptance of', 'Took back the policy acceptance of'],
   undo: ['Undoing the tier change on', 'Undid the tier change on'],
 };
@@ -575,7 +660,7 @@ export function summary(batch: readonly Write[]): { text: string; tone: 'busy' |
   for (const x of batch) if (x.status === 'ok' && x.noUndo) noUndo.set(x.noUndo, [...(noUndo.get(x.noUndo) ?? []), x.item]);
   for (const [why, ids] of noUndo) parts.push(`No undo for ${items(ids)}: ${why}`);
   for (const x of bad) {
-    if (x.status === 'refused' && x.why === 'format') parts.push(`${x.item}: refused, raise the log to format ${kind === 'rate' ? `${RATE_FORMAT} to mark summaries` : kind === 'take' || kind === 'reassign' || kind === 'steer' ? `${ASSIGN_FORMAT} to assign and steer` : kind === 'advice' ? `${ADVICE_FORMAT} to adjust triage’s advice` : kind === 'needs' ? `${NEEDS_FORMAT} to set needs` : `${FLAG_FORMAT} to use Needs-you flags`}.`);
+    if (x.status === 'refused' && x.why === 'format') parts.push(`${x.item}: refused, raise the log to format ${kind === 'rate' ? `${RATE_FORMAT} to mark summaries` : kind === 'take' || kind === 'reassign' || kind === 'steer' ? `${ASSIGN_FORMAT} to assign and steer` : kind === 'advice' ? `${ADVICE_FORMAT} to adjust triage’s advice` : kind === 'needs' ? `${NEEDS_FORMAT} to set needs` : kind === 'block' || kind === 'lift_block' ? `${BLOCK_FORMAT} to block items` : `${FLAG_FORMAT} to use Needs-you flags`}.`);
     else parts.push(`${x.item}: ${x.status === 'refused' ? 'refused' : 'failed'}, ${x.reason}${x.why && x.status === 'refused' ? ` (${x.why})` : ''}`);
   }
   return { text: parts.filter(Boolean).join(' '), tone: bad.length ? 'error' : 'ok', undoable: batch.filter((x) => x.status === 'ok' && x.undo).length };
