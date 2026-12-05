@@ -1589,11 +1589,11 @@ try {
       await page.waitFor(`!!document.querySelector('.feature-name')`);
       const fa = await centre('#work'), fc = await centre('.features');
       check(Math.abs(fc.c - fa.c) <= 3 && fc.w <= 1600, `${tag}: a feature page is centred in the content area too`);
+      await shoot(`features-page-${width}-${theme}`, true);
       await open(connected, { theme, width, height: 1300 });
       await page.waitFor(`!!document.querySelector('.home .flow-seg')`);
       const ha = await centre('#work'), hc = await centre('.home');
       check(Math.abs(hc.c - fc.c) <= 3 && Math.abs(ha.c - fa.c) <= 3, `${tag}: Features and Home share the same column centre (${fc.c} vs ${hc.c})`);
-      await shoot(`features-page-${width}-${theme}`, true);
     }
   }
 
