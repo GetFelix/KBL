@@ -2,17 +2,18 @@
 // (WCAG 3.3.4: the person reviews what will be written, and can cancel).
 import type { ItemRow } from '../fold.ts';
 import type { DecisionLine } from '../story.ts';
-import { acceptTier, assigneeAgent, assigneePerson, assignPick, checkNeeds, checkPerson, checkRedo, CLOSE_WHY, needsOf, needsPick, redoCopy, redoNeedsNote, shownTier, UNDO, type CloseWhy, type WriteArgs } from '../writes.ts';
+import { acceptTier, assigneeAgent, assigneePerson, assignPick, checkBlock, checkNeeds, clipBytes, MAX_BLOCK_REASON, type BlockFields, checkPerson, checkRedo, CLOSE_WHY, needsOf, needsPick, redoCopy, redoNeedsNote, shownTier, UNDO, type CloseWhy, type WriteArgs } from '../writes.ts';
 import { modal } from './dialog.ts';
 import { h } from './dom.ts';
 import { tierSelect } from './item-actions.ts';
 
-export type ConfirmKind = 'accept' | 'reject' | 'close';
+export type ConfirmKind = 'accept' | 'reject' | 'close' | 'unflag';
 
 const COPY: Record<ConfirmKind, { title: (n: string) => string; does: string; send: string; cls: string }> = {
   accept: { title: (n) => `Accept ${n}?`, does: 'Accepted work is published for agents to claim at the tier you pick.', send: 'Accept', cls: 'button primary' },
   reject: { title: (n) => `Reject ${n}?`, does: 'The proposal is rejected and no agent works on it.', send: 'Reject', cls: 'button primary danger-fill' },
   close: { title: (n) => `Close ${n}?`, does: 'The item is closed and its open children are cancelled.', send: 'Close', cls: 'button primary danger-fill' },
+  unflag: { title: (n) => `Unflag ${n}?`, does: 'An agent released work here to wait on something. Unflagging puts it back in Ready, and an agent will pick it up again.', send: 'Unflag', cls: 'button primary' },
 };
 
 const SHOW = 8;
@@ -45,7 +46,9 @@ export function confirmDialog(send: (ids: string[], args: WriteArgs) => void) {
         tier,
         why ? h('label', { for: 'confirm-why', class: 'field-label' }, 'Why') : null,
         why,
-        h('p', { id: 'confirm-undo', class: 'muted small' }, `This cannot be undone. ${UNDO[kind]}`),
+        h('p', { id: 'confirm-undo', class: 'muted small' }, kind === 'unflag'
+          ? 'If what it waits on has not changed, the next agent will meet the same blocker.'
+          : `This cannot be undone. ${UNDO[kind]}`),
         h('div', { class: 'dialog-actions' },
           h('span', { class: 'spacer' }),
           cancel,
@@ -64,6 +67,62 @@ export function confirmDialog(send: (ids: string[], args: WriteArgs) => void) {
       m.open();
       // Never on the send button, so a stray Enter cannot send a write that has no undo.
       (tier ?? why ?? cancel).focus();
+    },
+  };
+}
+
+/**
+ * Blocks an item an agent released to wait on something outside, then unflags it, so it leaves
+ * Needs you and no agent is handed it until the date or until a person lifts the block.
+ */
+export function blockDialog(send: (ids: string[], args: WriteArgs) => void) {
+  const m = modal('Block', 'block-dialog');
+  m.el.setAttribute('aria-labelledby', 'block-title');
+  m.el.removeAttribute('aria-label');
+  return {
+    el: m.el,
+    isOpen: m.isOpen,
+    open(item: ItemRow) {
+      const field = (name: keyof BlockFields, attrs: Record<string, string>) =>
+        h('input', { id: `block-${name}`, class: 'field', autocomplete: 'off', 'aria-describedby': 'block-does block-error', ...attrs });
+      const inputs: Record<keyof BlockFields, HTMLInputElement> = {
+        resource: field('resource', { type: 'text', spellcheck: 'false' }),
+        until: field('until', { type: 'date' }),
+        reason: field('reason', { type: 'text', 'aria-required': 'true' }),
+      };
+      inputs.reason.value = clipBytes((item.wait?.reason ?? '').replace(/\s+/g, ' ').trim(), MAX_BLOCK_REASON);
+      const error = h('p', { id: 'block-error', class: 'field-error', role: 'alert' });
+      const form = h('form', { method: 'dialog', novalidate: '' },
+        h('h2', { id: 'block-title' }, `Block ${item.id}`),
+        h('p', { class: 'muted' }, item.title),
+        h('p', { id: 'block-does' }, 'It leaves Needs you and no agent is handed it while the block holds. Name what it waits on, pick the date it ends, or both. Without a date it holds until someone lifts it.'),
+        h('label', { for: 'block-resource', class: 'field-label' }, 'Waits on (a resource name, such as felix-0.8)'),
+        inputs.resource,
+        h('label', { for: 'block-until', class: 'field-label' }, 'Until (agents can claim it from the start of this day)'),
+        inputs.until,
+        h('label', { for: 'block-reason', class: 'field-label' }, 'Reason'),
+        inputs.reason,
+        error,
+        h('div', { class: 'dialog-actions' },
+          h('span', { class: 'spacer' }),
+          h('button', { type: 'button', class: 'button ghost', onclick: () => m.close() }, 'Cancel'),
+          h('button', { type: 'submit', class: 'button primary' }, 'Block')),
+      );
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        for (const i of Object.values(inputs)) i.removeAttribute('aria-invalid');
+        const args = checkBlock({ resource: inputs.resource.value, until: inputs.until.value, reason: inputs.reason.value }, Date.now());
+        if ('problem' in args) {
+          error.textContent = args.problem;
+          inputs[args.field].setAttribute('aria-invalid', 'true');
+          return inputs[args.field].focus();
+        }
+        m.close();
+        send([item.id], args);
+      });
+      m.body.replaceChildren(form);
+      m.open();
+      inputs.resource.focus();
     },
   };
 }
