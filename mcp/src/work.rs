@@ -212,6 +212,9 @@ impl<T: TrackerApi> Work<T> {
                 .load(std::sync::atomic::Ordering::SeqCst)
             && held.is_none()
         {
+            // Tell the tracker, so the supervisor ends the process even if
+            // the agent ignores the refusal. Best effort: a round stops it too.
+            let _ = self.0.api.call("/v1/work/workers/finish", json!({})).await;
             return Err("this worker takes one item and its item is done; exit now".into());
         }
         if let Some(h) = held.as_ref() {

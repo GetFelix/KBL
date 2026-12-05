@@ -420,7 +420,15 @@ impl<T: TrackerApi> Supervisor<T> {
                 let held = holds.get(name.as_str()).is_some_and(|h| !h.is_null());
                 let one = self.0.config.profile(&r.profile).is_ok_and(|p| p.one_item);
                 r.held_once |= held;
-                (one && r.held_once && !held).then(|| name.clone())
+                // A worker that took and finished its item between rounds
+                // reported itself done to the tracker, so a round never saw
+                // the hold.
+                let reported = listed["workers"].as_array().is_some_and(|l| {
+                    l.iter().any(|w| {
+                        w["worker"].as_str() == Some(name.as_str()) && !w["stopped_ms"].is_null()
+                    })
+                });
+                (one && ((r.held_once && !held) || reported)).then(|| name.clone())
             })
             .collect();
         for name in spent {
@@ -513,21 +521,34 @@ impl<T: TrackerApi> Supervisor<T> {
         if !pool.armed || pool.paused.is_some() {
             return Ok(Vec::new());
         }
-        let live = live(pool);
-        if live >= pool.target {
-            return Ok(Vec::new());
-        }
         let peeked = self.peek(&pool.filter).await?;
         let mut ready = peeked["next"].as_array().cloned().unwrap_or_default();
         // An idle worker is held to its fit row, so it waits for the first
         // ready item of that row, not for just any.
-        for label in self.idle(pool).await? {
+        let mut surplus = Vec::new();
+        for (name, label, age) in self.idle(pool).await? {
             let at = ready
                 .iter()
                 .position(|i| self.fit_label(pool, &Fields::of_peeked(i)) == label);
-            if let Some(at) = at {
-                ready.remove(at);
+            match at {
+                Some(at) => {
+                    ready.remove(at);
+                }
+                // Its row has nothing ready. Past a round it is not about to
+                // get an item, so it may be recycled for another row's.
+                None if age >= self.0.config.top_up_every() => surplus.push(name),
+                None => {}
             }
+        }
+        // A full pool of workers idle on rows with no work would starve the
+        // rows that have some.
+        let free = pool.target.saturating_sub(live(pool));
+        for name in surplus.into_iter().take(ready.len().saturating_sub(free)) {
+            self.stop_worker(pool, &name).await;
+        }
+        let live = live(pool);
+        if live >= pool.target {
+            return Ok(Vec::new());
         }
         let room = (pool.target - live)
             .min(ready.len())
@@ -566,7 +587,7 @@ impl<T: TrackerApi> Supervisor<T> {
 
     /// The fit of each live worker that holds nothing yet: each is about to
     /// take a ready item.
-    async fn idle(&self, pool: &Pool) -> Result<Vec<String>> {
+    async fn idle(&self, pool: &Pool) -> Result<Vec<(String, String, Duration)>> {
         let listed = self.0.api.get("/v1/work/workers").await.map_err(text)?;
         let holding: BTreeSet<&str> = listed["workers"]
             .as_array()
@@ -582,7 +603,7 @@ impl<T: TrackerApi> Supervisor<T> {
             .filter(|(n, r)| {
                 r.kind == Kind::Command && !r.stop_pending && !holding.contains(n.as_str())
             })
-            .map(|(_, r)| r.fit.clone())
+            .map(|(n, r)| (n.clone(), r.fit.clone(), r.started.elapsed()))
             .collect())
     }
 

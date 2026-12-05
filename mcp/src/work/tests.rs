@@ -290,6 +290,11 @@ async fn a_one_item_worker_takes_no_second_item_and_the_tracker_never_sees_the_f
     w.complete(&item, json!({})).await.unwrap();
     let again = w.next(None).await.unwrap_err();
     assert!(again.contains("one item"), "{again}");
+    assert_eq!(
+        fake.calls("/v1/work/workers/finish"),
+        1,
+        "the tracker is told"
+    );
     assert_eq!(fake.bodies("/v1/work/next"), [json!({})]);
 }
 
