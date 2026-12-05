@@ -3812,6 +3812,7 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
         "deadline_ms": item.and_then(|i| i.hold.as_ref()).map(|h| h.deadline_ms),
         // Read-only for the agent: only a person's `rules_set` changes it.
         "rules": state.rules_for(&delivery.item),
+        "target": tools::nearest_target(state, &delivery.item),
         "loop": LOOP_AFTER_CLAIM,
     });
     // An item under a feature carries the ruling set it is built on, inline.
