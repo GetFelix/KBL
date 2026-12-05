@@ -13,7 +13,9 @@ use kbl_core::work::{MAX_RULING_TEXT, MAX_RULING_TITLE, MAX_SPEC_BYTES, Source, 
 use super::Ingest;
 use super::Poll;
 use crate::github::cut_bytes;
-use crate::source::{Comment, Decided, IssueRef, Source as Upstream, SourceError, Thread};
+use crate::source::{
+    Comment, Decided, FileRead, IssueRef, Source as Upstream, SourceError, Thread,
+};
 use crate::tracker_api::{
     Appended, DecideRelay, FeatureQuery, ProofRelay, Relayed, Tracker, UpFeature, UpWriteBack,
 };
@@ -288,14 +290,15 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             }
             *reads += 1;
             self.spend_pages(1);
-            let text = self
+            let read = self
                 .source
-                .file_at(&doc.repo, &doc.path, &head, MAX_DOC_BYTES)
+                .read_file(&doc.repo, &doc.path, &head, MAX_DOC_BYTES)
                 .await?;
-            let record = match text {
-                // Gone, a directory, a symlink or over the limit: the source says only "no file".
-                None => doc_read(f, doc.a, &head, None, 0, Err(ReadCode::NotFound)),
-                Some(text) => {
+            let record = match read {
+                FileRead::Missing => doc_read(f, doc.a, &head, None, 0, Err(ReadCode::NotFound)),
+                FileRead::TooLarge => doc_read(f, doc.a, &head, None, 0, Err(ReadCode::TooLarge)),
+                FileRead::NotText => doc_read(f, doc.a, &head, None, 0, Err(ReadCode::NotText)),
+                FileRead::Text(text) => {
                     let bytes = text.as_bytes();
                     let digest = Some(ArtifactId::of(bytes).as_str().to_owned());
                     let found = summarize(doc.kind, &doc.path, bytes);
@@ -761,10 +764,6 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
     }
 }
 
-/// Whether the tracker's answer to a `/decide` is final: a ruling, a note
-/// that says why not, a command it already handled, a feature that closed.
-/// A full feature, a refusal about the request (source closed, no org log)
-/// or a lost reply is not: the command is still owed an answer.
 /// The `doc_read` for doc `a` read at `commit`.
 fn doc_read(
     f: &UpFeature,
@@ -789,6 +788,10 @@ fn doc_read(
     }
 }
 
+/// Whether the tracker's answer to a `/decide` is final: a ruling, a note
+/// that says why not, a command it already handled, a feature that closed.
+/// A full feature, a refusal about the request (source closed, no org log)
+/// or a lost reply is not: the command is still owed an answer.
 fn final_for_decide(r: &Relayed) -> bool {
     matches!(
         r.outcome.as_str(),

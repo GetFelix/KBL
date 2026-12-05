@@ -390,10 +390,6 @@
  "ingest/src/github.rs#command_thread": [
   "let walk = self.walk_comments(id, after, pages).await?;"
  ],
- "ingest/src/github.rs#file_at": [
-  "if !(in_repo && clean && sha) {",
-  "(200, Some(text)) if raw && text.len() <= max => Some(text.to_owned()),"
- ],
  "ingest/src/github.rs#marker_with_write": [
   ".filter(|r| r[\"created_at\"].as_str().is_some_and(|t| t >= updated_at))"
  ],
@@ -416,6 +412,10 @@
  ],
  "ingest/src/github.rs#rate_limit_wait": [
   "if message.contains(\"rate limit\") || message.contains(\"abuse\") {"
+ ],
+ "ingest/src/github.rs#read_file": [
+  "if !(in_repo && clean && sha) {",
+  "(200, Some(text)) if raw && text.len() <= max => FileRead::Text(text.to_owned()),"
  ],
  "ingest/src/github.rs#review_state": [
   "fn review_state(reviews: &Value, author: &str, asked: bool) -> PrReview {"

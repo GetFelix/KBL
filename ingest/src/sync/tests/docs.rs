@@ -195,3 +195,75 @@ async fn a_poll_reads_at_most_a_fixed_number_of_files() {
     ingest.poll(false).await.unwrap();
     assert_eq!(contents(&rig).len(), 50);
 }
+
+#[tokio::test]
+async fn a_failing_file_is_read_once_per_commit_and_does_not_starve_later_docs() {
+    let rig = featured_rig();
+    f1(&rig);
+    at_31(&rig);
+    for a in 1..=30u32 {
+        doc(
+            &rig,
+            a,
+            DocKind::Model,
+            "GetFelix/felix",
+            &format!("m/typo{a}.json"),
+        );
+    }
+    doc(&rig, 31, DocKind::Spec, "GetFelix/felix", "docs/real.md");
+    rig.gh.on("GET", "/contents/m/", status(404, &[]));
+    rig.gh
+        .on("GET", "/contents/docs/real.md?ref=", raw("# Real\n"));
+    let ingest = rig.ingest(json!([admit_rule()]));
+    // At the first head the 30 failures use the poll's reads; the next poll reaches doc 31.
+    head_at(&rig, HEAD);
+    ingest.poll(false).await.unwrap();
+    ingest.poll(false).await.unwrap();
+    assert_eq!(contents(&rig).len(), 31);
+    // The branch moves: each failure is read once more, so the commit it records is the new one.
+    head_at(&rig, HEAD2);
+    ingest.poll(false).await.unwrap();
+    assert_eq!(contents(&rig).len(), 61);
+    // The next poll skips them, since each already failed at this head, and reaches doc 31.
+    ingest.poll(false).await.unwrap();
+    assert_eq!(contents(&rig).len(), 62);
+    ingest.poll(false).await.unwrap();
+    assert_eq!(contents(&rig).len(), 62);
+    let docs = &rig.tracker.state().features[&id("f1")].docs.docs;
+    assert!(
+        (1..=30).all(|a| docs[&a].read_error.as_ref().unwrap().commit.as_deref() == Some(HEAD2))
+    );
+    assert_eq!(docs[&31].read.as_ref().unwrap().commit, HEAD2);
+}
+
+#[tokio::test]
+async fn a_file_over_the_limit_or_not_text_keeps_the_last_good_summary() {
+    let rig = featured_rig();
+    f1(&rig);
+    at_31(&rig);
+    doc(&rig, 1, DocKind::Api, "GetFelix/felix", "api/orders.yaml");
+    head_at(&rig, HEAD);
+    rig.gh.on("GET", "/contents/api/orders.yaml?ref=", raw(API));
+    let ingest = rig.ingest(json!([admit_rule()]));
+    ingest.poll(false).await.unwrap();
+    for (sha, code, answer) in [
+        (HEAD2, ReadCode::TooLarge, 413),
+        (
+            "9e3a1c6d4f5b627384950617c8d9e0f1a2b3c4d5",
+            ReadCode::NotText,
+            415,
+        ),
+    ] {
+        head_at(&rig, sha);
+        rig.gh
+            .on("GET", "/contents/api/orders.yaml?ref=", status(answer, &[]));
+        ingest.poll(false).await.unwrap();
+        let d = &rig.tracker.state().features[&id("f1")].docs.docs[&1];
+        assert_eq!(d.read_error.as_ref().unwrap().code, code.as_str());
+        assert_eq!(
+            d.read.as_ref().unwrap().commit,
+            HEAD,
+            "{code:?} keeps the summary"
+        );
+    }
+}

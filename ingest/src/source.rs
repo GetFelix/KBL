@@ -479,6 +479,24 @@ pub(crate) trait Source: Send + Sync {
         async { Ok(None) }
     }
 
+    /// Like `file_at`, but says why there is no text: the file is missing, over
+    /// `max` bytes, or not UTF-8 text (a directory or symlink included). A
+    /// source that cannot say reports a missing file.
+    fn read_file(
+        &self,
+        repo: &str,
+        path: &str,
+        commit: &str,
+        max: usize,
+    ) -> impl Future<Output = Result<FileRead, SourceError>> + Send {
+        async move {
+            Ok(match self.file_at(repo, path, commit, max).await? {
+                Some(t) => FileRead::Text(t),
+                None => FileRead::Missing,
+            })
+        }
+    }
+
     /// The commit the repo's default branch is at now, for reading docs. Never
     /// a pull request's head or any other branch. None for a source with no
     /// default branch it can read.
@@ -515,4 +533,13 @@ pub(crate) trait Source: Send + Sync {
         title: &str,
         body: &str,
     ) -> impl Future<Output = Result<IssueRef, SourceError>> + Send;
+}
+
+/// What reading one file at a commit found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FileRead {
+    Text(String),
+    Missing,
+    TooLarge,
+    NotText,
 }

@@ -20,8 +20,8 @@ use tokio::time::Instant;
 
 use crate::github::{Req, Res, Transport};
 use crate::source::{
-    Changes, Comment, Cursor, Decided, Fetched, IssueRef, Links, PullRequest, Releases, Source,
-    SourceError, WriteBack,
+    Changes, Comment, Cursor, Decided, Fetched, FileRead, IssueRef, Links, PullRequest, Releases,
+    Source, SourceError, WriteBack,
 };
 
 const FENCE: Duration = Duration::from_millis(FENCE_MS);
@@ -816,6 +816,24 @@ impl<S: Source> Source for Fenced<S> {
         scoped(
             vec![repo.to_owned()],
             self.inner.file_at(repo, path, commit, max),
+        )
+        .await
+    }
+
+    async fn read_file(
+        &self,
+        repo: &str,
+        path: &str,
+        commit: &str,
+        max: usize,
+    ) -> Result<FileRead, SourceError> {
+        if !self.lessee.names(repo) {
+            return Ok(FileRead::Missing);
+        }
+        self.lessee.check(Some(repo))?;
+        scoped(
+            vec![repo.to_owned()],
+            self.inner.read_file(repo, path, commit, max),
         )
         .await
     }

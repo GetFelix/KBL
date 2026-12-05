@@ -600,10 +600,10 @@ impl State {
                             return Err(Reject::BadSpec);
                         }
                         if doc.read_failing()
-                            && doc
-                                .read_error
-                                .as_ref()
-                                .is_some_and(|e| e.code == code.as_str())
+                            && doc.read_error.as_ref().is_some_and(|e| {
+                                e.code == code.as_str()
+                                    && e.commit.as_deref() == Some(commit.as_str())
+                            })
                         {
                             return Err(Reject::NoChange);
                         }
