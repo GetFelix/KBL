@@ -250,15 +250,21 @@ impl State {
             why,
             person: person.clone(),
         };
-        // Before the cap, so a cap that holds a command cannot keep it past
-        // the age after which it is refused anyway. Only for a mapped
+        let window = Window::of(f, cmd.user_id, now_ms);
+        // Before the cap's note, so a cap that holds a command cannot keep it
+        // past the age after which it is refused anyway. The refusal counts
+        // in the same daily caps as any other, so over a cap the command is
+        // dropped with no note (final, nothing written). Only for a mapped
         // account: an unmapped one is capped on its notes.
         if mapped.is_some() && now_ms.saturating_sub(cmd.created_ms) > DECIDE_MAX_AGE_MS {
-            return refuse(DecideWhy::TooOld);
+            return if window.capped(false) {
+                Verdict::Seen
+            } else {
+                refuse(DecideWhy::TooOld)
+            };
         }
         // A cap says so in a note the sender can read, as far as the room for
         // such notes goes.
-        let window = Window::of(f, cmd.user_id, now_ms);
         if window.capped(mapped.is_none()) {
             return if window.room_for_cap_note(cmd.created_ms, now_ms) {
                 refuse(DecideWhy::RateLimited)
@@ -269,7 +275,7 @@ impl State {
         let Some(m) = mapped else {
             return refuse(DecideWhy::Unmapped);
         };
-        // Checked in this order (the age, for a mapped account, even before the caps), so a refusal names the first thing wrong.
+        // Checked in this order (a mapped account's age comes first), so a refusal names the first thing wrong.
         if cmd.created_ms < m.at_ms {
             return refuse(DecideWhy::BeforeMapping);
         }

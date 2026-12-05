@@ -365,10 +365,13 @@
   "if own.iter().any(|o| o.eq_ignore_ascii_case(by)) {"
  ],
  "ingest/src/github.rs#command_thread": [
-  "let walk = self.walk_comments(id, after, pages.max(1)).await?;"
+  "let walk = self.walk_comments(id, after, pages).await?;"
+ ],
+ "ingest/src/github.rs#still_at": [
+  ".is_some_and(|i| i == newest_id))"
  ],
  "ingest/src/github.rs#walk_comments": [
-  ".is_some_and(|i| i == newest_id);"
+  "let mut w = self.walk_once(id, after, budget).await?;"
  ],
  "ingest/src/github.rs#file_at": [
   "if !(in_repo && clean && sha) {",
@@ -1060,14 +1063,8 @@
   "if items < total || max_depth < depth {",
   "return Err(refused(\"over_ceiling\"));"
  ],
- "tracker/src/tracker/features.rs#feature_get_for": [
-  "let can = |act: FeatureAct| allowed(&act, role, person, f, target, decider).is_ok();"
- ],
  "tracker/src/tracker/features.rs#feature_mine": [
   "if may_decide(role, person, f, target, decider) || held.contains(id) {"
- ],
- "tracker/src/tracker/features.rs#feature_block": [
-  "let rulings: Vec<Value> = (f.current())"
  ],
  "tracker/src/tracker/ingest.rs#allowed": [
   "fn allowed(record: &WorkRecord) -> bool {"

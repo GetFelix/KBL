@@ -970,3 +970,94 @@ async fn a_poll_spends_a_fixed_number_of_comment_pages_and_every_flooded_feature
         assert!(own > 0, "feature {n} was never read");
     }
 }
+
+#[tokio::test]
+async fn a_thread_of_three_pages_with_githubs_headers_is_read_whole() {
+    let (rig, ingest) = decider().await;
+    // Three pages: GitHub names no `last` on the third. Proposals are marked
+    // on each page and the `/decide` is on the third.
+    let mut all = vec![said(7, "ana", "body one", "2027-01-15T07:00:00Z")];
+    all.extend(chatter(100, 249));
+    all[10] = super::features::comment(109, "lee", "First idea", 1);
+    all[120] = super::features::comment(219, "lee", "Second idea", 1);
+    all[230] = super::features::comment(329, "lee", "Third idea", 1);
+    all[225] = said(324, "leegh", &decide_line(1), DECIDE_AT);
+    assert_eq!(all.len(), 250);
+    thread(&rig, all);
+    ingest.poll(false).await.unwrap();
+    assert_eq!(super::features::proposals(&rig, "f1").len(), 4);
+    assert_eq!(rulings(&rig), 1);
+    assert!(through(&rig).is_some_and(|t| t >= 324));
+}
+
+/// A thread of 20000 comments with a `/decide` at the end, and a deleter
+/// who removes a comment near the start once the walk is `offset` pages past
+/// its start (or, with None, at page 150) in every poll. Returns the polls it
+/// took for the command to commit.
+async fn deleted_every_poll(offset: Option<usize>) -> usize {
+    let (rig, ingest) = decider().await;
+    let mut all = vec![said(7, "ana", "body one", "2027-01-15T07:00:00Z")];
+    all.extend(junk(10_000, 20_000));
+    all.push(said(900_000, "leegh", &decide_line(1), DECIDE_AT));
+    let mut polls = 0;
+    while rulings(&rig) == 0 {
+        polls += 1;
+        assert!(polls <= 60, "no ruling after {polls} polls");
+        let at = through(&rig)
+            .filter(|&t| t >= 10_000)
+            .map_or(0, |t| t - 9_999);
+        let trigger = offset.map_or(150, |o| (at as usize / 100 + 1 + o).max(25));
+        let mut after = all.clone();
+        after.remove(1);
+        rig.gh
+            .on_paged_then("GET", super::features::THREAD, all.clone(), trigger, after);
+        ingest.poll(false).await.unwrap();
+    }
+    polls
+}
+
+#[tokio::test]
+async fn a_deleter_who_deletes_every_poll_cannot_stop_a_command_far_past_the_watermark() {
+    // Late in the walk: the pages before the deletion still count.
+    assert!(deleted_every_poll(Some(18)).await > 3);
+    // Early: before the first check, so the walk starts over after it.
+    assert!(deleted_every_poll(Some(0)).await > 3);
+    // At a fixed page, wherever the walk starts.
+    assert!(deleted_every_poll(None).await > 3);
+}
+
+#[tokio::test]
+async fn commands_are_not_read_unless_the_worker_is_set_to() {
+    let rig = proposed();
+    let ingest = rig.ingest_decide(false);
+    rig.tracker.person_as(
+        "lee",
+        WorkRecord::LoginChallenge {
+            source: "github".into(),
+            login: "leegh".into(),
+            digest: challenge_digest("code1"),
+        },
+    );
+    rig.tracker.grant("lee", true);
+    talk(
+        &rig,
+        vec![
+            said(50, "LeeGH", "/kbl-link code1", LINK_AT),
+            said(900, "leegh", &decide_line(1), DECIDE_AT),
+        ],
+    );
+    ingest.poll(false).await.unwrap();
+    ingest.poll(false).await.unwrap();
+    assert_eq!(rig.tracker.relays(), 0);
+    assert!(rig.tracker.state().login_map("github", LEE_ID).is_none());
+    assert_eq!(rulings(&rig), 0);
+    assert!(through(&rig).is_none());
+    // Proposals still sync, and the default config leaves commands off.
+    assert!(!super::config(json!([admit_rule()])).decide_commands);
+    // Set on, the same thread maps the login and commits.
+    let on = rig.ingest_decide(true);
+    for _ in 0..3 {
+        on.poll(false).await.unwrap();
+    }
+    assert_eq!(rulings(&rig), 1);
+}

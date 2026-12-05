@@ -55,6 +55,9 @@ pub(crate) struct Settings {
     pub(crate) reconcile_period: Option<Duration>,
     /// Release-step requests one poll may make: pull request reads and compares.
     pub(crate) release_compares: u32,
+    /// Whether comments are read for `/decide` and `/kbl-link` commands.
+    /// Off, proposals still sync and no command is read or relayed.
+    pub(crate) decide_commands: bool,
 }
 
 pub(crate) struct Ingest<S, T> {

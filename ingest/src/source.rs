@@ -426,7 +426,7 @@ pub(crate) trait Source: Send + Sync {
         async { Ok(None) }
     }
 
-    /// The comments of `id` and the ones marked as a ruling proposal. The
+    /// The comments of `id` (in at most `requests` calls) and the ones marked as a ruling proposal. The
     /// marker counts only from an account with write access to the repo. A
     /// source with no marker reads as an empty, cut thread. Comments in
     /// `known` (already proposed) are not looked at for a marker.
@@ -434,8 +434,9 @@ pub(crate) trait Source: Send + Sync {
         &self,
         id: &IssueRef,
         known: &BTreeSet<u64>,
+        requests: usize,
     ) -> impl Future<Output = Result<Thread, SourceError>> + Send {
-        let _ = (id, known);
+        let _ = (id, known, requests);
         async {
             Ok(Thread {
                 cut: true,
@@ -445,7 +446,7 @@ pub(crate) trait Source: Send + Sync {
     }
 
     /// The comments of `id` with an id above `after`, oldest first, for the
-    /// commands in them. A source reads at most `pages` pages a call,
+    /// commands in them. A source makes at most `pages` requests a call,
     /// starting where `after` is, so a long thread is worked through over
     /// several calls (`cut` says more is left). A source that cannot list
     /// comments by id reads as an empty, cut thread.

@@ -425,6 +425,7 @@ fn engine(site: &Site, tracker: &Fake, extra: Value) -> Ingest<Jira<Site>, Fake>
             repos,
             reconcile_period: None,
             release_compares: 20,
+            decide_commands: true,
         },
     )
 }
@@ -727,6 +728,7 @@ async fn cross(pr: &str, head: impl FnOnce(&kbl_core::names::ItemId) -> String) 
             repos,
             reconcile_period: None,
             release_compares: 5,
+            decide_commands: true,
         },
     );
     Cross {

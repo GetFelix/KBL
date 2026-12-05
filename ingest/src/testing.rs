@@ -94,12 +94,21 @@ fn page_of(url: &str, items: &[Value]) -> Res {
             .cloned()
             .collect(),
     ));
+    // GitHub's own headers: no `prev` or `first` on the first page, no
+    // `next` or `last` on the last, and no header at all for one page.
     let at = |n: usize| format!("<{base}?per_page={per_page}&page={n}>");
-    let mut link = vec![format!("{}; rel=\"last\"", at(last))];
+    let mut link = Vec::new();
+    if page > 1 {
+        link.push(format!("{}; rel=\"prev\"", at(page - 1)));
+        link.push(format!("{}; rel=\"first\"", at(1)));
+    }
     if page < last {
         link.push(format!("{}; rel=\"next\"", at(page + 1)));
+        link.push(format!("{}; rel=\"last\"", at(last)));
     }
-    res.headers.insert("link".into(), link.join(", "));
+    if !link.is_empty() {
+        res.headers.insert("link".into(), link.join(", "));
+    }
     res
 }
 

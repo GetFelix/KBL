@@ -875,7 +875,7 @@ fn a_command_a_cap_keeps_waiting_gets_a_note_after_three_days_in_a_room_of_its_o
 }
 
 #[test]
-fn a_command_past_seven_days_is_refused_as_too_old_even_with_every_room_full() {
+fn a_command_past_seven_days_is_refused_under_the_caps_and_dropped_over_them() {
     let mut l = mapped();
     let base = 10 * DECIDE_HOLD_MS;
     for i in 0..MAX_REFUSED_PER_USER as u64 {
@@ -903,8 +903,11 @@ fn a_command_past_seven_days_is_refused_as_too_old_even_with_every_room_full() {
         ..good()
     };
     let s = fold(&l.0);
+    // Over the account's own cap a stale command is dropped with no note.
+    assert_eq!(s.decide_verdict(&stale, now, |_| true), Verdict::Seen);
+    // Under it, it is refused with one, and that note counts.
     assert_eq!(
-        s.decide_verdict(&stale, now, |_| true),
+        fold(&mapped().0).decide_verdict(&stale, now, |_| true),
         refused(DecideWhy::TooOld)
     );
     // A fresh one is still held.

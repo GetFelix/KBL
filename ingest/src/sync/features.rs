@@ -32,16 +32,18 @@ const COMMANDS_PER_FEATURE: usize = 5;
 const COMMANDS_PER_POLL: usize = 20;
 /// Comments remembered as relayed with no effect, before the set starts over.
 const MAX_RELAYED: usize = 2000;
-/// Comment pages (100 comments each) a poll reads across all features, the
-/// proposals' listings included. At one poll in five minutes that is at most
-/// 3600 requests an hour.
+/// Comment requests (a page of 100 comments each, plus the few that probe and
+/// check) a poll makes across all features, the proposals' listings included.
+/// Charged per request: a walk stops when its share runs out.
 const PAGES_PER_POLL: usize = 300;
-/// Pages one feature's command read takes in a poll when it is up to date.
-const COMMAND_PAGES: usize = 10;
-/// Pages it takes when it is behind: the batch it held last time (read again
-/// so the held comments can be dropped) and a new one, 30 pages each, so a
-/// flood of 10 comments a second is kept up with.
-const BEHIND_PAGES: usize = 60;
+/// Requests the proposals' listing of one feature may make in a poll.
+const LISTING_REQUESTS: usize = 24;
+/// Requests one feature's command read makes in a poll when it is up to date.
+const COMMAND_PAGES: usize = 12;
+/// Requests it makes when it is behind: the batch it held last time (read
+/// again so the held comments can be dropped) and a new one, about 30 pages
+/// each, so a flood of 10 comments a second is kept up with.
+const BEHIND_PAGES: usize = 70;
 /// Features a poll's page budget is shared among when more than this many
 /// remain, so the first of them does not take it all.
 const SHARERS: usize = 5;
@@ -254,7 +256,10 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
         }
         let known: HashSet<&str> = f.proposals.iter().map(|q| q.comment.as_str()).collect();
         let seen: BTreeSet<u64> = known.iter().filter_map(|c| c.parse().ok()).collect();
-        let thread = self.source.proposal_thread(&issue, &seen).await?;
+        let thread = self
+            .source
+            .proposal_thread(&issue, &seen, LISTING_REQUESTS.min(self.pages_left()))
+            .await?;
         self.spend_pages(thread.requests);
         self.note_changes(f, &thread).await?;
         let open = f.proposals.iter().filter(|q| q.open).count();
@@ -262,7 +267,9 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             .min(NEW_PER_FEATURE)
             .min(MAX_OPEN_UPSTREAM_PROPOSALS.saturating_sub(open));
         let mut made = 0;
-        self.relay_commands(f, &thread, &issue, remaining).await?;
+        if self.settings.decide_commands {
+            self.relay_commands(f, &thread, &issue, remaining).await?;
+        }
         for c in &thread.comments {
             if left == 0 {
                 break;

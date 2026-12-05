@@ -750,6 +750,7 @@ fn engine(org: &Org, tracker: &Fake, extra: Value) -> Ingest<Ado<Org>, Fake> {
             repos,
             reconcile_period: None,
             release_compares: 20,
+            decide_commands: true,
         },
     )
 }

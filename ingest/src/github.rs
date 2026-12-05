@@ -184,6 +184,9 @@ struct Walk {
     /// Pages are left, or the walk could not vouch for the pages it read.
     cut: bool,
     denied: bool,
+    /// A check found a deletion, so the pages after the last passing check
+    /// cannot be vouched for.
+    unstable: bool,
     /// Every comment up to this id is in `items` or below where it began.
     safe: u64,
     requests: usize,
@@ -193,8 +196,10 @@ struct Walk {
 #[derive(Clone)]
 struct CommentPage {
     items: Vec<Value>,
-    /// The listing's last page number, 1 when GitHub names no other.
-    last: usize,
+    /// GitHub names a next page.
+    next: bool,
+    /// The listing's last page number, named on every page but the last.
+    last: Option<usize>,
 }
 
 impl<T: Transport> Github<T> {
@@ -208,31 +213,53 @@ impl<T: Transport> Github<T> {
         }
         Ok(Some(CommentPage {
             items: res.body.as_array().cloned().unwrap_or_default(),
-            last: res
+            next: res
                 .headers
                 .get("link")
-                .and_then(|l| last_page(l))
-                .unwrap_or(1),
+                .is_some_and(|l| next_link(l).is_some()),
+            last: res.headers.get("link").and_then(|l| last_page(l)),
         }))
     }
 
-    /// Walks an issue's comments by page from the one holding id `after`, at
-    /// most `max_pages` of them. Comment ids rise with creation, so the pages
-    /// are in id order and that page is found by bisection.
+    /// Walks an issue's comments by page from the one holding id `after`,
+    /// making at most `budget` requests. Comment ids rise with creation, so
+    /// the pages are in id order and that page is found by bisection.
     ///
     /// A page number is a position, and deleting a comment moves every later
     /// one up a place: a comment on the next page can slide into a page
     /// already read and appear in no fetch. The walk takes a baseline first
-    /// (the last page: its comment count and last id), and after the pages it
-    /// checks that last comment is still at the same position. Appends leave
-    /// it there and a deletion before it does not, so a walk that passes the
-    /// check read every comment up to that id (`safe`); one that fails is
-    /// reported cut, with nothing safe.
+    /// (the last page: its comment count and last id), and re-reads that page
+    /// after the first fresh page and every 10 after it, checking that last
+    /// comment is still at the same position. Appends leave it there and a
+    /// deletion before it does not. Pages read up to the last passing check
+    /// are consistent with each other, so `safe` is the last id of that
+    /// prefix; a failed check ends the walk there and reports it cut.
     async fn walk_comments(
         &self,
         id: &IssueRef,
         after: u64,
-        max_pages: usize,
+        budget: usize,
+    ) -> Result<Walk, SourceError> {
+        // A deletion before the first check leaves nothing verified, but it
+        // happened once: a second walk takes a fresh baseline after it.
+        let mut w = self.walk_once(id, after, budget).await?;
+        let mut spent = w.requests;
+        for _ in 0..2 {
+            if !(w.unstable && w.safe <= after) || spent + 8 > budget {
+                break;
+            }
+            w = self.walk_once(id, after, budget - spent).await?;
+            spent += w.requests;
+        }
+        w.requests = spent;
+        Ok(w)
+    }
+
+    async fn walk_once(
+        &self,
+        id: &IssueRef,
+        after: u64,
+        budget: usize,
     ) -> Result<Walk, SourceError> {
         let page_url = |n: usize| {
             format!(
@@ -253,28 +280,48 @@ impl<T: Transport> Github<T> {
         };
         let mut w = Walk {
             requests: 1,
+            safe: after,
             ..Walk::default()
         };
-        // One page is one answer, so nothing can shift inside it.
-        if first.last <= 1 {
-            w.safe = newest(&first).unwrap_or(0);
+        // GitHub names no next page on the last one, and no last page either:
+        // the count comes from the first page's `rel="last"`.
+        if !first.next {
+            w.safe = newest(&first).unwrap_or(0).max(after);
             w.items = first.items;
             return Ok(w);
         }
         // The first page only said how long the thread is. It was fetched
         // before the baseline, so it is not read as data.
-        let mut n = first.last;
+        let mut n = first.last.unwrap_or(2);
         let mut base = None;
         for _ in 0..3 {
+            if w.requests >= budget {
+                break;
+            }
             let Some(p) = self.comment_page(page_url(n)).await? else {
                 return denied();
             };
             w.requests += 1;
-            if p.last == n && !p.items.is_empty() {
-                base = Some(p);
-                break;
+            if p.next {
+                n = p.last.unwrap_or(n + 1);
+                continue;
             }
-            n = p.last.max(1);
+            if p.items.is_empty() {
+                // The thread shrank past this page: measure it again.
+                let Some(again) = self.comment_page(page_url(1)).await? else {
+                    return denied();
+                };
+                w.requests += 1;
+                if !again.next {
+                    n = 1;
+                    base = Some(again);
+                    break;
+                }
+                n = again.last.unwrap_or(2);
+                continue;
+            }
+            base = Some(p);
+            break;
         }
         let Some(base) = base else {
             w.cut = true;
@@ -286,13 +333,16 @@ impl<T: Transport> Github<T> {
             w.safe = newest_id;
             return Ok(w);
         }
-        let after_base = w.requests;
         // The first page with a comment above `after`; the last page has one.
         let mut start = 1;
         let mut kept: Option<CommentPage> = None;
         if after > 0 {
             let (mut lo, mut hi) = (1, n);
             while lo < hi {
+                if w.requests + 2 > budget {
+                    w.cut = true;
+                    return Ok(w);
+                }
                 let mid = lo + (hi - lo) / 2;
                 let Some(p) = self.comment_page(page_url(mid)).await? else {
                     return denied();
@@ -308,6 +358,7 @@ impl<T: Transport> Github<T> {
             start = lo;
         }
         let mut k = start;
+        let mut fresh_page = start < n;
         let mut page = match kept {
             Some(p) if start < n => p,
             _ if start == n => base.clone(),
@@ -319,42 +370,76 @@ impl<T: Transport> Github<T> {
                 None => return denied(),
             },
         };
-        for read in 0..max_pages {
-            w.items.extend(page.items);
+        let mut fresh = 0;
+        let mut verified = 0;
+        let mut stable = true;
+        loop {
+            w.items.append(&mut page.items);
+            if fresh_page {
+                fresh += 1;
+                if fresh == 1 || fresh % 10 == 0 {
+                    if !self.still_at(&page_url(n), at, newest_id, &mut w).await? {
+                        stable = false;
+                        break;
+                    }
+                    verified = w.items.len();
+                }
+            }
             if k >= n {
                 break;
             }
-            if read + 1 == max_pages {
+            if w.requests + 2 > budget {
                 w.cut = true;
                 break;
             }
             k += 1;
-            page = if k == n {
-                base.clone()
+            if k == n {
+                page = base.clone();
+                fresh_page = false;
             } else {
                 let Some(p) = self.comment_page(page_url(k)).await? else {
                     return denied();
                 };
                 w.requests += 1;
-                p
-            };
+                page = p;
+                fresh_page = true;
+            }
         }
-        // Pages fetched after the baseline are in the baseline's frame only
-        // if nothing before its last comment was deleted since.
-        let mut stable = true;
-        if w.requests > after_base {
-            let again = self.comment_page(page_url(n)).await?;
-            w.requests += 1;
-            stable = again
-                .and_then(|p| p.items.get(at).and_then(|c| c["id"].as_u64()))
-                .is_some_and(|i| i == newest_id);
+        if stable && fresh > 0 && verified < w.items.len() {
+            stable = self.still_at(&page_url(n), at, newest_id, &mut w).await?;
+            if stable {
+                verified = w.items.len();
+            }
         }
         if stable {
             w.safe = newest_id;
         } else {
             w.cut = true;
+            w.unstable = true;
+            if let Some(i) = verified
+                .checked_sub(1)
+                .and_then(|i| w.items.get(i))
+                .and_then(|c| c["id"].as_u64())
+            {
+                w.safe = i.min(newest_id).max(after);
+            }
         }
         Ok(w)
+    }
+
+    /// Whether the baseline's last comment is still where it was.
+    async fn still_at(
+        &self,
+        url: &str,
+        at: usize,
+        newest_id: u64,
+        w: &mut Walk,
+    ) -> Result<bool, SourceError> {
+        let again = self.comment_page(url.to_owned()).await?;
+        w.requests += 1;
+        Ok(again
+            .and_then(|p| p.items.get(at).and_then(|c| c["id"].as_u64()))
+            .is_some_and(|i| i == newest_id))
     }
 
     /// The first account whose rocket on the comment came after its last
@@ -837,8 +922,9 @@ impl<T: Transport> Source for Github<T> {
         &self,
         id: &IssueRef,
         known: &BTreeSet<u64>,
+        requests: usize,
     ) -> Result<Thread, SourceError> {
-        let walk = self.walk_comments(id, 0, MAX_PAGES).await?;
+        let walk = self.walk_comments(id, 0, requests).await?;
         if walk.denied {
             return Ok(Thread {
                 cut: true,
@@ -883,7 +969,7 @@ impl<T: Transport> Source for Github<T> {
         after: u64,
         pages: usize,
     ) -> Result<Thread, SourceError> {
-        let walk = self.walk_comments(id, after, pages.max(1)).await?;
+        let walk = self.walk_comments(id, after, pages).await?;
         let mut thread = Thread {
             cut: walk.cut || walk.denied,
             through_cap: Some(walk.safe),

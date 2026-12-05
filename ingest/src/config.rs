@@ -44,6 +44,10 @@ pub(crate) struct Config {
     /// that carries a merged root. The rest wait for the next poll.
     #[serde(default = "default_release_compares")]
     pub(crate) release_compares_per_poll: u32,
+    /// Whether ingest reads `/decide` and `/kbl-link` comments on a
+    /// feature's issue and relays them. Off unless set: proposals still sync.
+    #[serde(default)]
+    pub(crate) decide_commands: bool,
     /// The intake rules. A worker with a `tracker.group` and no rules is
     /// tracker-managed: it takes each source's rules from the config route.
     #[serde(default)]

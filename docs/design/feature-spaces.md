@@ -363,12 +363,14 @@ never written into the spec cannot go unnoticed.
     with a newer listing drops every unmapped comment up to it in one pass, so junk costs one extra visit per batch and
     no memory per comment. It relays 5 commands per feature and 20 per poll. A command a cap holds also holds later
     `/decide` comments on the same proposal, so rulings land in comment order; other proposals go on. A command older
-    than 7 days is refused as `too_old` whatever the caps say.
+    than 7 days is refused as `too_old`, checked before the caps so a held command does not outlive it. That note counts in
+    the same daily caps as any refusal; over a cap the command is dropped with no note, and either way it is final.
     Progress is by comment id: the watermark (`commands_read`) is the id up to which every comment reached a final
     outcome (a ruling, a note, a mapping, or nothing to act on). Comment ids rise with creation, so editing old
-    comments changes nothing and a flood only costs polls: each reads 10 pages past the watermark, or 60 when it is
-    behind (30 new, 10 comments a second), inside a budget of 300 comment pages a poll shared by the features in
-    rotation. A page number is a position, so a comment deleted between two page fetches can slide into a page already
+    comments changes nothing and a flood only costs polls: each makes 12 requests past the watermark, or 70 when it is
+    behind (about 30 new pages, 10 comments a second), inside a budget of 300 comment requests a poll charged per
+    request and shared by the features in rotation. Command reading is opt-in (`decide_commands` in `ingest.json`, off
+    by default): off, proposals still sync and no command is read. A page number is a position, so a comment deleted between two page fetches can slide into a page already
     read: ingest checks that the thread's last comment is still at its place after the walk, and when it is not it
     relays what it read but leaves the watermark where it was. Anything not final
     (a transport error, a cap, `source_closed`, `needs_org_log`, a lost reply) holds it at that comment. A refusal
