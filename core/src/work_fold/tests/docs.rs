@@ -828,3 +828,151 @@ fn a_derived_edge_never_takes_a_claim_already_held() {
     // Nobody else is handed it, and t1 is still free to start.
     assert_eq!(s.stage(&id("t1")), Some(Stage::Ready));
 }
+
+fn feature_named(item: &str) -> WorkRecord {
+    WorkRecord::FeatureCreated {
+        item: id(item),
+        title: item.into(),
+        owner: key("ana"),
+        source: "github".into(),
+        repo: "GetFelix/felix".into(),
+        upstream: None,
+        items: 60,
+        max_depth: 4,
+    }
+}
+
+fn doc_of(feature: &str, path: &str) -> WorkRecord {
+    WorkRecord::DocLinked {
+        item: id(feature),
+        a: 1,
+        doc_kind: DocKind::Api,
+        repo: "GetFelix/felix".into(),
+        path: path.into(),
+        title: path.into(),
+    }
+}
+
+/// f1 holds x and y, f2 holds p and q. Hard links cross: x waits for p, q for y.
+/// f1 would derive y waits for x, and f2 p waits for q: together a loop through both.
+/// `f1_first` picks which feature's doc records come first in the log.
+fn crossing(f1_first: bool) -> Log {
+    let mut l = Log::default();
+    l.person(WorkRecord::FormatRaised { to: FORMAT_V31 });
+    l.person(feature());
+    l.person(feature_named("f2"));
+    for (n, f) in [("x", "f1"), ("y", "f1"), ("p", "f2"), ("q", "f2")] {
+        l.person(proposed(n, Some(f), n, WorkKind::Test));
+    }
+    l.person(WorkRecord::Linked {
+        item: id("x"),
+        to: id("p"),
+    });
+    l.person(WorkRecord::Linked {
+        item: id("q"),
+        to: id("y"),
+    });
+    let one = |l: &mut Log, f: &str, doc_path: &str, changes: &str, reads: &str| {
+        l.person(doc_of(f, doc_path));
+        l.person(links(changes, 1, DocRole::Changes));
+        l.person(links(reads, 1, DocRole::Reads));
+    };
+    if f1_first {
+        one(&mut l, "f1", "a.yaml", "x", "y");
+        one(&mut l, "f2", "b.yaml", "q", "p");
+    } else {
+        one(&mut l, "f2", "b.yaml", "q", "p");
+        one(&mut l, "f1", "a.yaml", "x", "y");
+    }
+    l
+}
+
+#[test]
+fn a_loop_through_two_features_hard_links_is_skipped_and_reported() {
+    let mut l = crossing(true);
+    let s = fold(&l.0);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    // f1 derives first and keeps y waiting for x; f2's p waiting for q would close the loop.
+    assert_eq!(pairs(&s), [("y".into(), "x".into())]);
+    let skipped = &s.features[&id("f2")].docs.derived.skipped;
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(
+        (&skipped[0].waiter, &skipped[0].prerequisite),
+        (&id("p"), &id("q"))
+    );
+    // Not everything is wedged: q waits for y, y for x, x for p, and p for nobody.
+    assert_eq!(s.stage(&id("p")), Some(Stage::Ready));
+    // The light says so once the spec is published.
+    for f in ["f1", "f2"] {
+        l.person(WorkRecord::SpecLinked {
+            item: id(f),
+            repo: "GetFelix/felix".into(),
+            path: "docs/a.md".into(),
+        });
+        l.person(WorkRecord::SpecPublished {
+            item: id(f),
+            commit: "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3".into(),
+            covers: vec![],
+            resplit: false,
+        });
+    }
+    let light = fold(&l.0).feature_light(&id("f2")).unwrap();
+    assert_eq!((light.light, light.derived_skipped.len()), (Light::Red, 1));
+}
+
+#[test]
+fn the_cross_feature_result_does_not_depend_on_the_order_the_docs_were_linked() {
+    let a = fold(&crossing(true).0);
+    let b = fold(&crossing(false).0);
+    assert_eq!(a.derived_edges, b.derived_edges);
+    assert_eq!(
+        docs_of(&a, "f2").derived.skipped,
+        docs_of(&b, "f2").derived.skipped
+    );
+    // The same log folds to the same state twice, byte for byte.
+    let again = fold(&crossing(true).0);
+    assert_eq!(
+        serde_json::to_string(&a).unwrap(),
+        serde_json::to_string(&again).unwrap()
+    );
+}
+
+fn docs_of<'a>(s: &'a State, f: &str) -> &'a DocSpace {
+    &s.features[&id(f)].docs
+}
+
+#[test]
+fn a_hand_edge_taken_off_by_unlinked_leaves_no_old_author_behind() {
+    let mut l = base();
+    l.person(edge("t2", "t1"));
+    l.person(WorkRecord::Unlinked {
+        item: id("t2"),
+        to: id("t1"),
+    });
+    assert!(docs(&fold(&l.0)).hand_edges.is_empty());
+    l.agent(
+        "w9",
+        WorkRecord::Unlinked {
+            item: id("t2"),
+            to: id("t1"),
+        },
+    );
+    l.person(WorkRecord::Linked {
+        item: id("t2"),
+        to: id("t1"),
+    });
+    // A depends_on link is not a hand edge, so the graph shows no author for it.
+    let s = fold(&l.0);
+    assert!(docs(&s).hand_edges.is_empty());
+    let g = s.feature_graph(&id("f1")).unwrap();
+    assert!(matches!(g.edges[0].kind, EdgeKind::Hard { added: None }));
+    // Added again by hand it is the new author's, and the list does not grow.
+    let mut l = base();
+    l.person(edge("t2", "t1"));
+    l.person(WorkRecord::Unlinked {
+        item: id("t2"),
+        to: id("t1"),
+    });
+    l.person(edge("t2", "t1"));
+    assert_eq!(docs(&fold(&l.0)).hand_edges.len(), 1);
+}

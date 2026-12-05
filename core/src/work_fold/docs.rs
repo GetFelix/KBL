@@ -207,7 +207,11 @@ impl DocSpace {
     /// The edges the docs derive, given every hard edge `hard` as
     /// `(waiter, prerequisite)`. A pure function of the records, so a replay
     /// derives the same set in the same order.
-    pub(super) fn derive(&self, hard: &BTreeSet<(ItemId, ItemId)>) -> Derived {
+    pub(super) fn derive(
+        &self,
+        hard: &BTreeSet<(ItemId, ItemId)>,
+        earlier: &BTreeSet<(ItemId, ItemId)>,
+    ) -> Derived {
         let mut changers: BTreeMap<u32, Vec<&ItemId>> = BTreeMap::new();
         let mut links: BTreeMap<u32, Vec<&ItemId>> = BTreeMap::new();
         let mut readers: BTreeMap<u32, Vec<&ItemId>> = BTreeMap::new();
@@ -268,7 +272,7 @@ impl DocSpace {
 
         // What each item waits on, from hard edges now and derived ones as they land.
         let mut waits: BTreeMap<&ItemId, Vec<&ItemId>> = BTreeMap::new();
-        for (w, p) in hard {
+        for (w, p) in hard.iter().chain(earlier) {
             waits.entry(w).or_default().push(p);
         }
         let mut derived = Derived {
@@ -670,6 +674,16 @@ impl State {
     pub(super) fn drop_edge(&mut self, edge: &(ItemId, ItemId)) {
         if self.edges.remove(edge) {
             self.docs_dirty.0 = true;
+            // A later edge between the same two items is a new one, with its own author.
+            if let Some(f) = self
+                .items
+                .get(&edge.0)
+                .and_then(|i| self.features.get_mut(&i.root.clone()))
+            {
+                f.docs
+                    .hand_edges
+                    .retain(|e| (&e.item, &e.on) != (&edge.0, &edge.1));
+            }
         }
     }
 
@@ -691,31 +705,46 @@ impl State {
             _ => None,
         };
         let dirty = std::mem::take(&mut self.docs_dirty.0);
-        let features: Vec<ItemId> = if dirty {
-            self.features
-                .iter()
-                .filter(|(id, f)| !f.docs.item_docs.is_empty() || Some(*id) == named.as_ref())
-                .map(|(id, _)| id.clone())
-                .collect()
-        } else {
-            named.into_iter().collect()
-        };
+        if !dirty && named.is_none() {
+            return;
+        }
+        // Hard links cross trees, so a loop can run through several features.
+        // Every feature with docs derives in id order, each seeing the edges the
+        // ones before it placed, so the result depends only on the log's state.
+        let features: Vec<ItemId> = self
+            .features
+            .iter()
+            .filter(|(_, f)| !f.docs.is_empty())
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut earlier = BTreeSet::new();
         for id in features {
-            self.derive_for(&id, offset, rec.at_ms);
+            earlier.extend(self.derive_for(&id, offset, rec.at_ms, &earlier));
         }
     }
 
-    fn derive_for(&mut self, feature: &ItemId, offset: u64, at_ms: u64) {
+    /// Derives for one feature and returns the edges it applied.
+    fn derive_for(
+        &mut self,
+        feature: &ItemId,
+        offset: u64,
+        at_ms: u64,
+        earlier: &BTreeSet<(ItemId, ItemId)>,
+    ) -> Vec<(ItemId, ItemId)> {
         let Some(f) = self.features.get(feature) else {
-            return;
+            return Vec::new();
         };
-        if f.docs.is_empty() {
-            return;
-        }
-        let derived = f.docs.derive(&self.edges);
+        let derived = f.docs.derive(&self.edges, earlier);
+        let applied = |d: &Derived| {
+            d.applied
+                .iter()
+                .map(|e| (e.waiter.clone(), e.prerequisite.clone()))
+                .collect::<Vec<_>>()
+        };
         if derived == f.docs.derived {
-            return;
+            return applied(&derived);
         }
+        let out = applied(&derived);
         let was: BTreeSet<(ItemId, ItemId)> = f
             .docs
             .derived
@@ -744,6 +773,7 @@ impl State {
             self.refresh_wait(&waiter, at_ms);
             self.refresh_waiting_since(&waiter, offset);
         }
+        out
     }
 
     /// What `id` waits on, open or not: its hard links and the edges derived
