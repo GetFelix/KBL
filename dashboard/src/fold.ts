@@ -37,6 +37,7 @@ export interface Fold {
   featuresJson(): string;
   /** One feature as the log holds it, or the text `null`. */
   featureJson(id: string): string;
+  featureGraphJson(id: string): string;
 }
 
 export interface CheckTry {

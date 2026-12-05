@@ -3208,6 +3208,7 @@ mod features;
 mod fix_check;
 mod fix_main;
 mod flakes;
+mod graph;
 mod held_unclear;
 mod human_wait;
 mod inbox;

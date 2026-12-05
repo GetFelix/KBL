@@ -32,6 +32,7 @@ use crate::work::{
 
 mod decide;
 mod feature;
+mod graph;
 mod human_wait;
 mod snapshots;
 mod trust;
@@ -51,6 +52,7 @@ pub use feature::{
     Feature, FeatureClosure, FeatureLight, Light, ProposalState, Ruling, RulingProposal,
     SpecCommit, SpecLink, Stale, ThreadNote, WriteBack, WriteBackState,
 };
+pub use graph::{FeatureGraph, GraphEdge};
 pub use human_wait::{HumanWaitStats, KindStats, QueueEntry, WaitKind};
 pub use trust::{MIN_SAMPLE, TrustStats};
 pub use waiting_since::WaitingSince;

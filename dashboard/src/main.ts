@@ -25,6 +25,7 @@ import { deleteView, parseSaved, renameView, saveView, type SavedView } from './
 import { featureCalls } from './feature-calls.ts';
 import { parseSources, sourceChoices, type SourceChoices } from './feature-forms.ts';
 import { featureReader, homeShowsFeatures } from './feature-read.ts';
+import { NO_GRAPH } from './feature-graph.ts';
 import { helpView } from './ui/help-view.ts';
 import { paletteView } from './ui/palette-view.ts';
 import { shell } from './ui/shell.ts';
@@ -105,6 +106,7 @@ const initial: ViewState = {
   reviewLoad: { load: 0, inReview: 0 },
   ...address,
   selected: address.open,
+  graph: address.graph ?? NO_GRAPH,
   density: stored(DENSITY_KEY) === 'compact' ? 'compact' : 'comfortable',
   childCards: stored(CHILDREN_KEY) === 'cards',
   expanded: [],
@@ -456,6 +458,8 @@ const run = (id: CommandId): void => {
     case 'theme':
       return store.dispatch({ type: 'theme', theme: s.theme === 'dark' ? 'light' : 'dark' });
     case 'layout': {
+      // On a feature's graph the same key switches the graph and its list form.
+      if (s.view === 'features' && s.feature && s.graph.tab === 'graph') return void ui.features.toggleGraphMode();
       // Keep the keyboard where it was: on the selected item in the new layout.
       const onItem = ui.list.el.contains(document.activeElement);
       store.dispatch({ type: 'layout', layout: s.layout === 'board' ? 'list' : 'board' });
@@ -468,7 +472,11 @@ const run = (id: CommandId): void => {
       return first ? first.focus() : openPalette('filter');
     }
     case 'clearFilters':
+      if (s.view === 'features' && s.feature && s.graph.tab === 'graph') return store.dispatch({ type: 'graph', graph: { status: undefined, blocked: undefined, critical: undefined } });
       return store.dispatch({ type: 'clearFilters' });
+    case 'featureGraph':
+      if (s.view === 'features' && s.feature) store.dispatch({ type: 'graph', graph: { tab: s.graph.tab === 'graph' ? 'overview' : 'graph' } });
+      return;
     case 'groupBy':
       return ui.filters.focusGroup();
     case 'collapseGroups':
@@ -575,7 +583,7 @@ const ui = shell(
     mark: (id) => store.dispatch({ type: 'mark', id }),
     signIn: () => signInBox.open(),
     signOut,
-    features: { openFeature, openItem, signIn: () => signInBox.open(), send: featureSend, readTracker: featureRead, mine: featureCall.mine, createRight: featureCall.createRight, sources: featureSources },
+    features: { openFeature, openItem, setGraph: (graph) => store.dispatch({ type: 'graph', graph }), signIn: () => signInBox.open(), send: featureSend, readTracker: featureRead, mine: featureCall.mine, createRight: featureCall.createRight, sources: featureSources },
     confirm: confirmKind,
     setTier: (ids, tier) => write(ids, { kind: 'tier', tier }),
     acceptNow: (ids, tier) => write(ids, { kind: 'accept', tier }),
@@ -751,9 +759,26 @@ let addressTimer: ReturnType<typeof setTimeout> | undefined;
 const writeAddress = () => {
   addressTimer = undefined;
   addressAt = performance.now();
-  const next = toAddress(location.search, store.get());
-  if (next !== location.search) history.replaceState(null, '', `${location.pathname}${next}${location.hash}`);
+  const s = store.get();
+  const next = toAddress(location.search, s);
+  const shape = pageShape(s);
+  // Switching a feature's tab or the graph's form is a step Back undoes; filters and the selection are not.
+  const step = shape !== '' && lastShape !== '' && shape !== lastShape && shape.split('|')[0] === lastShape.split('|')[0];
+  if (next !== location.search) history[step ? 'pushState' : 'replaceState'](null, '', `${location.pathname}${next}${location.hash}`);
+  lastShape = shape;
 };
+/** Which feature, tab and form the page shows, or empty when no feature is open. */
+const pageShape = (s: ViewState): string => (s.view === 'features' && s.feature ? `${s.feature}|${s.graph.tab}|${s.graph.mode}` : '');
+let lastShape = pageShape(initial);
+// Back and Forward between a feature's tabs restore the tab and the graph's form, filters and selection.
+addEventListener('popstate', () => {
+  const a = fromAddress(location.search);
+  const s = store.get();
+  if (!a.feature || a.feature !== s.feature) return;
+  const graph = a.graph ?? NO_GRAPH;
+  lastShape = `${a.feature}|${graph.tab}|${graph.mode}`;
+  store.dispatch({ type: 'graph', graph: { status: undefined, blocked: undefined, critical: undefined, node: undefined, ...graph } });
+});
 const paint = (s: ViewState) => {
   document.documentElement.dataset.theme = s.theme;
   document.documentElement.dataset.density = s.density;
@@ -778,7 +803,7 @@ store.subscribe((s) => {
 // The Features view reads its page when it opens or another feature does.
 let featuresFor: string | null = null;
 store.subscribe((s) => {
-  const key = `${s.view}|${s.feature}|${homeShowsFeatures(s)}`;
+  const key = `${s.view}|${s.feature}|${homeShowsFeatures(s)}|${s.graph.tab}`;
   if (key === featuresFor) return;
   featuresFor = key;
   readFeatures?.();
@@ -858,6 +883,7 @@ async function main(url: string, room: string, token: () => string | null, sso: 
     featureCount: () => fold.feature_count(),
     featuresJson: () => fold.features_json(),
     featureJson: (id) => fold.feature_json(id),
+    featureGraphJson: (id) => fold.feature_graph_json(id),
   };
   readSpend = () => spend(sink);
   readWorkers = () => ({ rows: workers(sink), items: items(sink) });

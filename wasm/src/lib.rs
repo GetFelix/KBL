@@ -18,6 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use kbl_core::content::Content;
+use kbl_core::graph::{self, Layout};
 use kbl_core::names::ItemId;
 use kbl_core::overlap::{FILES_ENTRY, files_offset, overlaps};
 use kbl_core::story::{Kept, accepted, has_story, story};
@@ -27,6 +28,13 @@ use serde_json::json;
 use wasm_bindgen::prelude::*;
 
 const DAY_MS: u64 = 86_400_000;
+
+/// A graph layout and what it was made from.
+struct GraphLayout {
+    nodes: Vec<ItemId>,
+    links: Vec<(ItemId, ItemId)>,
+    layout: Layout,
+}
 
 /// A fold in progress. Offsets are numbers, exact up to 2^53 like the gateway's.
 #[wasm_bindgen]
@@ -72,6 +80,11 @@ pub struct Folder {
     feature_pages: RefCell<BTreeMap<ItemId, Option<String>>>,
     /// How many rows and pages were built, for the tests to count.
     feature_builds: Cell<u32>,
+    /// Each feature's graph layout with the nodes and links it was made for. A
+    /// status change leaves both alone, so it reuses the layout.
+    graph_layouts: RefCell<BTreeMap<ItemId, GraphLayout>>,
+    /// How many graph layouts were made, for the tests to count.
+    graph_layout_builds: Cell<u32>,
 }
 
 #[wasm_bindgen]
@@ -351,6 +364,50 @@ impl Folder {
             })
             .clone()
             .unwrap_or_else(|| "null".into())
+    }
+
+    /// How many graph layouts were made since this folder was made. A read of a
+    /// graph whose nodes and links did not change does not add to it.
+    pub fn graph_layout_builds(&self) -> u32 {
+        self.graph_layout_builds.get()
+    }
+
+    /// The dependency graph of feature `id`, or the text `null` for an id that is no
+    /// feature: `{id, columns, rows, cyclic, critical, ready, nodes, edges, edges_omitted}`.
+    /// Each node carries its stage, its cell, how many open items it holds back, its
+    /// chain of open prerequisites and what it waits on now. `ready` is the order to
+    /// start the ready items in. The same function the tests and the budget run.
+    pub fn feature_graph_json(&self, id: &str) -> String {
+        let Ok(id) = ItemId::new(id) else {
+            return "null".into();
+        };
+        let mut layouts = self.graph_layouts.borrow_mut();
+        let out = features::graph(&self.state, &id, |g| {
+            let links: Vec<(ItemId, ItemId)> = g
+                .edges
+                .iter()
+                .map(|e| (e.prerequisite.clone(), e.dependent.clone()))
+                .collect();
+            if let Some(k) = layouts
+                .get(&id)
+                .filter(|k| k.nodes == g.nodes && k.links == links)
+            {
+                return k.layout.clone();
+            }
+            self.graph_layout_builds
+                .set(self.graph_layout_builds.get() + 1);
+            let layout = graph::layout(&g.nodes, &links);
+            layouts.insert(
+                id.clone(),
+                GraphLayout {
+                    nodes: g.nodes.clone(),
+                    links,
+                    layout: layout.clone(),
+                },
+            );
+            layout
+        });
+        out.unwrap_or_else(|| "null".into())
     }
 
     /// What the review limit counts, as `{load, in_review}`: `load` is
