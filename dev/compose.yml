@@ -49,6 +49,9 @@ services:
   seed:
     image: docker.io/library/node:24-alpine
     command: ["node", "/app/seed.mjs"]
+    environment:
+      # The organization's log is for the quick start's tracker, which runs with teams on.
+      KBL_SEED_ORG: ${KBL_QUICKSTART:-}
     volumes:
       - ./seed.mjs:/app/seed.mjs:ro,z
       - ./state:/state:z
