@@ -1,0 +1,1 @@
+A GitLab project's first poll could skip an open issue for good when more than 100 issues share one update time and one of them was closed while the listing was read. The next poll now reads that group again, in every state.
