@@ -27,8 +27,9 @@ use crate::felix::Broker;
 
 /// Longest title, command, file name or reason an agent may write.
 const MAX_FIELD: usize = 4096;
-/// Ancestors a context read walks; trees are shallow, this only stops a cycle.
-const MAX_ANCESTORS: usize = 16;
+/// Ancestors a context read walks. A parent is set at creation and never
+/// changes, so there is no cycle; `max_depth` is a `u8`, so 256 reaches the root.
+const MAX_ANCESTORS: usize = 256;
 const MAX_OPTIONS: usize = 16;
 const MAX_EVIDENCE: usize = 32;
 /// Dependencies and split titles one triage answer may carry.

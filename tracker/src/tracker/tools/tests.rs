@@ -3800,3 +3800,44 @@ async fn work_next_names_the_repo_of_a_child_from_its_root() {
     }
     panic!("never got a1-t");
 }
+
+#[tokio::test]
+async fn a_deep_child_still_reaches_its_roots_issue_and_repo() {
+    let fake = Fake::default();
+    let t = start(&fake).await;
+    root_with_child(&t, "d1", WorkKind::Augment).await;
+    t.person_record(
+        key("gab"),
+        WorkRecord::BudgetSet {
+            root: item("a1"),
+            items_left: 100,
+            max_depth: 40,
+            cost_left_micros: 1_000_000_000,
+            redos_per_item: 1,
+        },
+    )
+    .await
+    .unwrap();
+    let mut parent = "d1".to_owned();
+    for n in 0..24 {
+        let id = format!("d{}", n + 2);
+        t.person_record(
+            key("gab"),
+            WorkRecord::Proposed {
+                item: item(&id),
+                parent: Some(item(&parent)),
+                key: key(&id),
+                work: WorkKind::Augment,
+                title: id.clone(),
+                review: None,
+            },
+        )
+        .await
+        .unwrap();
+        parent = id;
+    }
+    let s = t.0.core.lock().await;
+    let got = super::nearest_target(&s.state, &item(&parent)).unwrap();
+    assert_eq!(got.repo, "GetFelix/felix");
+    assert_eq!(super::ancestry(&s.state, &item(&parent)).len(), 26);
+}
