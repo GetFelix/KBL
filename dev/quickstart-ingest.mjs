@@ -41,12 +41,24 @@ function describe() {
 }
 
 if (process.argv.includes("--seed")) {
-  if (!existsSync(sourcesPath)) process.exit(0);
   const person = Object.keys(JSON.parse(readFileSync(join(state, "tracker-tokens.json"), "utf8")).people)[0];
   const call = async (method, path, body) => {
     const res = await fetch(`${TRACKER}${path}`, { method, headers: { authorization: `Bearer ${person}`, "content-type": "application/json" }, body: JSON.stringify(body) });
     if (!res.ok && res.status !== 409) throw new Error(`${method} ${path} -> ${res.status}: ${await res.text()}`);
+    return res.status;
   };
+  // Sources need org format 3, and a new org log starts below it. The tracker may not hold
+  // the org's writer lease yet, which answers 503.
+  for (let tries = 0; ; tries++) {
+    try {
+      await call("POST", "/v1/org/records", { record: { kind: "format_raised", to: 3 } });
+      break;
+    } catch (e) {
+      if (tries >= 30) throw e;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+  if (!existsSync(sourcesPath)) process.exit(0);
   const me = await (await fetch(`${TRACKER}/v1/me`, { headers: { authorization: `Bearer ${person}` } })).json();
   const team = encodeURIComponent(me.teams[0].team);
   const { rules } = JSON.parse(readFileSync(sourcesPath, "utf8"));
