@@ -40,6 +40,7 @@ import { fill, h } from './dom.ts';
 export interface DocsHandlers {
   send: Send;
   say(text: string): void;
+  signIn(): void;
 }
 
 let ids = 0;
@@ -237,7 +238,8 @@ export function docsView(on: DocsHandlers) {
     const p = page;
     if (!signedIn) {
       status.textContent = '';
-      return fill(body, h('p', { class: 'muted' }, 'Sign in to the tracker to see this feature’s artifacts. Sign in to act.'));
+      return fill(body, h('p', { class: 'muted' }, 'Sign in to the tracker to see this feature’s artifacts. Sign in to act.'),
+        h('button', { type: 'button', class: 'button small', 'data-focus': 'sign-in', onclick: () => on.signIn() }, 'Sign in'));
     }
     if (!p) {
       status.textContent = checking ? 'Reading the artifacts.' : '';

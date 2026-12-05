@@ -390,7 +390,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     openItem: (id) => on.openItem(id),
     say,
   });
-  const docs = docsView({ send: on.send, say });
+  const docs = docsView({ send: on.send, say, signIn: () => on.signIn() });
   page.append(msg, body);
   body.append(head, note, tabs, overview, graph.el, docs.el);
   let tabsKey = '';
