@@ -40,7 +40,7 @@ import { stageLabel } from '../stages.ts';
 import { toAddress, type ViewState } from '../state.ts';
 import { decisionPanel, publishDialog, reasonDialog, type Done, type Send } from './feature-dialogs.ts';
 import { createDialog, editDialog, type EditKind } from './feature-form-dialogs.ts';
-import { createNotice, formControls, knownPeople, publishControl, type CreateRight, type SourceChoices } from '../feature-forms.ts';
+import { createNotice, formControls, knownPeople, publishControl, rightAfter, rightBackoff, rightNeedsRead, type CreateRight, type RightState, type SourceChoices } from '../feature-forms.ts';
 import { byFocus, fill, h } from './dom.ts';
 
 export interface FeatureHandlers {
@@ -165,18 +165,27 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     if (latest) render(latest);
   }
 
-  // What the tracker says of the signed-in person on the list: may they create a feature.
-  let right: { person: string; got: CreateRight | string | null } | null = null;
+  // What the tracker says of the signed-in person on the list: may they create a feature. An answer is kept for a
+  // minute, an error only until its backoff passes, and signing out drops both.
+  let right: RightState | null = null;
   let lastRight = '';
+  let rightTimer: ReturnType<typeof setTimeout> | undefined;
 
   async function readRight(s: ViewState) {
-    if (s.tracker.kind !== 'signed-in') return;
+    if (s.tracker.kind !== 'signed-in') {
+      right = null;
+      clearTimeout(rightTimer);
+      return;
+    }
     const person = s.tracker.person;
-    if (right?.person === person) return;
-    right = { person, got: null };
+    if (!rightNeedsRead(right, person, Date.now())) return;
+    const prev: RightState | null = right?.person === person ? right : null;
+    right = { person, got: null, at: Date.now(), fails: prev?.fails ?? 0 };
     const got = await on.createRight();
     if (right?.person !== person) return;
-    right = { person, got };
+    right = rightAfter(prev, person, got, Date.now());
+    clearTimeout(rightTimer);
+    if (typeof got === 'string') rightTimer = setTimeout(() => latest && !latest.feature && void readRight(latest).then(() => latest && !latest.feature && renderList(latest)), rightBackoff(right.fails) + 50);
     if (latest && !latest.feature) renderList(latest);
   }
 
@@ -593,6 +602,8 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     list.hidden = showPage;
     page.hidden = !showPage;
     if (!showPage) return renderList(s);
+    // Back on the list the right is read again, so a role change since is not hidden by an old answer.
+    if (right && typeof right.got !== 'string') right = { ...right, at: 0 };
     void refreshTracker();
     lastFeature = s.feature;
     if (formsFor !== s.feature) {

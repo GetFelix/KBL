@@ -334,7 +334,7 @@ has one entry per filter value and per saved view.
   `ruling_proposed`; it commits nothing. `view=features` and `feature=<id>` are in the address.
   Signed in as a triager or above, the list has a New feature button (the tracker's `features/mine` answer
   carries `role` and `create`; anyone else is told who can). Its dialog takes the title, the source (the vendors
-  of the team's connected sources, read from `GET /v1/teams/{team}/sources`), the repo as OWNER/NAME, the owner
+  of the team's connected sources, read from `GET /v1/teams/{team}/sources`), the repo (OWNER/NAME for GitHub), the owner
   (you by default), an optional upstream issue, and optional items (1 to 200) and depth (1 to 6); a created
   feature opens on its page. The page also has Link spec (a decider), Change owner (an admin) and Raise budget
   (the owner or an admin), each a small dialog that shows the tracker's refusal in place. Publish stays off with

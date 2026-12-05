@@ -4,6 +4,13 @@ import {
   budgetRequest,
   createdId,
   createNotice,
+  describedBy,
+  newRequestKey,
+  refusedField,
+  rightAfter,
+  rightBackoff,
+  rightNeedsRead,
+  RIGHT_TTL_MS,
   formControls,
   isInvalid,
   knownPeople,
@@ -55,10 +62,57 @@ test('a new feature names the first bad field', () => {
 test('a repo is OWNER/NAME, and a GitLab project may sit in subgroups', () => {
   assert.equal(repoProblem('github', 'GetFelix/felix'), null);
   assert.equal(repoProblem('github', 'GetFelix'), 'The repo is OWNER/NAME, with no spaces.');
-  assert.equal(repoProblem('github', ''), 'Write the repo, as OWNER/NAME.');
+  assert.equal(repoProblem('github', ''), 'Write the repo.');
   assert.equal(repoProblem('github', 'a/..'), 'The repo is OWNER/NAME, with no spaces.');
   assert.equal(repoProblem('gitlab', 'group/sub/project'), null);
   assert.match(repoProblem('github', `a/${'b'.repeat(256)}`) ?? '', /at most 256/);
+});
+
+test('only GitHub and GitLab repos are held to a shape; other vendors get the tracker’s own checks', () => {
+  assert.equal(repoProblem('jira', 'site/PROJ/extra'), null);
+  assert.equal(repoProblem('ado', 'organization'), null);
+  assert.equal(repoProblem('jira', ' '), 'Write the repo.');
+  assert.match(repoProblem('jira', 'x'.repeat(257)) ?? '', /at most 256/);
+  assert.equal(repoProblem('github', 'a/b/c'), 'The repo is OWNER/NAME, with no spaces.');
+  assert.equal(repoProblem('gitlab', 'group'), 'The repo is GROUP/PROJECT, with no spaces.');
+  assert.equal((newFeatureRequest(form({ source: 'jira', repo: 'site/PROJ/extra' })) as { request: unknown }).request !== undefined, true);
+});
+
+test('one key per dialog opening is sent with every create, so a retry is the same request', () => {
+  const key = newRequestKey();
+  assert.match(key, /^[A-Za-z0-9_-]{1,64}$/, 'the tracker takes letters, digits, - and _');
+  assert.notEqual(newRequestKey(), key);
+  const first = newFeatureRequest(form(), key);
+  const again = newFeatureRequest(form(), key);
+  assert.deepEqual(first, again);
+  assert.equal((first as { request: { body: { request_key: string } } }).request.body.request_key, key);
+  assert.equal('request_key' in (newFeatureRequest(form()) as { request: { body: object } }).request.body, false);
+});
+
+test('an error is tied to its field and untied once fixed', () => {
+  assert.equal(describedBy('hint', 'err', true), 'hint err');
+  assert.equal(describedBy('hint err', 'err', true), 'hint err');
+  assert.equal(describedBy('hint err', 'err', false), 'hint');
+  assert.equal(describedBy(null, 'err', false), '');
+  assert.equal(refusedField('not_member'), 'owner');
+  assert.equal(refusedField('budget_not_raised'), 'items');
+  assert.equal(refusedField('something_else'), null);
+});
+
+test('the create right is read again after an error, a minute, or a new person, and never kept as an error for good', () => {
+  assert.equal(rightNeedsRead(null, 'ana', 0), true);
+  const ok = rightAfter(null, 'ana', { create: true, role: 'triager' }, 1000);
+  assert.equal(rightNeedsRead(ok, 'ana', 1000 + RIGHT_TTL_MS - 1), false);
+  assert.equal(rightNeedsRead(ok, 'ana', 1000 + RIGHT_TTL_MS), true, 'a role change is picked up');
+  assert.equal(rightNeedsRead(ok, 'lee', 1001), true, 'another person is read at once');
+  const bad = rightAfter(null, 'ana', 'No answer', 1000);
+  assert.equal(rightNeedsRead(bad, 'ana', 1001), false, 'not in a tight loop');
+  assert.equal(rightNeedsRead(bad, 'ana', 1000 + rightBackoff(1)), true, 'an error is tried again');
+  const worse = rightAfter(bad, 'ana', 'No answer', 5000);
+  assert.equal(worse.fails, 2);
+  assert.ok(rightBackoff(2) > rightBackoff(1) && rightBackoff(99) === 60_000);
+  assert.equal(rightAfter(worse, 'ana', { create: false, role: 'viewer' }, 9000).fails, 0, 'success resets the backoff');
+  assert.equal(rightNeedsRead({ person: 'ana', got: null, at: 0, fails: 0 }, 'ana', 1e9), false, 'a read in flight is left alone');
 });
 
 test('the id of the created feature is the answer’s item', () => {

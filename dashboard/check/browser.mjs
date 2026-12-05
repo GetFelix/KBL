@@ -1696,7 +1696,7 @@ try {
       check(stops.filter((st) => st.inside).every((st) => st.ring), `${theme}: every New feature Tab stop shows a focus indicator`);
       // Fields are checked before anything is sent.
       await page.eval(`document.querySelector('dialog.feature-form-dialog form').requestSubmit(); true`);
-      check(await page.eval(`document.querySelector('dialog.feature-form-dialog .field-error').textContent === 'Write the title.' && document.activeElement.getAttribute('aria-invalid') === 'true'`), `${theme}: an empty title is named, marked invalid and focused`);
+      check(await page.eval(`document.querySelector('dialog.feature-form-dialog .field-error').textContent === 'Write the title.' && document.activeElement.getAttribute('aria-invalid') === 'true' && document.activeElement.getAttribute('aria-describedby').includes(document.querySelector('dialog.feature-form-dialog .field-error').id)`), `${theme}: an empty title is named, marked invalid and focused`);
       const ids = await page.eval(`[...document.querySelectorAll('dialog.feature-form-dialog input[type=text]')].map((i) => i.id)`);
       const [title, repo, owner, upstream, items, depth] = ids;
       await typed(title, 'Windows per tenant');
@@ -1714,10 +1714,13 @@ try {
       await page.eval(`window.__ft.refuse = { error: 'that person is not in this team', why: 'not_member' }; document.querySelector('dialog.feature-form-dialog form').requestSubmit(); true`);
       await page.waitFor(`document.querySelector('dialog.feature-form-dialog .field-error').textContent.includes('not in this team')`);
       check(await page.eval(`document.querySelector('dialog.feature-form-dialog').open && document.getElementById(${JSON.stringify(title)}).value === 'Windows per tenant'`), `${theme}: a refusal keeps the dialog and what was typed`);
+      check(await page.eval(`(() => { const o = document.getElementById(${JSON.stringify(owner)}); const err = document.querySelector('dialog.feature-form-dialog .field-error'); return o.getAttribute('aria-invalid') === 'true' && o.getAttribute('aria-describedby').split(' ').includes(err.id); })()`), `${theme}: a refusal about the owner marks the owner invalid and ties the error to it`);
       await typed(owner, 'maintainer');
+      check(await page.eval(`(() => { const o = document.getElementById(${JSON.stringify(owner)}); return !o.hasAttribute('aria-invalid') && !o.getAttribute('aria-describedby').includes('ff-error'); })()`), `${theme}: editing the owner clears the mark and the tie to the error`);
       await page.eval(`window.__ft.refuse = null; document.querySelector('dialog.feature-form-dialog form').requestSubmit(); true`);
       await page.waitFor(`!document.querySelector('dialog.feature-form-dialog').open && location.search.includes('feature=ft-2')`);
-      check(await page.eval(`JSON.stringify(window.__tracker.calls.findLast((c) => c.url === '/v1/work/features')) === JSON.stringify({ url: '/v1/work/features', auth: 'Bearer person-token', body: { title: 'Windows per tenant', source: 'github', repo: 'GetFelix/felix', owner: 'maintainer', items: 80 } })`), `${theme}: Create sends the typed fields, and only those, with the viewer's token`);
+      check(await page.eval(`(() => { const c = window.__tracker.calls.findLast((x) => x.url === '/v1/work/features'); const { request_key, ...rest } = c.body; return c.auth === 'Bearer person-token' && JSON.stringify(rest) === JSON.stringify({ title: 'Windows per tenant', source: 'github', repo: 'GetFelix/felix', owner: 'maintainer', items: 80 }) && /^nf-[A-Za-z0-9-]{1,61}$/.test(request_key); })()`), `${theme}: Create sends the typed fields, and only those, with a request key and the viewer's token`);
+      check(await page.eval(`(() => { const sent = window.__tracker.calls.filter((x) => x.url === '/v1/work/features'); return sent.length === 2 && sent[0].body.request_key === sent[1].body.request_key; })()`), `${theme}: a create sent again from the same dialog carries the same request key`);
       await page.waitFor(`!!document.querySelector('.feature-name') && document.querySelector('.feature-name').textContent === 'Windows per tenant'`);
       check(await focused('.feature-name') && (await page.eval(`document.querySelector('.announce').textContent.includes('Created Windows per tenant.')`)), `${theme}: the new feature opens with the focus on its name, and the creation is announced`);
 

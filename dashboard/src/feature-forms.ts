@@ -73,11 +73,15 @@ export function createNotice(signedIn: boolean, right: CreateRight | null | stri
 
 const plainSegment = (s: string): boolean => s !== '' && s.trim() === s && !/[\p{Cc}#\\\s]/u.test(s) && s !== '.' && s !== '..';
 
-/** A repo as its vendor writes it: OWNER/NAME for GitHub, with the same shape rules the tracker uses for a source. Null if fine. */
+/**
+ * A repo as the tracker takes it: not empty, at most 256 bytes. GitHub and GitLab repos also have a known shape
+ * (OWNER/NAME, or GROUP/PROJECT with subgroups), checked here; other vendors' ids are left to the tracker.
+ */
 export function repoProblem(vendor: string, repo: string): string | null {
   const r = repo.trim();
-  if (!r) return 'Write the repo, as OWNER/NAME.';
+  if (!r) return 'Write the repo.';
   if (bytes(r) > FORM_LIMITS.field) return `The repo is ${bytes(r)} bytes; at most ${FORM_LIMITS.field}.`;
+  if (vendor !== 'github' && vendor !== 'gitlab') return null;
   const segments = r.split('/');
   const shape = vendor === 'gitlab' ? 'GROUP/PROJECT' : 'OWNER/NAME';
   const ok = vendor === 'gitlab' ? segments.length >= 2 : segments.length === 2;
@@ -121,7 +125,7 @@ function ownerProblem(owner: string): string | null {
 }
 
 /** The create request, or what is wrong. Items and depth are left out when empty so the tracker's defaults apply. */
-export function newFeatureRequest(f: NewFeatureForm): { request: Request } | Invalid {
+export function newFeatureRequest(f: NewFeatureForm, requestKey?: string): { request: Request } | Invalid {
   const title = f.title.trim();
   if (!title) return { field: 'title', problem: 'Write the title.' };
   if (bytes(title) > FORM_LIMITS.title) return { field: 'title', problem: `The title is ${bytes(title)} bytes; at most ${FORM_LIMITS.title}.` };
@@ -142,8 +146,15 @@ export function newFeatureRequest(f: NewFeatureForm): { request: Request } | Inv
   if (upstream) body.upstream = upstream;
   if (items.value !== undefined) body.items = items.value;
   if (depth.value !== undefined) body.max_depth = depth.value;
+  if (requestKey) body.request_key = requestKey;
   return { request: { path: PATH, body } };
 }
+
+/**
+ * One key per opening of the dialog, kept across retries, so a create whose answer was lost is not made twice:
+ * the tracker answers a repeat with the feature the first one made. Letters, digits and `-`, at most 64.
+ */
+export const newRequestKey = (): string => `nf-${globalThis.crypto.randomUUID()}`;
 
 /** The new feature's id from the tracker's answer (`item`), or null. */
 export const createdId = (body: unknown): string | null => {
@@ -222,4 +233,40 @@ export function knownPeople(viewer: string | null, owners: readonly string[], as
   const seen = new Set<string>();
   for (const p of [viewer ?? '', ...owners, ...assignees]) if (p) seen.add(p);
   return [...seen];
+}
+
+/** `describedby` with `id` added or taken out, so an error is read with the field it is about. */
+export function describedBy(current: string | null, id: string, on: boolean): string {
+  const rest = (current ?? '').split(/\s+/).filter((x) => x && x !== id);
+  return (on ? [...rest, id] : rest).join(' ');
+}
+
+/** The field a tracker refusal is about, when the reason names one. Null means the form as a whole. */
+export function refusedField(why: string): FormField | null {
+  return ({ not_member: 'owner', over_ceiling: 'items', budget_not_raised: 'items', no_change: 'path' } as Record<string, FormField>)[why] ?? null;
+}
+
+/** What the signed-in person may do on the list, as last read. Errors are never kept for good. */
+export interface RightState {
+  person: string;
+  got: CreateRight | string | null;
+  at: number;
+  fails: number;
+}
+
+/** A role change shows up within this long; a refusal is read again after a backoff. */
+export const RIGHT_TTL_MS = 60_000;
+export const rightBackoff = (fails: number): number => Math.min(60_000, 2_000 * 2 ** Math.max(0, fails - 1));
+
+/** Whether to ask the tracker again: a new person, a stale answer, or an error whose backoff has passed. A read in flight is left alone. */
+export function rightNeedsRead(state: RightState | null, person: string, now: number): boolean {
+  if (!state || state.person !== person) return true;
+  if (state.got === null) return false;
+  if (typeof state.got === 'string') return now >= state.at + rightBackoff(state.fails);
+  return now >= state.at + RIGHT_TTL_MS;
+}
+
+export function rightAfter(prev: RightState | null, person: string, got: CreateRight | string, now: number): RightState {
+  const fails = typeof got === 'string' ? (prev?.person === person ? prev.fails : 0) + 1 : 0;
+  return { person, got, at: now, fails };
 }

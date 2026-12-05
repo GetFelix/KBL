@@ -2,7 +2,7 @@
 // checks its fields with feature-forms.ts, sends through the viewer's token, and shows a refusal in place with
 // what was typed kept. Native modal dialogs hold the focus; closing returns it to the button that opened them.
 import { refusalText, type FeaturePage } from '../features.ts';
-import { budgetRequest, createdId, FORM_LIMITS, isInvalid, linkSpecRequest, newFeatureRequest, ownerRequest, type FormField, type Invalid, type SourceChoices, DEFAULT_SOURCE } from '../feature-forms.ts';
+import { budgetRequest, createdId, describedBy, FORM_LIMITS, newRequestKey, refusedField, isInvalid, linkSpecRequest, newFeatureRequest, ownerRequest, type FormField, type Invalid, type SourceChoices, DEFAULT_SOURCE } from '../feature-forms.ts';
 import type { Request } from '../writes.ts';
 import { sending, type Send } from './feature-dialogs.ts';
 import { modal } from './dialog.ts';
@@ -55,13 +55,33 @@ function shell(label: string, className: string, titleId: string): Shell {
   };
 }
 
-/** Puts the form's problem next to its field and the focus on it. */
-function flag(bad: Invalid, fields: Partial<Record<FormField, HTMLElement>>, error: HTMLElement): void {
-  for (const el of Object.values(fields)) el?.removeAttribute('aria-invalid');
+type Fields = Partial<Record<FormField, HTMLElement>>;
+
+/** Marks `el` invalid and ties the error to it, or undoes both. */
+function mark(el: HTMLElement, error: HTMLElement, on: boolean): void {
+  if (on) el.setAttribute('aria-invalid', 'true');
+  else el.removeAttribute('aria-invalid');
+  el.setAttribute('aria-describedby', describedBy(el.getAttribute('aria-describedby'), error.id, on));
+}
+
+/** Clears every mark and the error text. A field clears its own mark as soon as it is edited. */
+function unflag(fields: Fields, error: HTMLElement): void {
+  for (const el of Object.values(fields)) if (el) mark(el, error, false);
+  error.textContent = '';
+}
+
+function watch(fields: Fields, error: HTMLElement): void {
+  for (const el of Object.values(fields)) el?.addEventListener('input', () => mark(el, error, false));
+}
+
+/** Puts a problem next to its field and, for a form check, the focus on it. A refusal the tracker named a field for marks that one. */
+function flag(bad: { field: FormField | null; problem: string }, fields: Fields, error: HTMLElement, focus: boolean): void {
+  unflag(fields, error);
   error.textContent = bad.problem;
-  const at = fields[bad.field];
-  at?.setAttribute('aria-invalid', 'true');
-  at?.focus();
+  const at = (bad.field && fields[bad.field]) || Object.values(fields)[0];
+  if (!at) return;
+  mark(at, error, true);
+  if (focus) at.focus();
 }
 
 function actions(m: Shell, submit: HTMLButtonElement): HTMLElement {
@@ -99,9 +119,11 @@ export function createDialog(send: Send, done: (id: string | null, said: string)
       const paintRepos = () => repoList.replaceChildren(...(sources.repos[source.value] ?? []).map((r) => h('option', { value: r })));
       source.addEventListener('change', paintRepos);
       paintRepos();
-      const error = h('p', { class: 'field-error', role: 'alert' });
+      const error = h('p', { id: `ff-error-${++ids}`, class: 'field-error', role: 'alert' });
+      const requestKey = newRequestKey();
       const go = h('button', { type: 'submit', class: 'button primary' }, 'Create feature') as HTMLButtonElement;
       const fields = { title, source, repo, owner, upstream, items, depth };
+      watch(fields, error);
       const sourceHint =
         typeof a.sources === 'string' ? `Could not read the team's sources (${a.sources}). GitHub is the default.` : sources.vendors.length ? 'The repo is read through this source.' : 'No source is connected yet, so GitHub, the default, is used.';
       const form = h('form', { method: 'dialog', novalidate: true },
@@ -120,9 +142,9 @@ export function createDialog(send: Send, done: (id: string | null, said: string)
         actions(s, go));
       form.addEventListener('submit', (e) => {
         e.preventDefault();
-        const built = newFeatureRequest({ title: title.value, source: source.value, repo: repo.value, owner: owner.value, upstream: upstream.value, items: items.value, depth: depth.value });
-        if (isInvalid(built)) return flag(built, fields, error);
-        for (const el of Object.values(fields)) el.removeAttribute('aria-invalid');
+        const built = newFeatureRequest({ title: title.value, source: source.value, repo: repo.value, owner: owner.value, upstream: upstream.value, items: items.value, depth: depth.value }, requestKey);
+        if (isInvalid(built)) return flag(built, fields, error, true);
+        unflag(fields, error);
         void sending(go, 'Sending…', async () => {
           const { outcome, body } = await send(built.request);
           if (outcome.status === 'ok') {
@@ -131,7 +153,7 @@ export function createDialog(send: Send, done: (id: string | null, said: string)
             done(createdId(body), `Created ${title.value.trim()}.`);
             return true;
           }
-          error.textContent = refusalText(outcome);
+          flag({ field: outcome.status === 'refused' ? refusedField(outcome.why) : null, problem: refusalText(outcome) }, fields, error, false);
           return false;
         });
       });
@@ -149,7 +171,7 @@ export function editDialog(send: Send, done: (said: string) => void) {
     el: s.dialog.el,
     isOpen: s.dialog.isOpen,
     open(kind: EditKind, f: FeaturePage, people: string[], opener?: Opener) {
-      const error = h('p', { class: 'field-error', role: 'alert' });
+      const error = h('p', { id: `ff-error-${++ids}`, class: 'field-error', role: 'alert' });
       let heading = '';
       let lead = '';
       let label = '';
@@ -199,8 +221,8 @@ export function editDialog(send: Send, done: (said: string) => void) {
       form.addEventListener('submit', (e) => {
         e.preventDefault();
         const built = build();
-        if (isInvalid(built)) return flag(built, inputs, error);
-        for (const el of Object.values(inputs)) el.removeAttribute('aria-invalid');
+        if (isInvalid(built)) return flag(built, inputs, error, true);
+        unflag(inputs, error);
         void sending(go, 'Sending…', async () => {
           const { outcome } = await send(built.request);
           if (outcome.status === 'ok') {
@@ -208,10 +230,11 @@ export function editDialog(send: Send, done: (said: string) => void) {
             done(said);
             return true;
           }
-          error.textContent = refusalText(outcome);
+          flag({ field: outcome.status === 'refused' ? refusedField(outcome.why) : null, problem: refusalText(outcome) }, inputs, error, false);
           return false;
         });
       });
+      watch(inputs, error);
       s.show(opener, Object.values(inputs)[0]!, form);
     },
   };
