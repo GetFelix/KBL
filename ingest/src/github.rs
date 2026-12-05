@@ -31,9 +31,6 @@ pub(crate) use transport::{Req, Res, Transport};
 
 /// Pages followed in one listing before the cursor stops where they ended.
 const MAX_PAGES: usize = 20;
-/// Pages of a thread one command read takes, after the page holding the
-/// watermark. A longer thread is worked through over several polls.
-const MAX_COMMAND_PAGES: usize = 10;
 const REVIEWS_PER_PAGE: usize = 100;
 /// The reaction that marks a comment as a ruling proposal. A rocket is rare
 /// enough that a thumbs-up in passing does not propose anything.
@@ -180,7 +177,20 @@ impl<T: Transport> Github<T> {
     }
 }
 
+/// What [`Github::walk_comments`] read.
+#[derive(Default)]
+struct Walk {
+    items: Vec<Value>,
+    /// Pages are left, or the walk could not vouch for the pages it read.
+    cut: bool,
+    denied: bool,
+    /// Every comment up to this id is in `items` or below where it began.
+    safe: u64,
+    requests: usize,
+}
+
 /// One page of an issue's comments.
+#[derive(Clone)]
 struct CommentPage {
     items: Vec<Value>,
     /// The listing's last page number, 1 when GitHub names no other.
@@ -204,6 +214,147 @@ impl<T: Transport> Github<T> {
                 .and_then(|l| last_page(l))
                 .unwrap_or(1),
         }))
+    }
+
+    /// Walks an issue's comments by page from the one holding id `after`, at
+    /// most `max_pages` of them. Comment ids rise with creation, so the pages
+    /// are in id order and that page is found by bisection.
+    ///
+    /// A page number is a position, and deleting a comment moves every later
+    /// one up a place: a comment on the next page can slide into a page
+    /// already read and appear in no fetch. The walk takes a baseline first
+    /// (the last page: its comment count and last id), and after the pages it
+    /// checks that last comment is still at the same position. Appends leave
+    /// it there and a deletion before it does not, so a walk that passes the
+    /// check read every comment up to that id (`safe`); one that fails is
+    /// reported cut, with nothing safe.
+    async fn walk_comments(
+        &self,
+        id: &IssueRef,
+        after: u64,
+        max_pages: usize,
+    ) -> Result<Walk, SourceError> {
+        let page_url = |n: usize| {
+            format!(
+                "{}/repos/{}/issues/{}/comments?per_page=100&page={n}",
+                self.api, id.repo, id.number
+            )
+        };
+        let newest = |p: &CommentPage| p.items.last().and_then(|c| c["id"].as_u64());
+        let denied = || {
+            Ok(Walk {
+                denied: true,
+                cut: true,
+                ..Walk::default()
+            })
+        };
+        let Some(first) = self.comment_page(page_url(1)).await? else {
+            return denied();
+        };
+        let mut w = Walk {
+            requests: 1,
+            ..Walk::default()
+        };
+        // One page is one answer, so nothing can shift inside it.
+        if first.last <= 1 {
+            w.safe = newest(&first).unwrap_or(0);
+            w.items = first.items;
+            return Ok(w);
+        }
+        // The first page only said how long the thread is. It was fetched
+        // before the baseline, so it is not read as data.
+        let mut n = first.last;
+        let mut base = None;
+        for _ in 0..3 {
+            let Some(p) = self.comment_page(page_url(n)).await? else {
+                return denied();
+            };
+            w.requests += 1;
+            if p.last == n && !p.items.is_empty() {
+                base = Some(p);
+                break;
+            }
+            n = p.last.max(1);
+        }
+        let Some(base) = base else {
+            w.cut = true;
+            return Ok(w);
+        };
+        let at = base.items.len() - 1;
+        let newest_id = newest(&base).unwrap_or(0);
+        if after >= newest_id {
+            w.safe = newest_id;
+            return Ok(w);
+        }
+        let after_base = w.requests;
+        // The first page with a comment above `after`; the last page has one.
+        let mut start = 1;
+        let mut kept: Option<CommentPage> = None;
+        if after > 0 {
+            let (mut lo, mut hi) = (1, n);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let Some(p) = self.comment_page(page_url(mid)).await? else {
+                    return denied();
+                };
+                w.requests += 1;
+                if newest(&p).is_some_and(|i| i > after) {
+                    hi = mid;
+                    kept = Some(p);
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            start = lo;
+        }
+        let mut k = start;
+        let mut page = match kept {
+            Some(p) if start < n => p,
+            _ if start == n => base.clone(),
+            _ => match self.comment_page(page_url(start)).await? {
+                Some(p) => {
+                    w.requests += 1;
+                    p
+                }
+                None => return denied(),
+            },
+        };
+        for read in 0..max_pages {
+            w.items.extend(page.items);
+            if k >= n {
+                break;
+            }
+            if read + 1 == max_pages {
+                w.cut = true;
+                break;
+            }
+            k += 1;
+            page = if k == n {
+                base.clone()
+            } else {
+                let Some(p) = self.comment_page(page_url(k)).await? else {
+                    return denied();
+                };
+                w.requests += 1;
+                p
+            };
+        }
+        // Pages fetched after the baseline are in the baseline's frame only
+        // if nothing before its last comment was deleted since.
+        let mut stable = true;
+        if w.requests > after_base {
+            let again = self.comment_page(page_url(n)).await?;
+            w.requests += 1;
+            stable = again
+                .and_then(|p| p.items.get(at).and_then(|c| c["id"].as_u64()))
+                .is_some_and(|i| i == newest_id);
+        }
+        if stable {
+            w.safe = newest_id;
+        } else {
+            w.cut = true;
+        }
+        Ok(w)
     }
 
     /// The first account whose rocket on the comment came after its last
@@ -687,25 +838,21 @@ impl<T: Transport> Source for Github<T> {
         id: &IssueRef,
         known: &BTreeSet<u64>,
     ) -> Result<Thread, SourceError> {
-        let url = format!(
-            "{}/repos/{}/issues/{}/comments?per_page=100",
-            self.api, id.repo, id.number
-        );
-        let listing = self
-            .pages(url, &BTreeMap::new(), &mut BTreeMap::new())
-            .await?;
-        if listing.denied.is_some() {
+        let walk = self.walk_comments(id, 0, MAX_PAGES).await?;
+        if walk.denied {
             return Ok(Thread {
                 cut: true,
                 ..Thread::default()
             });
         }
         let mut thread = Thread {
-            cut: listing.items.len() >= MAX_PAGES * 100,
+            cut: walk.cut,
+            through_cap: Some(walk.safe),
+            requests: walk.requests,
             ..Thread::default()
         };
         let mut scanned = 0;
-        for raw in &listing.items {
+        for raw in &walk.items {
             let Ok(c) = parse_comment(&id.repo, raw) else {
                 continue;
             };
@@ -730,81 +877,26 @@ impl<T: Transport> Source for Github<T> {
         Ok(thread)
     }
 
-    async fn command_thread(&self, id: &IssueRef, after: u64) -> Result<Thread, SourceError> {
-        let page_url = |n: usize| {
-            format!(
-                "{}/repos/{}/issues/{}/comments?per_page=100&page={n}",
-                self.api, id.repo, id.number
-            )
+    async fn command_thread(
+        &self,
+        id: &IssueRef,
+        after: u64,
+        pages: usize,
+    ) -> Result<Thread, SourceError> {
+        let walk = self.walk_comments(id, after, pages.max(1)).await?;
+        let mut thread = Thread {
+            cut: walk.cut || walk.denied,
+            through_cap: Some(walk.safe),
+            requests: walk.requests,
+            ..Thread::default()
         };
-        let mut first = match self.comment_page(page_url(1)).await? {
-            Some(p) => p,
-            None => {
-                return Ok(Thread {
-                    cut: true,
-                    ..Thread::default()
-                });
-            }
-        };
-        // Comment ids rise with creation, so the pages are in id order and
-        // the page holding `after` is found by bisection. A page whose last
-        // comment is above `after` has something new on it.
-        let newest = |p: &CommentPage| p.items.last().and_then(|c| c["id"].as_u64());
-        let last_page = first.last.max(1);
-        let mut start = 1;
-        if after > 0 && newest(&first).is_some_and(|n| n <= after) {
-            let (mut lo, mut hi) = (2, last_page);
-            let mut found = None;
-            let mut kept: Option<CommentPage> = None;
-            while lo <= hi {
-                let mid = lo + (hi - lo) / 2;
-                let Some(p) = self.comment_page(page_url(mid)).await? else {
-                    return Ok(Thread {
-                        cut: true,
-                        ..Thread::default()
-                    });
-                };
-                if newest(&p).is_some_and(|n| n > after) {
-                    found = Some(mid);
-                    kept = Some(p);
-                    hi = mid - 1;
-                } else {
-                    lo = mid + 1;
-                }
-            }
-            let Some(at) = found else {
-                return Ok(Thread::default());
-            };
-            start = at;
-            // The page bisection last kept above `after` is the earliest one.
-            if let Some(p) = kept {
-                first = p;
+        for raw in &walk.items {
+            if raw["id"].as_u64().is_some_and(|i| i > after)
+                && let Ok(c) = parse_comment(&id.repo, raw)
+            {
+                note_comment(&mut thread, raw, c);
             }
         }
-        let mut thread = Thread::default();
-        let mut page = first;
-        let mut n = start;
-        for read in 0..MAX_COMMAND_PAGES {
-            for raw in &page.items {
-                if raw["id"].as_u64().is_some_and(|i| i > after)
-                    && let Ok(c) = parse_comment(&id.repo, raw)
-                {
-                    note_comment(&mut thread, raw, c);
-                }
-            }
-            if n >= last_page {
-                return Ok(thread);
-            }
-            if read + 1 == MAX_COMMAND_PAGES {
-                break;
-            }
-            n += 1;
-            match self.comment_page(page_url(n)).await? {
-                Some(p) => page = p,
-                None => break,
-            }
-        }
-        thread.cut = true;
         Ok(thread)
     }
 

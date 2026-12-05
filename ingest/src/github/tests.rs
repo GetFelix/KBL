@@ -1005,18 +1005,10 @@ async fn many_non_writer_rockets_before_a_writers_still_mark_the_comment() {
 #[tokio::test]
 async fn a_listing_that_filled_every_page_is_cut_and_a_denied_one_reads_as_empty() {
     let gh = Script::default();
-    let page: Vec<Value> = (0..100).map(|i| thread_comment(i + 1, 9, "x", 0)).collect();
-    gh.on(
-        "GET",
-        THREAD,
-        with(
-            ok(Value::Array(page)),
-            &[(
-                "link",
-                "<https://api.github.com/repos/GetFelix/felix/issues/9/comments?per_page=100&page=2>; rel=\"next\"",
-            )],
-        ),
-    );
+    let all: Vec<Value> = (0..2500)
+        .map(|i| thread_comment(i + 1, 9, "x", 0))
+        .collect();
+    gh.on_paged("GET", THREAD, all);
     let thread = github(&gh)
         .proposal_thread(&IssueRef::new("GetFelix/felix", 9), &BTreeSet::new())
         .await
@@ -1174,11 +1166,11 @@ async fn a_command_read_starts_at_the_page_holding_the_watermark_and_stops_at_it
     let g = github(&gh);
     let issue = IssueRef::new("o/r", 9);
     // Nothing after the last comment: no page past the probes is read.
-    let t = g.command_thread(&issue, 3500).await.unwrap();
+    let t = g.command_thread(&issue, 3500, 10).await.unwrap();
     assert!(t.comments.is_empty() && !t.cut);
     // From the middle: ids above the watermark only, 10 pages at most.
     let before = gh.sent().len();
-    let t = g.command_thread(&issue, 1234).await.unwrap();
+    let t = g.command_thread(&issue, 1234, 10).await.unwrap();
     let ids: Vec<u64> = t.comments.iter().map(|c| c.id).collect();
     assert_eq!(ids.first(), Some(&1235));
     assert_eq!(ids.len(), 966);
@@ -1186,7 +1178,44 @@ async fn a_command_read_starts_at_the_page_holding_the_watermark_and_stops_at_it
     let reads = gh.sent().len() - before;
     assert!(reads <= 1 + 6 + 10, "{reads}");
     // The tail of the thread is read whole.
-    let t = g.command_thread(&issue, 3000).await.unwrap();
+    let t = g.command_thread(&issue, 3000, 10).await.unwrap();
     assert_eq!(t.comments.len(), 500);
     assert!(!t.cut);
+}
+
+#[tokio::test]
+async fn a_walk_vouches_for_appends_but_not_for_a_deletion_between_its_pages() {
+    let issue = IssueRef::new("o/r", 9);
+    let route = "/repos/o/r/issues/9/comments?";
+    // Comments added while the pages are read leave every position alone.
+    let gh = Script::default();
+    gh.on_paged_then("GET", route, numbered(450), 2, numbered(470));
+    let t = github(&gh).command_thread(&issue, 0, 10).await.unwrap();
+    assert_eq!(t.through_cap, Some(450));
+    assert!(!t.cut);
+    // A deletion shifts the pages after it: a comment is in neither fetch.
+    let gh = Script::default();
+    let mut gone = numbered(450);
+    gone.remove(4);
+    gh.on_paged_then("GET", route, numbered(450), 2, gone);
+    let t = github(&gh).command_thread(&issue, 0, 10).await.unwrap();
+    assert_eq!(t.through_cap, Some(0));
+    assert!(t.cut);
+    let ids: Vec<u64> = t.comments.iter().map(|c| c.id).collect();
+    assert!(!ids.contains(&201), "the shifted comment is the one lost");
+    // The listing the proposals are read from checks the same way.
+    let gh = Script::default();
+    let mut gone = numbered(450);
+    gone.remove(4);
+    gh.on_paged_then("GET", route, numbered(450), 2, gone);
+    let t = github(&gh)
+        .proposal_thread(&issue, &BTreeSet::new())
+        .await
+        .unwrap();
+    assert_eq!((t.through_cap, t.cut), (Some(0), true));
+    // One page is one answer: nothing to check.
+    let gh = Script::default();
+    gh.on_paged("GET", route, numbered(60));
+    let t = github(&gh).command_thread(&issue, 0, 10).await.unwrap();
+    assert_eq!((t.through_cap, t.cut, t.requests), (Some(60), false, 1));
 }

@@ -355,8 +355,8 @@ async fn a_digest_a_time_or_an_edit_that_does_not_match_commits_nothing() {
     assert_eq!(decide(&o, edited).await["why"], "edited_command");
     let mut old = command(&f, "903", "leegh", &digest());
     old["created_ms"] = json!(now_ms() - 8 * 24 * 3600 * 1000);
-    // Older than the mapping, so the mapping check names it first.
-    assert_eq!(decide(&o, old).await["why"], "before_mapping");
+    // Older than the mapping too, but age is checked first.
+    assert_eq!(decide(&o, old).await["why"], "too_old");
     let mut early = command(&f, "904", "leegh", &digest());
     early["created_ms"] = json!(now_ms() - 3_000_000);
     assert_eq!(decide(&o, early).await["why"], "before_mapping");

@@ -250,6 +250,12 @@ impl State {
             why,
             person: person.clone(),
         };
+        // Before the cap, so a cap that holds a command cannot keep it past
+        // the age after which it is refused anyway. Only for a mapped
+        // account: an unmapped one is capped on its notes.
+        if mapped.is_some() && now_ms.saturating_sub(cmd.created_ms) > DECIDE_MAX_AGE_MS {
+            return refuse(DecideWhy::TooOld);
+        }
         // A cap says so in a note the sender can read, as far as the room for
         // such notes goes.
         let window = Window::of(f, cmd.user_id, now_ms);
@@ -263,7 +269,7 @@ impl State {
         let Some(m) = mapped else {
             return refuse(DecideWhy::Unmapped);
         };
-        // Checked in this order, so a refusal names the first thing wrong.
+        // Checked in this order (the age, for a mapped account, even before the caps), so a refusal names the first thing wrong.
         if cmd.created_ms < m.at_ms {
             return refuse(DecideWhy::BeforeMapping);
         }
@@ -281,9 +287,6 @@ impl State {
         }
         if cmd.edited {
             return refuse(DecideWhy::EditedCommand);
-        }
-        if now_ms.saturating_sub(cmd.created_ms) > DECIDE_MAX_AGE_MS {
-            return refuse(DecideWhy::TooOld);
         }
         // A comment from the future is not one anyone read: ingest's word is not enough.
         if cmd.created_ms > now_ms.saturating_add(MAX_SKEW_MS) {

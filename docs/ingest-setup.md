@@ -121,11 +121,10 @@ the tracker decides. It relays the author's numeric account id too, and drops a 
 not mapped before it counts. It relays at most 5 commands per feature and 20 per poll, and `/kbl-link` only from a
 login that has a code waiting. It keeps a watermark per feature (`commands_read`): the id of the newest comment such that it and every older one
 reached a final outcome. Ids rise with creation, so editing old comments moves nothing, and a flood of comments slows
-a poll (it reads 10 pages past the watermark) without ever freezing it. Only a final outcome moves the watermark: a
+a poll without ever freezing it: a feature that is up to date reads 10 pages (1000 comments) past the watermark, and one that is behind reads up to 60, a batch it held last poll to drop and a new batch of 30, which keeps up with 10 new comments a second at one poll in five minutes. A poll reads at most 300 pages of comments across all features (the proposals' listings included), so at most 3600 requests an hour on a five-minute poll; a feature the budget does not reach waits for the next poll, in rotation. Each read of a long thread also costs a few requests to check that no comment was deleted while its pages were fetched; if one was, ingest relays what it read but does not move the watermark that poll. Only a final outcome moves the watermark: a
 ruling, a note saying why not, a command already handled, a login mapped, or a comment with no command in it. A
 transport error, a feature at its cap, a source closed to the worker, a missing org log or a lost reply holds it at
-that comment and the command is tried again next poll. A comment from an account the listing did not know is dropped
-only on the second poll that sees it, so a mapping made while a poll ran does not lose its first command. An org admin who vouches for an account must give its numeric id, which `gh api
+that comment and the command is tried again next poll. A comment from an account the listing did not know waits one poll for a newer listing and is then dropped, so a mapping made while a poll ran does not lose its first command. A held `/decide` also holds later ones on the same proposal, so rulings land in comment order; other proposals go on. An org admin who vouches for an account must give its numeric id, which `gh api
 users/<login> --jq .id` prints; a login alone is refused. A tracker with no org log answers `needs_org_log`, and then `/decide` does nothing. Setup is in
 [the work tracker guide](work-tracker.md#running-the-ingest-worker).
 

@@ -32,6 +32,19 @@ const COMMANDS_PER_FEATURE: usize = 5;
 const COMMANDS_PER_POLL: usize = 20;
 /// Comments remembered as relayed with no effect, before the set starts over.
 const MAX_RELAYED: usize = 2000;
+/// Comment pages (100 comments each) a poll reads across all features, the
+/// proposals' listings included. At one poll in five minutes that is at most
+/// 3600 requests an hour.
+const PAGES_PER_POLL: usize = 300;
+/// Pages one feature's command read takes in a poll when it is up to date.
+const COMMAND_PAGES: usize = 10;
+/// Pages it takes when it is behind: the batch it held last time (read again
+/// so the held comments can be dropped) and a new one, 30 pages each, so a
+/// flood of 10 comments a second is kept up with.
+const BEHIND_PAGES: usize = 60;
+/// Features a poll's page budget is shared among when more than this many
+/// remain, so the first of them does not take it all.
+const SHARERS: usize = 5;
 /// Ruling comments one feature gets in one poll.
 const WRITEBACKS_PER_FEATURE: usize = 3;
 /// Ruling comments one repo gets in one poll, so one busy repo cannot spend
@@ -49,12 +62,53 @@ const DECISION_TEXT_CUT: usize = MAX_RULING_TEXT;
 pub(super) const TEXT_CUT: usize = MAX_RULING_TEXT - 128;
 pub(super) const CUT_NOTE: &str = "\n[cut: the comment is longer; the link has the rest]";
 
+/// What one feature's last command read leaves for the next. O(1), whatever
+/// the thread holds.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(in crate::sync) struct Pending {
+    /// The highest comment held for an author no listing knew yet, and the
+    /// snapshot (poll) whose mapping listing held it.
+    unmapped: Option<(u64, u64)>,
+    /// The last read stopped short of the thread's end.
+    cut: bool,
+}
+
+/// Comments from accounts the mapping listing does not know. The listing a
+/// poll works from is taken before its thread is read, so a mapping made in
+/// between is not in it. A later poll's listing is newer than everything an
+/// earlier poll read, so it drops, for good, every such comment up to the
+/// highest one that poll held.
+struct Strangers {
+    drop_through: Option<u64>,
+    held_max: u64,
+}
+
+impl Strangers {
+    /// Whether the comment must wait for a newer listing. `real_held` says a
+    /// comment that waits for another reason is already ahead of it: holding
+    /// this one would be remembered past that.
+    fn waits(&mut self, id: u64, real_held: bool) -> bool {
+        if self.drop_through.is_some_and(|d| id <= d) {
+            return false;
+        }
+        if !real_held {
+            self.held_max = self.held_max.max(id);
+        }
+        true
+    }
+}
+
 impl<S: Upstream, T: Tracker> Ingest<S, T> {
     /// One pass over the open features of this source: spec copies, then
     /// proposals. A feature whose read fails is left for the next poll; only a
     /// rate limit or a closed fence ends the pass.
     pub(super) async fn features(&self, p: &mut Poll) -> Result<(), SourceError> {
         self.relays.store(0, std::sync::atomic::Ordering::Relaxed);
+        self.pages
+            .store(PAGES_PER_POLL, std::sync::atomic::Ordering::Relaxed);
+        // The listing below is this snapshot's mapping.
+        self.snapshot
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // Once per poll, whether or not a feature is visited, so a wait is
         // counted in polls.
         for t in p.state.decisions.values_mut() {
@@ -84,8 +138,18 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
         let ours = listed
             .into_iter()
             .filter(|f| f.source == self.source.name() && self.settings.repos.contains(&f.repo))
-            .take(MAX_FEATURES_PER_POLL);
-        for f in ours {
+            .take(MAX_FEATURES_PER_POLL)
+            .collect::<Vec<_>>();
+        let total = ours.len();
+        let mut spent = false;
+        for (at, f) in ours.into_iter().enumerate() {
+            // Out of pages: the next poll starts at this feature, so every
+            // feature gets its turn.
+            if self.pages_left() < COMMAND_PAGES {
+                spent = true;
+                break;
+            }
+            let remaining = total - at;
             for step in [Step::Spec, Step::Proposals, Step::Decisions] {
                 let room = NEW_PER_POLL
                     .saturating_sub(made)
@@ -110,7 +174,7 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                 }
                 let done = match step {
                     Step::Spec => self.copy_specs(&f).await.map(|()| 0),
-                    _ => self.propose_from_comments(&f, room).await,
+                    _ => self.propose_from_comments(&f, room, remaining).await,
                 };
                 match done {
                     Ok(n) => {
@@ -125,10 +189,22 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             p.state.features_after = Some(f.item.to_string());
         }
         // A short page reached the end of the list: start over next poll.
-        if page < MAX_FEATURES_PER_POLL {
+        if page < MAX_FEATURES_PER_POLL && !spent {
             p.state.features_after = None;
         }
         Ok(())
+    }
+
+    fn pages_left(&self) -> usize {
+        self.pages.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn spend_pages(&self, n: usize) {
+        let _ = self.pages.fetch_update(
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+            |left| Some(left.saturating_sub(n)),
+        );
     }
 
     /// Stores the file at each published commit that has no copy yet. A file
@@ -167,6 +243,7 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
         &self,
         f: &UpFeature,
         room: usize,
+        remaining: usize,
     ) -> Result<usize, SourceError> {
         let Some(issue) = f.upstream.as_deref().and_then(IssueRef::parse) else {
             return Ok(0);
@@ -178,13 +255,14 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
         let known: HashSet<&str> = f.proposals.iter().map(|q| q.comment.as_str()).collect();
         let seen: BTreeSet<u64> = known.iter().filter_map(|c| c.parse().ok()).collect();
         let thread = self.source.proposal_thread(&issue, &seen).await?;
+        self.spend_pages(thread.requests);
         self.note_changes(f, &thread).await?;
         let open = f.proposals.iter().filter(|q| q.open).count();
         let mut left = room
             .min(NEW_PER_FEATURE)
             .min(MAX_OPEN_UPSTREAM_PROPOSALS.saturating_sub(open));
         let mut made = 0;
-        self.relay_commands(f, &thread, &issue).await?;
+        self.relay_commands(f, &thread, &issue, remaining).await?;
         for c in &thread.comments {
             if left == 0 {
                 break;
@@ -231,13 +309,14 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
     /// at that comment, and the comments after it are still relayed, once:
     /// a cap, a transport error, a refusal that is not about the comment
     /// (source closed, no org log, a lost reply), a feature full of notes.
+    /// A held `/decide` also holds every later one on the same proposal, so
+    /// rulings land in comment order; other proposals go on.
     ///
     /// Anyone can type `/decide`, so a command counts only when its author's
     /// account maps to a person: any other is dropped before it is counted or
     /// noted, and cannot crowd out a real one. The mapping comes from the
-    /// listing taken before the thread was read, so the drop is final only
-    /// when an earlier poll saw the same comment unmapped too; the first
-    /// sighting holds the watermark for one poll. At most
+    /// listing taken before the thread was read, so such a comment waits for
+    /// a poll with a newer listing ([`Strangers`]). At most
     /// [`COMMANDS_PER_FEATURE`] a feature, [`COMMANDS_PER_POLL`] in all.
     /// `read` is the whole-thread listing the proposals were read from; only
     /// when it was cut is the thread read again from the watermark.
@@ -246,25 +325,57 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
         f: &UpFeature,
         read: &Thread,
         issue: &IssueRef,
+        remaining: usize,
     ) -> Result<(), SourceError> {
         use std::sync::atomic::Ordering::Relaxed;
         let through = f.commands_through.unwrap_or(0);
+        let key = f.item.to_string();
+        let seq = self.snapshot.load(Relaxed);
+        let pending = self
+            .reads
+            .lock()
+            .expect("reads lock")
+            .get(&key)
+            .copied()
+            .unwrap_or_default();
         let newer;
-        let thread = if read.cut {
-            newer = self.source.command_thread(issue, through).await?;
-            &newer
-        } else {
-            read
-        };
+        let mut thread = read;
+        if read.cut {
+            let want = if pending.unmapped.is_some() || pending.cut {
+                BEHIND_PAGES
+            } else {
+                COMMAND_PAGES
+            };
+            let left = self.pages_left();
+            let pages = want
+                .min((left / remaining.clamp(1, SHARERS)).max(COMMAND_PAGES))
+                .min(left);
+            if pages > 0 {
+                newer = self.source.command_thread(issue, through, pages).await?;
+                self.spend_pages(newer.requests);
+                thread = &newer;
+            }
+        }
         let handled: HashSet<&str> = f.decided.iter().map(String::as_str).collect();
         let mapped: HashSet<u64> = f.mapped_users.iter().copied().collect();
+        let mut strangers = Strangers {
+            drop_through: pending
+                .unmapped
+                .filter(|&(_, at)| at < seq)
+                .map(|(id, _)| id),
+            held_max: 0,
+        };
         let mut left = COMMANDS_PER_FEATURE;
         // Accounts a cap already turned away this poll: more from them would
         // only spend relays on the same answer.
         let mut capped: HashSet<u64> = HashSet::new();
+        // Proposals with a command that waits: later ones wait behind it.
+        let mut blocked: HashSet<u32> = HashSet::new();
         // The newest comment read, and the first one still waiting.
         let mut last = through;
         let mut held: Option<u64> = None;
+        // A comment is waiting for a reason other than its author's mapping.
+        let mut real_held = false;
         let mut failed = None;
         let mut comments: Vec<&Comment> =
             thread.comments.iter().filter(|c| c.id > through).collect();
@@ -302,8 +413,10 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             let wait = match command {
                 Command::Decide { proposal, digest } => {
                     if !mapped.contains(&user_id) {
-                        self.first_sight(f, c.id)
-                    } else if capped.contains(&user_id) {
+                        strangers.waits(c.id, real_held)
+                    } else if capped.contains(&user_id) || blocked.contains(&proposal) {
+                        blocked.insert(proposal);
+                        real_held = true;
                         true
                     } else if left == 0 || self.relays.load(Relaxed) >= COMMANDS_PER_POLL {
                         held.get_or_insert(c.id);
@@ -326,10 +439,16 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                                 if done.outcome == "full" {
                                     capped.insert(user_id);
                                 }
-                                !final_for_decide(&done)
+                                let wait = !final_for_decide(&done);
+                                if wait {
+                                    blocked.insert(proposal);
+                                    real_held = true;
+                                }
+                                wait
                             }
                             Err(e) => {
                                 failed = Some(e);
+                                real_held = true;
                                 true
                             }
                         }
@@ -339,7 +458,7 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                     // Only a login that started a challenge: any other comment
                     // would cost a request for nothing.
                     if !f.pending_logins.contains(&login) {
-                        self.first_sight(f, c.id)
+                        strangers.waits(c.id, real_held)
                     } else if left == 0 || self.relays.load(Relaxed) >= COMMANDS_PER_POLL {
                         held.get_or_insert(c.id);
                         break;
@@ -356,9 +475,14 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                             edited,
                         };
                         match self.tracker.prove_login(&relay).await {
-                            Ok(done) => !final_for_link(&done),
+                            Ok(done) => {
+                                let wait = !final_for_link(&done);
+                                real_held |= wait;
+                                wait
+                            }
                             Err(e) => {
                                 failed = Some(e);
+                                real_held = true;
                                 true
                             }
                         }
@@ -375,33 +499,31 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                 break;
             }
         }
-        // Nothing past a comment that still waits counts as done.
-        let through_now = held.map_or(last, |h| h - 1);
-        self.unmapped_seen
-            .lock()
-            .expect("unmapped lock")
-            .retain(|(item, id)| *item != f.item.to_string() || *id > through_now);
+        // Nothing past a comment that still waits counts as done, nor past
+        // what the read could vouch for.
+        let mut through_now = held.map_or(last, |h| h - 1);
+        if let Some(cap) = thread.through_cap {
+            through_now = through_now.min(cap);
+        }
+        {
+            let mut reads = self.reads.lock().expect("reads lock");
+            let mut next = pending;
+            next.cut = thread.cut;
+            if strangers.held_max > 0 {
+                next.unmapped = Some((strangers.held_max, seq));
+            } else if next.unmapped.is_some_and(|(id, _)| through_now >= id) {
+                next.unmapped = None;
+            }
+            if next == Pending::default() {
+                reads.remove(&key);
+            } else {
+                reads.insert(key, next);
+            }
+        }
         self.mark_commands_read(f, through_now).await?;
         match failed {
             Some(e) => Err(e.into()),
             None => Ok(()),
-        }
-    }
-
-    /// Whether a comment dropped for its author (unmapped, or a login with no
-    /// challenge) must wait one more poll. The listing the author was checked
-    /// against was taken before the thread was read, so a mapping or a
-    /// challenge made in between is not in it. A comment seen unmapped in an
-    /// earlier poll was checked against a listing taken after it was
-    /// written, so the drop is final.
-    fn first_sight(&self, f: &UpFeature, comment: u64) -> bool {
-        let mut seen = self.unmapped_seen.lock().expect("unmapped lock");
-        if seen.len() >= MAX_RELAYED {
-            seen.clear();
-        }
-        !seen.remove(&(f.item.to_string(), comment)) && {
-            seen.insert((f.item.to_string(), comment));
-            true
         }
     }
 

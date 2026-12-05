@@ -358,11 +358,19 @@ never written into the spec cannot go unnoticed.
     still gets a short `rate_limited` note (20 a day at most); a successful `/decide` never counts, and no lifetime
     total closes a feature, so the log grows by at most those notes a day. When even that room is full the command
     stays pending and runs when the window allows; after 72 hours it gets its `rate_limited` note from a second room of
-    20 a day. Ingest drops a command from an unmapped account before counting it or writing a note (on the second poll
-    that sees it, so a mapping made during a poll is not missed), and relays 5 commands per feature and 20 per poll.
+    20 a day. Ingest drops a command from an unmapped account before counting it or writing a note. It remembers one
+    thing per feature, the highest such comment it held and the poll whose mapping listing held it, and a later poll
+    with a newer listing drops every unmapped comment up to it in one pass, so junk costs one extra visit per batch and
+    no memory per comment. It relays 5 commands per feature and 20 per poll. A command a cap holds also holds later
+    `/decide` comments on the same proposal, so rulings land in comment order; other proposals go on. A command older
+    than 7 days is refused as `too_old` whatever the caps say.
     Progress is by comment id: the watermark (`commands_read`) is the id up to which every comment reached a final
     outcome (a ruling, a note, a mapping, or nothing to act on). Comment ids rise with creation, so editing old
-    comments changes nothing and a flood only costs polls: each reads 10 pages past the watermark. Anything not final
+    comments changes nothing and a flood only costs polls: each reads 10 pages past the watermark, or 60 when it is
+    behind (30 new, 10 comments a second), inside a budget of 300 comment pages a poll shared by the features in
+    rotation. A page number is a position, so a comment deleted between two page fetches can slide into a page already
+    read: ingest checks that the thread's last comment is still at its place after the walk, and when it is not it
+    relays what it read but leaves the watermark where it was. Anything not final
     (a transport error, a cap, `source_closed`, `needs_org_log`, a lost reply) holds it at that comment. A refusal
     records a fixed reason, the account and the person, never the comment's text.
   - *The ruling and its note.* The accept and the ruling are written first as one batch. The note follows as a write of

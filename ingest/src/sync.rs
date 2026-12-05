@@ -71,9 +71,14 @@ pub(crate) struct Ingest<S, T> {
     /// (the watermark waits on an earlier comment) does not send them again.
     /// Only a cache: cleared on a restart.
     relayed: Mutex<HashSet<String>>,
-    /// Comments (feature, id) dropped once for an author no listing knew yet;
-    /// the next poll's listing makes the drop final.
-    unmapped_seen: Mutex<HashSet<(String, u64)>>,
+    /// Which poll's feature listing (and so mapping snapshot) is current.
+    snapshot: AtomicU64,
+    /// Comment pages this poll may still read across features.
+    pages: AtomicUsize,
+    /// Per feature, what a comment-command read leaves for the next one.
+    /// One small entry a feature, whatever a thread holds. Only a cache:
+    /// cleared on a restart, which delays a drop and loses nothing.
+    reads: Mutex<HashMap<String, features::Pending>>,
 }
 
 /// What one poll knows about the tracker's side, kept current as it writes.
@@ -112,7 +117,9 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             interval_s: AtomicU64::new(60),
             relays: AtomicUsize::new(0),
             relayed: Mutex::default(),
-            unmapped_seen: Mutex::default(),
+            snapshot: AtomicU64::new(0),
+            pages: AtomicUsize::new(0),
+            reads: Mutex::default(),
         }
     }
 

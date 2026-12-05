@@ -504,7 +504,8 @@ async fn a_flood_longer_than_one_polls_pages_still_reaches_a_later_command() {
     }
     assert!(polls > 1, "one poll cannot read that far");
     // No poll read more than the bound: the proposals' own listing, the
-    // command pages and the few probes that find the watermark's page.
+    // command pages (up to 60 when behind), the baseline and check reads and
+    // the few probes that find the watermark's page.
     let comment_reads = rig
         .gh
         .sent()
@@ -512,7 +513,7 @@ async fn a_flood_longer_than_one_polls_pages_still_reaches_a_later_command() {
         .filter(|r| r.url.contains("/issues/9/comments?"))
         .count();
     assert!(
-        comment_reads <= polls * (20 + 10 + 8) + 4,
+        comment_reads <= polls * (24 + 60 + 12) + 8,
         "{comment_reads}"
     );
 }
@@ -742,4 +743,230 @@ async fn a_login_code_posted_after_the_listing_is_read_again() {
     );
     ingest.poll(false).await.unwrap();
     assert_eq!(through(&rig), Some(50));
+}
+
+const THREAD_10: &str = "/repos/GetFelix/felix/issues/10/comments?";
+
+fn rulings_of(rig: &Rig, feature: &str) -> usize {
+    rig.tracker.state().features[&id(feature)].rulings.len()
+}
+
+fn through_of(rig: &Rig, feature: &str) -> Option<u64> {
+    rig.tracker.state().features[&id(feature)].commands_through
+}
+
+/// Feature f2, seeded by issue 10, with proposal 1 made from comment 7 like f1's.
+fn f2(rig: &Rig) {
+    super::features::feature(
+        rig,
+        "f2",
+        "GetFelix/felix",
+        "github",
+        Some("GetFelix/felix#10"),
+    );
+    rig.tracker.tracker(WorkRecord::RulingProposed {
+        item: id("f2"),
+        p: 1,
+        title: "P1".into(),
+        text: "body one".into(),
+        source: Some(Origin::Upstream {
+            source: "github".into(),
+            repo: "GetFelix/felix".into(),
+            issue: "GetFelix/felix#10".into(),
+            comment: "7".into(),
+            author: "ana".into(),
+            url: "https://github.com/GetFelix/felix/issues/10#issuecomment-7".into(),
+            digest: kbl_core::artifact::ArtifactId::of(b"body one")
+                .as_str()
+                .to_owned(),
+            marked_by: "ana".into(),
+        }),
+    });
+}
+
+#[tokio::test]
+async fn junk_on_two_features_never_keeps_either_from_a_real_command() {
+    let rig = proposed();
+    f2(&rig);
+    let ingest = rig.ingest(json!([admit_rule()]));
+    mapped(&rig, &ingest).await;
+    rig.tracker.grant("lee", true);
+    // 1000 strangers each: together past the 2000 a shared memory held.
+    // Comment ids are unique across a source, so the second thread has its own.
+    let mut first = junk(2000, 1000);
+    first.push(said(900_000, "leegh", &decide_line(1), DECIDE_AT));
+    talk(&rig, first);
+    let mut second = vec![said(7, "ana", "body one", "2027-01-15T07:00:00Z")];
+    second.extend(junk(5000, 1000));
+    second.push(said(900_001, "leegh", &decide_line(1), DECIDE_AT));
+    rig.gh.on_paged("GET", THREAD_10, second);
+    for _ in 0..8 {
+        ingest.poll(false).await.unwrap();
+    }
+    for (f, last) in [("f1", 900_000), ("f2", 900_001)] {
+        assert_eq!(rulings_of(&rig, f), 1, "{f}");
+        assert_eq!(through_of(&rig, f), Some(last), "{f}");
+    }
+    // A restart forgets what was held; it loses nothing and sends nothing twice.
+    rig.tracker.forget_saved();
+    let relays = rig.tracker.relays();
+    let again = rig.ingest(json!([admit_rule()]));
+    for _ in 0..4 {
+        again.poll(false).await.unwrap();
+    }
+    assert_eq!(rig.tracker.relays(), relays);
+    assert_eq!(rulings_of(&rig, "f1") + rulings_of(&rig, "f2"), 2);
+}
+
+/// `n` comments of chatter, ids from `first`, none a command.
+fn chatter(first: u64, n: u64) -> Vec<Value> {
+    (0..n)
+        .map(|i| said_by(first + i, "chat", 8000, "just talking", JUNK_AT))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_comment_deleted_between_page_fetches_cannot_hide_the_command_at_a_page_edge() {
+    let (rig, ingest) = decider().await;
+    // The command is the first comment of the third page.
+    let mut all = vec![said(7, "ana", "body one", "2027-01-15T07:00:00Z")];
+    all.extend(chatter(100, 199));
+    all.push(said(2000, "leegh", &decide_line(1), DECIDE_AT));
+    all.extend(chatter(3000, 250));
+    assert_eq!(all[200]["id"], 2000);
+    // Comment 101 is deleted once the second page has been served: the
+    // command slides into the page already read.
+    let mut after = all.clone();
+    after.remove(1);
+    rig.gh
+        .on_paged_then("GET", super::features::THREAD, all, 2, after);
+    ingest.poll(false).await.unwrap();
+    assert_eq!(rulings(&rig), 1);
+    assert_eq!(through(&rig), Some(3249));
+}
+
+#[tokio::test]
+async fn a_held_decide_keeps_later_ones_on_its_proposal_behind_it() {
+    let (rig, ingest) = decider().await;
+    // A second proposal, and a second decider (`ana`, account 1).
+    rig.tracker.person(WorkRecord::RulingProposed {
+        item: id("f1"),
+        p: 2,
+        title: "P2".into(),
+        text: "body two".into(),
+        source: None,
+    });
+    rig.tracker.person_as(
+        "ana",
+        WorkRecord::LoginChallenge {
+            source: "github".into(),
+            login: "ana".into(),
+            digest: challenge_digest("code2"),
+        },
+    );
+    thread(&rig, vec![said(51, "ana", "/kbl-link code2", LINK_AT)]);
+    ingest.poll(false).await.unwrap();
+    rig.tracker.grant("ana", true);
+    // Lee's share of refusals is spent, so his valid command waits for room.
+    let mut all: Vec<Value> = (0..30)
+        .map(|i| said(1000 + i, "leegh", "/decide 1 0000000000000000", &at(i)))
+        .collect();
+    all.push(said(2000, "leegh", &decide_line(1), &at(40)));
+    let two = format!("/decide 2 {}", &decide_digest("P2", "body two")[..16]);
+    all.push(said(2001, "ana", &decide_line(1), &at(41)));
+    all.push(said(2002, "ana", &two, &at(42)));
+    talk(&rig, all);
+    for _ in 0..12 {
+        ingest.poll(false).await.unwrap();
+    }
+    // Ana's command on proposal 2 is not held up; her later one on proposal
+    // 1 waits behind Lee's, which has not landed.
+    let by = |rig: &Rig| -> Vec<(u32, String)> {
+        let s = rig.tracker.state();
+        let f = &s.features[&id("f1")];
+        f.rulings
+            .iter()
+            .map(|r| (r.from_proposal.unwrap(), r.by.to_string()))
+            .collect()
+    };
+    assert_eq!(by(&rig), [(2, "ana".to_owned())]);
+    assert_eq!(through(&rig), Some(1999));
+    // Room frees up: Lee's ruling lands first, then Ana's is a noted no-op.
+    rig.tracker.advance(25 * 60 * 60 * 1000);
+    ingest.poll(false).await.unwrap();
+    assert_eq!(by(&rig), [(2, "ana".to_owned()), (1, "lee".to_owned())]);
+    assert_eq!(through(&rig), Some(2002));
+    assert!(matches!(
+        notes(&rig).last(),
+        Some(DecideOutcome::Refused {
+            why: DecideWhy::AlreadyDecided,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn a_flood_at_ten_comments_a_second_still_reaches_a_later_command() {
+    let (rig, ingest) = decider().await;
+    // 12000 comments already behind the watermark's page, the command after
+    // them, and then 3000 more before every poll: ten a second at one poll in
+    // five minutes.
+    let mut all = vec![said(7, "ana", "body one", "2027-01-15T07:00:00Z")];
+    all.extend(junk(10_000, 12_000));
+    all.push(said(900_000, "leegh", &decide_line(1), DECIDE_AT));
+    let mut next = 1_000_000;
+    let mut polls = 0;
+    while rulings(&rig) == 0 {
+        polls += 1;
+        assert!(polls <= 12, "no ruling after {polls} polls");
+        all.extend(junk(next, 3000));
+        next += 3000;
+        rig.gh.on_paged("GET", super::features::THREAD, all.clone());
+        ingest.poll(false).await.unwrap();
+    }
+    assert!(polls > 2, "{polls}");
+    // The pages one poll reads stay inside the poll's budget.
+    let reads = rig
+        .gh
+        .sent()
+        .iter()
+        .filter(|r| r.url.contains("/issues/9/comments?"))
+        .count();
+    assert!(reads <= polls * 330, "{reads} reads in {polls} polls");
+}
+
+#[tokio::test]
+async fn a_poll_spends_a_fixed_number_of_comment_pages_and_every_flooded_feature_gets_its_turn() {
+    let rig = featured_rig();
+    super::features::many_features(&rig, "fz", "GetFelix/felix", 30);
+    for n in 1..=30 {
+        rig.gh.on_paged(
+            "GET",
+            &format!("/repos/GetFelix/felix/issues/{n}/comments?"),
+            junk(10_000, 3000),
+        );
+    }
+    let ingest = rig.ingest(json!([admit_rule()]));
+    let reads = |rig: &Rig| {
+        rig.gh
+            .sent()
+            .iter()
+            .filter(|r| r.url.contains("/comments?per_page"))
+            .count()
+    };
+    ingest.poll(false).await.unwrap();
+    // The budget is 300 pages; the visit that crosses it may finish.
+    assert!(reads(&rig) <= 300 + 100, "{}", reads(&rig));
+    for _ in 0..12 {
+        ingest.poll(false).await.unwrap();
+    }
+    for n in 1..=30 {
+        let own = rig
+            .gh
+            .sent()
+            .iter()
+            .filter(|r| r.url.contains(&format!("/issues/{n}/comments?")))
+            .count();
+        assert!(own > 0, "feature {n} was never read");
+    }
 }

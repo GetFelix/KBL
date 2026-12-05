@@ -68,6 +68,9 @@ struct Route {
     answers: VecDeque<Res>,
     /// A listing served 100 to a page, with GitHub's `Link` header.
     items: Option<Vec<Value>>,
+    /// Once this page has been served, the listing becomes the given items,
+    /// as when a comment is deleted between two page fetches.
+    then: Option<(usize, Vec<Value>)>,
 }
 
 /// The page `url` asks for of `items`, as GitHub answers it.
@@ -78,16 +81,20 @@ fn page_of(url: &str, items: &[Value]) -> Res {
         .split('&')
         .find_map(|kv| kv.strip_prefix("page=")?.parse().ok())
         .unwrap_or(1);
-    let last = items.len().div_ceil(PER_PAGE).max(1);
+    let per_page: usize = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("per_page=")?.parse().ok())
+        .unwrap_or(PER_PAGE);
+    let last = items.len().div_ceil(per_page).max(1);
     let mut res = ok(Value::Array(
         items
             .iter()
-            .skip((page - 1) * PER_PAGE)
-            .take(PER_PAGE)
+            .skip((page - 1) * per_page)
+            .take(per_page)
             .cloned()
             .collect(),
     ));
-    let at = |n: usize| format!("<{base}?per_page=100&page={n}>");
+    let at = |n: usize| format!("<{base}?per_page={per_page}&page={n}>");
     let mut link = vec![format!("{}; rel=\"last\"", at(last))];
     if page < last {
         link.push(format!("{}; rel=\"next\"", at(page + 1)));
@@ -117,6 +124,7 @@ impl Script {
             method,
             contains: contains.to_owned(),
             answers: VecDeque::from([answer]),
+            then: None,
             items: None,
         });
     }
@@ -130,6 +138,7 @@ impl Script {
             method,
             contains: contains.to_owned(),
             answers: VecDeque::from(answers),
+            then: None,
             items: None,
         });
     }
@@ -144,8 +153,29 @@ impl Script {
             method,
             contains: contains.to_owned(),
             answers: VecDeque::new(),
+            then: None,
             items: Some(items),
         });
+    }
+
+    /// Like [`Script::on_paged`], but once `page` has been served the listing
+    /// becomes `then`, as when a comment is deleted between two page fetches.
+    pub(crate) fn on_paged_then(
+        &self,
+        method: &'static str,
+        contains: &str,
+        items: Vec<Value>,
+        page: usize,
+        then: Vec<Value>,
+    ) {
+        self.on_paged(method, contains, items);
+        let mut net = self.0.lock().unwrap();
+        let route = net
+            .routes
+            .iter_mut()
+            .find(|r| r.method == method && r.contains == contains)
+            .expect("route");
+        route.then = Some((page, then));
     }
 
     pub(crate) fn sent(&self) -> Vec<Req> {
@@ -178,7 +208,15 @@ impl Transport for Script {
             })
             .max_by_key(|r| r.contains.len());
         let res = match best {
-            Some(r) if r.items.is_some() => page_of(&req.url, r.items.as_deref().unwrap()),
+            Some(r) if r.items.is_some() => {
+                let res = page_of(&req.url, r.items.as_deref().unwrap());
+                if let Some((page, _)) = &r.then
+                    && req.url.contains(&format!("page={page}"))
+                {
+                    r.items = r.then.take().map(|(_, items)| items);
+                }
+                res
+            }
             Some(r) if r.answers.len() > 1 => r.answers.pop_front().unwrap(),
             Some(r) => r.answers[0].clone(),
             None => status(404, &[]),

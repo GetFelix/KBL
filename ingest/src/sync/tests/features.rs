@@ -12,7 +12,7 @@ use crate::sync::features::{CUT_NOTE, NEW_PER_FEATURE, NEW_PER_REPO, TEXT_CUT};
 
 const SHA: &str = "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3";
 const SHA2: &str = "8d2f0b5c3e4a516273849506b7c8d9e0f1a2b3c4";
-const THREAD: &str = "/repos/GetFelix/felix/issues/9/comments?";
+pub(super) const THREAD: &str = "/repos/GetFelix/felix/issues/9/comments?";
 const SPEC: &str = "/contents/docs/spec.md?ref=";
 
 pub(super) fn id(s: &str) -> ItemId {
@@ -370,13 +370,8 @@ async fn a_deleted_comment_is_marked_removed_but_a_cut_listing_says_nothing() {
     let ingest = rig.ingest(json!([admit_rule()]));
     ingest.poll(false).await.unwrap();
     // A listing that ran out of pages may simply not reach the comment.
-    let page: Vec<Value> = (100..200).map(|i| comment(i, "bo", "chat", 0)).collect();
-    let mut cut = ok(Value::Array(page));
-    cut.headers.insert(
-        "link".into(),
-        "<https://api.github.com/repos/GetFelix/felix/issues/9/comments?per_page=100&page=2>; rel=\"next\"".into(),
-    );
-    rig.gh.on("GET", THREAD, cut);
+    let long: Vec<Value> = (100..2600).map(|i| comment(i, "bo", "chat", 0)).collect();
+    rig.gh.on_paged("GET", THREAD, long);
     ingest.poll(false).await.unwrap();
     assert!(proposals(&rig, "f1")[0].source_change.is_none());
     // Whole listing, comment gone.
@@ -666,7 +661,7 @@ async fn an_edit_after_a_decision_is_not_sent_at_all() {
 }
 
 /// `n` features of `repo`, ids `{prefix}{000}`, each seeded by issue `n` of the rig's repo.
-fn many_features(rig: &Rig, prefix: &str, repo: &str, count: u64) {
+pub(super) fn many_features(rig: &Rig, prefix: &str, repo: &str, count: u64) {
     for n in 1..=count {
         feature(
             rig,

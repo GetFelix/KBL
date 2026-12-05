@@ -875,6 +875,48 @@ fn a_command_a_cap_keeps_waiting_gets_a_note_after_three_days_in_a_room_of_its_o
 }
 
 #[test]
+fn a_command_past_seven_days_is_refused_as_too_old_even_with_every_room_full() {
+    let mut l = mapped();
+    let base = 10 * DECIDE_HOLD_MS;
+    for i in 0..MAX_REFUSED_PER_USER as u64 {
+        note_at(&mut l, base + i, 100 + i, base, DecideWhy::BadCommand);
+    }
+    // The ordinary room and the late one, both full.
+    for i in 0..2 * MAX_LIMITED_NOTES as u64 {
+        let created = if i < MAX_LIMITED_NOTES as u64 {
+            base
+        } else {
+            base - DECIDE_HOLD_MS - 1
+        };
+        note_at(
+            &mut l,
+            base + 100 + i,
+            200 + i,
+            created,
+            DecideWhy::RateLimited,
+        );
+    }
+    let now = base + 1_000;
+    let stale = DecideCmd {
+        created_ms: now - DECIDE_MAX_AGE_MS - 1,
+        comment: "902".into(),
+        ..good()
+    };
+    let s = fold(&l.0);
+    assert_eq!(
+        s.decide_verdict(&stale, now, |_| true),
+        refused(DecideWhy::TooOld)
+    );
+    // A fresh one is still held.
+    let fresh = DecideCmd {
+        created_ms: base,
+        comment: "903".into(),
+        ..good()
+    };
+    assert_eq!(s.decide_verdict(&fresh, now, |_| true), Verdict::Full);
+}
+
+#[test]
 fn a_closed_feature_takes_no_command() {
     let mut l = mapped();
     l.person(WorkRecord::FeatureClosed {
