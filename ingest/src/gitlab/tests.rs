@@ -349,6 +349,7 @@ fn paged(
             .filter(|i| {
                 param(req, "updated_after")
                     .is_none_or(|t| i["updated_at"].as_str().unwrap() >= t.as_str())
+                    && (param(req, "state").as_deref() != Some("opened") || i["state"] != "closed")
             })
             .cloned()
             .collect();
@@ -449,6 +450,41 @@ async fn a_listing_cut_short_by_the_page_cap_rewinds_to_a_tie_read_by_page_numbe
     let cursors = BTreeMap::from([("team/app".to_owned(), first.cursors["team/app"].clone())]);
     let second = gitlab(&lab).changed(&repos(), &cursors).await.unwrap();
     assert!(second.issues.iter().any(|i| i.id.number == 101));
+}
+
+#[tokio::test]
+async fn an_issue_closed_mid_tie_on_the_first_poll_hides_no_neighbour_for_good() {
+    // The first poll lists open issues only. Issue 51 closes after it was
+    // read, so it leaves the listing instead of coming back at the end, and
+    // issue 101 slides into the page already read.
+    let rows = Arc::new(Mutex::new(
+        (1..=205)
+            .map(|i| at(i, 0))
+            .chain(std::iter::once(at(206, 3599)))
+            .collect::<Vec<_>>(),
+    ));
+    let lab = paged(rows, |n, all| {
+        if n == 2 {
+            all[50]["state"] = json!("closed");
+            all[50]["updated_at"] = json!("2026-11-10T13:00:00.000Z");
+        }
+    });
+
+    let first = gitlab(&lab).changed(&repos(), &none()).await.unwrap();
+    assert!(!first.issues.iter().any(|i| i.id.number == 101));
+    assert_eq!(
+        first.cursors["team/app"].issues_since.as_deref(),
+        Some("2026-11-10T12:00:00.000Z")
+    );
+
+    let cursors = BTreeMap::from([("team/app".to_owned(), first.cursors["team/app"].clone())]);
+    let second = gitlab(&lab).changed(&repos(), &cursors).await.unwrap();
+    assert!(second.issues.iter().any(|i| i.id.number == 101));
+    // The revisit reads every state, so it moves on instead of rewinding again.
+    assert_eq!(
+        second.cursors["team/app"].issues_since.as_deref(),
+        Some("2026-11-10T13:00:00.000Z")
+    );
 }
 
 #[tokio::test]
