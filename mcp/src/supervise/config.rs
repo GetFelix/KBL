@@ -84,6 +84,9 @@ pub(crate) struct Profile {
     pub(crate) url: Option<String>,
     /// The supervisor's variable holding a bearer for the hook.
     pub(crate) hook_token_env: Option<String>,
+    /// The worker takes one item and ends, so the next launch fits again.
+    #[serde(default)]
+    pub(crate) one_item: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -140,8 +143,19 @@ pub(crate) struct FitRow {
     pub(crate) sizes: Option<Vec<String>>,
     /// Matches an item that needs any of these.
     pub(crate) needs: Option<Vec<String>>,
+    /// Matches the claim's try: 1 is the first, 2 the one after a failed try.
+    pub(crate) attempts: Option<Vec<u32>>,
     pub(crate) profile: String,
     pub(crate) model: Option<String>,
+}
+
+/// What the fit chose for an item.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Picked<'a> {
+    pub(crate) profile: &'a str,
+    pub(crate) model: Option<&'a str>,
+    /// The 1-based fit row that matched, none for the default profile.
+    pub(crate) row: Option<usize>,
 }
 
 /// The recorded fields of a ready item, as `work_peek` lists them.
@@ -153,6 +167,7 @@ pub(crate) struct Fields {
     pub(crate) area: Option<String>,
     pub(crate) size: Option<String>,
     pub(crate) needs: Vec<String>,
+    pub(crate) attempt: Option<u32>,
 }
 
 impl Fields {
@@ -164,6 +179,7 @@ impl Fields {
             item_type: text("type"),
             area: text("area"),
             size: text("size"),
+            attempt: item["attempt"].as_u64().and_then(|a| u32::try_from(a).ok()),
             needs: item["needs"]
                 .as_array()
                 .map(|n| {
@@ -215,6 +231,17 @@ impl Config {
             if let Some(m) = &row.model {
                 check_model(m).with_context(|| format!("fit row {}", n + 1))?;
             }
+            for size in row.sizes.iter().flatten() {
+                if !plain_size(size) {
+                    bail!(
+                        "fit row {}: size {size:?} is not a size; use a team size such as S, M, L or XL",
+                        n + 1
+                    );
+                }
+            }
+            if row.attempts.iter().flatten().any(|a| !(1..=9).contains(a)) {
+                bail!("fit row {}: attempts are numbers from 1 to 9", n + 1);
+            }
         }
         Ok(())
     }
@@ -227,16 +254,69 @@ impl Config {
 
     /// The profile and model for an item: the first fit row that matches,
     /// else the default profile. None when nothing applies.
-    pub(crate) fn fit(&self, item: Option<&Fields>) -> Option<(&str, Option<&str>)> {
-        let row = item.and_then(|i| self.fit.iter().find(|r| r.matches(i)));
+    pub(crate) fn fit(&self, item: Option<&Fields>) -> Option<Picked<'_>> {
+        let row = item.and_then(|i| self.fit.iter().position(|r| r.matches(i)));
         match row {
-            Some(r) => Some((r.profile.as_str(), r.model.as_deref())),
-            None => self.default_profile.as_deref().map(|p| (p, None)),
+            Some(n) => {
+                let r = &self.fit[n];
+                Some(Picked {
+                    profile: r.profile.as_str(),
+                    model: r.model.as_deref(),
+                    row: Some(n + 1),
+                })
+            }
+            None => self.default_profile.as_deref().map(|profile| Picked {
+                profile,
+                model: None,
+                row: None,
+            }),
         }
+    }
+
+    /// The fit rows a worker launched on `row` is held to: its own, and
+    /// every earlier one it must leave alone. A launch with no row (the
+    /// default profile) is held to what no row matches.
+    pub(crate) fn hold(&self, row: Option<usize>) -> Option<Value> {
+        let end = row.map_or(self.fit.len(), |n| n - 1);
+        let not: Vec<Value> = self.fit[..end].iter().map(FitRow::spec).collect();
+        let own = row.map(|n| self.fit[n - 1].spec());
+        if own.is_none() && not.is_empty() {
+            return None;
+        }
+        Some(serde_json::json!({ "row": own, "not": not }))
     }
 }
 
+/// A team size is a short plain word, as the tracker's vocabulary spells it.
+fn plain_size(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 16
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
 impl FitRow {
+    /// The row's match fields as the tracker reads them.
+    fn spec(&self) -> Value {
+        let mut m = serde_json::Map::new();
+        let mut put = |k: &str, v: Option<Value>| {
+            if let Some(v) = v {
+                m.insert(k.into(), v);
+            }
+        };
+        put("tiers", self.tiers.as_ref().map(|v| serde_json::json!(v)));
+        put("kinds", self.kinds.as_ref().map(|v| serde_json::json!(v)));
+        put("types", self.types.as_ref().map(|v| serde_json::json!(v)));
+        put("areas", self.areas.as_ref().map(|v| serde_json::json!(v)));
+        put("sizes", self.sizes.as_ref().map(|v| serde_json::json!(v)));
+        put("needs", self.needs.as_ref().map(|v| serde_json::json!(v)));
+        put(
+            "attempts",
+            self.attempts.as_ref().map(|v| serde_json::json!(v)),
+        );
+        Value::Object(m)
+    }
+
     fn matches(&self, item: &Fields) -> bool {
         let one = |want: &Option<Vec<String>>, got: &Option<String>| {
             want.as_ref().is_none_or(|w| {
@@ -251,6 +331,10 @@ impl FitRow {
             && one(&self.types, &item.item_type)
             && one(&self.areas, &item.area)
             && one(&self.sizes, &item.size)
+            && self
+                .attempts
+                .as_ref()
+                .is_none_or(|a| a.contains(&item.attempt.unwrap_or(1)))
             && self.needs.as_ref().is_none_or(|w| {
                 w.iter()
                     .any(|v| item.needs.iter().any(|n| n.eq_ignore_ascii_case(v)))

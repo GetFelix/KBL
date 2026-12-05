@@ -140,6 +140,8 @@ struct Inner<T> {
     extend_every: Duration,
     /// Narrowing a supervisor set for this worker, laid over what the agent asks.
     pinned: Value,
+    /// An item was claimed; a `one_item` worker takes no second.
+    claimed_once: std::sync::atomic::AtomicBool,
 }
 
 pub(crate) struct Work<T>(Arc<Inner<T>>);
@@ -162,6 +164,7 @@ impl<T: TrackerApi> Work<T> {
             visibility: visibility.unwrap_or(VISIBILITY),
             extend_every: extend_every.unwrap_or(EXTEND_EVERY),
             pinned: json!({}),
+            claimed_once: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
@@ -202,6 +205,15 @@ impl<T: TrackerApi> Work<T> {
         if let Some(lost) = lost(&mut held) {
             return Err(lost);
         }
+        if self.0.pinned["one_item"] == true
+            && self
+                .0
+                .claimed_once
+                .load(std::sync::atomic::Ordering::SeqCst)
+            && held.is_none()
+        {
+            return Err("this worker takes one item and its item is done; exit now".into());
+        }
         if let Some(h) = held.as_ref() {
             let mut msg = format!("you already hold {}; complete or release it first", h.item);
             if let Some(risk) = at_risk(&h.health) {
@@ -221,6 +233,9 @@ impl<T: TrackerApi> Work<T> {
                 into.extend(from.iter().map(|(k, v)| (k.clone(), v.clone())));
             }
         }
+        if let Some(o) = body.as_object_mut() {
+            o.remove("one_item");
+        }
         let reply = self
             .0
             .api
@@ -232,6 +247,9 @@ impl<T: TrackerApi> Work<T> {
             .filter(|c| *c)
             .and_then(|_| reply["item"]["id"].as_str())
         {
+            self.0
+                .claimed_once
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             let health = Health::fresh();
             let extender = tokio::spawn(keepalive::keep_alive(
                 WorkClaim {
@@ -271,6 +289,9 @@ impl<T: TrackerApi> Work<T> {
             if let (Some(into), Some(from)) = (body.as_object_mut(), from.as_object()) {
                 into.extend(from.iter().map(|(k, v)| (k.clone(), v.clone())));
             }
+        }
+        if let Some(o) = body.as_object_mut() {
+            o.remove("one_item");
         }
         let reply = self
             .0

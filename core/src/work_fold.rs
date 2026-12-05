@@ -377,6 +377,16 @@ impl Item {
         }
     }
 
+    /// The try the next claim is: 1 for a first claim or a redo, one more than
+    /// the open attempt's claims for a retry after a release, lapse or give-up.
+    pub fn next_try(&self) -> u32 {
+        let retry = self.pending_fork.is_none() && !self.paths.is_empty();
+        match self.open_path() {
+            Some(p) if retry => p.tries.saturating_add(1),
+            _ => 1,
+        }
+    }
+
     /// The offset of the newest note on the item, addressed to an attempt or not.
     pub fn newest_note(&self) -> Option<u64> {
         let on_paths = self.paths.iter().flat_map(|p| p.human_inputs.iter());

@@ -2742,6 +2742,7 @@ mod assignee;
 mod blocks;
 mod facets;
 mod features;
+mod fit_hold;
 mod fix_check;
 mod fix_main;
 mod fresh_log;

@@ -126,15 +126,15 @@ profile = "big"
     };
     assert_eq!(
         c.fit(Some(&f(1, Some("storage"), Some("L")))),
-        Some(("big", Some("opus")))
+        pick("big", Some("opus"), Some(1))
     );
     assert_eq!(
         c.fit(Some(&f(2, Some("storage"), Some("L")))),
-        Some(("big", Some("deep")))
+        pick("big", Some("deep"), Some(2))
     );
     assert_eq!(
         c.fit(Some(&f(2, Some("storage"), Some("S")))),
-        Some(("fake", None))
+        pick("fake", None, None)
     );
     let gpu_fix = Fields {
         tier: Some(3),
@@ -142,12 +142,12 @@ profile = "big"
         needs: vec!["gpu".into()],
         ..Fields::default()
     };
-    assert_eq!(c.fit(Some(&gpu_fix)), Some(("big", None)));
+    assert_eq!(c.fit(Some(&gpu_fix)), pick("big", None, Some(3)));
     let gpu_docs = Fields {
         kind: Some("triage".into()),
         ..gpu_fix
     };
-    assert_eq!(c.fit(Some(&gpu_docs)), Some(("fake", None)));
+    assert_eq!(c.fit(Some(&gpu_docs)), pick("fake", None, None));
 }
 
 #[test]
@@ -169,8 +169,85 @@ fn peeked_fields_are_read_from_the_peek_reply() {
             area: Some("storage".into()),
             size: Some("M".into()),
             needs: vec!["gpu".into()],
+            attempt: None,
         }
     );
+}
+
+fn pick<'a>(profile: &'a str, model: Option<&'a str>, row: Option<usize>) -> Option<Picked<'a>> {
+    Some(Picked {
+        profile,
+        model,
+        row,
+    })
+}
+
+#[test]
+fn a_fit_row_with_attempts_matches_the_retry_and_a_first_try_does_not() {
+    let text = format!(
+        "{BASE}{}",
+        r#"
+[[fit]]
+attempts = [2, 3]
+profile = "fake"
+model = "strong"
+"#
+    );
+    let c = Config::parse(&text).unwrap();
+    let at = |attempt| Fields {
+        attempt,
+        ..Fields::default()
+    };
+    assert_eq!(
+        c.fit(Some(&at(Some(2)))),
+        pick("fake", Some("strong"), Some(1))
+    );
+    assert_eq!(c.fit(Some(&at(Some(1)))), pick("fake", None, None));
+    assert_eq!(c.fit(Some(&at(None))), pick("fake", None, None));
+}
+
+#[test]
+fn the_config_refuses_a_size_that_is_not_a_size_and_attempts_out_of_range() {
+    assert!(refused("[[fit]]\nprofile = \"fake\"\nsizes = [\"huge; rm\"]\n").contains("fit row 1"));
+    assert!(refused("[[fit]]\nprofile = \"fake\"\nsizes = [\"\"]\n").contains("size"));
+    assert!(refused("[[fit]]\nprofile = \"fake\"\nattempts = [0]\n").contains("attempts"));
+    Config::parse(&format!(
+        "{BASE}[[fit]]\nprofile = \"fake\"\nsizes = [\"XL\", \"s\"]\n"
+    ))
+    .unwrap();
+}
+
+#[test]
+fn a_row_is_held_to_itself_and_to_what_no_earlier_row_claims() {
+    let text = format!(
+        "{BASE}{}",
+        r#"
+[[fit]]
+sizes = ["XL"]
+profile = "fake"
+[[fit]]
+sizes = ["S", "M"]
+profile = "fake"
+"#
+    );
+    let c = Config::parse(&text).unwrap();
+    assert_eq!(
+        c.hold(Some(2)),
+        Some(serde_json::json!({
+            "row": { "sizes": ["S", "M"] },
+            "not": [{ "sizes": ["XL"] }]
+        }))
+    );
+    // The default profile takes what no row does.
+    assert_eq!(
+        c.hold(None),
+        Some(serde_json::json!({
+            "row": null,
+            "not": [{ "sizes": ["XL"] }, { "sizes": ["S", "M"] }]
+        }))
+    );
+    let none = Config::parse(BASE).unwrap();
+    assert_eq!(none.hold(None), None);
 }
 
 #[test]

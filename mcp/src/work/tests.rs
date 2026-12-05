@@ -282,6 +282,18 @@ async fn a_pinned_filter_wins_over_what_the_agent_asks() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_one_item_worker_takes_no_second_item_and_the_tracker_never_sees_the_flag() {
+    let fake = Fake::default();
+    let w = Work::new(fake.clone(), None, None).pinned(json!({ "one_item": true }));
+    w.next(None).await.unwrap();
+    let item = w.held_item().await.unwrap();
+    w.complete(&item, json!({})).await.unwrap();
+    let again = w.next(None).await.unwrap_err();
+    assert!(again.contains("one item"), "{again}");
+    assert_eq!(fake.bodies("/v1/work/next"), [json!({})]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_worker_that_finishes_stops_extending_what_it_held() {
     let fake = Fake::default();
     let w = work(&fake);
