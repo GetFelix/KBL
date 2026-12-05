@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## [0.4.2] - 2026-12-04
+
+- Upgrading from 0.4.1: replace the images; no format change (logs stay at format 30). A supervisor's `[[fit]]` rows now hold each worker to its row, so a profile that uses them should set `default_profile` for work no row matches (see [supervise profiles](docs/supervise-profiles.md)). To start fresh, check out `v0.4.2` and run `KBL_IMAGE_TAG=v0.4.2 dev/quickstart.sh`.
+- Added: A supervised worker is now held to the fit row that launched it, so `work_next` cannot hand it an item another row claims, and `supervise_status` shows the row (`fit`) that picked each worker's model. A fit row may list `attempts = [2]` to send a retry to a stronger model, a profile may set `one_item = true` to end its worker after one item, and `work_peek` shows each item's `attempt`. `work_triage` now carries a sizing rubric, and `docs/supervise-profiles.md` has a default fit table. No log format changes: triage's size was already recorded as the item's class.
+- Fixed: The sidebar now stays in place while the page scrolls, so Shortcuts, Spend and the other bottom items are always in reach. On a short window the sidebar scrolls by itself.
+
+## [0.4.1] - 2026-12-04
+
+- Upgrading from 0.4.0: replace the images; no format change (logs stay at format 30). To start fresh, check out `v0.4.1` and run `KBL_IMAGE_TAG=v0.4.1 dev/quickstart.sh`.
+- Fixed: A worker that claimed a triage or augment item could not tell which repo it was or what the issue said. `work_context` now also returns the context entries of the item's ancestors, labelled with the item each came from, and both `work_context` and the `work_next` reply carry the `target` repo inherited from the nearest ancestor. A held item still cannot read other roots.
+- Fixed: A feature page now stacks Spec right under Work under it instead of leaving a gap beside the tall decisions column, and signed out it shows "Sign in to act" once for the page instead of in every section.
+- Fixed: The Features view now has a page header with the title, the count and the New feature button, shares Home's 1600 px content column on wide screens, and shows only one New feature button when there are no features yet.
+- Fixed: On a wide screen, Home's Needs you cards could grow past their column and run under Agents now, hiding long questions, the Answer field and Send. The cards now stay in their column, long text and ids wrap, and the Answer field shrinks.
+
 ## [0.4.0] - 2026-12-04
 
 - Upgrading from 0.3.0: upgrade forward only. Logs created or written by 0.4.0 use log format 30 and cannot be opened by 0.3.0. A new work log starts at format 30; a log that already has records stays at format 29 until a person posts `format_raised` to 30 (see [upgrades](docs/upgrades.md)), and the raise cannot be undone, so back it up first. Feature spaces need format 30. `/decide` comments are off by default; turn them on per worker with `decide_commands` in `ingest.json` ([ingest setup](docs/ingest-setup.md)). The quick start now runs with teams on, so Settings › Sources works after a dashboard sign-in. To start fresh with this release, check out `v0.4.0` and run `KBL_IMAGE_TAG=v0.4.0 dev/quickstart.sh`.

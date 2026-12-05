@@ -18,6 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use kbl_core::content::Content;
+use kbl_core::graph::{self, Layout};
 use kbl_core::names::ItemId;
 use kbl_core::overlap::{FILES_ENTRY, files_offset, overlaps};
 use kbl_core::story::{Kept, accepted, has_story, story};
@@ -27,6 +28,13 @@ use serde_json::json;
 use wasm_bindgen::prelude::*;
 
 const DAY_MS: u64 = 86_400_000;
+
+/// A graph layout and what it was made from.
+struct GraphLayout {
+    nodes: Vec<ItemId>,
+    links: Vec<(ItemId, ItemId)>,
+    layout: Layout,
+}
 
 /// A fold in progress. Offsets are numbers, exact up to 2^53 like the gateway's.
 #[wasm_bindgen]
@@ -63,6 +71,8 @@ pub struct Folder {
     places: BTreeMap<ItemId, (String, String)>,
     /// The text of each thread entry the fold took, by offset.
     thread_texts: features::ThreadTexts,
+    /// When each spec publish and copy was logged.
+    spec_times: features::SpecTimes,
     /// Each feature's list row and page read so far. A light scans the items, so
     /// a record drops only the features it can change, and a redraw with no new
     /// record reuses them all.
@@ -70,6 +80,11 @@ pub struct Folder {
     feature_pages: RefCell<BTreeMap<ItemId, Option<String>>>,
     /// How many rows and pages were built, for the tests to count.
     feature_builds: Cell<u32>,
+    /// Each feature's graph layout with the nodes and links it was made for. A
+    /// status change leaves both alone, so it reuses the layout.
+    graph_layouts: RefCell<BTreeMap<ItemId, GraphLayout>>,
+    /// How many graph layouts were made, for the tests to count.
+    graph_layout_builds: Cell<u32>,
 }
 
 #[wasm_bindgen]
@@ -139,6 +154,7 @@ impl Folder {
                 self.overlaps.take();
                 self.drop_features(stale, &rec, format);
                 features::keep_thread(&self.state, &mut self.thread_texts, offset, &rec);
+                features::keep_spec(&self.state, &mut self.spec_times, offset, &rec);
                 if let Some(item) = rec.record.item() {
                     *self.revs.entry(item.clone()).or_default() += 1;
                 }
@@ -191,7 +207,8 @@ impl Folder {
     /// `triage` is the stage of a root's triage child, or null.
     /// `block` is what a person blocked it on (`until_ms`, `resource`, `reason`, `at_ms`),
     /// or null; one with an `until_ms` in the past no longer holds, which the page checks
-    /// against its own clock. `assignee` is who works it (`{"person": k}`), or null; `held_attempt` is
+    /// against its own clock. `wait` is `{why, reason}` of the release that parked a
+    /// flagged item as a wait (`waits_on_person` or `waits_on_outside`), or null. `assignee` is who works it (`{"person": k}`), or null; `held_attempt` is
     /// the attempt an agent holds, or null; `holder` and `active_ms` name that
     /// agent and when it last wrote; `holder_alive_ms` is when its supervisor last recorded the
     /// holder's process as running, or null (no heartbeat, or the holder is not a live worker). `redos_left` is how many redos the item's budget still
@@ -292,6 +309,11 @@ impl Folder {
             // Set apart: one more field in the macro above overflows its recursion limit.
             row["pr_review"] = json!(pr.filter(|p| p.phase == PrPhase::Open).map(|p| p.review));
             row["pr_waits"] = json!(self.state.pr_waits(&i.id));
+            row["wait"] = json!(
+                self.activity
+                    .wait(&i.id)
+                    .filter(|_| i.flagged && i.hold.is_none())
+            );
             row["holds_up"] = json!(held);
             row["root_blocker"] = json!(held > 0 && self.state.blockers(&i.id).is_empty());
             row["stage_since_ms"] = json!(stage.and_then(|st| self.metrics.since(&i.id, st)));
@@ -322,7 +344,7 @@ impl Folder {
         for (id, f) in &self.state.features {
             rows.entry(id.clone()).or_insert_with(|| {
                 self.feature_builds.set(self.feature_builds.get() + 1);
-                features::row(&self.state, id, f)
+                features::row(&self.state, &self.spec_times, id, f)
             });
         }
         let parts: Vec<&str> = rows.values().map(String::as_str).collect();
@@ -342,10 +364,54 @@ impl Folder {
             .entry(id.clone())
             .or_insert_with(|| {
                 self.feature_builds.set(self.feature_builds.get() + 1);
-                features::page(&self.state, &self.thread_texts, &id)
+                features::page(&self.state, &self.thread_texts, &self.spec_times, &id)
             })
             .clone()
             .unwrap_or_else(|| "null".into())
+    }
+
+    /// How many graph layouts were made since this folder was made. A read of a
+    /// graph whose nodes and links did not change does not add to it.
+    pub fn graph_layout_builds(&self) -> u32 {
+        self.graph_layout_builds.get()
+    }
+
+    /// The dependency graph of feature `id`, or the text `null` for an id that is no
+    /// feature: `{id, columns, rows, cyclic, critical, ready, nodes, edges, edges_omitted}`.
+    /// Each node carries its stage, its cell, how many open items it holds back, its
+    /// chain of open prerequisites and what it waits on now. `ready` is the order to
+    /// start the ready items in. The same function the tests and the budget run.
+    pub fn feature_graph_json(&self, id: &str) -> String {
+        let Ok(id) = ItemId::new(id) else {
+            return "null".into();
+        };
+        let mut layouts = self.graph_layouts.borrow_mut();
+        let out = features::graph(&self.state, &id, |g| {
+            let links: Vec<(ItemId, ItemId)> = g
+                .edges
+                .iter()
+                .map(|e| (e.prerequisite.clone(), e.dependent.clone()))
+                .collect();
+            if let Some(k) = layouts
+                .get(&id)
+                .filter(|k| k.nodes == g.nodes && k.links == links)
+            {
+                return k.layout.clone();
+            }
+            self.graph_layout_builds
+                .set(self.graph_layout_builds.get() + 1);
+            let layout = graph::layout(&g.nodes, &links);
+            layouts.insert(
+                id.clone(),
+                GraphLayout {
+                    nodes: g.nodes.clone(),
+                    links,
+                    layout: layout.clone(),
+                },
+            );
+            layout
+        });
+        out.unwrap_or_else(|| "null".into())
     }
 
     /// What the review limit counts, as `{load, in_review}`: `load` is

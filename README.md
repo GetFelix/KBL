@@ -85,11 +85,11 @@ dashboard (`config_conflict`); `dev/ingest.mjs`, a worker on the host with no gr
 the stack can pull them instead of building (ingest runs from the tracker's image):
 
 ```bash
-KBL_IMAGE_TAG=v0.4.0 dev/quickstart.sh
+KBL_IMAGE_TAG=v0.4.2 dev/quickstart.sh
 ```
 
 With `KBL_IMAGE_TAG` set, the script never builds. It refuses a checkout whose version differs from the tag
-("check out v0.4.0, or unset KBL_IMAGE_TAG to build") and prints at the start whether it is pulling or building.
+("check out v0.4.2, or unset KBL_IMAGE_TAG to build") and prints at the start whether it is pulling or building.
 
 Download `kbl-mcp`, `kbl-tool` and `kbl-ingest` from the same release ([Getting the binaries](#getting-the-binaries)).
 The images exist only after the first tag. The tracker, dashboard and every `dev/*.mjs` script need only Node and the
@@ -377,7 +377,7 @@ binaries on your `PATH`. Each archive and `SHA256SUMS` carry a signed attestatio
 them; `gh attestation verify` (GitHub CLI 2.49 or later) checks it, and `SHA256SUMS` catches a corrupt download:
 
 ```bash
-tag=v0.4.0   # the release you want
+tag=v0.4.2   # the release you want
 target=x86_64-unknown-linux-gnu   # or aarch64-unknown-linux-gnu, aarch64-apple-darwin, x86_64-apple-darwin
 base=https://github.com/GetFelix/KBL/releases/download/$tag
 curl -fLO "$base/kbl-$tag-$target.tar.gz" -O "$base/SHA256SUMS"
@@ -498,9 +498,9 @@ TOML file of launch profiles (example profiles for Claude Code, Codex CLI and Gi
 
 | Tool | Does |
 |---|---|
-| `supervise_start {count, filter, profile?, model?}` | Keeps `count` workers on the work the filter matches, each with its own worker token, held to the filter. The profile and model come from the config's fit table unless given |
+| `supervise_start {count, filter, profile?, model?}` | Keeps `count` workers on the work the filter matches, each with its own worker token, held to the filter. The profile and model come from the config's fit table unless given, and a fitted worker is held to its row |
 | `supervise_stop {worker}` or `{all: true}` | Stops one worker, or every worker and the top-up |
-| `supervise_status` | Workers and what each holds, who finished or failed since the last look (a worker that fails or exits at once also shows the last line of its log), ready counts by kind and tier, and the top-up state |
+| `supervise_status` | Workers and what each holds, who finished or failed since the last look (a worker that fails or exits at once also shows the last line of its log), ready counts by kind and tier, and the top-up state. Each worker shows `fit`, the row that picked its model (a row number, `default` or `pool`), and `held_to`, what it may take |
 
 Set `git_identity` on a profile so workers commit as an identity you choose, and turn off the vendor's `Co-Authored-By` trailer (Claude Code: `--settings` with `{"attribution": false}`, v2.1.281+); see [commit identity](docs/supervise-profiles.md#commit-identity-and-vendor-attribution).
 

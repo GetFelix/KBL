@@ -1,1 +1,0 @@
-A worker that claimed a triage or augment item could not tell which repo it was or what the issue said. `work_context` now also returns the context entries of the item's ancestors, labelled with the item each came from, and both `work_context` and the `work_next` reply carry the `target` repo inherited from the nearest ancestor. A held item still cannot read other roots.

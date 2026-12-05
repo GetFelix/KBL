@@ -33,6 +33,9 @@ intervals, one that has never synced, one running over 5 minutes behind upstream
 and an agent token about to expire, each with a link to Sources or Workers; when all is well it is one quiet line, "All sources synced" only if every source reports its sync and lag.
 The tracker log records when a root arrived, not when a poll last succeeded, so until the gateway reports sync times
 and token expiry the strip shows only the unreadable repositories and says how many sources report sync times.
+For specs the log does have times: signed in, the strip flags an open feature whose newest published spec commit is still not
+fetched 15 minutes after the publish, with a link to the feature, and otherwise its quiet line says how many published
+specs are fetched and how long ago the longest-unrefreshed one last was. The feature page says when each commit's copy was fetched.
 Below it, "Aging work" plots every open item by stage against its age with the stage's own p50 and p85
 lines, and "Cumulative flow" stacks the open items per stage at 24 h steps over the last 14 days; both open Metrics.
 Signed in, "Feature lights" lists the features you own or hold unfinished work under that are red, each with its
@@ -216,7 +219,9 @@ to the tracker. A person token in several teams needs `&team=<team>` in the addr
 | Set tier | Open work | `POST /v1/work/tier` | Yes, once the change is on the log and while the tier is still the one set: a new `tier_changed` back. A first tier on an item that had none cannot be undone, and the activity line says so |
 | Close | Open work | `POST /v1/work/close` (`dismissed` or `completed`) | No: open children are cancelled. Asks to confirm |
 | Flag for a person | Accepted, open work not already flagged | `POST /v1/work/flag` | Yes, by Unflag: nothing asks first. The item moves to Needs you with the reason "A person moved it here" and agents are not handed it |
-| Unflag | Flagged work | `POST /v1/work/unflag` | Yes, by Flag. It clears only the flag: an item that also waits on a question or a failed check stays in Needs you for that |
+| Unflag | Flagged work | `POST /v1/work/unflag` | Yes, by Flag, until an agent claims it. It clears only the flag: an item that also waits on a question or a failed check stays in Needs you for that. Asks to confirm when an agent released the item as a wait and no block holds it |
+| Block until | Flagged work an agent released to wait on something outside, on a log at format 16 | `POST /v1/work/block`, then `POST /v1/work/unflag` | Yes, by Lift block. Takes a resource name, a date or both, and a reason that starts as the release's |
+| Lift block | Open work with a block that still holds, on a log at format 16 | `POST /v1/work/lift-block` | Blocking again needs the API unless the item is released as a wait again: nothing asks first |
 | Answer | An open question | `POST /v1/work/questions/answer` | No: the answer starts the resumed work. Pick an option or write an answer, not both |
 
 Claiming is not offered: it is an agent's, and the fold refuses `claimed` from a person.
@@ -234,6 +239,8 @@ a failed check, no budget left). Each row opens a strip under it so the common a
 a question shows its text and numbered options (the agent's default is named), and a digit key sends that option while the
 row has focus, or type an answer and press Enter; a proposal shows triage's reasons, what it waits on and how it would
 split, with a tier field and Accept (`1`) and Reject (`2`, which asks first); a stuck item offers Unflag and Close.
+An item an agent released as a wait also shows the release's reason, and one waiting on something outside offers Block
+until first.
 The sidebar lists the kinds under Needs you with a count each, and picking one narrows the list. Accept from the list
 sends the tier shown with no confirm. On a log at format 17 a proposal also has Adjust advice (`3`): two fields, what
 it waits on (item ids) and the titles to split it into (one per line), saved with Enter or Cmd/Ctrl+Enter and closed
@@ -243,7 +250,7 @@ How long an item has waited is the log offset at which the fold saw it begin wai
 (`waiting_at` on the item row), so the order is the same after a reload. A log whose fold lacks it falls back to
 the offset the page saw when it first read the item. Flag and Unflag sit in the panel's actions and the bulk bar,
 and as palette commands (`Flag the selected items for a person`, `Unflag the selected items`) for the marked
-items, else the selected one. They have no confirm and no key, because each takes the other back. A refusal such as
+items, else the selected one. They have no key, and no confirm apart from unflagging a wait as above, because each takes the other back. A refusal such as
 `no_change` (it was already so) shows in the activity line with the tracker's words. Undo (`Cmd+Z` on a Mac, `Ctrl+Z` elsewhere) still
 covers tier changes only.
 
@@ -281,7 +288,7 @@ in the status line.
 | `O` | Go to Home |
 | `G` then `F` | Go to Features |
 | `D` | On a feature page: commit a decision |
-| `V` | Switch list and board |
+| `V` | Switch list and board; on a feature's dependency graph, the graph and its list |
 | `C` | Show child work as cards, or nested under its root; on a feature page, write a comment |
 | `F` | Go to the filters |
 | `G` | Go to Group by |
@@ -350,6 +357,24 @@ has one entry per filter value and per saved view.
   people loses bidi override characters and control characters before it is shown. A record that changes a
   feature's owner or closes it makes the page ask the tracker again, so the buttons follow another person's
   change. A role change lives in the org log, which the page does not follow, so it shows on the next read.
+- **Dependency graph.** A feature page has two tabs, Overview and Dependency graph (`tab=graph` in the address,
+  also `gview=list`, `status=`, `blocked=1`, `critical=1` and `node=<item>`). It draws the items under the feature as
+  columns left to right: an item's column is the length of the longest chain of items it waits for, so what can start
+  is on the left. An arrow runs from the item that must finish first to the one that waits. A heavy outline marks the
+  critical path (the longest chain of unfinished items that each wait for the one before), "holds N" says how many
+  unfinished items an item keeps from starting, and a dashed arrow is a wait already satisfied. Each item shows its
+  status as a glyph and a word (Ready, Held, Blocked, Done, Stale, Failed and the rest), never by colour alone. Focus
+  or click an item to highlight the chain of unfinished items that must finish before it; Enter opens it. Tab visits
+  the items left to right, the arrow keys move along a link or down a column, `+`, `-` and `0` zoom, and the Fit
+  button fits the drawing to the box. The same data is a list grouped Ready (in the order to start them: critical
+  path first, then what holds the most back), Blocked, Held, Done and Other, each blocked row saying what it waits
+  for; the Graph and List buttons, or `V`, switch between them, and a screen reader can use the list from the first
+  control. Filters: status, blocked only and critical path only. Over 80 items the finished ones fold into one cell
+  per run with a count, and Enter on it shows them again. The layout, critical path, chains and ready order are
+  computed in `kbl-core` (`core/src/graph.rs`) and read through `feature_graph_json`, so the tests and
+  `check/budget.mjs` (200 items and 1000 links under 50 ms) run the code the page runs. A status change restyles
+  nodes and lays nothing out again. Only today's `depends_on` links exist: derived and proposed links, the document
+  layer and the code layer come with later steps of the [spec editor](../docs/design/spec-editor.md).
 - **Phones.** Below 720 px the sidebar is a drawer behind the Menu button. While it is open the page behind it
   is inert under a backdrop and `Tab` stays inside it; `Esc`, the backdrop or a choice closes it.
 
@@ -366,6 +391,7 @@ has one entry per filter value and per saved view.
 - `src/home.ts`: what Home shows (flow segments, the top of the queue, what's next, the team's waits, the agents
   now, root blockers, red mains and the system strip, the aging points, the cumulative flow and the feature lights), pure and tested in `test/home.test.ts`. `src/ui/home-view.ts` draws it.
   `src/seen.ts`: the last-seen mark and the "Since you were last here" diff, tested in `test/seen.test.ts`.
+- `src/feature-graph.ts`: the dependency graph's statuses, filters, fold of finished work, list form and address; `src/ui/graph-view.ts` draws it. Pure part tested in `test/feature-graph.test.ts`.
 - `src/keys.ts`, `src/palette.ts`, `src/list.ts`: the shortcut registry, palette ranking and stage grouping.
   All pure, tested in `test/`.
 - `src/ui/`: the views (shell, Home, filter bar, list, board, panel, palette, shortcuts, saved-view dialog, status line), `tokens.css` for colour, space and

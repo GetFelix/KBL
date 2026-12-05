@@ -177,12 +177,34 @@ types = ["docs"]
 profile = "codex"
 ```
 
-A row may list `tiers`, `kinds`, `types`, `areas`, `sizes` and `needs`. Every field it lists must match (any value
-of the list); `needs` matches when the item needs any of them. A row without `model` uses the profile's. No match
-falls back to `default_profile`. For each launch, the fit reads the next ready item in `work_peek` order that no
-launch in the same round has taken, so `n` launches fit the first `n` ready items. The worker still claims with
-`work_next`, so it may get another item if the queue changes first. `profile` and `model` on `supervise_start`
-override the table for every launch of that pool. Each worker records vendor, profile and model.
+A row may list `tiers`, `kinds`, `types`, `areas`, `sizes`, `needs` and `attempts`. Every field it lists must match (any
+value of the list); `needs` matches when the item needs any of them. `attempts` is the try the next claim would be: 1 for
+a first claim, 2 for the claim after a release, lapse or give-up (`work_peek` shows it as `attempt`), so
+`attempts = [2]` sends a retry to a stronger model. A row without `model` uses the profile's. No match falls back to
+`default_profile`. An item with no size, such as one imported with triage skipped, matches no row that lists `sizes` and
+falls through to the rows below. A size in a row must be a plain word like `S` or `XL`; the config does not know the
+team's vocabulary, so a size the team does not use simply never matches.
+
+Triage records the size (`work_triage` with `size`, written as the item's class, which a person can change), so sizes
+rows route on it. For each launch, the fit reads the next ready item in `work_peek` order that no launch in the same
+round has taken, so `n` launches fit the first `n` ready items. `profile` and `model` on `supervise_start` override the
+table for every launch of that pool. Each worker records vendor, profile and model, and `supervise_status` shows `fit`
+for each: the 1-based row that picked it, `default` for the default profile, or `pool` when the call named the profile, and `held_to` shows the hold below.
+
+### A worker keeps to its row
+
+A worker loops on `work_next`, so a model picked for one item would otherwise take whatever comes next. The supervisor
+therefore pins a `fit_hold` on each fitted worker: the items its own row matches, and none that an earlier row matches,
+as first-match would route them (the default profile's worker takes what no row does). `work_next` and `work_peek` apply
+it with the rest of the pinned filter, so the worker's `work_next` does not hand it an item another row claims. This is routing, not an enforcement boundary: the hold is a field of the request, not bound to the worker's token, so a worker that calls the tracker's API directly can leave it out. A pool started with
+`profile` is not held to a row. An idle worker waits for the first ready item of its own row, so the top-up still starts
+a worker for an item of another row; an idle worker whose row has had nothing ready for a round is stopped when another
+row has ready work and the pool is full.
+
+The alternative is `one_item = true` on a profile: its workers take one item and `work_next` refuses a second, and the
+supervisor stops the worker once it lets go of the item (or once it reports itself done, which `work_next` does for it when asked for a second item), so the top-up launches the next with a fresh fit. That costs a
+process start per item and routes exactly; the hold keeps one process across items and routes by row. Use `one_item` when
+a vendor's start is cheap or items vary within a row.
 
 ## Triage by policy (built)
 

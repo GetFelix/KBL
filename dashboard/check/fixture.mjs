@@ -100,6 +100,17 @@ export function featureLog() {
   return log;
 }
 
+// featureLog plus six items under ft-1: gt2 and gt5 wait on gt1, gt3 and gt4 on gt2, gt6 waits on nothing. The critical
+// path is gt1, gt2, gt3. Keeps its own function so the other checks' counts stay as they were.
+export function graphLog() {
+  const log = featureLog();
+  let at = 1_700_003_000_000;
+  const rec = (r) => log.push({ v: 30, actor: 'person', by: 'maintainer', at_ms: at++, ...r });
+  for (const n of [1, 2, 3, 4, 5, 6]) rec({ kind: 'proposed', item: `gt${n}`, parent: 'ft-1', key: `gt${n}`, work: 'test', title: `Graph item ${n}` });
+  for (const [item, to] of [['gt2', 'gt1'], ['gt3', 'gt2'], ['gt4', 'gt2'], ['gt5', 'gt1']]) rec({ kind: 'linked', item, to });
+  return log;
+}
+
 // A log of `n` items spread over every stage, for the performance budget. Each item has an
 // import, and most have triage, acceptance and a claim, so the fold sees about 3.5 records an item.
 export function bigLog(n) {

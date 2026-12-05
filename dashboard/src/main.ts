@@ -25,6 +25,7 @@ import { deleteView, parseSaved, renameView, saveView, type SavedView } from './
 import { featureCalls } from './feature-calls.ts';
 import { parseSources, sourceChoices, type SourceChoices } from './feature-forms.ts';
 import { featureReader, homeShowsFeatures } from './feature-read.ts';
+import { NO_GRAPH } from './feature-graph.ts';
 import { helpView } from './ui/help-view.ts';
 import { paletteView } from './ui/palette-view.ts';
 import { shell } from './ui/shell.ts';
@@ -38,13 +39,13 @@ import { pricesView } from './ui/prices-view.ts';
 import { sourcesView } from './ui/sources-view.ts';
 import { parsePlaces, type Place, type Stalled } from './sources.ts';
 import { viewDialog } from './ui/view-dialog.ts';
-import { assignDialog, confirmDialog, needsDialog, redoDialog, signInDialog, type ConfirmKind } from './ui/write-dialogs.ts';
+import { assignDialog, blockDialog, confirmDialog, needsDialog, redoDialog, signInDialog, type ConfirmKind } from './ui/write-dialogs.ts';
 import { forgetGateway, forgetPerson, loadGateway, loadPerson, saveGateway, savePerson } from './session.ts';
 import { plain } from './plain-text.ts';
 import { Tracker } from './tracker.ts';
 import { pickTeam, sourcesAccess } from './sources-access.ts';
 import { Keeper, loginUrl, offer, takeError, type Offer, type Signed } from './sign-in.ts';
-import { assigneePerson, assignTarget, canSetNeeds, needsOf, redoBlock, redoStale, CAN, canUndo, marksAfter, jobsFor, NO_WRITES, undoRequest, type Job, type WriteArgs, type WriteKind } from './writes.ts';
+import { assigneePerson, assignTarget, canSetNeeds, needsOf, redoBlock, redoStale, CAN, canUndo, marksAfter, jobsFor, NO_WRITES, undoRequest, type Job, type WriteArgs, type WriteKind, sendThen, unflagReturnsWait } from './writes.ts';
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const q = new URLSearchParams(location.search);
@@ -105,6 +106,7 @@ const initial: ViewState = {
   reviewLoad: { load: 0, inReview: 0 },
   ...address,
   selected: address.open,
+  graph: address.graph ?? NO_GRAPH,
   density: stored(DENSITY_KEY) === 'compact' ? 'compact' : 'comfortable',
   childCards: stored(CHILDREN_KEY) === 'cards',
   expanded: [],
@@ -166,7 +168,7 @@ async function send(kind: WriteKind, jobs: Job[]) {
       else if (n.offset === null) o = { status: 'failed', reason: 'The note was written but the tracker did not say where, so the redo was not sent.' };
       else req = { path: req.path, body: { ...req.body, note: n.offset } };
     }
-    o ??= t ? await t.write(req) : { status: 'failed' as const, reason: 'Not signed in to the tracker.' };
+    o ??= t ? await sendThen((r) => t.write(r), req) : { status: 'failed' as const, reason: 'Not signed in to the tracker.' };
     if (o.status === 'ok') store.dispatch({ type: 'write', write: { ...w, status: 'ok' } });
     else {
       store.dispatch({ type: 'write', write: { ...w, status: o.status, reason: o.reason, why: o.status === 'refused' ? o.why : undefined, undo: undefined } });
@@ -273,6 +275,21 @@ const confirmKind = (kind: ConfirmKind, ids: string[]) => {
   if (s.tracker.kind !== 'signed-in') return signInBox.open();
   const list = s.items.filter((i) => ids.includes(i.id) && CAN[kind](i));
   if (list.length) confirm.open(kind, list);
+};
+
+// Unflagging an item an agent released as a wait hands it to the next agent, so that one asks first.
+const flagItems = (ids: string[], flagged: boolean) => {
+  const s = store.get();
+  const now = Date.now();
+  if (!flagged && s.items.some((i) => ids.includes(i.id) && CAN.unflag(i) && unflagReturnsWait(i, now))) return confirmKind('unflag', ids);
+  write(ids, { kind: flagged ? 'flag' : 'unflag' });
+};
+
+const blockItem = (id: string) => {
+  const s = store.get();
+  if (s.tracker.kind !== 'signed-in') return signInBox.open();
+  const item = s.items.find((i) => i.id === id);
+  if (item && CAN.block(item)) blockBox.open(item);
 };
 
 const assignItem = (id: string) => {
@@ -441,6 +458,8 @@ const run = (id: CommandId): void => {
     case 'theme':
       return store.dispatch({ type: 'theme', theme: s.theme === 'dark' ? 'light' : 'dark' });
     case 'layout': {
+      // On a feature's graph the same key switches the graph and its list form.
+      if (s.view === 'features' && s.feature && s.graph.tab === 'graph') return void ui.features.toggleGraphMode();
       // Keep the keyboard where it was: on the selected item in the new layout.
       const onItem = ui.list.el.contains(document.activeElement);
       store.dispatch({ type: 'layout', layout: s.layout === 'board' ? 'list' : 'board' });
@@ -453,7 +472,11 @@ const run = (id: CommandId): void => {
       return first ? first.focus() : openPalette('filter');
     }
     case 'clearFilters':
+      if (s.view === 'features' && s.feature && s.graph.tab === 'graph') return store.dispatch({ type: 'graph', graph: { status: undefined, blocked: undefined, critical: undefined } });
       return store.dispatch({ type: 'clearFilters' });
+    case 'featureGraph':
+      if (s.view === 'features' && s.feature) store.dispatch({ type: 'graph', graph: { tab: s.graph.tab === 'graph' ? 'overview' : 'graph' } });
+      return;
     case 'groupBy':
       return ui.filters.focusGroup();
     case 'collapseGroups':
@@ -502,7 +525,7 @@ const run = (id: CommandId): void => {
       if (s.tracker.kind !== 'signed-in') return signInBox.open();
       const picked = targets();
       const ids = s.items.filter((i) => picked.includes(i.id) && CAN[id](i)).map((i) => i.id);
-      return ids.length ? write(ids, { kind: id }) : undefined;
+      return ids.length ? flagItems(ids, id === 'flag') : undefined;
     }
     case 'assign': {
       const ids = targets();
@@ -560,13 +583,15 @@ const ui = shell(
     mark: (id) => store.dispatch({ type: 'mark', id }),
     signIn: () => signInBox.open(),
     signOut,
-    features: { openFeature, openItem, signIn: () => signInBox.open(), send: featureSend, readTracker: featureRead, mine: featureCall.mine, createRight: featureCall.createRight, sources: featureSources },
+    features: { openFeature, openItem, setGraph: (graph) => store.dispatch({ type: 'graph', graph }), signIn: () => signInBox.open(), send: featureSend, readTracker: featureRead, mine: featureCall.mine, createRight: featureCall.createRight, sources: featureSources },
     confirm: confirmKind,
     setTier: (ids, tier) => write(ids, { kind: 'tier', tier }),
     acceptNow: (ids, tier) => write(ids, { kind: 'accept', tier }),
     advice: (item, proposal, depends_on, split) => write([item], { kind: 'advice', depends_on, split, proposal }),
     kind: (kind) => store.dispatch({ type: 'kind', kind }),
-    flag: (ids, flagged) => write(ids, { kind: flagged ? 'flag' : 'unflag' }),
+    flag: flagItems,
+    block: blockItem,
+    liftBlock: (item) => write([item], { kind: 'lift_block' }),
     unadmit: (item) => write([item], { kind: 'unadmit' }),
     take: (item) => write([item], { kind: 'take' }),
     assign: assignItem,
@@ -717,13 +742,14 @@ const views = viewDialog({
   },
 });
 const confirm = confirmDialog(write);
+const blockBox = blockDialog(write);
 const assignBox = assignDialog(write);
 const needsBox = needsDialog(write);
 const redoBox = redoDialog(write);
 const signInBox = signInDialog(signIn, () =>
   ssoOffer && ssoOffer.providers.length ? { providers: ssoOffer.providers.map((p) => ({ label: p.label, href: loginUrl(p.name, back()) })), paste: ssoOffer.allowTokenPaste } : null,
 );
-document.body.append(palette.el, help.el, spendBox.el, workersBox.el, metricsBox.el, pricesBox.el, sourcesBox.el, ...sourcesBox.extra, views.el, confirm.el, assignBox.el, needsBox.el, redoBox.el, signInBox.el);
+document.body.append(palette.el, help.el, spendBox.el, workersBox.el, metricsBox.el, pricesBox.el, sourcesBox.el, ...sourcesBox.extra, views.el, confirm.el, blockBox.el, assignBox.el, needsBox.el, redoBox.el, signInBox.el);
 
 // Browsers rate-limit replaceState, and typing a search would hit the limit: write the
 // address at most every 250 ms, always ending on the latest state.
@@ -733,9 +759,26 @@ let addressTimer: ReturnType<typeof setTimeout> | undefined;
 const writeAddress = () => {
   addressTimer = undefined;
   addressAt = performance.now();
-  const next = toAddress(location.search, store.get());
-  if (next !== location.search) history.replaceState(null, '', `${location.pathname}${next}${location.hash}`);
+  const s = store.get();
+  const next = toAddress(location.search, s);
+  const shape = pageShape(s);
+  // Switching a feature's tab or the graph's form is a step Back undoes; filters and the selection are not.
+  const step = shape !== '' && lastShape !== '' && shape !== lastShape && shape.split('|')[0] === lastShape.split('|')[0];
+  if (next !== location.search) history[step ? 'pushState' : 'replaceState'](null, '', `${location.pathname}${next}${location.hash}`);
+  lastShape = shape;
 };
+/** Which feature, tab and form the page shows, or empty when no feature is open. */
+const pageShape = (s: ViewState): string => (s.view === 'features' && s.feature ? `${s.feature}|${s.graph.tab}|${s.graph.mode}` : '');
+let lastShape = pageShape(initial);
+// Back and Forward between a feature's tabs restore the tab and the graph's form, filters and selection.
+addEventListener('popstate', () => {
+  const a = fromAddress(location.search);
+  const s = store.get();
+  if (!a.feature || a.feature !== s.feature) return;
+  const graph = a.graph ?? NO_GRAPH;
+  lastShape = `${a.feature}|${graph.tab}|${graph.mode}`;
+  store.dispatch({ type: 'graph', graph: { status: undefined, blocked: undefined, critical: undefined, node: undefined, ...graph } });
+});
 const paint = (s: ViewState) => {
   document.documentElement.dataset.theme = s.theme;
   document.documentElement.dataset.density = s.density;
@@ -760,7 +803,7 @@ store.subscribe((s) => {
 // The Features view reads its page when it opens or another feature does.
 let featuresFor: string | null = null;
 store.subscribe((s) => {
-  const key = `${s.view}|${s.feature}|${homeShowsFeatures(s)}`;
+  const key = `${s.view}|${s.feature}|${homeShowsFeatures(s)}|${s.graph.tab}`;
   if (key === featuresFor) return;
   featuresFor = key;
   readFeatures?.();
@@ -772,7 +815,7 @@ paint(initial);
 let gAt = -Infinity;
 document.addEventListener('keydown', (e) => {
   // Open dialogs handle their own keys; the native <dialog> closes itself on Escape.
-  if (palette.isOpen() || help.isOpen() || spendBox.isOpen() || workersBox.isOpen() || metricsBox.isOpen() || pricesBox.isOpen() || sourcesBox.isOpen() || ui.features.isOpen() || views.isOpen() || confirm.isOpen() || assignBox.isOpen() || needsBox.isOpen() || redoBox.isOpen() || signInBox.isOpen() || e.defaultPrevented || e.isComposing) return;
+  if (palette.isOpen() || help.isOpen() || spendBox.isOpen() || workersBox.isOpen() || metricsBox.isOpen() || pricesBox.isOpen() || sourcesBox.isOpen() || ui.features.isOpen() || views.isOpen() || confirm.isOpen() || blockBox.isOpen() || assignBox.isOpen() || needsBox.isOpen() || redoBox.isOpen() || signInBox.isOpen() || e.defaultPrevented || e.isComposing) return;
   const t = e.target as HTMLElement;
   // G then F opens Features, as in Linear's two-key jumps. G still opens Group by on its own.
   const plainKey = !e.metaKey && !e.ctrlKey && !e.altKey && !(t instanceof HTMLInputElement) && !(t instanceof HTMLTextAreaElement) && !t.isContentEditable;
@@ -840,6 +883,7 @@ async function main(url: string, room: string, token: () => string | null, sso: 
     featureCount: () => fold.feature_count(),
     featuresJson: () => fold.features_json(),
     featureJson: (id) => fold.feature_json(id),
+    featureGraphJson: (id) => fold.feature_graph_json(id),
   };
   readSpend = () => spend(sink);
   readWorkers = () => ({ rows: workers(sink), items: items(sink) });

@@ -13,6 +13,10 @@ export interface WriteHandlers {
   setTier(ids: string[], tier: number): void;
   /** Flags the items for a person, or clears the flag. Neither asks first: each takes the other back. */
   flag(ids: string[], flagged: boolean): void;
+  /** Opens the block dialog for an item released to wait on something outside. */
+  block(item: string): void;
+  /** Ends the block on the item. Blocking again undoes it, so it asks nothing first. */
+  liftBlock(item: string): void;
   /** Takes back the triage policy's acceptance of the item. It asks nothing first: accepting it again undoes it. */
   unadmit(item: string): void;
   /** Marks the summary of an attempt accurate or not. The other mark replaces it, so it asks nothing first. */
@@ -61,6 +65,8 @@ const PENDING: Record<WriteKind, string> = {
   answer: 'Sending the answer…',
   flag: 'Flagging…',
   unflag: 'Unflagging…',
+  block: 'Blocking…',
+  lift_block: 'Lifting the block…',
   unadmit: 'Taking back the acceptance…',
   rate: 'Marking the summary…',
   take: 'Taking…',
@@ -184,6 +190,11 @@ export function itemActions(on: WriteHandlers) {
             kinds.includes('unadmit')
               ? h('div', { class: 'action-row' },
                   h('button', { type: 'button', class: 'button', 'data-focus': 'unadmit', title: `Admitted by policy ${item.admitted_by}. Put it back in Triage for a person to decide; the policy will not accept it again`, onclick: guard(() => current(), id, () => on.unadmit(id)) }, 'Take back the policy acceptance'))
+              : null,
+            kinds.includes('block') || kinds.includes('lift_block')
+              ? h('div', { class: 'action-row' },
+                  kinds.includes('block') ? h('button', { type: 'button', class: 'button primary', 'data-focus': 'block', title: 'Keep agents off it until a date or until the block is lifted, and take it out of Needs you', onclick: guard(() => current(), id, () => on.block(id)) }, 'Block until…') : null,
+                  kinds.includes('lift_block') ? h('button', { type: 'button', class: 'button', 'data-focus': 'lift-block', title: 'Let agents claim it again', onclick: guard(() => current(), id, () => on.liftBlock(id)) }, 'Lift block') : null)
               : null,
             h('div', { class: 'action-row' }, button('accept', 'Accept…', 'button primary'), button('reject', 'Reject…', 'button danger'), button('close', 'Close…', 'button danger'),
               ...(['flag', 'unflag'] as const).map((k) => kinds.includes(k)

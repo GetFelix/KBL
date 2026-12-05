@@ -16,7 +16,7 @@ code, kbd, .row-id { font-family: var(--font-mono); font-size: var(--text-sm); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .shell { display: grid; grid-template-columns: var(--sidebar-width) 1fr; min-height: 100vh; }
-.sidebar { background: var(--panel); border-right: 1px solid var(--line); padding: var(--space-4) var(--space-3); display: flex; flex-direction: column; gap: var(--space-4); }
+.sidebar { background: var(--panel); border-right: 1px solid var(--line); padding: var(--space-4) var(--space-3); display: flex; flex-direction: column; gap: var(--space-4); position: sticky; top: 0; align-self: start; height: 100vh; height: 100dvh; overflow-y: auto; box-sizing: border-box; }
 .brand { display: flex; align-items: center; gap: var(--space-2); font-weight: var(--weight-bold); font-size: var(--text-lg); padding: 0 var(--space-2); }
 .brand svg { width: 22px; height: 22px; }
 .brand-mark { fill: var(--text); }
@@ -734,3 +734,45 @@ textarea.field { padding: var(--space-2); min-height: 4rem; resize: vertical; }
 .form-field .field-count { margin: var(--space-1) 0 0; }
 .section-actions, .feature-edits { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin: var(--space-2) 0; }
 .create-notice { margin: 0; }
+
+/* Feature tabs and the dependency graph. Status is a glyph and a word as well as a colour. */
+.feature-tabs { display: flex; gap: var(--space-4); border-bottom: 1px solid var(--line); margin-top: var(--space-3); }
+.feature-tab { padding: var(--space-2) 0; color: var(--muted); text-decoration: none; border-bottom: 2px solid transparent; }
+.feature-tab[aria-current='page'] { color: inherit; border-bottom-color: var(--accent); }
+.feature-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.graph-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin: var(--space-2) 0; }
+.graph-modes, .graph-zoom { display: inline-flex; gap: var(--space-1); }
+.graph-modes .button[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); }
+.graph-scroll { overflow: auto; max-height: 70vh; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); }
+.graph-scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.graph-canvas { display: block; }
+.graph-canvas .edge { stroke: var(--line-strong); stroke-width: 1.5; }
+.graph-canvas .edge.resolved { stroke-dasharray: 4 4; opacity: 0.7; }
+.graph-canvas .edge.in-chain { stroke: var(--accent-ink); stroke-width: 2.5; }
+.graph-canvas .edge.dim, .graph-canvas .gnode.dim { opacity: 0.35; }
+.graph-canvas .arrowhead { fill: var(--line-strong); }
+.gnode { cursor: pointer; }
+.gnode .gbox { fill: var(--bg); stroke: var(--line-strong); stroke-width: 1; }
+.gnode text { fill: var(--text); font-size: 12px; pointer-events: none; }
+.gnode .gline1 { font-weight: var(--weight-bold); }
+.gnode .gline2 { opacity: 0.8; }
+.gnode.critical .gbox { stroke: var(--accent-ink); stroke-width: 3; }
+.gnode.holder:not(.critical) .gbox { stroke-width: 2.5; }
+.gnode.in-chain .gbox { fill: var(--accent-soft); }
+.gnode.selected .gbox, .gnode:focus-visible .gbox { stroke: var(--focus); stroke-width: 3; }
+.gnode:focus { outline: none; }
+.gnode.s-done .gbox, .gnode.s-closed .gbox { stroke-dasharray: 2 3; }
+.gnode.s-failed .gline1, .gnode.s-blocked .gline1 { fill: var(--danger); }
+.gnode.s-ready .gline1 { fill: var(--ok); }
+.gnode.folded .gbox { stroke-dasharray: 6 3; }
+.graph-detail { min-height: 1.5em; margin: var(--space-2) 0; }
+.graph-group h3 { margin-top: var(--space-4); }
+.graph-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-1); }
+.graph-row { padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--line); }
+.graph-status { display: inline-block; min-width: 6.5rem; font-weight: var(--weight-bold); }
+.graph-row.s-blocked .graph-status, .graph-row.s-failed .graph-status { color: var(--danger); }
+.graph-row.s-ready .graph-status { color: var(--ok); }
+@media (forced-colors: active) { .gnode .gbox { stroke: CanvasText; fill: Canvas; } .graph-canvas .edge { stroke: CanvasText; } .graph-canvas .arrowhead { fill: CanvasText; } }
+.gnode.cycle .gbox { stroke: var(--danger); stroke-dasharray: 8 3; stroke-width: 3; }
+.gnode.cycle .gline1 { fill: var(--danger); }
+.gnode.behind-cycle .gbox { stroke-dasharray: 3 3; }

@@ -182,6 +182,25 @@ test('a finished or stopped worker has no token to flag', () => {
   assert.deepEqual(h.flags.map((f) => f.subject), ['live']);
 });
 
+test('an open feature’s spec is flagged once its newest published commit has waited past the window unfetched', () => {
+  const M = 60_000;
+  const none = { sources: [], stalled: [] };
+  const feature = (id: string, spec: FeatureRow['spec'], closed = false) => ({ id, title: `title ${id}`, closed, spec }) as FeatureRow;
+  const spec = (published_ms: number, copied: boolean, fetched_ms: number | null) => ({ repo: 'o/r', path: 'spec.md', commit: 'abcdef0123456789abcdef0123456789abcdef01', published_ms, copied, fetched_ms });
+  const fresh = feature('fresh', spec(now - 60 * M, true, now - 50 * M));
+  const healthy = systemHealth(none, [], now, [fresh, feature('draft', { repo: 'o/r', path: 'spec.md', commit: null }), feature('bare', null)]);
+  assert.deepEqual([healthy.flags, healthy.quiet, healthy.allReported], [[], '1 of 1 published spec fetched, last fetch 50m ago.', true]);
+  const recent = systemHealth(none, [], now, [fresh, feature('new', spec(now - 15 * M, false, null))]);
+  assert.deepEqual([recent.flags, recent.quiet, recent.allReported], [[], '1 of 2 published specs fetched, last fetch 50m ago.', false], 'exactly the window is not yet late, and not a check mark');
+  const late = systemHealth(none, [], now, [fresh, feature('never', spec(now - 20 * M, false, null)), feature('old', spec(now - 30 * M, false, now - 120 * M)), feature('shut', spec(now - 30 * M, false, null), true)]);
+  assert.deepEqual(late.flags.map((f) => [f.kind, f.subject, f.to]), [['spec', 'never', 'feature'], ['spec', 'old', 'feature']], 'a closed feature is left alone');
+  assert.equal(late.flags[0]!.text, 'title never: commit abcdef0 was published 20m ago and is not fetched; its spec has never been fetched');
+  assert.match(late.flags[1]!.text, /its spec was last fetched 2h ago$/);
+  assert.equal(late.quiet, null);
+  const both = systemHealth({ sources: [{ source: 'github:a', open: 0, arrived: 0, sync: { last_ms: now - M, lag_ms: 0 } }], stalled: [] }, [], now, [fresh]);
+  assert.equal(both.quiet, 'All sources synced. 1 of 1 published spec fetched, last fetch 50m ago.');
+});
+
 test('aging points list each open item by stage, oldest first, with lines only for stages that have history', () => {
   const base = new Map<string, Baseline>([['ready', { p50: 1 * H, p85: 4 * H }]]);
   const items = [
@@ -290,7 +309,7 @@ test('a record touching one feature rebuilds at most that feature\'s light, and 
   for (let i = 0; i < 12; i++) send({ kind: 'feature_created', item: `feat-${i}`, title: `Feature ${i}`, owner: 'ana', source: 'github', repo: 'GetFelix/felix', items: 60, max_depth: 4 });
   let tracker: { kind: 'signed-out' } | { kind: 'signed-in'; person: string; reviewLimit: number } = { kind: 'signed-out' };
   const got: { features?: FeatureRow[] }[] = [];
-  const source = { featureCount: () => f.feature_count(), featuresJson: () => f.features_json(), featureJson: (id: string) => f.feature_json(id) };
+  const source = { featureCount: () => f.feature_count(), featuresJson: () => f.features_json(), featureJson: (id: string) => f.feature_json(id), featureGraphJson: (id: string) => f.feature_graph_json(id) };
   const read = featureReader(source, () => ({ view: 'home' as const, feature: null, tracker }), () => false, (r) => got.push(r));
   read();
   assert.equal(f.feature_builds(), 0, 'signed out, Home builds no light');

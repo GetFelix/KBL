@@ -341,8 +341,10 @@ impl<T: Transport> Gitlab<T> {
         let mut page = 1usize;
         // The first group read by page number because a full page held
         // nothing new (more issues share one time than a page holds). A shift
-        // there is caught by the rewind only if the listing is read to its
-        // end, so a listing the page cap cuts short revisits that group.
+        // there is caught by the rewind only if the issue that moved comes
+        // back, so that group is revisited when the page cap cuts the listing
+        // short, or when the listing holds one state and a closed issue just
+        // leaves it.
         let mut tie: Option<String> = None;
         let mut capped = true;
         for _ in 0..MAX_PAGES {
@@ -417,7 +419,7 @@ impl<T: Transport> Gitlab<T> {
                 }
             }
         }
-        if capped
+        if (capped || state != "all")
             && let Some(t) = tie
             && let Some(tie_ns) = utc_ns(&t)
             && rewind

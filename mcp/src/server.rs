@@ -129,7 +129,7 @@ struct WorkTriageArgs {
     item_type: Option<String>,
     /// The item's code area, one of the vocabulary's `areas`.
     area: Option<String>,
-    /// The item's expected size, one of the vocabulary's `sizes` (`S`, `M` or `L` when it lists none).
+    /// The item's expected size, one of the vocabulary's `sizes` (`S`, `M` or `L` when it lists none). S: one file or function. M: a few files in one crate. L: several crates, a format, concurrency, durability or a security boundary. A team adds `XL` (needs design, unknowns, or a split) to its vocabulary.
     size: Option<String>,
     /// What doing the work needs, from the vocabulary's `needs`, such as `azure` or `gpu`. Only agents that declare all of them are handed the work. An empty list clears what you set before.
     needs: Option<Vec<String>>,
@@ -760,7 +760,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Answer the triage item you hold: propose a tier for the item it triages and say why in one line. Name `duplicate_of` if it repeats another item, `depends_on` only for items that must be done first (the item stays Blocked until they are), `related` for items that merely belong together or should be scheduled alike (nothing is blocked), and `split` for the titles it should be cut into. If you cannot settle it, set `unclear` to `scope`, `repo` or `acceptance` and it goes to a person as a question. This is a proposal; a person accepts or edits it. Set `item_type`, `area`, `size` and `needs` (what an agent must be able to do, such as `azure` or `gpu`) from the vocabulary in the rules work_next or work_rules returned; a value outside it is refused. Complete the triage item after."
+        description = "Answer the triage item you hold: propose a tier for the item it triages and say why in one line. Name `duplicate_of` if it repeats another item, `depends_on` only for items that must be done first (the item stays Blocked until they are), `related` for items that merely belong together or should be scheduled alike (nothing is blocked), and `split` for the titles it should be cut into. If you cannot settle it, set `unclear` to `scope`, `repo` or `acceptance` and it goes to a person as a question. This is a proposal; a person accepts or edits it. Set `item_type`, `area`, `size` and `needs` (what an agent must be able to do, such as `azure` or `gpu`) from the vocabulary in the rules work_next or work_rules returned; a value outside it is refused. Always set `size`, and say in `why` what drove it. Sizing rubric: S is one file or one function, no new behaviour to design; M is a few files in one crate, a clear approach; L touches several crates or a wire or log format, concurrency or durability, or a security boundary; XL needs a design first, has real unknowns, or should be split (also set `split`). When unsure between two sizes pick the larger. Supervisors route work to a model by size. Complete the triage item after."
     )]
     async fn work_triage(
         &self,

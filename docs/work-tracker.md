@@ -50,7 +50,7 @@ operations as MCP tools in `kbl-mcp` for agents:
 | `work_ask` / `work_answer` | Asks a person a question, which parks the item in Needs you and, from format 14, frees the agent, with optional `options` and a `default`. Answers one, with `chosen` or free text, while holding a `question` item under it. See [Questions with choices](#questions-with-choices) |
 | `work_complete` / `work_release` | Finishes the item or hands it back, with the `usage` each model used (see [Cost and spend](#cost-and-spend)). `work_release` takes `why`: `failed` (the default), `waits_on_person` or `waits_on_outside`; see [Questions and waits free the agent](#questions-and-waits-free-the-agent) |
 | `decide`, `record_step`, `edit` | Record a decision, a command it ran, or a code change, on the item ([decision-replay.md](decision-replay.md#what-gets-recorded)). A fix's decision can carry a revert check |
-| `work_triage` | Answers the triage item the agent holds with a proposal for the item under triage: `tier` and `why`, an optional `duplicate_of`, `depends_on`, `related` and `split`, or `unclear`. Work the item needs from another repo is posted first, with `work_post`. See [Kinds of work](#kinds-of-work) |
+| `work_triage` | Answers the triage item the agent holds with a proposal for the item under triage: `tier` and `why`, a `size` (the tool's rubric: S one file, M a few files in one crate, L several crates, a format, concurrency, durability or a security boundary, XL needs design or a split; the sizes a team accepts are its vocabulary's, S, M and L by default), an optional `duplicate_of`, `depends_on`, `related` and `split`, or `unclear`. Work the item needs from another repo is posted first, with `work_post`. See [Kinds of work](#kinds-of-work) |
 | `work_finding`, `work_verdict` | Record a finding of the review the agent holds, and end a final review with a recommendation. See [Review as work](#review-as-work) |
 | `supervise_start`, `supervise_stop`, `supervise_status` | Run a pool of worker agents from launch profiles, top it up on a timer, and show it. Only with `KBL_SUPERVISE_CONFIG`; see [supervise](design/supervise.md) |
 
@@ -856,8 +856,15 @@ on the log.
   until the flag is cleared.
 - The dashboard has Flag for a person and Unflag in the item panel and the
   bulk bar, and palette commands for both. They send these routes with your
-  token and ask no confirm, since each takes the other back; a refusal such
-  as `no_change` shows with the tracker's reason.
+  token; a refusal such as `no_change` shows with the tracker's reason. They
+  ask no confirm, since each takes the other back, with one exception.
+- An item an agent released with `why: waits_on_person` or
+  `waits_on_outside` is flagged too. Its Needs you card shows the release's
+  reason, and unflagging it asks first unless a block still holds it, because
+  the next agent would claim it. After `waits_on_outside`, the card and the
+  panel offer Block until first: it sends `/v1/work/block` and then
+  `/v1/work/unflag`, so the item is never claimable in between. This needs a
+  log at format 16.
 - `flagged` is a record of [format 7](upgrades.md#formats). Until a person
   raises the log to 7, both calls are refused with `format`.
 

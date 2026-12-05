@@ -62,6 +62,9 @@ pub(crate) struct Activity {
     /// field, since the page keeps one for nearly every record of the log.
     by_item: BTreeMap<ItemId, Vec<Box<str>>>,
     hands: BTreeMap<ItemId, BTreeMap<u32, Hand>>,
+    /// The release that last parked each item as a wait, until a claim or a
+    /// person's flag change makes it old news.
+    waits: BTreeMap<ItemId, Value>,
 }
 
 fn text(c: &Content) -> Value {
@@ -98,6 +101,7 @@ impl Activity {
         };
         if refused.is_none() {
             self.note_handoff(offset, rec);
+            self.note_wait(rec);
         }
         let by = rec.by.as_str();
         let e = |kind: &str, attempt: Option<u32>, more: Value| {
@@ -234,6 +238,31 @@ impl Activity {
                 list.remove(0);
             }
         }
+    }
+
+    fn note_wait(&mut self, rec: &WorkLogged) {
+        match &rec.record {
+            WorkRecord::Released {
+                item,
+                reason,
+                why: Some(why),
+                ..
+            } if why.waits() => {
+                self.waits
+                    .insert(item.clone(), json!({ "why": why, "reason": reason }));
+            }
+            WorkRecord::Claimed { item, .. }
+            | WorkRecord::Flagged { item, .. }
+            | WorkRecord::Reopened { item } => {
+                self.waits.remove(item);
+            }
+            _ => {}
+        }
+    }
+
+    /// The waiting release behind `item`, as `{why, reason}`.
+    pub(crate) fn wait(&self, item: &ItemId) -> Option<&Value> {
+        self.waits.get(item)
     }
 
     /// Folds an accepted record into the attempt's handoff. A refused record never gets here.

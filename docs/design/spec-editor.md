@@ -587,31 +587,38 @@ either.
    token for a moment. If GitHub's PKCE support for the App's user flow allows a browser-side exchange, the browser can
    seal the token itself. *Recommendation:* build with the tracker exchange and the threat-model line above, and switch
    to PKCE in the browser if the App supports it when step 5 starts.
+   Decided: take the recommendation.
 2. **One App or two.** (Decided: one App, as recommended. The option of a second App stays documented.) Raising Contents to write on the same App changes what a leaked App key could do, even though
    ingest narrows its installation tokens. *Recommendation:* one App for 0.5.0, with a documented option for an org to
    register a second, separate "KBL editor" App that only the user flow uses, named per source.
 3. **Lossless YAML edits.** Minimal text edits cover most OpenAPI files, but anchors, merge keys and flow style fall
    back to Text mode. *Recommendation:* accept that, show the reason, and count in metrics how often it happens.
    Decide on a full lossless library only if the number is high.
+   Decided: take the recommendation.
 4. **Where CI puts the call graph.** Options: an orphan branch (`kbl-index`, needs only Contents read for ingest),
    a release asset, or an Actions artifact (needs the `actions` permission). *Recommendation:* the orphan branch, with
    a pruning rule of the newest 20 commits.
+   Decided: take the recommendation.
 5. **Drafts across tabs and devices.** `sessionStorage` loses a draft when the tab closes. *Recommendation:* keep it for
    0.5.0 and offer "Save as pull request" as the durable step. A server-side draft would put doc text in KBL's cache for
    long, which this design avoids.
+   Decided: take the recommendation.
 6. **Where comments on a doc live.** Review comments belong on the pull request. *Recommendation:* the editor links to
    the pull request and shows its state, and builds no comment system.
+   Decided: take the recommendation.
 7. **Component docs.** A `component` is Markdown with no derived content, so its rels are all by hand. *Recommendation:*
    keep it that way. A front-matter convention can come later if people ask.
+   Decided: take the recommendation.
 8. **Format number.** (Decided: 31.) 31 assumes v0.4.0 raises none. *Recommendation:* take the next free number when step 3 starts,
    and put it in the upgrades table in the same change.
 9. **Size of `code_analysis_read`.** `code_analysis_read` holds up to 100 edges and 100 overlaps in one record.
    *Recommendation:* step 11 checks the worst case against the log's record limit and lowers the caps if it does not
    fit.
+   Decided: take the recommendation.
 
 ## Implementation issues
 
-To be filed after this page is reviewed, in build order. Each updates [threat-model.md](../threat-model.md) and the
+Filed in build order as [#581](https://github.com/GetFelix/KBL/issues/581) to [#592](https://github.com/GetFelix/KBL/issues/592), steps 1 to 12. Each updates [threat-model.md](../threat-model.md) and the
 docs it touches, ships by itself, and says what it proves. S is under 300 changed lines, M up to 800, L more. All
 assume feature spaces (v0.4.0) is released. Step 1 needs no new format.
 

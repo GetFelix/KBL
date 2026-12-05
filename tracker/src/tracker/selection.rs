@@ -31,6 +31,75 @@ pub(crate) struct Filter {
     /// What the caller can do now. Work whose needs are not all in it is never
     /// handed out; with none declared, only work that needs nothing is.
     pub(crate) capabilities: Vec<String>,
+    /// A supervised worker's fit row, so the worker is handed only what its
+    /// row picked it for.
+    pub(crate) fit: Option<FitHold>,
+}
+
+/// A fit row's match on an item: every field listed must match, a list
+/// matches any of its values. Text compares without regard to case.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RowMatch {
+    pub(crate) tiers: Option<Vec<u8>>,
+    pub(crate) kinds: Option<Vec<String>>,
+    pub(crate) types: Option<Vec<String>>,
+    pub(crate) areas: Option<Vec<String>>,
+    pub(crate) sizes: Option<Vec<String>>,
+    /// Matches an item that needs any of these.
+    pub(crate) needs: Option<Vec<String>>,
+    /// The claim's try number: 1 for the first, 2 after a failed one.
+    pub(crate) attempts: Option<Vec<u32>>,
+}
+
+/// The items one worker may take: those its own row matches (all, for the
+/// default profile) and no earlier row does, as the supervisor's first-match
+/// fit would route them.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FitHold {
+    pub(crate) row: Option<RowMatch>,
+    #[serde(default)]
+    pub(crate) not: Vec<RowMatch>,
+}
+
+impl RowMatch {
+    fn matches(&self, core: &Core, it: &Item) -> bool {
+        let root = core.state.items.get(&it.root);
+        fn class(t: Option<&kbl_core::work_fold::Tag>) -> Option<&str> {
+            t.map(|t| t.value.as_str())
+        }
+        let one = |want: &Option<Vec<String>>, got: Option<&str>| {
+            want.as_ref()
+                .is_none_or(|w| got.is_some_and(|g| w.iter().any(|v| v.eq_ignore_ascii_case(g))))
+        };
+        let kind = serde_json::to_value(it.work).ok();
+        let tier = it.tier.unwrap_or(DEFAULT_TIER).min(TIERS - 1);
+        self.tiers.as_ref().is_none_or(|t| t.contains(&tier))
+            && one(&self.kinds, kind.as_ref().and_then(Value::as_str))
+            && one(
+                &self.types,
+                class(root.and_then(|r| r.class.item_type.as_ref())),
+            )
+            && one(&self.areas, class(root.and_then(|r| r.class.area.as_ref())))
+            && one(&self.sizes, class(root.and_then(|r| r.class.size.as_ref())))
+            && self.needs.as_ref().is_none_or(|w| {
+                let have = core.state.needs_of(&it.id);
+                w.iter()
+                    .any(|v| have.iter().any(|n| n.eq_ignore_ascii_case(v)))
+            })
+            && self
+                .attempts
+                .as_ref()
+                .is_none_or(|a| a.contains(&it.next_try()))
+    }
+}
+
+impl FitHold {
+    fn allows(&self, core: &Core, it: &Item) -> bool {
+        self.row.as_ref().is_none_or(|r| r.matches(core, it))
+            && !self.not.iter().any(|r| r.matches(core, it))
+    }
 }
 
 /// The narrowing on a root's upstream milestone and labels and its
@@ -129,6 +198,13 @@ impl Filter {
             && self.repo.is_none()
             && self.exclude_roots.is_empty()
             && self.facets.is_empty()
+            && self.fit.is_none()
+    }
+
+    /// Holds the caller to a fit row, as a supervised worker is.
+    pub(crate) fn with_fit(mut self, fit: Option<FitHold>) -> Self {
+        self.fit = fit;
+        self
     }
 
     /// Reads the wire form, naming the first value that means nothing.
@@ -165,6 +241,7 @@ impl Filter {
             exclude_roots: exclude_roots.to_vec(),
             facets: Facets::default(),
             capabilities: Vec::new(),
+            fit: None,
         })
     }
 
@@ -176,6 +253,7 @@ impl Filter {
                     .contains(&it.tier.unwrap_or(DEFAULT_TIER).min(TIERS - 1)))
             && !self.exclude_roots.contains(&it.root)
             && core.state.can_take(&it.id, &self.capabilities)
+            && self.fit.as_ref().is_none_or(|f| f.allows(core, it))
             && (self.facets.is_empty()
                 || core
                     .state
@@ -382,6 +460,7 @@ impl<B: Broker> Tracker<B> {
                     "area": root.and_then(|r| r.class.area.as_ref()).map(|t| &t.value),
                     "size": root.and_then(|r| r.class.size.as_ref()).map(|t| &t.value),
                     "needs": core.state.needs_of(&id),
+                    "attempt": it.next_try(),
                 }))
             })
             .collect();

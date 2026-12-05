@@ -37,17 +37,22 @@ import {
   type TrackerPage,
   REASONS,
 } from '../features.ts';
+import { ago } from '../card.ts';
 import { stageLabel } from '../stages.ts';
 import { toAddress, type ViewState } from '../state.ts';
 import { decisionPanel, publishDialog, reasonDialog, type Done, type Send } from './feature-dialogs.ts';
 import { createDialog, editDialog, type EditKind } from './feature-form-dialogs.ts';
 import { createNotice, formControls, knownPeople, publishControl, rightAfter, rightBackoff, rightNeedsRead, type CreateRight, type RightState, type SourceChoices } from '../feature-forms.ts';
 import { byFocus, fill, h } from './dom.ts';
+import { graphView } from './graph-view.ts';
+import { NO_GRAPH, type GraphView } from '../feature-graph.ts';
 
 export interface FeatureHandlers {
   /** Opens a feature's page (a plain click) or, with null, the list. */
   openFeature(id: string | null): void;
   openItem(id: string): void;
+  /** Changes the open feature's tab, or the graph's form, filters or selection. */
+  setGraph(change: Partial<GraphView>): void;
   signIn(): void;
   send: Send;
   /** The tracker's read of one feature: what the signed-in person may do, and the built items. A string is why it failed. */
@@ -372,13 +377,35 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
   const note = h('p', { class: 'muted small', role: 'status' });
   const msg = h('div', { class: 'feature-msg' });
   const body = h('div', { class: 'feature-body', hidden: true });
-  page.append(msg, body);
-  body.append(
-    head, note,
+  const tabs = h('nav', { class: 'feature-tabs', 'aria-label': 'Feature sections' });
+  const overview = h('div', { class: 'feature-overview' },
     h('div', { class: 'feature-columns' },
       h('div', { class: 'feature-col' }, lightBox, work, spec),
       h('div', { class: 'feature-col' }, decisions, proposals, proposeForm, thread, threadList, commentForm)),
     foot);
+  const graph = graphView({
+    set: (change) => on.setGraph(change),
+    itemHref: (id) => (latest?.featurePage ? itemHref(latest.featurePage, id) : '?'),
+    openItem: (id) => on.openItem(id),
+    say,
+  });
+  page.append(msg, body);
+  body.append(head, note, tabs, overview, graph.el);
+  let tabsKey = '';
+  /** The feature's tabs as links, so each has an address of its own; a plain click switches in place. */
+  function renderTabs(s: ViewState, f: FeaturePage) {
+    const key = `${f.id}|${f.items.length}|${JSON.stringify(s.graph)}`;
+    if (key === tabsKey) return;
+    tabsKey = key;
+    // Each link carries the whole current state, so a copied or opened link shows the same filters and selection.
+    const tab = (which: GraphView['tab'], label: string, extra = '') =>
+      go(toAddress(location.search, { view: 'features', feature: f.id, open: null, query: '', filters: {}, layout: 'list', graph: which === 'graph' ? { ...s.graph, tab: 'graph' } : NO_GRAPH }) || '?',
+        () => { on.setGraph({ tab: which }); if (which === 'graph') queueMicrotask(() => graph.focus()); },
+        { class: 'feature-tab', 'data-focus': `tab:${which}`, ...(s.graph.tab === which ? { 'aria-current': 'page' } : {}) }, label, extra);
+    const had = tabs.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
+    fill(tabs, tab('overview', 'Overview'), tab('graph', 'Dependency graph', f.items.length ? ` (${f.items.length})` : ''));
+    if (had) byFocus(tabs, had)?.focus({ preventScroll: true });
+  }
 
   const itemHref = (f: FeaturePage, item: string) => toAddress(location.search, { view: 'features', feature: f.id, open: item, query: '', filters: {}, layout: 'list' }) || '?';
 
@@ -487,7 +514,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
         ? h('ol', { class: 'commits', reversed: true }, ...[...f.published].reverse().map((p) =>
             h('li', {}, h('code', {}, shortCommit(p.commit)), ` published by ${p.by}, `,
               p.covers?.length ? `covers ${p.covers.map((n) => `D${n}`).join(', ')}` : 'covers no decision',
-              p.digest ? ' · copy stored' : '')))
+              p.digest ? (p.fetched_ms ? ` · copy fetched ${ago(p.fetched_ms, Date.now())}` : ' · copy stored') : ' · no copy fetched yet')))
         : null,
     );
 
@@ -641,6 +668,10 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     msgKey = '';
     msg.hidden = true;
     body.hidden = false;
+    overview.hidden = s.graph.tab === 'graph';
+    renderTabs(s, f);
+    graph.render(s);
+    if (overview.hidden) return;
     const key = `${s.tracker.kind === 'signed-in' ? s.tracker.person : ''}|${tracker?.checking}|${tracker?.problem}|${JSON.stringify(tracker?.data?.viewer ?? null)}`;
     if (f === lastPage && key === lastCtx) return;
     lastPage = f;
@@ -682,7 +713,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
   const move = (step: number) => {
     const s = latest;
     if (!s) return;
-    const stops = Array.from(el.querySelectorAll<HTMLElement>(s.feature ? '.thread-entry' : '.feature-row'));
+    const stops = Array.from(el.querySelectorAll<HTMLElement>(s.feature ? (s.graph.tab === 'graph' ? '.gnode, .graph-row a' : '.thread-entry') : '.feature-row'));
     if (!stops.length) return;
     const at = stops.findIndex((x) => x === document.activeElement || x.contains(document.activeElement));
     const next = at < 0 ? (step > 0 ? 0 : stops.length - 1) : Math.max(0, Math.min(stops.length - 1, at + step));
@@ -692,7 +723,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
 
   const isOpen = () => panel.isOpen() || publish.isOpen() || reason.isOpen() || created.isOpen() || edit.isOpen();
 
-  return { el, render, trigger, move, isOpen, /** After opening a feature the focus is on its name; back on the list it returns to the row it left. */
+  return { el, render, trigger, move, isOpen, toggleGraphMode: () => graph.toggleMode(), /** After opening a feature the focus is on its name; back on the list it returns to the row it left. */
     focus: () => {
       if (latest?.feature) return page.querySelector<HTMLElement>('.feature-name')?.focus();
       (list.querySelector<HTMLElement>(`.feature-row[data-feature="${CSS.escape(lastFeature ?? '')}"]`) ?? list.querySelector<HTMLElement>('.feature-row'))?.focus();

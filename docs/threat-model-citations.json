@@ -582,9 +582,12 @@
   "r.stop_pending = true;"
  ],
  "mcp/src/supervise.rs#top_up": [
-  ".min(ready.len().saturating_sub(idle))",
+  ".min(ready.len())",
   ".min(LAUNCHES_PER_ROUND);",
   "Err(Launch::Cap) => break,"
+ ],
+ "mcp/src/supervise/config.rs#Config::hold": [
+  "let not: Vec<Value> = self.fit[..end].iter().map(FitRow::spec).collect();"
  ],
  "mcp/src/supervise/config.rs#check_env_name": [
   "if v.to_ascii_uppercase().starts_with(\"KBL_\") {"

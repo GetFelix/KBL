@@ -32,6 +32,7 @@ use crate::work::{
 
 mod decide;
 mod feature;
+mod graph;
 mod human_wait;
 mod snapshots;
 mod trust;
@@ -51,6 +52,7 @@ pub use feature::{
     Feature, FeatureClosure, FeatureLight, Light, ProposalState, Ruling, RulingProposal,
     SpecCommit, SpecLink, Stale, ThreadNote, WriteBack, WriteBackState,
 };
+pub use graph::{FeatureGraph, GraphEdge};
 pub use human_wait::{HumanWaitStats, KindStats, QueueEntry, WaitKind};
 pub use trust::{MIN_SAMPLE, TrustStats};
 pub use waiting_since::WaitingSince;
@@ -374,6 +376,16 @@ impl Item {
             self.open_path().map_or(1, |p| p.attempt)
         } else {
             self.paths.last().map_or(1, |p| p.attempt + 1)
+        }
+    }
+
+    /// The try the next claim is: 1 for a first claim or a redo, one more than
+    /// the open attempt's claims for a retry after a release, lapse or give-up.
+    pub fn next_try(&self) -> u32 {
+        let retry = self.pending_fork.is_none() && !self.paths.is_empty();
+        match self.open_path() {
+            Some(p) if retry => p.tries.saturating_add(1),
+            _ => 1,
         }
     }
 
