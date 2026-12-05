@@ -112,6 +112,60 @@ command = [
 
 Copilot CLI's commit trailer and its switch to turn it off are not verified here; check its docs and a test commit.
 
+## A default fit table
+
+Without `[[fit]]` rows every worker runs the default profile's model. This table spends the strongest model on work
+that needs it and a small one on trivial work. Rows are tried in order and the first match wins, and a worker keeps to
+the row that launched it ([Fit](design/supervise.md#fit-built)). It assumes the `claude` profile above, the team
+vocabulary lists `XL` as a size, and triage sizes items with the rubric in `work_triage`.
+
+| Work | Model |
+|---|---|
+| Size XL, or tier 0 fix, split and review | opus |
+| A second or later try of any item | opus |
+| Size L | sonnet |
+| Size S docs | haiku |
+| Everything else: S and M work, triage, augment, unsized items | sonnet (the default profile's model) |
+
+```toml
+default_profile = "claude"
+
+[[fit]]
+sizes = ["XL"]
+profile = "claude"
+model = "opus"
+
+[[fit]]
+tiers = [0]
+kinds = ["fix", "split", "review"]
+profile = "claude"
+model = "opus"
+
+[[fit]]
+attempts = [2, 3, 4]
+profile = "claude"
+model = "opus"
+
+[[fit]]
+sizes = ["L"]
+profile = "claude"
+model = "sonnet"
+
+[[fit]]
+types = ["docs"]
+sizes = ["S"]
+profile = "claude"
+model = "haiku"
+```
+
+Sonnet is both the strong and the mid model here. A team with another model between them adds a row for `L` with it.
+Items triage did not size (imported with triage skipped, or older than the sizes) match no row that lists `sizes`, so
+they fall through to the kind, tier and attempt rows and then to the default.
+
+Two trade-offs. A worker held to a row idles when no item of its row is ready while others wait, so keep the rows few
+and broad. If a vendor's process start is cheap and you want each item routed on its own, set `one_item = true` on the
+profile: the worker takes one item and ends, and the top-up fits the next launch fresh.
+
 ## The fake profile
 
 Tests and CI use a scripted MCP client instead of a vendor. It reads the worker's JSON config, starts the `kbl-mcp`

@@ -275,6 +275,136 @@ async fn the_fit_table_picks_each_launch_and_the_call_overrides_it() {
 }
 
 #[tokio::test]
+async fn a_fitted_worker_is_held_to_its_row_and_status_names_the_row() {
+    let dir = scratch();
+    let fake = Fake::default();
+    fake.0.lock().unwrap().ready = vec![
+        json!({ "item": "a", "work": "fix", "tier": 2, "size": "XL" }),
+        json!({ "item": "b", "work": "fix", "tier": 2, "size": "S" }),
+    ];
+    let fit = "[[fit]]\nsizes = [\"XL\"]\nprofile = \"fake\"\nmodel = \"opus\"\n";
+    let sup = setup(&dir, fit, "0", "5", &fake);
+    sup.start(2, json!({}), None, None).await.unwrap();
+    let status = sup.status().await.unwrap();
+    let fits: Vec<&Value> = status["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| &w["fit"])
+        .collect();
+    assert_eq!(fits, ["1", "default"]);
+    let pool = sup.0.pool.lock().await;
+    assert_eq!(
+        pool.workers["sup-w1"].filter["fit_hold"],
+        json!({ "row": { "sizes": ["XL"] }, "not": [] })
+    );
+    assert_eq!(
+        pool.workers["sup-w2"].filter["fit_hold"],
+        json!({ "row": null, "not": [{ "sizes": ["XL"] }] })
+    );
+    drop(pool);
+    // A pool that names its profile is not held to a row.
+    sup.stop(None, true).await.unwrap();
+    sup.start(1, json!({}), Some("fake".into()), None)
+        .await
+        .unwrap();
+    let pool = sup.0.pool.lock().await;
+    assert!(pool.workers["sup-w3"].filter.get("fit_hold").is_none());
+    assert_eq!(pool.workers["sup-w3"].fit, "pool");
+}
+
+#[tokio::test]
+async fn an_idle_worker_waits_for_an_item_of_its_own_row_not_just_any() {
+    let dir = scratch();
+    let fake = Fake::default();
+    fake.0.lock().unwrap().ready = vec![json!({ "item": "a", "work": "fix", "size": "XL" })];
+    let fit = "[[fit]]\nsizes = [\"XL\"]\nprofile = \"fake\"\nmodel = \"opus\"\n";
+    let sup = setup(&dir, fit, "0", "30", &fake);
+    sup.start(3, json!({}), None, None).await.unwrap();
+    // The XL worker waits for the XL item; a second XL item gets its own worker.
+    fake.0.lock().unwrap().ready = vec![
+        json!({ "item": "a", "work": "fix", "size": "XL" }),
+        json!({ "item": "b", "work": "fix", "size": "S" }),
+    ];
+    sup.round().await;
+    let s = fake.0.lock().unwrap();
+    assert_eq!(s.started.len(), 2);
+    assert_eq!(s.started[1]["model"], "small");
+}
+
+#[tokio::test]
+async fn idle_workers_held_to_a_row_with_no_work_make_room_for_another_rows_item() {
+    let dir = scratch();
+    let fake = Fake::default();
+    fake.0.lock().unwrap().ready = (0..3)
+        .map(|i| json!({ "item": format!("x{i}"), "work": "fix", "size": "XL" }))
+        .collect();
+    let fit = "[[fit]]\nsizes = [\"XL\"]\nprofile = \"fake\"\nmodel = \"opus\"\n";
+    let sup = setup(&dir, fit, "0", "30", &fake);
+    sup.start(3, json!({}), None, None).await.unwrap();
+    assert_eq!(fake.0.lock().unwrap().started.len(), 3);
+    // The XL items are done and an S item arrives: all three workers are
+    // held to the XL row and idle.
+    fake.0.lock().unwrap().ready = vec![json!({ "item": "s1", "work": "fix", "size": "S" })];
+    {
+        let mut pool = sup.0.pool.lock().await;
+        for r in pool.workers.values_mut() {
+            r.started = Instant::now() - Duration::from_secs(60);
+        }
+    }
+    sup.round().await;
+    let s = fake.0.lock().unwrap();
+    assert_eq!(s.started.len(), 4, "a worker is started for the S item");
+    assert_eq!(s.started[3]["model"], "small");
+    assert_eq!(s.stopped.len(), 1, "one idle XL worker made room");
+}
+
+#[tokio::test]
+async fn a_one_item_worker_that_finished_between_rounds_is_stopped() {
+    let dir = scratch();
+    let fake = Fake::default();
+    fake.0.lock().unwrap().ready = ready(1);
+    let sup = setup(&dir, "one_item = true\n", "0", "30", &fake);
+    sup.start(1, json!({}), None, None).await.unwrap();
+    // It took and finished its item and reported done; no round saw a hold.
+    fake.0.lock().unwrap().finished.push("sup-w1".into());
+    sup.round().await;
+    assert!(
+        fake.0
+            .lock()
+            .unwrap()
+            .stopped
+            .contains(&"sup-w1".to_owned())
+    );
+    assert!(!sup.0.pool.lock().await.workers.contains_key("sup-w1"));
+}
+
+#[tokio::test]
+async fn a_one_item_worker_is_stopped_once_it_lets_go_of_its_item() {
+    let dir = scratch();
+    let fake = Fake::default();
+    fake.0.lock().unwrap().ready = ready(1);
+    let sup = setup(&dir, "one_item = true\n", "0", "30", &fake);
+    sup.start(1, json!({}), None, None).await.unwrap();
+    assert_eq!(
+        sup.0.pool.lock().await.workers["sup-w1"].filter["one_item"],
+        true
+    );
+    fake.0
+        .lock()
+        .unwrap()
+        .holds
+        .insert("sup-w1".into(), json!({ "item": "i0" }));
+    sup.round().await;
+    assert!(fake.0.lock().unwrap().stopped.is_empty(), "still working");
+    fake.0.lock().unwrap().holds.remove("sup-w1");
+    sup.round().await;
+    assert_eq!(fake.0.lock().unwrap().stopped, ["sup-w1"]);
+    let status = sup.status().await.unwrap();
+    assert_eq!(status["finished"][0]["ended_by"], "one_item");
+}
+
+#[tokio::test]
 async fn the_top_up_starts_no_more_workers_than_ready_items_or_the_cap() {
     let dir = scratch();
     let fake = Fake::default();

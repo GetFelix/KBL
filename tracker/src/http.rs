@@ -40,7 +40,7 @@ use crate::org::OrgUnavailable;
 use crate::teams::{Team, Teams};
 use crate::tracker::ExpectedPrice;
 use crate::tracker::NewWorker;
-use crate::tracker::selection::{Facets, Filter};
+use crate::tracker::selection::{Facets, Filter, FitHold};
 use crate::tracker::{
     Decide, Error, NewFinding, Post, Prereq, Reply, Tracker, TriageAnswer, Which,
 };
@@ -648,6 +648,9 @@ struct FilterBody {
     /// What the caller can do now; work that needs more is not handed out.
     #[serde(default)]
     capabilities: Vec<String>,
+    /// The fit row a supervised worker is held to.
+    #[serde(default)]
+    fit_hold: Option<FitHold>,
     #[serde(flatten)]
     facets: Facets,
 }
@@ -662,6 +665,7 @@ impl FilterBody {
         )?
         .with_facets(self.facets.clone())?
         .with_capabilities(self.capabilities.clone())
+        .map(|f| f.with_fit(self.fit_hold.clone()))
     }
 }
 

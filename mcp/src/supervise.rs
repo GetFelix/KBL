@@ -96,6 +96,13 @@ struct Running {
     profile: String,
     vendor: String,
     model: Option<String>,
+    /// How the fit chose this worker: the 1-based row, `default`, or `pool`
+    /// when the call named the profile.
+    fit: String,
+    /// The worker's filter, the pool's plus the hold on its fit row.
+    filter: Value,
+    /// It has held an item; a one-item profile's worker ends after it.
+    held_once: bool,
     started: Instant,
     child: Option<Child>,
     /// What ends the child's whole process tree.
@@ -318,6 +325,8 @@ impl<T: TrackerApi> Supervisor<T> {
                     "vendor": r.vendor,
                     "profile": r.profile,
                     "model": r.model,
+                    "fit": r.fit,
+                    "held_to": r.filter["fit_hold"],
                     "running_s": r.started.elapsed().as_secs(),
                     "holds": holds.get(name.as_str()).copied().unwrap_or(&Value::Null),
                     "stop_pending": r.stop_pending,
@@ -395,6 +404,45 @@ impl<T: TrackerApi> Supervisor<T> {
             self.note_end(pool, &name, code == Some(0), how, ran, min_run);
             self.stop_worker(pool, &name).await;
         }
+        // A one-item profile's worker ends once it let go of its item, so the
+        // next launch is fitted again.
+        let holds: BTreeMap<&str, &Value> = listed["workers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|w| Some((w["worker"].as_str()?, &w["holds"])))
+            .collect();
+        let spent: Vec<String> = pool
+            .workers
+            .iter_mut()
+            .filter(|(_, r)| r.kind == Kind::Command && !r.stop_pending)
+            .filter_map(|(name, r)| {
+                let held = holds.get(name.as_str()).is_some_and(|h| !h.is_null());
+                let one = self.0.config.profile(&r.profile).is_ok_and(|p| p.one_item);
+                r.held_once |= held;
+                // A worker that took and finished its item between rounds
+                // reported itself done to the tracker, so a round never saw
+                // the hold.
+                let reported = listed["workers"].as_array().is_some_and(|l| {
+                    l.iter().any(|w| {
+                        w["worker"].as_str() == Some(name.as_str()) && !w["stopped_ms"].is_null()
+                    })
+                });
+                (one && ((r.held_once && !held) || reported)).then(|| name.clone())
+            })
+            .collect();
+        for name in spent {
+            let ran = pool.workers[&name].started.elapsed();
+            self.note_end(
+                pool,
+                &name,
+                true,
+                json!({ "ended_by": "one_item" }),
+                ran,
+                min_run,
+            );
+            self.stop_worker(pool, &name).await;
+        }
         // A hook worker has no process to watch: the tracker shows it ended,
         // by its own `worker_finished` or because someone stopped it.
         let hosted: Vec<(String, bool)> = pool
@@ -443,6 +491,7 @@ impl<T: TrackerApi> Supervisor<T> {
             "worker": name,
             "profile": r.profile,
             "model": r.model,
+            "fit": r.fit,
             "ran_s": ran.as_secs(),
         });
         if let (Some(into), Some(from)) = (outcome.as_object_mut(), how.as_object()) {
@@ -472,18 +521,40 @@ impl<T: TrackerApi> Supervisor<T> {
         if !pool.armed || pool.paused.is_some() {
             return Ok(Vec::new());
         }
+        let peeked = self.peek(&pool.filter).await?;
+        let mut ready = peeked["next"].as_array().cloned().unwrap_or_default();
+        // An idle worker is held to its fit row, so it waits for the first
+        // ready item of that row, not for just any.
+        let mut surplus = Vec::new();
+        for (name, label, age) in self.idle(pool).await? {
+            let at = ready
+                .iter()
+                .position(|i| self.fit_label(pool, &Fields::of_peeked(i)) == label);
+            match at {
+                Some(at) => {
+                    ready.remove(at);
+                }
+                // Its row has nothing ready. Past a round it is not about to
+                // get an item, so it may be recycled for another row's.
+                None if age >= self.0.config.top_up_every() => surplus.push(name),
+                None => {}
+            }
+        }
+        // A full pool of workers idle on rows with no work would starve the
+        // rows that have some.
+        let free = pool.target.saturating_sub(live(pool));
+        for name in surplus.into_iter().take(ready.len().saturating_sub(free)) {
+            self.stop_worker(pool, &name).await;
+        }
         let live = live(pool);
         if live >= pool.target {
             return Ok(Vec::new());
         }
-        let peeked = self.peek(&pool.filter).await?;
-        let ready = peeked["next"].as_array().cloned().unwrap_or_default();
-        let idle = self.idle(pool).await?;
         let room = (pool.target - live)
-            .min(ready.len().saturating_sub(idle))
+            .min(ready.len())
             .min(LAUNCHES_PER_ROUND);
         let mut started = Vec::new();
-        for item in ready.iter().skip(idle).take(room) {
+        for item in ready.iter().take(room) {
             match self.launch(pool, &Fields::of_peeked(item)).await {
                 Ok(name) => started.push(name),
                 Err(Launch::Cap) => break,
@@ -503,8 +574,20 @@ impl<T: TrackerApi> Supervisor<T> {
         Ok(started)
     }
 
-    /// Live workers that hold nothing yet: each is about to take a ready item.
-    async fn idle(&self, pool: &Pool) -> Result<usize> {
+    /// How the fit would label a launch for `item`, as `Running::fit` does.
+    fn fit_label(&self, pool: &Pool, item: &Fields) -> String {
+        if pool.profile.is_some() {
+            return "pool".into();
+        }
+        match self.0.config.fit(Some(item)) {
+            Some(p) => p.row.map_or("default".into(), |n| n.to_string()),
+            None => String::new(),
+        }
+    }
+
+    /// The fit of each live worker that holds nothing yet: each is about to
+    /// take a ready item.
+    async fn idle(&self, pool: &Pool) -> Result<Vec<(String, String, Duration)>> {
         let listed = self.0.api.get("/v1/work/workers").await.map_err(text)?;
         let holding: BTreeSet<&str> = listed["workers"]
             .as_array()
@@ -520,7 +603,8 @@ impl<T: TrackerApi> Supervisor<T> {
             .filter(|(n, r)| {
                 r.kind == Kind::Command && !r.stop_pending && !holding.contains(n.as_str())
             })
-            .count())
+            .map(|(n, r)| (n.clone(), r.fit.clone(), r.started.elapsed()))
+            .collect())
     }
 
     async fn peek(&self, filter: &Value) -> Result<Value> {
@@ -533,10 +617,21 @@ impl<T: TrackerApi> Supervisor<T> {
 
     async fn launch(&self, pool: &mut Pool, item: &Fields) -> Result<String, Launch> {
         let cfg = &self.0.config;
-        let (profile_name, fit_model) = match &pool.profile {
-            Some(p) => (p.clone(), None),
+        let mut filter = pool.filter.clone();
+        let (profile_name, fit_model, fit) = match &pool.profile {
+            Some(p) => (p.clone(), None, "pool".to_owned()),
             None => match cfg.fit(Some(item)) {
-                Some((p, m)) => (p.to_owned(), m.map(str::to_owned)),
+                Some(pick) => {
+                    // The worker keeps to the items this row picked it for.
+                    if let (Some(hold), Some(into)) = (cfg.hold(pick.row), filter.as_object_mut()) {
+                        into.insert("fit_hold".into(), hold);
+                    }
+                    (
+                        pick.profile.to_owned(),
+                        pick.model.map(str::to_owned),
+                        pick.row.map_or("default".to_owned(), |n| n.to_string()),
+                    )
+                }
                 None => {
                     return Err(Launch::Failed(
                         "no fit row matches and there is no default_profile".into(),
@@ -545,6 +640,9 @@ impl<T: TrackerApi> Supervisor<T> {
             },
         };
         let profile = cfg.profile(&profile_name).map_err(fail)?;
+        if let (true, Some(into)) = (profile.one_item, filter.as_object_mut()) {
+            into.insert("one_item".into(), json!(true));
+        }
         let model = pool
             .model
             .clone()
@@ -577,6 +675,9 @@ impl<T: TrackerApi> Supervisor<T> {
             profile: profile_name,
             vendor: profile.vendor.clone(),
             model,
+            fit,
+            filter: filter.clone(),
+            held_once: false,
             started: Instant::now(),
             child: None,
             tree: None,
@@ -587,11 +688,11 @@ impl<T: TrackerApi> Supervisor<T> {
         let went = match profile.kind {
             Kind::Command => {
                 let token = reply["token"].as_str().unwrap_or_default();
-                self.spawn(profile, &worker, token, &pool.filter, &mut running)
+                self.spawn(profile, &worker, token, &filter, &mut running)
             }
             Kind::Hook => {
                 let code = reply["code"].as_str().unwrap_or_default();
-                self.call_hook(profile, &worker, code, &running, &pool.filter)
+                self.call_hook(profile, &worker, code, &running, &filter)
                     .await
             }
         };
