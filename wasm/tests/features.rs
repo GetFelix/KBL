@@ -162,3 +162,41 @@ fn a_record_rebuilds_only_the_features_it_touches() {
     folder.features_json();
     assert_eq!(folder.feature_builds(), 4);
 }
+
+#[test]
+fn a_row_names_the_people_holding_unfinished_work_under_it() {
+    let mut folder = Folder::new();
+    let mut at = 0.0;
+    let mut send = |folder: &mut Folder, line: &str| {
+        assert!(folder.apply(at, line.as_bytes()), "{line}");
+        at += 1.0;
+    };
+    let holders = |folder: &Folder| -> Vec<String> {
+        let rows: Vec<Value> = serde_json::from_str(&folder.features_json()).unwrap();
+        serde_json::from_value(rows[0]["holders"].clone()).unwrap()
+    };
+    send(
+        &mut folder,
+        r#"{"v":30,"at_ms":1000,"by":"ana","actor":"person","kind":"format_raised","to":30}"#,
+    );
+    send(
+        &mut folder,
+        r#"{"v":30,"at_ms":1010,"by":"ana","actor":"person","kind":"feature_created","item":"f1","title":"T","owner":"ana","source":"github","repo":"GetFelix/felix","items":60,"max_depth":4}"#,
+    );
+    send(
+        &mut folder,
+        r#"{"at_ms":1020,"by":"ana","actor":"person","kind":"proposed","item":"c1","parent":"f1","key":"a","work":"test","title":"a"}"#,
+    );
+    assert!(holders(&folder).is_empty());
+    let give = |folder: &mut Folder, at: f64, to: &str| {
+        let line = format!(
+            r#"{{"v":30,"at_ms":2000,"by":"ana","actor":"person","kind":"reassigned","item":"c1","to":{to}}}"#
+        );
+        assert!(folder.apply(at, line.as_bytes()), "{line}");
+    };
+    give(&mut folder, 10.0, r#"{"person":"lee"}"#);
+    assert_eq!(holders(&folder), ["lee"]);
+    // An agent assignee is no person.
+    give(&mut folder, 11.0, r#"{"agent":"w1"}"#);
+    assert!(holders(&folder).is_empty());
+}

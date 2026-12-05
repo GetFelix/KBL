@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kbl_core::names::ItemId;
-use kbl_core::work::{WorkLogged, WorkRecord};
+use kbl_core::work::{Assignee, WorkLogged, WorkRecord};
 use kbl_core::work_fold::{Feature, Item, State};
 use serde_json::{Value, json};
 
@@ -71,9 +71,22 @@ pub(crate) fn touched(state: &State, item: &ItemId) -> BTreeSet<ItemId> {
     out
 }
 
+/// The people holding unfinished work under the feature: the assignees of its
+/// not-done items. Home uses it to find the features that need the signed-in person.
+fn holders(state: &State, not_done: &[ItemId]) -> Vec<String> {
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    for n in not_done {
+        if let Some(Assignee::Person(p)) = state.items.get(n).and_then(|i| i.assignee.as_ref()) {
+            out.insert(p.as_str().to_owned());
+        }
+    }
+    out.into_iter().collect()
+}
+
 /// One feature's list row: what the list shows.
 pub(crate) fn row(state: &State, id: &ItemId, f: &Feature) -> String {
     let target = state.items.get(id).and_then(|i| i.target.as_ref());
+    let light = state.feature_light(id);
     let row = json!({
         "id": id,
         "title": title(state, id),
@@ -85,7 +98,8 @@ pub(crate) fn row(state: &State, id: &ItemId, f: &Feature) -> String {
         "version": f.version,
         "closed": f.closed.is_some(),
         "rulings": f.current().count(),
-        "light": state.feature_light(id),
+        "holders": holders(state, light.as_ref().map_or(&[], |l| l.not_done.as_slice())),
+        "light": light,
     });
     serde_json::to_string(&row).expect("plain data serializes")
 }

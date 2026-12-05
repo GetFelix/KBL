@@ -368,7 +368,7 @@ test('reading 10000 items and 30 features stays cheap, and a repeat read costs n
   assert.notEqual(f.feature_json('feat-0'), 'null');
 });
 
-test('a redraw on Home reads no feature, the Features view reads the rows, and a record rebuilds one light', async () => {
+test('a redraw on Home reads no feature for a signed-out viewer, the Features view reads the rows, and a record rebuilds one light', async () => {
   const { bigLog } = await import('../check/fixture.mjs');
   const { featureReader } = await import('../src/feature-read.ts');
   const f = new Folder();
@@ -380,7 +380,7 @@ test('a redraw on Home reads no feature, the Features view reads the rows, and a
   for (let i = 0; i < 30; i++) send({ kind: 'feature_created', item: `feat-${i}`, title: `Feature ${i}`, owner: 'ana', source: 'github', repo: 'GetFelix/felix', items: 60, max_depth: 4 });
   const calls = { rows: 0, page: 0 };
   const source = { featureCount: () => f.feature_count(), featuresJson: () => (calls.rows++, f.features_json()), featureJson: (id: string) => (calls.page++, f.feature_json(id)) };
-  let view: { view: 'home' | 'features'; feature: string | null } = { view: 'home', feature: null };
+  let view: { view: 'home' | 'features'; feature: string | null; tracker: { kind: 'signed-out' } } = { view: 'home', feature: null, tracker: { kind: 'signed-out' } };
   let palette = false;
   const got: { count: number; features?: unknown[]; page?: unknown }[] = [];
   const read = featureReader(source, () => view, () => palette, (r) => got.push(r));
@@ -392,14 +392,14 @@ test('a redraw on Home reads no feature, the Features view reads the rows, and a
   send({ kind: 'spec_linked', item: 'feat-1', repo: 'GetFelix/felix', path: 'docs/x.md' });
   read();
   assert.equal(f.feature_builds(), 0, 'a record on Home still builds nothing');
-  view = { view: 'features', feature: null };
+  view = { view: 'features', feature: null, tracker: { kind: 'signed-out' } };
   read();
   assert.equal(got.at(-1)?.features?.length, 30);
   assert.equal(f.feature_builds(), 30);
   send({ kind: 'spec_linked', item: 'feat-2', repo: 'GetFelix/felix', path: 'docs/x.md' });
   read();
   assert.equal(f.feature_builds(), 31, 'a record about one feature recomputes one light');
-  view = { view: 'home', feature: null };
+  view = { view: 'home', feature: null, tracker: { kind: 'signed-out' } };
   palette = true;
   read();
   assert.equal(got.at(-1)?.features?.length, 30, 'the palette lists the features');
