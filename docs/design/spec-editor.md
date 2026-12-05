@@ -34,6 +34,13 @@ Decided before this page was written, and the design works inside them:
 5. KBL never calls a model. Analysis (triage, flows, proposed links and dependencies) is claimable agent work, decided
    like rulings. Nothing ranks people.
 
+Decided on review of this page:
+
+- Flowcharts use the real Mermaid library, bundled with the dashboard (no CDN) and added through the CI lockfile
+  refresh, not an in-tree subset. Step 10 opens with a spike, and the fallback is rendering to SVG in CI.
+- Kept as written below: the doc and "Artifact" naming, disabled controls with a reason, links from the default branch
+  only, the App's Contents and Pull requests write permission with ingest's tokens narrowed to read, and format 31.
+
 Decided in this design, because the issues left them open:
 
 - Records and the API call a repo file a **doc**, and the dashboard says "Artifact". The payload store
@@ -327,7 +334,7 @@ and opens a PR, added in step 4 if none exists), pinned to exact versions as the
 | YAML and JSON with spans | A YAML parser that reports source positions, chosen in step 3 among the maintained Rust ones (such as `saphyr`), and a small in-tree JSON scanner with spans (serde_json has none) | Minimal text edits need spans. Both run in wasm and in ingest from one crate. Requirements: spans, no `unsafe` in our path, an alias-expansion cap we control |
 | Diff and merge | `similar` (Myers diff) in wasm, with a small in-tree three-way merge on top | Needed for the commit diff and for upstream conflicts. A merge on lines is about 200 lines of code, and not worth an npm package |
 | Graph layout | In-tree layered layout in `kbl-core` | A layered layout of at most 260 nodes is a few hundred lines, and being in the fold's crate makes it testable and measurable by the existing budget test. A JS layout library would be a new npm dependency, would run apart from the wasm, and the larger ones are far over this need |
-| Mermaid | An in-tree parser, layout and renderer for the `flowchart` and `sequenceDiagram` subset (see [Flowcharts](#flowcharts)) | Mermaid's own library is well over a megabyte of script, injects `style` attributes and builds SVG as HTML strings, and cannot be made to fit this CSP or to take our live overlay without forking it. The files remain valid Mermaid, so GitHub renders them too. Step 10 starts with a short spike on the Rust Mermaid renderers that exist and keeps the in-tree subset unless one passes the CSP, size and overlay tests |
+| Mermaid | The real Mermaid library, bundled with the dashboard and loaded lazily, only on flow views (see [Flowcharts](#flowcharts)) | Authors and GitHub already use it, so every valid file renders and no subset needs documenting. It is added through the CI lockfile PR like CodeMirror. Step 10 opens with a spike that measures the bundle, confirms the lazy chunk loads only on flow views, and renders a hostile corpus under the real CSP with `securityLevel: 'strict'` and labels as text. If the spike finds a blocker (an inline script or style it cannot avoid), the fallback is rendering the diagram to SVG in CI and showing that file |
 | SVG output | `createElementNS` with presentation classes from the stylesheet | No `style` attributes, so the CSP holds. Colour comes from the theme's custom properties, so both themes work |
 
 Net new browser dependencies are the CodeMirror packages. The rest is Rust, built into the wasm the dashboard already
@@ -409,7 +416,7 @@ Flows are Mermaid files in the repo, with kind `flow`.
 - **Authored two ways.** A person writes one in the editor, with Text mode and a live preview beside it. Or the analysis
   agent opens a pull request that adds or changes one, through the same path as any agent's pull request. Merging it is
   a person's act. After that, a person (or an accepted `doc` proposal) links the file.
-- **Supported subset.** `flowchart` and `graph` (nodes, edges, labels, subgraphs, directions) and `sequenceDiagram`
+- **Real Mermaid, lazily loaded.** Rendering uses the Mermaid library with `securityLevel: 'strict'`, so labels are text, `click` handlers and HTML labels are inert, and `%%{init}` is not honoured. The chunk loads only when a flow view or a flow preview opens. Its output is an SVG the page inserts after checking it has no `script`, `foreignObject`, `style` attribute or `on*` attribute. A diagram the library refuses shows as source with the error and "Open on GitHub".
   (participants, messages, notes, activations). Anything else, including `click` directives, `%%{init}` and HTML
   labels, is not run: the file shows as source with "This diagram uses features KBL does not draw. Open on GitHub."
   Labels are text, always.
@@ -419,9 +426,10 @@ Flows are Mermaid files in the repo, with kind `flow`.
   `changes`.
 - **Live overlay.** Each bound step takes the status of its items: in progress, blocked, done, as recorded, as a label
   and an icon as well as colour. The step links to its doc and to the items. A list form keeps the same data for screen
-  readers and for diagrams too large to read.
-- **Bounds.** A flow doc is parsed to at most 200 nodes and 400 edges, and a diagram past that is shown as source.
-  Layout reuses the graph layout and renders to SVG the same way.
+  readers and for diagrams too large to read. The overlay finds a step in the rendered SVG by its node id, so it works
+  for `flowchart` and `graph`. A `sequenceDiagram` renders without an overlay and its steps appear in the list form.
+- **Bounds.** A flow doc is at most 256 KiB and 200 nodes, and a diagram past that is shown as source and not rendered.
+  The `%% kbl` lines are read by the in-tree summary function, not by Mermaid.
 
 ## Analysis agent
 
@@ -533,7 +541,7 @@ without one. The analysis is here first.
 | `analysis_accepted` | `q` | Accept an old proposal that no longer holds | The fold re-checks every rule at accept (cycle, caps, items still under the feature) and refuses with the reason, writing nothing |
 | Markdown rendering | Any text in a doc | Script, a `javascript:` link, a tracking image, raw HTML, a link that looks like a button | Nodes, not HTML. Raw HTML is shown as text. Links allow `http`, `https`, `mailto` and repo-relative paths, open with `rel="noopener noreferrer"`, and show the host. Images are not fetched (CSP `img-src 'self' data:`), and the alt text and link show. Front matter is ignored. Node count is capped at 20,000 |
 | OpenAPI and JSON Schema parsing | Any file content | A parse bomb: deep nesting, a huge file, alias expansion, a `$ref` loop or a `$ref` to a URL | 256 KiB, depth 64, 50,000 nodes, alias expansion capped at 10 times the file, `$ref` only in-document or repo-relative among linked docs, 8 hops, never a network fetch. The parser runs in wasm in the page and in ingest |
-| Mermaid rendering | Any file content | `click` handlers, HTML in labels, `%%{init}` to set styles or scripts, an enormous diagram | Only the subset runs. Directives and HTML are not interpreted. Labels are text nodes. SVG gets no `style` attribute and no `on*` attribute. 200 nodes, 400 edges |
+| Mermaid rendering | Any file content | `click` handlers, HTML in labels, `%%{init}` to set styles or scripts, an enormous diagram | Mermaid runs with `securityLevel: 'strict'`, so directives and HTML labels are inert and labels are text. The output SVG is checked and refused if it holds `script`, `foreignObject`, a `style` attribute or an `on*` attribute. 200 nodes. The spike runs a hostile corpus under the real CSP, and the CI-rendered SVG is the fallback |
 | The editor's clipboard and drafts | A pasted file | Hidden characters (bidi controls) that change what a reviewer sees | The editor shows bidi and zero-width characters visibly. Drafts stay in `sessionStorage` of the tab, per person and doc |
 | `code_index_read`, the call-graph file | CI output, so anyone who can push to `kbl-index` or change the CI job | Forge links that order work, hide an overlap, or crash the page with a huge file | Same trust as the repo's code. Size, node, edge and symbol limits, schema validation, duplicates and dangling edges refused. The page reads a slice of at most 300 nodes, not the file. Derived code edges obey the doc edge rules, so a forged file costs a dismissal |
 | `code_analysis_read` | Ingest, if compromised | Order work | Ingest alone writes it. The edges are pairs of items under the feature, at most 100, with a reason in the slice. They are dismissable. The pure function lets anyone recompute |
@@ -568,7 +576,7 @@ either.
   and edits the person makes.
 - Merging a pull request, or publishing a spec commit, automatically.
 - Full OpenAPI or JSON Schema validation, code generation from docs, or a mock server.
-- Diagram types beyond `flowchart` and `sequenceDiagram`, and diagram editing by drag and drop.
+- Diagram editing by drag and drop, and a live overlay on diagram types other than flowcharts.
 - Call graphs for languages with no SCIP indexer, and a whole-program call graph view.
 - Real-time co-editing of one buffer. Two people edit two drafts and merge.
 - Estimates, velocity and anything that ranks people or agents.
@@ -579,7 +587,7 @@ either.
    token for a moment. If GitHub's PKCE support for the App's user flow allows a browser-side exchange, the browser can
    seal the token itself. *Recommendation:* build with the tracker exchange and the threat-model line above, and switch
    to PKCE in the browser if the App supports it when step 5 starts.
-2. **One App or two.** Raising Contents to write on the same App changes what a leaked App key could do, even though
+2. **One App or two.** (Decided: one App, as recommended. The option of a second App stays documented.) Raising Contents to write on the same App changes what a leaked App key could do, even though
    ingest narrows its installation tokens. *Recommendation:* one App for 0.5.0, with a documented option for an org to
    register a second, separate "KBL editor" App that only the user flow uses, named per source.
 3. **Lossless YAML edits.** Minimal text edits cover most OpenAPI files, but anchors, merge keys and flow style fall
@@ -595,7 +603,7 @@ either.
    the pull request and shows its state, and builds no comment system.
 7. **Component docs.** A `component` is Markdown with no derived content, so its rels are all by hand. *Recommendation:*
    keep it that way. A front-matter convention can come later if people ask.
-8. **Format number.** 31 assumes v0.4.0 raises none. *Recommendation:* take the next free number when step 3 starts,
+8. **Format number.** (Decided: 31.) 31 assumes v0.4.0 raises none. *Recommendation:* take the next free number when step 3 starts,
    and put it in the upgrades table in the same change.
 9. **Size of `code_analysis_read`.** `code_analysis_read` holds up to 100 edges and 100 overlaps in one record.
    *Recommendation:* step 11 checks the worst case against the log's record limit and lowers the caps if it does not
@@ -643,9 +651,10 @@ assume feature spaces (v0.4.0) is released. Step 1 needs no new format.
    `work_propose_link`, proposal caps, accept and reject with re-checks, confirmed edges as hard edges, and the
    proposals queue in the dashboard. Depends on: 3. M. Proves: a proposal binds nothing until accepted, a cycle is
    refused at accept as well as at proposal, and caps stop one agent from taking the queue.
-10. **Flowcharts.** The Mermaid subset parser, layout and SVG renderer, the `%% kbl` bindings in `doc_read`, the
-    preview in the editor, the live overlay and its list form, the unsupported-diagram fallback, and the Rust renderer
-    spike. Depends on: 4, 1. L. Proves: no CSP violation, a hostile diagram is text, and overlay status equals the
+10. **Flowcharts.** Opens with a spike: bundle size, lazy load on flow views only, and a hostile corpus under the real
+    CSP with strict security. Then the Mermaid library in a lazy chunk, the SVG check, the `%% kbl` bindings in
+    `doc_read`, the preview in the editor, the live overlay and its list form, and the fallback (SVG rendered in CI)
+    if the spike finds a blocker. Depends on: 4, 1. L. Proves: no CSP violation, a hostile diagram is text, and overlay status equals the
     items' recorded status.
 11. **Code index and call graph.** `kbl-tool code-index` (SCIP to `kbl-callgraph/1`) and the CI example, ingest's
     validated read, `code_index_read`, item code links and the symbol search, the slice, `code_analysis_read`, derived
