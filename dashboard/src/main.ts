@@ -38,13 +38,13 @@ import { pricesView } from './ui/prices-view.ts';
 import { sourcesView } from './ui/sources-view.ts';
 import { parsePlaces, type Place, type Stalled } from './sources.ts';
 import { viewDialog } from './ui/view-dialog.ts';
-import { assignDialog, confirmDialog, needsDialog, redoDialog, signInDialog, type ConfirmKind } from './ui/write-dialogs.ts';
+import { assignDialog, blockDialog, confirmDialog, needsDialog, redoDialog, signInDialog, type ConfirmKind } from './ui/write-dialogs.ts';
 import { forgetGateway, forgetPerson, loadGateway, loadPerson, saveGateway, savePerson } from './session.ts';
 import { plain } from './plain-text.ts';
 import { Tracker } from './tracker.ts';
 import { pickTeam, sourcesAccess } from './sources-access.ts';
 import { Keeper, loginUrl, offer, takeError, type Offer, type Signed } from './sign-in.ts';
-import { assigneePerson, assignTarget, canSetNeeds, needsOf, redoBlock, redoStale, CAN, canUndo, marksAfter, jobsFor, NO_WRITES, undoRequest, type Job, type WriteArgs, type WriteKind } from './writes.ts';
+import { assigneePerson, assignTarget, canSetNeeds, needsOf, redoBlock, redoStale, CAN, canUndo, marksAfter, jobsFor, NO_WRITES, undoRequest, type Job, type WriteArgs, type WriteKind, sendThen, unflagReturnsWait } from './writes.ts';
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const q = new URLSearchParams(location.search);
@@ -166,7 +166,7 @@ async function send(kind: WriteKind, jobs: Job[]) {
       else if (n.offset === null) o = { status: 'failed', reason: 'The note was written but the tracker did not say where, so the redo was not sent.' };
       else req = { path: req.path, body: { ...req.body, note: n.offset } };
     }
-    o ??= t ? await t.write(req) : { status: 'failed' as const, reason: 'Not signed in to the tracker.' };
+    o ??= t ? await sendThen((r) => t.write(r), req) : { status: 'failed' as const, reason: 'Not signed in to the tracker.' };
     if (o.status === 'ok') store.dispatch({ type: 'write', write: { ...w, status: 'ok' } });
     else {
       store.dispatch({ type: 'write', write: { ...w, status: o.status, reason: o.reason, why: o.status === 'refused' ? o.why : undefined, undo: undefined } });
@@ -273,6 +273,21 @@ const confirmKind = (kind: ConfirmKind, ids: string[]) => {
   if (s.tracker.kind !== 'signed-in') return signInBox.open();
   const list = s.items.filter((i) => ids.includes(i.id) && CAN[kind](i));
   if (list.length) confirm.open(kind, list);
+};
+
+// Unflagging an item an agent released as a wait hands it to the next agent, so that one asks first.
+const flagItems = (ids: string[], flagged: boolean) => {
+  const s = store.get();
+  const now = Date.now();
+  if (!flagged && s.items.some((i) => ids.includes(i.id) && CAN.unflag(i) && unflagReturnsWait(i, now))) return confirmKind('unflag', ids);
+  write(ids, { kind: flagged ? 'flag' : 'unflag' });
+};
+
+const blockItem = (id: string) => {
+  const s = store.get();
+  if (s.tracker.kind !== 'signed-in') return signInBox.open();
+  const item = s.items.find((i) => i.id === id);
+  if (item && CAN.block(item)) blockBox.open(item);
 };
 
 const assignItem = (id: string) => {
@@ -502,7 +517,7 @@ const run = (id: CommandId): void => {
       if (s.tracker.kind !== 'signed-in') return signInBox.open();
       const picked = targets();
       const ids = s.items.filter((i) => picked.includes(i.id) && CAN[id](i)).map((i) => i.id);
-      return ids.length ? write(ids, { kind: id }) : undefined;
+      return ids.length ? flagItems(ids, id === 'flag') : undefined;
     }
     case 'assign': {
       const ids = targets();
@@ -566,7 +581,9 @@ const ui = shell(
     acceptNow: (ids, tier) => write(ids, { kind: 'accept', tier }),
     advice: (item, proposal, depends_on, split) => write([item], { kind: 'advice', depends_on, split, proposal }),
     kind: (kind) => store.dispatch({ type: 'kind', kind }),
-    flag: (ids, flagged) => write(ids, { kind: flagged ? 'flag' : 'unflag' }),
+    flag: flagItems,
+    block: blockItem,
+    liftBlock: (item) => write([item], { kind: 'lift_block' }),
     unadmit: (item) => write([item], { kind: 'unadmit' }),
     take: (item) => write([item], { kind: 'take' }),
     assign: assignItem,
@@ -717,13 +734,14 @@ const views = viewDialog({
   },
 });
 const confirm = confirmDialog(write);
+const blockBox = blockDialog(write);
 const assignBox = assignDialog(write);
 const needsBox = needsDialog(write);
 const redoBox = redoDialog(write);
 const signInBox = signInDialog(signIn, () =>
   ssoOffer && ssoOffer.providers.length ? { providers: ssoOffer.providers.map((p) => ({ label: p.label, href: loginUrl(p.name, back()) })), paste: ssoOffer.allowTokenPaste } : null,
 );
-document.body.append(palette.el, help.el, spendBox.el, workersBox.el, metricsBox.el, pricesBox.el, sourcesBox.el, ...sourcesBox.extra, views.el, confirm.el, assignBox.el, needsBox.el, redoBox.el, signInBox.el);
+document.body.append(palette.el, help.el, spendBox.el, workersBox.el, metricsBox.el, pricesBox.el, sourcesBox.el, ...sourcesBox.extra, views.el, confirm.el, blockBox.el, assignBox.el, needsBox.el, redoBox.el, signInBox.el);
 
 // Browsers rate-limit replaceState, and typing a search would hit the limit: write the
 // address at most every 250 ms, always ending on the latest state.
@@ -772,7 +790,7 @@ paint(initial);
 let gAt = -Infinity;
 document.addEventListener('keydown', (e) => {
   // Open dialogs handle their own keys; the native <dialog> closes itself on Escape.
-  if (palette.isOpen() || help.isOpen() || spendBox.isOpen() || workersBox.isOpen() || metricsBox.isOpen() || pricesBox.isOpen() || sourcesBox.isOpen() || ui.features.isOpen() || views.isOpen() || confirm.isOpen() || assignBox.isOpen() || needsBox.isOpen() || redoBox.isOpen() || signInBox.isOpen() || e.defaultPrevented || e.isComposing) return;
+  if (palette.isOpen() || help.isOpen() || spendBox.isOpen() || workersBox.isOpen() || metricsBox.isOpen() || pricesBox.isOpen() || sourcesBox.isOpen() || ui.features.isOpen() || views.isOpen() || confirm.isOpen() || blockBox.isOpen() || assignBox.isOpen() || needsBox.isOpen() || redoBox.isOpen() || signInBox.isOpen() || e.defaultPrevented || e.isComposing) return;
   const t = e.target as HTMLElement;
   // G then F opens Features, as in Linear's two-key jumps. G still opens Group by on its own.
   const plainKey = !e.metaKey && !e.ctrlKey && !e.altKey && !(t instanceof HTMLInputElement) && !(t instanceof HTMLTextAreaElement) && !t.isContentEditable;

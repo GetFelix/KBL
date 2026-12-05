@@ -211,7 +211,9 @@ to the tracker. A person token in several teams needs `&team=<team>` in the addr
 | Set tier | Open work | `POST /v1/work/tier` | Yes, once the change is on the log and while the tier is still the one set: a new `tier_changed` back. A first tier on an item that had none cannot be undone, and the activity line says so |
 | Close | Open work | `POST /v1/work/close` (`dismissed` or `completed`) | No: open children are cancelled. Asks to confirm |
 | Flag for a person | Accepted, open work not already flagged | `POST /v1/work/flag` | Yes, by Unflag: nothing asks first. The item moves to Needs you with the reason "A person moved it here" and agents are not handed it |
-| Unflag | Flagged work | `POST /v1/work/unflag` | Yes, by Flag. It clears only the flag: an item that also waits on a question or a failed check stays in Needs you for that |
+| Unflag | Flagged work | `POST /v1/work/unflag` | Yes, by Flag, until an agent claims it. It clears only the flag: an item that also waits on a question or a failed check stays in Needs you for that. Asks to confirm when an agent released the item as a wait and no block holds it |
+| Block until | Flagged work an agent released to wait on something outside, on a log at format 16 | `POST /v1/work/block`, then `POST /v1/work/unflag` | Yes, by Lift block. Takes a resource name, a date or both, and a reason that starts as the release's |
+| Lift block | Open work with a block that still holds, on a log at format 16 | `POST /v1/work/lift-block` | Blocking again needs the API unless the item is released as a wait again: nothing asks first |
 | Answer | An open question | `POST /v1/work/questions/answer` | No: the answer starts the resumed work. Pick an option or write an answer, not both |
 
 Claiming is not offered: it is an agent's, and the fold refuses `claimed` from a person.
@@ -229,6 +231,8 @@ a failed check, no budget left). Each row opens a strip under it so the common a
 a question shows its text and numbered options (the agent's default is named), and a digit key sends that option while the
 row has focus, or type an answer and press Enter; a proposal shows triage's reasons, what it waits on and how it would
 split, with a tier field and Accept (`1`) and Reject (`2`, which asks first); a stuck item offers Unflag and Close.
+An item an agent released as a wait also shows the release's reason, and one waiting on something outside offers Block
+until first.
 The sidebar lists the kinds under Needs you with a count each, and picking one narrows the list. Accept from the list
 sends the tier shown with no confirm. On a log at format 17 a proposal also has Adjust advice (`3`): two fields, what
 it waits on (item ids) and the titles to split it into (one per line), saved with Enter or Cmd/Ctrl+Enter and closed
@@ -238,7 +242,7 @@ How long an item has waited is the log offset at which the fold saw it begin wai
 (`waiting_at` on the item row), so the order is the same after a reload. A log whose fold lacks it falls back to
 the offset the page saw when it first read the item. Flag and Unflag sit in the panel's actions and the bulk bar,
 and as palette commands (`Flag the selected items for a person`, `Unflag the selected items`) for the marked
-items, else the selected one. They have no confirm and no key, because each takes the other back. A refusal such as
+items, else the selected one. They have no key, and no confirm apart from unflagging a wait as above, because each takes the other back. A refusal such as
 `no_change` (it was already so) shows in the activity line with the tracker's words. Undo (`Cmd+Z` on a Mac, `Ctrl+Z` elsewhere) still
 covers tier changes only.
 

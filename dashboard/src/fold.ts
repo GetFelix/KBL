@@ -94,6 +94,8 @@ export interface ItemRow {
   class?: { item_type?: Tag; area?: Tag; size?: Tag; needs?: { values: string[]; by: Tag['by'] } } | null;
   /** What a person blocked it on, or null. A block with `until_ms` in the past no longer holds. */
   block?: { at_ms: number; by: string; until_ms?: number | null; resource?: string | null; reason: string } | null;
+  /** The release that parked the item as a wait, while it is still flagged for it, or null. */
+  wait?: { why: 'waits_on_person' | 'waits_on_outside'; reason?: string | null } | null;
   /** Who the item is assigned to, or absent. An agent assignee is not accepted yet. */
   assignee?: { person: string } | { agent: string } | null;
   /** How many redos the item's budget still allows. Absent from an older build's rows. */

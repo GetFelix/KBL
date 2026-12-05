@@ -191,7 +191,8 @@ impl Folder {
     /// `triage` is the stage of a root's triage child, or null.
     /// `block` is what a person blocked it on (`until_ms`, `resource`, `reason`, `at_ms`),
     /// or null; one with an `until_ms` in the past no longer holds, which the page checks
-    /// against its own clock. `assignee` is who works it (`{"person": k}`), or null; `held_attempt` is
+    /// against its own clock. `wait` is `{why, reason}` of the release that parked a
+    /// flagged item as a wait (`waits_on_person` or `waits_on_outside`), or null. `assignee` is who works it (`{"person": k}`), or null; `held_attempt` is
     /// the attempt an agent holds, or null; `holder` and `active_ms` name that
     /// agent and when it last wrote; `holder_alive_ms` is when its supervisor last recorded the
     /// holder's process as running, or null (no heartbeat, or the holder is not a live worker). `redos_left` is how many redos the item's budget still
@@ -290,6 +291,11 @@ impl Folder {
             // Set apart: one more field in the macro above overflows its recursion limit.
             row["pr_review"] = json!(pr.filter(|p| p.phase == PrPhase::Open).map(|p| p.review));
             row["pr_waits"] = json!(self.state.pr_waits(&i.id));
+            row["wait"] = json!(
+                self.activity
+                    .wait(&i.id)
+                    .filter(|_| i.flagged && i.hold.is_none())
+            );
             row["holds_up"] = json!(held);
             row["root_blocker"] = json!(held > 0 && self.state.blockers(&i.id).is_empty());
             row["stage_since_ms"] = json!(stage.and_then(|st| self.metrics.since(&i.id, st)));

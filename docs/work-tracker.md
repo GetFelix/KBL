@@ -856,8 +856,15 @@ on the log.
   until the flag is cleared.
 - The dashboard has Flag for a person and Unflag in the item panel and the
   bulk bar, and palette commands for both. They send these routes with your
-  token and ask no confirm, since each takes the other back; a refusal such
-  as `no_change` shows with the tracker's reason.
+  token; a refusal such as `no_change` shows with the tracker's reason. They
+  ask no confirm, since each takes the other back, with one exception.
+- An item an agent released with `why: waits_on_person` or
+  `waits_on_outside` is flagged too. Its Needs you card shows the release's
+  reason, and unflagging it asks first unless a block still holds it, because
+  the next agent would claim it. After `waits_on_outside`, the card and the
+  panel offer Block until first: it sends `/v1/work/block` and then
+  `/v1/work/unflag`, so the item is never claimable in between. This needs a
+  log at format 16.
 - `flagged` is a record of [format 7](upgrades.md#formats). Until a person
   raises the log to 7, both calls are refused with `format`.
 
