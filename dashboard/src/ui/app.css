@@ -787,3 +787,25 @@ textarea.field { padding: var(--space-2); min-height: 4rem; resize: vertical; }
 .docs-forms { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: var(--space-4); margin-top: var(--space-5); }
 .docs-form { border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-3); }
 .docs-form .field { display: grid; gap: var(--space-1); margin-bottom: var(--space-2); }
+
+/* The artifact editor. */
+.doc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-1); }
+.editor-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.editor-head h3 { margin: 0; overflow-wrap: anywhere; }
+.editor-head h3:focus { outline: 2px solid var(--focus); outline-offset: 2px; }
+.editor-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-2) 0; }
+.editor-bar .button[aria-pressed='true'] { background: var(--accent-soft); border-color: var(--accent-ink); font-weight: var(--weight-bold); }
+.editor-tab { display: inline-flex; align-items: center; gap: var(--space-1); min-height: var(--target-min); font-size: var(--text-sm); }
+.editor-label { display: block; font-weight: var(--weight-bold); margin: var(--space-2) 0 var(--space-1); }
+.editor-text { width: 100%; box-sizing: border-box; min-height: 22rem; padding: var(--space-2); font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.5; tab-size: 2; background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-radius: var(--radius-md); resize: vertical; white-space: pre; overflow: auto; }
+.editor-text[readonly] { background: var(--bg); }
+.editor-preview { min-height: 22rem; max-height: 40rem; overflow: auto; padding: var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--panel); }
+.editor-preview:focus-visible, .editor-text:focus-visible, .editor-problems:focus-visible, .md-code:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.editor-problems { margin-top: var(--space-3); }
+.editor-problems h4 { margin: 0 0 var(--space-1); }
+.editor-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
+.md .md-code { overflow: auto; padding: var(--space-2); background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius-sm); font-family: var(--font-mono); font-size: var(--text-sm); }
+.md blockquote { margin: var(--space-2) 0; padding-left: var(--space-3); border-left: 3px solid var(--line-strong); }
+.md a { color: var(--accent-ink); text-decoration: underline; }
+.md p, .md li { overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .doc-editor * { transition: none; animation: none; } }

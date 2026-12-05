@@ -680,3 +680,23 @@ assume feature spaces (v0.4.0) is released. Step 1 needs no new format.
     bomb, a hostile Markdown and Mermaid file, a forged call graph, a cycle through derived edges, against the dev
     stack), the upgrades table row, `work-tracker.md`, the dashboard UX page and the docs-site status rows. Depends
     on: 1 to 11. M. Proves: the milestone's claims hold end to end and every doc claim has code behind it.
+
+### What step 4 built
+
+Where step 4 differs from the text above, the code is the source:
+
+- The text editor is a native `textarea`, not CodeMirror. npmjs is not reachable from the build machines, and the
+  design's own bar (no new dependency without the lockfile PR) cannot be met in this step. A textarea gives one undo
+  history, input methods and a text selection for free, and passes the same CSP with no spike needed. A rich editor
+  can replace it behind the same buffer later.
+- Markdown preview is a bounded parser in `dashboard/src/doc-markdown.ts` that returns a typed node list, with the
+  rules of the Markdown row in [Threats](#threats). It is not `pulldown-cmark` in wasm, because the step adds no
+  Rust dependency to the wasm build. It keeps the property that matters: no HTML string exists.
+- No route returns a doc's text, so the editor cannot open the repo's version. The buffer starts from a draft kept in
+  the tab or a file the person picks, and the header names the commit it is based on. Reading the text at that commit
+  belongs with step 5, which has the person's repo grant.
+- Text and Preview only. Form mode and the three-way merge come with steps 5 to 7. Save is shown, disabled, with its
+  reason. Mod+F is the browser's own find. Tab moves focus unless the person ticks "Tab indents" (the narrower of the
+  two readings of the design).
+- Read only for anyone who is not a triager or above, and for a closed feature, with the reason shown.
+

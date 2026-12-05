@@ -545,6 +545,15 @@ const run = (id: CommandId): void => {
       return undoLast();
     case 'signIn':
       return signInBox.open();
+    case 'docSave':
+    case 'docMode':
+    case 'docProblem':
+    case 'docProblems':
+    case 'docDiscard':
+    case 'docLink':
+    case 'docLeave':
+      ui.features.editorCommand(id);
+      return;
   }
 };
 
@@ -617,6 +626,7 @@ const palette = paletteView(
   store.get,
   { run, openItem, filter: (facet, value) => store.dispatch({ type: 'filter', facet, value }), group: (group) => store.dispatch({ type: 'group', group }), openView: (search) => store.dispatch({ type: 'openView', search }), openFeature },
   mac,
+  () => ui.features.editorOpen(),
 );
 const help = helpView(mac);
 // Set once the fold exists; Spend does nothing before then.
