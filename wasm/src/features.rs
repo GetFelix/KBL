@@ -4,9 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use kbl_core::graph::{self, Layout};
 use kbl_core::names::ItemId;
 use kbl_core::work::{Assignee, WorkLogged, WorkRecord};
-use kbl_core::work_fold::{Feature, Item, State};
+use kbl_core::work_fold::{Feature, FeatureGraph, GraphEdge, Item, Stage, State};
 use serde_json::{Value, json};
 
 /// The text of each thread entry the fold took, by its offset. The state keeps
@@ -215,4 +216,98 @@ pub(crate) fn page(
         "items": under(state, id),
     });
     Some(serde_json::to_string(&page).expect("plain data serializes"))
+}
+
+/// Most edges one graph carries. Past it the rest are counted and the list form
+/// still names every wait.
+const MAX_GRAPH_EDGES: usize = 2000;
+
+/// The dependency graph of feature `id` as the dashboard draws it, or None for an
+/// id that is no feature. `layout` arranges its nodes and links, and the caller
+/// keeps the result while they stay the same: status never moves a node.
+pub(crate) fn graph(
+    state: &State,
+    id: &ItemId,
+    layout: impl FnOnce(&FeatureGraph) -> Layout,
+) -> Option<String> {
+    let g = state.feature_graph(id)?;
+    let placed = layout(&g);
+    let open: BTreeSet<ItemId> = g
+        .nodes
+        .iter()
+        .filter(|n| state.items.get(*n).is_some_and(|i| i.closed.is_none()))
+        .cloned()
+        .collect();
+    let held: Vec<(ItemId, ItemId)> = g
+        .edges
+        .iter()
+        .filter(|e| e.held)
+        .map(|e| (e.prerequisite.clone(), e.dependent.clone()))
+        .collect();
+    let ready: BTreeSet<ItemId> = open
+        .iter()
+        .filter(|n| state.stage(n) == Some(Stage::Ready))
+        .cloned()
+        .collect();
+    let read = graph::read(&open, &held, &ready);
+    let on_path: BTreeSet<&ItemId> = read.critical.iter().collect();
+
+    let nodes: Vec<Value> = g
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            let i = state.items.get(n)?;
+            let cell = placed.cells.get(n)?;
+            let waits: Vec<&ItemId> = g
+                .edges
+                .iter()
+                .filter(|e| e.held && e.dependent == *n)
+                .map(|e| &e.prerequisite)
+                .collect();
+            Some(json!({
+                "id": n,
+                "title": i.title,
+                "stage": state.stage(n),
+                "stale": state.is_stale(i),
+                "holder": i.hold.as_ref().map(|h| &h.by),
+                "needs": state.needs_you(n),
+                "col": cell.col,
+                "row": cell.row,
+                "holds": read.holds.get(n).copied().unwrap_or(0),
+                "critical": on_path.contains(n),
+                "chain": read.chains.get(n),
+                "waits": waits,
+                "outside": g.outside.get(n),
+            }))
+        })
+        .collect();
+    // Held links are the ones that matter, so they are the last to be left out.
+    let mut edges: Vec<&GraphEdge> = g.edges.iter().collect();
+    edges.sort_by_key(|e| !e.held);
+    let omitted = edges.len().saturating_sub(MAX_GRAPH_EDGES);
+    edges.truncate(MAX_GRAPH_EDGES);
+    let edges: Vec<Value> = edges
+        .iter()
+        .map(|e| {
+            json!({
+                "from": e.prerequisite,
+                "to": e.dependent,
+                "kind": "hard",
+                "held": e.held,
+                "release": e.release,
+            })
+        })
+        .collect();
+    let out = json!({
+        "id": id,
+        "columns": placed.columns,
+        "rows": placed.rows,
+        "cyclic": placed.cyclic,
+        "critical": read.critical,
+        "ready": read.ready,
+        "nodes": nodes,
+        "edges": edges,
+        "edges_omitted": omitted,
+    });
+    Some(serde_json::to_string(&out).expect("plain data serializes"))
 }

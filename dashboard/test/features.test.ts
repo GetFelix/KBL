@@ -379,7 +379,7 @@ test('a redraw on Home reads no feature for a signed-out viewer, the Features vi
   send({ kind: 'format_raised', to: 30, by: 'gabriel' });
   for (let i = 0; i < 30; i++) send({ kind: 'feature_created', item: `feat-${i}`, title: `Feature ${i}`, owner: 'ana', source: 'github', repo: 'GetFelix/felix', items: 60, max_depth: 4 });
   const calls = { rows: 0, page: 0 };
-  const source = { featureCount: () => f.feature_count(), featuresJson: () => (calls.rows++, f.features_json()), featureJson: (id: string) => (calls.page++, f.feature_json(id)) };
+  const source = { featureCount: () => f.feature_count(), featuresJson: () => (calls.rows++, f.features_json()), featureJson: (id: string) => (calls.page++, f.feature_json(id)), featureGraphJson: (id: string) => f.feature_graph_json(id) };
   let view: { view: 'home' | 'features'; feature: string | null; tracker: { kind: 'signed-out' } } = { view: 'home', feature: null, tracker: { kind: 'signed-out' } };
   let palette = false;
   const got: { count: number; features?: unknown[]; page?: unknown }[] = [];

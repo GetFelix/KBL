@@ -309,7 +309,7 @@ test('a record touching one feature rebuilds at most that feature\'s light, and 
   for (let i = 0; i < 12; i++) send({ kind: 'feature_created', item: `feat-${i}`, title: `Feature ${i}`, owner: 'ana', source: 'github', repo: 'GetFelix/felix', items: 60, max_depth: 4 });
   let tracker: { kind: 'signed-out' } | { kind: 'signed-in'; person: string; reviewLimit: number } = { kind: 'signed-out' };
   const got: { features?: FeatureRow[] }[] = [];
-  const source = { featureCount: () => f.feature_count(), featuresJson: () => f.features_json(), featureJson: (id: string) => f.feature_json(id) };
+  const source = { featureCount: () => f.feature_count(), featuresJson: () => f.features_json(), featureJson: (id: string) => f.feature_json(id), featureGraphJson: (id: string) => f.feature_graph_json(id) };
   const read = featureReader(source, () => ({ view: 'home' as const, feature: null, tracker }), () => false, (r) => got.push(r));
   read();
   assert.equal(f.feature_builds(), 0, 'signed out, Home builds no light');

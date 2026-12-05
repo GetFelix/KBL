@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch, serve } from '../../scripts/lib/browser.mjs';
 import { FOLD_BUDGET_MS, ITEMS, PAINT_BUDGET_MS } from './budget.mjs';
-import { bigLog, featureLog, fixtureLog, homeOverflowLog } from './fixture.mjs';
+import { bigLog, featureLog, fixtureLog, graphLog, homeOverflowLog } from './fixture.mjs';
 
 const shots = process.argv[2];
 if (shots) mkdirSync(shots, { recursive: true });
@@ -1611,6 +1611,49 @@ try {
       check(Math.abs(hc.c - fc.c) <= 3 && Math.abs(ha.c - fa.c) <= 3, `${tag}: Features and Home share the same column centre (${fc.c} vs ${hc.c})`);
     }
       }
+  }
+
+  // The dependency graph tab: the layered drawing under the real CSP, its list form, the keys and both themes.
+  {
+    for (const theme of ['dark', 'light']) {
+      const tag = `${theme} dependency graph`;
+      await open(`${connected}&view=features&feature=ft-1&tab=graph`, { log: graphLog(), theme, width: 1280, height: 900 });
+      await page.waitFor(live);
+      await page.waitFor(`document.querySelectorAll('.gnode').length === 6`);
+      check(await page.eval(`document.querySelector('.feature-tab[aria-current=page]').textContent.startsWith('Dependency graph') && document.querySelector('.feature-overview').hidden`), `${tag}: the Dependency graph tab is current and the overview is hidden`);
+      check(await page.eval(`!document.querySelector('.graph-canvas [style]') && document.querySelectorAll('.graph-canvas .edge').length === 4`), `${tag}: four links, drawn with no style attribute`);
+      check(await page.eval(`[...document.querySelectorAll('.gnode.critical')].map((n) => n.dataset.node).sort().join() === 'gt1,gt2,gt3'`), `${tag}: the critical path is outlined`);
+      const x = await page.eval(`Object.fromEntries([...document.querySelectorAll('.gnode')].map((n) => [n.dataset.node, n.getAttribute('transform')]))`);
+      check(parseFloat(x.gt1.split('(')[1]) < parseFloat(x.gt2.split('(')[1]) && parseFloat(x.gt2.split('(')[1]) < parseFloat(x.gt3.split('(')[1]), `${tag}: what can start is on the left`);
+      check(await page.eval(`document.querySelector('.gnode[data-node=gt1] .gline1').textContent.includes('holds 4') && document.querySelector('.gnode[data-node=gt3]').getAttribute('aria-label').includes('waits for gt2')`), `${tag}: a node says what it holds and what it waits for`);
+      // Focus is the selection: the chain behind gt3 is highlighted and the address keeps it.
+      await page.eval(`document.querySelector('.gnode[data-node=gt3]').focus(); true`);
+      await page.waitFor(`document.querySelectorAll('.gnode.in-chain').length === 3 && location.search.includes('node=gt3')`);
+      check(await page.eval(`document.querySelectorAll('.gnode.dim').length === 3 && /waits for gt2/.test(document.querySelector('.graph-detail').textContent)`), `${tag}: focusing an item highlights the chain behind it and says what holds it`);
+      await press(page, 'ArrowLeft');
+      check(await page.eval(`document.activeElement.dataset.node === 'gt2'`), `${tag}: the left arrow moves back along a link`);
+      const wide = await page.eval(`Number(document.querySelector('.graph-canvas').getAttribute('width'))`);
+      await press(page, '+');
+      check(await page.eval(`Number(document.querySelector('.graph-canvas').getAttribute('width')) > ${wide}`), `${tag}: plus zooms in`);
+      await press(page, '0');
+      check(await page.eval(`Number(document.querySelector('.graph-canvas').getAttribute('width')) === ${wide}`), `${tag}: zero resets the zoom`);
+      await press(page, 'Enter');
+      await page.waitFor(`location.search.includes('item=gt2')`);
+      check(await page.eval(`new URLSearchParams(location.search).get('item') === 'gt2'`), `${tag}: Enter opens the focused item`);
+      await press(page, 'Escape');
+      await axe(`dependency graph ${theme}`);
+      await shoot(`feature-graph-${theme}`);
+      // The list form: the same items, Ready first, each blocked row saying what it waits for.
+      await page.eval(`document.querySelector('[data-focus="mode:list"]').click(); true`);
+      await page.waitFor(`document.querySelectorAll('.graph-row').length === 6 && location.search.includes('gview=list')`);
+      check(await page.eval(`[...document.querySelectorAll('.graph-group h3')].map((h) => h.firstChild.textContent).join() === 'Ready,Blocked'`), `${tag}: the list has Ready and Blocked groups`);
+      check(await page.eval(`document.querySelector('.graph-row[data-item=gt3]').textContent.includes('waits for gt2')`), `${tag}: a blocked row says what it waits for`);
+      check(await page.eval(`document.querySelector('.graph-group ul').firstElementChild.dataset.item === 'gt1'`), `${tag}: Ready starts with the critical path`);
+      await axe(`dependency graph list ${theme}`);
+      await page.eval(`(() => { const s = document.querySelector('.graph-bar select'); s.value = 'ready'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      await page.waitFor(`document.querySelectorAll('.graph-row').length === 2 && location.search.includes('status=ready')`);
+      check(await page.eval(`[...document.querySelectorAll('.graph-row')].every((r) => r.classList.contains('s-ready'))`), `${tag}: the status filter keeps what matches and is in the address`);
+    }
   }
 
   // Feature spaces: the list, a feature page signed out and as two people, the commit panel and its refusals,

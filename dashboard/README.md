@@ -283,7 +283,7 @@ in the status line.
 | `O` | Go to Home |
 | `G` then `F` | Go to Features |
 | `D` | On a feature page: commit a decision |
-| `V` | Switch list and board |
+| `V` | Switch list and board; on a feature's dependency graph, the graph and its list |
 | `C` | Show child work as cards, or nested under its root; on a feature page, write a comment |
 | `F` | Go to the filters |
 | `G` | Go to Group by |
@@ -352,6 +352,24 @@ has one entry per filter value and per saved view.
   people loses bidi override characters and control characters before it is shown. A record that changes a
   feature's owner or closes it makes the page ask the tracker again, so the buttons follow another person's
   change. A role change lives in the org log, which the page does not follow, so it shows on the next read.
+- **Dependency graph.** A feature page has two tabs, Overview and Dependency graph (`tab=graph` in the address,
+  also `gview=list`, `status=`, `blocked=1`, `critical=1` and `node=<item>`). It draws the items under the feature as
+  columns left to right: an item's column is the length of the longest chain of items it waits for, so what can start
+  is on the left. An arrow runs from the item that must finish first to the one that waits. A heavy outline marks the
+  critical path (the longest chain of unfinished items that each wait for the one before), "holds N" says how many
+  unfinished items an item keeps from starting, and a dashed arrow is a wait already satisfied. Each item shows its
+  status as a glyph and a word (Ready, Held, Blocked, Done, Stale, Failed and the rest), never by colour alone. Focus
+  or click an item to highlight the chain of unfinished items that must finish before it; Enter opens it. Tab visits
+  the items left to right, the arrow keys move along a link or down a column, `+`, `-` and `0` zoom, and the Fit
+  button fits the drawing to the box. The same data is a list grouped Ready (in the order to start them: critical
+  path first, then what holds the most back), Blocked, Held, Done and Other, each blocked row saying what it waits
+  for; the Graph and List buttons, or `V`, switch between them, and a screen reader can use the list from the first
+  control. Filters: status, blocked only and critical path only. Over 80 items the finished ones fold into one cell
+  per run with a count, and Enter on it shows them again. The layout, critical path, chains and ready order are
+  computed in `kbl-core` (`core/src/graph.rs`) and read through `feature_graph_json`, so the tests and
+  `check/budget.mjs` (200 items and 1000 links under 50 ms) run the code the page runs. A status change restyles
+  nodes and lays nothing out again. Only today's `depends_on` links exist: derived and proposed links, the document
+  layer and the code layer come with later steps of the [spec editor](../docs/design/spec-editor.md).
 - **Phones.** Below 720 px the sidebar is a drawer behind the Menu button. While it is open the page behind it
   is inert under a backdrop and `Tab` stays inside it; `Esc`, the backdrop or a choice closes it.
 
@@ -368,6 +386,7 @@ has one entry per filter value and per saved view.
 - `src/home.ts`: what Home shows (flow segments, the top of the queue, what's next, the team's waits, the agents
   now, root blockers, red mains and the system strip, the aging points, the cumulative flow and the feature lights), pure and tested in `test/home.test.ts`. `src/ui/home-view.ts` draws it.
   `src/seen.ts`: the last-seen mark and the "Since you were last here" diff, tested in `test/seen.test.ts`.
+- `src/feature-graph.ts`: the dependency graph's statuses, filters, fold of finished work, list form and address; `src/ui/graph-view.ts` draws it. Pure part tested in `test/feature-graph.test.ts`.
 - `src/keys.ts`, `src/palette.ts`, `src/list.ts`: the shortcut registry, palette ranking and stage grouping.
   All pure, tested in `test/`.
 - `src/ui/`: the views (shell, Home, filter bar, list, board, panel, palette, shortcuts, saved-view dialog, status line), `tokens.css` for colour, space and

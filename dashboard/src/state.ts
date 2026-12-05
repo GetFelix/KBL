@@ -13,6 +13,7 @@ import type { Activities } from './activity.ts';
 import type { Handoffs } from './handoff.ts';
 import type { InboxKind, Waiting } from './inbox.ts';
 import type { FeaturePage, FeatureRow } from './features.ts';
+import { decodeGraph, encodeGraph, NO_GRAPH, type FeatureGraph, type GraphView } from './feature-graph.ts';
 import type { Stories } from './story.ts';
 import { putWrite, type Write, type Writes } from './writes.ts';
 
@@ -99,6 +100,10 @@ export interface ViewState {
   features?: FeatureRow[];
   /** The open feature as the log holds it; null when the log has no such feature. */
   featurePage?: FeaturePage | null;
+  /** Which tab of the open feature, and the graph's form, filters and selection. Part of the address. */
+  graph: GraphView;
+  /** The open feature's dependency graph, read while its graph tab is open. */
+  featureGraph?: FeatureGraph | null;
   theme: 'light' | 'dark';
   layout: Layout;
   filters: Filters;
@@ -139,7 +144,9 @@ export type Action =
   | { type: 'items'; head?: number; items: ItemRow[]; blocked: BlockedRow[]; overlaps: Overlaps; stories?: Stories; handoffs?: Handoffs; reviewLoad?: ReviewLoad; mains?: MainRow[]; stageTimes?: StageTime[]; flow?: CumulativeFlow; waitOnPerson?: WaitOnPerson; workers?: WorkerRow[]; sources?: Sources; questions?: ReadonlyMap<number, string>; waiting?: ReadonlyMap<string, Waiting>; activity?: Activities }
   | { type: 'kind'; kind: InboxKind | null }
   /** The features read from the fold: how many, and the rows and the open page when they were read. */
-  | { type: 'features'; count: number; features?: FeatureRow[]; page?: FeaturePage | null }
+  | { type: 'features'; count: number; features?: FeatureRow[]; page?: FeaturePage | null; graph?: FeatureGraph | null }
+  /** Changes the open feature's tab, or the graph's form, filters or selection. */
+  | { type: 'graph'; graph: Partial<GraphView> }
   /** Opens a feature's page in the Features view, or the list with null. */
   | { type: 'feature'; id: string | null }
   /** What happened on the open item, read when it opens or the log moves. */
@@ -213,10 +220,12 @@ export function reduce(s: ViewState, a: Action): ViewState {
     case 'activity':
       return { ...s, activity: a.activity };
     case 'features':
-      return { ...s, featureCount: a.count, features: a.features ?? s.features, featurePage: a.page === undefined ? s.featurePage : a.page };
+      return { ...s, featureCount: a.count, features: a.features ?? s.features, featurePage: a.page === undefined ? s.featurePage : a.page, featureGraph: a.graph === undefined ? s.featureGraph : a.graph };
+    case 'graph':
+      return { ...s, graph: { ...s.graph, ...a.graph } };
     case 'feature':
       // A page read for another feature is not this one's: drop it until the next read lands.
-      return { ...s, view: 'features', feature: a.id, featurePage: a.id === s.feature ? s.featurePage : undefined };
+      return { ...s, view: 'features', feature: a.id, featurePage: a.id === s.feature ? s.featurePage : undefined, featureGraph: a.id === s.feature ? s.featureGraph : undefined, graph: a.id === s.feature ? s.graph : NO_GRAPH };
     case 'mark':
       return { ...s, marked: s.marked.includes(a.id) ? s.marked.filter((x) => x !== a.id) : [...s.marked, a.id] };
     case 'marks':
@@ -297,7 +306,7 @@ export function createStore(initial: ViewState): Store {
   };
 }
 
-export type AddressState = Pick<ViewState, 'view' | 'query' | 'open' | 'feature' | 'layout' | 'filters' | 'group'>;
+export type AddressState = Pick<ViewState, 'view' | 'query' | 'open' | 'feature' | 'layout' | 'filters' | 'group'> & Partial<Pick<ViewState, 'graph'>>;
 
 /**
  * Reads the view (`view`, `layout`, `q`, filters) and `item` from a query string. A link to an item from before Home
@@ -309,7 +318,7 @@ export function fromAddress(search: string): AddressState {
   const spec = decodeView(search);
   // A feature link opens the Features view whatever else the address says; the page never lists items.
   const feature = q.get('feature');
-  return { ...spec, view: feature ? 'features' : open && !q.get('view') ? 'all' : spec.view, open, feature: feature || null };
+  return { ...spec, view: feature ? 'features' : open && !q.get('view') ? 'all' : spec.view, open, feature: feature || null, ...(feature ? { graph: decodeGraph(search) } : {}) };
 }
 
 /** Writes the view into a query string, keeping every other parameter as it was. */
@@ -321,7 +330,7 @@ export function toAddress(search: string, s: AddressState): string {
   else q.delete('feature');
   // A bare address with an item opens All work (see `fromAddress`), so Home names itself here.
   if (s.open && s.view === 'home' && !q.has('view')) q.set('view', 'home');
-  const out = q.toString();
+  const out = encodeGraph(q.toString(), s.graph ?? NO_GRAPH, s.view === 'features' ? s.feature : null);
   return out ? `?${out}` : '';
 }
 

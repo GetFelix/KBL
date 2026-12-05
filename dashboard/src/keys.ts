@@ -38,6 +38,7 @@ export type CommandId =
   | 'commitDecision'
   | 'publishSpec'
   | 'proposeDecision'
+  | 'featureGraph'
   | 'mark'
   | 'markAll'
   | 'clearMarks'
@@ -107,6 +108,7 @@ export const COMMANDS: readonly Command[] = [
   { id: 'undo', label: 'Undo the last tier change', group: 'Actions', keys: ['Mod+Z'] },
   { id: 'commitDecision', label: 'Commit decision', group: 'Actions', keys: ['D'] },
   { id: 'publishSpec', label: 'Publish spec commit', group: 'Actions', keys: [] },
+  { id: 'featureGraph', label: 'Show the dependency graph of this feature, or its overview', group: 'View', keys: [] },
   { id: 'proposeDecision', label: 'Propose a decision', group: 'Actions', keys: [] },
   { id: 'signIn', label: 'Sign in to the tracker', group: 'Actions', keys: [] },
 ];
