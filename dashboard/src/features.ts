@@ -44,7 +44,8 @@ export interface FeatureRow {
   source: string | null;
   repo: string | null;
   upstream: string | null;
-  spec: { repo: string; path: string; commit: string | null } | null;
+  /** `copied` is about the newest published commit; `fetched_ms` is the latest copy of any. */
+  spec: { repo: string; path: string; commit: string | null; published_ms?: number | null; copied?: boolean; fetched_ms?: number | null } | null;
   version: number;
   closed: boolean;
   rulings: number;
@@ -98,6 +99,7 @@ export interface SpecCommit {
   by: string;
   at: number;
   digest?: string | null;
+  fetched_ms?: number | null;
 }
 
 export type WriteBackState = { state: 'queued' } | { state: 'posted'; url: string; at: number } | { state: 'failed'; why: string; at: number };

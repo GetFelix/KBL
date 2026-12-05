@@ -200,3 +200,86 @@ fn a_row_names_the_people_holding_unfinished_work_under_it() {
     give(&mut folder, 11.0, r#"{"agent":"w1"}"#);
     assert!(holders(&folder).is_empty());
 }
+
+#[test]
+fn a_row_and_page_say_when_a_spec_was_published_and_fetched() {
+    let mut folder = Folder::new();
+    let mut at = 0.0;
+    let mut send = |folder: &mut Folder, at_ms: u64, by: &str, actor: &str, rest: &str| {
+        let line = format!(r#"{{"v":30,"at_ms":{at_ms},"by":"{by}","actor":"{actor}",{rest}}}"#);
+        assert!(folder.apply(at, line.as_bytes()), "{line}");
+        at += 1.0;
+    };
+    let spec = |folder: &Folder| -> Value {
+        let rows: Vec<Value> = serde_json::from_str(&folder.features_json()).unwrap();
+        rows[0]["spec"].clone()
+    };
+    let one = "1".repeat(40);
+    let two = "2".repeat(40);
+    let publish = |c: &str| format!(r#""kind":"spec_published","item":"f1","commit":"{c}""#);
+    let fetch = |c: &str, digest: &str| {
+        format!(r#""kind":"spec_fetched","item":"f1","commit":"{c}","digest":"{digest}""#)
+    };
+    let digest = kbl_core::artifact::ArtifactId::of(b"spec")
+        .as_str()
+        .to_owned();
+    send(
+        &mut folder,
+        1000,
+        "ana",
+        "person",
+        r#""kind":"format_raised","to":30"#,
+    );
+    send(
+        &mut folder,
+        1010,
+        "ana",
+        "person",
+        r#""kind":"feature_created","item":"f1","title":"T","owner":"ana","source":"github","repo":"GetFelix/felix","items":60,"max_depth":4"#,
+    );
+    send(
+        &mut folder,
+        1020,
+        "ana",
+        "person",
+        r#""kind":"spec_linked","item":"f1","repo":"GetFelix/felix","path":"spec.md""#,
+    );
+    send(&mut folder, 2000, "ana", "person", &publish(&one));
+    let row = spec(&folder);
+    assert_eq!(
+        (&row["published_ms"], &row["copied"], &row["fetched_ms"]),
+        (&Value::from(2000), &Value::from(false), &Value::Null)
+    );
+    // A person cannot record a copy, so a refused one leaves no time.
+    send(&mut folder, 2500, "ana", "person", &fetch(&one, &digest));
+    assert_eq!(spec(&folder)["fetched_ms"], Value::Null);
+    send(
+        &mut folder,
+        3000,
+        "ingest",
+        "tracker",
+        &fetch(&one, &digest),
+    );
+    send(
+        &mut folder,
+        3500,
+        "ingest",
+        "tracker",
+        &fetch(&one, &digest),
+    );
+    let row = spec(&folder);
+    assert_eq!(
+        (&row["copied"], &row["fetched_ms"]),
+        (&Value::from(true), &Value::from(3000)),
+        "the first copy's time stands"
+    );
+    send(&mut folder, 4000, "ana", "person", &publish(&two));
+    let row = spec(&folder);
+    assert_eq!(
+        (&row["published_ms"], &row["copied"], &row["fetched_ms"]),
+        (&Value::from(4000), &Value::from(false), &Value::from(3000))
+    );
+    let page: Value = serde_json::from_str(&folder.feature_json("f1")).unwrap();
+    assert_eq!(page["published"][0]["fetched_ms"], 3000);
+    assert_eq!(page["published"][1]["fetched_ms"], Value::Null);
+}

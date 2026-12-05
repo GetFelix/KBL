@@ -28,6 +28,9 @@ intervals, one that has never synced, one running over 5 minutes behind upstream
 and an agent token about to expire, each with a link to Sources or Workers; when all is well it is one quiet line, "All sources synced" only if every source reports its sync and lag.
 The tracker log records when a root arrived, not when a poll last succeeded, so until the gateway reports sync times
 and token expiry the strip shows only the unreadable repositories and says how many sources report sync times.
+For specs the log does have times: signed in, the strip flags an open feature whose newest published spec commit is still not
+fetched 15 minutes after the publish, with a link to the feature, and otherwise its quiet line says how many published
+specs are fetched and how long ago the longest-unrefreshed one last was. The feature page says when each commit's copy was fetched.
 Below it, "Aging work" plots every open item by stage against its age with the stage's own p50 and p85
 lines, and "Cumulative flow" stacks the open items per stage at 24 h steps over the last 14 days; both open Metrics.
 Signed in, "Feature lights" lists the features you own or hold unfinished work under that are red, each with its
