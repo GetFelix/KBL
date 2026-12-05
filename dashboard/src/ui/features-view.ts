@@ -39,6 +39,8 @@ import {
 import { stageLabel } from '../stages.ts';
 import { toAddress, type ViewState } from '../state.ts';
 import { decisionPanel, publishDialog, reasonDialog, type Done, type Send } from './feature-dialogs.ts';
+import { createDialog, editDialog, type EditKind } from './feature-form-dialogs.ts';
+import { createNotice, formControls, knownPeople, publishControl, rightAfter, rightBackoff, rightNeedsRead, type CreateRight, type RightState, type SourceChoices } from '../feature-forms.ts';
 import { byFocus, fill, h } from './dom.ts';
 
 export interface FeatureHandlers {
@@ -51,6 +53,10 @@ export interface FeatureHandlers {
   readTracker(feature: string): Promise<TrackerPage | string>;
   /** The features this person owns, holds work under or may decide, for Home. A string is why it could not say. */
   mine(): Promise<{ ids: string[]; truncated: boolean } | string>;
+  /** Whether the signed-in person may create a feature, or why the tracker could not say. */
+  createRight(): Promise<CreateRight | string>;
+  /** The team's connected sources, or why they could not be read. */
+  sources(): Promise<SourceChoices | string>;
 }
 
 /** The address of a feature page, or of the list, keeping the page's own parameters such as the gateway. */
@@ -91,7 +97,16 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
   const panel = decisionPanel(on.send, (d) => finished(d));
   const publish = publishDialog(on.send, (d) => finished(d));
   const reason = reasonDialog(on.send, (d) => finished(d));
-  el.append(panel.el, publish.el, reason.el);
+  let focusName: string | null = null;
+  const created = createDialog(on.send, (id, said) => {
+    say(said);
+    if (!id) return;
+    // The record may land after the page opens; the focus goes to the name once the page is drawn.
+    focusName = id;
+    on.openFeature(id);
+  });
+  const edit = editDialog(on.send, (said) => finished({ said }));
+  el.append(panel.el, publish.el, reason.el, created.el, edit.el);
   const list = h('section', { class: 'feature-list-section', 'aria-labelledby': 'features-title' });
   const page = h('div', { class: 'feature-page', hidden: true });
   el.append(list, page);
@@ -150,16 +165,70 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     if (latest) render(latest);
   }
 
+  // What the tracker says of the signed-in person on the list: may they create a feature. An answer is kept for a
+  // minute, an error only until its backoff passes, and signing out drops both.
+  let right: RightState | null = null;
+  let lastRight = '';
+  let rightTimer: ReturnType<typeof setTimeout> | undefined;
+
+  async function readRight(s: ViewState) {
+    if (s.tracker.kind !== 'signed-in') {
+      right = null;
+      clearTimeout(rightTimer);
+      return;
+    }
+    const person = s.tracker.person;
+    if (!rightNeedsRead(right, person, Date.now())) return;
+    const prev: RightState | null = right?.person === person ? right : null;
+    right = { person, got: null, at: Date.now(), fails: prev?.fails ?? 0 };
+    const got = await on.createRight();
+    if (right?.person !== person) return;
+    right = rightAfter(prev, person, got, Date.now());
+    clearTimeout(rightTimer);
+    if (typeof got === 'string') rightTimer = setTimeout(() => latest && !latest.feature && void readRight(latest).then(() => latest && !latest.feature && renderList(latest)), rightBackoff(right.fails) + 50);
+    if (latest && !latest.feature) renderList(latest);
+  }
+
+  const rightOf = (s: ViewState): CreateRight | string | null => (s.tracker.kind === 'signed-in' && right?.person === s.tracker.person ? right.got : null);
+
+  /** The people the log names, for the owner fields. */
+  const people = (s: ViewState): string[] =>
+    knownPeople(
+      s.tracker.kind === 'signed-in' ? s.tracker.person : null,
+      [...(s.features ?? []).map((f) => f.owner), ...(s.featurePage ? [s.featurePage.owner] : [])],
+      s.items.flatMap((i) => (i.assignee && 'person' in i.assignee ? [i.assignee.person] : [])),
+    );
+
+  const openCreate = onceAtATime(() => created.isOpen(), async (opener: HTMLElement, key: string) => {
+    const s = latest;
+    if (!s || s.tracker.kind !== 'signed-in') return;
+    const sources = await on.sources();
+    created.open({ person: s.tracker.person, people: people(s), sources }, () => byFocus(list, key) ?? opener);
+  });
+
+  /** The list's top line: the New feature button for a person who may create one, else who can. */
+  function createLine(s: ViewState, key = 'new-feature', buttonOnly = false): HTMLElement | null {
+    const signedIn = s.tracker.kind === 'signed-in';
+    const got = rightOf(s);
+    const notice = createNotice(signedIn, got);
+    if (notice === null) return h('button', { type: 'button', class: 'button primary small', 'data-focus': key, onclick: (e) => void openCreate(e.currentTarget as HTMLElement, key) }, 'New feature');
+    if (buttonOnly) return null;
+    return h('p', { class: 'muted small create-notice' }, notice, ' ', signedIn ? null : h('button', { type: 'button', class: 'button ghost small', 'data-focus': 'sign-in', onclick: () => on.signIn() }, 'Sign in'));
+  }
+
   // The list ---------------------------------------------------------------
 
   function renderList(s: ViewState) {
     const rows = s.features ?? [];
-    if (rows === lastRows) return;
+    void readRight(s);
+    const rightKey = s.tracker.kind === 'signed-in' ? JSON.stringify(rightOf(s)) : s.tracker.kind;
+    if (rows === lastRows && rightKey === lastRight) return;
     lastRows = rows;
+    lastRight = rightKey;
     const focused = list.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
     const sorted = sortRows(rows);
     fill(list, 
-      h('h2', { id: 'features-title', class: 'sr-only' }, 'Features'),
+      h('div', { class: 'section-head' }, h('h2', { id: 'features-title', class: 'sr-only' }, 'Features'), createLine(s)),
       sorted.length
         ? h('ul', { class: 'feature-rows', 'aria-label': `${plural(sorted.length, 'feature')}, most urgent first` },
             ...sorted.map((f) =>
@@ -171,7 +240,8 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
                   h('span', { class: 'muted small feature-meta' }, [`owner ${f.owner}`, f.repo, f.spec?.commit ? `spec @ ${shortCommit(f.spec.commit)}` : 'no spec commit', plural(f.rulings, 'decision')].filter(Boolean).join(' · '))))))
         : h('div', { class: 'empty' },
             h('p', {}, s.synced ? 'No features yet.' : 'Reading the log.'),
-            h('p', { class: 'muted small' }, 'A feature holds one spec, its decisions and the work under it. A person creates one with POST /v1/work/features, as a triager or above.')),
+            h('p', { class: 'muted small' }, 'A feature holds one spec, its decisions and the work under it. A triager or above can create the first one.'),
+            s.synced ? createLine(s, 'new-feature-empty', true) : null),
     );
     if (focused) byFocus(list, focused)?.focus({ preventScroll: true });
   }
@@ -316,8 +386,17 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     const reasonFor = (control: Control, extra = '') => reasonLine(control, extra);
     const decide = reasonFor(c.commit);
     const accept = reasonFor(c.accept);
-    const publishReason = reasonFor(c.publish);
     const closeReason = reasonFor(f.closed ? c.reopen : c.close);
+    const fc = formControls(f, ctx);
+    const pub = publishControl(c.publish, f);
+    const publishReason = reasonFor(pub);
+    const linkReason = reasonFor(fc.linkSpec);
+    const ownerReason = reasonFor(fc.owner);
+    const budgetReason = reasonFor(fc.budget);
+    const editing = (kind: EditKind, key: string) => (b: HTMLButtonElement) => {
+      returnTo = key;
+      edit.open(kind, f, people(s), () => byFocus(page, key) ?? b);
+    };
 
     fill(head, 
       h('nav', { 'aria-label': 'Breadcrumb', class: 'crumbs' }, go(featureHref(null), () => on.openFeature(null), { 'data-focus': 'crumb' }, 'Features'), ' / ', h('span', {}, f.title ?? f.id)),
@@ -326,6 +405,10 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
         `owner ${f.owner}`, f.repo ? ` · ${f.source ?? ''}:${f.repo}` : '',
         f.upstream ? ` · upstream ${f.upstream}` : '',
         f.closed ? ` · closed by ${f.closed.by}` : ''),
+      h('p', { class: 'feature-edits' },
+        action('Change owner…', fc.owner, editing('owner', 'change-owner'), ownerReason, { 'data-focus': 'change-owner' }),
+        action('Raise budget…', fc.budget, editing('budget', 'raise-budget'), budgetReason, { 'data-focus': 'raise-budget' })),
+      ownerReason, budgetReason,
       tracker?.problem ? h('p', { class: 'field-error', role: 'alert' }, `Could not read what you may do: ${tracker.problem}`) : null,
       s.tracker.kind !== 'signed-in' ? h('p', { class: 'muted small' }, 'Reading only. ', h('button', { type: 'button', class: 'button ghost small', onclick: () => on.signIn(), 'data-focus': 'sign-in' }, 'Sign in to act')) : null,
     );
@@ -387,7 +470,10 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     fill(spec, 
       h('div', { class: 'section-head' },
         h('h2', { id: 'feature-spec-title' }, 'Spec'),
-        action('Publish commit…', c.publish, (b) => { returnTo = b.dataset.focus ?? null; publish.open(f, b); }, publishReason, { 'data-focus': 'publish' })),
+        h('div', { class: 'section-actions' },
+          action(f.spec ? 'Change spec file…' : 'Link spec…', fc.linkSpec, editing('link-spec', 'link-spec'), linkReason, { 'data-focus': 'link-spec' }),
+          action('Publish commit…', pub, (b) => { returnTo = b.dataset.focus ?? null; publish.open(f, b); }, publishReason, { 'data-focus': 'publish' }))),
+      linkReason,
       publishReason,
       f.spec
         ? h('p', {}, h('code', {}, f.spec.path), ` in ${f.spec.repo}`, newest ? ` at ${shortCommit(newest.commit)}` : ', nothing published yet', link ? [' ', h('a', { href: link, target: '_blank', rel: 'noopener', 'data-focus': 'spec-link' }, 'Open on GitHub')] : null)
@@ -516,6 +602,8 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     list.hidden = showPage;
     page.hidden = !showPage;
     if (!showPage) return renderList(s);
+    // Back on the list the right is read again, so a role change since is not hidden by an old answer.
+    if (right && typeof right.got !== 'string') right = { ...right, at: 0 };
     void refreshTracker();
     lastFeature = s.feature;
     if (formsFor !== s.feature) {
@@ -551,6 +639,10 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     lastPage = f;
     lastCtx = key;
     renderPage(s, f);
+    if (focusName === f.id) {
+      focusName = null;
+      page.querySelector<HTMLElement>('.feature-name')?.focus();
+    }
   }
 
   /** The commit panel for the open feature, from the palette and `D`; a disabled one says why instead. */
@@ -568,7 +660,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
       proposeTitle.focus();
       return true;
     }
-    const control = which === 'commit' ? c.commit : c.publish;
+    const control = which === 'commit' ? c.commit : publishControl(c.publish, f);
     if (!control.enabled) return (say(control.reason), false);
     const opener = page.querySelector<HTMLElement>(`[data-focus="${which}"]`);
     if (which === 'publish') publish.open(f, opener);
@@ -591,7 +683,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     stops[next]!.scrollIntoView({ block: 'nearest' });
   };
 
-  const isOpen = () => panel.isOpen() || publish.isOpen() || reason.isOpen();
+  const isOpen = () => panel.isOpen() || publish.isOpen() || reason.isOpen() || created.isOpen() || edit.isOpen();
 
   return { el, render, trigger, move, isOpen, /** After opening a feature the focus is on its name; back on the list it returns to the row it left. */
     focus: () => {

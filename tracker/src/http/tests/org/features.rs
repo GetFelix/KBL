@@ -1144,6 +1144,46 @@ async fn the_owner_of_a_feature_may_decide_close_and_retry_without_a_grant() {
     assert_eq!(pat["propose"], false);
 }
 
+#[tokio::test]
+async fn a_create_retried_with_its_request_key_makes_one_feature() {
+    let o = with_deciders().await;
+    let first = featured(&o.app).await;
+    let make = |key: &str, title: &str| json!({"title": title, "repo": "o/r", "request_key": key});
+    let (status, a) = call(
+        &o.app,
+        "/v1/work/features",
+        Some("tok-ops"),
+        make("nf-1", "Same"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{a}");
+    let (status, b) = call(
+        &o.app,
+        "/v1/work/features",
+        Some("tok-ops"),
+        make("nf-1", "Same"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(
+        a["item"], b["item"],
+        "a retry answers with the feature it made"
+    );
+    let (_, got) = mine(&o.app, "tok-ops").await;
+    assert_eq!(
+        got["features"].as_array().unwrap().len(),
+        2,
+        "{got} (the first feature and one more)"
+    );
+    assert!(
+        got["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| *f == json!(first))
+    );
+}
+
 async fn mine(app: &Router, token: &str) -> (StatusCode, Value) {
     call(app, "/v1/work/features/mine", Some(token), json!({})).await
 }
@@ -1159,6 +1199,19 @@ async fn mine_lists_the_features_the_caller_owns_or_may_decide_and_no_others() {
         assert_eq!(got["features"], json!([f]), "{token}");
         assert_eq!(got["truncated"], false);
     }
+    // The answer also says whether the caller may create a feature: the org admin may, a viewer may not.
+    let (_, got) = mine(&o.app, "tok-ops").await;
+    assert_eq!(
+        (got["role"].as_str(), got["create"].as_bool()),
+        (Some("org_admin"), Some(true)),
+        "{got}"
+    );
+    let (_, got) = mine(&o.app, "tok-pat").await;
+    assert_eq!(
+        (got["role"].as_str(), got["create"].as_bool()),
+        (Some("viewer"), Some(false)),
+        "{got}"
+    );
     // A decider narrowed to another repo and a viewer with no grant are tied to nothing.
     for token in ["tok-kim", "tok-pat"] {
         let (status, got) = mine(&o.app, token).await;

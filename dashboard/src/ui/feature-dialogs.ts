@@ -42,7 +42,7 @@ export interface Done {
 let ids = 0;
 
 /** Runs `go` with the submit button held, so a second press cannot send twice; `fail` shows a refusal. */
-async function sending(button: HTMLButtonElement, label: string, run: () => Promise<boolean>): Promise<void> {
+export async function sending(button: HTMLButtonElement, label: string, run: () => Promise<boolean>): Promise<void> {
   if (button.getAttribute('aria-disabled') === 'true') return;
   const was = button.textContent;
   button.setAttribute('aria-disabled', 'true');
