@@ -238,9 +238,19 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
 })();`;
 
 const failures = [];
+// In Actions a failure is also an error annotation, so it shows on the pull
+// request and through the API without downloading the job log.
+const annotate = (title, text) => {
+  if (!process.env.GITHUB_ACTIONS) return;
+  const esc = String(text).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+  console.log(`::error title=${title}::${esc}`);
+};
 const check = (ok, what) => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
-  if (!ok) failures.push(what);
+  if (!ok) {
+    failures.push(what);
+    annotate('browser check', what);
+  }
 };
 
 // CDP modifier bits: Ctrl is 2, Meta is 4. The page reads Cmd as Mod on a Mac.
@@ -1842,8 +1852,11 @@ try {
   check(perf.liveMs <= PAINT_BUDGET_MS.fullLoad, `perf: live with the whole log at ${Math.round(perf.liveMs)} ms, budget ${PAINT_BUDGET_MS.fullLoad} ms`);
   clean();
 } catch (e) {
+  const st = await status().catch(() => '?');
+  const body = await page.eval(`document.body.innerText.slice(0, 300)`).catch(() => '?');
   console.error('page problems:', page.problems);
-  console.error('status:', await status().catch(() => '?'), '| body:', await page.eval(`document.body.innerText.slice(0, 300)`).catch(() => '?'));
+  console.error('status:', st, '| body:', body);
+  annotate('browser check stopped', `${e?.stack ?? e}\nstatus: ${st}\nbody: ${body}\nproblems: ${JSON.stringify(page.problems ?? []).slice(0, 1000)}`);
   throw e;
 } finally {
   await page.close();
