@@ -3702,3 +3702,142 @@ async fn a_steer_reads_back_to_the_holder_as_a_note_even_after_a_restart() {
     let t2 = start(&fake).await;
     check(&t2.context_read(&agent("w1"), &item("a1")).await.unwrap());
 }
+
+/// A GitHub root with the entries ingest writes on it and one child of `kind`.
+async fn root_with_child(t: &Tracker<Fake>, child: &str, kind: WorkKind) {
+    seed_in_felix(t, "a1").await;
+    for (entry, body) in [("issue", "the login page 500s"), ("intake", "bug report")] {
+        t.ingest_record_in(
+            key("ingest"),
+            None,
+            WorkRecord::Context {
+                item: item("a1"),
+                entry: key(entry),
+                text: text(body),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    t.person_record(
+        key("gab"),
+        WorkRecord::Proposed {
+            item: item(child),
+            parent: Some(item("a1")),
+            key: key(child),
+            work: kind,
+            title: format!("{kind:?} a1"),
+            review: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_triage_or_augment_child_sees_its_roots_issue_and_repo() {
+    for (child, kind) in [("a1-t", WorkKind::Triage), ("a1-a", WorkKind::Augment)] {
+        let fake = Fake::default();
+        let grants = [("w1".to_owned(), vec![github("GetFelix/felix")])].into();
+        let t = start_with(
+            &fake,
+            crate::tracker::Settings {
+                grants,
+                ..settings()
+            },
+        )
+        .await;
+        root_with_child(&t, child, kind).await;
+        claim_item(&t, "w1", &item(child)).await;
+        let held = t.context_read(&agent("w1"), &item(child)).await.unwrap();
+        let entries = held["context"].as_array().unwrap();
+        let issue = entries.iter().find(|e| e["entry"] == "issue").unwrap();
+        assert_eq!(issue["text"]["text"], "the login page 500s");
+        assert_eq!(issue["from"], "a1");
+        assert_eq!(held["target"]["repo"], "GetFelix/felix");
+        assert_eq!(held["target"]["source"], "github");
+        // Holding the child does not open the root to a direct read.
+        assert_eq!(
+            why(t.context_read(&agent("w1"), &item("a1")).await),
+            "not_held"
+        );
+        assert_eq!(
+            why(t.context_read(&agent("w2"), &item(child)).await),
+            "not_held"
+        );
+    }
+}
+
+#[tokio::test]
+async fn work_next_names_the_repo_of_a_child_from_its_root() {
+    let fake = Fake::default();
+    let grants = [("w1".to_owned(), vec![github("GetFelix/felix")])].into();
+    let t = start_with(
+        &fake,
+        crate::tracker::Settings {
+            grants,
+            ..settings()
+        },
+    )
+    .await;
+    root_with_child(&t, "a1-t", WorkKind::Triage).await;
+    for _ in 0..8 {
+        let got = claim(&t, "w1").await;
+        if claimed_id(&got).as_deref() == Some("a1-t") {
+            assert_eq!(got["target"]["repo"], "GetFelix/felix");
+            return;
+        }
+        t.release(
+            &agent("w1"),
+            &item(&claimed_id(&got).unwrap()),
+            None,
+            None,
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    }
+    panic!("never got a1-t");
+}
+
+#[tokio::test]
+async fn a_deep_child_still_reaches_its_roots_issue_and_repo() {
+    let fake = Fake::default();
+    let t = start(&fake).await;
+    root_with_child(&t, "d1", WorkKind::Augment).await;
+    t.person_record(
+        key("gab"),
+        WorkRecord::BudgetSet {
+            root: item("a1"),
+            items_left: 100,
+            max_depth: 40,
+            cost_left_micros: 1_000_000_000,
+            redos_per_item: 1,
+        },
+    )
+    .await
+    .unwrap();
+    let mut parent = "d1".to_owned();
+    for n in 0..24 {
+        let id = format!("d{}", n + 2);
+        t.person_record(
+            key("gab"),
+            WorkRecord::Proposed {
+                item: item(&id),
+                parent: Some(item(&parent)),
+                key: key(&id),
+                work: WorkKind::Augment,
+                title: id.clone(),
+                review: None,
+            },
+        )
+        .await
+        .unwrap();
+        parent = id;
+    }
+    let s = t.0.core.lock().await;
+    let got = super::nearest_target(&s.state, &item(&parent)).unwrap();
+    assert_eq!(got.repo, "GetFelix/felix");
+    assert_eq!(super::ancestry(&s.state, &item(&parent)).len(), 26);
+}

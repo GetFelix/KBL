@@ -503,7 +503,7 @@ with the agent's Felix token, so Felix grants are the check.
 | `work_release` | `/v1/work/release` | Tracker row |
 | `work_post` | `/v1/work/post` | Tracker row |
 | `work_link` | `/v1/work/link` | Tracker row |
-| `work_context` | `/v1/work/context` and `/v1/work/context/add` | Tracker rows. Artifacts are shown only if the bytes hash to the id (`mcp/src/tasks.rs#read_blob`) |
+| `work_context` | `/v1/work/context` and `/v1/work/context/add` | Tracker rows, including the held item's ancestors' context entries (the hold check is unchanged, so no other root is readable). Artifacts are shown only if the bytes hash to the id (`mcp/src/tasks.rs#read_blob`) |
 | `work_progress` | `/v1/work/progress` | Tracker row |
 | `work_finding` | `/v1/work/finding` | Tracker row. The tool also limits `severity` and `verdict` to their words (`mcp/src/server.rs#item_or_held`) |
 | `work_triage` | `/v1/work/triage` | Tracker row. The tool limits `unclear` to its three words |

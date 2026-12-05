@@ -18,6 +18,7 @@ use kbl_core::work::{
     MAX_SCENARIO, MAX_VERDICT_WHY, MergeVerdict, NewPrerequisite, Phase, RefusalReason,
     RevertCheck, Severity, Target, Then, ThreadKind, Unclear, Usage, WorkKind, WorkRecord,
 };
+use kbl_core::work_fold::State;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 
@@ -26,6 +27,9 @@ use crate::felix::Broker;
 
 /// Longest title, command, file name or reason an agent may write.
 const MAX_FIELD: usize = 4096;
+/// Ancestors a context read walks. A parent is set at creation and never
+/// changes, so there is no cycle; `max_depth` is a `u8`, so 256 reaches the root.
+const MAX_ANCESTORS: usize = 256;
 const MAX_OPTIONS: usize = 16;
 const MAX_EVIDENCE: usize = 32;
 /// Dependencies and split titles one triage answer may carry.
@@ -482,7 +486,16 @@ impl<B: Broker> Tracker<B> {
                 Some(a) => core.state.human_inputs_on_path(item, a),
                 None => it.human_inputs.clone(),
             };
-            let context: Vec<_> = it.context.iter().map(|(e, o)| (e.clone(), *o)).collect();
+            // Ingest writes the issue and intake entries on the root, so a
+            // triage or augment child reads its ancestors' entries too.
+            let chain = ancestry(&core.state, item);
+            let mut context: Vec<(ItemId, Key, u64)> = Vec::new();
+            // Root first, so the issue text comes before the item's own notes.
+            for id in chain.iter().rev() {
+                let i = &core.state.items[id];
+                context.extend(i.context.iter().map(|(e, o)| (id.clone(), e.clone(), *o)));
+            }
+            let target = nearest_target(&core.state, item);
             // Agents' findings on the feature above, at most 100.
             let findings: Vec<(u32, u64)> = core
                 .state
@@ -496,7 +509,7 @@ impl<B: Broker> Tracker<B> {
                 .unwrap_or_default();
             let mut texts: HashMap<u64, Option<Content>> = HashMap::new();
             let mut missing: Vec<u64> = Vec::new();
-            for o in (context.iter().map(|(_, o)| o))
+            for o in (context.iter().map(|(_, _, o)| o))
                 .chain(&offsets)
                 .chain(findings.iter().map(|(_, o)| o))
             {
@@ -521,9 +534,10 @@ impl<B: Broker> Tracker<B> {
                 continue;
             }
             let mut entries: Vec<Value> = Vec::new();
-            for (entry, offset) in context {
+            for (from, entry, offset) in context {
                 let text = texts.get(&offset).cloned().flatten();
-                entries.push(json!({ "entry": entry, "offset": offset, "text": text }));
+                entries
+                    .push(json!({ "from": from, "entry": entry, "offset": offset, "text": text }));
             }
             let mut notes: Vec<Value> = Vec::new();
             for o in &offsets {
@@ -558,6 +572,7 @@ impl<B: Broker> Tracker<B> {
                 "title": it.title,
                 "work": it.work,
                 "parent": it.parent,
+                "target": target,
                 "context": entries,
                 "notes": notes,
                 "findings": findings,
@@ -1644,4 +1659,24 @@ fn upstream_facts(labels: Option<&Vec<String>>, milestone: Option<&str>) -> Resu
         return Err(Error::Invalid("the milestone is too long".into()));
     }
     Ok(())
+}
+
+/// `item` and its ancestors, item first.
+fn ancestry(state: &State, item: &ItemId) -> Vec<ItemId> {
+    let mut chain = Vec::new();
+    let mut at = Some(item);
+    while let Some(i) = at.filter(|_| chain.len() < MAX_ANCESTORS) {
+        let Some(it) = state.items.get(i) else { break };
+        chain.push(i.clone());
+        at = it.parent.as_ref();
+    }
+    chain
+}
+
+/// The target of the nearest ancestor (or the item) that has one. Ingest sets
+/// it on the root only.
+pub(super) fn nearest_target(state: &State, item: &ItemId) -> Option<Target> {
+    ancestry(state, item)
+        .iter()
+        .find_map(|id| state.items[id].target.clone())
 }
