@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ItemRow, MainRow, Sources } from '../src/fold.ts';
-import { agingPoints, agingText, capAging, cumulativeFlow, flowText, systemHealth, fleet, flowSegments, nextUp, queueTop, redMains, rootBlockers, waitSummary } from '../src/home.ts';
+import { tiedFor, featureLights, lightChanges, lightMap, agingPoints, agingText, capAging, cumulativeFlow, flowText, systemHealth, fleet, flowSegments, nextUp, queueTop, redMains, rootBlockers, waitSummary } from '../src/home.ts';
+import type { FeatureRow } from '../src/features.ts';
 import type { Waiting } from '../src/inbox.ts';
 import type { Baseline } from '../src/metrics.ts';
 import type { WorkerRow } from '../src/workers.ts';
@@ -243,4 +244,87 @@ test('the cumulative flow reads a plain answer, and says so when the fold cannot
   assert.equal(cumulativeFlow({ flowJson: () => 'nope' }, 0), null);
   assert.equal(cumulativeFlow({ flowJson: () => '{}' }, 0), null);
   assert.equal(flowText(null), 'Cumulative flow: no history yet.');
+});
+
+const lightOf = (light: string, extra: Record<string, unknown> = {}) => ({ light, open: true, spec_published: true, open_proposals: [], open_questions: [], uncovered: [], needs_you: [], budget_spent: false, not_done: [], items: 0, work_items: 0, ...extra });
+const feature = (id: string, light: string, extra: Partial<FeatureRow> = {}, lx: Record<string, unknown> = {}): FeatureRow =>
+  ({ id, title: `Feature ${id}`, owner: 'ana', source: 'github', repo: 'r', upstream: null, spec: null, version: 1, closed: false, rulings: 0, light: lightOf(light, lx), holders: [], ...extra }) as FeatureRow;
+
+test('Home lists the viewer\'s red features with every recorded reason and counts the rest', () => {
+  const rows = [
+    feature('b', 'red', {}, { open_proposals: [1, 2], open_questions: [3], uncovered: [4], budget_spent: true, not_done: ['x', 'y'], items: 5 }),
+    feature('a', 'red', { owner: 'lee', holders: ['ana'] }, { open_questions: [1] }),
+    feature('c', 'green'),
+    feature('d', 'amber', {}, { not_done: ['z'], items: 2 }),
+    feature('e', 'red', { owner: 'lee' }, { open_questions: [1] }),
+    feature('f', 'red', { closed: true, light: lightOf('closed') as never }),
+  ];
+  const got = featureLights(rows, 'ana');
+  assert.deepEqual(got.red.map((l) => l.id), ['a', 'b'], 'a holder counts, a stranger and a closed feature do not, and red ones sort by title');
+  assert.equal(got.calm, 2, 'green and amber collapse into a count');
+  assert.deepEqual(got.red[1]!.reasons, ['2 open proposals', '1 open question', '1 decision not in the spec', 'budget spent', '2 of 5 items not done']);
+  assert.equal(got.red[1]!.word, 'Red');
+  assert.notEqual(got.red[1]!.glyph, '');
+  assert.deepEqual(featureLights(rows, 'nobody'), { red: [], calm: 0 });
+});
+
+test('Home strips bidi and control characters from a feature title', () => {
+  const [line] = featureLights([feature('t', 'red', { title: 'gnp\u202E.exe\u0007' }, { open_questions: [1] })], 'ana').red;
+  assert.equal(line!.title, 'gnp.exe');
+});
+
+test('a light that moved is said once, a first sighting is not a change, and other people\'s features are not mentioned', () => {
+  const before = lightMap([feature('a', 'red'), feature('b', 'green'), feature('c', 'red', { owner: 'lee' })], 'ana');
+  assert.deepEqual([...before.keys()], ['a', 'b']);
+  const next = [feature('a', 'green'), feature('b', 'green'), feature('n', 'red'), feature('c', 'green', { owner: 'lee' })];
+  assert.deepEqual(lightChanges(before, next, 'ana'), ['Feature a is now green']);
+});
+
+test('a record touching one feature rebuilds at most that feature\'s light, and Home reads rows only for a signed-in person', async () => {
+  const { featureReader } = await import('../src/feature-read.ts');
+  const encoder = new TextEncoder();
+  const f = new Folder();
+  let at = 0;
+  const send = (r: object) => assert.ok(f.apply(at++, encoder.encode(JSON.stringify({ v: 30, at_ms: 9e12, by: 'ana', actor: 'person', ...r }))), JSON.stringify(r));
+  send({ kind: 'format_raised', to: 30 });
+  for (let i = 0; i < 12; i++) send({ kind: 'feature_created', item: `feat-${i}`, title: `Feature ${i}`, owner: 'ana', source: 'github', repo: 'GetFelix/felix', items: 60, max_depth: 4 });
+  let tracker: { kind: 'signed-out' } | { kind: 'signed-in'; person: string; reviewLimit: number } = { kind: 'signed-out' };
+  const got: { features?: FeatureRow[] }[] = [];
+  const source = { featureCount: () => f.feature_count(), featuresJson: () => f.features_json(), featureJson: (id: string) => f.feature_json(id) };
+  const read = featureReader(source, () => ({ view: 'home' as const, feature: null, tracker }), () => false, (r) => got.push(r));
+  read();
+  assert.equal(f.feature_builds(), 0, 'signed out, Home builds no light');
+  tracker = { kind: 'signed-in', person: 'ana', reviewLimit: 0 };
+  read();
+  assert.equal(f.feature_builds(), 12, 'signed in, Home reads each light once');
+  send({ kind: 'spec_linked', item: 'feat-3', repo: 'GetFelix/felix', path: 'docs/x.md' });
+  read();
+  assert.equal(f.feature_builds(), 13, 'one record, one light');
+  assert.equal(got.at(-1)?.features?.length, 12);
+  read();
+  assert.equal(f.feature_builds(), 13, 'a read with no new record builds nothing');
+});
+
+test('Home lists a feature the tracker says the viewer may decide, though the log ties them to nothing', () => {
+  const rows = [feature('d', 'red', { owner: 'lee' }, { open_proposals: [1] }), feature('o', 'red', { owner: 'lee' }, { open_proposals: [1] })];
+  assert.deepEqual(featureLights(rows, 'ana').red, [], 'the fold alone knows no grant');
+  const got = featureLights(rows, 'ana', new Set(['d']));
+  assert.deepEqual(got.red.map((l) => [l.id, l.reasons]), [['d', ['1 open proposal']]]);
+  assert.deepEqual([...lightMap(rows, 'ana', new Set(['d'])).keys()], ['d']);
+  assert.deepEqual(lightChanges(new Map([['d', 'green' as const]]), rows, 'ana', new Set(['d'])), ['Feature d is now red']);
+});
+
+test('the tracker\'s answer is read as ids and a cut-off flag, and anything else is refused', async () => {
+  const { parseMine } = await import('../src/features.ts');
+  assert.deepEqual(parseMine({ features: ['a', 'b'], truncated: true }), { ids: ['a', 'b'], truncated: true });
+  assert.deepEqual(parseMine({ features: [] }), { ids: [], truncated: false });
+  assert.equal(parseMine({ features: [1] }), null);
+  assert.equal(parseMine(null), null);
+});
+
+test('a new person never sees the previous person\'s set from the tracker', () => {
+  const asked = { viewer: 'ana', ids: new Set(['d']) };
+  assert.deepEqual([...tiedFor(asked, 'ana')], ['d']);
+  assert.deepEqual([...tiedFor(asked, 'lee')], []);
+  assert.deepEqual([...tiedFor(null, 'ana')], []);
 });

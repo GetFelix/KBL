@@ -76,7 +76,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
   const filters = filterBar(on, mac);
   const panel = itemPanel(on);
   const writes = bulkBar(on);
-  const home = homeView(on);
+  const home = homeView(on, announce);
   const features = featuresView(on.features, announce);
   const status = statusBar();
   const full = h('p', { class: 'review-full', role: 'status', 'aria-live': 'polite' });

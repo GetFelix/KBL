@@ -30,6 +30,12 @@ The tracker log records when a root arrived, not when a poll last succeeded, so 
 and token expiry the strip shows only the unreadable repositories and says how many sources report sync times.
 Below it, "Aging work" plots every open item by stage against its age with the stage's own p50 and p85
 lines, and "Cumulative flow" stacks the open items per stage at 24 h steps over the last 14 days; both open Metrics.
+Signed in, "Feature lights" lists the features you own or hold unfinished work under that are red, each with its
+light as a word and a shape, why it is red (open proposals, open questions, decisions not in the spec,
+items not done, spent budget) and a link to its page; the rest collapse into a count, and a light that changes
+is said once in the polite live region. Grants live in the org log, not the log the page folds, so Home asks the tracker once
+(`POST /v1/work/features/mine`, at most 200 ids) which features the person owns, decides or holds work under, and
+asks again when an owner, a close or the set of features changes; the lights and reasons still come from the fold.
 Home never ranks people or agents and shows no busy percentage. All work, Needs you and Blocked stay in
 the sidebar; `O` comes back to Home.
 
@@ -326,8 +332,8 @@ has one entry per filter value and per saved view.
   checks again and its refusal text is shown. A commit whose set moved keeps what you typed and shows the
   decisions that changed. Propose a decision takes a title (120 bytes) and text (2048) and writes
   `ruling_proposed`; it commits nothing. `view=features` and `feature=<id>` are in the address.
-  The rows are read from the fold only for the Features view and the palette, and a record rebuilds only the
-  lights of the features it touches, so a busy log costs Home nothing. Text from upstream, agents and other
+  The rows are read from the fold only for the Features view, the palette and a signed-in Home, and a record
+  rebuilds only the lights of the features it touches, so a busy log costs Home one light per record. Text from upstream, agents and other
   people loses bidi override characters and control characters before it is shown. A record that changes a
   feature's owner or closes it makes the page ask the tracker again, so the buttons follow another person's
   change. A role change lives in the org log, which the page does not follow, so it shows on the next read.
@@ -345,7 +351,7 @@ has one entry per filter value and per saved view.
   and the write list. `src/tracker.ts`: the REST client. Both pure, tested in `test/writes.test.ts`.
 - `src/views.ts`: filters, the view in the address, and saved views. `src/group-by.ts`: the table of Group by keys.
 - `src/home.ts`: what Home shows (flow segments, the top of the queue, what's next, the team's waits, the agents
-  now, root blockers, red mains and the system strip, the aging points and the cumulative flow), pure and tested in `test/home.test.ts`. `src/ui/home-view.ts` draws it.
+  now, root blockers, red mains and the system strip, the aging points, the cumulative flow and the feature lights), pure and tested in `test/home.test.ts`. `src/ui/home-view.ts` draws it.
   `src/seen.ts`: the last-seen mark and the "Since you were last here" diff, tested in `test/seen.test.ts`.
 - `src/keys.ts`, `src/palette.ts`, `src/list.ts`: the shortcut registry, palette ranking and stage grouping.
   All pure, tested in `test/`.

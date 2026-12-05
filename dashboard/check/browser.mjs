@@ -195,6 +195,7 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
     if (url === '/v1/me') return res(200, { person: 'maintainer', org_admin: true, teams: [{ team: 'default', role: 'admin' }] });
     if (url.startsWith('/v1/teams/default/')) return sources(url.slice('/v1/teams/default/'.length), init.method, body, res);
     // Feature spaces: the tracker's page read says what this person may do; writes append the record they name.
+    if (url === '/v1/work/features/mine') return res(200, { features: window.__ft.mine ?? [], truncated: false });
     if (url === '/v1/work/features/get') return res(200, { version: 0, built: [{ id: 'gh-2219', title: 'Retention deletes a segment a reader still holds', work: 'fix', stage: 'ready', built_on: 1 }], viewer: window.__ft.viewer });
     if (url.startsWith('/v1/work/features/')) {
       const f = window.__ft;
@@ -1649,6 +1650,35 @@ try {
     await press(page, 'Enter');
     await page.waitFor(`location.search.includes('feature=ft-1')`);
     check(await page.eval(`document.activeElement?.classList.contains('feature-name')`), 'going to a feature puts the focus on its name');
+
+    // Home's feature lights: signed out there are none; the owner sees the red feature, why, and a link to its page.
+    for (const theme of ['dark', 'light']) {
+      await open(connected, { log: featureLog(), theme });
+      await page.waitFor(live);
+      await page.waitFor(`!!document.querySelector('.home .flow-seg')`);
+      check(await page.eval(`document.querySelector('.home-lights').hidden`), `${theme}: signed out, Home shows no feature lights`);
+      await page.eval(`document.querySelector('.home-signin button').click(); true`);
+      await page.waitFor(`!!document.querySelector('#tracker-token')`);
+      await page.eval(`document.querySelector('#tracker-token').value = 'person-token'; document.querySelector('.sign-in-dialog form').requestSubmit(); true`);
+      await page.waitFor(`!document.querySelector('.home-lights').hidden`);
+      // The sign-in dialog and the tracker's answer settle before Tab is pressed: a press while the dialog still closes lands nowhere.
+      await page.waitFor(`!document.querySelector('.sign-in-dialog').open && window.__tracker.calls.some((c) => c.url === '/v1/work/features/mine')`);
+      check(await page.eval(`(() => { const r = document.querySelector('.home-light'); return !!r && r.querySelector('.light').textContent.trim() === '■ Red' && r.textContent.includes('Retention windows') && r.textContent.includes('1 open proposal') && r.textContent.includes('1 open question') && r.querySelector('a').getAttribute('href').includes('feature=ft-1'); })()`), `${theme}: Home names the red feature, its light as a word and a shape, and why`);
+      check(await page.eval(`window.__tracker.calls.some((c) => c.url === '/v1/work/features/mine' && c.auth === 'Bearer person-token')`), `${theme}: Home asks the tracker which features the person may decide`);
+      check(await page.eval(`document.querySelector('.announce').getAttribute('aria-live') === 'polite'`), `${theme}: light changes go to a polite live region`);
+      await axe(`home feature lights ${theme}`);
+      await shoot(`home-lights-${theme}`);
+      let stops = await stopsOnPage();
+      if (stops.length === 0) stops = await stopsOnPage();
+      const noRing = stops.filter((x) => !x.ring).map((x) => x.name);
+      const hidden = stops.filter((x) => !x.onscreen).map((x) => x.name);
+      check(stops.length >= 8, `${theme}: Tab reaches Home's controls (${stops.length} stops)`);
+      check(noRing.length === 0, `${theme}: every Home Tab stop shows a focus indicator${noRing.length ? ` (missing on ${[...new Set(noRing)].join(', ')})` : ''}`);
+      check(hidden.length === 0, `${theme}: no Home Tab stop is an invisible element${hidden.length ? ` (${[...new Set(hidden)].join(', ')})` : ''}`);
+      await page.eval(`document.querySelector('.home-light a').click(); true`);
+      await page.waitFor(`location.search.includes('feature=ft-1') && !!document.querySelector('.feature-name')`);
+      check(true, `${theme}: the light's link opens the feature page`);
+    }
     clean();
   }
 

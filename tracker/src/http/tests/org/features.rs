@@ -1143,3 +1143,51 @@ async fn the_owner_of_a_feature_may_decide_close_and_retry_without_a_grant() {
     // Still a viewer: owning a feature does not let a person comment or propose.
     assert_eq!(pat["propose"], false);
 }
+
+async fn mine(app: &Router, token: &str) -> (StatusCode, Value) {
+    call(app, "/v1/work/features/mine", Some(token), json!({})).await
+}
+
+#[tokio::test]
+async fn mine_lists_the_features_the_caller_owns_or_may_decide_and_no_others() {
+    let o = with_deciders().await;
+    let f = featured(&o.app).await;
+    // The org admin owns it; a decider on its repo and one on every repo may decide it.
+    for token in ["tok-ops", "tok-lee", "tok-ann"] {
+        let (status, got) = mine(&o.app, token).await;
+        assert_eq!(status, StatusCode::OK, "{token}: {got}");
+        assert_eq!(got["features"], json!([f]), "{token}");
+        assert_eq!(got["truncated"], false);
+    }
+    // A decider narrowed to another repo and a viewer with no grant are tied to nothing.
+    for token in ["tok-kim", "tok-pat"] {
+        let (status, got) = mine(&o.app, token).await;
+        assert_eq!(status, StatusCode::OK, "{token}: {got}");
+        assert_eq!(got["features"], json!([]), "{token}");
+    }
+    // An agent and no token are refused.
+    for token in [Some("tok-w1"), None] {
+        let (status, got) = call(&o.app, "/v1/work/features/mine", token, json!({})).await;
+        assert!(status.is_client_error(), "{token:?}: {got}");
+    }
+}
+
+#[tokio::test]
+async fn mine_stops_at_its_cap_and_says_so() {
+    let o = with_deciders().await;
+    featured(&o.app).await;
+    for i in 0..200 {
+        let (status, body) = call(
+            &o.app,
+            "/v1/work/features",
+            Some("tok-ops"),
+            json!({"title": format!("Feature {i}"), "repo": "o/r"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let (status, got) = mine(&o.app, "tok-ops").await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    assert_eq!(got["features"].as_array().unwrap().len(), 200);
+    assert_eq!(got["truncated"], true);
+}
