@@ -1578,7 +1578,23 @@ try {
     check(geo.width <= 1600 && near(geo.headL, geo.colL), `${tag}: the header starts at the content column's left edge`);
     if (state === 'list') check(near(geo.firstL, geo.colL) && near(geo.firstR, geo.colR) && near(geo.btnR, geo.colR), `${tag}: the list fills the column and the header button sits on its right edge`);
     else check(geo.btnL >= geo.firstL && geo.btnR <= geo.firstR && near((geo.firstL + geo.firstR) / 2, (geo.colL + geo.colR) / 2), `${tag}: the empty state and its button are centred in the content column`);
+    const centre = (sel) => page.eval(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { c: (r.left + r.right) / 2, w: r.width }; })()`);
+    const area = await centre('#work');
+    const col = await centre('.features');
+    check(Math.abs(col.c - area.c) <= 3 && col.w <= 1600, `${tag}: the content column is centred in the content area (${col.c} vs ${area.c})`);
     await shoot(`features-${state}-${width}-${theme}`, true);
+    if (width === 2560 && state === 'list') {
+      await open(`${connected}&view=features&feature=ft-1`, { log: featureLog(), theme, width, height: 1300 });
+      await page.waitFor(live);
+      await page.waitFor(`!!document.querySelector('.feature-name')`);
+      const fa = await centre('#work'), fc = await centre('.features');
+      check(Math.abs(fc.c - fa.c) <= 3 && fc.w <= 1600, `${tag}: a feature page is centred in the content area too`);
+      await open(connected, { theme, width, height: 1300 });
+      await page.waitFor(`!!document.querySelector('.home .flow-seg')`);
+      const ha = await centre('#work'), hc = await centre('.home');
+      check(Math.abs(hc.c - fc.c) <= 3 && Math.abs(ha.c - fa.c) <= 3, `${tag}: Features and Home share the same column centre (${fc.c} vs ${hc.c})`);
+      await shoot(`features-page-${width}-${theme}`, true);
+    }
   }
 
   // Feature spaces: the list, a feature page signed out and as two people, the commit panel and its refusals,
