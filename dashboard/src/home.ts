@@ -3,7 +3,7 @@
 // and baseline here is one the board or the inbox already shows. Nothing ranks a person or
 // an agent, and nothing says how busy an agent is. No DOM here.
 import { beat, lead, type Beat } from './card.ts';
-import { lightGlyph, lightWord, redReasons, type FeatureRow, type LightName } from './features.ts';
+import { lightGlyph, lightWord, redReasons, shortCommit, type FeatureRow, type LightName } from './features.ts';
 import { plain } from './plain-text.ts';
 import type { ItemRow, MainRow, Sources } from './fold.ts';
 import { inboxFor, inboxKind, oldestFirst, type Waiting } from './inbox.ts';
@@ -185,14 +185,16 @@ export const STALE_POLLS = 3;
 export const LAG_LIMIT_MS = 5 * 60_000;
 /** A token expiring within this long is flagged. */
 export const TOKEN_WINDOW_MS = 2 * 60_000;
+/** A published spec commit with no copy this long after the publish is flagged: ingest copies it on a poll. */
+export const SPEC_WAIT_MS = STALE_POLLS * DEFAULT_POLL_MS;
 
 /** One thing the System strip flags. It names a source, a repository or a token holder's name for the token, never a score. */
 export interface SystemFlag {
-  kind: 'stale' | 'never' | 'lag' | 'unreadable' | 'token';
-  /** The source id, or the worker whose token it is. */
+  kind: 'stale' | 'never' | 'lag' | 'unreadable' | 'token' | 'spec';
+  /** The source id, the worker whose token it is, or the feature whose spec it is. */
   subject: string;
-  /** Where the flag leads: the Sources or Workers dialog. */
-  to: 'sources' | 'workers';
+  /** Where the flag leads: the Sources or Workers dialog, or the feature's page. */
+  to: 'sources' | 'workers' | 'feature';
   /** The whole sentence, so the warning does not rest on colour. */
   text: string;
 }
@@ -204,17 +206,43 @@ export interface SystemHealth {
   total: number;
   /** The one quiet line when nothing is flagged, or null when there is nothing to say. */
   quiet: string | null;
-  /** True only when every source reports a sync, so the line may carry a check; false is a pending marker. */
+  /** True only when every source reports a sync and no spec copy is awaited, so the line may carry a check; false is a pending marker. */
   allReported: boolean;
+}
+
+/** The spec copies of the open features that have published a commit: the late ones, how many are awaited, and a line saying where the rest stand. */
+function specFreshness(features: readonly FeatureRow[], now: number): { flags: SystemFlag[]; waiting: number; line: string | null } {
+  const flags: SystemFlag[] = [];
+  const fetched: number[] = [];
+  let published = 0;
+  let waiting = 0;
+  for (const f of [...features].sort((a, b) => a.id.localeCompare(b.id))) {
+    const spec = f.spec;
+    if (f.closed || !spec?.commit) continue;
+    published++;
+    if (spec.fetched_ms != null) fetched.push(spec.fetched_ms);
+    if (spec.copied !== false) continue;
+    waiting++;
+    const age = spec.published_ms ? Math.max(0, now - spec.published_ms) : null;
+    if (age === null || age <= SPEC_WAIT_MS) continue;
+    const last = spec.fetched_ms == null ? 'its spec has never been fetched' : `its spec was last fetched ${duration(Math.max(0, now - spec.fetched_ms))} ago`;
+    flags.push({ kind: 'spec', subject: f.id, to: 'feature', text: `${plain(f.title ?? f.id)}: commit ${shortCommit(spec.commit)} was published ${duration(age)} ago and is not fetched; ${last}` });
+  }
+  if (!published) return { flags, waiting, line: null };
+  const parts = [`${published - waiting} of ${published} published ${published === 1 ? 'spec' : 'specs'} fetched`];
+  if (fetched.length) parts.push(`${fetched.length === 1 ? 'last fetch' : 'oldest last fetch'} ${duration(Math.max(0, now - Math.min(...fetched)))} ago`);
+  return { flags, waiting, line: `${parts.join(', ')}.` };
 }
 
 /**
  * Where each source and agent token stand, from recorded timestamps only. A source is stale when
  * its last good poll is older than `STALE_POLLS` of its own interval, never-synced when it reports
  * none, lagging past `LAG_LIMIT_MS`; a repository it cannot read is flagged as the fold records it.
- * A source or token with no report from the gateway is left out rather than guessed at.
+ * A source or token with no report from the gateway is left out rather than guessed at. An open feature's
+ * spec is flagged when its newest published commit is still not fetched `SPEC_WAIT_MS` after the publish.
+ * A fetched commit never goes stale: a commit names one file's bytes.
  */
-export function systemHealth(src: Sources, workers: readonly WorkerRow[], now: number): SystemHealth {
+export function systemHealth(src: Sources, workers: readonly WorkerRow[], now: number, features: readonly FeatureRow[] = []): SystemHealth {
   const flags: SystemFlag[] = [];
   let reported = 0;
   let lagChecked = 0;
@@ -239,6 +267,8 @@ export function systemHealth(src: Sources, workers: readonly WorkerRow[], now: n
     if (left > TOKEN_WINDOW_MS) continue;
     flags.push({ kind: 'token', subject: w.worker, to: 'workers', text: left <= 0 ? `The token of ${w.worker} has expired` : `The token of ${w.worker} expires in ${duration(left)}` });
   }
+  const specs = specFreshness(features, now);
+  flags.push(...specs.flags);
   const total = src.sources.length;
   let quiet: string | null = null;
   if (!flags.length && total) {
@@ -246,7 +276,9 @@ export function systemHealth(src: Sources, workers: readonly WorkerRow[], now: n
     else if (reported === 0) quiet = `${total} ${total === 1 ? 'source' : 'sources'}, no sync reported yet`;
     else quiet = `${reported} of ${total} sources report sync times.`;
   }
-  return { flags, reported, total, quiet, allReported: total > 0 && reported === total };
+  if (!flags.length && specs.line) quiet = quiet ? `${quiet.replace(/\.$/, '')}. ${specs.line}` : specs.line;
+  const allReported = reported === total && specs.waiting === 0 && (total > 0 || specs.line !== null);
+  return { flags, reported, total, quiet, allReported };
 }
 
 /** One open item on the aging chart: how long it has sat in its stage, from the recorded stage entry. */

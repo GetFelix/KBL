@@ -63,6 +63,8 @@ pub struct Folder {
     places: BTreeMap<ItemId, (String, String)>,
     /// The text of each thread entry the fold took, by offset.
     thread_texts: features::ThreadTexts,
+    /// When each spec publish and copy was logged.
+    spec_times: features::SpecTimes,
     /// Each feature's list row and page read so far. A light scans the items, so
     /// a record drops only the features it can change, and a redraw with no new
     /// record reuses them all.
@@ -139,6 +141,7 @@ impl Folder {
                 self.overlaps.take();
                 self.drop_features(stale, &rec, format);
                 features::keep_thread(&self.state, &mut self.thread_texts, offset, &rec);
+                features::keep_spec(&self.state, &mut self.spec_times, offset, &rec);
                 if let Some(item) = rec.record.item() {
                     *self.revs.entry(item.clone()).or_default() += 1;
                 }
@@ -324,7 +327,7 @@ impl Folder {
         for (id, f) in &self.state.features {
             rows.entry(id.clone()).or_insert_with(|| {
                 self.feature_builds.set(self.feature_builds.get() + 1);
-                features::row(&self.state, id, f)
+                features::row(&self.state, &self.spec_times, id, f)
             });
         }
         let parts: Vec<&str> = rows.values().map(String::as_str).collect();
@@ -344,7 +347,7 @@ impl Folder {
             .entry(id.clone())
             .or_insert_with(|| {
                 self.feature_builds.set(self.feature_builds.get() + 1);
-                features::page(&self.state, &self.thread_texts, &id)
+                features::page(&self.state, &self.thread_texts, &self.spec_times, &id)
             })
             .clone()
             .unwrap_or_else(|| "null".into())

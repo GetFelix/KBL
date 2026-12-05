@@ -37,6 +37,7 @@ import {
   type TrackerPage,
   REASONS,
 } from '../features.ts';
+import { ago } from '../card.ts';
 import { stageLabel } from '../stages.ts';
 import { toAddress, type ViewState } from '../state.ts';
 import { decisionPanel, publishDialog, reasonDialog, type Done, type Send } from './feature-dialogs.ts';
@@ -487,7 +488,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
         ? h('ol', { class: 'commits', reversed: true }, ...[...f.published].reverse().map((p) =>
             h('li', {}, h('code', {}, shortCommit(p.commit)), ` published by ${p.by}, `,
               p.covers?.length ? `covers ${p.covers.map((n) => `D${n}`).join(', ')}` : 'covers no decision',
-              p.digest ? ' · copy stored' : '')))
+              p.digest ? (p.fetched_ms ? ` · copy fetched ${ago(p.fetched_ms, Date.now())}` : ' · copy stored') : ' · no copy fetched yet')))
         : null,
     );
 
