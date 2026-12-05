@@ -1,0 +1,1 @@
+A feature page now stacks Spec right under Work under it instead of leaving a gap beside the tall decisions column, and signed out it shows "Sign in to act" once for the page instead of in every section.
