@@ -1,0 +1,798 @@
+//! A feature's docs: repo files linked to it, typed links between them, the
+//! links from items to docs, and the edges the fold derives from all of that
+//! (docs/design/spec-editor.md).
+//!
+//! Everything here is a fold over records, so a replay gives the same derived
+//! edges. No doc text is ever read: the fold sees paths, numbers and roles.
+//! Only a person writes these records at format 31. Who among people may write
+//! which is the tracker's check: the fold does not read `org.events`.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use super::{Reject, State};
+use crate::names::{ItemId, Key};
+use crate::work::{
+    Actor, DocKind, DocRole, MAX_DERIVED_PER_ITEM, MAX_DISMISSALS, MAX_DOC_FIELD, MAX_DOC_TITLE,
+    MAX_DOCS, MAX_EDGE_WHY, MAX_FEATURE_ITEM_DOCS, MAX_ITEM_DOCS, MAX_RELS, MAX_SECTION, RelKind,
+    WorkLogged, WorkRecord,
+};
+
+/// A repo file linked to a feature.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Doc {
+    pub kind: DocKind,
+    pub repo: String,
+    pub path: String,
+    pub title: String,
+    pub by: Key,
+    pub at: u64,
+    /// The newest read of the file that failed, by its error code and offset.
+    /// Only ingest's `doc_read` sets it, which a later step adds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_error: Option<DocReadError>,
+    /// The offset of the newest read that worked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_ok_at: Option<u64>,
+}
+
+/// A failed read of a doc.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocReadError {
+    pub code: String,
+    pub at: u64,
+}
+
+impl Doc {
+    /// Whether the last read failed and nothing good has been read since.
+    pub fn read_failing(&self) -> bool {
+        self.read_error
+            .as_ref()
+            .is_some_and(|e| self.read_ok_at.is_none_or(|ok| e.at > ok))
+    }
+}
+
+/// A rel a person added between two docs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocRel {
+    pub from: u32,
+    pub to: u32,
+    pub rel: RelKind,
+    pub by: Key,
+    pub at: u64,
+}
+
+/// An item's link to a doc.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemDoc {
+    pub a: u32,
+    pub role: DocRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    pub by: Key,
+    pub at: u64,
+}
+
+/// A hard edge a person added, with who and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandEdge {
+    pub item: ItemId,
+    pub on: ItemId,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    pub by: Key,
+    pub at: u64,
+}
+
+/// Why the fold derived an edge. A same-doc edge sorts before a one-hop one,
+/// so the first reason found for a pair is the plainest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "rule", rename_all = "snake_case")]
+pub enum Rule {
+    /// The waiting item reads doc `doc`, which the other changes.
+    SameDoc { doc: u32 },
+    /// The other item changes doc `changes`; the waiting item links doc
+    /// `links`, which depends on it through rel `rel`.
+    OneHop { changes: u32, links: u32, rel: u32 },
+}
+
+/// "`waiter` waits for `prerequisite`", derived from docs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DerivedEdge {
+    pub waiter: ItemId,
+    pub prerequisite: ItemId,
+    #[serde(flatten)]
+    pub rule: Rule,
+}
+
+/// Two items that both change one doc. Ordering them is a person's call, so
+/// they get a flag and no edge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Overlap {
+    pub doc: u32,
+    pub a: ItemId,
+    pub b: ItemId,
+}
+
+/// What the fold derived from a feature's docs, rebuilt after every record
+/// that can change it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Derived {
+    /// Edges that hold work back, in the order they were placed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applied: Vec<DerivedEdge>,
+    /// Edges that would have made a cycle with the ones already placed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<DerivedEdge>,
+    /// Edges left out because the waiting item already has the most allowed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted: Vec<DerivedEdge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlaps: Vec<Overlap>,
+}
+
+impl Derived {
+    fn is_empty(&self) -> bool {
+        self.applied.is_empty()
+            && self.skipped.is_empty()
+            && self.omitted.is_empty()
+            && self.overlaps.is_empty()
+    }
+}
+
+/// A feature's docs and what hangs off them. Empty for a feature that never
+/// linked one, and then left out of the stored state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocSpace {
+    /// How many doc numbers were handed out. A number is never reused.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub docs_issued: u32,
+    /// Linked docs by number.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub docs: BTreeMap<u32, Doc>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rels_issued: u32,
+    /// Rels by number.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rels: BTreeMap<u32, DocRel>,
+    /// Each item's doc links, in the order they were made.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub item_docs: BTreeMap<ItemId, Vec<ItemDoc>>,
+    /// Hard edges a person added, in the order they were added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hand_edges: Vec<HandEdge>,
+    /// Derived edges a person dismissed, as `(waiter, prerequisite)`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub dismissed: BTreeSet<(ItemId, ItemId)>,
+    /// How many analyses a person asked for, and the offset of the last ask.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub analysis_requests: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_analysis_request: Option<u64>,
+    #[serde(default, skip_serializing_if = "Derived::is_empty")]
+    pub derived: Derived,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+impl DocSpace {
+    pub(super) fn is_empty(&self) -> bool {
+        *self == DocSpace::default()
+    }
+
+    /// How many links the feature's items have to docs.
+    fn item_link_count(&self) -> usize {
+        self.item_docs.values().map(Vec::len).sum()
+    }
+
+    /// Whether doc `a` depends on doc `b` through a rel, and by which one: a
+    /// rel makes `from` depend on `to`, and for `covers` `to` on `from`.
+    fn dependencies(&self) -> Vec<(u32, u32, u32)> {
+        let mut out: Vec<(u32, u32, u32)> = self
+            .rels
+            .iter()
+            .filter(|(_, r)| self.docs.contains_key(&r.from) && self.docs.contains_key(&r.to))
+            .map(|(l, r)| match r.rel {
+                RelKind::Covers => (r.to, r.from, *l),
+                _ => (r.from, r.to, *l),
+            })
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// The edges the docs derive, given every hard edge `hard` as
+    /// `(waiter, prerequisite)`. A pure function of the records, so a replay
+    /// derives the same set in the same order.
+    pub(super) fn derive(&self, hard: &BTreeSet<(ItemId, ItemId)>) -> Derived {
+        let mut changers: BTreeMap<u32, Vec<&ItemId>> = BTreeMap::new();
+        let mut links: BTreeMap<u32, Vec<&ItemId>> = BTreeMap::new();
+        let mut readers: BTreeMap<u32, Vec<&ItemId>> = BTreeMap::new();
+        for (item, list) in &self.item_docs {
+            for l in list.iter().filter(|l| self.docs.contains_key(&l.a)) {
+                links.entry(l.a).or_default().push(item);
+                match l.role {
+                    DocRole::Changes => changers.entry(l.a).or_default().push(item),
+                    DocRole::Reads => readers.entry(l.a).or_default().push(item),
+                }
+            }
+        }
+        let mut overlaps = Vec::new();
+        for (doc, who) in &changers {
+            for (i, a) in who.iter().enumerate() {
+                for b in &who[i + 1..] {
+                    overlaps.push(Overlap {
+                        doc: *doc,
+                        a: (*a).clone(),
+                        b: (*b).clone(),
+                    });
+                }
+            }
+        }
+
+        // One reason per pair: the smallest, so same-doc beats one hop.
+        let mut found: BTreeMap<(&ItemId, &ItemId), Rule> = BTreeMap::new();
+        for (doc, who) in &readers {
+            for a in changers.get(doc).into_iter().flatten() {
+                for b in who {
+                    if a != b {
+                        let rule = Rule::SameDoc { doc: *doc };
+                        found
+                            .entry((*b, *a))
+                            .and_modify(|r| *r = (*r).min(rule))
+                            .or_insert(rule);
+                    }
+                }
+            }
+        }
+        for (y, x, l) in self.dependencies() {
+            for a in changers.get(&x).into_iter().flatten() {
+                for b in links.get(&y).into_iter().flatten() {
+                    if a != b {
+                        let rule = Rule::OneHop {
+                            changes: x,
+                            links: y,
+                            rel: l,
+                        };
+                        found
+                            .entry((*b, *a))
+                            .and_modify(|r| *r = (*r).min(rule))
+                            .or_insert(rule);
+                    }
+                }
+            }
+        }
+
+        // What each item waits on, from hard edges now and derived ones as they land.
+        let mut waits: BTreeMap<&ItemId, Vec<&ItemId>> = BTreeMap::new();
+        for (w, p) in hard {
+            waits.entry(w).or_default().push(p);
+        }
+        let mut derived = Derived {
+            overlaps,
+            ..Derived::default()
+        };
+        let mut per_item: BTreeMap<&ItemId, usize> = BTreeMap::new();
+        for ((waiter, prerequisite), rule) in found {
+            if hard.contains(&(waiter.clone(), prerequisite.clone()))
+                || self
+                    .dismissed
+                    .contains(&(waiter.clone(), prerequisite.clone()))
+            {
+                continue;
+            }
+            let edge = DerivedEdge {
+                waiter: waiter.clone(),
+                prerequisite: prerequisite.clone(),
+                rule,
+            };
+            // The edge closes a cycle when the prerequisite already waits, through
+            // the edges placed so far, on the item that would wait for it.
+            if reaches(&waits, prerequisite, waiter) {
+                derived.skipped.push(edge);
+                continue;
+            }
+            let n = per_item.entry(waiter).or_default();
+            if *n >= MAX_DERIVED_PER_ITEM {
+                derived.omitted.push(edge);
+                continue;
+            }
+            *n += 1;
+            waits.entry(waiter).or_default().push(prerequisite);
+            derived.applied.push(edge);
+        }
+        derived
+    }
+}
+
+/// Whether `from` waits on `to`, directly or through `waits`.
+fn reaches(waits: &BTreeMap<&ItemId, Vec<&ItemId>>, from: &ItemId, to: &ItemId) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![from];
+    while let Some(n) = stack.pop() {
+        if n == to {
+            return true;
+        }
+        if seen.insert(n) {
+            stack.extend(waits.get(n).into_iter().flatten().copied());
+        }
+    }
+    false
+}
+
+/// Whether the fold's hard edges changed since the docs last derived from them.
+/// Derived from the edges, so two states are equal whether or not they carry it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Dirty(pub(super) bool);
+
+impl PartialEq for Dirty {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Dirty {}
+
+/// A path of plain segments: no `..`, no `.`, no empty segment, nothing absolute.
+fn plain_path(path: &str) -> bool {
+    !path.contains('\\')
+        && !path.chars().any(char::is_control)
+        && path
+            .split('/')
+            .all(|s| !s.is_empty() && s != "." && s != "..")
+}
+
+fn plain_repo(repo: &str) -> bool {
+    !repo.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+pub(super) fn check_section(section: &Option<String>) -> Result<(), Reject> {
+    match section {
+        Some(s) if s.is_empty() => Err(Reject::MissingField),
+        Some(s) if s.len() > MAX_SECTION || s.chars().any(char::is_control) => Err(Reject::TooLong),
+        _ => Ok(()),
+    }
+}
+
+/// The number `issued` docs or rels have used up, plus one.
+fn next(issued: u32) -> u32 {
+    issued.saturating_add(1)
+}
+
+impl State {
+    /// The feature an item-level doc record is about: the item's root, which
+    /// must be an open feature, and the item must not be the feature itself.
+    fn feature_for_item(&self, item: &ItemId) -> Result<ItemId, Reject> {
+        let root = self.item(item)?.root.clone();
+        if root == *item {
+            return Err(Reject::FeatureItem);
+        }
+        let f = self.features.get(&root).ok_or(Reject::NotAFeature)?;
+        if f.closed.is_some() {
+            return Err(Reject::FeatureClosed);
+        }
+        Ok(root)
+    }
+
+    /// Whether `id` is an item under feature `feature`.
+    fn under(&self, id: &ItemId, feature: &ItemId) -> bool {
+        self.items
+            .get(id)
+            .is_some_and(|i| i.root == *feature && i.id != *feature)
+    }
+
+    /// Both ends of an edge, which must be different items under one feature.
+    fn edge_feature(&self, item: &ItemId, on: &ItemId) -> Result<ItemId, Reject> {
+        let feature = self.feature_for_item(item)?;
+        if !self.under(on, &feature) {
+            return Err(Reject::OutsideFeature);
+        }
+        if item == on {
+            return Err(Reject::Cycle);
+        }
+        Ok(feature)
+    }
+
+    pub(super) fn docs_step(&mut self, offset: u64, rec: &WorkLogged) -> Result<(), Reject> {
+        if rec.actor != Actor::Person {
+            return Err(Reject::ActorNotAllowed);
+        }
+        let by = rec.by.clone();
+        match &rec.record {
+            WorkRecord::DocLinked {
+                item,
+                a,
+                doc_kind,
+                repo,
+                path,
+                title,
+            } => {
+                let f = self.open_feature(item)?;
+                let d = &f.docs;
+                if *a != next(d.docs_issued) {
+                    return Err(Reject::BadNumber);
+                }
+                if repo.is_empty() || path.is_empty() || title.is_empty() {
+                    return Err(Reject::MissingField);
+                }
+                if repo.len() > MAX_DOC_FIELD
+                    || path.len() > MAX_DOC_FIELD
+                    || title.len() > MAX_DOC_TITLE
+                {
+                    return Err(Reject::TooLong);
+                }
+                if !plain_path(path) || !plain_repo(repo) || title.chars().any(char::is_control) {
+                    return Err(Reject::BadPath);
+                }
+                if d.docs.values().any(|x| x.repo == *repo && x.path == *path) {
+                    return Err(Reject::Duplicate);
+                }
+                if d.docs.len() >= MAX_DOCS {
+                    return Err(Reject::LimitReached);
+                }
+                let doc = Doc {
+                    kind: *doc_kind,
+                    repo: repo.clone(),
+                    path: path.clone(),
+                    title: title.clone(),
+                    by,
+                    at: offset,
+                    read_error: None,
+                    read_ok_at: None,
+                };
+                let d = &mut self.features.get_mut(item).ok_or(Reject::NotAFeature)?.docs;
+                d.docs_issued = *a;
+                d.docs.insert(*a, doc);
+            }
+            WorkRecord::DocUnlinked { item, a } => {
+                let f = self.open_feature(item)?;
+                if !f.docs.docs.contains_key(a) {
+                    return Err(Reject::UnknownDoc);
+                }
+                let d = &mut self.features.get_mut(item).ok_or(Reject::NotAFeature)?.docs;
+                d.docs.remove(a);
+                d.rels.retain(|_, r| r.from != *a && r.to != *a);
+                for list in d.item_docs.values_mut() {
+                    list.retain(|l| l.a != *a);
+                }
+                d.item_docs.retain(|_, list| !list.is_empty());
+            }
+            WorkRecord::DocRelAdded {
+                item,
+                l,
+                from,
+                to,
+                rel,
+            } => {
+                let f = self.open_feature(item)?;
+                let d = &f.docs;
+                if *l != next(d.rels_issued) {
+                    return Err(Reject::BadNumber);
+                }
+                if !d.docs.contains_key(from) || !d.docs.contains_key(to) {
+                    return Err(Reject::UnknownDoc);
+                }
+                if from == to {
+                    return Err(Reject::NoChange);
+                }
+                if d.rels
+                    .values()
+                    .any(|r| r.from == *from && r.to == *to && r.rel == *rel)
+                {
+                    return Err(Reject::Duplicate);
+                }
+                if d.rels.len() >= MAX_RELS {
+                    return Err(Reject::LimitReached);
+                }
+                let d = &mut self.features.get_mut(item).ok_or(Reject::NotAFeature)?.docs;
+                d.rels_issued = *l;
+                d.rels.insert(
+                    *l,
+                    DocRel {
+                        from: *from,
+                        to: *to,
+                        rel: *rel,
+                        by,
+                        at: offset,
+                    },
+                );
+            }
+            WorkRecord::DocRelRemoved { item, l } => {
+                let f = self.open_feature(item)?;
+                if !f.docs.rels.contains_key(l) {
+                    return Err(Reject::UnknownEntry);
+                }
+                let d = &mut self.features.get_mut(item).ok_or(Reject::NotAFeature)?.docs;
+                d.rels.remove(l);
+            }
+            WorkRecord::ItemDocLinked {
+                item,
+                a,
+                role,
+                section,
+            } => {
+                let feature = self.feature_for_item(item)?;
+                let d = &self.features[&feature].docs;
+                if !d.docs.contains_key(a) {
+                    return Err(Reject::UnknownDoc);
+                }
+                check_section(section)?;
+                let mine = d.item_docs.get(item).map_or(&[][..], Vec::as_slice);
+                if mine.iter().any(|l| l.a == *a) {
+                    return Err(Reject::Duplicate);
+                }
+                if mine.len() >= MAX_ITEM_DOCS || d.item_link_count() >= MAX_FEATURE_ITEM_DOCS {
+                    return Err(Reject::LimitReached);
+                }
+                let d = &mut self
+                    .features
+                    .get_mut(&feature)
+                    .ok_or(Reject::NotAFeature)?
+                    .docs;
+                d.item_docs.entry(item.clone()).or_default().push(ItemDoc {
+                    a: *a,
+                    role: *role,
+                    section: section.clone(),
+                    by,
+                    at: offset,
+                });
+            }
+            WorkRecord::ItemDocUnlinked { item, a } => {
+                let feature = self.feature_for_item(item)?;
+                let d = &self.features[&feature].docs;
+                if !d
+                    .item_docs
+                    .get(item)
+                    .is_some_and(|l| l.iter().any(|l| l.a == *a))
+                {
+                    return Err(Reject::UnknownEntry);
+                }
+                let d = &mut self
+                    .features
+                    .get_mut(&feature)
+                    .ok_or(Reject::NotAFeature)?
+                    .docs;
+                if let Some(list) = d.item_docs.get_mut(item) {
+                    list.retain(|l| l.a != *a);
+                    if list.is_empty() {
+                        d.item_docs.remove(item);
+                    }
+                }
+            }
+            WorkRecord::EdgeAdded { item, on, why } => {
+                let feature = self.edge_feature(item, on)?;
+                if why.len() > MAX_EDGE_WHY || why.chars().any(char::is_control) {
+                    return Err(Reject::TooLong);
+                }
+                if self.is_linked(item, on) {
+                    return Err(Reject::NoChange);
+                }
+                // Hard edges only: a derived edge that now closes a cycle is
+                // skipped, so it must not stop a person's own edge.
+                if self.reaches(on, item) {
+                    return Err(Reject::Cycle);
+                }
+                self.add_edge((item.clone(), on.clone()));
+                self.features
+                    .get_mut(&feature)
+                    .ok_or(Reject::NotAFeature)?
+                    .docs
+                    .hand_edges
+                    .push(HandEdge {
+                        item: item.clone(),
+                        on: on.clone(),
+                        why: why.clone(),
+                        by,
+                        at: offset,
+                    });
+            }
+            WorkRecord::EdgeRemoved { item, on } => {
+                let feature = self.edge_feature(item, on)?;
+                if !self.is_linked(item, on) {
+                    return Err(Reject::UnknownEntry);
+                }
+                self.drop_edge(&(item.clone(), on.clone()));
+                self.release_edges.remove(&(item.clone(), on.clone()));
+                self.features
+                    .get_mut(&feature)
+                    .ok_or(Reject::NotAFeature)?
+                    .docs
+                    .hand_edges
+                    .retain(|e| !(e.item == *item && e.on == *on));
+            }
+            WorkRecord::DependencyDismissed { item, on } => {
+                let feature = self.edge_feature(item, on)?;
+                let d = &self.features[&feature].docs;
+                let pair = (item.clone(), on.clone());
+                if d.dismissed.contains(&pair) {
+                    return Err(Reject::NoChange);
+                }
+                let named = |e: &&DerivedEdge| e.waiter == *item && e.prerequisite == *on;
+                let d_ = &d.derived;
+                if ![&d_.applied, &d_.skipped, &d_.omitted]
+                    .iter()
+                    .any(|l| l.iter().filter(named).count() > 0)
+                {
+                    return Err(Reject::UnknownEntry);
+                }
+                if d.dismissed.len() >= MAX_DISMISSALS {
+                    return Err(Reject::LimitReached);
+                }
+                self.features
+                    .get_mut(&feature)
+                    .ok_or(Reject::NotAFeature)?
+                    .docs
+                    .dismissed
+                    .insert(pair);
+            }
+            WorkRecord::DependencyRestored { item, on } => {
+                let feature = self.edge_feature(item, on)?;
+                let d = &mut self
+                    .features
+                    .get_mut(&feature)
+                    .ok_or(Reject::NotAFeature)?
+                    .docs;
+                if !d.dismissed.remove(&(item.clone(), on.clone())) {
+                    return Err(Reject::NoChange);
+                }
+            }
+            WorkRecord::AnalysisRequested { item } => {
+                self.open_feature(item)?;
+                let d = &mut self.features.get_mut(item).ok_or(Reject::NotAFeature)?.docs;
+                d.analysis_requests = d.analysis_requests.saturating_add(1);
+                d.last_analysis_request = Some(offset);
+            }
+            _ => return Err(Reject::NotAFeature),
+        }
+        Ok(())
+    }
+
+    /// The feature `id`, which must be open.
+    fn open_feature(&self, id: &ItemId) -> Result<&super::Feature, Reject> {
+        let f = self.features.get(id).ok_or(Reject::NotAFeature)?;
+        if f.closed.is_some() {
+            return Err(Reject::FeatureClosed);
+        }
+        Ok(f)
+    }
+
+    /// Adds a hard edge and notes that what the docs derived may have changed.
+    pub(super) fn add_edge(&mut self, edge: (ItemId, ItemId)) {
+        if self.edges.insert(edge) {
+            self.docs_dirty.0 = true;
+        }
+    }
+
+    /// Removes a hard edge and notes that what the docs derived may have changed.
+    pub(super) fn drop_edge(&mut self, edge: &(ItemId, ItemId)) {
+        if self.edges.remove(edge) {
+            self.docs_dirty.0 = true;
+        }
+    }
+
+    /// Derives again for the features a record can have changed: the one it
+    /// names, and every feature with doc links when the hard edges moved.
+    pub(super) fn refresh_derived(&mut self, offset: u64, rec: &WorkLogged) {
+        let named = match &rec.record {
+            WorkRecord::DocLinked { item, .. }
+            | WorkRecord::DocUnlinked { item, .. }
+            | WorkRecord::DocRelAdded { item, .. }
+            | WorkRecord::DocRelRemoved { item, .. }
+            | WorkRecord::AnalysisRequested { item } => Some(item.clone()),
+            WorkRecord::ItemDocLinked { item, .. }
+            | WorkRecord::ItemDocUnlinked { item, .. }
+            | WorkRecord::DependencyDismissed { item, .. }
+            | WorkRecord::DependencyRestored { item, .. }
+            | WorkRecord::EdgeAdded { item, .. }
+            | WorkRecord::EdgeRemoved { item, .. } => self.items.get(item).map(|i| i.root.clone()),
+            _ => None,
+        };
+        let dirty = std::mem::take(&mut self.docs_dirty.0);
+        let features: Vec<ItemId> = if dirty {
+            self.features
+                .iter()
+                .filter(|(id, f)| !f.docs.item_docs.is_empty() || Some(*id) == named.as_ref())
+                .map(|(id, _)| id.clone())
+                .collect()
+        } else {
+            named.into_iter().collect()
+        };
+        for id in features {
+            self.derive_for(&id, offset, rec.at_ms);
+        }
+    }
+
+    fn derive_for(&mut self, feature: &ItemId, offset: u64, at_ms: u64) {
+        let Some(f) = self.features.get(feature) else {
+            return;
+        };
+        if f.docs.is_empty() {
+            return;
+        }
+        let derived = f.docs.derive(&self.edges);
+        if derived == f.docs.derived {
+            return;
+        }
+        let was: BTreeSet<(ItemId, ItemId)> = f
+            .docs
+            .derived
+            .applied
+            .iter()
+            .map(|e| (e.waiter.clone(), e.prerequisite.clone()))
+            .collect();
+        let now: BTreeSet<(ItemId, ItemId)> = derived
+            .applied
+            .iter()
+            .map(|e| (e.waiter.clone(), e.prerequisite.clone()))
+            .collect();
+        for pair in was.difference(&now) {
+            self.derived_edges.remove(pair);
+        }
+        for pair in now.difference(&was) {
+            self.derived_edges.insert(pair.clone());
+        }
+        if let Some(f) = self.features.get_mut(feature) {
+            f.docs.derived = derived;
+        }
+        // An edge that appears or goes holds or frees its waiter without a
+        // record of its own, so the waits that follow the waiter are redone.
+        let moved: BTreeSet<&ItemId> = was.symmetric_difference(&now).map(|(w, _)| w).collect();
+        for waiter in moved.into_iter().cloned().collect::<Vec<_>>() {
+            self.refresh_wait(&waiter, at_ms);
+            self.refresh_waiting_since(&waiter, offset);
+        }
+    }
+
+    /// What `id` waits on, open or not: its hard links and the edges derived
+    /// from docs. Hard-only checks (a cycle, an unlink) use `links_from`.
+    pub(super) fn held_from<'a>(
+        &'a self,
+        id: &ItemId,
+    ) -> impl Iterator<Item = &'a ItemId> + use<'a> {
+        let owner = id.clone();
+        let lowest = ItemId::new("-").expect("a valid name");
+        let derived = self
+            .derived_edges
+            .range((owner.clone(), lowest)..)
+            .take_while(move |(a, _)| *a == owner)
+            .map(|(_, b)| b);
+        self.links_from(id).chain(derived)
+    }
+
+    /// The items that wait on `id`, through a hard link or a derived edge.
+    pub(super) fn dependents_of(&self, id: &ItemId) -> Vec<ItemId> {
+        self.edges
+            .iter()
+            .chain(self.derived_edges.iter())
+            .filter(|(_, b)| b == id)
+            .map(|(a, _)| a.clone())
+            .collect()
+    }
+
+    /// The plain-words reason for a derived edge, as the page shows it.
+    pub fn derived_reason(&self, feature: &ItemId, e: &DerivedEdge) -> String {
+        let docs = self.features.get(feature).map(|f| &f.docs);
+        let path = |a: &u32| {
+            docs.and_then(|d| d.docs.get(a))
+                .map_or_else(|| format!("doc {a}"), |d| d.path.clone())
+        };
+        match e.rule {
+            Rule::SameDoc { doc } => format!(
+                "{} changes {}, which {} reads",
+                e.prerequisite,
+                path(&doc),
+                e.waiter
+            ),
+            Rule::OneHop { changes, links, .. } => format!(
+                "{} changes {}, which {} depends on and {} links",
+                e.prerequisite,
+                path(&changes),
+                path(&links),
+                e.waiter
+            ),
+        }
+    }
+}

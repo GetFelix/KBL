@@ -269,8 +269,34 @@ pub const MAX_AFFECTS: usize = 100;
 pub const DEFAULT_FEATURE_ITEMS: u32 = 60;
 pub const DEFAULT_FEATURE_DEPTH: u8 = 4;
 
+/// The format that added a feature's docs: repo files linked to a feature,
+/// typed links between them, links from items to docs, and the edges the fold
+/// derives from them (docs/design/spec-editor.md).
+pub const FORMAT_V31: u32 = 31;
+
+/// Longest repo or path on a doc, in bytes.
+pub const MAX_DOC_FIELD: usize = 256;
+/// Longest doc title, in bytes.
+pub const MAX_DOC_TITLE: usize = 120;
+/// Most docs one feature has linked at a time.
+pub const MAX_DOCS: usize = 60;
+/// Most rels a person adds by hand to one feature.
+pub const MAX_RELS: usize = 300;
+/// Longest section on an item-doc link or a proposal, in bytes.
+pub const MAX_SECTION: usize = 128;
+/// Most docs one item links.
+pub const MAX_ITEM_DOCS: usize = 10;
+/// Most item-doc links one feature has.
+pub const MAX_FEATURE_ITEM_DOCS: usize = 1000;
+/// Longest reason on a hand-added edge, in bytes.
+pub const MAX_EDGE_WHY: usize = 200;
+/// Most dismissed derived edges one feature has at a time.
+pub const MAX_DISMISSALS: usize = 200;
+/// Most derived edges the fold applies to one item.
+pub const MAX_DERIVED_PER_ITEM: usize = 20;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V30;
+pub const FORMAT: u32 = FORMAT_V31;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -787,6 +813,39 @@ pub enum DecideOutcome {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         person: Option<Key>,
     },
+}
+
+/// What a doc is. `spec`, `design` and `component` are Markdown, `api` is
+/// OpenAPI, `model` is JSON Schema and `flow` is Mermaid. Format 31.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocKind {
+    Spec,
+    Design,
+    Component,
+    Api,
+    Model,
+    Flow,
+}
+
+/// How an item uses a doc: it edits it or only reads it. Format 31.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocRole {
+    Changes,
+    Reads,
+}
+
+/// A typed link between two docs. `from` depends on `to` for every kind but
+/// `covers`, where `to` depends on `from`: the design comes first. Format 31.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelKind {
+    Uses,
+    Accepts,
+    Returns,
+    References,
+    Covers,
 }
 
 /// What triage could not settle by itself.
@@ -1676,6 +1735,10 @@ pub enum WorkRecord {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<Source>,
+        /// The heading slug or JSON pointer of a doc the proposal is about.
+        /// Format 31.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        section: Option<String>,
     },
     /// Ingest read the spec file at published `commit` and stored it under
     /// `digest`, an artifact id. Written only by ingest. Format 30.
@@ -1798,6 +1861,57 @@ pub enum WorkRecord {
     /// ruling set at `version`. The item's built-on version moves up to it.
     /// Format 30.
     RulingsSeen { item: ItemId, version: u64 },
+    /// A person links a repo file to a feature as doc `a`, numbered from one
+    /// and never reused. `item` is the feature. Format 31.
+    DocLinked {
+        item: ItemId,
+        a: u32,
+        doc_kind: DocKind,
+        repo: String,
+        path: String,
+        title: String,
+    },
+    /// A person unlinks doc `a`. Its rels and item links go with it. Format 31.
+    DocUnlinked { item: ItemId, a: u32 },
+    /// A person adds rel `l` between two linked docs, numbered from one per
+    /// feature. Format 31.
+    DocRelAdded {
+        item: ItemId,
+        l: u32,
+        from: u32,
+        to: u32,
+        rel: RelKind,
+    },
+    /// A person removes rel `l`. Format 31.
+    DocRelRemoved { item: ItemId, l: u32 },
+    /// A person says work item `item`, which is under a feature, changes or
+    /// reads doc `a`. Format 31.
+    ItemDocLinked {
+        item: ItemId,
+        a: u32,
+        role: DocRole,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        section: Option<String>,
+    },
+    /// A person takes the link from `item` to doc `a` away. Format 31.
+    ItemDocUnlinked { item: ItemId, a: u32 },
+    /// A person says `item` waits for `on`, as a hard edge beside `depends_on`.
+    /// Format 31.
+    EdgeAdded {
+        item: ItemId,
+        on: ItemId,
+        #[serde(default)]
+        why: String,
+    },
+    /// A person takes a hard edge away. Format 31.
+    EdgeRemoved { item: ItemId, on: ItemId },
+    /// A person dismisses the derived edge "`item` waits for `on`". It stays
+    /// dismissed until restored. Format 31.
+    DependencyDismissed { item: ItemId, on: ItemId },
+    /// A person restores a dismissed derived edge. Format 31.
+    DependencyRestored { item: ItemId, on: ItemId },
+    /// A person asks for an analysis of feature `item`'s docs. Format 31.
+    AnalysisRequested { item: ItemId },
     /// An operation the tracker refused and logged. Only the tracker writes it.
     Refused {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1908,6 +2022,17 @@ impl WorkRecord {
             WorkRecord::DecideHandled { .. } => "decide_handled",
             WorkRecord::CommandsRead { .. } => "commands_read",
             WorkRecord::RulingsSeen { .. } => "rulings_seen",
+            WorkRecord::DocLinked { .. } => "doc_linked",
+            WorkRecord::DocUnlinked { .. } => "doc_unlinked",
+            WorkRecord::DocRelAdded { .. } => "doc_rel_added",
+            WorkRecord::DocRelRemoved { .. } => "doc_rel_removed",
+            WorkRecord::ItemDocLinked { .. } => "item_doc_linked",
+            WorkRecord::ItemDocUnlinked { .. } => "item_doc_unlinked",
+            WorkRecord::EdgeAdded { .. } => "edge_added",
+            WorkRecord::EdgeRemoved { .. } => "edge_removed",
+            WorkRecord::DependencyDismissed { .. } => "dependency_dismissed",
+            WorkRecord::DependencyRestored { .. } => "dependency_restored",
+            WorkRecord::AnalysisRequested { .. } => "analysis_requested",
             WorkRecord::Unknown => "unknown",
         }
     }
@@ -1992,7 +2117,18 @@ impl WorkRecord {
             | WorkRecord::FeatureReopened { item, .. }
             | WorkRecord::DecideHandled { item, .. }
             | WorkRecord::CommandsRead { item, .. }
-            | WorkRecord::RulingsSeen { item, .. } => Some(item),
+            | WorkRecord::RulingsSeen { item, .. }
+            | WorkRecord::DocLinked { item, .. }
+            | WorkRecord::DocUnlinked { item, .. }
+            | WorkRecord::DocRelAdded { item, .. }
+            | WorkRecord::DocRelRemoved { item, .. }
+            | WorkRecord::ItemDocLinked { item, .. }
+            | WorkRecord::ItemDocUnlinked { item, .. }
+            | WorkRecord::EdgeAdded { item, .. }
+            | WorkRecord::EdgeRemoved { item, .. }
+            | WorkRecord::DependencyDismissed { item, .. }
+            | WorkRecord::DependencyRestored { item, .. }
+            | WorkRecord::AnalysisRequested { item } => Some(item),
             WorkRecord::RulesSet { root, .. } | WorkRecord::Refused { item: root, .. } => {
                 root.as_ref()
             }
@@ -2121,6 +2257,20 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::DocLinked { .. }
+            | WorkRecord::DocUnlinked { .. }
+            | WorkRecord::DocRelAdded { .. }
+            | WorkRecord::DocRelRemoved { .. }
+            | WorkRecord::ItemDocLinked { .. }
+            | WorkRecord::ItemDocUnlinked { .. }
+            | WorkRecord::EdgeAdded { .. }
+            | WorkRecord::EdgeRemoved { .. }
+            | WorkRecord::DependencyDismissed { .. }
+            | WorkRecord::DependencyRestored { .. }
+            | WorkRecord::AnalysisRequested { .. }
+            | WorkRecord::RulingProposed {
+                section: Some(_), ..
+            } => FORMAT_V31,
             WorkRecord::FeatureCreated { .. }
             | WorkRecord::FeatureOwnerSet { .. }
             | WorkRecord::SpecLinked { .. }

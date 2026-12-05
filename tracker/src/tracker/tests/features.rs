@@ -1260,6 +1260,7 @@ async fn decidable(fake: &Fake) -> (Tracker<Fake>, ItemId) {
         marked_by: "ana".into(),
     };
     let proposed = WorkRecord::RulingProposed {
+        section: None,
         item: f.clone(),
         p: 0,
         title: "P1".into(),

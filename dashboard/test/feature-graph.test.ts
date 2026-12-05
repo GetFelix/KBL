@@ -296,3 +296,25 @@ test('the palette offers the graph on a feature page only, and no key is taken f
   // V, which switches list and board elsewhere, is the one key that switches the graph and its list.
   assert.equal(commandFor({ key: 'v', metaKey: false, ctrlKey: false, altKey: false, inText: false }, true), 'layout');
 });
+
+test('a derived edge reaches the page with its reason, and the words name it apart from depends on', () => {
+  const { f, send } = log();
+  send({ kind: 'format_raised', to: 31, v: 31 });
+  send({ kind: 'feature_created', item: 'f1', title: 'Retention', owner: 'ana', source: 'github', repo: 'GetFelix/felix', items: 60, max_depth: 4 });
+  for (const t of ['t1', 't2', 't3']) send({ kind: 'proposed', item: t, parent: 'f1', key: t, work: 'test', title: `Item ${t}` });
+  send({ kind: 'doc_linked', item: 'f1', a: 1, doc_kind: 'api', repo: 'GetFelix/felix', path: 'api/a.yaml', title: 'A', v: 31 });
+  send({ kind: 'item_doc_linked', item: 't1', a: 1, role: 'changes', v: 31 });
+  send({ kind: 'item_doc_linked', item: 't2', a: 1, role: 'reads', v: 31 });
+  send({ kind: 'linked', item: 't3', to: 't1' });
+  const g = parseGraph(f.feature_graph_json('f1'))!;
+  const derived = g.edges.filter((e) => e.kind === 'derived');
+  assert.equal(derived.length, 1);
+  assert.deepEqual([derived[0].from, derived[0].to], ['t1', 't2']);
+  assert.match(derived[0].reason ?? '', /t1 changes api\/a.yaml, which t2 reads/);
+  assert.equal(g.edges.filter((e) => e.kind === 'hard').length, 1);
+  const t2 = g.nodes.find((n) => n.id === 't2')!;
+  assert.match(waitText(t2), /waits for t1 \(derived: t1 changes api\/a.yaml, which t2 reads\)/);
+  assert.ok(!waitText(t2).includes('(depends on)'));
+  const t3 = g.nodes.find((n) => n.id === 't3')!;
+  assert.equal(waitText(t3), 'waits for t1 (depends on)');
+});

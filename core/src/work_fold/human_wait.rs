@@ -347,19 +347,14 @@ impl State {
             false
         };
         if newly {
-            let dependents: Vec<ItemId> = self
-                .edges
-                .iter()
-                .filter(|(_, b)| *b == id)
-                .map(|(a, _)| a.clone())
-                .collect();
+            let dependents = self.dependents_of(&id);
             for a in dependents {
                 self.refresh_wait(&a, rec.at_ms);
             }
         }
     }
 
-    fn refresh_wait(&mut self, id: &ItemId, at_ms: u64) {
+    pub(super) fn refresh_wait(&mut self, id: &ItemId, at_ms: u64) {
         let now = self.waiting_kind(id);
         let acted = self.needs_you(id) == Some(NeedsYou::Taken);
         let open = &mut self.human_waits.open;

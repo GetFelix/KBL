@@ -1416,6 +1416,7 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
         }
         // Bounded before the fold, which also bounds them, so no route reaches it with more.
         WorkRecord::RulingProposed {
+            section: None,
             title,
             text,
             source,

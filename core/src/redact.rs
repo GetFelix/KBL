@@ -1182,7 +1182,10 @@ pub fn redact_record(record: &mut WorkRecord) {
             redact_opt(url);
             redact_opt(log);
         }
-        WorkRecord::FeatureCreated { title, .. } => redact_in(title),
+        WorkRecord::FeatureCreated { title, .. } | WorkRecord::DocLinked { title, .. } => {
+            redact_in(title)
+        }
+        WorkRecord::EdgeAdded { why, .. } => redact_in(why),
         WorkRecord::ThreadEntry { text, .. } => redact_in(text),
         WorkRecord::RulingCommitted { title, text, .. }
         | WorkRecord::RulingProposed { title, text, .. } => {
@@ -1256,6 +1259,15 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::SpecPublished { .. }
         | WorkRecord::ThreadResolved { .. }
         | WorkRecord::ProposalAccepted { .. }
+        | WorkRecord::DocUnlinked { .. }
+        | WorkRecord::DocRelAdded { .. }
+        | WorkRecord::DocRelRemoved { .. }
+        | WorkRecord::ItemDocLinked { .. }
+        | WorkRecord::ItemDocUnlinked { .. }
+        | WorkRecord::EdgeRemoved { .. }
+        | WorkRecord::DependencyDismissed { .. }
+        | WorkRecord::DependencyRestored { .. }
+        | WorkRecord::AnalysisRequested { .. }
         | WorkRecord::Unknown => {}
     }
 }

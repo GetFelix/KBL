@@ -50,6 +50,7 @@ fn upstream(comment: &str, body: &str) -> Source {
 
 fn proposal(f: &ItemId, comment: &str, text: &str, source: Option<Source>) -> WorkRecord {
     WorkRecord::RulingProposed {
+        section: None,
         item: f.clone(),
         // Ingest does not number its proposals; the tracker does.
         p: 0,
@@ -169,6 +170,7 @@ async fn ingest_cannot_speak_as_an_agent_or_a_person() {
         .await;
     assert_eq!(refusal(e), "not_allowed");
     let none = WorkRecord::RulingProposed {
+        section: None,
         item: f.clone(),
         p: 0,
         title: "t".into(),

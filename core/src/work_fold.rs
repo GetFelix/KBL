@@ -31,6 +31,7 @@ use crate::work::{
 };
 
 mod decide;
+mod docs;
 mod feature;
 mod graph;
 mod human_wait;
@@ -48,11 +49,14 @@ mod tests;
 pub use decide::{
     DecideCmd, DecideNote, LoginChallengeNote, LoginMap, Verdict, challenge_digest, decide_digest,
 };
+pub use docs::{
+    Derived, DerivedEdge, Doc, DocReadError, DocRel, DocSpace, HandEdge, ItemDoc, Overlap, Rule,
+};
 pub use feature::{
-    Feature, FeatureClosure, FeatureLight, Light, ProposalState, Ruling, RulingProposal,
+    DocError, Feature, FeatureClosure, FeatureLight, Light, ProposalState, Ruling, RulingProposal,
     SpecCommit, SpecLink, Stale, ThreadNote, WriteBack, WriteBackState,
 };
-pub use graph::{FeatureGraph, GraphEdge};
+pub use graph::{EdgeKind, FeatureGraph, GraphEdge, NotApplied};
 pub use human_wait::{HumanWaitStats, KindStats, QueueEntry, WaitKind};
 pub use trust::{MIN_SAMPLE, TrustStats};
 pub use waiting_since::WaitingSince;
@@ -1070,6 +1074,13 @@ pub enum Reject {
     BadNumber,
     /// A thread entry, proposal or reply that the feature does not have.
     UnknownEntry,
+    /// A doc path with a `..`, a `.`, an empty segment, a backslash or a
+    /// control character, or a repo with whitespace in it.
+    BadPath,
+    /// A doc number the feature has not linked, or has unlinked.
+    UnknownDoc,
+    /// An item that is not under the feature the record is about.
+    OutsideFeature,
     /// A spec commit that is not 40 lowercase hex digits, or covers that
     /// repeat, are too many, or name no ruling of the feature.
     BadSpec,
@@ -1240,6 +1251,11 @@ pub struct State {
     /// no stage, claim or selection reads it.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub related: BTreeSet<(ItemId, ItemId)>,
+    /// Edges the fold derived from feature docs, `(a, b)`: a waits on b. They
+    /// hold work back as an edge does, but a link or a cycle check never sees
+    /// them: they are rebuilt from the docs. Format 31.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub derived_edges: BTreeSet<(ItemId, ItemId)>,
     pub budgets: BTreeMap<ItemId, Budget>,
     /// Delegated workers by name, stopped ones included: a name is never reused.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1301,6 +1317,9 @@ pub struct State {
     /// Which items an agent may hold, so a record finds its hold without a scan.
     #[serde(skip)]
     holders: Holders,
+    /// Whether the hard edges moved since the docs last derived from them.
+    #[serde(skip)]
+    docs_dirty: docs::Dirty,
 }
 
 /// A superset of the items each agent holds, filled where a hold is set and
@@ -1831,7 +1850,7 @@ impl State {
     fn accepted_stage(&self, id: &ItemId, it: &Item) -> Stage {
         if it.pending_fork.is_none() && it.open_path().is_some_and(|p| p.done) {
             Stage::InReview
-        } else if self.links_from(id).any(|b| self.waits_on(id, b)) || self.resuming(id) {
+        } else if self.held_from(id).any(|b| self.waits_on(id, b)) || self.resuming(id) {
             Stage::Blocked
         } else {
             Stage::Ready
@@ -1894,7 +1913,7 @@ impl State {
         {
             return Some(NeedsYou::CheckFailed);
         }
-        let dropped = self.links_from(id).any(|b| {
+        let dropped = self.held_from(id).any(|b| {
             self.items.get(b).is_some_and(|d| {
                 matches!(
                     d.closed,
@@ -2060,7 +2079,7 @@ impl State {
     /// The items that hold `id` back now, in id order. A link holds whatever
     /// tree, repo or source the other end is in.
     pub fn blockers(&self, id: &ItemId) -> Vec<&ItemId> {
-        self.links_from(id)
+        self.held_from(id)
             .filter(|b| self.waits_on(id, b))
             .collect()
     }
@@ -2071,7 +2090,7 @@ impl State {
     /// item to finish first.
     pub fn holds_up(&self) -> BTreeMap<&ItemId, usize> {
         let mut held: BTreeMap<&ItemId, Vec<&ItemId>> = BTreeMap::new();
-        for (from, to) in &self.edges {
+        for (from, to) in self.edges.iter().chain(&self.derived_edges) {
             if !self.is_closed(from) && self.waits_on(from, to) {
                 held.entry(to).or_default().push(from);
             }
@@ -2581,6 +2600,7 @@ impl State {
         }
         self.track_human_wait(rec);
         self.track_waiting_since(offset, rec);
+        self.refresh_derived(offset, rec);
         if let Some(item) = rec.record.item() {
             self.settle_fix_check(item);
             self.settle_fix_main(item);
@@ -2978,14 +2998,14 @@ impl State {
                     }
                     p.links += 1;
                 }
-                self.edges.insert((item.clone(), to.clone()));
+                self.add_edge((item.clone(), to.clone()));
             }
             WorkRecord::Unlinked { item, to } => {
                 if rec.actor == Actor::Agent {
                     return Err(Reject::ActorNotAllowed);
                 }
                 self.item(item)?;
-                self.edges.remove(&(item.clone(), to.clone()));
+                self.drop_edge(&(item.clone(), to.clone()));
                 self.release_edges.remove(&(item.clone(), to.clone()));
             }
             WorkRecord::Related { item, to } => {
@@ -3758,7 +3778,7 @@ impl State {
                 if !self.is_linked(item, to) || !self.waits_on(item, to) {
                     return Err(Reject::NoChange);
                 }
-                self.edges.remove(&(item.clone(), to.clone()));
+                self.drop_edge(&(item.clone(), to.clone()));
                 self.release_edges.remove(&(item.clone(), to.clone()));
             }
             WorkRecord::ReviewRequested { item, reviewer } => {
@@ -4569,6 +4589,17 @@ impl State {
             | WorkRecord::FeatureClosed { .. }
             | WorkRecord::CommandsRead { .. }
             | WorkRecord::FeatureReopened { .. } => self.feature_step(offset, rec)?,
+            WorkRecord::DocLinked { .. }
+            | WorkRecord::DocUnlinked { .. }
+            | WorkRecord::DocRelAdded { .. }
+            | WorkRecord::DocRelRemoved { .. }
+            | WorkRecord::ItemDocLinked { .. }
+            | WorkRecord::ItemDocUnlinked { .. }
+            | WorkRecord::EdgeAdded { .. }
+            | WorkRecord::EdgeRemoved { .. }
+            | WorkRecord::DependencyDismissed { .. }
+            | WorkRecord::DependencyRestored { .. }
+            | WorkRecord::AnalysisRequested { .. } => self.docs_step(offset, rec)?,
             WorkRecord::LoginChallenge { .. }
             | WorkRecord::LoginMapped { .. }
             | WorkRecord::LoginUnmapped { .. }
@@ -5248,7 +5279,7 @@ impl State {
                     None => None,
                 };
                 if let Some(last) = waiting {
-                    self.edges.insert((last, fix_id.clone()));
+                    self.add_edge((last, fix_id.clone()));
                 }
                 let mut fix = Self::blank(&fix_id, WorkKind::Fix, &shorten("Fix: "));
                 fix.parent = Some(root.clone());
@@ -5517,7 +5548,7 @@ impl State {
             self.track(prerequisite);
             self.child_keys.insert(scope);
         }
-        self.edges.insert((item.clone(), prerequisite.clone()));
+        self.add_edge((item.clone(), prerequisite.clone()));
         let edge = (item.clone(), prerequisite.clone());
         if done_when == DoneWhen::Released {
             self.release_edges.insert(edge);
@@ -5701,7 +5732,7 @@ impl State {
             Then::Prerequisite { target, title } => {
                 let prerequisite = id("move");
                 self.new_prerequisite_item(offset, &prerequisite, target, title);
-                self.edges.insert((item.clone(), prerequisite));
+                self.add_edge((item.clone(), prerequisite));
             }
         }
         if let Some(it) = self.items.get_mut(item)

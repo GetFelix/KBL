@@ -28,6 +28,8 @@ export interface GraphNode {
   waits: string[];
   /** What it waits on that is under another feature. */
   outside: string[] | null;
+  /** The waits that came from docs and not from `depends on`, each with its reason. */
+  waits_derived?: { item: string; reason: string }[];
 }
 
 export interface GraphEdge {
@@ -35,7 +37,12 @@ export interface GraphEdge {
   from: string;
   /** The item that waits. */
   to: string;
-  kind: 'hard';
+  kind: 'hard' | 'derived';
+  /** Why a derived edge holds `to` back. */
+  reason?: string | null;
+  /** Who added a hard edge by hand, and why. */
+  added_by?: string | null;
+  why?: string | null;
   /** Still holds `to` back. */
   held: boolean;
   release: boolean;
@@ -52,6 +59,10 @@ export interface FeatureGraph {
   nodes: GraphNode[];
   edges: GraphEdge[];
   edges_omitted: number;
+  /** Derived edges that hold nothing: skipped for a cycle or left out over the per-item cap. */
+  not_applied?: { from: string; to: string; cycle: boolean; reason: string }[];
+  /** Items that both change one doc, with its path. */
+  overlaps?: { a: string; b: string; doc: string }[];
 }
 
 /** What the page keeps of the graph tab: which tab, which form, the filters and the selected node. All of it is in the address. */
@@ -110,7 +121,10 @@ export const finished = (s: GraphStatus): boolean => s === 'done' || s === 'clos
 /** The open items an item waits on, in words: "waits for t1, t2" and what is under another feature. */
 export function waitText(n: GraphNode): string {
   const parts: string[] = [];
-  if (n.waits.length) parts.push(`waits for ${n.waits.join(', ')} (depends on)`);
+  const derived = new Map<string, string>((n.waits_derived ?? []).map((d): [string, string] => [d.item, d.reason]));
+  const hard = n.waits.filter((w) => !derived.has(w));
+  if (hard.length) parts.push(`waits for ${hard.join(', ')} (depends on)`);
+  for (const [item, reason] of derived) parts.push(`waits for ${item} (derived: ${reason})`);
   if (n.cycle) parts.push('is on a dependency cycle');
   else if (n.behind_cycle) parts.push('waits on a dependency cycle');
   if (n.outside?.length) parts.push(`${n.waits.length ? 'and ' : 'waits for '}${n.outside.join(', ')}, under another feature`);

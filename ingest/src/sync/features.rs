@@ -862,6 +862,7 @@ fn proposal(
         &c.author
     };
     WorkRecord::RulingProposed {
+        section: None,
         item: f.item.clone(),
         p: 0,
         title,

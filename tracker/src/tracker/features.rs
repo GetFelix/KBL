@@ -340,6 +340,7 @@ fn records_for(
             let p = next(f.proposals.len());
             (
                 vec![WorkRecord::RulingProposed {
+                    section: None,
                     item,
                     p,
                     title,
@@ -529,6 +530,7 @@ impl<B: Broker> Tracker<B> {
             .agent_feature_note(agent, item, "ruling_proposed", |f, feature, source| {
                 let p = next(f.proposals.len());
                 let rec = WorkRecord::RulingProposed {
+                    section: None,
                     item: feature,
                     p,
                     title,

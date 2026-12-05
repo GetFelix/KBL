@@ -28,6 +28,17 @@ fn feature_records() -> Vec<Value> {
         json!({"kind": "proposal_rejected", "item": F, "p": 1, "reason": "no"}),
         json!({"kind": "feature_closed", "item": F, "reason": "done"}),
         json!({"kind": "feature_reopened", "item": F, "reason": "again"}),
+        json!({"kind": "doc_linked", "item": F, "a": 1, "doc_kind": "api", "repo": "o/r", "path": "api/a.yaml", "title": "A"}),
+        json!({"kind": "doc_unlinked", "item": F, "a": 1}),
+        json!({"kind": "doc_rel_added", "item": F, "l": 1, "from": 1, "to": 2, "rel": "uses"}),
+        json!({"kind": "doc_rel_removed", "item": F, "l": 1}),
+        json!({"kind": "item_doc_linked", "item": "t1", "a": 1, "role": "reads"}),
+        json!({"kind": "item_doc_unlinked", "item": "t1", "a": 1}),
+        json!({"kind": "edge_added", "item": "t1", "on": "t2", "why": "x"}),
+        json!({"kind": "edge_removed", "item": "t1", "on": "t2"}),
+        json!({"kind": "dependency_dismissed", "item": "t1", "on": "t2"}),
+        json!({"kind": "dependency_restored", "item": "t1", "on": "t2"}),
+        json!({"kind": "analysis_requested", "item": F}),
         json!({"kind": "proposed", "item": "f2", "parent": null, "key": "k", "work": "feature", "title": "t"}),
     ]
 }
@@ -92,6 +103,23 @@ async fn an_org_admin_writes_feature_records() {
     let offset = body["offset"].as_u64().unwrap();
     let commit = json!({"kind": "ruling_committed", "item": F, "n": 1, "title": "D1", "text": "d", "expected_version": offset});
     let (status, body) = post(&o.app, "tok-ops", &commit).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn an_org_admin_links_a_doc_once_the_log_is_at_format_31() {
+    let o = org_app().await;
+    let doc = json!({"kind": "doc_linked", "item": F, "a": 1, "doc_kind": "api", "repo": "o/r", "path": "api/a.yaml", "title": "A"});
+    let make = &feature_records()[0];
+    let raise30 = json!({"kind": "format_raised", "to": kbl_core::work::FORMAT_V30});
+    assert_eq!(post(&o.app, "tok-ops", &raise30).await.0, StatusCode::OK);
+    assert_eq!(post(&o.app, "tok-ops", make).await.0, StatusCode::OK);
+    // Until the raise to 31 the tracker refuses it for the format and writes nothing.
+    let (status, body) = post(&o.app, "tok-ops", &doc).await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    let raise = json!({"kind": "format_raised", "to": kbl_core::work::FORMAT_V31});
+    assert_eq!(post(&o.app, "tok-ops", &raise).await.0, StatusCode::OK);
+    let (status, body) = post(&o.app, "tok-ops", &doc).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 

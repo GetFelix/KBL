@@ -2021,3 +2021,97 @@ fn the_thirtieth_format_stamps_the_feature_records_and_folds_the_ruling_set() {
     assert!(s.features.is_empty());
     assert!(!s.items.contains_key(&f1));
 }
+
+/// A log at format 31: docs are refused before the raise; after it a feature
+/// links two docs and a rel, items link docs and the fold derives who waits for
+/// whom, a hand edge makes one derived edge close a cycle so it is skipped and
+/// the light is red, a dismissal and a restore move it, and a bad path, an
+/// agent's record and a looping hand edge are refused. Its folded state is
+/// pinned in `wasm/golden/format_31.state.json`.
+const FORMAT_31_LOG: &str = include_str!("work_format_31.jsonl");
+
+#[test]
+fn the_thirty_first_format_stamps_the_doc_records_and_derives_edges() {
+    use kbl_core::names::ItemId;
+    use kbl_core::work_fold::Light;
+    assert_eq!(kbl_core::work::FORMAT_V31, 31);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V31) };
+    let log = entries(FORMAT_31_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    assert_eq!(log[0].1.min_format(), 31);
+    assert_eq!(
+        log[25].1.min_format(),
+        31,
+        "a proposal that names a section"
+    );
+    let s = fold(&log);
+    let why: Vec<_> = s.rejections.iter().map(|r| (r.offset, r.why)).collect();
+    assert_eq!(
+        why,
+        [
+            (0, Reject::Format),
+            (8, Reject::BadPath),
+            (9, Reject::ActorNotAllowed),
+            (17, Reject::Cycle),
+            (21, Reject::NoChange),
+        ]
+    );
+    let id = |s: &str| ItemId::new(s).unwrap();
+    let f1 = id("f1");
+    let edges = |upto: usize| {
+        fold(&log[..upto])
+            .derived_edges
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect::<Vec<_>>()
+    };
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    // t2 waits for t1 through a rel, and t3 reads the spec t2 changes.
+    assert_eq!(edges(16), [pair("t2", "t1"), pair("t3", "t2")]);
+    // t1 waiting for t3 by hand makes t3 waiting for t2 close a loop, so it is skipped.
+    assert_eq!(edges(17), [pair("t2", "t1")]);
+    let at = |upto: usize| fold(&log[..upto]).feature_light(&f1).unwrap();
+    assert_eq!(at(19).light, Light::Gray);
+    let red = at(20);
+    assert_eq!((red.light, red.derived_skipped.len()), (Light::Red, 1));
+    // Dismissed, it is no longer a skip; restored, it is again.
+    assert!(at(21).derived_skipped.is_empty());
+    assert_eq!(at(23).derived_skipped.len(), 1);
+    // The hand edge goes and the skipped edge applies.
+    assert_eq!(edges(24), [pair("t2", "t1"), pair("t3", "t2")]);
+    // Unlinking a doc takes the rel and the links with it.
+    assert_eq!(edges(28), [pair("t3", "t2")]);
+    assert!(s.features[&f1].docs.rels.is_empty());
+    assert_eq!(
+        s.features[&f1].proposals[0].section.as_deref(),
+        Some("retention")
+    );
+
+    // A reader at format 30 refuses the raise and every doc record: their `v` is above its own.
+    let above: Vec<_> = log
+        .iter()
+        .filter(|(_, r)| r.min_format() > kbl_core::work::FORMAT_V30)
+        .collect();
+    assert!(above.len() > 10);
+    assert!(above.iter().all(|(_, r)| r.v > kbl_core::work::FORMAT_V30));
+    let raise = FORMAT_31_LOG.lines().nth(1).unwrap();
+    assert!(raise.starts_with(r#"{"v":31,"#));
+
+    // A log that never reaches 31 takes none of it.
+    let held = log
+        .iter()
+        .map(|(o, r)| {
+            let mut r = r.clone();
+            if let WorkRecord::FormatRaised { to } = &mut r.record {
+                *to = 30;
+                r.v = 30;
+            }
+            (*o, r)
+        })
+        .collect::<Vec<_>>();
+    let s = fold(&held);
+    assert!(s.derived_edges.is_empty());
+    assert!(s.features[&f1].docs.docs.is_empty());
+}
