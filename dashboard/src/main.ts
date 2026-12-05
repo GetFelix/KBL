@@ -23,6 +23,7 @@ import type { Outcome, Request } from './writes.ts';
 import { adviceFor, createStore, fromAddress, toAddress, type Density, type View, type ViewState } from './state.ts';
 import { deleteView, parseSaved, renameView, saveView, type SavedView } from './views.ts';
 import { featureCalls } from './feature-calls.ts';
+import { parseSources, sourceChoices, type SourceChoices } from './feature-forms.ts';
 import { featureReader, homeShowsFeatures } from './feature-read.ts';
 import { helpView } from './ui/help-view.ts';
 import { paletteView } from './ui/palette-view.ts';
@@ -39,6 +40,7 @@ import { parsePlaces, type Place, type Stalled } from './sources.ts';
 import { viewDialog } from './ui/view-dialog.ts';
 import { assignDialog, confirmDialog, needsDialog, redoDialog, signInDialog, type ConfirmKind } from './ui/write-dialogs.ts';
 import { forgetGateway, forgetPerson, loadGateway, loadPerson, saveGateway, savePerson } from './session.ts';
+import { plain } from './plain-text.ts';
 import { Tracker } from './tracker.ts';
 import { pickTeam, sourcesAccess } from './sources-access.ts';
 import { Keeper, loginUrl, offer, takeError, type Offer, type Signed } from './sign-in.ts';
@@ -342,6 +344,24 @@ const featureCall = featureCalls(() => tracker, (reason) => {
 const featureSend = featureCall.send;
 const featureRead = featureCall.read;
 
+/** The team's connected sources, a page at a time, for the New feature form; or why they could not be read. */
+const featureSources = async (): Promise<SourceChoices | string> => {
+  const t = tracker;
+  if (!t || !trackerTeam) return 'Not signed in to the tracker.';
+  const rows: { source: string; vendor: string }[] = [];
+  let after: string | null = null;
+  for (let page = 0; page < 10; page++) {
+    const r = await t.teamCall('GET', trackerTeam, `sources?limit=100${after ? `&after=${encodeURIComponent(after)}` : ''}`);
+    if (r.outcome.status !== 'ok') return plain(r.outcome.reason);
+    const got = parseSources(r.body);
+    if (!got) return 'The tracker answered with sources this page does not read.';
+    rows.push(...got.rows);
+    if (!got.next) break;
+    after = got.next;
+  }
+  return sourceChoices(rows);
+};
+
 const openFeature = (id: string | null) => {
   store.dispatch({ type: 'feature', id });
   ui.features.focus();
@@ -540,7 +560,7 @@ const ui = shell(
     mark: (id) => store.dispatch({ type: 'mark', id }),
     signIn: () => signInBox.open(),
     signOut,
-    features: { openFeature, openItem, signIn: () => signInBox.open(), send: featureSend, readTracker: featureRead, mine: featureCall.mine },
+    features: { openFeature, openItem, signIn: () => signInBox.open(), send: featureSend, readTracker: featureRead, mine: featureCall.mine, createRight: featureCall.createRight, sources: featureSources },
     confirm: confirmKind,
     setTier: (ids, tier) => write(ids, { kind: 'tier', tier }),
     acceptNow: (ids, tier) => write(ids, { kind: 'accept', tier }),

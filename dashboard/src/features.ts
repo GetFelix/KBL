@@ -585,6 +585,10 @@ const WHY: Readonly<Record<string, string>> = {
   no_change: 'That changes nothing.',
   bad_number: 'The decision numbers moved. Review and try again.',
   unknown_entry: 'That entry is no longer there.',
+  triager_required: 'Only a triager or above can create a feature.',
+  admin_required: 'Only an admin can change the owner.',
+  over_ceiling: 'That is over what a feature may hold: 200 items, depth 6.',
+  budget_not_raised: 'The budget only goes up. Give a number above the current one.',
 };
 
 /** What a person reads for a refused or failed write: the plain sentence for a known `why`, then the tracker's own words. */

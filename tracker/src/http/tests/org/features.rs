@@ -1159,6 +1159,19 @@ async fn mine_lists_the_features_the_caller_owns_or_may_decide_and_no_others() {
         assert_eq!(got["features"], json!([f]), "{token}");
         assert_eq!(got["truncated"], false);
     }
+    // The answer also says whether the caller may create a feature: the org admin may, a viewer may not.
+    let (_, got) = mine(&o.app, "tok-ops").await;
+    assert_eq!(
+        (got["role"].as_str(), got["create"].as_bool()),
+        (Some("org_admin"), Some(true)),
+        "{got}"
+    );
+    let (_, got) = mine(&o.app, "tok-pat").await;
+    assert_eq!(
+        (got["role"].as_str(), got["create"].as_bool()),
+        (Some("viewer"), Some(false)),
+        "{got}"
+    );
     // A decider narrowed to another repo and a viewer with no grant are tied to nothing.
     for token in ["tok-kim", "tok-pat"] {
         let (status, got) = mine(&o.app, token).await;

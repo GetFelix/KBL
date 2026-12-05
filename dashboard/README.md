@@ -332,6 +332,14 @@ has one entry per filter value and per saved view.
   checks again and its refusal text is shown. A commit whose set moved keeps what you typed and shows the
   decisions that changed. Propose a decision takes a title (120 bytes) and text (2048) and writes
   `ruling_proposed`; it commits nothing. `view=features` and `feature=<id>` are in the address.
+  Signed in as a triager or above, the list has a New feature button (the tracker's `features/mine` answer
+  carries `role` and `create`; anyone else is told who can). Its dialog takes the title, the source (the vendors
+  of the team's connected sources, read from `GET /v1/teams/{team}/sources`), the repo as OWNER/NAME, the owner
+  (you by default), an optional upstream issue, and optional items (1 to 200) and depth (1 to 6); a created
+  feature opens on its page. The page also has Link spec (a decider), Change owner (an admin) and Raise budget
+  (the owner or an admin), each a small dialog that shows the tracker's refusal in place. Publish stays off with
+  "Link the spec file first" until a spec is linked. Still API-only: `POST /v1/work/features/stale`, which marks
+  built items stale by hand.
   The rows are read from the fold only for the Features view, the palette and a signed-in Home, and a record
   rebuilds only the lights of the features it touches, so a busy log costs Home one light per record. Text from upstream, agents and other
   people loses bidi override characters and control characters before it is shown. A record that changes a

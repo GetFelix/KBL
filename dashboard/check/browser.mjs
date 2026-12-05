@@ -67,7 +67,7 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
   };
   window.__tracker = { calls: [], refuse: {}, delay: 0, token: 'person-token' };
   // The next number each feature record takes, a refusal to send back, and who the tracker says the viewer is.
-  window.__ft = { p: 1, n: 1, t: 2, refuse: null, viewer: { person: 'maintainer', role: 'org_admin', owner: true, decide: true, comment: true, propose: true, close: true, retry: true } };
+  window.__ft = { p: 1, n: 1, t: 2, made: 1, refuse: null, viewer: { person: 'maintainer', role: 'org_admin', owner: true, decide: true, comment: true, propose: true, close: true, retry: true } };
   // The Sources routes (docs/work-tracker.md): connections, sources, rule templates and
   // dry runs, kept in the page. A check is done on its first read, as a worker would answer it.
   const rule = (name, extra = {}) => ({ name, mode: 'propose', ...extra });
@@ -195,7 +195,14 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
     if (url === '/v1/me') return res(200, { person: 'maintainer', org_admin: true, teams: [{ team: 'default', role: 'admin' }] });
     if (url.startsWith('/v1/teams/default/')) return sources(url.slice('/v1/teams/default/'.length), init.method, body, res);
     // Feature spaces: the tracker's page read says what this person may do; writes append the record they name.
-    if (url === '/v1/work/features/mine') return res(200, { features: window.__ft.mine ?? [], truncated: false });
+    if (url === '/v1/work/features/mine') return res(200, { features: window.__ft.mine ?? [], truncated: false, role: window.__ft.viewer.role, create: window.__ft.create !== false });
+    // Creating a feature: the record the tracker would write, and the id it answers with.
+    if (url === '/v1/work/features') {
+      if (window.__ft.refuse) return res(409, window.__ft.refuse);
+      const item = 'ft-' + ++window.__ft.made;
+      window.__push({ v: 30, actor: 'person', by: 'maintainer', at_ms: Date.now(), kind: 'feature_created', item, title: body.title, owner: body.owner ?? 'maintainer', source: body.source, repo: body.repo, upstream: body.upstream ?? null, items: body.items ?? 60, max_depth: body.max_depth ?? 4 });
+      return res(200, { kind: 'feature_created', offset: window.__ws.liveAt - 1, item });
+    }
     if (url === '/v1/work/features/get') return res(200, { version: 0, built: [{ id: 'gh-2219', title: 'Retention deletes a segment a reader still holds', work: 'fix', stage: 'ready', built_on: 1 }], viewer: window.__ft.viewer });
     if (url.startsWith('/v1/work/features/')) {
       const f = window.__ft;
@@ -208,9 +215,13 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
         'thread': () => ({ kind: 'thread_entry', item: body.feature, n: ++f.t, entry_kind: body.kind, text: body.text, reply_to: body.reply_to }),
         'spec/publish': () => ({ kind: 'spec_published', item: body.feature, commit: body.commit, covers: body.covers }),
         'rulings/writeback/retry': () => ({ kind: 'writeback_retried', item: body.feature, ruling: body.ruling }),
+        'spec/link': () => ({ kind: 'spec_linked', item: body.feature, repo: body.repo, path: body.path }),
+        'owner': () => ({ kind: 'feature_owner_set', item: body.feature, owner: body.owner }),
+        'budget': () => null,
       }[url.slice('/v1/work/features/'.length)];
       if (!named) return res(404, { error: 'no such route' });
       const record = named();
+      if (!record) return res(200, { kind: 'feature_budget_raised', offset: window.__ws.liveAt - 1 });
       window.__push({ v: 30, actor: 'person', by: 'maintainer', at_ms: Date.now(), ...record });
       return res(200, { kind: record.kind, offset: window.__ws.liveAt - 1 });
     }
@@ -1635,6 +1646,130 @@ try {
     await page.waitFor(`window.__tracker.calls.some((c) => c.url === '/v1/work/features/spec/publish')`);
     check(await page.eval(`(() => { const c = window.__tracker.calls.findLast((x) => x.url === '/v1/work/features/spec/publish'); return c.body.commit === '8d2fab5c3e4a516273849506b7c8d9e0f1a2b3c4' && c.body.covers.join() === '1,2'; })()`), 'a pasted commit link is sent as the 40-hex commit, covering the decisions no commit covered');
     clean();
+
+    // Making a feature in the page: New feature is for a triager or above, the form checks its fields and shows the tracker's
+    // refusal in place, a created feature opens, its spec is linked from the page, and the budget and owner can change.
+    for (const theme of ['dark', 'light']) {
+      const signInList = async (viewer, create) => {
+        await open(FEATURE, { log: featureLog(), theme });
+        await page.waitFor(live);
+        await page.waitFor(`document.querySelectorAll('.feature-row').length === 1`);
+        await page.eval(`window.__ft.viewer = ${JSON.stringify(viewer)}; window.__ft.create = ${create}; document.querySelector('[data-focus=sign-in]').click(); true`);
+        await page.waitFor(`!!document.querySelector('#tracker-token')`);
+        await page.eval(`document.querySelector('#tracker-token').value = 'person-token'; document.querySelector('.sign-in-dialog form').requestSubmit(); true`);
+        await page.waitFor(`!document.querySelector('.sign-in-dialog').open`);
+      };
+      const typed = (id, value) => page.eval(`(() => { const e = document.getElementById(${JSON.stringify(id)}); e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      const dialogStops = async (sel) => {
+        const stops = [];
+        for (let i = 0; i < 16; i++) {
+          await press(page, 'Tab');
+          stops.push(await page.eval(`(() => {
+            const el = document.activeElement;
+            const c = getComputedStyle(el);
+            return { inside: !!el.closest(${JSON.stringify(sel)}), ring: (c.outlineStyle !== 'none' && parseFloat(c.outlineWidth) > 0) || c.boxShadow !== 'none', name: el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') };
+          })()`));
+        }
+        return stops;
+      };
+      // Signed out the list says who can create; a person below triager is told the same.
+      await open(FEATURE, { log: featureLog(), theme });
+      await page.waitFor(`document.querySelectorAll('.feature-row').length === 1`);
+      check(await page.eval(`!document.querySelector('[data-focus=new-feature]') && document.querySelector('.create-notice').textContent.includes('Sign in as a triager or above')`), `${theme}: signed out, the list has no New feature button and says to sign in`);
+      await signInList({ person: 'lee', role: 'reviewer', owner: false, decide: false, comment: true, propose: true, close: false, retry: false }, false);
+      await page.waitFor(`document.querySelector('.create-notice')?.textContent.includes('Only a triager or above can create a feature')`);
+      check(await page.eval(`!document.querySelector('[data-focus=new-feature]')`), `${theme}: a reviewer has no New feature button and is told who can create one`);
+
+      await signInList({ person: 'maintainer', role: 'org_admin', owner: true, decide: true, comment: true, propose: true, close: true, retry: true }, true);
+      await page.waitFor(`!!document.querySelector('[data-focus=new-feature]')`);
+      await axe(`features list with New feature ${theme}`);
+      await page.eval(`document.querySelector('[data-focus=new-feature]').focus(); true`);
+      await press(page, 'Enter');
+      await page.waitFor(`document.querySelector('dialog.feature-form-dialog')?.open`);
+      check(await page.eval(`document.activeElement === document.querySelector('dialog.feature-form-dialog input') && document.querySelector('dialog.feature-form-dialog').getAttribute('aria-labelledby') === 'feature-new-title'`), `${theme}: New feature opens a named dialog with the focus in the title`);
+      check(await page.eval(`[...document.querySelectorAll('dialog.feature-form-dialog select option')].map((o) => o.value).join() === 'github,jira' && [...document.querySelectorAll('dialog.feature-form-dialog input')].find((i) => i.getAttribute('aria-describedby') === null) === undefined && document.querySelector('dialog.feature-form-dialog input[list]') !== null`), `${theme}: the source list is the team's sources, and every field has a hint it is described by`);
+      check(await page.eval(`[...document.querySelectorAll('dialog.feature-form-dialog label')].every((l) => document.getElementById(l.htmlFor)) && [...document.querySelectorAll('dialog.feature-form-dialog input[type=text]')].find((i) => i.list && i.list.options.length && i.value === 'maintainer') !== undefined`), `${theme}: every field has a label and the owner starts as the signed-in person`);
+      await axe(`new feature dialog ${theme}`);
+      await shoot(`new-feature-${theme}`);
+      const stops = await dialogStops('dialog.feature-form-dialog');
+      check(stops.filter((st) => st.inside).length >= 9 && stops.every((st) => st.inside || st.name === 'body'), `${theme}: Tab cycles through the New feature dialog and never reaches the page behind it`);
+      check(stops.filter((st) => st.inside).every((st) => st.ring), `${theme}: every New feature Tab stop shows a focus indicator`);
+      // Fields are checked before anything is sent.
+      await page.eval(`document.querySelector('dialog.feature-form-dialog form').requestSubmit(); true`);
+      check(await page.eval(`document.querySelector('dialog.feature-form-dialog .field-error').textContent === 'Write the title.' && document.activeElement.getAttribute('aria-invalid') === 'true'`), `${theme}: an empty title is named, marked invalid and focused`);
+      const ids = await page.eval(`[...document.querySelectorAll('dialog.feature-form-dialog input[type=text]')].map((i) => i.id)`);
+      const [title, repo, owner, upstream, items, depth] = ids;
+      await typed(title, 'Windows per tenant');
+      await typed(repo, 'felix');
+      await page.eval(`document.querySelector('dialog.feature-form-dialog form').requestSubmit(); true`);
+      check(await page.eval(`document.querySelector('dialog.feature-form-dialog .field-error').textContent === 'The repo is OWNER/NAME, with no spaces.' && document.activeElement.id === ${JSON.stringify(repo)}`), `${theme}: a repo that is not OWNER/NAME is refused in the dialog`);
+      await typed(repo, 'GetFelix/felix');
+      await typed(items, '201');
+      await page.eval(`document.querySelector('dialog.feature-form-dialog form').requestSubmit(); true`);
+      check(await page.eval(`document.querySelector('dialog.feature-form-dialog .field-error').textContent.includes('1 to 200')`), `${theme}: items over the tracker's 200 are refused`);
+      await typed(items, '80');
+      check(await page.eval(`!window.__tracker.calls.some((c) => c.url === '/v1/work/features')`), `${theme}: nothing was sent while a field was wrong`);
+      // The tracker's own refusal is shown in place and what was typed stays.
+      await typed(owner, 'ghost');
+      await page.eval(`window.__ft.refuse = { error: 'that person is not in this team', why: 'not_member' }; document.querySelector('dialog.feature-form-dialog form').requestSubmit(); true`);
+      await page.waitFor(`document.querySelector('dialog.feature-form-dialog .field-error').textContent.includes('not in this team')`);
+      check(await page.eval(`document.querySelector('dialog.feature-form-dialog').open && document.getElementById(${JSON.stringify(title)}).value === 'Windows per tenant'`), `${theme}: a refusal keeps the dialog and what was typed`);
+      await typed(owner, 'maintainer');
+      await page.eval(`window.__ft.refuse = null; document.querySelector('dialog.feature-form-dialog form').requestSubmit(); true`);
+      await page.waitFor(`!document.querySelector('dialog.feature-form-dialog').open && location.search.includes('feature=ft-2')`);
+      check(await page.eval(`JSON.stringify(window.__tracker.calls.findLast((c) => c.url === '/v1/work/features')) === JSON.stringify({ url: '/v1/work/features', auth: 'Bearer person-token', body: { title: 'Windows per tenant', source: 'github', repo: 'GetFelix/felix', owner: 'maintainer', items: 80 } })`), `${theme}: Create sends the typed fields, and only those, with the viewer's token`);
+      await page.waitFor(`!!document.querySelector('.feature-name') && document.querySelector('.feature-name').textContent === 'Windows per tenant'`);
+      check(await focused('.feature-name') && (await page.eval(`document.querySelector('.announce').textContent.includes('Created Windows per tenant.')`)), `${theme}: the new feature opens with the focus on its name, and the creation is announced`);
+
+      // Publish needs a spec, so the page says so and Link spec is the way in.
+      await page.waitFor(`document.querySelector('[data-focus=link-spec]')?.getAttribute('aria-disabled') !== 'true'`);
+      check(await page.eval(`(() => { const b = document.querySelector('[data-focus=publish]'); return b.getAttribute('aria-disabled') === 'true' && document.getElementById(b.getAttribute('aria-describedby')).textContent === 'Link the spec file first. Publish needs one.'; })()`), `${theme}: with no spec linked, Publish is off and says to link one`);
+      await axe(`new feature page ${theme}`);
+      await page.eval(`document.querySelector('[data-focus=link-spec]').click(); true`);
+      await page.waitFor(`document.querySelector('dialog.feature-form-dialog')?.open`);
+      check(await page.eval(`document.activeElement.value === 'GetFelix/felix' && document.querySelector('dialog.feature-form-dialog h2').textContent === 'Link the spec file'`), `${theme}: Link spec opens with the feature's repo filled in and the focus there`);
+      await axe(`link spec dialog ${theme}`);
+      const [specRepo, specPath] = await page.eval(`[...document.querySelectorAll('dialog.feature-form-dialog input')].map((i) => i.id)`);
+      await typed(specPath, '/docs/windows.md');
+      await page.eval(`document.querySelector('dialog.feature-form-dialog form').requestSubmit(); true`);
+      check(await page.eval(`document.querySelector('dialog.feature-form-dialog .field-error').textContent.includes('does not start with a slash') && document.activeElement.id === ${JSON.stringify(specPath)}`), `${theme}: a path that starts with a slash is refused in the dialog`);
+      await typed(specPath, 'docs/windows.md');
+      await page.eval(`window.__ft.refuse = { error: 'refused: no_change', why: 'no_change' }; document.querySelector('dialog.feature-form-dialog form').requestSubmit(); true`);
+      await page.waitFor(`document.querySelector('dialog.feature-form-dialog .field-error').textContent.includes('That changes nothing.')`);
+      await page.eval(`window.__ft.refuse = null; document.querySelector('dialog.feature-form-dialog form').requestSubmit(); true`);
+      await page.waitFor(`!document.querySelector('dialog.feature-form-dialog').open && document.querySelector('.feature-spec code')?.textContent === 'docs/windows.md'`);
+      check(await page.eval(`JSON.stringify(window.__tracker.calls.findLast((c) => c.url === '/v1/work/features/spec/link').body) === JSON.stringify({ feature: 'ft-2', repo: 'GetFelix/felix', path: 'docs/windows.md' })`), `${theme}: Link spec sends the feature, repo and path`);
+      check(await focused('[data-focus=link-spec]') && (await page.eval(`document.querySelector('[data-focus=link-spec]').textContent === 'Change spec file…' && document.querySelector('[data-focus=publish]').getAttribute('aria-disabled') !== 'true' && document.querySelector('.announce').textContent === 'Linked the spec.'`)), `${theme}: after linking, the focus is back on the button, Publish is on and the link is announced`);
+
+      // The owner and the budget.
+      await page.eval(`document.querySelector('[data-focus=raise-budget]').click(); true`);
+      await page.waitFor(`document.querySelector('dialog.feature-form-dialog')?.open`);
+      await page.eval(`document.querySelector('dialog.feature-form-dialog form').requestSubmit(); true`);
+      check(await page.eval(`document.querySelector('dialog.feature-form-dialog .field-error').textContent === 'Give a new item count, a new depth, or both.'`), `${theme}: raising the budget with nothing filled in says what to give`);
+      const [budgetItems] = await page.eval(`[...document.querySelectorAll('dialog.feature-form-dialog input')].map((i) => i.id)`);
+      await typed(budgetItems, '100');
+      await page.eval(`window.__ft.refuse = { error: 'refused: budget_not_raised', why: 'budget_not_raised' }; document.querySelector('dialog.feature-form-dialog form').requestSubmit(); true`);
+      await page.waitFor(`document.querySelector('dialog.feature-form-dialog .field-error').textContent !== 'Give a new item count, a new depth, or both.' && document.querySelector('dialog.feature-form-dialog .field-error').textContent !== ''`);
+      check(await page.eval(`document.querySelector('dialog.feature-form-dialog .field-error').textContent.includes('budget_not_raised')`), `${theme}: the tracker's budget refusal is shown in the dialog`);
+      await page.eval(`window.__ft.refuse = null; document.querySelector('dialog.feature-form-dialog form').requestSubmit(); true`);
+      await page.waitFor(`!document.querySelector('dialog.feature-form-dialog').open`);
+      check(await page.eval(`JSON.stringify(window.__tracker.calls.findLast((c) => c.url === '/v1/work/features/budget').body) === JSON.stringify({ feature: 'ft-2', items: 100 })`), `${theme}: Raise budget sends only the number given`);
+      await page.eval(`document.querySelector('[data-focus=change-owner]').click(); true`);
+      await page.waitFor(`document.querySelector('dialog.feature-form-dialog')?.open`);
+      const [newOwner] = await page.eval(`[...document.querySelectorAll('dialog.feature-form-dialog input')].map((i) => i.id)`);
+      await typed(newOwner, 'lee');
+      await page.eval(`document.querySelector('dialog.feature-form-dialog form').requestSubmit(); true`);
+      await page.waitFor(`!document.querySelector('dialog.feature-form-dialog').open && document.querySelector('.feature-head').textContent.includes('owner lee')`);
+      check(await page.eval(`JSON.stringify(window.__tracker.calls.findLast((c) => c.url === '/v1/work/features/owner').body) === JSON.stringify({ feature: 'ft-2', owner: 'lee' })`), `${theme}: Change owner sends the new owner`);
+
+      // Back on the list the new feature is there beside the first.
+      await page.eval(`document.activeElement?.blur(); true`);
+      await press(page, 'Escape');
+      await page.waitFor(`!location.search.includes('feature=') && document.querySelectorAll('.feature-row').length === 2`);
+      check(await page.eval(`[...document.querySelectorAll('.feature-row')].some((r) => r.textContent.includes('Windows per tenant') && r.textContent.includes('owner lee'))`), `${theme}: the new feature is listed with its owner`);
+      await axe(`features list after create ${theme}`);
+      clean();
+    }
 
     // G then F from Home opens Features; the sidebar link and the palette do too.
     await open(connected, { log: featureLog() });

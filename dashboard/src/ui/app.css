@@ -709,3 +709,9 @@ textarea.field { padding: var(--space-2); min-height: 4rem; resize: vertical; }
 .built .radio { display: flex; align-items: center; gap: var(--space-2); min-height: var(--target-min); }
 .built-list li { display: flex; align-items: flex-start; gap: var(--space-2); }
 .moved { border-left: 3px solid var(--warn); padding-left: var(--space-2); margin: var(--space-2) 0; }
+.dialog.feature-form-dialog { width: min(34rem, calc(100vw - var(--space-6))); }
+.dialog.feature-form-dialog .dialog-body { max-height: 85vh; overflow: auto; }
+.form-field .field-count { margin: var(--space-1) 0 0; }
+.section-actions, .feature-edits { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin: var(--space-2) 0; }
+.feature-list-section > .section-head { margin-bottom: var(--space-3); justify-content: flex-end; }
+.create-notice { margin: 0; }

@@ -115,7 +115,8 @@ const MINE_CAP: usize = 200;
 
 /// The open features the caller owns, holds unfinished work under, or may decide.
 /// Any person of the team asks; the answer is only theirs, read from the token's
-/// person and the org log, never the body.
+/// person and the org log, never the body. It also says the caller's role and
+/// whether they may create a feature.
 pub(super) async fn mine<B: Broker>(call: Call<B>, headers: HeaderMap) -> Response {
     let (person, role) = match role_of(&call, &headers) {
         Ok(found) => found,
@@ -126,7 +127,15 @@ pub(super) async fn mine<B: Broker>(call: Call<B>, headers: HeaderMap) -> Respon
         (call.tracker())
             .feature_mine(&person, role, decider.as_deref(), MINE_CAP)
             .await
-            .map(|(features, truncated)| json!({ "features": features, "truncated": truncated })),
+            .map(|(features, truncated)| {
+                // The dashboard shows "New feature" from this; the create route decides again.
+                json!({
+                    "features": features,
+                    "truncated": truncated,
+                    "role": role,
+                    "create": role >= Role::Triager,
+                })
+            }),
     )
 }
 
