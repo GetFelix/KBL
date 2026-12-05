@@ -77,8 +77,8 @@ output says the same. The quick start runs the tracker with teams on (`KBL_ORG_N
 log made by `dev/seed.mjs`), and the ingest worker is tracker-managed: its file names a group and no rules, and
 `dev/up.sh` saves each repository in `KBL_INGEST_REPOS` as a source through the tracker. After you sign in as `me`,
 Settings > Sources lists those sources and adds, pauses and removes them; `me` is in the stack's team and is an org
-admin. `dev/ingest.mjs` is the other way, a worker on the host with its rules in a file; it keeps the team's sources
-closed to the dashboard while it runs. The Sources view will replace the ingest variables
+admin. A worker whose `ingest.json` has rules and a `tracker.group` would instead keep the team's sources closed to the
+dashboard (`config_conflict`); `dev/ingest.mjs`, a worker on the host with no group, does not. The Sources view will replace the ingest variables
 ([design](docs/design/sources.md)).
 
 **Without building (no npm needed).** Once a release is tagged, its tracker and dashboard images are on ghcr.io, and

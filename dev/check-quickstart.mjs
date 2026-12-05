@@ -11,7 +11,7 @@ import { createServer } from "node:http";
 import { readFileSync, statSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { agent, check, giveUpAfter, killAll } from "./lib/stack.mjs";
+import { agent, check, createRunWhenReady, giveUpAfter, killAll } from "./lib/stack.mjs";
 
 giveUpAfter(240, "the quick start check");
 
@@ -143,6 +143,9 @@ try {
   check(removed.status === 200, `the source is removed again (${removed.status} ${JSON.stringify(removed.body)})`);
   check((await asMe("DELETE", `${base}/connections/${connection.name}`)).status === 200, "the connection is removed again");
 
+  // A run's streams are made in the stack's namespace while the tracker has teams on.
+  await createRunWhenReady("quickstart", "quick start check");
+
   // README step 2 and step 3, as written.
   runReadme("tracker-tokens.json");
   const item = "demo-1";
@@ -200,8 +203,13 @@ try {
 
   // Once a worker with rules in its file has asked for config, the team's sources cannot be
   // added through the routes for an hour; the dashboard says so from this refusal.
+  // A worker with rules in its file says so when it asks for its config; the hold it leaves
+  // is what the dashboard's config_conflict message is about. `dev/ingest.mjs` has no group,
+  // so it never asks, and does not hold the team.
+  const asked = await get(`${TRACKER}/v1/ingest/config?group=check-file&managed=file`, Object.keys(tokens.ingest)[0]);
+  check(asked.ok, `a file-managed worker's config call is answered (${asked.status})`);
   const conflict = await asMe("POST", `${base}/sources`, { connection: "quickstart-check", sources: [{ source: "github:check/other", level: "read", rules: [{ name: "bugs", repo: "check/other", mode: "propose", labels_all: ["bug"] }] }] });
-  check(conflict.status === 409 && conflict.body.why === "config_conflict", `a team with a file-managed worker refuses a new source with config_conflict (${conflict.status})`);
+  check(conflict.status === 409 && conflict.body.why === "config_conflict", `a team with a file-managed worker refuses a new source with config_conflict (${conflict.status} ${JSON.stringify(conflict.body)})`);
 } finally {
   rmSync(fileURLToPath(new URL("../.mcp.json", import.meta.url)), { force: true });
   killAll();
