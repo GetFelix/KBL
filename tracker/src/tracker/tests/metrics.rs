@@ -102,3 +102,119 @@ async fn the_fold_gauges_follow_the_stream_and_a_rebuild_is_timed() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn feature_writes_upstream_relays_and_lights_are_counted_without_naming_anyone() {
+    use crate::tracker::features::{FeatureAct, NewFeature};
+    use kbl_core::artifact::ArtifactId;
+    use kbl_core::org::Role;
+    use kbl_core::work::{FORMAT_V30, Source};
+
+    let exporter = kbl_metrics::install("kbl-tracker-test");
+    let fake = Fake::default();
+    let t = start_with(&fake, team_settings("t-features")).await;
+    t.person_record(key("gab"), WorkRecord::FormatRaised { to: FORMAT_V30 })
+        .await
+        .unwrap();
+    let new = NewFeature {
+        title: "Retention windows".into(),
+        source: "github".into(),
+        repo: "o/r".into(),
+        owner: key("ana"),
+        upstream: Some("o/r#9".into()),
+        items: None,
+        max_depth: None,
+    };
+    let made = t
+        .feature_create(key("gab"), Role::Triager, new)
+        .await
+        .unwrap();
+    let f = ItemId::new(made["item"].as_str().unwrap()).unwrap();
+    let act = |role, a| t.feature_act(key("ana"), role, None, &f, a);
+    let propose = || FeatureAct::Propose {
+        title: "Windows".into(),
+        text: "One per stream.".into(),
+    };
+    act(Role::Reviewer, propose()).await.unwrap();
+    let reject = FeatureAct::Reject {
+        proposal: 1,
+        reason: "no".into(),
+    };
+    act(Role::Reviewer, reject).await.unwrap();
+    let stale_commit = FeatureAct::Commit {
+        title: "T".into(),
+        text: "x".into(),
+        expected_version: 99,
+        supersedes: None,
+        from_proposal: None,
+        affects: vec![],
+    };
+    assert!(act(Role::Reviewer, stale_commit).await.is_err());
+    let upstream = |source: Option<Source>| WorkRecord::RulingProposed {
+        item: f.clone(),
+        p: 0,
+        title: "T".into(),
+        text: "x".into(),
+        source,
+    };
+    let good = Source::Upstream {
+        source: "github".into(),
+        repo: "o/r".into(),
+        issue: "o/r#9".into(),
+        comment: "7".into(),
+        author: "lee".into(),
+        url: "https://github.com/o/r/issues/9#issuecomment-7".into(),
+        digest: ArtifactId::of(b"x").as_str().to_owned(),
+        marked_by: "ana".into(),
+    };
+    t.ingest_record(key("ingest-gh"), upstream(Some(good)))
+        .await
+        .unwrap();
+    assert!(
+        t.ingest_record(key("ingest-gh"), upstream(None))
+            .await
+            .is_err()
+    );
+    t.sample_fold().await;
+
+    let text = exporter.render();
+    let n = |name: &str, more: &[&str]| {
+        let mut has = vec!["team=\"t-features\""];
+        has.extend_from_slice(more);
+        value(&text, name, &has)
+    };
+    let acts = "kbl_tracker_feature_acts_total";
+    assert_eq!(
+        n(acts, &["act=\"create\"", "outcome=\"ok\""]),
+        Some(1.0),
+        "{text}"
+    );
+    assert_eq!(
+        n(acts, &["act=\"propose\"", "outcome=\"ok\""]),
+        Some(1.0),
+        "{text}"
+    );
+    assert_eq!(
+        n(acts, &["act=\"reject\"", "outcome=\"forbidden\""]),
+        None,
+        "{text}"
+    );
+    assert_eq!(
+        n(acts, &["act=\"commit\"", "outcome=\"refused\""]),
+        Some(1.0),
+        "{text}"
+    );
+    let up = "kbl_tracker_feature_upstream_total";
+    assert_eq!(n(up, &["outcome=\"relayed\""]), Some(1.0), "{text}");
+    assert_eq!(n(up, &["outcome=\"refused\""]), Some(1.0), "{text}");
+    // No spec yet, so the one feature is gray; the other lights read zero.
+    let lights = "kbl_tracker_features";
+    assert_eq!(n(lights, &["light=\"gray\""]), Some(1.0), "{text}");
+    assert_eq!(n(lights, &["light=\"green\""]), Some(0.0), "{text}");
+    for line in text.lines().filter(|l| l.contains("team=\"t-features\"")) {
+        assert!(
+            !line.contains(f.as_str()) && !line.contains("ana"),
+            "{line}"
+        );
+    }
+}

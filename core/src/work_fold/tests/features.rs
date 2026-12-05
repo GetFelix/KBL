@@ -1259,3 +1259,66 @@ fn a_person_holds_a_feature_by_unfinished_work_only_and_one_pass_finds_it() {
     // It counts what the light counts.
     assert_eq!(s.feature_light(&id("g7")).unwrap().not_done, [id("gt7")]);
 }
+
+#[test]
+fn the_bulk_lights_equal_each_features_light_across_many_features_and_items() {
+    let (mut l, _) = green();
+    for n in 0..40 {
+        let g = format!("g{n}");
+        l.person(feature(&g));
+        for k in 0..(n % 5) {
+            let work = if k % 2 == 0 {
+                WorkKind::Test
+            } else {
+                WorkKind::Fix
+            };
+            l.person(proposed(
+                &format!("g{n}t{k}"),
+                Some(&g),
+                &format!("k{n}{k}"),
+                work,
+            ));
+        }
+        if n % 3 == 0 {
+            l.person(WorkRecord::SpecLinked {
+                item: id(&g),
+                repo: "GetFelix/felix".into(),
+                path: "s.md".into(),
+            });
+            l.person(WorkRecord::SpecPublished {
+                item: id(&g),
+                commit: COMMIT.into(),
+                covers: vec![],
+                resplit: false,
+            });
+        }
+        if n % 4 == 0 {
+            l.person(WorkRecord::RulingProposed {
+                item: id(&g),
+                p: 1,
+                title: "P".into(),
+                text: "t".into(),
+                source: None,
+            });
+        }
+        if n % 7 == 0 {
+            l.person(WorkRecord::FeatureClosed {
+                item: id(&g),
+                reason: "done".into(),
+            });
+        }
+    }
+    // Items under no feature are in no group.
+    l.person(proposed("loose", None, "loose", WorkKind::Test));
+    let s = fold(&l.0);
+    assert!(s.features.len() > 40);
+    let each: std::collections::BTreeMap<_, _> = s
+        .features
+        .keys()
+        .map(|id| (id.clone(), s.feature_light(id).unwrap()))
+        .collect();
+    assert_eq!(s.feature_lights(), each);
+    let lights: std::collections::BTreeSet<_> =
+        each.values().map(|f| format!("{:?}", f.light)).collect();
+    assert!(lights.len() >= 3, "{lights:?}");
+}

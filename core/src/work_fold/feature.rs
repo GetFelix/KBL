@@ -8,7 +8,7 @@
 //! write which (owner, decider, admin) is the tracker's check: the fold does
 //! not read `org.events`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -326,13 +326,34 @@ impl State {
     /// published) is checked first, then red (a person must act), then amber
     /// (agents have work), so the most urgent reason shows.
     pub fn feature_light(&self, id: &ItemId) -> Option<FeatureLight> {
-        let f = self.features.get(id)?;
-        let root = self.items.get(id)?;
         let under: Vec<&Item> = self
             .items
             .values()
             .filter(|i| i.root == *id && i.id != *id)
             .collect();
+        self.light_of(id, &under)
+    }
+
+    /// Every feature's light, from one pass over the items instead of one per
+    /// feature. Equal to `feature_light` for each id.
+    pub fn feature_lights(&self) -> BTreeMap<ItemId, FeatureLight> {
+        let mut groups: BTreeMap<&ItemId, Vec<&Item>> =
+            self.features.keys().map(|id| (id, Vec::new())).collect();
+        for i in self.items.values().filter(|i| i.root != i.id) {
+            if let Some(g) = groups.get_mut(&i.root) {
+                g.push(i);
+            }
+        }
+        groups
+            .into_iter()
+            .filter_map(|(id, under)| Some((id.clone(), self.light_of(id, &under)?)))
+            .collect()
+    }
+
+    /// The light of feature `id` given the items under it, in item order.
+    fn light_of(&self, id: &ItemId, under: &[&Item]) -> Option<FeatureLight> {
+        let f = self.features.get(id)?;
+        let root = self.items.get(id)?;
         let open_proposals: Vec<u32> = f
             .proposals
             .iter()

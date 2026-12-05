@@ -1906,6 +1906,16 @@ fn the_thirtieth_format_stamps_the_feature_records_and_folds_the_ruling_set() {
     assert_eq!(f.proposal(2).unwrap().state, ProposalState::Rejected);
     assert_eq!(s.stage(&f1), Some(Stage::Blocked));
 
+    // The bulk read is the per-feature one, at every point of the log.
+    for upto in 0..=log.len() {
+        let at = fold(&log[..upto]);
+        let each: std::collections::BTreeMap<_, _> = at
+            .features
+            .keys()
+            .map(|id| (id.clone(), at.feature_light(id).unwrap()))
+            .collect();
+        assert_eq!(at.feature_lights(), each, "after {upto} records");
+    }
     let light = |upto: usize| fold(&log[..upto]).feature_light(&f1).unwrap();
     assert_eq!(light(3).light, Light::Gray);
     // Published with D5 uncovered and the question open.

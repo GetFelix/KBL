@@ -718,3 +718,98 @@ async fn only_the_owner_or_an_admin_puts_a_failed_write_back_back() {
         .unwrap();
     assert_eq!(queued(&listed), 1);
 }
+
+#[tokio::test]
+async fn a_restart_on_a_log_with_features_proposals_rulings_and_upstream_records_serves_the_same_pages()
+ {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    let closed = another(&t, "github", "o/r").await;
+    let ana = |act| t.feature_act(key("ana"), Role::Reviewer, None, &f, act);
+    ana(FeatureAct::LinkSpec {
+        repo: "o/r".into(),
+        path: "SPEC.md".into(),
+    })
+    .await
+    .unwrap();
+    // An upstream proposal that a decider accepts, one left open, and a rejected person's one.
+    t.ingest_record(
+        key("ingest-gh"),
+        proposal(&f, "7", "Each stream has a window.", None),
+    )
+    .await
+    .unwrap();
+    t.ingest_record(
+        key("ingest-gh"),
+        proposal(&f, "8", "Windows are global.", None),
+    )
+    .await
+    .unwrap();
+    let v = t.feature_get(&f).await.unwrap()["version"]
+        .as_u64()
+        .unwrap();
+    ana(FeatureAct::Accept {
+        proposal: 1,
+        expected_version: v,
+        text: None,
+        affects: vec![],
+    })
+    .await
+    .unwrap();
+    ana(FeatureAct::Propose {
+        title: "No windows".into(),
+        text: "Drop windows.".into(),
+    })
+    .await
+    .unwrap();
+    ana(FeatureAct::Reject {
+        proposal: 3,
+        reason: "no".into(),
+    })
+    .await
+    .unwrap();
+    ana(FeatureAct::Publish {
+        commit: COMMIT.into(),
+        covers: vec![1],
+        resplit: false,
+    })
+    .await
+    .unwrap();
+    t.ingest_record(key("ingest-gh"), posted(&f, 1))
+        .await
+        .unwrap();
+    t.feature_act(
+        key("ana"),
+        Role::Reviewer,
+        None,
+        &closed,
+        FeatureAct::Close {
+            reason: "shipped".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let pages = |t: &Tracker<Fake>| {
+        let (f, closed) = (f.clone(), closed.clone());
+        let t = t.clone();
+        async move {
+            let want = FeatureWant::default();
+            (
+                t.feature_get(&f).await.unwrap(),
+                t.feature_get(&closed).await.unwrap(),
+                t.ingest_features(Some("github"), None, &want)
+                    .await
+                    .unwrap(),
+            )
+        }
+    };
+    let before = pages(&t).await;
+    assert_eq!(before.0["rulings"].as_array().unwrap().len(), 1);
+    assert_eq!(before.0["proposals"].as_array().unwrap().len(), 3);
+    assert_eq!(before.1["light"]["light"], "closed");
+    let again = start(&fake).await;
+    assert_eq!(pages(&again).await, before);
+    // A second restart on the same log still folds to the same state.
+    assert_eq!(pages(&start(&fake).await).await, before);
+}
