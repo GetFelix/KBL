@@ -227,8 +227,12 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     lastRight = rightKey;
     const focused = list.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
     const sorted = sortRows(rows);
+    const head = createLine(s);
     fill(list, 
-      h('div', { class: 'section-head' }, h('h2', { id: 'features-title', class: 'sr-only' }, 'Features'), createLine(s)),
+      // The header button only once there is a list; an empty list has its own call to action below.
+      h('div', { class: 'page-head' },
+        h('h2', { id: 'features-title' }, 'Features', sorted.length ? h('span', { class: 'count muted' }, ` ${sorted.length}`) : null),
+        sorted.length || head?.tagName !== 'BUTTON' ? head : null),
       sorted.length
         ? h('ul', { class: 'feature-rows', 'aria-label': `${plural(sorted.length, 'feature')}, most urgent first` },
             ...sorted.map((f) =>
