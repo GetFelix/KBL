@@ -340,6 +340,35 @@ try {
     await axe(`home ${theme}`);
     await shoot(`home-${theme}`);
 
+    // Wide screens: no page overflow at any common width, and chart text at the page's own label size.
+    for (const width of [1280, 1920, 2560]) {
+      await open(connected, { theme, width, height: width === 2560 ? 1300 : 900 });
+      await page.waitFor(live);
+      await page.waitFor(`!!document.querySelector('.home .age-chart text')`);
+      await new Promise((ok) => setTimeout(ok, 200));
+      check(await page.eval(`document.documentElement.scrollWidth <= window.innerWidth`), `${theme} ${width}px: Home has no horizontal overflow`);
+      const sizes = await page.eval(`(() => {
+        const probe = document.createElement('span');
+        probe.style.fontSize = 'var(--text-xs)';
+        document.body.append(probe);
+        const want = getComputedStyle(probe).fontSize;
+        probe.remove();
+        const have = [...document.querySelectorAll('.age-chart text, .cfd-chart text')].map((t) => getComputedStyle(t).fontSize);
+        const scale = [...document.querySelectorAll('.age-chart, .cfd-chart')].every((c) => Math.abs(c.getBoundingClientRect().width - c.viewBox.baseVal.width) < 1);
+        return { want, bad: have.filter((f) => f !== want).length, n: have.length, scale };
+      })()`);
+      check(sizes.n > 0 && sizes.bad === 0, `${theme} ${width}px: all ${sizes.n} chart labels are ${sizes.want}, the page's label size`);
+      const ticks = await page.eval(`(() => {
+        const r = [...document.querySelectorAll('.age-chart .age-tick')].map((t) => t.getBoundingClientRect());
+        const overlap = r.some((a, i) => r.some((b, j) => j > i && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom));
+        return { n: r.length, overlap };
+      })()`);
+      check(ticks.n <= 8 && !ticks.overlap, `${theme} ${width}px: the aging axis has ${ticks.n} tick labels and none overlap`);
+      check(sizes.scale, `${theme} ${width}px: charts draw at their real pixel size, not scaled`);
+      check(await page.eval(`document.querySelector('.home').getBoundingClientRect().width <= 1600`), `${theme} ${width}px: Home content is capped at 1600px`);
+      if (width !== 1920) await shoot(`home-wide-${width}-${theme}`, true);
+    }
+
     await open(listed, { theme });
     await page.waitFor(live);
     const line = await status();
