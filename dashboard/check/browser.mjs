@@ -1626,10 +1626,10 @@ try {
       const x = await page.eval(`Object.fromEntries([...document.querySelectorAll('.gnode')].map((n) => [n.dataset.node, n.getAttribute('transform')]))`);
       check(parseFloat(x.gt1.split('(')[1]) < parseFloat(x.gt2.split('(')[1]) && parseFloat(x.gt2.split('(')[1]) < parseFloat(x.gt3.split('(')[1]), `${tag}: what can start is on the left`);
       check(await page.eval(`document.querySelector('.gnode[data-node=gt1] .gline1').textContent.includes('holds 4') && document.querySelector('.gnode[data-node=gt3]').getAttribute('aria-label').includes('waits for gt2')`), `${tag}: a node says what it holds and what it waits for`);
-      // Focus is the selection: the chain behind gt3 is highlighted and the address keeps it.
-      await page.eval(`document.querySelector('.gnode[data-node=gt3]').focus(); true`);
+      // Selecting gt3 (a click focuses it too): the chain behind it is highlighted and the address keeps it.
+      await page.eval(`document.querySelector('.gnode[data-node=gt3]').dispatchEvent(new MouseEvent('click', { bubbles: true })); true`);
       await page.waitFor(`document.querySelectorAll('.gnode.in-chain').length === 3 && location.search.includes('node=gt3')`);
-      check(await page.eval(`document.querySelectorAll('.gnode.dim').length === 5 && /waits for gt2/.test(document.querySelector('.graph-detail').textContent)`), `${tag}: focusing an item highlights the chain behind it and says what holds it`);
+      check(await page.eval(`document.querySelectorAll('.gnode.dim').length === 5 && /waits for gt2/.test(document.querySelector('.graph-detail').textContent)`), `${tag}: selecting an item highlights the chain behind it and says what holds it`);
       await press(page, 'ArrowLeft');
       check(await page.eval(`document.activeElement.dataset.node === 'gt2'`), `${tag}: the left arrow moves back along a link`);
       const wide = await page.eval(`Number(document.querySelector('.graph-canvas').getAttribute('width'))`);
