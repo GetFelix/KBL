@@ -2004,7 +2004,11 @@ try {
       const end = await page.eval(probe);
       check(end.help.bottom <= end.vh && end.y === after.y, `${tag}: scrolling the sidebar to its end reaches Shortcuts without moving the page`);
     }
-    if (width === 1280 && height === 800 || width === 2560) await shoot(`shell-scrolled-${width}-${theme}`, true);
+    if (width === 1280 && height === 800 || width === 2560) if (shots) {
+      // The viewport as the user sees it; a full-page capture draws sticky parts at the scrolled offset.
+      const shot = await page.send('Page.captureScreenshot', { format: 'png' });
+      writeFileSync(join(shots, `shell-scrolled-${width}-${theme}.png`), Buffer.from(shot.data, 'base64'));
+    }
   }
   await open(listed, { width: 390, height: 844, log: bigLog(150), pageSize: 500 });
   await page.waitFor(live);
