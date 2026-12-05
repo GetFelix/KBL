@@ -35,6 +35,7 @@ import {
   onceAtATime,
   viewerStamp,
   type TrackerPage,
+  REASONS,
 } from '../features.ts';
 import { stageLabel } from '../stages.ts';
 import { toAddress, type ViewState } from '../state.ts';
@@ -88,7 +89,8 @@ let nextId = 0;
 /** The line a group of disabled buttons shares. Focusable so a click on a disabled button can land on it. */
 function reasonLine(c: Control, extra = ''): HTMLElement {
   const el = h('p', { id: `reason-${++nextId}`, class: 'muted small control-reason', tabindex: '-1' }, c.enabled ? '' : `${c.reason}${extra}`);
-  el.hidden = c.enabled;
+  // Signed out, the page says "Sign in to act" once; the line stays in the DOM so aria-describedby still reads it.
+  el.hidden = c.enabled || c.reason === REASONS.signedOut;
   return el;
 }
 
@@ -374,9 +376,8 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
   body.append(
     head, note,
     h('div', { class: 'feature-columns' },
-      h('div', { class: 'feature-col' }, lightBox, work),
-      h('div', { class: 'feature-col' }, decisions, proposals, proposeForm)),
-    h('div', { class: 'feature-columns' }, spec, h('div', { class: 'feature-col' }, thread, threadList, commentForm)),
+      h('div', { class: 'feature-col' }, lightBox, work, spec),
+      h('div', { class: 'feature-col' }, decisions, proposals, proposeForm, thread, threadList, commentForm)),
     foot);
 
   const itemHref = (f: FeaturePage, item: string) => toAddress(location.search, { view: 'features', feature: f.id, open: item, query: '', filters: {}, layout: 'list' }) || '?';
@@ -513,8 +514,10 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
 
     commentSend.setAttribute('aria-disabled', String(!c.comment.enabled));
     commentReason.textContent = c.comment.enabled ? '' : c.comment.reason;
+    commentReason.hidden = c.comment.reason === REASONS.signedOut;
     proposeSend.setAttribute('aria-disabled', String(!c.propose.enabled));
     proposeReason.textContent = c.propose.enabled ? '' : c.propose.reason;
+    proposeReason.hidden = c.propose.reason === REASONS.signedOut;
     // Shown to anyone who may propose; a person the tracker says may not (a viewer) does not see it.
     proposeForm.hidden = ctx.signedIn && ctx.viewer !== null && !ctx.viewer.propose;
     const back = !focused && returnTo && !isOpen() ? returnTo : null;

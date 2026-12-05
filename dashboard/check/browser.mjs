@@ -1583,18 +1583,34 @@ try {
     const col = await centre('.features');
     check(Math.abs(col.c - area.c) <= 3 && col.w <= 1600, `${tag}: the content column is centred in the content area (${col.c} vs ${area.c})`);
     await shoot(`features-${state}-${width}-${theme}`, true);
-    if (width === 2560 && state === 'list') {
+    if (state === 'list') {
       await open(`${connected}&view=features&feature=ft-1`, { log: featureLog(), theme, width, height: 1300 });
       await page.waitFor(live);
       await page.waitFor(`!!document.querySelector('.feature-name')`);
+      const ptag = `${theme} ${width}px feature page`;
+      // Each column is its own stack: no section starts far below the one above it in the same column.
+      const gaps = await page.eval(`[...document.querySelectorAll('.feature-col')].flatMap((col) => {
+        const secs = [...col.children].filter((e) => !e.hidden && e.getBoundingClientRect().height > 0);
+        return secs.slice(1).map((e, i) => Math.round(e.getBoundingClientRect().top - secs[i].getBoundingClientRect().bottom));
+      })`);
+      check(gaps.length >= 4 && gaps.every((g) => g >= 0 && g <= 48), `${ptag}: no gap over 48 px between sections in a column (${gaps})`);
+      const spec = await page.eval(`(() => { const w = document.querySelector('.feature-work').getBoundingClientRect(), s = document.querySelector('.feature-spec').getBoundingClientRect(); return Math.round(s.top - w.bottom); })()`);
+      check(spec >= 0 && spec <= 48, `${ptag}: Spec follows Work under it (${spec} px)`);
+      // Signed out, the notice is shown once for the page and no section repeats it.
+      const signed = await page.eval(`[...document.querySelectorAll('.feature-body section, .feature-body header, .feature-body form, .feature-body footer')].map((e) => (e.innerText.match(/Sign in to act/g) ?? []).length)`);
+      const total = await page.eval(`(document.querySelector('.feature-body').innerText.match(/Sign in to act/g) ?? []).length`);
+      const out = await page.eval(`/Reading only/.test(document.querySelector('.feature-head').innerText)`);
+      check(out && signed.every((n) => n <= 1) && total === 1, `${ptag}: Sign in to act shows at most once per section and once on the page (${total})`);
       const fa = await centre('#work'), fc = await centre('.features');
       check(Math.abs(fc.c - fa.c) <= 3 && fc.w <= 1600, `${tag}: a feature page is centred in the content area too`);
       await shoot(`features-page-${width}-${theme}`, true);
+      if (width === 2560) {
       await open(connected, { theme, width, height: 1300 });
       await page.waitFor(`!!document.querySelector('.home .flow-seg')`);
       const ha = await centre('#work'), hc = await centre('.home');
       check(Math.abs(hc.c - fc.c) <= 3 && Math.abs(ha.c - fa.c) <= 3, `${tag}: Features and Home share the same column centre (${fc.c} vs ${hc.c})`);
     }
+      }
   }
 
   // Feature spaces: the list, a feature page signed out and as two people, the commit panel and its refusals,
