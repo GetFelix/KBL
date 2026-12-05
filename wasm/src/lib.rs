@@ -208,6 +208,8 @@ impl Folder {
     /// `holds_up` is how many open items it holds back through links, directly or not
     /// (`State::holds_up`), and `root_blocker` is true when it holds some and waits on nothing.
     /// `stage_since_ms` is when it entered its present stage, in the tracker's clock, or null.
+    /// `stale` is the mark on an item whose rework is not done (`State::is_stale`), as the feature
+    /// page has it, and `rework_of` the item a `rework` item redoes; each is null otherwise.
     pub fn items_json(&self) -> String {
         let imported = self.state.imported_sources();
         let mut upstreams = std::collections::BTreeMap::new();
@@ -293,6 +295,8 @@ impl Folder {
             row["holds_up"] = json!(held);
             row["root_blocker"] = json!(held > 0 && self.state.blockers(&i.id).is_empty());
             row["stage_since_ms"] = json!(stage.and_then(|st| self.metrics.since(&i.id, st)));
+            row["stale"] = json!(self.state.is_stale(i).then_some(i.stale.as_ref()).flatten());
+            row["rework_of"] = json!(i.rework_of);
             row
         });
         json_array(rows)

@@ -4,7 +4,7 @@
 // the inbox or the Workers dialog already shows; nothing ranks a person or an agent.
 import { ago, holdsUpText, lead } from '../card.ts';
 import type { MainRow } from '../fold.ts';
-import { featureLights, lightChanges, lightMap, tiedFor, agingPoints, agingText, capAging, countTicks, durationTicks, flowWindow, FLOW_MIN_DAYS, swarm, tickLabel, FLEET_TOP, FLOW, FLOW_BANDS, fleet, flowSegments, flowText, nextUp, queueTop, redMains, rootBlockers, systemHealth, WAITS, waitSummary, type AgePoint, type FleetLine, type Segment } from '../home.ts';
+import { featureLights, lightChanges, lightMap, tiedFor, agingPoints, agingText, capAging, countTicks, durationTicks, flowWindow, FLOW_MIN_DAYS, swarm, tickLabel, FLEET_TOP, FLOW, FLOW_BANDS, fleet, flowSegments, flowText, nextUp, queueTop, redMains, rootBlockers, stuckItems, STUCK_TOP, systemHealth, WAITS, waitSummary, type AgePoint, type FleetLine, type Segment } from '../home.ts';
 import type { LightName } from '../features.ts';
 import { inboxKind, kindLabel } from '../inbox.ts';
 import { baselines, bindingStage, duration } from '../metrics.ts';
@@ -190,6 +190,12 @@ export function homeView(on: HomeHandlers, announce: (text: string) => void = ()
   const system = h('section', { class: 'home-system home-card', 'aria-labelledby': 'home-system-title' });
   let systemKey = '';
 
+  // Items worth a look, each with what was recorded about it. Hidden when there are none.
+  const stuck = h('section', { class: 'home-stuck home-card', 'aria-labelledby': 'home-stuck-title' });
+  stuck.hidden = true;
+  let stuckKey = '';
+  let stuckAll = false;
+
   // The two charts share a row. Each opens Metrics from its head, or from a click off a dot.
   const aging = h('section', { class: 'home-aging home-card', 'aria-labelledby': 'home-aging-title' });
   const cfd = h('section', { class: 'home-cfd home-card', 'aria-labelledby': 'home-cfd-title' });
@@ -227,7 +233,7 @@ export function homeView(on: HomeHandlers, announce: (text: string) => void = ()
     if (latest) render(latest);
   };
 
-  el.append(since, alerts, flow, lights, h('div', { class: 'home-grid' }, queue, fleetBox), system, h('div', { class: 'home-charts' }, aging, cfd));
+  el.append(since, alerts, flow, lights, h('div', { class: 'home-grid' }, queue, fleetBox), stuck, system, h('div', { class: 'home-charts' }, aging, cfd));
 
   let latest!: ViewState;
 
@@ -577,6 +583,30 @@ export function homeView(on: HomeHandlers, announce: (text: string) => void = ()
     if (focused) byFocus(system, focused)?.focus({ preventScroll: true });
   };
 
+  const renderStuck = (s: ViewState, now: number, base: ReturnType<typeof baselines>) => {
+    const all = stuckItems(s.items, now, base);
+    const lines = stuckAll ? all : all.slice(0, STUCK_TOP);
+    const key = JSON.stringify([lines, all.length, stuckAll, location.search]);
+    if (key === stuckKey) return;
+    stuckKey = key;
+    stuck.hidden = !all.length;
+    const focused = stuck.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
+    stuck.replaceChildren(...[
+      h('div', { class: 'home-head' },
+        h('h2', { id: 'home-stuck-title' }, 'Looks stuck', h('span', { class: 'count muted' }, ` ${all.length}`)),
+        h('p', { class: 'muted small' }, 'Items worth a look, and what the log recorded about each. Longest in its stage first.'),
+      ),
+      h('ul', { class: 'home-stuck-list' }, ...lines.map((l) =>
+        h('li', {},
+          go(itemHref(l.id, s), () => on.open(l.id), { class: 'home-link', 'data-focus': `stuck:${l.id}` }, `${l.lead} ${l.title}`),
+          h('span', { class: 'muted small' }, `${stageLabel(l.stage)} · ${l.why.join(' · ')}`)))),
+      all.length > STUCK_TOP
+        ? h('button', { type: 'button', class: 'home-more', 'data-focus': 'stuck-more', 'aria-expanded': String(stuckAll), onclick: () => { stuckAll = !stuckAll; render(latest); } }, stuckAll ? 'Show fewer' : `Show ${all.length - lines.length} more`)
+        : null,
+    ].filter((n) => n !== null));
+    if (focused) byFocus(stuck, focused)?.focus({ preventScroll: true });
+  };
+
   const renderLights = (s: ViewState) => {
     const viewer = s.tracker.kind === 'signed-in' ? s.tracker.person : null;
     const rows = s.features ?? [];
@@ -690,6 +720,7 @@ export function homeView(on: HomeHandlers, announce: (text: string) => void = ()
     renderSince(s);
     renderAlerts(s);
     renderLights(s);
+    renderStuck(s, now, base);
     renderSystem(s, now);
     renderAging(s, now);
     renderCfd(s);
