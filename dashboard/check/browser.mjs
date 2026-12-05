@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch, serve } from '../../scripts/lib/browser.mjs';
 import { FOLD_BUDGET_MS, ITEMS, PAINT_BUDGET_MS } from './budget.mjs';
-import { bigLog, featureLog, fixtureLog } from './fixture.mjs';
+import { bigLog, featureLog, fixtureLog, homeOverflowLog } from './fixture.mjs';
 
 const shots = process.argv[2];
 if (shots) mkdirSync(shots, { recursive: true });
@@ -1901,6 +1901,40 @@ try {
       check(true, `${theme}: the light's link opens the feature page`);
     }
     clean();
+  }
+
+  // Home's Needs you cards stay inside their column: a long question, an unbroken id and the Answer strip
+  // must not run under the Agents now panel, at the narrowest and the widest desktop.
+  for (const theme of ['dark', 'light']) for (const width of [1280, 2560]) {
+    await open(connected, { log: homeOverflowLog(), theme, width, height: width === 2560 ? 1300 : 900 });
+    await page.waitFor(live);
+    await page.waitFor(`!!document.querySelector('.home .flow-seg')`);
+    await page.eval(`document.querySelector('.home-signin button').click(); true`);
+    await page.waitFor(`!!document.querySelector('#tracker-token')`);
+    await page.eval(`document.querySelector('#tracker-token').value = 'person-token'; document.querySelector('.sign-in-dialog form').requestSubmit(); true`);
+    await page.waitFor(`document.querySelectorAll('.home-queue-item').length >= 3 && !document.querySelector('.sign-in-dialog').open && document.querySelectorAll('.fleet-line').length >= 5`);
+    const geo = await page.eval(`(() => {
+      const col = document.querySelector('.home-queue').getBoundingClientRect();
+      const fleet = document.querySelector('.home-fleet').getBoundingClientRect();
+      const cards = [...document.querySelectorAll('.home-queue-item')];
+      const right = (e) => e.getBoundingClientRect().right;
+      const sends = [...document.querySelectorAll('.home-queue-item .inbox-answer button[type=submit]')];
+      return {
+        cards: cards.length,
+        cardsOut: cards.filter((c) => right(c) > col.right + 0.5).length,
+        innerOut: [...document.querySelectorAll('.home-queue-item *')].filter((e) => right(e) > col.right + 0.5 && e.getClientRects().length).length,
+        overlap: col.right > fleet.left + 0.5 && col.left < fleet.right && col.bottom > fleet.top && col.top < fleet.bottom,
+        sends: sends.length,
+        sendsHidden: sends.filter((b) => { const r = b.getBoundingClientRect(); return r.left < col.left || r.right > col.right + 0.5 || r.width === 0; }).length,
+        wide: document.documentElement.scrollWidth > window.innerWidth,
+      };
+    })()`);
+    const tag = `${theme} ${width}px`;
+    check(geo.cards >= 3 && geo.cardsOut === 0 && geo.innerOut === 0, `${tag}: every Needs you card and everything in it stays inside its column (${JSON.stringify(geo)})`);
+    check(!geo.overlap, `${tag}: the Needs you column does not run under Agents now`);
+    check(geo.sends >= 2 && geo.sendsHidden === 0, `${tag}: every Send button is fully visible`);
+    check(!geo.wide, `${tag}: Home has no horizontal overflow`);
+    await shoot(`home-needs-you-${width}-${theme}`, true);
   }
 
   // Performance budget: a log of ITEMS items (check/budget.mjs). The fold time is the page's own, from the

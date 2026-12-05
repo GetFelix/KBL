@@ -123,3 +123,28 @@ export function bigLog(n) {
   }
   return log;
 }
+
+// Home with long Needs you cards and five agents at work: a 300+ character question, a 17 character unbroken
+// id as an item id, and options, so the answer strip is as wide as it gets.
+export const LONG_ID = 'g0ec1784936f2fa32';
+export function homeOverflowLog() {
+  const log = fixtureLog();
+  let at = 1_700_003_000_000;
+  const rec = (r) => log.push({ actor: 'person', by: 'maintainer', at_ms: at++, ...r });
+  const agent = (by, r) => rec({ actor: 'agent', by, ...r });
+  const question = 'Two clients saw the stale read after the restart, and the logs disagree about which one came first. '.repeat(3) + 'Should the fix wait for the follower to catch up, or return the last committed offset and let the reader retry?';
+  for (const [item, text, options] of [[LONG_ID, question, ['Wait for the follower', 'Return the last committed offset']], ['gh-3001', question, []]]) {
+    rec({ kind: 'imported', item, source: 'github', title: `Stale read after restart, ${item}`, upstream_id: `GetFelix/felix#${item.replace(/\D/g, '') || 1}` });
+    rec({ kind: 'triaged', item, tier: 1, why: 'seen in the field' });
+    rec({ kind: 'accepted', item, tier: 1 });
+    agent('agent-1', { kind: 'claimed', item, attempt: 1, deadline_ms: at + 3_600_000 });
+    agent('agent-1', { kind: 'question', item, attempt: 1, text: { text }, options, default: options[0] });
+  }
+  for (let n = 2; n <= 6; n++) {
+    const item = `gh-31${n}`;
+    rec({ kind: 'imported', item, source: 'github', title: `Agent ${n} works on a long enough title to need a clip`, upstream_id: `GetFelix/felix#31${n}` });
+    rec({ kind: 'accepted', item, tier: 1 });
+    agent(`agent-${n}`, { kind: 'claimed', item, attempt: 1, deadline_ms: at + 3_600_000 });
+  }
+  return log;
+}
