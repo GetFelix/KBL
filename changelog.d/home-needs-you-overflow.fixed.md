@@ -1,0 +1,1 @@
+On a wide screen, Home's Needs you cards could grow past their column and run under Agents now, hiding long questions, the Answer field and Send. The cards now stay in their column, long text and ids wrap, and the Answer field shrinks.
