@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.4.2] - 2026-12-04
+
+- Upgrading from 0.4.1: replace the images; no format change (logs stay at format 30). A supervisor's `[[fit]]` rows now hold each worker to its row, so a profile that uses them should set `default_profile` for work no row matches (see [supervise profiles](docs/supervise-profiles.md)). To start fresh, check out `v0.4.2` and run `KBL_IMAGE_TAG=v0.4.2 dev/quickstart.sh`.
+- Added: A supervised worker is now held to the fit row that launched it, so `work_next` cannot hand it an item another row claims, and `supervise_status` shows the row (`fit`) that picked each worker's model. A fit row may list `attempts = [2]` to send a retry to a stronger model, a profile may set `one_item = true` to end its worker after one item, and `work_peek` shows each item's `attempt`. `work_triage` now carries a sizing rubric, and `docs/supervise-profiles.md` has a default fit table. No log format changes: triage's size was already recorded as the item's class.
+- Fixed: The sidebar now stays in place while the page scrolls, so Shortcuts, Spend and the other bottom items are always in reach. On a short window the sidebar scrolls by itself.
+
 ## [0.4.1] - 2026-12-04
 
 - Upgrading from 0.4.0: replace the images; no format change (logs stay at format 30). To start fresh, check out `v0.4.1` and run `KBL_IMAGE_TAG=v0.4.1 dev/quickstart.sh`.
