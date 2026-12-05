@@ -151,6 +151,7 @@ async fn feature_writes_upstream_relays_and_lights_are_counted_without_naming_an
     };
     assert!(act(Role::Reviewer, stale_commit).await.is_err());
     let upstream = |source: Option<Source>| WorkRecord::RulingProposed {
+        section: None,
         item: f.clone(),
         p: 0,
         title: "T".into(),

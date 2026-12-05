@@ -53,12 +53,7 @@ impl State {
         }
         let reopened = matches!(rec.record, WorkRecord::Reopened { .. });
         if reopened || self.items.get(&id).is_some_and(|i| i.closed.is_some()) {
-            let dependents: Vec<ItemId> = self
-                .edges
-                .iter()
-                .filter(|(_, b)| *b == id)
-                .map(|(a, _)| a.clone())
-                .collect();
+            let dependents = self.dependents_of(&id);
             for a in dependents {
                 self.refresh_waiting_since(&a, offset);
             }
@@ -77,7 +72,7 @@ impl State {
         }
     }
 
-    fn refresh_waiting_since(&mut self, id: &ItemId, offset: u64) {
+    pub(super) fn refresh_waiting_since(&mut self, id: &ItemId, offset: u64) {
         let now = self.inbox_wait(id);
         let Some(it) = self.items.get_mut(id) else {
             return;

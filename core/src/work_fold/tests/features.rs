@@ -55,6 +55,7 @@ fn supersede(n: u32, old: u32, version: u64) -> WorkRecord {
 
 fn propose(p: u32) -> WorkRecord {
     WorkRecord::RulingProposed {
+        section: None,
         item: id("f1"),
         p,
         title: format!("P{p}"),
@@ -1294,6 +1295,7 @@ fn the_bulk_lights_equal_each_features_light_across_many_features_and_items() {
         }
         if n % 4 == 0 {
             l.person(WorkRecord::RulingProposed {
+                section: None,
                 item: id(&g),
                 p: 1,
                 title: "P".into(),

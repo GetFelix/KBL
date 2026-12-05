@@ -1433,6 +1433,17 @@ fn feature_record(record: &WorkRecord) -> bool {
             | WorkRecord::CommandsRead { .. }
             | WorkRecord::FeatureClosed { .. }
             | WorkRecord::FeatureReopened { .. }
+            | WorkRecord::DocLinked { .. }
+            | WorkRecord::DocUnlinked { .. }
+            | WorkRecord::DocRelAdded { .. }
+            | WorkRecord::DocRelRemoved { .. }
+            | WorkRecord::ItemDocLinked { .. }
+            | WorkRecord::ItemDocUnlinked { .. }
+            | WorkRecord::EdgeAdded { .. }
+            | WorkRecord::EdgeRemoved { .. }
+            | WorkRecord::DependencyDismissed { .. }
+            | WorkRecord::DependencyRestored { .. }
+            | WorkRecord::AnalysisRequested { .. }
             | WorkRecord::Proposed {
                 work: WorkKind::Feature | WorkKind::Rework,
                 ..

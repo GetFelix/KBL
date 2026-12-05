@@ -1419,10 +1419,14 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
             title,
             text,
             source,
+            section,
             ..
         } => {
             bounded("title", title, kbl_core::work::MAX_RULING_TITLE)?;
             bounded("text", text, kbl_core::work::MAX_RULING_TEXT)?;
+            if let Some(section) = section {
+                bounded("section", section, kbl_core::work::MAX_SECTION)?;
+            }
             // Upstream's strings are bounded here, before the fold reads them.
             if let Some(kbl_core::work::Source::Upstream {
                 source,

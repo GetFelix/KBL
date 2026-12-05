@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kbl_core::graph::{self, Layout};
 use kbl_core::names::ItemId;
 use kbl_core::work::{Assignee, WorkLogged, WorkRecord};
-use kbl_core::work_fold::{Feature, FeatureGraph, GraphEdge, Item, Stage, State};
+use kbl_core::work_fold::{EdgeKind, Feature, FeatureGraph, GraphEdge, Item, Stage, State};
 use serde_json::{Value, json};
 
 /// The text of each thread entry the fold took, by its offset. The state keeps
@@ -98,7 +98,7 @@ pub(crate) fn touched(state: &State, item: &ItemId) -> BTreeSet<ItemId> {
         }
     };
     add(item);
-    for (from, to) in &state.edges {
+    for (from, to) in state.edges.iter().chain(&state.derived_edges) {
         if to == item {
             add(from);
         }
@@ -279,6 +279,10 @@ pub(crate) fn graph(
                 "critical": on_path.contains(n),
                 "chain": read.chains.get(n),
                 "waits": waits,
+                "waits_derived": g.edges.iter().filter(|e| e.held && e.dependent == *n).filter_map(|e| match &e.kind {
+                    EdgeKind::Derived { reason } => Some(json!({ "item": e.prerequisite, "reason": reason })),
+                    EdgeKind::Hard { .. } => None,
+                }).collect::<Vec<_>>(),
                 "outside": g.outside.get(n),
             }))
         })
@@ -291,10 +295,17 @@ pub(crate) fn graph(
     let edges: Vec<Value> = edges
         .iter()
         .map(|e| {
+            let (kind, reason, added) = match &e.kind {
+                EdgeKind::Hard { added } => ("hard", None, added.as_ref()),
+                EdgeKind::Derived { reason } => ("derived", Some(reason), None),
+            };
             json!({
                 "from": e.prerequisite,
                 "to": e.dependent,
-                "kind": "hard",
+                "kind": kind,
+                "reason": reason,
+                "added_by": added.map(|(by, _)| by),
+                "why": added.map(|(_, why)| why),
                 "held": e.held,
                 "release": e.release,
             })
@@ -311,6 +322,17 @@ pub(crate) fn graph(
         "nodes": nodes,
         "edges": edges,
         "edges_omitted": omitted,
+        "not_applied": g.not_applied.iter().map(|n| json!({
+            "from": n.prerequisite,
+            "to": n.dependent,
+            "cycle": n.cycle,
+            "reason": n.reason,
+        })).collect::<Vec<_>>(),
+        "overlaps": g.overlaps.iter().map(|(a, b, doc)| json!({
+            "a": a,
+            "b": b,
+            "doc": doc,
+        })).collect::<Vec<_>>(),
     });
     Some(serde_json::to_string(&out).expect("plain data serializes"))
 }

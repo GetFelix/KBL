@@ -61,6 +61,7 @@ fn proposed() -> Rig {
     let rig = featured_rig();
     f1(&rig);
     rig.tracker.tracker(WorkRecord::RulingProposed {
+        section: None,
         item: id("f1"),
         p: 1,
         title: "P1".into(),
@@ -765,6 +766,7 @@ fn f2(rig: &Rig) {
         Some("GetFelix/felix#10"),
     );
     rig.tracker.tracker(WorkRecord::RulingProposed {
+        section: None,
         item: id("f2"),
         p: 1,
         title: "P1".into(),
@@ -850,6 +852,7 @@ async fn a_held_decide_keeps_later_ones_on_its_proposal_behind_it() {
     let (rig, ingest) = decider().await;
     // A second proposal, and a second decider (`ana`, account 1).
     rig.tracker.person(WorkRecord::RulingProposed {
+        section: None,
         item: id("f1"),
         p: 2,
         title: "P2".into(),

@@ -90,6 +90,13 @@ has none of these records. Format 31 is the next number if v0.4.0 raises none. L
 format covers every record of the release, so a record added by a later step of this milestone joins it until it
 ships. A release that has shipped never gains a record, and a later one takes the next format.
 
+Step 2 built the doc, rel, item-link, edge, dismissal and analysis-request records, in format 31. They differ from the
+table in these ways, and the code is the source: the feature is `item` on the records about a feature, as on every
+feature record, and the doc kind is `doc_kind`, because `kind` names the record. `doc_linked` is numbered `a` from 1 and never reused, as is `doc_rel_added`'s `l`. The fold
+derives over the items that link a doc and reads whether an item is finished when it holds or draws an edge, so
+closing an item does not re-derive. `analysis_requested` only counts the ask until the `analysis` kind lands in step 9.
+The doc-read half of condition 9 is in the light and waits for step 3's `doc_read` to set it.
+
 Optional fields default to today's behaviour: `ruling_proposed` and a person's propose route gain an optional
 `section`, and a record written without it is byte for byte what it was.
 

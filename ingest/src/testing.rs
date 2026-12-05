@@ -904,7 +904,11 @@ impl Tracker for Fake {
         let mut record = record.clone();
         match &mut record {
             WorkRecord::RulingProposed {
-                item, p, source, ..
+                section: None,
+                item,
+                p,
+                source,
+                ..
             } => {
                 if !matches!(source, Some(kbl_core::work::Source::Upstream { .. })) {
                     return Ok(Appended::Refused("not_allowed".into()));

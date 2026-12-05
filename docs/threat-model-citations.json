@@ -226,6 +226,23 @@
   "if self.login_map(source, user_id).is_some() || edited {",
   "&& created_ms <= now_ms.saturating_add(MAX_SKEW_MS)"
  ],
+ "core/src/work_fold/docs.rs#DocSpace::derive": [
+  "if reaches(&waits, prerequisite, waiter) {",
+  "if *n >= MAX_DERIVED_PER_ITEM {"
+ ],
+ "core/src/work_fold/docs.rs#State::docs_step": [
+  "if rec.actor != Actor::Person {",
+  "if !plain_path(path) || !plain_repo(repo) || title.chars().any(char::is_control) {",
+  "if d.docs.len() >= MAX_DOCS {",
+  "if d.rels.len() >= MAX_RELS {",
+  "if mine.len() >= MAX_ITEM_DOCS || d.item_link_count() >= MAX_FEATURE_ITEM_DOCS {",
+  "if self.reaches(on, item) {",
+  "if d.dismissed.len() >= MAX_DISMISSALS {",
+  "let feature = self.edge_feature(item, on)?;"
+ ],
+ "core/src/work_fold/docs.rs#plain_path": [
+  ".all(|s| !s.is_empty() && s != \".\" && s != \"..\")"
+ ],
  "core/src/work_fold/feature.rs#State::check_marks": [
   "if items.len() > MAX_AFFECTS {",
   "Err(Reject::OverBudget)"
@@ -273,7 +290,10 @@
  ],
  "core/src/work_fold/feature.rs#State::light_of": [
   ".filter(|e| e.kind == ThreadKind::Question && e.resolved.is_none())",
-  "|| reserved.is_some()"
+  "|| reserved.is_some()",
+  "|| !derived_skipped.is_empty()",
+  "|| !derived_omitted.is_empty()",
+  "|| !doc_errors.is_empty()"
  ],
  "core/src/work_fold/feature.rs#State::mark_stale": [
   "let id = derived_feature_id(\"rework\", n, offset);",

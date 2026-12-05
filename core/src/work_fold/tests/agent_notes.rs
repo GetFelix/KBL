@@ -20,6 +20,7 @@ fn src(agent: &str, item: &str, attempt: u32) -> Source {
 
 fn proposal(p: u32, source: Option<Source>) -> WorkRecord {
     WorkRecord::RulingProposed {
+        section: None,
         item: id("f1"),
         p,
         title: format!("P{p}"),
@@ -376,6 +377,7 @@ fn an_oversized_agent_proposal_is_refused_whole() {
     l.agent(
         "w1",
         WorkRecord::RulingProposed {
+            section: None,
             item: id("f1"),
             p: 1,
             title: "t".repeat(121),

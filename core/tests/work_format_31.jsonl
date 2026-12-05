@@ -1,0 +1,28 @@
+{"v":31,"at_ms":2010,"by":"ana","actor":"person","kind":"doc_linked","item":"f1","a":1,"doc_kind":"api","repo":"GetFelix/felix","path":"api/orders.yaml","title":"Orders API"}
+{"v":31,"at_ms":2020,"by":"gabriel","actor":"person","kind":"format_raised","to":31}
+{"v":30,"at_ms":2030,"by":"ana","actor":"person","kind":"feature_created","item":"f1","title":"Order retention","owner":"ana","source":"github","repo":"GetFelix/felix","items":60,"max_depth":4}
+{"at_ms":2040,"by":"ana","actor":"person","kind":"proposed","item":"t1","parent":"f1","key":"t1","work":"test","title":"work on t1"}
+{"at_ms":2050,"by":"ana","actor":"person","kind":"proposed","item":"t2","parent":"f1","key":"t2","work":"test","title":"work on t2"}
+{"at_ms":2060,"by":"ana","actor":"person","kind":"proposed","item":"t3","parent":"f1","key":"t3","work":"test","title":"work on t3"}
+{"v":31,"at_ms":2070,"by":"ana","actor":"person","kind":"doc_linked","item":"f1","a":1,"doc_kind":"api","repo":"GetFelix/felix","path":"api/orders.yaml","title":"Orders API"}
+{"v":31,"at_ms":2080,"by":"ana","actor":"person","kind":"doc_linked","item":"f1","a":2,"doc_kind":"model","repo":"GetFelix/felix","path":"models/order.schema.json","title":"Order model"}
+{"v":31,"at_ms":2090,"by":"ana","actor":"person","kind":"doc_linked","item":"f1","a":3,"doc_kind":"spec","repo":"GetFelix/felix","path":"../outside.md","title":"Escape"}
+{"v":31,"at_ms":2100,"by":"w1","actor":"agent","kind":"doc_linked","item":"f1","a":3,"doc_kind":"spec","repo":"GetFelix/felix","path":"docs/orders.md","title":"From an agent"}
+{"v":31,"at_ms":2110,"by":"ana","actor":"person","kind":"doc_linked","item":"f1","a":3,"doc_kind":"spec","repo":"GetFelix/felix","path":"docs/orders.md","title":"Order retention spec"}
+{"v":31,"at_ms":2120,"by":"ana","actor":"person","kind":"doc_rel_added","item":"f1","l":1,"from":1,"to":2,"rel":"returns"}
+{"v":31,"at_ms":2130,"by":"ana","actor":"person","kind":"item_doc_linked","item":"t1","a":2,"role":"changes"}
+{"v":31,"at_ms":2140,"by":"ana","actor":"person","kind":"item_doc_linked","item":"t2","a":1,"role":"changes","section":"/paths/~1orders"}
+{"v":31,"at_ms":2150,"by":"ana","actor":"person","kind":"item_doc_linked","item":"t2","a":3,"role":"changes"}
+{"v":31,"at_ms":2160,"by":"ana","actor":"person","kind":"item_doc_linked","item":"t3","a":3,"role":"reads"}
+{"v":31,"at_ms":2170,"by":"ana","actor":"person","kind":"edge_added","item":"t1","on":"t3","why":"t3 ships the client t1 needs"}
+{"v":31,"at_ms":2180,"by":"ana","actor":"person","kind":"edge_added","item":"t3","on":"t1","why":"loops"}
+{"v":30,"at_ms":2190,"by":"ana","actor":"person","kind":"spec_linked","item":"f1","repo":"GetFelix/felix","path":"docs/design/orders.md"}
+{"v":30,"at_ms":2200,"by":"ana","actor":"person","kind":"spec_published","item":"f1","commit":"7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3"}
+{"v":31,"at_ms":2210,"by":"ana","actor":"person","kind":"dependency_dismissed","item":"t3","on":"t2"}
+{"v":31,"at_ms":2220,"by":"ana","actor":"person","kind":"dependency_dismissed","item":"t3","on":"t2"}
+{"v":31,"at_ms":2230,"by":"ana","actor":"person","kind":"dependency_restored","item":"t3","on":"t2"}
+{"v":31,"at_ms":2240,"by":"ana","actor":"person","kind":"edge_removed","item":"t1","on":"t3"}
+{"v":31,"at_ms":2250,"by":"ana","actor":"person","kind":"analysis_requested","item":"f1"}
+{"v":31,"at_ms":2260,"by":"ana","actor":"person","kind":"ruling_proposed","item":"f1","p":1,"title":"Keep orders 90 days","text":"Orders are kept 90 days.","section":"retention"}
+{"v":31,"at_ms":2270,"by":"ana","actor":"person","kind":"item_doc_unlinked","item":"t1","a":2}
+{"v":31,"at_ms":2280,"by":"ana","actor":"person","kind":"doc_unlinked","item":"f1","a":2}

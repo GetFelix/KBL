@@ -148,7 +148,7 @@ export function graphView(on: GraphHandlers) {
   };
 
   /** Everything the drawing is built from, so a status change alone restyles nodes and lays out nothing. */
-  const shape = (d: Drawn) => JSON.stringify([d.nodes.map((c) => [c.id, c.col, c.row, c.folded.length]), d.edges.map((e) => [e.from, e.to, e.held])]);
+  const shape = (d: Drawn) => JSON.stringify([d.nodes.map((c) => [c.id, c.col, c.row, c.folded.length]), d.edges.map((e) => [e.from, e.to, e.held, e.kind])]);
 
   function build(d: Drawn) {
     cells = tabOrder(d.nodes);
@@ -160,7 +160,7 @@ export function graphView(on: GraphHandlers) {
     const paths = d.edges.map((e) => {
       const from = at.get(e.from)!;
       const to = at.get(e.to)!;
-      const p = svg('path', { d: edgePath(from, to), class: `edge${e.held ? ' held' : ' resolved'}`, 'marker-end': 'url(#graph-arrow)', fill: 'none' }, svg('title', {}, `${e.from} must finish before ${e.to}${e.held ? '' : ' (done)'}`));
+      const p = svg('path', { d: edgePath(from, to), class: `edge${e.held ? ' held' : ' resolved'}${e.kind === 'derived' ? ' derived' : ''}`, 'marker-end': 'url(#graph-arrow)', ...(e.kind === 'derived' ? { 'marker-start': 'url(#graph-derived)' } : {}), fill: 'none' }, svg('title', {}, `${e.from} must finish before ${e.to}${e.held ? '' : ' (done)'}${e.kind === 'derived' && e.reason ? ` (derived: ${e.reason})` : ''}`));
       edgeEls.push({ el: p, from: e.from, to: e.to });
       return p;
     });
@@ -171,7 +171,7 @@ export function graphView(on: GraphHandlers) {
       return g;
     });
     canvas = svg('svg', { class: 'graph-canvas', viewBox: `0 0 ${size.w} ${size.h}`, role: 'presentation', focusable: 'false' },
-      svg('defs', {}, svg('marker', { id: 'graph-arrow', viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '8', markerHeight: '8', orient: 'auto-start-reverse' }, svg('path', { d: 'M0 0L10 5L0 10z', class: 'arrowhead' }))),
+      svg('defs', {}, svg('marker', { id: 'graph-arrow', viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '8', markerHeight: '8', orient: 'auto-start-reverse' }, svg('path', { d: 'M0 0L10 5L0 10z', class: 'arrowhead' })), svg('marker', { id: 'graph-derived', viewBox: '0 0 10 10', refX: '5', refY: '5', markerWidth: '6', markerHeight: '6' }, svg('circle', { cx: '5', cy: '5', r: '4', class: 'arrowhead' }))),
       ...paths, ...boxes);
     apply();
     fill(scroll, canvas);
@@ -206,7 +206,7 @@ export function graphView(on: GraphHandlers) {
     }
     for (const e of edgeEls) {
       const inChain = chain.has(e.from) && chain.has(e.to);
-      const base = e.el.getAttribute('class')!.split(' ').filter((x) => x === 'edge' || x === 'held' || x === 'resolved');
+      const base = e.el.getAttribute('class')!.split(' ').filter((x) => x === 'edge' || x === 'held' || x === 'resolved' || x === 'derived');
       e.el.setAttribute('class', [...base, inChain && dim ? 'in-chain' : '', dim && !inChain ? 'dim' : ''].filter(Boolean).join(' '));
     }
   }

@@ -718,6 +718,7 @@ async fn one_markers_used_up_share_does_not_stop_another_markers_comment() {
     // `ana` already has her whole lifetime share, all decided.
     for c in 1..=kbl_core::work::MAX_UPSTREAM_PROPOSALS_PER_MARKER as u32 {
         rig.tracker.tracker(WorkRecord::RulingProposed {
+            section: None,
             item: id("f1"),
             p: c,
             title: format!("old {c}"),

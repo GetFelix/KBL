@@ -31,6 +31,7 @@ fn upstream(comment: u64) -> Source {
 
 fn proposal(p: u32, source: Option<Source>) -> WorkRecord {
     WorkRecord::RulingProposed {
+        section: None,
         item: id("f1"),
         p,
         title: format!("P{p}"),

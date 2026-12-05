@@ -1260,6 +1260,7 @@ async fn decidable(fake: &Fake) -> (Tracker<Fake>, ItemId) {
         marked_by: "ana".into(),
     };
     let proposed = WorkRecord::RulingProposed {
+        section: None,
         item: f.clone(),
         p: 0,
         title: "P1".into(),
@@ -1395,4 +1396,24 @@ async fn a_note_the_fold_refuses_cannot_take_the_ruling_with_it() {
     let core = t.0.core.lock().await;
     assert_eq!(core.state.features[&f].reserved(), None);
     assert!(core.unfinished.is_empty());
+}
+
+#[test]
+fn a_proposal_with_a_section_is_bounded_like_one_without() {
+    let proposal = |section: Option<String>| WorkRecord::RulingProposed {
+        item: ItemId::new("f1").unwrap(),
+        p: 1,
+        title: "T".into(),
+        text: "x".into(),
+        source: None,
+        section,
+    };
+    let max = kbl_core::work::MAX_SECTION;
+    assert!(super::tools::check_sizes(&proposal(Some("a".repeat(max)))).is_ok());
+    assert!(super::tools::check_sizes(&proposal(Some("a".repeat(max + 1)))).is_err());
+    let mut long = proposal(None);
+    if let WorkRecord::RulingProposed { title, .. } = &mut long {
+        *title = "t".repeat(kbl_core::work::MAX_RULING_TITLE + 1);
+    }
+    assert!(super::tools::check_sizes(&long).is_err());
 }

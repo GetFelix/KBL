@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::decide::DecideNote;
+use super::docs::{DerivedEdge, DocSpace};
 use super::{Budget, Closure, DEFAULT_COST_MICROS, DEFAULT_REDOS, Item, Reject, Stage, State};
 use crate::artifact::ArtifactId;
 use crate::names::{ItemId, Key};
@@ -64,6 +65,9 @@ pub struct Feature {
     pub version: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<FeatureClosure>,
+    /// The feature's docs, their links and the edges derived from them. Format 31.
+    #[serde(default, skip_serializing_if = "DocSpace::is_empty")]
+    pub docs: DocSpace,
 }
 
 /// The file that holds a feature's spec.
@@ -166,6 +170,9 @@ pub struct RulingProposal {
     /// The agent, item and attempt behind an agent's proposal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
+    /// The heading slug or JSON pointer of a doc it is about. Format 31.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
     pub state: ProposalState,
     /// The offset of the accept or reject.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -268,6 +275,13 @@ pub enum Light {
     Closed,
 }
 
+/// A linked doc whose newest read failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocError {
+    pub doc: u32,
+    pub code: String,
+}
+
 /// The light and every count behind it, so the page can say why. Lists are
 /// numbers and ids in ascending order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,6 +309,18 @@ pub struct FeatureLight {
     /// `rework` items still open.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_rework: Vec<ItemId>,
+    /// Derived edges the fold skipped for a cycle, between items not yet
+    /// finished. Format 31.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived_skipped: Vec<DerivedEdge>,
+    /// Derived edges left out over the per-item cap, between items not yet
+    /// finished. Format 31.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived_omitted: Vec<DerivedEdge>,
+    /// Linked docs whose newest read failed, by doc number and error code.
+    /// Format 31.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doc_errors: Vec<DocError>,
     /// Items under the feature, and those that are not `split` items.
     pub items: u32,
     pub work_items: u32,
@@ -419,7 +445,41 @@ impl State {
         let open = f.closed.is_none();
         let spec_published = !f.published.is_empty();
         let reserved = f.reserved();
+        // A skipped or omitted edge between finished items orders nothing, so it is no alarm.
+        let live =
+            |e: &&DerivedEdge| !self.is_closed(&e.waiter) && !self.is_closed(&e.prerequisite);
+        let derived_skipped: Vec<DerivedEdge> = f
+            .docs
+            .derived
+            .skipped
+            .iter()
+            .filter(live)
+            .cloned()
+            .collect();
+        let derived_omitted: Vec<DerivedEdge> = f
+            .docs
+            .derived
+            .omitted
+            .iter()
+            .filter(live)
+            .cloned()
+            .collect();
+        let doc_errors: Vec<DocError> = f
+            .docs
+            .docs
+            .iter()
+            .filter(|(_, d)| d.read_failing())
+            .filter_map(|(n, d)| {
+                Some(DocError {
+                    doc: *n,
+                    code: d.read_error.as_ref()?.code.clone(),
+                })
+            })
+            .collect();
         let red = !open_proposals.is_empty()
+            || !derived_skipped.is_empty()
+            || !derived_omitted.is_empty()
+            || !doc_errors.is_empty()
             || reserved.is_some()
             || !open_questions.is_empty()
             || !uncovered.is_empty()
@@ -451,6 +511,9 @@ impl State {
             not_done,
             stale,
             open_rework,
+            derived_skipped,
+            derived_omitted,
+            doc_errors,
             items: u32::try_from(under.len()).unwrap_or(u32::MAX),
             work_items: u32::try_from(work_items).unwrap_or(u32::MAX),
         })
@@ -693,6 +756,7 @@ impl State {
                     commands_through: None,
                     version: offset,
                     closed: None,
+                    docs: DocSpace::default(),
                 },
             );
             return Ok(());
@@ -980,11 +1044,13 @@ impl State {
                 title,
                 text,
                 source,
+                section,
                 ..
             } => {
                 if *p != count(f.proposals.len()) {
                     return Err(Reject::BadNumber);
                 }
+                super::docs::check_section(section)?;
                 check_text(title, MAX_RULING_TITLE)?;
                 check_text(text, MAX_RULING_TEXT)?;
                 // Length first: the counts below walk the list.
@@ -1034,6 +1100,7 @@ impl State {
                     at: offset,
                     at_ms: rec.at_ms,
                     source: source.clone(),
+                    section: section.clone(),
                     state: ProposalState::Open,
                     decided_at: None,
                     source_change: None,
