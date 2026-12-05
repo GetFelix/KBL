@@ -1,3 +1,5 @@
+import type { FeatureItem } from './features.ts';
+
 /** What the page needs from the WebAssembly fold. `Folder` from the wasm build satisfies it. */
 export interface Fold {
   /** False when the payload or offset was refused; the state is then unchanged. */
@@ -149,6 +151,10 @@ export interface ItemRow {
   root_blocker?: boolean;
   /** When it entered its present stage, in the tracker's clock (ms), or null. */
   stage_since_ms?: number | null;
+  /** The mark on an item a ruling or a person made stale, until its rework is done; null otherwise. */
+  stale?: FeatureItem['stale'];
+  /** On a `rework` item, the stale item it redoes. */
+  rework_of?: string | null;
   /** A `fix_check` whose head was green before the default branch moved: what main changed is the first suspect. */
   semantic_conflict?: boolean;
   /** A root's failed checks, oldest first, with the log excerpt each try saw and the fix it opened. */

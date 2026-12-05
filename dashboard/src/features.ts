@@ -502,7 +502,7 @@ export function workSummary(items: readonly FeatureItem[], light: FeatureLight):
 }
 
 /** The stale label an item carries: which decision made it stale and the rework that redoes it, or ''. */
-export function staleText(i: FeatureItem): string {
+export function staleText(i: Pick<FeatureItem, 'stale'>): string {
   if (!i.stale) return '';
   const by = i.stale.ruling ? `by D${i.stale.ruling}` : 'by hand';
   return `STALE (${by}), rework ${i.stale.rework}`;

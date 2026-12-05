@@ -76,6 +76,37 @@ fn the_page_light_equals_the_tracker_light_after_every_record_of_every_golden_lo
 }
 
 #[test]
+fn an_item_row_carries_the_stale_mark_and_rework_the_feature_page_shows() {
+    let mut lines: Vec<String> = std::fs::read_to_string(format!("{DIR}/format_30.jsonl"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    // No golden log marks an item, so a person marks the done `c1` here.
+    lines.push(
+        r#"{"v":30,"at_ms":1700,"by":"ana","actor":"person","kind":"item_marked_stale","item":"f1","items":["c1"],"why":"the unit changed"}"#
+            .to_owned(),
+    );
+    let mut folder = Folder::new();
+    for (i, line) in lines.iter().enumerate() {
+        folder.apply(i as f64, line.as_bytes());
+    }
+    let rows: Vec<Value> = serde_json::from_str(&folder.items_json()).unwrap();
+    let page: Value = serde_json::from_str(&folder.feature_json("f1")).unwrap();
+    for item in page["items"].as_array().unwrap() {
+        let row = rows.iter().find(|r| r["id"] == item["id"]).unwrap();
+        for key in ["stale", "rework_of"] {
+            assert_eq!(row[key], item[key], "{} {key}", item["id"]);
+        }
+    }
+    let row = |id: &Value| rows.iter().find(|r| r["id"] == *id).unwrap();
+    let marked = row(&Value::from("c1"));
+    let rework = row(&marked["stale"]["rework"]);
+    assert_eq!(rework["rework_of"], "c1");
+    assert!(rework["stale"].is_null());
+}
+
+#[test]
 fn the_golden_lights_are_the_trackers() {
     let lines: Vec<String> = std::fs::read_to_string(format!("{DIR}/format_30.jsonl"))
         .unwrap()

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ItemRow, MainRow, Sources } from '../src/fold.ts';
-import { tiedFor, featureLights, lightChanges, lightMap, agingPoints, agingText, capAging, cumulativeFlow, flowText, systemHealth, fleet, flowSegments, nextUp, queueTop, redMains, rootBlockers, waitSummary } from '../src/home.ts';
+import { tiedFor, featureLights, lightChanges, lightMap, agingPoints, agingText, capAging, cumulativeFlow, flowText, systemHealth, fleet, flowSegments, nextUp, queueTop, redMains, rootBlockers, stuckItems, waitSummary } from '../src/home.ts';
 import type { FeatureRow } from '../src/features.ts';
 import type { Waiting } from '../src/inbox.ts';
 import type { Baseline } from '../src/metrics.ts';
@@ -346,4 +346,53 @@ test('a new person never sees the previous person\'s set from the tracker', () =
   assert.deepEqual([...tiedFor(asked, 'ana')], ['d']);
   assert.deepEqual([...tiedFor(asked, 'lee')], []);
   assert.deepEqual([...tiedFor(null, 'ana')], []);
+});
+
+const slow: Baseline = { p50: 0.5 * H, p85: 1.5 * H };
+const heldBase: ReadonlyMap<string, Baseline> = new Map([['held', slow]]);
+const held = (id: string, hoursIn: number, attempt: number, wroteHoursAgo: number, extra: Partial<ItemRow> = {}) => item(id, 'held', hoursIn, { holder: 'w1', held_attempt: attempt, active_ms: now - wroteHoursAgo * H, ...extra });
+
+test('an item looks stuck from attempt 3, or held and silent past the stage p85', () => {
+  const items = [
+    held('second', 1, 2, 0),
+    held('third', 1, 3, 0),
+    held('wrote', 5, 1, 0.5),
+    held('beating', 5, 1, 4, { holder_alive_ms: now - 60_000 }),
+    held('quiet', 3, 1, 2),
+    held('silent', 4, 4, 3, { holder_alive_ms: now - 2 * H }),
+    held('unwritten', 2, 1, 0, { active_ms: 0 }),
+  ];
+  const got = stuckItems(items, now, heldBase);
+  assert.deepEqual(got.map((l) => [l.id, l.why]), [
+    ['silent', ['attempt 4', 'held 4h, no write since 3h, no heartbeat since 2h; stage p85 is 1h 30m']],
+    ['quiet', ['held 3h, no write since 2h; stage p85 is 1h 30m']],
+    ['unwritten', ['held 2h, no write recorded; stage p85 is 1h 30m']],
+    ['third', ['attempt 3']],
+  ]);
+  assert.ok(!JSON.stringify(got).includes('w1'), 'the flag names no agent');
+});
+
+test('a stage with too little history flags no silence, and the attempt rule still applies', () => {
+  const got = stuckItems([held('quiet', 30, 1, 20), held('third', 30, 3, 20)], now, new Map());
+  assert.deepEqual(got.map((l) => [l.id, l.why]), [['third', ['attempt 3']]]);
+});
+
+test('the flags of a hold clear when the item moves stage or the hold ends', () => {
+  const base = new Map([['held', slow], ['in_review', slow], ['ready', slow]]);
+  const entered = held('entered', 0.1, 1, 2);
+  const left = item('left', 'in_review', 3, { holder: 'w1', held_attempt: 1, active_ms: now - 3 * H });
+  const ended = item('ended', 'ready', 3, { holder: null, held_attempt: null });
+  assert.deepEqual(stuckItems([entered, left, ended], now, base), []);
+});
+
+test('a stale item and its open rework are flagged on the items until the rework is done', () => {
+  const built = item('built', 'done', null, { stale: { rework: 'rw', at: 7, ruling: 3 } });
+  const rework = item('rw', 'ready', 1, { work: 'rework', rework_of: 'built' });
+  assert.deepEqual(stuckItems([built, rework], now, new Map()).map((l) => [l.id, l.why]), [
+    ['rw', ['rework of built, not done']],
+    ['built', ['STALE (by D3), rework rw']],
+  ]);
+  const redone = [item('built', 'done', null, { stale: null }), item('rw', 'done', null, { work: 'rework', rework_of: 'built' })];
+  assert.deepEqual(stuckItems(redone, now, new Map()), []);
+  assert.deepEqual(stuckItems([item('built', 'closed', null), rework], now, new Map()), [], 'a dropped item leaves nothing to redo');
 });
