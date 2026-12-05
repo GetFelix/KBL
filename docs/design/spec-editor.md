@@ -337,7 +337,7 @@ and opens a PR, added in step 4 if none exists), pinned to exact versions as the
 | Mermaid | The real Mermaid library, bundled with the dashboard and loaded lazily, only on flow views (see [Flowcharts](#flowcharts)) | Authors and GitHub already use it, so every valid file renders and no subset needs documenting. It is added through the CI lockfile PR like CodeMirror. Step 10 opens with a spike that measures the bundle, confirms the lazy chunk loads only on flow views, and renders a hostile corpus under the real CSP with `securityLevel: 'strict'` and labels as text. If the spike finds a blocker (an inline script or style it cannot avoid), the fallback is rendering the diagram to SVG in CI and showing that file |
 | SVG output | `createElementNS` with presentation classes from the stylesheet | No `style` attributes, so the CSP holds. Colour comes from the theme's custom properties, so both themes work |
 
-Net new browser dependencies are the CodeMirror packages. The rest is Rust, built into the wasm the dashboard already
+Net new browser dependencies are the CodeMirror packages and Mermaid, each in a lazy chunk. The rest is Rust, built into the wasm the dashboard already
 loads. The wasm grows with the Markdown parser, the YAML parser and the diff, and the step that adds each reports the
 size in its PR, with a limit in `check/budget.mjs`.
 
