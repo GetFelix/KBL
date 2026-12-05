@@ -37,7 +37,7 @@ const MAX_RELAYED: usize = 2000;
 /// Charged per request: a walk stops when its share runs out.
 const PAGES_PER_POLL: usize = 300;
 /// Requests the proposals' listing of one feature may make in a poll.
-const LISTING_REQUESTS: usize = 24;
+const LISTING_REQUESTS: usize = 32;
 /// Requests one feature's command read makes in a poll when it is up to date.
 const COMMAND_PAGES: usize = 12;
 /// Requests it makes when it is behind: the batch it held last time (read

@@ -1219,3 +1219,20 @@ async fn a_walk_vouches_for_appends_but_not_for_a_deletion_between_its_pages() {
     let t = github(&gh).command_thread(&issue, 0, 10).await.unwrap();
     assert_eq!((t.through_cap, t.cut, t.requests), (Some(60), false, 1));
 }
+
+#[tokio::test]
+async fn a_thread_that_loses_every_comment_mid_walk_reads_as_empty_not_cut() {
+    let gh = Script::default();
+    gh.on_paged_then(
+        "GET",
+        "/repos/o/r/issues/9/comments?",
+        numbered(150),
+        1,
+        vec![],
+    );
+    let t = github(&gh)
+        .command_thread(&IssueRef::new("o/r", 9), 0, 30)
+        .await
+        .unwrap();
+    assert!(t.comments.is_empty() && !t.cut);
+}

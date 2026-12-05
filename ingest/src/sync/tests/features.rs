@@ -370,7 +370,7 @@ async fn a_deleted_comment_is_marked_removed_but_a_cut_listing_says_nothing() {
     let ingest = rig.ingest(json!([admit_rule()]));
     ingest.poll(false).await.unwrap();
     // A listing that ran out of pages may simply not reach the comment.
-    let long: Vec<Value> = (100..2600).map(|i| comment(i, "bo", "chat", 0)).collect();
+    let long: Vec<Value> = (100..4100).map(|i| comment(i, "bo", "chat", 0)).collect();
     rig.gh.on_paged("GET", THREAD, long);
     ingest.poll(false).await.unwrap();
     assert!(proposals(&rig, "f1")[0].source_change.is_none());
@@ -767,4 +767,25 @@ async fn one_markers_used_up_share_does_not_stop_another_markers_comment() {
         })
         .collect();
     assert_eq!(comments, ["2"]);
+}
+
+#[tokio::test]
+async fn a_rocket_on_comment_1950_of_a_long_thread_is_proposed() {
+    let rig = featured_rig();
+    f1(&rig);
+    let mut all: Vec<Value> = (1..=2000).map(|i| comment(i, "bo", "chat", 0)).collect();
+    all[1949] = comment(1950, "lee", "Late idea", 1);
+    rig.gh.on_paged("GET", THREAD, all);
+    rig.gh.on(
+        "GET",
+        "/comments/1950/reactions",
+        ok(json!([{ "content": "rocket", "created_at": "2099-01-01T00:00:00Z", "user": { "login": "ana" } }])),
+    );
+    rig.gh.on(
+        "GET",
+        "/collaborators/ana/permission",
+        ok(json!({ "permission": "write" })),
+    );
+    rig.ingest(json!([admit_rule()])).poll(false).await.unwrap();
+    assert_eq!(proposals(&rig, "f1").len(), 1);
 }

@@ -371,8 +371,9 @@ never written into the spec cannot go unnoticed.
     behind (about 30 new pages, 10 comments a second), inside a budget of 300 comment requests a poll charged per
     request and shared by the features in rotation. Command reading is opt-in (`decide_commands` in `ingest.json`, off
     by default): off, proposals still sync and no command is read. A page number is a position, so a comment deleted between two page fetches can slide into a page already
-    read: ingest checks that the thread's last comment is still at its place after the walk, and when it is not it
-    relays what it read but leaves the watermark where it was. Anything not final
+    read: ingest checks that the thread's last comment is still at its place after the first page and every 10 more, and
+    when it is not it relays what it read, moves the watermark to the last page that passed a check, and starts the
+    walk over once with a fresh baseline if none had. Anything not final
     (a transport error, a cap, `source_closed`, `needs_org_log`, a lost reply) holds it at that comment. A refusal
     records a fixed reason, the account and the person, never the comment's text.
   - *The ruling and its note.* The accept and the ruling are written first as one batch. The note follows as a write of

@@ -244,10 +244,7 @@ impl<T: Transport> Github<T> {
         // happened once: a second walk takes a fresh baseline after it.
         let mut w = self.walk_once(id, after, budget).await?;
         let mut spent = w.requests;
-        for _ in 0..2 {
-            if !(w.unstable && w.safe <= after) || spent + 8 > budget {
-                break;
-            }
+        if w.unstable && w.safe <= after && spent + 8 <= budget {
             w = self.walk_once(id, after, budget - spent).await?;
             spent += w.requests;
         }
@@ -313,6 +310,10 @@ impl<T: Transport> Github<T> {
                 };
                 w.requests += 1;
                 if !again.next {
+                    // Every comment is gone: nothing to read, nothing cut.
+                    if again.items.is_empty() {
+                        return Ok(w);
+                    }
                     n = 1;
                     base = Some(again);
                     break;
