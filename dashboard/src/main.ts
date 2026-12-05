@@ -40,6 +40,7 @@ import { viewDialog } from './ui/view-dialog.ts';
 import { assignDialog, confirmDialog, needsDialog, redoDialog, signInDialog, type ConfirmKind } from './ui/write-dialogs.ts';
 import { forgetGateway, forgetPerson, loadGateway, loadPerson, saveGateway, savePerson } from './session.ts';
 import { Tracker } from './tracker.ts';
+import { pickTeam, sourcesAccess } from './sources-access.ts';
 import { Keeper, loginUrl, offer, takeError, type Offer, type Signed } from './sign-in.ts';
 import { assigneePerson, assignTarget, canSetNeeds, needsOf, redoBlock, redoStale, CAN, canUndo, marksAfter, jobsFor, NO_WRITES, undoRequest, type Job, type WriteArgs, type WriteKind } from './writes.ts';
 
@@ -218,7 +219,7 @@ const signIn = async (personToken: string): Promise<string | null> => {
       return reason;
     }
     tracker = t;
-    trackerTeam = team ?? me.teams[0] ?? null;
+    trackerTeam = pickTeam(team, me.teams);
     orgAdmin = me.orgAdmin;
     savePerson(personToken);
     store.dispatch({ type: 'tracker', tracker: { kind: 'signed-in', person: me.person, reviewLimit: me.limits[team ?? me.teams[0] ?? ''] ?? 0 } });
@@ -247,6 +248,8 @@ const signInSso = async (s: Signed) => {
         : null;
   if (reason) return store.dispatch({ type: 'tracker', tracker: { kind: 'refused', reason } });
   tracker = t;
+  trackerTeam = pickTeam(team, me.teams);
+  orgAdmin = me.orgAdmin;
   forgetPerson();
   store.dispatch({ type: 'tracker', tracker: { kind: 'signed-in', person: me.person, reviewLimit: me.limits[team ?? me.teams[0] ?? ''] ?? 0, email: s.email } });
 };
@@ -638,7 +641,7 @@ const sourcesBox = sourcesView({
       return r;
     });
   },
-  signedIn: () => tracker !== null && trackerTeam !== null,
+  access: () => sourcesAccess(store.get().tracker, tracker !== null, trackerTeam),
   orgAdmin: () => orgAdmin,
   signIn: () => signInBox.open(),
   // Status from a log still being read would undercount, so it shows once live.

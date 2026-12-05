@@ -49,6 +49,9 @@ services:
   seed:
     image: docker.io/library/node:24-alpine
     command: ["node", "/app/seed.mjs"]
+    environment:
+      # The organization's log is for the quick start's tracker, which runs with teams on.
+      KBL_SEED_ORG: ${KBL_QUICKSTART:-}
     volumes:
       - ./seed.mjs:/app/seed.mjs:ro,z
       - ./state:/state:z
@@ -142,6 +145,9 @@ services:
       KBL_TOKENS_SRC: /state/tracker-tokens.json
       # Sign-in through the stand-in IdP; the tracker issues the dashboard's tokens.
       KBL_SIGN_IN_SRC: /state/sign-in
+      # Teams on: Settings > Sources needs them. The tracker adopts this stack's
+      # namespace as the first team; dev/seed.mjs made the organization's log.
+      KBL_ORG_NAMESPACE: kbl
       KBL_FELIX_CONTROL_PLANE: http://controlplane:8443
       KBL_IDP: http://idp:9400
       KBL_FELIX_BROKER: broker:5000

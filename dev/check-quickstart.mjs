@@ -11,7 +11,7 @@ import { createServer } from "node:http";
 import { readFileSync, statSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { agent, check, giveUpAfter, killAll } from "./lib/stack.mjs";
+import { agent, check, createRunWhenReady, giveUpAfter, killAll } from "./lib/stack.mjs";
 
 giveUpAfter(240, "the quick start check");
 
@@ -106,6 +106,46 @@ try {
   check((await get(`${DASHBOARD}/v1/me`, session.access_token)).ok, "the tracker takes its own session token");
   check((await joinRoom(session.id_token)).type === "hello", "the dashboard's gateway takes the tracker's ID token through Felix");
 
+  // Settings > Sources, as the person who signed in through the stand-in IdP: the
+  // session must have a team, and the role Sources needs. Before the ingest step
+  // below: its file-managed worker holds the team's sources closed for an hour.
+  const asMe = async (method, path, body) => {
+    const res = await fetch(`${DASHBOARD}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${session.access_token}`, ...(body ? { "content-type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  };
+  const mine2 = await asMe("GET", "/v1/me");
+  check(mine2.body.teams?.length > 0, `the signed-in person is in a team (got ${JSON.stringify(mine2.body)})`);
+  check(mine2.body.org_admin === true, "the signed-in person is an org admin, which Sources needs");
+  const base = `/v1/teams/${encodeURIComponent(mine2.body.teams[0].team)}`;
+  const listed = await asMe("GET", `${base}/sources?limit=50`);
+  check(listed.status === 200, `the signed-in person lists sources (${listed.status} ${JSON.stringify(listed.body)})`);
+  const connection = { name: "quickstart-check", vendor: "github", group: "quickstart-check", pool: "quickstart-check", secret: "none" };
+  const made = await asMe("POST", `${base}/connections`, connection);
+  check(made.status === 200, `the signed-in person adds a connection (${made.status} ${JSON.stringify(made.body)})`);
+  const source = "github:check/quickstart-sources";
+  const added = await asMe("POST", `${base}/sources`, {
+    connection: connection.name,
+    sources: [{ source, level: "read", rules: [{ name: "bugs", repo: "check/quickstart-sources", mode: "propose", labels_all: ["bug"] }] }],
+  });
+  check(added.status === 200, `the signed-in person adds a source (${added.status} ${JSON.stringify(added.body)})`);
+  const after2 = await asMe("GET", `${base}/sources?limit=50`);
+  check(JSON.stringify(after2.body).includes(source), "the added source is listed");
+  const resumed = await asMe("POST", `${base}/sources/resume`, { sources: [source] });
+  check(resumed.status === 200, `the source resumes (${resumed.status})`);
+  const ingestToken = Object.keys(tokens.ingest)[0];
+  const config = await (await get(`${TRACKER}/v1/ingest/config?group=${connection.group}`, ingestToken)).json();
+  check(config.connection?.sources?.includes(source), `the ingest worker's config lists the source (${JSON.stringify(config.connection)})`);
+  const removed = await asMe("POST", `${base}/sources/remove`, { sources: [source] });
+  check(removed.status === 200, `the source is removed again (${removed.status} ${JSON.stringify(removed.body)})`);
+  check((await asMe("DELETE", `${base}/connections/${connection.name}`)).status === 200, "the connection is removed again");
+
+  // A run's streams are made in the stack's namespace while the tracker has teams on.
+  await createRunWhenReady("quickstart", "quick start check");
+
   // README step 2 and step 3, as written.
   runReadme("tracker-tokens.json");
   const item = "demo-1";
@@ -160,6 +200,16 @@ try {
   );
   check(after.rules[0].already_imported === 1, "the issue is a root in the tracker");
   github.close();
+
+  // Once a worker with rules in its file has asked for config, the team's sources cannot be
+  // added through the routes for an hour; the dashboard says so from this refusal.
+  // A worker with rules in its file says so when it asks for its config; the hold it leaves
+  // is what the dashboard's config_conflict message is about. `dev/ingest.mjs` has no group,
+  // so it never asks, and does not hold the team.
+  const asked = await get(`${TRACKER}/v1/ingest/config?group=check-file&managed=file`, Object.keys(tokens.ingest)[0]);
+  check(asked.ok, `a file-managed worker's config call is answered (${asked.status})`);
+  const conflict = await asMe("POST", `${base}/sources`, { connection: "quickstart-check", sources: [{ source: "github:check/other", level: "read", rules: [{ name: "bugs", repo: "check/other", mode: "propose", labels_all: ["bug"] }] }] });
+  check(conflict.status === 409 && conflict.body.why === "config_conflict", `a team with a file-managed worker refuses a new source with config_conflict (${conflict.status} ${JSON.stringify(conflict.body)})`);
 } finally {
   rmSync(fileURLToPath(new URL("../.mcp.json", import.meta.url)), { force: true });
   killAll();

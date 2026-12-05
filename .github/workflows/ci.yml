@@ -261,6 +261,7 @@ jobs:
           echo "quick start took ${took}s"
           test "$took" -le 900 || { echo "over the 900s budget"; exit 1; }
       - run: cargo build --locked --release -p kbl-mcp -p kbl-ingest
+      - run: cargo build --locked -p kbl-tool
       - run: node dev/check-quickstart.mjs
       - if: failure()
         run: docker compose -f dev/compose.yml --profile quickstart logs
@@ -288,6 +289,7 @@ jobs:
           node-version: 22
       - run: dev/quickstart.sh
       - run: cargo build --locked --release -p kbl-mcp -p kbl-ingest
+      - run: cargo build --locked -p kbl-tool
       - run: node dev/check-quickstart.mjs
       - if: always()
         run: dev/down.sh

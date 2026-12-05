@@ -74,7 +74,7 @@ for _ in $(seq 1 "$tries"); do
     echo "  broker:         127.0.0.1:5000 (QUIC), certificate at dev/state/broker-cert.pem"
     echo "  gateway:        ws://127.0.0.1:8787/ws, scope file dev/scope.toml"
     echo "  identity:       http://127.0.0.1:9400, mint a token with /token?sub=<name>&aud=kbl"
-    if [[ -n "${KBL_QUICKSTART:-}" ]]; then node ./quickstart-ingest.mjs --summary; fi
+    if [[ -n "${KBL_QUICKSTART:-}" ]]; then node ./quickstart-ingest.mjs --seed && node ./quickstart-ingest.mjs --summary; fi
     echo "  stop:           dev/down.sh"
     exit 0
   fi
