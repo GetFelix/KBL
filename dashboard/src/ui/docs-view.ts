@@ -181,7 +181,7 @@ export function docsView(on: DocsHandlers) {
     un.addEventListener('click', () => (c.enabled ? void write(unlinkRequest(feature, d.a), err, un, 'Artifact unlinked.') : on.say(c.reason)));
     const edit = h('button', { type: 'button', class: 'button small', 'data-focus': `open:${d.a}`, 'aria-label': `Open ${d.path} in the editor` }, 'Open');
     edit.addEventListener('click', () => {
-      editor.open(d, person, { signedIn, checking, page });
+      editor.open(d, person, feature, { signedIn, checking, page });
       draw();
       editor.focus();
     });
@@ -325,12 +325,13 @@ export function docsView(on: DocsHandlers) {
   function render(s: ViewState): void {
     const open = s.view === 'features' && !!s.feature && s.graph.tab === 'artifacts';
     el.hidden = !open;
-    if (!open) return;
+    // Out of the tab the editor is not open: the palette, F8 and Link must not reach it. The draft stays in the tab.
+    if (!open) return editor.close();
     const who = s.tracker.kind === 'signed-in' ? s.tracker.person : '';
     const f = s.feature!;
     person = who;
     if (f === feature && !!who === signedIn && (page || problem || checking)) return;
-    // Another feature or a sign-out ends the editing session. The draft stays in the tab, keyed to the person.
+    // The guard ran before this (main.ts), so a change here only closes the editor. The draft stays in the tab.
     editor.close();
     feature = f;
     signedIn = !!who;
@@ -340,5 +341,5 @@ export function docsView(on: DocsHandlers) {
     draw();
   }
 
-  return { el, render, refresh, editorOpen: editor.isOpen, editorCommand: (id: CommandId) => editor.run(id), isOpen: editor.dialogOpen, focus: () => el.querySelector<HTMLElement>('input, select, button')?.focus() };
+  return { el, render, refresh, confirmLeave: editor.confirmLeave, editorOpen: editor.isOpen, editorCommand: (id: CommandId) => editor.run(id), isOpen: editor.dialogOpen, focus: () => el.querySelector<HTMLElement>('input, select, button')?.focus() };
 }

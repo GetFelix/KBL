@@ -59,3 +59,10 @@ test('hostile nesting and long runs of markers finish quickly', () => {
   parseMarkdown('`'.repeat(100_000));
   assert.ok(performance.now() - t0 < 5000);
 });
+
+test('a link inside a link label does not nest anchors', () => {
+  const n = inlines('[a [b](https://in.example) c](https://out.example)');
+  const outer = n[0] as Extract<Inline, { t: 'link' }>;
+  assert.equal(outer.t, 'link');
+  assert.ok(!JSON.stringify(outer.c).includes('"link"'));
+});

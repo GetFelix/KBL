@@ -92,6 +92,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   let announced = -1;
   let timer = 0;
   let isOpen = false;
+  let kept = true;
 
   const controls = () => editorControls(ctx);
   const dirty = () => isOpen && text.value !== original;
@@ -143,7 +144,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   }
 
   function remember(): void {
-    const kept = keepDraft(store, key, text.value, original);
+    kept = keepDraft(store, key, text.value, original);
     const said = kept ? 'Changes kept as a draft in this tab. They go when the tab closes.' : 'This text is too large or the tab will not keep it, so there is no draft.';
     // Only when it changes, so a screen reader does not read it again on every key.
     if (dirty() && source.textContent !== said) source.textContent = said;
@@ -219,7 +220,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
       run(id);
       return;
     }
-    if (e.key === 'Tab' && !e.shiftKey && e.target === text && tabIndent.checked && !text.readOnly && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (e.key === 'Tab' && !e.shiftKey && e.target === text && tabIndent.checked && !text.readOnly && text.selectionStart === text.selectionEnd && !e.metaKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault();
       // insertText keeps the browser's single undo history, which setRangeText would break.
       document.execCommand('insertText', false, INDENT);
@@ -265,9 +266,17 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     keep.focus();
   }
 
+  /** Runs `go` at once, or after the person confirms when there are changes. Used for every way out of the editor. */
+  function confirmLeave(go: () => void): void {
+    if (!dirty()) return go();
+    const why = kept
+      ? 'Your changes are kept as a draft in this tab until it closes. Leaving does not save them to the repo.'
+      : 'These changes are too large to keep as a draft, so leaving loses them. Any earlier draft of this artifact stays.';
+    dialogActions(guard, 'Leave the editor?', why, 'Keep editing', 'Leave', !kept, go);
+  }
+
   function leave(): void {
-    if (!dirty()) return close(), on.leave();
-    dialogActions(guard, 'Leave the editor?', 'Your changes are kept as a draft in this tab until it closes. Leaving does not save them to the repo.', 'Keep editing', 'Leave', false, () => (close(), on.leave()));
+    confirmLeave(() => (close(), on.leave()));
   }
 
   function askDiscard(): void {
@@ -291,10 +300,11 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   }
 
   /** Opens a doc. A draft kept in this tab for the same person, doc and base comes back. */
-  function open(d: DocRow, who: string, c: EditorContext): void {
+  function open(d: DocRow, who: string, feature: string, c: EditorContext): void {
     doc = d;
     ctx = c;
-    key = draftKey(who, d.a, baseOf(d));
+    kept = true;
+    key = draftKey(location.origin, feature, who, d.a, baseOf(d));
     original = '';
     const draft = loadDraft(store, key);
     text.value = draft ?? '';
@@ -319,7 +329,9 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   function sync(c: EditorContext): void {
     ctx = c;
     if (!isOpen) return;
-    const d = c.page?.docs.find((x) => x.a === doc?.a);
+    // A failed re-read is not an unlink: keep the editor and let the controls say why they are off.
+    if (!c.page) return paintControls();
+    const d = c.page.docs.find((x) => x.a === doc?.a);
     // The artifact was unlinked under the editor: the draft stays in the tab, the editor closes.
     if (!d) return (close(), on.say('This artifact was unlinked, so the editor closed. Your draft stays in this tab.'), on.leave());
     doc = d;
@@ -332,6 +344,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     sync,
     close,
     leave,
+    confirmLeave,
     run,
     isOpen: () => isOpen,
     /** The guard dialogs, which hold the keyboard while open. */

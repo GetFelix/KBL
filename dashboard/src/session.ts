@@ -3,6 +3,7 @@
 // when it closes and are never in the address, localStorage or the store. Storage can
 // be missing or throw; the page then works until it is reloaded.
 
+import { clearDrafts } from './doc-editor.ts';
 import { validGateway } from './gateway-url.ts';
 
 const GATEWAY = 'kbl.session.gateway';
@@ -49,4 +50,11 @@ export function forgetGateway() {
 
 export const savePerson = (token: string) => write(PERSON, token);
 export const loadPerson = (): string | null => read(PERSON);
-export const forgetPerson = () => write(PERSON, null);
+export const forgetPerson = () => {
+  write(PERSON, null);
+  try {
+    clearDrafts(sessionStorage);
+  } catch {
+    // No storage.
+  }
+};

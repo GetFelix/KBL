@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decodeFile, draftKey, EDIT_MAX_BYTES, editorControls, findProblems, keepDraft, lineOf, loadDraft, nextProblem, offsetOfLine, type DraftStore } from '../src/doc-editor.ts';
+import { clearDrafts, decodeFile, draftKey, EDIT_MAX_BYTES, editorControls, findProblems, keepDraft, lineOf, loadDraft, nextProblem, offsetOfLine, type DraftStore } from '../src/doc-editor.ts';
 import { parseDocs } from '../src/feature-docs.ts';
 
 const mem = (): DraftStore & { m: Map<string, string> } => {
@@ -49,12 +49,12 @@ test('lines and the next problem wrap', () => {
 
 test('a draft belongs to a person, an artifact and a base', () => {
   const s = mem();
-  const k = draftKey('lee', 1, 'abc');
+  const k = draftKey('o', 'ft-1', 'lee', 1, 'abc');
   assert.equal(keepDraft(s, k, 'new', 'old'), true);
   assert.equal(loadDraft(s, k), 'new');
-  assert.equal(loadDraft(s, draftKey('kim', 1, 'abc')), null);
-  assert.equal(loadDraft(s, draftKey('lee', 1, 'def')), null);
-  assert.equal(loadDraft(s, draftKey('lee', 2, 'abc')), null);
+  assert.equal(loadDraft(s, draftKey('o', 'ft-1', 'kim', 1, 'abc')), null);
+  assert.equal(loadDraft(s, draftKey('o', 'ft-1', 'lee', 1, 'def')), null);
+  assert.equal(loadDraft(s, draftKey('o', 'ft-1', 'lee', 2, 'abc')), null);
   keepDraft(s, k, 'old', 'old');
   assert.equal(loadDraft(s, k), null);
 });
@@ -72,4 +72,27 @@ test('a file is read as UTF-8 text within the bound', () => {
   assert.ok('error' in decodeFile(new Uint8Array([0xff, 0xfe, 0x41])));
   assert.ok('error' in decodeFile(new Uint8Array([65, 0, 66])));
   assert.ok('error' in decodeFile(new Uint8Array(EDIT_MAX_BYTES + 1)));
+});
+
+test('two features that both have artifact 1 never share a draft, and another tracker origin does not either', () => {
+  const s = mem();
+  keepDraft(s, draftKey('https://a', 'ft-1', 'lee', 1, 'abc'), 'one', '');
+  assert.equal(loadDraft(s, draftKey('https://a', 'ft-2', 'lee', 1, 'abc')), null);
+  assert.equal(loadDraft(s, draftKey('https://b', 'ft-1', 'lee', 1, 'abc')), null);
+  assert.equal(loadDraft(s, draftKey('https://a', 'ft-1', 'lee', 1, 'abc')), 'one');
+});
+
+test('a text over the bound is not kept and the last good draft stays', () => {
+  const s = mem();
+  const k = draftKey('o', 'ft-1', 'lee', 1, 'abc');
+  keepDraft(s, k, 'good', '');
+  assert.equal(keepDraft(s, k, 'x'.repeat(EDIT_MAX_BYTES + 1), ''), false);
+  assert.equal(loadDraft(s, k), 'good');
+});
+
+test('sign-out clears every kept draft and nothing else', () => {
+  const m = new Map<string, string>([['kbl-draft:1', 'a'], ['kbl-draft:2', 'b'], ['other', 'c']]);
+  const s = { get length() { return m.size; }, key: (i: number) => [...m.keys()][i] ?? null, getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
+  clearDrafts(s);
+  assert.deepEqual([...m.keys()], ['other']);
 });

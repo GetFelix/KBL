@@ -121,8 +121,24 @@ export interface DraftStore {
   removeItem(key: string): void;
 }
 
-/** A draft belongs to a person, an artifact and the commit it was based on, so another person or a newer base never sees it. */
-export const draftKey = (person: string, doc: number, base: string): string => `kbl-draft:${JSON.stringify([person, doc, base])}`;
+const DRAFT_PREFIX = 'kbl-draft:';
+
+/** A draft belongs to a tracker, a feature, a person, an artifact and the commit it was based on. Artifact numbers restart in every feature, so the feature is part of the key. */
+export const draftKey = (origin: string, feature: string, person: string, doc: number, base: string): string => `${DRAFT_PREFIX}${JSON.stringify([origin, feature, person, doc, base])}`;
+
+/** Removes every kept draft, for sign-out. */
+export function clearDrafts(store: DraftStore & { length: number; key(i: number): string | null }): void {
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < store.length; i++) {
+      const k = store.key(i);
+      if (k?.startsWith(DRAFT_PREFIX)) keys.push(k);
+    }
+    for (const k of keys) store.removeItem(k);
+  } catch {
+    // Nothing was kept.
+  }
+}
 
 export function loadDraft(store: DraftStore, key: string): string | null {
   try {
@@ -137,8 +153,8 @@ export function loadDraft(store: DraftStore, key: string): string | null {
 export function keepDraft(store: DraftStore, key: string, text: string, original: string): boolean {
   try {
     if (text === original) return void store.removeItem(key), true;
-    // A text over the bound is not kept: a draft that big could not be saved either.
-    if (byteLength(text) > EDIT_MAX_BYTES) return void store.removeItem(key), false;
+    // A text over the bound is not kept, and the last good draft stays as it was.
+    if (byteLength(text) > EDIT_MAX_BYTES) return false;
     store.setItem(key, text);
     return true;
   } catch {

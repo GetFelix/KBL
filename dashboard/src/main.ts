@@ -261,7 +261,8 @@ const signInSso = async (s: Signed) => {
 // Drops the token from memory and from this tab's storage. A write still in flight finishes; the next one is not sent.
 // A single sign-on session also ends at the tracker; the page then reloads to the sign-in screen,
 // which drops the gateway connection made with it.
-const signOut = () => {
+const signOut = () => ui.features.confirmLeave(doSignOut);
+const doSignOut = () => {
   tracker = null;
   trackerTeam = null;
   orgAdmin = false;
@@ -379,15 +380,17 @@ const featureSources = async (): Promise<SourceChoices | string> => {
   return sourceChoices(rows);
 };
 
-const openFeature = (id: string | null) => {
-  store.dispatch({ type: 'feature', id });
-  ui.features.focus();
-};
+const openFeature = (id: string | null) =>
+  ui.features.confirmLeave(() => {
+    store.dispatch({ type: 'feature', id });
+    ui.features.focus();
+  });
 
-const showView = (view: View) => {
-  store.dispatch({ type: 'view', view });
-  ui.main.focus();
-};
+const showView = (view: View) =>
+  ui.features.confirmLeave(() => {
+    store.dispatch({ type: 'view', view });
+    ui.main.focus();
+  });
 
 // The palette lists the features, so it reads them first: they are not kept current while nothing shows them.
 const openPalette = (query?: string) => {

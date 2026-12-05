@@ -726,7 +726,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
 
   const isOpen = () => panel.isOpen() || publish.isOpen() || reason.isOpen() || created.isOpen() || edit.isOpen() || docs.isOpen();
 
-  return { el, render, trigger, move, isOpen, editorOpen: docs.editorOpen, editorCommand: docs.editorCommand, toggleGraphMode: () => graph.toggleMode(), /** After opening a feature the focus is on its name; back on the list it returns to the row it left. */
+  return { el, render, trigger, move, isOpen, editorOpen: docs.editorOpen, confirmLeave: docs.confirmLeave, editorCommand: docs.editorCommand, toggleGraphMode: () => graph.toggleMode(), /** After opening a feature the focus is on its name; back on the list it returns to the row it left. */
     focus: () => {
       if (latest?.feature) return page.querySelector<HTMLElement>('.feature-name')?.focus();
       (list.querySelector<HTMLElement>(`.feature-row[data-feature="${CSS.escape(lastFeature ?? '')}"]`) ?? list.querySelector<HTMLElement>('.feature-row'))?.focus();
