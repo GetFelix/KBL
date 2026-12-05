@@ -292,6 +292,42 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/features/budget", post(features::budget::<B>))
         .route("/v1/work/features/close", post(features::close::<B>))
         .route("/v1/work/features/reopen", post(features::reopen::<B>))
+        .route("/v1/work/features/docs/get", post(features::docs_get::<B>))
+        .route("/v1/work/features/docs/link", post(features::doc_link::<B>))
+        .route(
+            "/v1/work/features/docs/unlink",
+            post(features::doc_unlink::<B>),
+        )
+        .route("/v1/work/features/docs/rel", post(features::doc_rel::<B>))
+        .route(
+            "/v1/work/features/docs/rel/remove",
+            post(features::doc_rel_remove::<B>),
+        )
+        .route(
+            "/v1/work/features/docs/items",
+            post(features::item_doc::<B>),
+        )
+        .route(
+            "/v1/work/features/docs/items/remove",
+            post(features::item_doc_remove::<B>),
+        )
+        .route("/v1/work/features/edges/add", post(features::edge_add::<B>))
+        .route(
+            "/v1/work/features/edges/remove",
+            post(features::edge_remove::<B>),
+        )
+        .route(
+            "/v1/work/features/edges/dismiss",
+            post(features::edge_dismiss::<B>),
+        )
+        .route(
+            "/v1/work/features/edges/restore",
+            post(features::edge_restore::<B>),
+        )
+        .route(
+            "/v1/work/features/analysis/request",
+            post(features::analysis_request::<B>),
+        )
         .route(
             "/v1/work/features/rulings/writeback/retry",
             post(features::retry_writeback::<B>),
@@ -1444,6 +1480,7 @@ fn feature_record(record: &WorkRecord) -> bool {
             | WorkRecord::DependencyDismissed { .. }
             | WorkRecord::DependencyRestored { .. }
             | WorkRecord::AnalysisRequested { .. }
+            | WorkRecord::DocRead { .. }
             | WorkRecord::Proposed {
                 work: WorkKind::Feature | WorkKind::Rework,
                 ..

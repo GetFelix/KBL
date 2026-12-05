@@ -1207,6 +1207,7 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::WritebackPosted { .. }
         | WorkRecord::WritebackRetried { .. }
         | WorkRecord::SpecFetched { .. }
+        | WorkRecord::DocRead { .. }
         | WorkRecord::ProposalSourceChanged { .. } => {}
         WorkRecord::RulesSet { text, checks, .. } => {
             redact_opt(text);

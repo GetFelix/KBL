@@ -1058,6 +1058,59 @@ async fn a_file_is_read_raw_at_the_commit_with_a_byte_cap() {
 }
 
 #[tokio::test]
+async fn the_default_head_is_a_commit_id_and_nothing_a_branch_could_spoof() {
+    let gh = Script::default();
+    gh.on(
+        "GET",
+        "/repos/GetFelix/felix$",
+        ok(json!({ "default_branch": "main" })),
+    );
+    gh.on(
+        "GET",
+        "/branches/main",
+        ok(json!({ "commit": { "sha": SHA } })),
+    );
+    let got = github(&gh).default_head("GetFelix/felix").await.unwrap();
+    assert_eq!(got.as_deref(), Some(SHA));
+    // A body that names anything but a lowercase 40 digit id is no head, so no file is read at it.
+    for bad in [
+        "main",
+        "refs/pull/1/head",
+        "7C1E9A4B2D3F405162738495A6B7C8D9E0F1A2B3",
+        "7c1e9a4",
+    ] {
+        let gh = Script::default();
+        gh.on(
+            "GET",
+            "/repos/GetFelix/felix$",
+            ok(json!({ "default_branch": "main" })),
+        );
+        gh.on(
+            "GET",
+            "/branches/main",
+            ok(json!({ "commit": { "sha": bad } })),
+        );
+        assert_eq!(
+            github(&gh).default_head("GetFelix/felix").await.unwrap(),
+            None,
+            "{bad}"
+        );
+    }
+    // A default branch name that could change the path is not followed.
+    let gh = Script::default();
+    gh.on(
+        "GET",
+        "/repos/GetFelix/felix$",
+        ok(json!({ "default_branch": "../x?y" })),
+    );
+    assert_eq!(
+        github(&gh).default_head("GetFelix/felix").await.unwrap(),
+        None
+    );
+    assert_eq!(gh.sent().len(), 1);
+}
+
+#[tokio::test]
 async fn a_file_that_is_missing_big_or_not_a_file_is_no_copy() {
     let gh = Script::default();
     let g = github(&gh);

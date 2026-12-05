@@ -50,7 +50,8 @@ pub use decide::{
     DecideCmd, DecideNote, LoginChallengeNote, LoginMap, Verdict, challenge_digest, decide_digest,
 };
 pub use docs::{
-    Derived, DerivedEdge, Doc, DocReadError, DocRel, DocSpace, HandEdge, ItemDoc, Overlap, Rule,
+    Derived, DerivedEdge, DerivedRel, Doc, DocFile, DocReadError, DocRel, DocSpace, HandEdge,
+    ItemDoc, Overlap, Rule, UnlinkedRef,
 };
 pub use feature::{
     DocError, Feature, FeatureClosure, FeatureLight, Light, ProposalState, Ruling, RulingProposal,
@@ -4599,7 +4600,8 @@ impl State {
             | WorkRecord::EdgeRemoved { .. }
             | WorkRecord::DependencyDismissed { .. }
             | WorkRecord::DependencyRestored { .. }
-            | WorkRecord::AnalysisRequested { .. } => self.docs_step(offset, rec)?,
+            | WorkRecord::AnalysisRequested { .. }
+            | WorkRecord::DocRead { .. } => self.docs_step(offset, rec)?,
             WorkRecord::LoginChallenge { .. }
             | WorkRecord::LoginMapped { .. }
             | WorkRecord::LoginUnmapped { .. }

@@ -4,10 +4,10 @@
 //! refused call writes nothing.
 
 use kbl_core::org::Role;
-use kbl_core::work::ThreadKind;
+use kbl_core::work::{DocKind, DocRole, RelKind, ThreadKind};
 
 use super::*;
-use crate::tracker::features::{FeatureAct, NewFeature};
+use crate::tracker::features::{EdgeAct, FeatureAct, NewFeature};
 
 /// The caller's person and role in the call's team: an org admin by token,
 /// then the role the org log grants. With an org log a token-file person with
@@ -487,4 +487,215 @@ pub(super) async fn budget<B: Broker>(
         max_depth: b.max_depth,
     };
     act(&call, &headers, rk, b.feature, budget).await
+}
+
+/// The docs page. Any person of the team reads it, as the feature page: the
+/// caller's role and grant come from the token and the org log, never the body.
+pub(super) async fn docs_get<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Json(b): Json<FeatureBody>,
+) -> Response {
+    let (person, role) = match role_of(&call, &headers) {
+        Ok(found) => found,
+        Err(res) => return *res,
+    };
+    let decider = (call.teams.org()).and_then(|o| o.org.decider_in(call.team.name(), &person));
+    reply(
+        call.tracker()
+            .feature_docs_get(&b.feature, &person, role, decider.as_deref())
+            .await,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DocLinkBody {
+    feature: ItemId,
+    doc_kind: DocKind,
+    repo: String,
+    path: String,
+    title: String,
+}
+
+/// Links a repo file to the feature. Owner, decider or admin.
+pub(super) async fn doc_link<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<DocLinkBody>,
+) -> Response {
+    let link = FeatureAct::DocLink {
+        kind: b.doc_kind,
+        repo: b.repo,
+        path: b.path,
+        title: b.title,
+    };
+    act(&call, &headers, rk, b.feature, link).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DocBody {
+    feature: ItemId,
+    doc: u32,
+}
+
+/// Takes a doc off the feature, with its rels and item links. Owner, decider or admin.
+pub(super) async fn doc_unlink<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<DocBody>,
+) -> Response {
+    let unlink = FeatureAct::DocUnlink { doc: b.doc };
+    act(&call, &headers, rk, b.feature, unlink).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RelBody {
+    feature: ItemId,
+    from: u32,
+    to: u32,
+    rel: RelKind,
+}
+
+pub(super) async fn doc_rel<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<RelBody>,
+) -> Response {
+    let rel = FeatureAct::DocRel {
+        from: b.from,
+        to: b.to,
+        rel: b.rel,
+    };
+    act(&call, &headers, rk, b.feature, rel).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RelRemoveBody {
+    feature: ItemId,
+    rel: u32,
+}
+
+pub(super) async fn doc_rel_remove<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<RelRemoveBody>,
+) -> Response {
+    let remove = FeatureAct::DocRelRemove { rel: b.rel };
+    act(&call, &headers, rk, b.feature, remove).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ItemDocBody {
+    feature: ItemId,
+    item: ItemId,
+    doc: u32,
+    role: DocRole,
+    section: Option<String>,
+}
+
+pub(super) async fn item_doc<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<ItemDocBody>,
+) -> Response {
+    let link = FeatureAct::ItemDoc {
+        item: b.item,
+        doc: b.doc,
+        role: b.role,
+        section: b.section,
+    };
+    act(&call, &headers, rk, b.feature, link).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ItemDocRemoveBody {
+    feature: ItemId,
+    item: ItemId,
+    doc: u32,
+}
+
+pub(super) async fn item_doc_remove<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<ItemDocRemoveBody>,
+) -> Response {
+    let remove = FeatureAct::ItemDocRemove {
+        item: b.item,
+        doc: b.doc,
+    };
+    act(&call, &headers, rk, b.feature, remove).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EdgeBody {
+    feature: ItemId,
+    item: ItemId,
+    on: ItemId,
+    #[serde(default)]
+    why: String,
+}
+
+async fn edge<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    rk: Option<RequestKey>,
+    b: EdgeBody,
+    how: EdgeAct,
+) -> Response {
+    let edge = FeatureAct::Edge {
+        item: b.item,
+        on: b.on,
+        how,
+    };
+    act(&call, &headers, rk, b.feature, edge).await
+}
+
+pub(super) async fn edge_add<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<EdgeBody>,
+) -> Response {
+    let how = EdgeAct::Add { why: b.why.clone() };
+    edge(call, headers, rk, b, how).await
+}
+
+pub(super) async fn edge_remove<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<EdgeBody>,
+) -> Response {
+    edge(call, headers, rk, b, EdgeAct::Remove).await
+}
+
+pub(super) async fn edge_dismiss<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<EdgeBody>,
+) -> Response {
+    edge(call, headers, rk, b, EdgeAct::Dismiss).await
+}
+
+pub(super) async fn edge_restore<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<EdgeBody>,
+) -> Response {
+    edge(call, headers, rk, b, EdgeAct::Restore).await
+}
+
+/// Asks for an analysis of the feature's docs. It only counts the ask until
+/// the analysis item exists. Owner, decider or triager.
+pub(super) async fn analysis_request<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<FeatureBody>,
+) -> Response {
+    act(&call, &headers, rk, b.feature, FeatureAct::AnalysisRequest).await
 }

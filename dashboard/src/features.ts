@@ -591,6 +591,13 @@ const WHY: Readonly<Record<string, string>> = {
   admin_required: 'Only an admin can change the owner.',
   over_ceiling: 'That is over what a feature may hold: 200 items, depth 6.',
   budget_not_raised: 'The budget only goes up. Give a number above the current one.',
+  unknown_repo: 'That repo is not one this team works in.',
+  bad_path: 'A path is plain folders and a file name: no .., no leading slash, no backslash.',
+  duplicate: 'That is already there.',
+  cycle: 'That would make two items wait for each other.',
+  outside_feature: 'That item is not under this feature.',
+  unknown_doc: 'That artifact is no longer linked.',
+  feature_item: 'The feature itself cannot be linked. Pick one of its items.',
 };
 
 /** What a person reads for a refused or failed write: the plain sentence for a known `why`, then the tracker's own words. */

@@ -19,8 +19,8 @@ use kbl_core::work::{
 };
 
 use crate::source::{
-    Changes, Closed, Comment, Cursor, Decided, Failure, Fetched, Issue, IssueRef, Links, MainRun,
-    Marked, PullRequest, Release, Releases, Source, SourceError, Thread, WriteBack,
+    Changes, Closed, Comment, Cursor, Decided, Failure, Fetched, FileRead, Issue, IssueRef, Links,
+    MainRun, Marked, PullRequest, Release, Releases, Source, SourceError, Thread, WriteBack,
 };
 use crate::sync::tail;
 
@@ -987,13 +987,13 @@ impl<T: Transport> Source for Github<T> {
         Ok(thread)
     }
 
-    async fn file_at(
+    async fn read_file(
         &self,
         repo: &str,
         path: &str,
         commit: &str,
         max: usize,
-    ) -> Result<Option<String>, SourceError> {
+    ) -> Result<FileRead, SourceError> {
         let plain = |p: &str| {
             !p.is_empty()
                 && p != "."
@@ -1016,7 +1016,7 @@ impl<T: Transport> Source for Github<T> {
                 .bytes()
                 .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
         if !(in_repo && clean && sha) {
-            return Ok(None);
+            return Ok(FileRead::Missing);
         }
         let encoded: Vec<String> = segments.iter().map(|s| percent_encode(s)).collect();
         let url = format!(
@@ -1030,9 +1030,56 @@ impl<T: Transport> Source for Github<T> {
             .get("content-type")
             .is_some_and(|t| t.contains("raw"));
         Ok(match (res.status, res.body.as_str()) {
-            (200, Some(text)) if raw && text.len() <= max => Some(text.to_owned()),
+            (200, Some(text)) if raw && text.len() <= max => FileRead::Text(text.to_owned()),
+            (413, _) => FileRead::TooLarge,
+            (415, _) => FileRead::NotText,
+            // A directory, a symlink or a submodule answers 200 with JSON rather than raw text.
+            (200, _) => FileRead::NotText,
+            _ => FileRead::Missing,
+        })
+    }
+
+    async fn file_at(
+        &self,
+        repo: &str,
+        path: &str,
+        commit: &str,
+        max: usize,
+    ) -> Result<Option<String>, SourceError> {
+        Ok(match self.read_file(repo, path, commit, max).await? {
+            FileRead::Text(t) => Some(t),
             _ => None,
         })
+    }
+
+    async fn default_head(&self, repo: &str) -> Result<Option<String>, SourceError> {
+        let res = self
+            .call(Req::get(format!("{}/repos/{repo}", self.api)))
+            .await?;
+        if res.status != 200 {
+            return Ok(None);
+        }
+        let Some(branch) = res.body["default_branch"]
+            .as_str()
+            .filter(|b| plain_ref(b))
+            .map(str::to_owned)
+        else {
+            return Ok(None);
+        };
+        let res = self
+            .call(Req::get(format!(
+                "{}/repos/{repo}/branches/{branch}",
+                self.api
+            )))
+            .await?;
+        if res.status != 200 {
+            return Ok(None);
+        }
+        // A commit id and nothing else: a branch or a pull request ref is never read.
+        Ok(res.body["commit"]["sha"]
+            .as_str()
+            .filter(|s| s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            .map(str::to_owned))
     }
 
     async fn open_issue(

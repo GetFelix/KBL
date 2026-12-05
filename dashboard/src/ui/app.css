@@ -776,3 +776,14 @@ textarea.field { padding: var(--space-2); min-height: 4rem; resize: vertical; }
 .gnode.cycle .gbox { stroke: var(--danger); stroke-dasharray: 8 3; stroke-width: 3; }
 .gnode.cycle .gline1 { fill: var(--danger); }
 .gnode.behind-cycle .gbox { stroke-dasharray: 3 3; }
+
+/* The artifacts tab. */
+.docs { margin-top: var(--space-3); }
+.docs h3 { margin: var(--space-4) 0 var(--space-2); }
+.docs .plain-list { list-style: none; padding: 0; margin: 0; }
+.doc-row, .rel-row, .edge-row, .item-link-row { padding: var(--space-2) 0; border-bottom: 1px solid var(--line); }
+.doc-failing { color: var(--danger); }
+.docs .mini { display: inline-block; margin-left: var(--space-2); }
+.docs-forms { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: var(--space-4); margin-top: var(--space-5); }
+.docs-form { border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-3); }
+.docs-form .field { display: grid; gap: var(--space-1); margin-bottom: var(--space-2); }

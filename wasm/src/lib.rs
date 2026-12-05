@@ -29,6 +29,26 @@ use wasm_bindgen::prelude::*;
 
 const DAY_MS: u64 = 86_400_000;
 
+/// The summary of a doc's text, by the same function ingest runs to write a
+/// `doc_read`, so a preview of an unsaved edit agrees with the fold. `kind` is a
+/// doc kind (`api`, `model`, `spec`, `design`, `component`) and `path` the file's
+/// repo path. Answers `{"summary": ...}`, or `{"error": "<code>"}`.
+#[wasm_bindgen]
+pub fn summarize_doc(kind: &str, path: &str, text: &str) -> String {
+    use kbl_core::doc_read::{summarize, summarized};
+    use kbl_core::work::DocKind;
+    let Ok(kind) = serde_json::from_value::<DocKind>(json!(kind)) else {
+        return json!({ "error": "unsupported_kind" }).to_string();
+    };
+    if !summarized(kind) {
+        return json!({ "error": "unsupported_kind" }).to_string();
+    }
+    match summarize(kind, path, text.as_bytes()) {
+        Ok(summary) => json!({ "summary": summary }).to_string(),
+        Err(code) => json!({ "error": code.as_str() }).to_string(),
+    }
+}
+
 /// A graph layout and what it was made from.
 struct GraphLayout {
     nodes: Vec<ItemId>,

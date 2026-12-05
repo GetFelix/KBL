@@ -6,13 +6,16 @@
 use std::collections::{BTreeSet, HashSet};
 
 use kbl_core::artifact::ArtifactId;
+use kbl_core::doc_read::{MAX_DOC_BYTES, ReadCode, summarize};
 use kbl_core::work::{MAX_OPEN_UPSTREAM_PROPOSALS, WorkRecord};
 use kbl_core::work::{MAX_RULING_TEXT, MAX_RULING_TITLE, MAX_SPEC_BYTES, Source, SourceChange};
 
 use super::Ingest;
 use super::Poll;
 use crate::github::cut_bytes;
-use crate::source::{Comment, Decided, IssueRef, Source as Upstream, SourceError, Thread};
+use crate::source::{
+    Comment, Decided, FileRead, IssueRef, Source as Upstream, SourceError, Thread,
+};
 use crate::tracker_api::{
     Appended, DecideRelay, FeatureQuery, ProofRelay, Relayed, Tracker, UpFeature, UpWriteBack,
 };
@@ -47,6 +50,9 @@ const BEHIND_PAGES: usize = 70;
 /// Features a poll's page budget is shared among when more than this many
 /// remain, so the first of them does not take it all.
 const SHARERS: usize = 5;
+/// Files a poll reads for docs in all, so a feature with many docs on a busy
+/// branch cannot spend the poll's requests. The rest wait for the next poll.
+const DOC_READS_PER_POLL: usize = 30;
 /// Ruling comments one feature gets in one poll.
 const WRITEBACKS_PER_FEATURE: usize = 3;
 /// Ruling comments one repo gets in one poll, so one busy repo cannot spend
@@ -144,6 +150,9 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             .collect::<Vec<_>>();
         let total = ours.len();
         let mut spent = false;
+        // The default branch's head, asked once per repo a poll.
+        let mut heads: std::collections::HashMap<String, Option<String>> = Default::default();
+        let mut doc_reads = 0;
         for (at, f) in ours.into_iter().enumerate() {
             // Out of pages: the next poll starts at this feature, so every
             // feature gets its turn.
@@ -152,7 +161,7 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                 break;
             }
             let remaining = total - at;
-            for step in [Step::Spec, Step::Proposals, Step::Decisions] {
+            for step in [Step::Spec, Step::Docs, Step::Proposals, Step::Decisions] {
                 let room = NEW_PER_POLL
                     .saturating_sub(made)
                     .min(NEW_PER_REPO.saturating_sub(per_repo.get(&f.repo).copied().unwrap_or(0)));
@@ -176,6 +185,10 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                 }
                 let done = match step {
                     Step::Spec => self.copy_specs(&f).await.map(|()| 0),
+                    Step::Docs => self
+                        .read_docs(&f, &mut heads, &mut doc_reads)
+                        .await
+                        .map(|()| 0),
                     _ => self.propose_from_comments(&f, room, remaining).await,
                 };
                 match done {
@@ -235,6 +248,62 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                 item: f.item.clone(),
                 commit: commit.clone(),
                 digest,
+            };
+            self.send(&record).await?;
+        }
+        Ok(())
+    }
+
+    /// Reads each linked file at the head of its repo's default branch when that
+    /// has moved since the last read, and writes what the file says. The head is
+    /// a commit on the default branch and never a pull request's, so a branch
+    /// cannot put its own text into the summary. A file that cannot be read as
+    /// text or is over a limit is recorded with a code, once per commit.
+    async fn read_docs(
+        &self,
+        f: &UpFeature,
+        heads: &mut std::collections::HashMap<String, Option<String>>,
+        reads: &mut usize,
+    ) -> Result<(), SourceError> {
+        for doc in &f.docs {
+            if *reads >= DOC_READS_PER_POLL || self.pages_left() < 2 {
+                break;
+            }
+            // Under the same grant as the feature's own repo.
+            if !self.settings.repos.contains(&doc.repo) {
+                continue;
+            }
+            let head = match heads.get(&doc.repo) {
+                Some(h) => h.clone(),
+                None => {
+                    self.spend_pages(2);
+                    let h = self.source.default_head(&doc.repo).await?;
+                    heads.insert(doc.repo.clone(), h.clone());
+                    h
+                }
+            };
+            let Some(head) = head else { continue };
+            if doc.read_commit.as_deref() == Some(&head)
+                || doc.error_commit.as_deref() == Some(&head)
+            {
+                continue;
+            }
+            *reads += 1;
+            self.spend_pages(1);
+            let read = self
+                .source
+                .read_file(&doc.repo, &doc.path, &head, MAX_DOC_BYTES)
+                .await?;
+            let record = match read {
+                FileRead::Missing => doc_read(f, doc.a, &head, None, 0, Err(ReadCode::NotFound)),
+                FileRead::TooLarge => doc_read(f, doc.a, &head, None, 0, Err(ReadCode::TooLarge)),
+                FileRead::NotText => doc_read(f, doc.a, &head, None, 0, Err(ReadCode::NotText)),
+                FileRead::Text(text) => {
+                    let bytes = text.as_bytes();
+                    let digest = Some(ArtifactId::of(bytes).as_str().to_owned());
+                    let found = summarize(doc.kind, &doc.path, bytes);
+                    doc_read(f, doc.a, &head, digest, bytes.len() as u64, found)
+                }
             };
             self.send(&record).await?;
         }
@@ -695,6 +764,30 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
     }
 }
 
+/// The `doc_read` for doc `a` read at `commit`.
+fn doc_read(
+    f: &UpFeature,
+    a: u32,
+    commit: &str,
+    digest: Option<String>,
+    bytes: u64,
+    found: Result<kbl_core::doc_read::DocSummary, ReadCode>,
+) -> WorkRecord {
+    let (summary, error) = match found {
+        Ok(s) => (Some(s), None),
+        Err(code) => (None, Some(code)),
+    };
+    WorkRecord::DocRead {
+        item: f.item.clone(),
+        a,
+        commit: commit.to_owned(),
+        digest,
+        bytes,
+        summary,
+        error,
+    }
+}
+
 /// Whether the tracker's answer to a `/decide` is final: a ruling, a note
 /// that says why not, a command it already handled, a feature that closed.
 /// A full feature, a refusal about the request (source closed, no org log)
@@ -759,6 +852,7 @@ enum Halt {
 
 enum Step {
     Spec,
+    Docs,
     Proposals,
     Decisions,
 }

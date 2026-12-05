@@ -67,7 +67,15 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
   };
   window.__tracker = { calls: [], refuse: {}, delay: 0, token: 'person-token' };
   // The next number each feature record takes, a refusal to send back, and who the tracker says the viewer is.
-  window.__ft = { p: 1, n: 1, t: 2, made: 1, refuse: null, viewer: { person: 'maintainer', role: 'org_admin', owner: true, decide: true, comment: true, propose: true, close: true, retry: true } };
+  window.__ft = { docs: [
+      { a: 1, kind: 'api', repo: 'GetFelix/felix', path: 'api/orders.yaml', title: 'Orders API', by: 'maintainer', read: { commit: 'a'.repeat(40), digest: 'sha256:x', bytes: 900, found: { ops: 3, defs: 2, refs: 1, sections: 0, covers: [] } }, error: null, failing: false },
+      { a: 2, kind: 'model', repo: 'GetFelix/felix', path: 'models/order.json', title: 'Order model', by: 'maintainer', read: null, error: { code: 'bad_syntax', at: 2 }, failing: true },
+    ],
+    docsPage(link) {
+      return { feature: 'ft-1', closed: false, docs: this.docs, rels: [{ l: 1, from: 1, to: 2, rel: 'uses', by: 'maintainer' }], derived_rels: [{ from: 1, to: 2, rel: 'returns' }], unlinked_refs: [{ doc: 1, path: 'models/customer.json' }],
+        item_links: [], items: [{ id: 'gh-2219', title: 'Retention deletes a segment a reader still holds' }, { id: 'gh-2220', title: 'Second item' }], edges: [{ kind: 'derived', item: 'gh-2220', on: 'gh-2219', reason: 'both change api/orders.yaml' }],
+        not_applied: [], dismissed: [], overlaps: [], viewer: { role: link ? 'org_admin' : 'reviewer', link, wire: link } };
+    }, p: 1, n: 1, t: 2, made: 1, refuse: null, viewer: { person: 'maintainer', role: 'org_admin', owner: true, decide: true, comment: true, propose: true, close: true, retry: true } };
   // The Sources routes (docs/work-tracker.md): connections, sources, rule templates and
   // dry runs, kept in the page. A check is done on its first read, as a worker would answer it.
   const rule = (name, extra = {}) => ({ name, mode: 'propose', ...extra });
@@ -204,6 +212,17 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
       return res(200, { kind: 'feature_created', offset: window.__ws.liveAt - 1, item });
     }
     if (url === '/v1/work/features/get') return res(200, { version: 0, built: [{ id: 'gh-2219', title: 'Retention deletes a segment a reader still holds', work: 'fix', stage: 'ready', built_on: 1 }], viewer: window.__ft.viewer });
+    // The artifacts tab: a docs page the fake keeps in memory, so a link or an unlink shows on the next read.
+    if (url === '/v1/work/features/docs/get') return res(200, window.__ft.docsPage(window.__ft.viewer.role !== 'reviewer' && window.__ft.viewer.decide));
+    if (url === '/v1/work/features/docs/link') {
+      const d = window.__ft.docs;
+      d.push({ a: d.length + 1, kind: body.doc_kind, repo: body.repo, path: body.path, title: body.title, by: 'maintainer', read: null, error: null, failing: false });
+      return res(200, { kind: 'doc_linked', offset: 1 });
+    }
+    if (url === '/v1/work/features/docs/unlink') {
+      window.__ft.docs = window.__ft.docs.filter((x) => x.a !== body.doc);
+      return res(200, { kind: 'doc_unlinked', offset: 1 });
+    }
     if (url.startsWith('/v1/work/features/')) {
       const f = window.__ft;
       // The first commit carries the page's real version; a later one after a faked refusal carries the refusal's.
@@ -1663,6 +1682,35 @@ try {
       await page.eval(`history.back(); true`);
       await page.waitFor(`!location.search.includes('tab=graph') && !document.querySelector('.feature-overview').hidden && document.querySelector('.graph').hidden`);
       check(await page.eval(`document.querySelector('.feature-tab[aria-current=page]').textContent === 'Overview'`), `${tag}: Back from the graph tab returns to the overview`);
+    }
+  }
+
+  // The Artifacts tab: grouped by kind, link and unlink for someone who may, a reason for someone who may not, both themes.
+  {
+    for (const theme of ['dark', 'light']) {
+      const tag = `${theme} artifacts`;
+      await open(`${connected}&view=features&feature=ft-1&tab=artifacts`, { log: featureLog(), theme, width: 1280, height: 900 });
+      await page.waitFor(live);
+      await page.waitFor(`!!document.querySelector('[data-focus=sign-in]')`);
+      check(await page.eval(`document.querySelector('.feature-tab[aria-current=page]').textContent === 'Artifacts' && document.querySelector('.feature-overview').hidden && /Sign in to act/.test(document.querySelector('.docs').textContent)`), `${tag}: signed out, the tab says to sign in`);
+      await page.eval(`document.querySelector('[data-focus=sign-in]').click(); true`);
+      await page.waitFor(`!!document.querySelector('#tracker-token')`);
+      await page.eval(`document.querySelector('#tracker-token').value = 'person-token'; document.querySelector('.sign-in-dialog form').requestSubmit(); true`);
+      await page.waitFor(`document.querySelectorAll('.doc-row').length === 2`);
+      check(await page.eval(`[...document.querySelectorAll('.doc-group h3')].map((e) => e.firstChild.textContent.trim()).join() === 'API (OpenAPI),Data model (JSON Schema)' && document.querySelector('[data-doc="1"]').textContent.includes('3 operations') && document.querySelector('[data-doc="2"]').textContent.includes('does not parse')`), `${tag}: artifacts are grouped by kind with what was read and what failed`);
+      check(await page.eval(`document.querySelector('.docs-rels').textContent.includes('read from the file') && document.querySelector('.docs-unlinked').textContent.includes('models/customer.json') && document.querySelector('.docs-edges').textContent.includes('both change api/orders.yaml')`), `${tag}: relations, unlinked references and derived edges are shown with their reason`);
+      await axe(`artifacts ${theme}`);
+      await shoot(`artifacts-${theme}`);
+      await page.eval(`document.querySelector('[data-focus="unlink:2"]').click(); true`);
+      await page.waitFor(`document.querySelectorAll('.doc-row').length === 1`);
+      check(await page.eval(`window.__tracker.calls.findLast((c) => c.url === '/v1/work/features/docs/unlink').body.doc === 2`), `${tag}: Unlink sends the artifact to the unlink route`);
+      await page.eval(`(() => { const f = document.querySelector('form[aria-label="Link an artifact"]'); f.requestSubmit(); return true; })()`);
+      check(await page.eval(`document.querySelector('form[aria-label="Link an artifact"] .field-error').textContent.length > 0`), `${tag}: an empty link form names what is missing`);
+      await page.eval(`window.__ft.viewer = { person: 'lee', role: 'reviewer', owner: false, decide: false, comment: true, propose: true, close: false, retry: false }; true`);
+      await page.eval(`document.querySelector('[data-focus="tab:overview"]').click(); true`);
+      await page.waitFor(`!document.querySelector('.feature-overview').hidden`);
+      await page.eval(`document.querySelector('[data-focus="tab:artifacts"]').click(); true`);
+      await page.waitFor(`!document.querySelector('.docs').hidden`);
     }
   }
 

@@ -1,0 +1,306 @@
+// The Artifacts tab of a feature: the files it links grouped by kind, how they relate, which items change or read
+// them, and the edges that follow. Everything comes from the tracker's docs read, so what shows is what the log holds;
+// a button that cannot act stays in the page and says who can. The routes decide again on every write.
+import {
+  docControls,
+  docName,
+  docsGet,
+  docState,
+  DOC_LIMITS,
+  edgeRequest,
+  groupDocs,
+  itemDocRemoveRequest,
+  itemDocRequest,
+  KIND_LABEL,
+  KIND_ORDER,
+  kindFor,
+  linkRequest,
+  linksOf,
+  parseDocs,
+  pathProblem,
+  relRemoveRequest,
+  relRequest,
+  relText,
+  repoProblem,
+  REL_LABEL,
+  ROLE_LABEL,
+  titleProblem,
+  unlinkRequest,
+  type DocKind,
+  type DocRole,
+  type DocsPage,
+  type RelKind,
+} from '../feature-docs.ts';
+import { refusalText } from '../features.ts';
+import type { Request } from '../writes.ts';
+import type { ViewState } from '../state.ts';
+import type { Send } from './feature-dialogs.ts';
+import { fill, h } from './dom.ts';
+
+export interface DocsHandlers {
+  send: Send;
+  say(text: string): void;
+  signIn(): void;
+}
+
+let ids = 0;
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+export function docsView(on: DocsHandlers) {
+  const el = h('section', { class: 'docs', 'aria-labelledby': 'docs-title', hidden: true });
+  const title = h('h2', { id: 'docs-title' }, 'Artifacts');
+  const intro = h('p', { class: 'muted small' }, 'The files this feature is built from. Ingest reads each one from its repo’s default branch and the tracker keeps a short summary, never the file itself.');
+  const status = h('p', { class: 'muted small', role: 'status' });
+  const body = h('div', { class: 'docs-body' });
+  el.append(title, intro, status, body);
+
+  let page: DocsPage | null = null;
+  let feature = '';
+  let signedIn = false;
+  let checking = false;
+  let problem = '';
+  let readId = 0;
+
+  async function refresh(): Promise<void> {
+    const mine = ++readId;
+    const f = feature;
+    checking = true;
+    const r = await on.send(docsGet(f));
+    if (mine !== readId || f !== feature) return;
+    checking = false;
+    if (r.outcome.status !== 'ok') {
+      page = null;
+      problem = refusalText(r.outcome);
+    } else {
+      page = parseDocs(r.body);
+      problem = page ? '' : 'The tracker answered with a page this build does not read. Reload the page.';
+    }
+    draw();
+  }
+
+  /** Sends one write, shows a refusal in `err`, and reads the page again when it lands. */
+  async function write(req: Request, err: HTMLElement, button: HTMLButtonElement, said: string): Promise<boolean> {
+    if (button.getAttribute('aria-disabled') === 'true') return false;
+    button.setAttribute('aria-disabled', 'true');
+    err.textContent = '';
+    try {
+      const r = await on.send(req);
+      if (r.outcome.status !== 'ok') {
+        err.textContent = refusalText(r.outcome);
+        return false;
+      }
+      on.say(said);
+      await refresh();
+      return true;
+    } finally {
+      button.removeAttribute('aria-disabled');
+    }
+  }
+
+  const field = (label: string, input: HTMLElement, hint = '') => {
+    const id = `docs-f-${++ids}`;
+    input.id = id;
+    return h('div', { class: 'field' }, h('label', { for: id }, label), input, hint ? h('p', { class: 'muted small' }, hint) : null);
+  };
+  const select = (opts: readonly [string, string][], value = '') => {
+    const s = h('select', {}, ...opts.map(([v, l]) => h('option', { value: v }, l)));
+    s.value = value || opts[0]![0];
+    return s;
+  };
+  const reasonFor = (enabled: boolean, reason: string) => {
+    const p = h('p', { class: 'muted small control-reason', id: `docs-r-${++ids}`, tabindex: '-1' }, enabled ? '' : reason);
+    p.hidden = enabled;
+    return p;
+  };
+  /** A submit button that stays in the page when it cannot act, and says why in the line below it. */
+  const submit = (label: string, enabled: boolean, reason: string) => {
+    const note = reasonFor(enabled, reason);
+    const b = h('button', { type: 'submit', class: 'button small' }, label);
+    if (!enabled) {
+      b.setAttribute('aria-disabled', 'true');
+      b.setAttribute('aria-describedby', note.id);
+    }
+    return { b, note };
+  };
+
+  function linkForm(p: DocsPage): HTMLElement {
+    const c = docControls({ signedIn, checking, page: p }).link;
+    const kind = select(KIND_ORDER.map((k) => [k, KIND_LABEL[k]]), 'spec');
+    const repo = h('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: 'owner/name' });
+    const path = h('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: 'docs/design/retention.md' });
+    const name = h('input', { type: 'text', autocomplete: 'off', maxlength: String(DOC_LIMITS.title) });
+    const err = h('p', { class: 'field-error', role: 'alert' });
+    const { b, note } = submit('Link artifact', c.enabled, c.reason);
+    path.addEventListener('input', () => { if (!(path as HTMLInputElement).value.includes('\u0000')) kind.value = kindFor((path as HTMLInputElement).value); });
+    const form = h('form', { class: 'docs-form', 'aria-label': 'Link an artifact', novalidate: true },
+      h('h3', {}, 'Link an artifact'),
+      field('Kind', kind), field('Repo', repo), field('Path in the repo', path), field('Title', name), err, b, note);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!c.enabled) return on.say(c.reason);
+      const msg = repoProblem((repo as HTMLInputElement).value) || pathProblem((path as HTMLInputElement).value) || titleProblem((name as HTMLInputElement).value);
+      err.textContent = msg;
+      if (msg) return void (!repoProblem((repo as HTMLInputElement).value) ? (!pathProblem((path as HTMLInputElement).value) ? name : path) : repo).focus();
+      void write(linkRequest(feature, { kind: kind.value as DocKind, repo: (repo as HTMLInputElement).value, path: (path as HTMLInputElement).value, title: (name as HTMLInputElement).value }), err, b, 'Artifact linked.');
+    });
+    return form;
+  }
+
+  function docRow(p: DocsPage, d: DocsPage['docs'][number], link: boolean): HTMLElement {
+    const c = docControls({ signedIn, checking, page: p }).link;
+    const err = h('p', { class: 'field-error', role: 'alert' });
+    const note = reasonFor(c.enabled, c.reason);
+    const un = h('button', { type: 'button', class: 'button small', 'data-focus': `unlink:${d.a}`, 'aria-label': `Unlink ${d.path}` }, 'Unlink');
+    if (!c.enabled) {
+      un.setAttribute('aria-disabled', 'true');
+      un.setAttribute('aria-describedby', note.id);
+    }
+    un.addEventListener('click', () => (c.enabled ? void write(unlinkRequest(feature, d.a), err, un, 'Artifact unlinked.') : on.say(c.reason)));
+    return h('li', { class: 'doc-row', 'data-doc': String(d.a) },
+      h('div', { class: 'doc-head' }, h('strong', {}, d.title), ' ', h('code', {}, d.path), ' ', h('span', { class: 'muted small' }, d.repo)),
+      h('p', { class: d.failing ? 'small doc-state doc-failing' : 'muted small doc-state' }, docState(d)),
+      link ? h('div', {}, un, note, err) : null);
+  }
+
+  function relForm(p: DocsPage): HTMLElement {
+    const c = docControls({ signedIn, checking, page: p }).wire;
+    const docs = p.docs.map((d) => [String(d.a), d.path] as [string, string]);
+    const from = select(docs.length ? docs : [['', 'No artifacts yet']]);
+    const to = select(docs.length ? docs : [['', 'No artifacts yet']]);
+    if (docs.length > 1) to.value = docs[1]![0];
+    const rel = select((Object.keys(REL_LABEL) as RelKind[]).map((k) => [k, REL_LABEL[k]]), 'references');
+    const err = h('p', { class: 'field-error', role: 'alert' });
+    const ok = c.enabled && docs.length > 1;
+    const { b, note } = submit('Add relation', ok, c.enabled ? 'Link at least two artifacts first.' : c.reason);
+    const form = h('form', { class: 'docs-form', 'aria-label': 'Relate two artifacts' }, h('h3', {}, 'Relate two artifacts'), field('This artifact', from), field('Relation', rel), field('That artifact', to), err, b, note);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!ok) return on.say(c.enabled ? 'Link at least two artifacts first.' : c.reason);
+      if (from.value === to.value) return void (err.textContent = 'Pick two different artifacts.');
+      void write(relRequest(feature, { from: Number(from.value), to: Number(to.value), rel: rel.value as RelKind }), err, b, 'Relation added.');
+    });
+    return form;
+  }
+
+  function itemForm(p: DocsPage): HTMLElement {
+    const c = docControls({ signedIn, checking, page: p }).wire;
+    const none: [string, string][] = [['', 'None yet']];
+    const item = select(p.items.length ? p.items.map((i) => [i.id, `${i.id}  ${i.title}`] as [string, string]) : none);
+    const doc = select(p.docs.length ? p.docs.map((d) => [String(d.a), d.path] as [string, string]) : none);
+    const role = select([['changes', 'changes it'], ['reads', 'only reads it']]);
+    const section = h('input', { type: 'text', autocomplete: 'off', maxlength: String(DOC_LIMITS.section) });
+    const err = h('p', { class: 'field-error', role: 'alert' });
+    const ok = c.enabled && p.items.length > 0 && p.docs.length > 0;
+    const { b, note } = submit('Link item to artifact', ok, c.enabled ? 'The feature needs an item and an artifact first.' : c.reason);
+    const form = h('form', { class: 'docs-form', 'aria-label': 'Link an item to an artifact' }, h('h3', {}, 'Which item touches which artifact'),
+      field('Item', item), field('Artifact', doc), field('How', role), field('Section (optional)', section, 'A heading or definition name. Two items that change the same one are flagged.'), err, b, note);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!ok) return on.say(c.enabled ? 'The feature needs an item and an artifact first.' : c.reason);
+      void write(itemDocRequest(feature, { item: item.value, doc: Number(doc.value), role: role.value as DocRole, section: (section as HTMLInputElement).value }), err, b, 'Item linked to the artifact.');
+    });
+    return form;
+  }
+
+  function edgeForm(p: DocsPage): HTMLElement {
+    const c = docControls({ signedIn, checking, page: p }).wire;
+    const opts: [string, string][] = p.items.length ? p.items.map((i) => [i.id, `${i.id}  ${i.title}`]) : [['', 'None yet']];
+    const item = select(opts);
+    const on_ = select(opts);
+    if (opts.length > 1) on_.value = opts[1]![0];
+    const why = h('input', { type: 'text', autocomplete: 'off', maxlength: String(DOC_LIMITS.why) });
+    const err = h('p', { class: 'field-error', role: 'alert' });
+    const ok = c.enabled && p.items.length > 1;
+    const { b, note } = submit('Add dependency', ok, c.enabled ? 'The feature needs two items first.' : c.reason);
+    const form = h('form', { class: 'docs-form', 'aria-label': 'Add a dependency' }, h('h3', {}, 'Add a dependency by hand'), field('This item', item), field('Waits for', on_), field('Why (optional)', why), err, b, note);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!ok) return on.say(c.enabled ? 'The feature needs two items first.' : c.reason);
+      if (item.value === on_.value) return void (err.textContent = 'An item cannot wait for itself.');
+      void write(edgeRequest(feature, 'add', item.value, on_.value, (why as HTMLInputElement).value), err, b, 'Dependency added.');
+    });
+    return form;
+  }
+
+  function mini(label: string, aria: string, enabled: boolean, reason: string, run: (b: HTMLButtonElement, err: HTMLElement) => void, focus: string): HTMLElement {
+    const err = h('p', { class: 'field-error', role: 'alert' });
+    const note = reasonFor(enabled, reason);
+    const b = h('button', { type: 'button', class: 'button small', 'aria-label': aria, 'data-focus': focus }, label);
+    if (!enabled) {
+      b.setAttribute('aria-disabled', 'true');
+      b.setAttribute('aria-describedby', note.id);
+    }
+    b.addEventListener('click', () => (enabled ? run(b, err) : on.say(reason)));
+    return h('span', { class: 'mini' }, b, note, err);
+  }
+
+  function draw(): void {
+    const p = page;
+    if (!signedIn) {
+      status.textContent = '';
+      return fill(body, h('p', { class: 'muted' }, 'Sign in to the tracker to see this feature’s artifacts. Sign in to act.'),
+        h('button', { type: 'button', class: 'button small', 'data-focus': 'sign-in', onclick: () => on.signIn() }, 'Sign in'));
+    }
+    if (!p) {
+      status.textContent = checking ? 'Reading the artifacts.' : '';
+      return fill(body, problem ? h('p', { class: 'field-error', role: 'alert' }, problem) : null);
+    }
+    const c = docControls({ signedIn, checking, page: p });
+    status.textContent = `${plural(p.docs.length, 'artifact')}, ${plural(p.rels.length + p.derivedRels.length, 'relation')}.`;
+    const groups = groupDocs(p.docs);
+    const sections: (HTMLElement | null)[] = [];
+    sections.push(groups.length
+      ? h('div', { class: 'docs-groups' }, ...groups.map((g) => h('section', { class: 'doc-group', 'aria-label': KIND_LABEL[g.kind] }, h('h3', {}, KIND_LABEL[g.kind], ' ', h('span', { class: 'muted small' }, `(${g.docs.length})`)), h('ul', { class: 'plain-list' }, ...g.docs.map((d) => docRow(p, d, true))))))
+      : h('p', { class: 'muted' }, 'No artifacts are linked yet. Link a spec, a design, an API or a data model below.'));
+    const unlinked = p.unlinkedRefs.length
+      ? h('section', { class: 'docs-unlinked', 'aria-label': 'References to files that are not linked' }, h('h3', {}, 'Mentioned but not linked'),
+        h('p', { class: 'muted small' }, 'These files are named inside a linked artifact. Link one to see how it relates.'),
+        h('ul', { class: 'plain-list' }, ...p.unlinkedRefs.map((u) => h('li', {}, h('code', {}, u.path), ' ', h('span', { class: 'muted small' }, `in ${docName(p, u.doc)}`)))))
+      : null;
+    sections.push(unlinked);
+    const relRows = [
+      ...p.rels.map((r) => h('li', { class: 'rel-row' }, relText(p, r), ' ', h('span', { class: 'muted small' }, 'by hand'), ' ',
+        mini('Remove', `Remove: ${relText(p, r)}`, c.wire.enabled, c.wire.reason, (b, err) => void write(relRemoveRequest(feature, r.l), err, b, 'Relation removed.'), `rel:${r.l}`))),
+      ...p.derivedRels.map((r) => h('li', { class: 'rel-row' }, relText(p, r), ' ', h('span', { class: 'muted small' }, 'read from the file'))),
+    ];
+    sections.push(h('section', { class: 'docs-rels', 'aria-label': 'Relations' }, h('h3', {}, 'How artifacts relate'), relRows.length ? h('ul', { class: 'plain-list' }, ...relRows) : h('p', { class: 'muted' }, 'No relations yet. Ingest adds the ones it can read from the files.')));
+    const itemRows = p.itemLinks.map((l) => h('li', { class: 'item-link-row' }, h('code', {}, l.item), ' ', ROLE_LABEL[l.role], ' ', h('code', {}, docName(p, l.a)), l.section ? [' in ', h('em', {}, l.section)] : null, ' ',
+      mini('Remove', `Remove: ${l.item} ${ROLE_LABEL[l.role]} ${docName(p, l.a)}`, c.wire.enabled, c.wire.reason, (b, err) => void write(itemDocRemoveRequest(feature, l.item, l.a), err, b, 'Item unlinked.'), `itemdoc:${l.item}:${l.a}`)));
+    sections.push(h('section', { class: 'docs-items', 'aria-label': 'Items and artifacts' }, h('h3', {}, 'Items and the artifacts they touch'),
+      itemRows.length ? h('ul', { class: 'plain-list' }, ...itemRows) : h('p', { class: 'muted' }, 'No item is linked to an artifact yet.'),
+      p.overlaps.length ? h('ul', { class: 'plain-list docs-overlaps' }, ...p.overlaps.map((o) => h('li', { class: 'small' }, `${o.a} and ${o.b} both change ${docName(p, o.doc)}.`))) : null));
+    const edgeRows = p.edges.map((e) => h('li', { class: 'edge-row', 'data-kind': e.kind }, h('code', {}, e.item), ' waits for ', h('code', {}, e.on), ' ',
+      h('span', { class: 'muted small' }, e.kind === 'hard' ? (e.why ? `by hand: ${e.why}` : 'by hand') : (e.reason ?? 'read from the artifacts')), ' ',
+      e.kind === 'hard'
+        ? mini('Remove', `Remove: ${e.item} waits for ${e.on}`, c.wire.enabled, c.wire.reason, (b, err) => void write(edgeRequest(feature, 'remove', e.item, e.on), err, b, 'Dependency removed.'), `edge:${e.item}:${e.on}`)
+        : mini('Dismiss', `Dismiss: ${e.item} waits for ${e.on}`, c.wire.enabled, c.wire.reason, (b, err) => void write(edgeRequest(feature, 'dismiss', e.item, e.on), err, b, 'Dependency dismissed.'), `edge:${e.item}:${e.on}`)));
+    const dismissed = p.dismissed.map((d) => h('li', { class: 'edge-row' }, h('code', {}, d.item), ' no longer waits for ', h('code', {}, d.on), ' ',
+      mini('Restore', `Restore: ${d.item} waits for ${d.on}`, c.wire.enabled, c.wire.reason, (b, err) => void write(edgeRequest(feature, 'restore', d.item, d.on), err, b, 'Dependency restored.'), `restore:${d.item}:${d.on}`)));
+    sections.push(h('section', { class: 'docs-edges', 'aria-label': 'Dependencies' }, h('h3', {}, 'Dependencies'),
+      edgeRows.length ? h('ul', { class: 'plain-list' }, ...edgeRows) : h('p', { class: 'muted' }, 'No dependencies yet.'),
+      p.notApplied.length ? h('ul', { class: 'plain-list' }, ...p.notApplied.map((n) => h('li', { class: 'small muted' }, `Not applied: ${n.item} waits for ${n.on} (${n.cycle ? 'it would make a loop' : n.reason}).`))) : null,
+      dismissed.length ? h('div', {}, h('h4', {}, 'Dismissed'), h('ul', { class: 'plain-list' }, ...dismissed)) : null));
+    sections.push(h('div', { class: 'docs-forms' }, linkForm(p), relForm(p), itemForm(p), edgeForm(p)));
+    const had = el.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
+    fill(body, ...sections);
+    if (had) body.querySelector<HTMLElement>(`[data-focus="${CSS.escape(had)}"]`)?.focus({ preventScroll: true });
+  }
+
+  /** Called on every render: shows the tab, and reads when the feature or the sign-in changed. */
+  function render(s: ViewState): void {
+    const open = s.view === 'features' && !!s.feature && s.graph.tab === 'artifacts';
+    el.hidden = !open;
+    if (!open) return;
+    const who = s.tracker.kind === 'signed-in' ? s.tracker.person : '';
+    const f = s.feature!;
+    if (f === feature && !!who === signedIn && (page || problem || checking)) return;
+    feature = f;
+    signedIn = !!who;
+    page = null;
+    problem = '';
+    if (signedIn) void refresh();
+    draw();
+  }
+
+  return { el, render, refresh, focus: () => el.querySelector<HTMLElement>('input, select, button')?.focus() };
+}

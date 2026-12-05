@@ -53,6 +53,8 @@ fn allowed(record: &WorkRecord) -> bool {
         | WorkRecord::WritebackPosted { .. }
         | WorkRecord::WritebackFailed { .. }
         | WorkRecord::CommandsRead { .. } => true,
+        // Only a read of a file, never a link: which files are docs is a person's call.
+        WorkRecord::DocRead { .. } => true,
         // A policy acceptance is the tracker's own write, never ingest's.
         WorkRecord::Accepted { admitted_by, .. } => admitted_by.is_none(),
         WorkRecord::IntakeTier { .. } => true,
@@ -127,6 +129,7 @@ fn source_ids(state: &kbl_core::work_fold::State, record: &WorkRecord) -> Vec<St
     | WorkRecord::ProposalSourceChanged { item, .. }
     | WorkRecord::WritebackPosted { item, .. }
     | WorkRecord::WritebackFailed { item, .. }
+    | WorkRecord::DocRead { item, .. }
     | WorkRecord::CommandsRead { item, .. } = record
         && let Some(t) = state.items.get(item).and_then(|it| it.target.as_ref())
     {
@@ -135,6 +138,12 @@ fn source_ids(state: &kbl_core::work_fold::State, record: &WorkRecord) -> Vec<St
             && matches!(record, WorkRecord::SpecFetched { .. })
         {
             ids.push(format!("{}:{}", t.source, link.repo));
+        }
+        // A read is also about the repo its doc lives in.
+        if let WorkRecord::DocRead { a, .. } = record
+            && let Some(d) = state.features.get(item).and_then(|f| f.docs.docs.get(a))
+        {
+            ids.push(format!("{}:{}", t.source, d.repo));
         }
     }
     match record {
@@ -350,6 +359,7 @@ impl<B: Broker> Tracker<B> {
                     | WorkRecord::WritebackPosted { .. }
                     | WorkRecord::WritebackFailed { .. }
                     | WorkRecord::CommandsRead { .. }
+                    | WorkRecord::DocRead { .. }
             ) {
                 let item = record
                     .item()
@@ -824,8 +834,27 @@ impl<B: Broker> Tracker<B> {
                 .filter(|m| m.source == t.source)
                 .map(|m| m.user_id)
                 .collect();
+            // The files to read at the default branch: where each was last read, so
+            // ingest reads again only when the branch has moved.
+            let docs: Vec<Value> = f
+                .docs
+                .docs
+                .iter()
+                .filter(|(_, d)| kbl_core::doc_read::summarized(d.kind) && !shut(&t.source, &d.repo))
+                .map(|(a, d)| {
+                    json!({
+                        "a": a,
+                        "kind": d.kind,
+                        "repo": d.repo,
+                        "path": d.path,
+                        "read_commit": d.read.as_ref().map(|r| &r.commit),
+                        "error_commit": d.read_error.as_ref().filter(|_| d.read_failing()).and_then(|e| e.commit.as_ref()),
+                    })
+                })
+                .collect();
             out.push(json!({
                 "item": id,
+                "docs": docs,
                 "source": t.source,
                 "repo": t.repo,
                 "upstream": f.upstream,

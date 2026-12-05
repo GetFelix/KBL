@@ -12,6 +12,7 @@ use crate::org::{Org, OrgError};
 use crate::teams::{OrgSide, Starter};
 
 mod decide;
+mod docs;
 mod features;
 mod leases;
 mod members;

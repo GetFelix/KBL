@@ -26,3 +26,7 @@
 {"v":31,"at_ms":2260,"by":"ana","actor":"person","kind":"ruling_proposed","item":"f1","p":1,"title":"Keep orders 90 days","text":"Orders are kept 90 days.","section":"retention"}
 {"v":31,"at_ms":2270,"by":"ana","actor":"person","kind":"item_doc_unlinked","item":"t1","a":2}
 {"v":31,"at_ms":2280,"by":"ana","actor":"person","kind":"doc_unlinked","item":"f1","a":2}
+{"v":31,"at_ms":2290,"by":"tracker","actor":"tracker","kind":"doc_read","item":"f1","a":1,"commit":"7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3","digest":"b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI","bytes":10,"summary":{"ops":[{"key":"GET /orders","returns":["models/order.schema.json#/$defs/Order"]}]}}
+{"v":31,"at_ms":2300,"by":"ana","actor":"person","kind":"doc_read","item":"f1","a":1,"commit":"7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3","digest":"b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI","bytes":10,"summary":{"ops":[]}}
+{"v":31,"at_ms":2310,"by":"tracker","actor":"tracker","kind":"doc_read","item":"f1","a":3,"commit":"refs/pull/9/head","digest":"b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI","bytes":10,"summary":{"sections":["retention"]}}
+{"v":31,"at_ms":2320,"by":"tracker","actor":"tracker","kind":"doc_read","item":"f1","a":3,"commit":"7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3","error":"bad_syntax"}
