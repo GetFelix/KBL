@@ -204,6 +204,8 @@ export interface SystemHealth {
   total: number;
   /** The one quiet line when nothing is flagged, or null when there is nothing to say. */
   quiet: string | null;
+  /** True only when every source reports a sync, so the line may carry a check; false is a pending marker. */
+  allReported: boolean;
 }
 
 /**
@@ -240,10 +242,11 @@ export function systemHealth(src: Sources, workers: readonly WorkerRow[], now: n
   const total = src.sources.length;
   let quiet: string | null = null;
   if (!flags.length && total) {
-    if (total && reported === total) quiet = lagChecked === total ? 'All sources synced' : 'All sources report a sync time. Lag is not reported for every source.';
+    if (reported === total) quiet = lagChecked === total ? 'All sources synced' : 'All sources report a sync time. Lag is not reported for every source.';
+    else if (reported === 0) quiet = `${total} ${total === 1 ? 'source' : 'sources'}, no sync reported yet`;
     else quiet = `${reported} of ${total} sources report sync times.`;
   }
-  return { flags, reported, total, quiet };
+  return { flags, reported, total, quiet, allReported: total > 0 && reported === total };
 }
 
 /** One open item on the aging chart: how long it has sat in its stage, from the recorded stage entry. */
@@ -353,6 +356,68 @@ export function flowText(f: CumulativeFlow | null): string {
   }
   const moved = top ? ` ${stageLabel(top.stage)} moved most, ${top.by > 0 ? 'up' : 'down'} ${Math.abs(top.by)}.` : '';
   return `Open items at 24 h steps over the last ${f.days.length} days: ${first.total} at the start, ${last.total} now, ${trend}.${moved}${f.partial ? ' The earliest days may undercount.' : ''}`;
+}
+
+/** The step sizes a duration axis may use, in ms: whole seconds, minutes, hours and days. */
+const DURATION_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400, 172_800, 604_800, 1_209_600, 2_592_000].map((s) => s * 1000);
+
+/** Round tick values from 0 up to the first one at or above `max`, at most `limit` steps. */
+function niceTicks(max: number, steps: readonly number[], limit: number): number[] {
+  const want = Math.max(max, 1);
+  const step = steps.find((s) => Math.ceil(want / s) <= limit) ?? steps[steps.length - 1]!;
+  const ticks: number[] = [];
+  for (let t = 0; t < want + step; t += step) {
+    ticks.push(t);
+    if (t >= want) break;
+  }
+  return ticks;
+}
+
+/** Ticks for a duration axis (ms): 0, 30s, 1m, 2h and so on, never 36s. The last tick is the axis top. */
+export const durationTicks = (maxMs: number, limit = 4): number[] => niceTicks(maxMs, DURATION_STEPS, limit);
+
+/** Ticks for a count axis: 0, 5, 10 and so on. */
+export const countTicks = (max: number, limit = 4): number[] => niceTicks(max, [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000], limit);
+
+/** A tick's label in its own whole unit: 30s, 5m, 2h, 7d. */
+export function tickLabel(ms: number): string {
+  if (ms === 0) return '0';
+  for (const [unit, size] of [['d', 86_400_000], ['h', 3_600_000], ['m', 60_000]] as const) if (ms % size === 0) return `${ms / size}${unit}`;
+  return `${Math.round(ms / 1000)}s`;
+}
+
+/**
+ * Horizontal offsets that stack dots without overlap: each dot, in order, takes the nearest free
+ * slot (0, +1, -1, +2, ...) among those within `slots` of the middle. `ys` are the dots' heights in px.
+ */
+export function swarm(ys: readonly number[], diameter: number, slots: number): number[] {
+  const placed: { x: number; y: number }[] = [];
+  return ys.map((y) => {
+    let pick = 0;
+    for (let k = 0; k <= 2 * slots; k++) {
+      const x = k === 0 ? 0 : (k % 2 ? 1 : -1) * Math.ceil(k / 2);
+      if (Math.abs(x) > slots) break;
+      pick = x;
+      if (!placed.some((q) => Math.hypot((q.x - x) * diameter, q.y - y) < diameter)) break;
+    }
+    placed.push({ x: pick, y });
+    return pick;
+  });
+}
+
+/** Days with data needed before the cumulative flow draws a plot; fewer is a short note instead. */
+export const FLOW_MIN_DAYS = 3;
+
+/**
+ * The cumulative flow from its first day with open items. `plot` is false while fewer than
+ * `FLOW_MIN_DAYS` days have data, so a day or two does not stretch over fourteen empty slots.
+ */
+export function flowWindow(f: CumulativeFlow | null): { flow: CumulativeFlow | null; plot: boolean } {
+  if (!f) return { flow: null, plot: false };
+  const first = f.days.findIndex((d) => d.total > 0);
+  if (first < 0) return { flow: { ...f, days: [] }, plot: false };
+  const days = f.days.slice(first);
+  return { flow: { ...f, days }, plot: days.length >= FLOW_MIN_DAYS };
 }
 
 /** One feature on Home that needs the viewer and is red, with every recorded reason. */

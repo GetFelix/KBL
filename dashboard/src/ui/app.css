@@ -420,7 +420,7 @@ kbd { min-width: 20px; padding: 1px var(--space-1); border: 1px solid var(--line
 
 /* Home: the flow strip, the viewer's queue, the agents now and what holds the most back.
    Motion is small and says something changed; under reduced motion --speed is 0 and nothing loops. */
-.home { padding: var(--space-4) var(--space-5) var(--space-6); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); min-width: 0; }
+.home { padding: var(--space-4) var(--space-5) var(--space-6); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); min-width: 0; max-width: 1600px; margin-inline: auto; }
 .home h2 { font-size: var(--text-lg); margin: 0; display: flex; gap: var(--space-2); align-items: baseline; }
 .home-head { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); align-items: baseline; margin-bottom: var(--space-3); }
 .home-head p { margin: 0; }
@@ -616,14 +616,18 @@ button.home-more { background: none; border: 0; padding: 0; font: inherit; font-
 .system-flag .system-open { margin: 0 0 0 auto; }
 .system-quiet { margin: 0; }
 .system-quiet .status-icon { color: var(--ok); }
+.system-quiet[data-state='pending'] .status-icon { color: var(--muted); }
 
 /* Home charts: aging work and cumulative flow. Shape and pattern carry the meaning; colour only backs it up. */
 .home-charts { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--space-4); align-items: start; }
 .home-chart-open { margin: 0 0 0 auto; }
-.age-chart, .cfd-chart { width: 100%; height: auto; cursor: pointer; display: block; }
+.chart-box { min-width: 0; overflow-x: auto; }
+.age-chart, .cfd-chart { max-width: none; cursor: pointer; display: block; }
+.cfd-defs { position: absolute; }
 .age-grid { stroke: var(--line-strong); stroke-width: 1; opacity: 0.4; }
-.age-tick, .age-count, .age-line-label { fill: var(--muted); font-size: 10px; font-family: var(--font-sans); }
-.age-stage { fill: var(--text); font-size: 11px; font-family: var(--font-sans); }
+.age-tick, .age-count, .age-line-label, .age-stage { font-size: var(--text-xs); font-family: var(--font-sans); }
+.age-tick, .age-count, .age-line-label { fill: var(--muted); }
+.age-stage { fill: var(--text); }
 .age-line { stroke-width: 1.5; }
 .age-line.p50 { stroke: var(--muted); stroke-dasharray: 5 4; }
 .age-line.p85 { stroke: var(--text); }

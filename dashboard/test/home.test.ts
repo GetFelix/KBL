@@ -166,7 +166,7 @@ test('a healthy system is one quiet line, and one that only partly reports sync 
   const partial = systemHealth({ sources: [full('github:a'), { source: 'github:b', open: 1, arrived: 0 }], stalled: [] }, [], now);
   assert.equal(partial.quiet, '1 of 2 sources report sync times.');
   const mute = systemHealth({ sources: [{ source: 'github:a', open: 1, arrived: 0 }], stalled: [] }, [], now);
-  assert.equal(mute.quiet, '0 of 1 sources report sync times.');
+  assert.equal(mute.quiet, '1 source, no sync reported yet');
   const nolag = systemHealth({ sources: [{ source: 'github:a', open: 1, arrived: 0, sync: { last_ms: now - 60_000 } }], stalled: [] }, [], now);
   assert.equal(nolag.quiet, 'All sources report a sync time. Lag is not reported for every source.', 'lag was not checked, so the line does not say synced');
   assert.equal(systemHealth({ sources: [], stalled: [] }, [], now).quiet, null, 'no source at all, nothing to say');
