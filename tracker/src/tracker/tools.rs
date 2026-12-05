@@ -1453,6 +1453,41 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
             }
             Ok(())
         }
+        // Bounded before the fold, so a long list or string is never walked.
+        WorkRecord::DocLinked {
+            repo, path, title, ..
+        } => {
+            bounded("repo", repo, kbl_core::work::MAX_DOC_FIELD)?;
+            bounded("path", path, kbl_core::work::MAX_DOC_FIELD)?;
+            bounded("title", title, kbl_core::work::MAX_DOC_TITLE)
+        }
+        WorkRecord::ItemDocLinked {
+            section: Some(section),
+            ..
+        } => bounded("section", section, kbl_core::work::MAX_SECTION),
+        WorkRecord::EdgeAdded { why, .. } if why.len() > kbl_core::work::MAX_EDGE_WHY => {
+            Err(Error::Invalid(format!(
+                "a reason of at most {} bytes",
+                kbl_core::work::MAX_EDGE_WHY
+            )))
+        }
+        WorkRecord::DocRead {
+            commit,
+            digest,
+            summary,
+            ..
+        } => {
+            bounded("commit", commit, kbl_core::work::MAX_COMMIT)?;
+            if let Some(digest) = digest {
+                bounded("digest", digest, kbl_core::work::MAX_UPSTREAM_NAME)?;
+            }
+            if summary.as_ref().is_some_and(|s| !s.within_caps()) {
+                return Err(Error::Invalid(
+                    "a summary within the caps of a doc read".into(),
+                ));
+            }
+            Ok(())
+        }
         WorkRecord::SpecFetched { commit, digest, .. } => {
             bounded("commit", commit, kbl_core::work::MAX_COMMIT)?;
             bounded("digest", digest, kbl_core::work::MAX_UPSTREAM_NAME)

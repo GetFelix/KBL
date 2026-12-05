@@ -91,6 +91,21 @@ pub(crate) struct Listed {
     pub(crate) flakes: Vec<Flake>,
 }
 
+/// A doc of a feature, and where ingest last read it.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct UpDoc {
+    pub(crate) a: u32,
+    pub(crate) kind: kbl_core::work::DocKind,
+    pub(crate) repo: String,
+    pub(crate) path: String,
+    /// The default-branch commit of the last good read.
+    #[serde(default)]
+    pub(crate) read_commit: Option<String>,
+    /// The commit of a failed read that no good one has followed.
+    #[serde(default)]
+    pub(crate) error_commit: Option<String>,
+}
+
 /// An open feature as ingest needs it: where its upstream issue and spec are
 /// and what ingest already read.
 #[derive(Debug, Clone, Deserialize)]
@@ -105,6 +120,9 @@ pub(crate) struct UpFeature {
     /// Published commits with no stored copy yet, newest first.
     #[serde(default)]
     pub(crate) unfetched: Vec<String>,
+    /// The files linked to the feature, to read at the default branch.
+    #[serde(default)]
+    pub(crate) docs: Vec<UpDoc>,
     #[serde(default)]
     pub(crate) proposals: Vec<UpProposal>,
     /// Committed rulings whose comment on the upstream issue is still queued.

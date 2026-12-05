@@ -7,8 +7,8 @@ use kbl_core::artifact::ArtifactId;
 use kbl_core::org::Role;
 use kbl_core::redact::redact_record;
 use kbl_core::work::{
-    DEFAULT_FEATURE_DEPTH, DEFAULT_FEATURE_ITEMS, MAX_FEATURE_DEPTH, MAX_FEATURE_ITEMS, Source,
-    Target, ThreadKind,
+    DEFAULT_FEATURE_DEPTH, DEFAULT_FEATURE_ITEMS, DocKind, DocRole, MAX_FEATURE_DEPTH,
+    MAX_FEATURE_ITEMS, RelKind, Source, Target, ThreadKind,
 };
 use kbl_core::work_fold::{Budget, Feature, ProposalState, State, decide_digest};
 
@@ -113,6 +113,50 @@ pub(crate) enum FeatureAct {
     Reopen {
         reason: String,
     },
+    /// Links a repo file to the feature as a doc.
+    DocLink {
+        kind: DocKind,
+        repo: String,
+        path: String,
+        title: String,
+    },
+    DocUnlink {
+        doc: u32,
+    },
+    DocRel {
+        from: u32,
+        to: u32,
+        rel: RelKind,
+    },
+    DocRelRemove {
+        rel: u32,
+    },
+    /// Says an item under the feature changes or reads a doc.
+    ItemDoc {
+        item: ItemId,
+        doc: u32,
+        role: DocRole,
+        section: Option<String>,
+    },
+    ItemDocRemove {
+        item: ItemId,
+        doc: u32,
+    },
+    /// A hard edge, a dismissal of a derived one, or their undoing: "`item` waits for `on`".
+    Edge {
+        item: ItemId,
+        on: ItemId,
+        how: EdgeAct,
+    },
+    AnalysisRequest,
+}
+
+/// What a person does to the edge between two items.
+pub(crate) enum EdgeAct {
+    Add { why: String },
+    Remove,
+    Dismiss,
+    Restore,
 }
 
 impl FeatureAct {
@@ -136,6 +180,19 @@ impl FeatureAct {
             Self::Close { .. } => "close",
             Self::RetryWriteback { .. } => "retry_writeback",
             Self::Reopen { .. } => "reopen",
+            Self::DocLink { .. } => "doc_link",
+            Self::DocUnlink { .. } => "doc_unlink",
+            Self::DocRel { .. } => "doc_rel",
+            Self::DocRelRemove { .. } => "doc_rel_remove",
+            Self::ItemDoc { .. } => "item_doc",
+            Self::ItemDocRemove { .. } => "item_doc_remove",
+            Self::Edge { how, .. } => match how {
+                EdgeAct::Add { .. } => "edge_add",
+                EdgeAct::Remove => "edge_remove",
+                EdgeAct::Dismiss => "edge_dismiss",
+                EdgeAct::Restore => "edge_restore",
+            },
+            Self::AnalysisRequest => "analysis_request",
         }
     }
 }
@@ -239,6 +296,21 @@ fn allowed(
         | FeatureAct::RetryWriteback { .. } => (
             role >= Role::Admin || f.owner == *person,
             "owner_or_admin_required",
+        ),
+        // Who owns or decides the feature says which files are its docs.
+        FeatureAct::DocLink { .. } | FeatureAct::DocUnlink { .. } => (
+            may_decide(role, person, f, target, decider),
+            "decider_required",
+        ),
+        // Wiring work to docs and to each other is triage.
+        FeatureAct::DocRel { .. }
+        | FeatureAct::DocRelRemove { .. }
+        | FeatureAct::ItemDoc { .. }
+        | FeatureAct::ItemDocRemove { .. }
+        | FeatureAct::Edge { .. } => (role >= Role::Triager, "triager_required"),
+        FeatureAct::AnalysisRequest => (
+            role >= Role::Triager || may_decide(role, person, f, target, decider),
+            "triager_required",
         ),
         FeatureAct::LinkSpec { .. }
         | FeatureAct::Publish { .. }
@@ -399,7 +471,124 @@ fn records_for(
             vec![WorkRecord::FeatureReopened { item, reason }],
             json!({}),
         ),
+        FeatureAct::DocLink {
+            kind,
+            repo,
+            path,
+            title,
+        } => {
+            // Only a repo the team already works in, so a link cannot aim ingest elsewhere.
+            if !known_repo(state, &item, f, &repo) {
+                return Err(Error::Refused {
+                    why: "unknown_repo".into(),
+                });
+            }
+            let a = f.docs.docs_issued.saturating_add(1);
+            let rec = WorkRecord::DocLinked {
+                item,
+                a,
+                doc_kind: kind,
+                repo,
+                path,
+                title,
+            };
+            (vec![rec], json!({ "doc": a }))
+        }
+        FeatureAct::DocUnlink { doc } => (
+            vec![WorkRecord::DocUnlinked { item, a: doc }],
+            json!({ "doc": doc }),
+        ),
+        FeatureAct::DocRel { from, to, rel } => {
+            let l = f.docs.rels_issued.saturating_add(1);
+            let rec = WorkRecord::DocRelAdded {
+                item,
+                l,
+                from,
+                to,
+                rel,
+            };
+            (vec![rec], json!({ "rel": l }))
+        }
+        FeatureAct::DocRelRemove { rel } => (
+            vec![WorkRecord::DocRelRemoved { item, l: rel }],
+            json!({ "rel": rel }),
+        ),
+        FeatureAct::ItemDoc {
+            item: work,
+            doc,
+            role,
+            section,
+        } => {
+            under(state, &item, &[&work])?;
+            let rec = WorkRecord::ItemDocLinked {
+                item: work,
+                a: doc,
+                role,
+                section,
+            };
+            (vec![rec], json!({}))
+        }
+        FeatureAct::ItemDocRemove { item: work, doc } => {
+            under(state, &item, &[&work])?;
+            (
+                vec![WorkRecord::ItemDocUnlinked { item: work, a: doc }],
+                json!({}),
+            )
+        }
+        FeatureAct::Edge {
+            item: waiter,
+            on,
+            how,
+        } => {
+            under(state, &item, &[&waiter, &on])?;
+            let rec = match how {
+                EdgeAct::Add { why } => WorkRecord::EdgeAdded {
+                    item: waiter,
+                    on,
+                    why,
+                },
+                EdgeAct::Remove => WorkRecord::EdgeRemoved { item: waiter, on },
+                EdgeAct::Dismiss => WorkRecord::DependencyDismissed { item: waiter, on },
+                EdgeAct::Restore => WorkRecord::DependencyRestored { item: waiter, on },
+            };
+            (vec![rec], json!({}))
+        }
+        FeatureAct::AnalysisRequest => (vec![WorkRecord::AnalysisRequested { item }], json!({})),
     })
+}
+
+/// Refuses unless every item in `items` is under feature `feature`, so a body
+/// that names another feature's item writes nothing.
+fn under(state: &State, feature: &ItemId, items: &[&ItemId]) -> Result<(), Error> {
+    let ok = items.iter().all(|i| {
+        state
+            .items
+            .get(*i)
+            .is_some_and(|it| it.root == *feature && it.id != *feature)
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Refused {
+            why: "outside_feature".into(),
+        })
+    }
+}
+
+/// Whether `repo` is one the team's work already names: the feature's own, its
+/// spec's, a linked doc's, or the repo of any root the team imports.
+fn known_repo(state: &State, feature: &ItemId, f: &Feature, repo: &str) -> bool {
+    let own = state
+        .items
+        .get(feature)
+        .and_then(|i| i.target.as_ref())
+        .is_some_and(|t| t.repo == repo);
+    own || f.spec.as_ref().is_some_and(|s| s.repo == repo)
+        || f.docs.docs.values().any(|d| d.repo == repo)
+        || state
+            .items
+            .values()
+            .any(|i| i.target.as_ref().is_some_and(|t| t.repo == repo))
 }
 
 /// The `budget_set` that raises feature `item` to `items` in its tree and
@@ -867,6 +1056,151 @@ impl<B: Broker> Tracker<B> {
             "retry": can(FeatureAct::RetryWriteback { ruling: 1 }),
         });
         Ok(page)
+    }
+
+    /// The docs page of a feature: its docs with what ingest last read, the
+    /// rels by hand and derived, the files they name that no doc is, each
+    /// item's links, the edges with their reasons, and what the caller may do.
+    /// It carries counts of a summary and never its text, and no file's text
+    /// is on the log. Any person of the team reads it.
+    pub(crate) async fn feature_docs_get(
+        &self,
+        feature: &ItemId,
+        person: &Key,
+        role: Role,
+        decider: Option<&[String]>,
+    ) -> Result<Value, Error> {
+        self.begin().await?;
+        let core = self.0.core.lock().await;
+        let s = &core.state;
+        let f = s.features.get(feature).ok_or_else(|| Error::Refused {
+            why: "not_a_feature".into(),
+        })?;
+        let target = s.items.get(feature).and_then(|i| i.target.as_ref());
+        let can = |act: FeatureAct| allowed(&act, role, person, f, target, decider).is_ok();
+        let d = &f.docs;
+        let docs: Vec<Value> = d
+            .docs
+            .iter()
+            .map(|(a, doc)| {
+                let read = doc.read.as_ref().map(|r| {
+                    json!({
+                        "commit": r.commit,
+                        "digest": r.digest,
+                        "bytes": r.bytes,
+                        "at": doc.read_ok_at,
+                        "found": {
+                            "ops": r.summary.ops.len(),
+                            "defs": r.summary.defs.len(),
+                            "refs": r.summary.refs.len(),
+                            "sections": r.summary.sections.len(),
+                            "covers": r.summary.covers,
+                        },
+                    })
+                });
+                json!({
+                    "a": a,
+                    "kind": doc.kind,
+                    "repo": doc.repo,
+                    "path": doc.path,
+                    "title": doc.title,
+                    "by": doc.by,
+                    "read": read,
+                    "error": doc.read_error.as_ref().map(|e| json!({ "code": e.code, "at": e.at })),
+                    "failing": doc.read_failing(),
+                })
+            })
+            .collect();
+        let rels: Vec<Value> = d
+            .rels
+            .iter()
+            .map(|(l, r)| json!({ "l": l, "from": r.from, "to": r.to, "rel": r.rel, "by": r.by }))
+            .collect();
+        let derived_rels: Vec<Value> = d
+            .derived_rels()
+            .into_iter()
+            .map(|r| json!({ "from": r.from, "to": r.to, "rel": r.rel }))
+            .collect();
+        let item_links: Vec<Value> = d
+            .item_docs
+            .iter()
+            .flat_map(|(item, list)| {
+                let title = s.items.get(item).map(|i| i.title.clone());
+                list.iter().map(move |l| {
+                    json!({
+                        "item": item,
+                        "title": title,
+                        "a": l.a,
+                        "role": l.role,
+                        "section": l.section,
+                        "by": l.by,
+                    })
+                })
+            })
+            .collect();
+        let graph = s.feature_graph(feature).unwrap_or_default();
+        let edges: Vec<Value> = graph
+            .edges
+            .iter()
+            .map(|e| match &e.kind {
+                kbl_core::work_fold::EdgeKind::Hard { added } => json!({
+                    "kind": "hard",
+                    "item": e.dependent,
+                    "on": e.prerequisite,
+                    "by": added.as_ref().map(|a| &a.0),
+                    "why": added.as_ref().map(|a| &a.1),
+                }),
+                kbl_core::work_fold::EdgeKind::Derived { reason } => json!({
+                    "kind": "derived",
+                    "item": e.dependent,
+                    "on": e.prerequisite,
+                    "reason": reason,
+                }),
+            })
+            .collect();
+        let not_applied: Vec<Value> = graph
+            .not_applied
+            .iter()
+            .map(|n| json!({ "item": n.dependent, "on": n.prerequisite, "cycle": n.cycle, "reason": n.reason }))
+            .collect();
+        let dismissed: Vec<Value> = d
+            .dismissed
+            .iter()
+            .map(|(item, on)| json!({ "item": item, "on": on }))
+            .collect();
+        let overlaps: Vec<Value> = d
+            .derived
+            .overlaps
+            .iter()
+            .map(|o| json!({ "doc": o.doc, "a": o.a, "b": o.b }))
+            .collect();
+        let items: Vec<Value> = s
+            .items
+            .values()
+            .filter(|i| i.root == *feature && i.id != *feature)
+            .map(|i| json!({ "id": i.id, "title": i.title }))
+            .collect();
+        Ok(json!({
+            "feature": feature,
+            "closed": f.closed.is_some(),
+            "docs": docs,
+            "rels": rels,
+            "derived_rels": derived_rels,
+            "unlinked_refs": d.unlinked_refs(),
+            "item_links": item_links,
+            "items": items,
+            "edges": edges,
+            "not_applied": not_applied,
+            "dismissed": dismissed,
+            "overlaps": overlaps,
+            "analysis_requests": d.analysis_requests,
+            "viewer": {
+                "role": role,
+                "link": can(FeatureAct::DocLink { kind: DocKind::Spec, repo: String::new(), path: String::new(), title: String::new() }),
+                "wire": can(FeatureAct::DocRelRemove { rel: 1 }),
+                "analysis": can(FeatureAct::AnalysisRequest),
+            },
+        }))
     }
 
     /// Appends an accept's `proposal_accepted` and `ruling_committed` in one

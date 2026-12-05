@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::github::{Req, Res, Transport};
 use crate::tracker_api::{
     Appended, DecideRelay, FeatureQuery, Flake, Listed, Prerequisite, ProofRelay, Relayed, Root,
-    Saved, Tracker, UpFeature, UpProposal, UpSpec, UpWriteBack,
+    Saved, Tracker, UpDoc, UpFeature, UpProposal, UpSpec, UpWriteBack,
 };
 
 /// The Fake tracker's clock at offset zero: 2027-01-15T08:00:00Z.
@@ -679,6 +679,24 @@ impl Tracker for Fake {
                         path: l.path.clone(),
                     }),
                     unfetched,
+                    docs: f
+                        .docs
+                        .docs
+                        .iter()
+                        .filter(|(_, d)| kbl_core::doc_read::summarized(d.kind))
+                        .map(|(a, d)| UpDoc {
+                            a: *a,
+                            kind: d.kind,
+                            repo: d.repo.clone(),
+                            path: d.path.clone(),
+                            read_commit: d.read.as_ref().map(|r| r.commit.clone()),
+                            error_commit: d
+                                .read_error
+                                .as_ref()
+                                .filter(|_| d.read_failing())
+                                .and_then(|e| e.commit.clone()),
+                        })
+                        .collect(),
                     proposals: f
                         .proposals
                         .iter()

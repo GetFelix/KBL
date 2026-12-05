@@ -820,6 +820,14 @@ impl<S: Source> Source for Fenced<S> {
         .await
     }
 
+    async fn default_head(&self, repo: &str) -> Result<Option<String>, SourceError> {
+        if !self.lessee.names(repo) {
+            return Ok(None);
+        }
+        self.lessee.check(Some(repo))?;
+        scoped(vec![repo.to_owned()], self.inner.default_head(repo)).await
+    }
+
     async fn links(&self, id: &IssueRef) -> Result<Links, SourceError> {
         self.lessee.check(Some(&id.repo))?;
         scoped(vec![id.repo.to_owned()], self.inner.links(id)).await

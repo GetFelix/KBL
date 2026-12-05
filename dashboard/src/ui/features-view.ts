@@ -44,6 +44,7 @@ import { decisionPanel, publishDialog, reasonDialog, type Done, type Send } from
 import { createDialog, editDialog, type EditKind } from './feature-form-dialogs.ts';
 import { createNotice, formControls, knownPeople, publishControl, rightAfter, rightBackoff, rightNeedsRead, type CreateRight, type RightState, type SourceChoices } from '../feature-forms.ts';
 import { byFocus, fill, h } from './dom.ts';
+import { docsView } from './docs-view.ts';
 import { graphView } from './graph-view.ts';
 import { NO_GRAPH, type GraphView } from '../feature-graph.ts';
 
@@ -389,8 +390,9 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     openItem: (id) => on.openItem(id),
     say,
   });
+  const docs = docsView({ send: on.send, say });
   page.append(msg, body);
-  body.append(head, note, tabs, overview, graph.el);
+  body.append(head, note, tabs, overview, graph.el, docs.el);
   let tabsKey = '';
   /** The feature's tabs as links, so each has an address of its own; a plain click switches in place. */
   function renderTabs(s: ViewState, f: FeaturePage) {
@@ -399,11 +401,11 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     tabsKey = key;
     // Each link carries the whole current state, so a copied or opened link shows the same filters and selection.
     const tab = (which: GraphView['tab'], label: string, extra = '') =>
-      go(toAddress(location.search, { view: 'features', feature: f.id, open: null, query: '', filters: {}, layout: 'list', graph: which === 'graph' ? { ...s.graph, tab: 'graph' } : NO_GRAPH }) || '?',
+      go(toAddress(location.search, { view: 'features', feature: f.id, open: null, query: '', filters: {}, layout: 'list', graph: which === 'graph' ? { ...s.graph, tab: 'graph' } : which === 'artifacts' ? { ...NO_GRAPH, tab: 'artifacts' } : NO_GRAPH }) || '?',
         () => { on.setGraph({ tab: which }); if (which === 'graph') queueMicrotask(() => graph.focus()); },
         { class: 'feature-tab', 'data-focus': `tab:${which}`, ...(s.graph.tab === which ? { 'aria-current': 'page' } : {}) }, label, extra);
     const had = tabs.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
-    fill(tabs, tab('overview', 'Overview'), tab('graph', 'Dependency graph', f.items.length ? ` (${f.items.length})` : ''));
+    fill(tabs, tab('overview', 'Overview'), tab('graph', 'Dependency graph', f.items.length ? ` (${f.items.length})` : ''), tab('artifacts', 'Artifacts'));
     if (had) byFocus(tabs, had)?.focus({ preventScroll: true });
   }
 
@@ -668,9 +670,10 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     msgKey = '';
     msg.hidden = true;
     body.hidden = false;
-    overview.hidden = s.graph.tab === 'graph';
+    overview.hidden = s.graph.tab !== 'overview';
     renderTabs(s, f);
     graph.render(s);
+    docs.render(s);
     if (overview.hidden) return;
     const key = `${s.tracker.kind === 'signed-in' ? s.tracker.person : ''}|${tracker?.checking}|${tracker?.problem}|${JSON.stringify(tracker?.data?.viewer ?? null)}`;
     if (f === lastPage && key === lastCtx) return;

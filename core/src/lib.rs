@@ -9,6 +9,7 @@
 //! - [`names`]: the run id and key rules, and the nine resources of a run.
 //! - [`artifact`]: content-hash ids for big payloads, and the inline limit.
 //! - [`content`]: a short text kept inline, or a pointer to an artifact.
+//! - [`doc_read`]: the bounded summary of a doc's file, the same in ingest and in the dashboard.
 //! - [`task`]: the task that goes on the tasks stream.
 //! - [`record`]: one record per step on the run log.
 //! - [`work`]: the records on `work.events`, and the key shapes of items, edges, context and budgets.
@@ -24,6 +25,7 @@
 pub mod artifact;
 pub mod codec;
 pub mod content;
+pub mod doc_read;
 pub mod graph;
 pub mod intake;
 pub mod lease;

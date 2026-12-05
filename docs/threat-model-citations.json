@@ -230,8 +230,11 @@
   "if reaches(&waits, prerequisite, waiter) {",
   "if *n >= MAX_DERIVED_PER_ITEM {"
  ],
+ "core/src/work_fold/docs.rs#MAX_UNLINKED_REFS": [
+  "pub(super) const MAX_UNLINKED_REFS: usize = 100;"
+ ],
  "core/src/work_fold/docs.rs#State::docs_step": [
-  "if rec.actor != Actor::Person {",
+  "if rec.actor != writer {",
   "if !plain_path(path) || !plain_repo(repo) || title.chars().any(char::is_control) {",
   "if d.docs.len() >= MAX_DOCS {",
   "if d.rels.len() >= MAX_RELS {",
@@ -1051,6 +1054,9 @@
   "if role < Role::Triager {",
   "if items > MAX_FEATURE_ITEMS || max_depth > MAX_FEATURE_DEPTH {"
  ],
+ "tracker/src/tracker/features.rs#Tracker::feature_docs_get": [
+  "let f = s.features.get(feature).ok_or_else(|| Error::Refused {"
+ ],
  "tracker/src/tracker/features.rs#Tracker::finish_parked": [
   "while let Some(u) = core.unfinished.get(i).cloned() {",
   "match self.settle_accept(core, &u).await {"
@@ -1084,6 +1090,9 @@
  "tracker/src/tracker/features.rs#feature_mine": [
   "if may_decide(role, person, f, target, decider) || held.contains(id) {"
  ],
+ "tracker/src/tracker/features.rs#known_repo": [
+  "fn known_repo(state: &State, feature: &ItemId, f: &Feature, repo: &str) -> bool {"
+ ],
  "tracker/src/tracker/features.rs#may_decide": [
   "if role >= Role::Admin || feature.owner == *person {",
   "decider.is_some_and(covers)"
@@ -1091,6 +1100,9 @@
  "tracker/src/tracker/features.rs#raise_budget": [
   "if items < total || max_depth < depth {",
   "return Err(refused(\"over_ceiling\"));"
+ ],
+ "tracker/src/tracker/features.rs#under": [
+  ".is_some_and(|it| it.root == *feature && it.id != *feature)"
  ],
  "tracker/src/tracker/ingest.rs#allowed": [
   "fn allowed(record: &WorkRecord) -> bool {"

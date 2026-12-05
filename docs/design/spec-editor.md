@@ -95,7 +95,7 @@ table in these ways, and the code is the source: the feature is `item` on the re
 feature record, and the doc kind is `doc_kind`, because `kind` names the record. `doc_linked` is numbered `a` from 1 and never reused, as is `doc_rel_added`'s `l`. The fold
 derives over the items that link a doc and reads whether an item is finished when it holds or draws an edge, so
 closing an item does not re-derive. `analysis_requested` only counts the ask until the `analysis` kind lands in step 9.
-The doc-read half of condition 9 is in the light and waits for step 3's `doc_read` to set it.
+The doc-read half of condition 9 is set by `doc_read`, which step 3 builds. A failed read keeps the last good summary and the last error, so the light stays red until a later read succeeds; `not_found` clears the summary because a deleted file stops asserting rels. The error also records the commit it was read at, so ingest reads a file once per commit, not once per poll.
 
 Optional fields default to today's behaviour: `ruling_proposed` and a person's propose route gain an optional
 `section`, and a record written without it is byte for byte what it was.
@@ -148,7 +148,9 @@ nothing. Each sits at `/v1/work/features/docs/...` and the same path under a tea
 | `POST .../analysis/request` | `analysis_requested` | Owner, decider, triager |
 | `POST .../analysis/accept`, `.../analysis/reject` | `analysis_accepted`, `analysis_rejected` | Triager or above |
 | `POST .../docs/save` `{doc, base, text, mode}` | Stores the text, then `doc_save_requested` | Triager or above, with the repo grant |
-| `POST .../docs/get` `{feature}` | None. Docs, rels (by hand and derived), item links, edges with reasons, proposals | Viewer or above |
+| `POST .../docs/get` `{feature}` | None. Docs, rels (by hand and derived), item links, edges with reasons, proposals | Any person of the team |
+
+`/v1/work/records` stays an org admin's for every doc kind except `doc_read`: the fold cannot tell an owner or decider from another person, so people use these routes. `doc_read` is the tracker's actor only, so a person's generic record is refused by the fold as well.
 | `POST /v1/ingest/records` | `doc_read`, `code_index_read`, `code_analysis_read`, `doc_saved`, `doc_save_failed` | Ingest token, these five kinds only |
 
 Agent tools in `kbl-mcp`: `work_propose_link` (`{what, ...fields, reason, docs}`, writes `analysis_proposed` as the

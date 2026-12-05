@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::{Reject, State};
+use crate::artifact::ArtifactId;
+use crate::doc_read::{DocSummary, MAX_DOC_BYTES, ReadCode};
 use crate::names::{ItemId, Key};
 use crate::work::{
     Actor, DocKind, DocRole, MAX_DERIVED_PER_ITEM, MAX_DISMISSALS, MAX_DOC_FIELD, MAX_DOC_TITLE,
@@ -29,12 +31,25 @@ pub struct Doc {
     pub by: Key,
     pub at: u64,
     /// The newest read of the file that failed, by its error code and offset.
-    /// Only ingest's `doc_read` sets it, which a later step adds.
+    /// Only ingest's `doc_read` sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_error: Option<DocReadError>,
     /// The offset of the newest read that worked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_ok_at: Option<u64>,
+    /// What the newest good read found. A failed read leaves it in force,
+    /// except `not_found`, which takes it away with the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<DocFile>,
+}
+
+/// A doc's file as ingest last read it at a default-branch commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocFile {
+    pub commit: String,
+    pub digest: String,
+    pub bytes: u64,
+    pub summary: DocSummary,
 }
 
 /// A failed read of a doc.
@@ -42,6 +57,10 @@ pub struct Doc {
 pub struct DocReadError {
     pub code: String,
     pub at: u64,
+    /// The default-branch commit the failed read was made at, so ingest does not
+    /// try the same commit again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 impl Doc {
@@ -52,6 +71,25 @@ impl Doc {
             .is_some_and(|e| self.read_ok_at.is_none_or(|ok| e.at > ok))
     }
 }
+
+/// A rel the fold derived from a doc's summary, shown beside the ones a
+/// person added. It orders work like any rel and has no number of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DerivedRel {
+    pub from: u32,
+    pub to: u32,
+    pub rel: RelKind,
+}
+
+/// A file a doc refers to that no linked doc is.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct UnlinkedRef {
+    pub doc: u32,
+    pub path: String,
+}
+
+/// Most unlinked references one feature lists.
+pub(super) const MAX_UNLINKED_REFS: usize = 100;
 
 /// A rel a person added between two docs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +133,12 @@ pub enum Rule {
     /// The other item changes doc `changes`; the waiting item links doc
     /// `links`, which depends on it through rel `rel`.
     OneHop { changes: u32, links: u32, rel: u32 },
+    /// As `OneHop`, through a rel the fold derived from a doc's summary.
+    OneHopRead {
+        changes: u32,
+        links: u32,
+        rel: RelKind,
+    },
 }
 
 /// "`waiter` waits for `prerequisite`", derived from docs.
@@ -188,18 +232,92 @@ impl DocSpace {
         self.item_docs.values().map(Vec::len).sum()
     }
 
-    /// Whether doc `a` depends on doc `b` through a rel, and by which one: a
+    /// The rels the fold derives from the docs' summaries: an `api` doc
+    /// accepts or returns the linked doc its operations name, and a `model`
+    /// doc references the linked doc its `$ref`s name. A file that no linked
+    /// doc is makes none.
+    pub fn derived_rels(&self) -> BTreeSet<DerivedRel> {
+        let by_path: BTreeMap<(&str, &str), u32> = self
+            .docs
+            .iter()
+            .map(|(a, d)| ((d.repo.as_str(), d.path.as_str()), *a))
+            .collect();
+        let mut out = BTreeSet::new();
+        for (a, doc) in &self.docs {
+            let Some(read) = &doc.read else { continue };
+            let sums = &read.summary;
+            let named = sums
+                .ops
+                .iter()
+                .flat_map(|o| {
+                    let acc = o.accepts.iter().map(|r| (r, RelKind::Accepts));
+                    acc.chain(o.returns.iter().map(|r| (r, RelKind::Returns)))
+                })
+                .chain(sums.refs.iter().map(|r| (&r.to, RelKind::References)));
+            for (target, rel) in named {
+                let path = target.split('#').next().unwrap_or("");
+                if let Some(to) = by_path.get(&(doc.repo.as_str(), path))
+                    && to != a
+                {
+                    out.insert(DerivedRel {
+                        from: *a,
+                        to: *to,
+                        rel,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Files the docs' summaries name that no linked doc is, so the page can
+    /// offer to link them. Sorted, and cut at [`MAX_UNLINKED_REFS`].
+    pub fn unlinked_refs(&self) -> Vec<UnlinkedRef> {
+        let linked: BTreeSet<(&str, &str)> = self
+            .docs
+            .values()
+            .map(|d| (d.repo.as_str(), d.path.as_str()))
+            .collect();
+        let mut out = BTreeSet::new();
+        for (a, doc) in &self.docs {
+            let Some(read) = &doc.read else { continue };
+            let sums = &read.summary;
+            let named = sums
+                .ops
+                .iter()
+                .flat_map(|o| o.accepts.iter().chain(&o.returns))
+                .chain(sums.refs.iter().map(|r| &r.to));
+            for target in named {
+                let path = target.split('#').next().unwrap_or("");
+                if !linked.contains(&(doc.repo.as_str(), path)) {
+                    out.insert(UnlinkedRef {
+                        doc: *a,
+                        path: path.to_owned(),
+                    });
+                }
+            }
+        }
+        out.into_iter().take(MAX_UNLINKED_REFS).collect()
+    }
+
+    /// What each doc depends on through a rel, as `(doc, depends on, rel)`: a
     /// rel makes `from` depend on `to`, and for `covers` `to` on `from`.
-    fn dependencies(&self) -> Vec<(u32, u32, u32)> {
-        let mut out: Vec<(u32, u32, u32)> = self
+    fn dependencies(&self) -> Vec<(u32, u32, Via)> {
+        let live = |a: &u32| self.docs.contains_key(a);
+        let mut out: Vec<(u32, u32, Via)> = self
             .rels
             .iter()
-            .filter(|(_, r)| self.docs.contains_key(&r.from) && self.docs.contains_key(&r.to))
+            .filter(|(_, r)| live(&r.from) && live(&r.to))
             .map(|(l, r)| match r.rel {
-                RelKind::Covers => (r.to, r.from, *l),
-                _ => (r.from, r.to, *l),
+                RelKind::Covers => (r.to, r.from, Via::Hand(*l)),
+                _ => (r.from, r.to, Via::Hand(*l)),
             })
             .collect();
+        out.extend(
+            self.derived_rels()
+                .into_iter()
+                .map(|r| (r.from, r.to, Via::Read(r.rel))),
+        );
         out.sort_unstable();
         out
     }
@@ -252,14 +370,21 @@ impl DocSpace {
                 }
             }
         }
-        for (y, x, l) in self.dependencies() {
+        for (y, x, via) in self.dependencies() {
             for a in changers.get(&x).into_iter().flatten() {
                 for b in links.get(&y).into_iter().flatten() {
                     if a != b {
-                        let rule = Rule::OneHop {
-                            changes: x,
-                            links: y,
-                            rel: l,
+                        let rule = match via {
+                            Via::Hand(rel) => Rule::OneHop {
+                                changes: x,
+                                links: y,
+                                rel,
+                            },
+                            Via::Read(rel) => Rule::OneHopRead {
+                                changes: x,
+                                links: y,
+                                rel,
+                            },
                         };
                         found
                             .entry((*b, *a))
@@ -310,6 +435,14 @@ impl DocSpace {
         }
         derived
     }
+}
+
+/// What a doc's dependency on another rests on: a rel a person added, by
+/// number, or one derived from a summary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Via {
+    Hand(u32),
+    Read(RelKind),
 }
 
 /// Whether `from` waits on `to`, directly or through `waits`.
@@ -401,11 +534,93 @@ impl State {
     }
 
     pub(super) fn docs_step(&mut self, offset: u64, rec: &WorkLogged) -> Result<(), Reject> {
-        if rec.actor != Actor::Person {
+        // A read of a file is ingest's, which writes as the tracker; every
+        // link is a person's. An agent writes none of them.
+        let writer = if matches!(rec.record, WorkRecord::DocRead { .. }) {
+            Actor::Tracker
+        } else {
+            Actor::Person
+        };
+        if rec.actor != writer {
             return Err(Reject::ActorNotAllowed);
         }
         let by = rec.by.clone();
         match &rec.record {
+            WorkRecord::DocRead {
+                item,
+                a,
+                commit,
+                digest,
+                bytes,
+                summary,
+                error,
+            } => {
+                let f = self.features.get(item).ok_or(Reject::NotAFeature)?;
+                let doc = f.docs.docs.get(a).ok_or(Reject::UnknownDoc)?;
+                // A commit id, so a branch name or a pull request ref never stands in for one.
+                if commit.len() != 40
+                    || !commit
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                {
+                    return Err(Reject::BadSpec);
+                }
+                if *bytes > MAX_DOC_BYTES as u64 {
+                    return Err(Reject::TooLong);
+                }
+                match (summary, error) {
+                    (Some(summary), None) => {
+                        let ok = digest
+                            .as_deref()
+                            .is_some_and(|d| ArtifactId::parse(d).is_ok());
+                        if !ok {
+                            return Err(Reject::BadSpec);
+                        }
+                        if !summary.fits(doc.kind) {
+                            return Err(Reject::TooLong);
+                        }
+                        let file = DocFile {
+                            commit: commit.clone(),
+                            digest: digest.clone().unwrap_or_default(),
+                            bytes: *bytes,
+                            summary: summary.clone(),
+                        };
+                        if doc.read.as_ref() == Some(&file) && !doc.read_failing() {
+                            return Err(Reject::NoChange);
+                        }
+                        let doc = self.doc_mut(item, *a)?;
+                        doc.read = Some(file);
+                        doc.read_ok_at = Some(offset);
+                    }
+                    (None, Some(code)) => {
+                        if digest
+                            .as_deref()
+                            .is_some_and(|d| ArtifactId::parse(d).is_err())
+                        {
+                            return Err(Reject::BadSpec);
+                        }
+                        if doc.read_failing()
+                            && doc
+                                .read_error
+                                .as_ref()
+                                .is_some_and(|e| e.code == code.as_str())
+                        {
+                            return Err(Reject::NoChange);
+                        }
+                        let doc = self.doc_mut(item, *a)?;
+                        doc.read_error = Some(DocReadError {
+                            code: code.as_str().to_owned(),
+                            at: offset,
+                            commit: Some(commit.clone()),
+                        });
+                        // A file that is gone takes what it said with it.
+                        if *code == ReadCode::NotFound {
+                            doc.read = None;
+                        }
+                    }
+                    _ => return Err(Reject::MissingField),
+                }
+            }
             WorkRecord::DocLinked {
                 item,
                 a,
@@ -446,6 +661,7 @@ impl State {
                     at: offset,
                     read_error: None,
                     read_ok_at: None,
+                    read: None,
                 };
                 let d = &mut self.features.get_mut(item).ok_or(Reject::NotAFeature)?.docs;
                 d.docs_issued = *a;
@@ -654,6 +870,13 @@ impl State {
         Ok(())
     }
 
+    fn doc_mut(&mut self, feature: &ItemId, a: u32) -> Result<&mut Doc, Reject> {
+        self.features
+            .get_mut(feature)
+            .and_then(|f| f.docs.docs.get_mut(&a))
+            .ok_or(Reject::UnknownDoc)
+    }
+
     /// The feature `id`, which must be open.
     fn open_feature(&self, id: &ItemId) -> Result<&super::Feature, Reject> {
         let f = self.features.get(id).ok_or(Reject::NotAFeature)?;
@@ -695,6 +918,7 @@ impl State {
             | WorkRecord::DocUnlinked { item, .. }
             | WorkRecord::DocRelAdded { item, .. }
             | WorkRecord::DocRelRemoved { item, .. }
+            | WorkRecord::DocRead { item, .. }
             | WorkRecord::AnalysisRequested { item } => Some(item.clone()),
             WorkRecord::ItemDocLinked { item, .. }
             | WorkRecord::ItemDocUnlinked { item, .. }
@@ -816,13 +1040,15 @@ impl State {
                 path(&doc),
                 e.waiter
             ),
-            Rule::OneHop { changes, links, .. } => format!(
-                "{} changes {}, which {} depends on and {} links",
-                e.prerequisite,
-                path(&changes),
-                path(&links),
-                e.waiter
-            ),
+            Rule::OneHop { changes, links, .. } | Rule::OneHopRead { changes, links, .. } => {
+                format!(
+                    "{} changes {}, which {} depends on and {} links",
+                    e.prerequisite,
+                    path(&changes),
+                    path(&links),
+                    e.waiter
+                )
+            }
         }
     }
 }

@@ -479,6 +479,17 @@ pub(crate) trait Source: Send + Sync {
         async { Ok(None) }
     }
 
+    /// The commit the repo's default branch is at now, for reading docs. Never
+    /// a pull request's head or any other branch. None for a source with no
+    /// default branch it can read.
+    fn default_head(
+        &self,
+        repo: &str,
+    ) -> impl Future<Output = Result<Option<String>, SourceError>> + Send {
+        let _ = repo;
+        async { Ok(None) }
+    }
+
     /// Posts `body` as one comment on a feature's upstream issue, unless a
     /// comment of our own credential that ends with `mark` is already there.
     /// The mark is the last line of `body`. A source that cannot comment

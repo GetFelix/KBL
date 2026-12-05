@@ -283,3 +283,20 @@ fn a_row_and_page_say_when_a_spec_was_published_and_fetched() {
     assert_eq!(page["published"][0]["fetched_ms"], 3000);
     assert_eq!(page["published"][1]["fetched_ms"], Value::Null);
 }
+
+#[test]
+fn the_wasm_summary_is_the_one_ingest_writes() {
+    use kbl_core::doc_read::summarize;
+    use kbl_core::work::DocKind;
+    let api = "openapi: 3.0.0\npaths:\n  /a:\n    get:\n      responses:\n        '200':\n          $ref: ../m/a.json\n";
+    let got: Value =
+        serde_json::from_str(&kbl_wasm::summarize_doc("api", "docs/a.yaml", api)).unwrap();
+    let native = summarize(DocKind::Api, "docs/a.yaml", api.as_bytes()).unwrap();
+    assert_eq!(got["summary"], serde_json::to_value(&native).unwrap());
+    assert_eq!(got["summary"]["ops"][0]["returns"][0], "m/a.json");
+    let bad: Value =
+        serde_json::from_str(&kbl_wasm::summarize_doc("api", "a.yaml", "swagger: 2")).unwrap();
+    assert_eq!(bad["error"], "unsupported_version");
+    let flow: Value = serde_json::from_str(&kbl_wasm::summarize_doc("flow", "a.mmd", "")).unwrap();
+    assert_eq!(flow["error"], "unsupported_kind");
+}

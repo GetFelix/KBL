@@ -11,6 +11,7 @@ const LIST: &str = "/repos/GetFelix/felix/issues?";
 
 mod commands;
 mod decisions;
+mod docs;
 mod facts;
 mod features;
 mod fix_check;

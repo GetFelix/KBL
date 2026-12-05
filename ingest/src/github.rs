@@ -1035,6 +1035,36 @@ impl<T: Transport> Source for Github<T> {
         })
     }
 
+    async fn default_head(&self, repo: &str) -> Result<Option<String>, SourceError> {
+        let res = self
+            .call(Req::get(format!("{}/repos/{repo}", self.api)))
+            .await?;
+        if res.status != 200 {
+            return Ok(None);
+        }
+        let Some(branch) = res.body["default_branch"]
+            .as_str()
+            .filter(|b| plain_ref(b))
+            .map(str::to_owned)
+        else {
+            return Ok(None);
+        };
+        let res = self
+            .call(Req::get(format!(
+                "{}/repos/{repo}/branches/{branch}",
+                self.api
+            )))
+            .await?;
+        if res.status != 200 {
+            return Ok(None);
+        }
+        // A commit id and nothing else: a branch or a pull request ref is never read.
+        Ok(res.body["commit"]["sha"]
+            .as_str()
+            .filter(|s| s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            .map(str::to_owned))
+    }
+
     async fn open_issue(
         &self,
         repo: &str,

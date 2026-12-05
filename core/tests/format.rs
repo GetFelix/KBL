@@ -2056,6 +2056,8 @@ fn the_thirty_first_format_stamps_the_doc_records_and_derives_edges() {
             (9, Reject::ActorNotAllowed),
             (17, Reject::Cycle),
             (21, Reject::NoChange),
+            (29, Reject::ActorNotAllowed),
+            (30, Reject::BadSpec),
         ]
     );
     let id = |s: &str| ItemId::new(s).unwrap();
@@ -2088,6 +2090,19 @@ fn the_thirty_first_format_stamps_the_doc_records_and_derives_edges() {
         s.features[&f1].proposals[0].section.as_deref(),
         Some("retention")
     );
+    // Ingest's read of the api doc stands, and one that names a branch, or a person wrote, does not.
+    let read = s.features[&f1].docs.docs[&1].read.as_ref().unwrap();
+    assert_eq!(read.summary.ops[0].key, "GET /orders");
+    assert!(s.features[&f1].docs.docs[&3].read.is_none());
+    assert_eq!(
+        s.features[&f1].docs.docs[&3]
+            .read_error
+            .as_ref()
+            .unwrap()
+            .code,
+        "bad_syntax"
+    );
+    assert_eq!(s.features[&f1].docs.unlinked_refs().len(), 1);
 
     // A reader at format 30 refuses the raise and every doc record: their `v` is above its own.
     let above: Vec<_> = log

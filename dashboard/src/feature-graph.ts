@@ -67,7 +67,7 @@ export interface FeatureGraph {
 
 /** What the page keeps of the graph tab: which tab, which form, the filters and the selected node. All of it is in the address. */
 export interface GraphView {
-  tab: 'overview' | 'graph';
+  tab: 'overview' | 'graph' | 'artifacts';
   mode: 'graph' | 'list';
   status?: GraphStatus;
   blocked?: boolean;
@@ -326,7 +326,7 @@ export function decodeGraph(search: string): GraphView {
   const q = new URLSearchParams(search);
   const status = q.get('status');
   return {
-    tab: q.get('tab') === 'graph' ? 'graph' : 'overview',
+    tab: q.get('tab') === 'graph' ? 'graph' : q.get('tab') === 'artifacts' ? 'artifacts' : 'overview',
     mode: q.get('gview') === 'list' ? 'list' : 'graph',
     ...(isStatus(status) ? { status } : {}),
     ...(q.get('blocked') === '1' ? { blocked: true } : {}),
@@ -339,6 +339,7 @@ export function decodeGraph(search: string): GraphView {
 export function encodeGraph(search: string, v: GraphView, feature: string | null): string {
   const q = new URLSearchParams(search);
   for (const k of KEYS) q.delete(k);
+  if (feature && v.tab === 'artifacts') q.set('tab', 'artifacts');
   if (feature && v.tab === 'graph') {
     q.set('tab', 'graph');
     if (v.mode === 'list') q.set('gview', 'list');

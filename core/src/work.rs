@@ -1912,6 +1912,25 @@ pub enum WorkRecord {
     DependencyRestored { item: ItemId, on: ItemId },
     /// A person asks for an analysis of feature `item`'s docs. Format 31.
     AnalysisRequested { item: ItemId },
+    /// Ingest read doc `a` of feature `item` at `commit` on the default branch
+    /// and found `bytes` bytes with sha-256 `digest` (an artifact id). Either
+    /// `summary` says what the file defines and refers to, or `error` says why
+    /// it could not. A newer read replaces the older; an error leaves the last
+    /// good summary in force. Written only by ingest. Format 31.
+    DocRead {
+        item: ItemId,
+        a: u32,
+        commit: String,
+        /// The file's artifact id. Absent when the file could not be read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        digest: Option<String>,
+        #[serde(default)]
+        bytes: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<crate::doc_read::DocSummary>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<crate::doc_read::ReadCode>,
+    },
     /// An operation the tracker refused and logged. Only the tracker writes it.
     Refused {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2033,6 +2052,7 @@ impl WorkRecord {
             WorkRecord::DependencyDismissed { .. } => "dependency_dismissed",
             WorkRecord::DependencyRestored { .. } => "dependency_restored",
             WorkRecord::AnalysisRequested { .. } => "analysis_requested",
+            WorkRecord::DocRead { .. } => "doc_read",
             WorkRecord::Unknown => "unknown",
         }
     }
@@ -2128,7 +2148,8 @@ impl WorkRecord {
             | WorkRecord::EdgeRemoved { item, .. }
             | WorkRecord::DependencyDismissed { item, .. }
             | WorkRecord::DependencyRestored { item, .. }
-            | WorkRecord::AnalysisRequested { item } => Some(item),
+            | WorkRecord::AnalysisRequested { item }
+            | WorkRecord::DocRead { item, .. } => Some(item),
             WorkRecord::RulesSet { root, .. } | WorkRecord::Refused { item: root, .. } => {
                 root.as_ref()
             }
@@ -2268,6 +2289,7 @@ impl WorkRecord {
             | WorkRecord::DependencyDismissed { .. }
             | WorkRecord::DependencyRestored { .. }
             | WorkRecord::AnalysisRequested { .. }
+            | WorkRecord::DocRead { .. }
             | WorkRecord::RulingProposed {
                 section: Some(_), ..
             } => FORMAT_V31,

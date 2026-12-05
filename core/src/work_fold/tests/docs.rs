@@ -2,6 +2,7 @@
 //! edges the fold derives from them, in the design's order, with its skip and caps.
 
 use super::*;
+use crate::doc_read::{DocSummary, ReadCode};
 use crate::work::{
     DocKind, DocRole, FORMAT_V30, FORMAT_V31, MAX_DERIVED_PER_ITEM, MAX_DISMISSALS, MAX_DOCS,
     MAX_ITEM_DOCS, MAX_RELS, RelKind,
@@ -687,7 +688,7 @@ fn a_doc_whose_newest_read_failed_turns_the_light_red_until_a_good_read_follows(
     publish(&mut l);
     let mut s = fold(&l.0);
     assert_eq!(s.feature_light(&id("f1")).unwrap().light, Light::Amber);
-    // `doc_read` is a later step's record; the light reads what it will leave.
+    // The light reads what a `doc_read` leaves; `doc_read` itself is tested below.
     let d = s
         .features
         .get_mut(&id("f1"))
@@ -700,6 +701,7 @@ fn a_doc_whose_newest_read_failed_turns_the_light_red_until_a_good_read_follows(
     d.read_error = Some(crate::work_fold::DocReadError {
         code: "bad_syntax".into(),
         at: 20,
+        commit: None,
     });
     let light = s.feature_light(&id("f1")).unwrap();
     assert_eq!(light.light, Light::Red);
@@ -975,4 +977,231 @@ fn a_hand_edge_taken_off_by_unlinked_leaves_no_old_author_behind() {
     });
     l.person(edge("t2", "t1"));
     assert_eq!(docs(&fold(&l.0)).hand_edges.len(), 1);
+}
+
+const HEAD: &str = "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3";
+
+fn read(a: u32, summary: DocSummary) -> WorkRecord {
+    WorkRecord::DocRead {
+        item: id("f1"),
+        a,
+        commit: HEAD.into(),
+        digest: Some(crate::artifact::ArtifactId::of(b"x").to_string()),
+        bytes: 1,
+        summary: Some(summary),
+        error: None,
+    }
+}
+
+fn read_failed(a: u32, code: ReadCode) -> WorkRecord {
+    WorkRecord::DocRead {
+        item: id("f1"),
+        a,
+        commit: HEAD.into(),
+        digest: None,
+        bytes: 0,
+        summary: None,
+        error: Some(code),
+    }
+}
+
+fn returns(path: &str) -> DocSummary {
+    DocSummary {
+        ops: vec![crate::doc_read::ApiOp {
+            key: "GET /orders".into(),
+            accepts: vec![],
+            returns: vec![format!("{path}#/$defs/Order")],
+        }],
+        ..DocSummary::default()
+    }
+}
+
+#[test]
+fn only_ingest_writes_a_doc_read_and_a_person_or_agent_is_refused() {
+    let mut l = same_doc();
+    let by_person = l.person(read(1, returns("models/m.json")));
+    let by_agent = l.agent("bot", read(1, returns("models/m.json")));
+    let at = l.tracker(read(1, returns("models/m.json")));
+    assert_eq!(
+        rejections(&l),
+        [
+            (by_person, Reject::ActorNotAllowed),
+            (by_agent, Reject::ActorNotAllowed)
+        ]
+    );
+    assert_eq!(docs(&fold(&l.0)).docs[&1].read_ok_at, Some(at));
+}
+
+#[test]
+fn a_doc_read_names_a_linked_doc_at_a_commit_id_within_the_caps() {
+    let mut l = same_doc();
+    l.tracker(read(9, returns("m.json")));
+    let mut branch = read(1, returns("m.json"));
+    if let WorkRecord::DocRead { commit, .. } = &mut branch {
+        *commit = "refs/pull/7/head".into();
+    }
+    l.tracker(branch);
+    // Both a summary and an error, or neither, say nothing.
+    let mut both = read(1, returns("m.json"));
+    if let WorkRecord::DocRead { error, .. } = &mut both {
+        *error = Some(ReadCode::BadSyntax);
+    }
+    l.tracker(both);
+    let mut neither = read(1, returns("m.json"));
+    if let WorkRecord::DocRead { summary, .. } = &mut neither {
+        *summary = None;
+    }
+    l.tracker(neither);
+    // A summary of a kind the doc is not, or past a cap, is refused.
+    l.tracker(read(
+        1,
+        DocSummary {
+            sections: vec!["a".into()],
+            ..DocSummary::default()
+        },
+    ));
+    let mut over = returns("m.json");
+    over.ops[0].returns = (0..=crate::doc_read::MAX_OP_REFS)
+        .map(|i| format!("m{i}.json"))
+        .collect();
+    l.tracker(read(1, over));
+    let mut big = read(1, returns("m.json"));
+    if let WorkRecord::DocRead { bytes, .. } = &mut big {
+        *bytes = crate::doc_read::MAX_DOC_BYTES as u64 + 1;
+    }
+    l.tracker(big);
+    assert_eq!(
+        rejections(&l).into_iter().map(|r| r.1).collect::<Vec<_>>(),
+        [
+            Reject::UnknownDoc,
+            Reject::BadSpec,
+            Reject::MissingField,
+            Reject::MissingField,
+            Reject::TooLong,
+            Reject::TooLong,
+            Reject::TooLong
+        ]
+    );
+    assert!(docs(&fold(&l.0)).docs[&1].read.is_none());
+}
+
+#[test]
+fn a_newer_read_replaces_the_older_and_an_error_keeps_the_last_good_summary() {
+    let mut l = same_doc();
+    l.tracker(read(1, returns("models/a.json")));
+    let second = l.tracker(read(1, returns("models/b.json")));
+    let mut s = fold(&l.0);
+    let d = &docs(&s).docs[&1];
+    assert_eq!(
+        d.read.as_ref().unwrap().summary.ops[0].returns,
+        ["models/b.json#/$defs/Order"]
+    );
+    assert_eq!(d.read_ok_at, Some(second));
+    // The same read again is no change.
+    l.tracker(read(1, returns("models/b.json")));
+    assert_eq!(rejections(&l), [(l.0.len() as u64 - 1, Reject::NoChange)]);
+    // A failed read leaves the good summary in force, and the light red.
+    publish(&mut l);
+    let bad = l.tracker(read_failed(1, ReadCode::BadSyntax));
+    s = fold(&l.0);
+    let d = &docs(&s).docs[&1];
+    assert!(d.read.is_some());
+    assert_eq!(d.read_error.as_ref().unwrap().at, bad);
+    assert_eq!(s.feature_light(&id("f1")).unwrap().light, Light::Red);
+    // The same failure again changes nothing; a good read clears the light.
+    l.tracker(read_failed(1, ReadCode::BadSyntax));
+    l.tracker(read(1, returns("models/b.json")));
+    s = fold(&l.0);
+    assert_eq!(s.feature_light(&id("f1")).unwrap().light, Light::Amber);
+}
+
+#[test]
+fn a_file_that_is_gone_takes_its_summary_and_the_rels_from_it_away() {
+    let mut l = base();
+    l.person(doc(1, DocKind::Api, "api/a.yaml"));
+    l.person(doc(2, DocKind::Model, "models/m.json"));
+    l.person(links("t1", 2, DocRole::Changes));
+    l.person(links("t2", 1, DocRole::Changes));
+    l.tracker(read(1, returns("models/m.json")));
+    let s = fold(&l.0);
+    assert_eq!(pairs(&s), [("t2".into(), "t1".into())]);
+    l.tracker(read_failed(1, ReadCode::NotFound));
+    let s = fold(&l.0);
+    assert!(s.derived_edges.is_empty());
+    assert!(docs(&s).docs[&1].read.is_none());
+}
+
+#[test]
+fn rels_derive_from_summaries_and_order_work_like_a_rel_a_person_added() {
+    let mut l = base();
+    l.person(doc(1, DocKind::Api, "api/a.yaml"));
+    l.person(doc(2, DocKind::Model, "models/m.json"));
+    l.person(doc(3, DocKind::Model, "models/n.json"));
+    l.person(links("t1", 2, DocRole::Changes));
+    l.person(links("t2", 1, DocRole::Changes));
+    assert!(fold(&l.0).derived_edges.is_empty());
+    l.tracker(read(1, returns("models/m.json")));
+    let s = fold(&l.0);
+    assert_eq!(pairs(&s), [("t2".into(), "t1".into())]);
+    assert_eq!(
+        docs(&s).derived.applied[0].rule,
+        Rule::OneHopRead {
+            changes: 2,
+            links: 1,
+            rel: RelKind::Returns
+        }
+    );
+    assert_eq!(
+        docs(&s).derived_rels().into_iter().collect::<Vec<_>>(),
+        [DerivedRel {
+            from: 1,
+            to: 2,
+            rel: RelKind::Returns
+        }]
+    );
+    // A model reference gives `references`, and a file no doc is is listed, not linked.
+    let model = DocSummary {
+        defs: vec!["N".into()],
+        refs: vec![crate::doc_read::ModelRef {
+            from: "/properties/m".into(),
+            to: "models/unknown.json".into(),
+        }],
+        ..DocSummary::default()
+    };
+    l.tracker(read(3, model));
+    let s = fold(&l.0);
+    assert_eq!(
+        docs(&s).unlinked_refs(),
+        [UnlinkedRef {
+            doc: 3,
+            path: "models/unknown.json".into()
+        }]
+    );
+    // Unlinking the target drops the rel and the edge with it.
+    l.person(WorkRecord::DocUnlinked {
+        item: id("f1"),
+        a: 2,
+    });
+    assert!(fold(&l.0).derived_edges.is_empty());
+}
+
+#[test]
+fn a_replay_of_reads_gives_the_same_state_however_it_is_cut() {
+    let mut l = base();
+    l.person(doc(1, DocKind::Api, "api/a.yaml"));
+    l.person(doc(2, DocKind::Model, "models/m.json"));
+    l.person(links("t1", 2, DocRole::Changes));
+    l.person(links("t2", 1, DocRole::Changes));
+    l.tracker(read(1, returns("models/m.json")));
+    l.tracker(read_failed(2, ReadCode::TooDeep));
+    let whole = fold(&l.0);
+    let mut one_by_one = State::default();
+    for (o, r) in &l.0 {
+        one_by_one.apply(*o, r);
+    }
+    assert_eq!(whole, one_by_one);
+    // A stored state read back keeps what the reads left.
+    let back: State = serde_json::from_str(&serde_json::to_string(&whole).unwrap()).unwrap();
+    assert_eq!(docs(&back), docs(&whole));
+    assert!(docs(&back).docs[&1].read.is_some());
 }

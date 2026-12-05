@@ -104,7 +104,7 @@ pub(super) fn thread(rig: &Rig, comments: Vec<Value>) {
     );
 }
 
-fn raw(text: &str) -> Res {
+pub(super) fn raw(text: &str) -> Res {
     let mut res = ok(json!(text));
     res.headers.insert(
         "content-type".into(),
