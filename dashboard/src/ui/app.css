@@ -658,7 +658,10 @@ pattern[data-stage='proposed'] { --band: var(--line-strong); }
 @media (max-width: 960px) { .home-charts { grid-template-columns: minmax(0, 1fr); } }
 
 /* Features: the list, one feature's page and the commit panel. */
-.features { padding: var(--space-4); max-width: 80rem; }
+.features { padding: var(--space-4) var(--space-5) var(--space-6); max-width: 1600px; margin-inline: auto; min-width: 0; }
+.page-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); margin-bottom: var(--space-3); }
+.features .page-head h2 { margin: 0; font-size: var(--text-lg); }
+.page-head .create-notice { margin: 0 0 0 auto; }
 .feature-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
 .feature-row { display: grid; grid-template-columns: auto 1fr; gap: var(--space-1) var(--space-3); align-items: baseline; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); color: var(--text); text-decoration: none; }
 .feature-row:hover { background: var(--hover); }
@@ -717,5 +720,4 @@ textarea.field { padding: var(--space-2); min-height: 4rem; resize: vertical; }
 .dialog.feature-form-dialog .dialog-body { max-height: 85vh; overflow: auto; }
 .form-field .field-count { margin: var(--space-1) 0 0; }
 .section-actions, .feature-edits { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin: var(--space-2) 0; }
-.feature-list-section > .section-head { margin-bottom: var(--space-3); justify-content: flex-end; }
 .create-notice { margin: 0; }

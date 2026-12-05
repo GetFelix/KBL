@@ -1,0 +1,1 @@
+The Features view now has a page header with the title, the count and the New feature button, shares Home's 1600 px content column on wide screens, and shows only one New feature button when there are no features yet.

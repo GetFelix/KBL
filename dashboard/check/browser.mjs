@@ -1553,6 +1553,50 @@ try {
     clean();
   }
 
+  // Features layout: one column shared by the header, the list and the empty state, at a narrow and a wide screen.
+  for (const theme of ['dark', 'light']) for (const width of [1280, 2560]) for (const state of ['empty', 'list']) {
+    await open(`${connected}&view=features`, { log: state === 'empty' ? fixtureLog() : featureLog(), theme, width, height: width === 2560 ? 1300 : 900 });
+    await page.waitFor(live);
+    await page.waitFor(state === 'empty' ? `!!document.querySelector('.feature-list-section .empty')` : `document.querySelectorAll('.feature-row').length === 1`);
+    await page.eval(`window.__ft.viewer = ${JSON.stringify({ person: 'maintainer', role: 'org_admin', owner: true, decide: true, comment: true, propose: true, close: true, retry: true })}; window.__ft.create = true; document.querySelector('[data-focus=sign-in]').click(); true`);
+    await page.waitFor(`!!document.querySelector('#tracker-token')`);
+    await page.eval(`document.querySelector('#tracker-token').value = 'person-token'; document.querySelector('.sign-in-dialog form').requestSubmit(); true`);
+    await page.waitFor(`!document.querySelector('.sign-in-dialog').open && !!document.querySelector('[data-focus^=new-feature]')`);
+    await new Promise((ok) => setTimeout(ok, 200));
+    const tag = `${theme} ${width}px features ${state}`;
+    check(await page.eval(`document.documentElement.scrollWidth <= window.innerWidth`), `${tag}: no horizontal overflow`);
+    check(await page.eval(`document.querySelector('.nav a[data-view=features]').getAttribute('aria-current') === 'page' && document.querySelectorAll('.nav a[aria-current]').length === 1`), `${tag}: only Features is current in the sidebar`);
+    const n = await page.eval(`document.querySelectorAll('.features [data-focus^=new-feature]').length`);
+    check(n === 1, `${tag}: one New feature button (${n})`);
+    const geo = await page.eval(`(() => {
+      const box = (sel) => document.querySelector(sel)?.getBoundingClientRect();
+      const col = box('.features'), head = box('.page-head h2'), first = box(${JSON.stringify(state === 'empty' ? '.feature-list-section .empty' : '.feature-row')}), btn = box('.features [data-focus^=new-feature]');
+      const cs = getComputedStyle(document.querySelector('.features'));
+      return { colL: col.left + parseFloat(cs.paddingLeft), colR: col.right - parseFloat(cs.paddingRight), width: col.width, headL: head.left, firstL: first.left, firstR: first.right, btnR: btn.right, btnL: btn.left, empty: ${JSON.stringify(state === 'empty')} };
+    })()`);
+    const near = (a, b) => Math.abs(a - b) <= 1;
+    check(geo.width <= 1600 && near(geo.headL, geo.colL), `${tag}: the header starts at the content column's left edge`);
+    if (state === 'list') check(near(geo.firstL, geo.colL) && near(geo.firstR, geo.colR) && near(geo.btnR, geo.colR), `${tag}: the list fills the column and the header button sits on its right edge`);
+    else check(geo.btnL >= geo.firstL && geo.btnR <= geo.firstR && near((geo.firstL + geo.firstR) / 2, (geo.colL + geo.colR) / 2), `${tag}: the empty state and its button are centred in the content column`);
+    const centre = (sel) => page.eval(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { c: (r.left + r.right) / 2, w: r.width }; })()`);
+    const area = await centre('#work');
+    const col = await centre('.features');
+    check(Math.abs(col.c - area.c) <= 3 && col.w <= 1600, `${tag}: the content column is centred in the content area (${col.c} vs ${area.c})`);
+    await shoot(`features-${state}-${width}-${theme}`, true);
+    if (width === 2560 && state === 'list') {
+      await open(`${connected}&view=features&feature=ft-1`, { log: featureLog(), theme, width, height: 1300 });
+      await page.waitFor(live);
+      await page.waitFor(`!!document.querySelector('.feature-name')`);
+      const fa = await centre('#work'), fc = await centre('.features');
+      check(Math.abs(fc.c - fa.c) <= 3 && fc.w <= 1600, `${tag}: a feature page is centred in the content area too`);
+      await shoot(`features-page-${width}-${theme}`, true);
+      await open(connected, { theme, width, height: 1300 });
+      await page.waitFor(`!!document.querySelector('.home .flow-seg')`);
+      const ha = await centre('#work'), hc = await centre('.home');
+      check(Math.abs(hc.c - fc.c) <= 3 && Math.abs(ha.c - fa.c) <= 3, `${tag}: Features and Home share the same column centre (${fc.c} vs ${hc.c})`);
+    }
+  }
+
   // Feature spaces: the list, a feature page signed out and as two people, the commit panel and its refusals,
   // the propose form and the keys. Buttons that cannot act stay in the page, say why and are never the only guard.
   {
