@@ -250,6 +250,27 @@ impl<B: Broker> Tracker<B> {
         &self,
         by: Key,
         source: Option<&str>,
+        record: WorkRecord,
+        closed: Option<&BTreeSet<String>>,
+    ) -> Result<Value, Error> {
+        let proposal = matches!(record, WorkRecord::RulingProposed { .. });
+        let result = self.ingest_record_inner(by, source, record, closed).await;
+        if proposal {
+            let outcome = if result.is_ok() { "relayed" } else { "refused" };
+            metrics::counter!(
+                "kbl_tracker_feature_upstream_total",
+                "team" => self.0.settings.team.clone(),
+                "outcome" => outcome
+            )
+            .increment(1);
+        }
+        result
+    }
+
+    async fn ingest_record_inner(
+        &self,
+        by: Key,
+        source: Option<&str>,
         mut record: WorkRecord,
         closed: Option<&BTreeSet<String>>,
     ) -> Result<Value, Error> {

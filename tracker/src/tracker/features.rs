@@ -115,6 +115,50 @@ pub(crate) enum FeatureAct {
     },
 }
 
+impl FeatureAct {
+    /// The act's name as a metric label: a fixed word per variant.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Owner { .. } => "owner",
+            Self::LinkSpec { .. } => "link_spec",
+            Self::Publish { .. } => "publish",
+            Self::Thread { .. } => "thread",
+            Self::Resolve { .. } => "resolve",
+            Self::Commit {
+                supersedes: None, ..
+            } => "commit",
+            Self::Commit { .. } => "supersede",
+            Self::Stale { .. } => "stale",
+            Self::Budget { .. } => "budget",
+            Self::Propose { .. } => "propose",
+            Self::Accept { .. } => "accept",
+            Self::Reject { .. } => "reject",
+            Self::Close { .. } => "close",
+            Self::RetryWriteback { .. } => "retry_writeback",
+            Self::Reopen { .. } => "reopen",
+        }
+    }
+}
+
+/// Counts one feature write by act and result. The labels are fixed words,
+/// never a feature, ruling or person.
+fn count_act(team: &str, act: &'static str, result: &Result<Value, Error>) {
+    let outcome = match result {
+        Ok(_) => "ok",
+        Err(Error::Refused { .. }) => "refused",
+        Err(Error::Forbidden { .. }) => "forbidden",
+        Err(Error::Invalid(_)) => "invalid",
+        Err(_) => "error",
+    };
+    metrics::counter!(
+        "kbl_tracker_feature_acts_total",
+        "team" => team.to_string(),
+        "act" => act,
+        "outcome" => outcome
+    )
+    .increment(1);
+}
+
 /// An accept whose reply was lost. Its `proposal_accepted` may be on the log
 /// without the ruling after it, which would hold the feature's next ruling
 /// number for good. The tracker writes the ruling once it sees that record at
@@ -481,18 +525,21 @@ impl<B: Broker> Tracker<B> {
         title: String,
         text: String,
     ) -> Result<Value, Error> {
-        self.agent_feature_note(agent, item, "ruling_proposed", |f, feature, source| {
-            let p = next(f.proposals.len());
-            let rec = WorkRecord::RulingProposed {
-                item: feature,
-                p,
-                title,
-                text,
-                source: Some(source),
-            };
-            (rec, json!({ "proposal": p }))
-        })
-        .await
+        let result = self
+            .agent_feature_note(agent, item, "ruling_proposed", |f, feature, source| {
+                let p = next(f.proposals.len());
+                let rec = WorkRecord::RulingProposed {
+                    item: feature,
+                    p,
+                    title,
+                    text,
+                    source: Some(source),
+                };
+                (rec, json!({ "proposal": p }))
+            })
+            .await;
+        count_act(&self.0.settings.team, "agent_propose", &result);
+        result
     }
 
     /// The agent holding `item` leaves a finding on the thread of the feature
@@ -590,7 +637,9 @@ impl<B: Broker> Tracker<B> {
             max_depth,
         };
         redact_record(&mut record);
-        let mut answer = self.person_record(person, record).await?;
+        let result = self.person_record(person, record).await;
+        count_act(&self.0.settings.team, "create", &result);
+        let mut answer = result?;
         answer["item"] = json!(item);
         Ok(answer)
     }
@@ -598,6 +647,22 @@ impl<B: Broker> Tracker<B> {
     /// Writes what `person` asks of `feature`, if their role or decider grant
     /// allows it and the fold takes every record it writes.
     pub(crate) async fn feature_act(
+        &self,
+        person: Key,
+        role: Role,
+        decider: Option<Vec<String>>,
+        feature: &ItemId,
+        act: FeatureAct,
+    ) -> Result<Value, Error> {
+        let name = act.name();
+        let result = self
+            .feature_act_inner(person, role, decider, feature, act)
+            .await;
+        count_act(&self.0.settings.team, name, &result);
+        result
+    }
+
+    async fn feature_act_inner(
         &self,
         person: Key,
         role: Role,

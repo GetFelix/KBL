@@ -45,8 +45,10 @@ export function buildRules({ repos, labels }) {
 }
 
 /** The whole config. It holds no secret: `github` names a token file or variable. */
-export function ingestConfig({ trackerUrl, github, rules }) {
-  return { tracker: { url: trackerUrl, token_env: "KBL_INGEST_TOKEN" }, github, rules };
+export function ingestConfig({ trackerUrl, github, rules, group }) {
+  const tracker = { url: trackerUrl, token_env: "KBL_INGEST_TOKEN", ...(group ? { group } : {}) };
+  // A tracker-managed worker has a group and no rules key at all.
+  return rules.length ? { tracker, github, rules } : { tracker, github };
 }
 
 /** The ingest worker's tracker token from the quick start's token file, or undefined. */

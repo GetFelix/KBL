@@ -3424,6 +3424,9 @@ approvals are never counted as review.
 - Merged against rejected, by task class.
 - Cost per merged fix, with failed attempts counted against it, and human
   minutes per merged fix. Minutes are an estimate.
+- Feature spaces: the count of features per team by light, and the counts of feature writes and upstream proposals
+  by outcome, as Prometheus series ([metrics.md](metrics.md#tracker)). None names a feature, ruling or person. How
+  long a proposal waited for a decider is not published yet: the fold keeps a proposal's offset, not its time.
 
 These come from `work.events` alone. Cost and minutes arrive as `cost` and
 `human` records. The numbers are published as they are, not picked.

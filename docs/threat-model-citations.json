@@ -243,10 +243,6 @@
   "if upstream().filter(|(_, _, m)| *m == marked_by).count()",
   ">= MAX_UPSTREAM_PROPOSALS_PER_MARKER"
  ],
- "core/src/work_fold/feature.rs#State::feature_light": [
-  ".filter(|e| e.kind == ThreadKind::Question && e.resolved.is_none())",
-  "|| reserved.is_some()"
- ],
  "core/src/work_fold/feature.rs#State::feature_stage": [
   "} else if self.needs_you(id).is_some() {"
  ],
@@ -274,6 +270,10 @@
  ],
  "core/src/work_fold/feature.rs#State::is_stale": [
   ".is_some_and(|r| !self.finished(r))"
+ ],
+ "core/src/work_fold/feature.rs#State::light_of": [
+  ".filter(|e| e.kind == ThreadKind::Question && e.resolved.is_none())",
+  "|| reserved.is_some()"
  ],
  "core/src/work_fold/feature.rs#State::mark_stale": [
   "let id = derived_feature_id(\"rework\", n, offset);",
@@ -367,12 +367,6 @@
  "ingest/src/github.rs#command_thread": [
   "let walk = self.walk_comments(id, after, pages).await?;"
  ],
- "ingest/src/github.rs#still_at": [
-  ".is_some_and(|i| i == newest_id))"
- ],
- "ingest/src/github.rs#walk_comments": [
-  "let mut w = self.walk_once(id, after, budget).await?;"
- ],
  "ingest/src/github.rs#file_at": [
   "if !(in_repo && clean && sha) {",
   "(200, Some(text)) if raw && text.len() <= max => Some(text.to_owned()),"
@@ -402,6 +396,12 @@
  ],
  "ingest/src/github.rs#review_state": [
   "fn review_state(reviews: &Value, author: &str, asked: bool) -> PrReview {"
+ ],
+ "ingest/src/github.rs#still_at": [
+  ".is_some_and(|i| i == newest_id))"
+ ],
+ "ingest/src/github.rs#walk_comments": [
+  "let mut w = self.walk_once(id, after, budget).await?;"
  ],
  "ingest/src/github/app.rs#bot_login": [
   "Ok(format!(\"{slug}[bot]\"))"
@@ -1020,7 +1020,7 @@
   "let attempt = tools::held(&core, agent, item)?;",
   "agent: agent_key(agent),"
  ],
- "tracker/src/tracker/features.rs#Tracker::feature_act": [
+ "tracker/src/tracker/features.rs#Tracker::feature_act_inner": [
   "allowed(&act, role, &person, f, target, decider.as_deref())?;",
   "records.iter_mut().for_each(redact_record);"
  ],
@@ -1049,11 +1049,17 @@
   "role >= Role::Admin || f.owner == *person,",
   "} => (false, \"agents_write_findings\"),"
  ],
+ "tracker/src/tracker/features.rs#count_act": [
+  "\"team\" => team.to_string(),"
+ ],
  "tracker/src/tracker/features.rs#feature_block": [
   "let rulings: Vec<Value> = (f.current())"
  ],
  "tracker/src/tracker/features.rs#feature_get_for": [
   "let can = |act: FeatureAct| allowed(&act, role, person, f, target, decider).is_ok();"
+ ],
+ "tracker/src/tracker/features.rs#feature_mine": [
+  "if may_decide(role, person, f, target, decider) || held.contains(id) {"
  ],
  "tracker/src/tracker/features.rs#may_decide": [
   "if role >= Role::Admin || feature.owner == *person {",
@@ -1062,9 +1068,6 @@
  "tracker/src/tracker/features.rs#raise_budget": [
   "if items < total || max_depth < depth {",
   "return Err(refused(\"over_ceiling\"));"
- ],
- "tracker/src/tracker/features.rs#feature_mine": [
-  "if may_decide(role, person, f, target, decider) || held.contains(id) {"
  ],
  "tracker/src/tracker/ingest.rs#allowed": [
   "fn allowed(record: &WorkRecord) -> bool {"
@@ -1075,7 +1078,7 @@
   "|| want.repos.as_ref().is_some_and(|r| !r.contains(&t.repo))",
   "ids.rotate_left(split);"
  ],
- "tracker/src/tracker/ingest.rs#ingest_record_checked": [
+ "tracker/src/tracker/ingest.rs#ingest_record_inner": [
   ".any(|id| closed.contains(&id.to_ascii_lowercase()))",
   "&& text.len() > INLINE_LIMIT",
   "if !targets(&record).into_iter().all(reaches) {",

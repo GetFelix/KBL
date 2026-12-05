@@ -12,6 +12,12 @@
 //
 //   node dev/quickstart-ingest.mjs            write the files, print what ingest will do
 //   node dev/quickstart-ingest.mjs --summary  print it again from the files written
+//   node dev/quickstart-ingest.mjs --seed     add those repositories as sources through the tracker
+//
+// The worker is tracker-managed: its file names a group and no rules, so the
+// repositories are sources the tracker holds, and Settings > Sources can list,
+// add, pause and remove them. A worker with rules in its file would instead
+// keep the team's sources closed to the dashboard (config_conflict).
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,14 +26,51 @@ import { buildRules, hostGithubToken, ingestConfig, ingestTrackerToken } from ".
 
 const state = join(dirname(fileURLToPath(import.meta.url)), "state");
 const configPath = join(state, "ingest-quickstart.json");
+// The rules the seed step saves as sources; the worker's own file has none.
+const sourcesPath = join(state, "ingest-sources.json");
+const GROUP = "quickstart";
+const TRACKER = "http://127.0.0.1:8790";
 const enable =
   "set KBL_INGEST_REPOS=OWNER/NAME[,OWNER/NAME] (and KBL_INGEST_LABELS, default agent-ok), export GITHUB_TOKEN or run `gh auth login`, then run dev/quickstart.sh again";
 
 function describe() {
   if (!existsSync(configPath)) return `ingest:         off; to follow GitHub issues, ${enable}`;
-  const { rules } = JSON.parse(readFileSync(configPath, "utf8"));
+  const { rules } = JSON.parse(readFileSync(sourcesPath, "utf8"));
   const what = rules.map((r) => (r.labels_all.length ? `${r.repo} (labels ${r.labels_all.join("+")})` : `${r.repo} (every issue)`));
   return `ingest:         following ${what.join(", ")}; dev/logs.sh ingest shows its check and polls`;
+}
+
+if (process.argv.includes("--seed")) {
+  const person = Object.keys(JSON.parse(readFileSync(join(state, "tracker-tokens.json"), "utf8")).people)[0];
+  const call = async (method, path, body) => {
+    const res = await fetch(`${TRACKER}${path}`, { method, headers: { authorization: `Bearer ${person}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+    if (!res.ok && res.status !== 409) throw new Error(`${method} ${path} -> ${res.status}: ${await res.text()}`);
+    return res.status;
+  };
+  // Sources need org format 3, and a new org log starts below it. The tracker may not hold
+  // the org's writer lease yet, which answers 503.
+  for (let tries = 0; ; tries++) {
+    try {
+      await call("POST", "/v1/org/records", { record: { kind: "format_raised", to: 3 } });
+      break;
+    } catch (e) {
+      if (tries >= 30) throw e;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+  if (!existsSync(sourcesPath)) process.exit(0);
+  const me = await (await fetch(`${TRACKER}/v1/me`, { headers: { authorization: `Bearer ${person}` } })).json();
+  const team = encodeURIComponent(me.teams[0].team);
+  const { rules } = JSON.parse(readFileSync(sourcesPath, "utf8"));
+  await call("POST", `/v1/teams/${team}/connections`, { name: GROUP, vendor: "github", group: GROUP, pool: GROUP, secret: "none" });
+  await call("POST", `/v1/teams/${team}/sources`, {
+    connection: GROUP,
+    sources: rules.map((r) => ({ source: `github:${r.repo}`, level: "read", rules: [r] })),
+  });
+  // Saved paused; the worker takes them once they run.
+  await call("POST", `/v1/teams/${team}/sources/resume`, { sources: rules.map((r) => `github:${r.repo}`) });
+  console.log(`quick start: ${rules.length} source(s) added to the tracker for ingest`);
+  process.exit(0);
 }
 
 if (process.argv.includes("--summary")) {
@@ -63,7 +106,8 @@ secret("github-token", token);
 secret("ingest-tracker.token", trackerToken);
 // The paths are the container's: dev/ingest-entrypoint.sh copies the token
 // into /run/kbl, where the unprivileged user can read it.
-const config = ingestConfig({ trackerUrl: "http://tracker:8790", github: { token_file: "/run/kbl/github-token" }, rules });
+const config = ingestConfig({ trackerUrl: "http://tracker:8790", github: { token_file: "/run/kbl/github-token" }, rules: [], group: GROUP });
 writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+writeFileSync(sourcesPath, `${JSON.stringify({ rules }, null, 2)}\n`);
 console.log(`quick start: ingest uses the GitHub token from ${from}`);
 console.log(describe());
