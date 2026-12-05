@@ -202,11 +202,14 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
     }
 
     fn spend_pages(&self, n: usize) {
-        let _ = self.pages.fetch_update(
-            std::sync::atomic::Ordering::Relaxed,
-            std::sync::atomic::Ordering::Relaxed,
-            |left| Some(left.saturating_sub(n)),
-        );
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut left = self.pages.load(Relaxed);
+        while let Err(now) =
+            self.pages
+                .compare_exchange_weak(left, left.saturating_sub(n), Relaxed, Relaxed)
+        {
+            left = now;
+        }
     }
 
     /// Stores the file at each published commit that has no copy yet. A file
