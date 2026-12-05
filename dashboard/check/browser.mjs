@@ -1973,6 +1973,42 @@ try {
   check(perf.foldMs <= FOLD_BUDGET_MS.browser, `perf: folding ${ITEMS} items took ${Math.round(perf.foldMs)} ms, budget ${FOLD_BUDGET_MS.browser} ms`);
   check(perf.firstRowMs !== null && perf.firstRowMs <= PAINT_BUDGET_MS.firstUseful, `perf: first useful paint (first row) at ${Math.round(perf.firstRowMs)} ms, budget ${PAINT_BUDGET_MS.firstUseful} ms`);
   check(perf.liveMs <= PAINT_BUDGET_MS.fullLoad, `perf: live with the whole log at ${Math.round(perf.liveMs)} ms, budget ${PAINT_BUDGET_MS.fullLoad} ms`);
+
+  // The sidebar stays put while the page scrolls, and scrolls on its own when the viewport is short.
+  for (const theme of ['dark', 'light']) for (const [width, height] of [[1280, 800], [2560, 1400], [1280, 500]]) {
+    const tag = `${theme} ${width}x${height}`;
+    await open(listed, { theme, width, height, log: bigLog(150), pageSize: 500 });
+    await page.waitFor(live);
+    await page.waitFor(`document.querySelectorAll('.row').length > 20`);
+    const probe = `(() => {
+      const r = (el) => { const b = el.getBoundingClientRect(); return { top: b.top, bottom: b.bottom }; };
+      const sb = document.querySelector('.sidebar');
+      const home = [...sb.querySelectorAll('.nav a')].find((a) => a.dataset.view === 'home');
+      const help = [...sb.querySelectorAll('button')].find((b) => b.textContent.startsWith('Shortcuts'));
+      return { sb: r(sb), home: r(home), help: r(help), y: window.scrollY, doc: document.documentElement.scrollHeight, vh: window.innerHeight,
+        sbScroll: sb.scrollHeight > sb.clientHeight, wide: document.documentElement.scrollWidth > window.innerWidth, top: r(document.querySelector('.topbar')).top };
+    })()`;
+    const before = await page.eval(probe);
+    await page.eval(`window.scrollTo(0, document.documentElement.scrollHeight); true`);
+    await new Promise((ok) => setTimeout(ok, 200));
+    const after = await page.eval(probe);
+    check(after.doc > after.vh && after.y > 0, `${tag}: the page is long enough to scroll (scrolled ${Math.round(after.y)})`);
+    check(after.sb.top === before.sb.top && after.sb.bottom === before.sb.bottom, `${tag}: the sidebar did not move when the page scrolled`);
+    check(after.top === 0, `${tag}: the top bar stays at the top of the viewport`);
+    check(!after.wide, `${tag}: no horizontal overflow`);
+    if (height >= 800) {
+      check(after.home.top >= 0 && after.home.bottom <= after.vh && after.help.top >= 0 && after.help.bottom <= after.vh, `${tag}: Home and Shortcuts are both inside the viewport at the bottom of the page`);
+    } else {
+      check(after.sbScroll, `${tag}: a short viewport makes the sidebar scroll on its own`);
+      await page.eval(`(() => { const sb = document.querySelector('.sidebar'); sb.scrollTop = sb.scrollHeight; return true; })()`);
+      const end = await page.eval(probe);
+      check(end.help.bottom <= end.vh && end.y === after.y, `${tag}: scrolling the sidebar to its end reaches Shortcuts without moving the page`);
+    }
+    if (width === 1280 && height === 800 || width === 2560) await shoot(`shell-scrolled-${width}-${theme}`, true);
+  }
+  await open(listed, { width: 390, height: 844, log: bigLog(150), pageSize: 500 });
+  await page.waitFor(live);
+  check(await page.eval(`getComputedStyle(document.querySelector('.sidebar')).display === 'none' && document.documentElement.scrollWidth <= window.innerWidth`), `390px: the sidebar is still hidden behind the menu and the page does not overflow`);
   clean();
 } catch (e) {
   const st = await status().catch(() => '?');
