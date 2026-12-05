@@ -1,5 +1,5 @@
 // The tracker calls a feature view makes with the viewer's token, so a refused token signs out on a read as it does on a write.
-import { featureGet, parseTrackerPage, type TrackerPage } from './features.ts';
+import { featureGet, featureMine, parseMine, parseTrackerPage, type TrackerPage } from './features.ts';
 import { plain } from './plain-text.ts';
 import type { Outcome, Request } from './writes.ts';
 
@@ -26,5 +26,11 @@ export function featureCalls(current: () => FeatureApi | null, signOut: (reason:
     if (r.outcome.status !== 'ok') return plain(r.outcome.reason);
     return parseTrackerPage(r.body) ?? 'The tracker answered with a page this build does not read. Reload the page.';
   };
-  return { send, read };
+  /** The features this person owns, holds work under or may decide, or why the tracker could not say. */
+  const mine = async (): Promise<{ ids: string[]; truncated: boolean } | string> => {
+    const r = await send(featureMine());
+    if (r.outcome.status !== 'ok') return plain(r.outcome.reason);
+    return parseMine(r.body) ?? 'The tracker answered with a list this build does not read. Reload the page.';
+  };
+  return { send, read, mine };
 }

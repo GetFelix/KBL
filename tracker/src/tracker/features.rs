@@ -725,6 +725,40 @@ impl<B: Broker> Tracker<B> {
         }))
     }
 
+    /// The open features `person` is tied to: owner, assigned unfinished work
+    /// under them, or allowed to decide by the same check the write routes run.
+    /// At most `cap` ids in id order, and whether more were left out.
+    pub(crate) async fn feature_mine(
+        &self,
+        person: &Key,
+        role: Role,
+        decider: Option<&[String]>,
+        cap: usize,
+    ) -> Result<(Vec<ItemId>, bool), Error> {
+        self.begin().await?;
+        let core = self.0.core.lock().await;
+        let s = &core.state;
+        // One pass over the items, not one light per feature, so a Home load costs the same
+        // for every member however many features there are.
+        let held = s.features_held_by(person);
+        let mut ids = Vec::new();
+        let mut truncated = false;
+        for (id, f) in &s.features {
+            if f.closed.is_some() {
+                continue;
+            }
+            let target = s.items.get(id).and_then(|i| i.target.as_ref());
+            if may_decide(role, person, f, target, decider) || held.contains(id) {
+                if ids.len() == cap {
+                    truncated = true;
+                    break;
+                }
+                ids.push(id.clone());
+            }
+        }
+        Ok((ids, truncated))
+    }
+
     /// `feature_get` plus what `person` may do on the page, read with the
     /// checks the write routes run. The dashboard enables a button from this
     /// and nothing else; the route still refuses a call the fold does not allow.

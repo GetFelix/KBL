@@ -23,7 +23,7 @@ import type { Outcome, Request } from './writes.ts';
 import { adviceFor, createStore, fromAddress, toAddress, type Density, type View, type ViewState } from './state.ts';
 import { deleteView, parseSaved, renameView, saveView, type SavedView } from './views.ts';
 import { featureCalls } from './feature-calls.ts';
-import { featureReader } from './feature-read.ts';
+import { featureReader, homeShowsFeatures } from './feature-read.ts';
 import { helpView } from './ui/help-view.ts';
 import { paletteView } from './ui/palette-view.ts';
 import { shell } from './ui/shell.ts';
@@ -537,7 +537,7 @@ const ui = shell(
     mark: (id) => store.dispatch({ type: 'mark', id }),
     signIn: () => signInBox.open(),
     signOut,
-    features: { openFeature, openItem, signIn: () => signInBox.open(), send: featureSend, readTracker: featureRead },
+    features: { openFeature, openItem, signIn: () => signInBox.open(), send: featureSend, readTracker: featureRead, mine: featureCall.mine },
     confirm: confirmKind,
     setTier: (ids, tier) => write(ids, { kind: 'tier', tier }),
     acceptNow: (ids, tier) => write(ids, { kind: 'accept', tier }),
@@ -737,7 +737,7 @@ store.subscribe((s) => {
 // The Features view reads its page when it opens or another feature does.
 let featuresFor: string | null = null;
 store.subscribe((s) => {
-  const key = `${s.view}|${s.feature}`;
+  const key = `${s.view}|${s.feature}|${homeShowsFeatures(s)}`;
   if (key === featuresFor) return;
   featuresFor = key;
   readFeatures?.();

@@ -304,6 +304,24 @@ impl State {
         }
     }
 
+    /// The features `person` holds unfinished work under: one pass over the
+    /// items, counting what `feature_light` counts as not done.
+    pub fn features_held_by(&self, person: &Key) -> BTreeSet<ItemId> {
+        let mut out = BTreeSet::new();
+        for i in self.items.values() {
+            let mine = matches!(&i.assignee, Some(crate::work::Assignee::Person(p)) if p == person);
+            if mine
+                && i.root != i.id
+                && self.features.contains_key(&i.root)
+                && !self.finished(i)
+                && !self.moot_rework(i)
+            {
+                out.insert(i.root.clone());
+            }
+        }
+        out
+    }
+
     /// The light of feature `id`, from recorded fields only. Gray (no spec
     /// published) is checked first, then red (a person must act), then amber
     /// (agents have work), so the most urgent reason shows.

@@ -107,6 +107,26 @@ pub(super) async fn get<B: Broker>(
     )
 }
 
+/// How many feature ids `mine` answers with at most.
+const MINE_CAP: usize = 200;
+
+/// The open features the caller owns, holds unfinished work under, or may decide.
+/// Any person of the team asks; the answer is only theirs, read from the token's
+/// person and the org log, never the body.
+pub(super) async fn mine<B: Broker>(call: Call<B>, headers: HeaderMap) -> Response {
+    let (person, role) = match role_of(&call, &headers) {
+        Ok(found) => found,
+        Err(res) => return *res,
+    };
+    let decider = (call.teams.org()).and_then(|o| o.org.decider_in(call.team.name(), &person));
+    reply(
+        (call.tracker())
+            .feature_mine(&person, role, decider.as_deref(), MINE_CAP)
+            .await
+            .map(|(features, truncated)| json!({ "features": features, "truncated": truncated })),
+    )
+}
+
 /// Runs `act` on `feature` for the caller. A commit or accept refused because
 /// the ruling set moved answers with the set as it is now, so the person can
 /// see what changed before committing again.

@@ -49,6 +49,8 @@ export interface FeatureRow {
   closed: boolean;
   rulings: number;
   light: FeatureLight;
+  /** The people assigned unfinished work under the feature. Rows from an older build have none. */
+  holders?: string[];
 }
 
 export interface Ruling {
@@ -179,6 +181,20 @@ export const lightGlyph = (l: LightName): string => GLYPH[l] ?? '?';
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+/** Every recorded reason a red light is red, in the fold's check order. */
+export function redReasons(f: FeatureLight): string[] {
+  return [
+    f.open_proposals.length ? plural(f.open_proposals.length, 'open proposal') : '',
+    f.reserved ? 'an accepted proposal waits for its decision' : '',
+    f.open_questions.length ? plural(f.open_questions.length, 'open question') : '',
+    f.uncovered.length ? `${plural(f.uncovered.length, 'decision')} not in the spec` : '',
+    f.stale?.length ? `${plural(f.stale.length, 'stale item')}` : '',
+    f.open_rework?.length ? `${plural(f.open_rework.length, 'rework item')} open` : '',
+    f.needs_you.length ? `${plural(f.needs_you.length, 'item')} waiting on a person` : '',
+    f.budget_spent ? 'budget spent' : '',
+  ].filter(Boolean);
+}
+
 /** The first reason the light is not green, in words, for a list row. The fold's check order, so the most urgent shows. */
 export function lightReason(f: FeatureLight): string {
   switch (f.light) {
@@ -190,17 +206,7 @@ export function lightReason(f: FeatureLight): string {
       return 'every condition holds';
     default:
   }
-  const reasons = [
-    f.open_proposals.length ? plural(f.open_proposals.length, 'open proposal') : '',
-    f.reserved ? 'an accepted proposal waits for its decision' : '',
-    f.open_questions.length ? plural(f.open_questions.length, 'open question') : '',
-    f.uncovered.length ? `${plural(f.uncovered.length, 'decision')} not in the spec` : '',
-    f.stale?.length ? `${plural(f.stale.length, 'stale item')}` : '',
-    f.open_rework?.length ? `${plural(f.open_rework.length, 'rework item')} open` : '',
-    f.needs_you.length ? `${plural(f.needs_you.length, 'item')} waiting on a person` : '',
-    f.budget_spent ? 'budget spent' : '',
-  ].filter(Boolean);
-  if (f.light === 'red') return reasons.join(', ');
+  if (f.light === 'red') return redReasons(f).join(', ');
   return f.work_items === 0 ? 'no work yet' : `${f.not_done.length} of ${f.items} items not done`;
 }
 
@@ -504,6 +510,16 @@ export function staleText(i: FeatureItem): string {
 const PATH = '/v1/work/features';
 
 export const featureGet = (feature: string): Request => ({ path: `${PATH}/get`, body: { feature } });
+
+/** The open features the caller owns, holds work under or may decide, as the tracker answers. */
+export const featureMine = (): Request => ({ path: `${PATH}/mine`, body: {} });
+
+/** The ids and whether the tracker cut the list short, or null for an answer this build does not read. */
+export function parseMine(body: unknown): { ids: string[]; truncated: boolean } | null {
+  const b = body as { features?: unknown; truncated?: unknown } | null;
+  if (!b || !Array.isArray(b.features) || !b.features.every((x) => typeof x === 'string')) return null;
+  return { ids: b.features as string[], truncated: b.truncated === true };
+}
 
 export function commitRequest(feature: string, a: { title: string; text: string; version: number; affects: string[]; fromProposal?: number | null }): Request {
   const body: Record<string, unknown> = { feature, title: a.title.trim(), text: a.text.trim(), expected_version: a.version };
