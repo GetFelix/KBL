@@ -759,9 +759,26 @@ let addressTimer: ReturnType<typeof setTimeout> | undefined;
 const writeAddress = () => {
   addressTimer = undefined;
   addressAt = performance.now();
-  const next = toAddress(location.search, store.get());
-  if (next !== location.search) history.replaceState(null, '', `${location.pathname}${next}${location.hash}`);
+  const s = store.get();
+  const next = toAddress(location.search, s);
+  const shape = pageShape(s);
+  // Switching a feature's tab or the graph's form is a step Back undoes; filters and the selection are not.
+  const step = shape !== '' && lastShape !== '' && shape !== lastShape && shape.split('|')[0] === lastShape.split('|')[0];
+  if (next !== location.search) history[step ? 'pushState' : 'replaceState'](null, '', `${location.pathname}${next}${location.hash}`);
+  lastShape = shape;
 };
+/** Which feature, tab and form the page shows, or empty when no feature is open. */
+const pageShape = (s: ViewState): string => (s.view === 'features' && s.feature ? `${s.feature}|${s.graph.tab}|${s.graph.mode}` : '');
+let lastShape = pageShape(initial);
+// Back and Forward between a feature's tabs restore the tab and the graph's form, filters and selection.
+addEventListener('popstate', () => {
+  const a = fromAddress(location.search);
+  const s = store.get();
+  if (!a.feature || a.feature !== s.feature) return;
+  const graph = a.graph ?? NO_GRAPH;
+  lastShape = `${a.feature}|${graph.tab}|${graph.mode}`;
+  store.dispatch({ type: 'graph', graph: { status: undefined, blocked: undefined, critical: undefined, node: undefined, ...graph } });
+});
 const paint = (s: ViewState) => {
   document.documentElement.dataset.theme = s.theme;
   document.documentElement.dataset.density = s.density;

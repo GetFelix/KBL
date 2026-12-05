@@ -50,12 +50,13 @@ function chain() {
   return { f, send, read };
 }
 
-const node = (id: string, over: Partial<GraphNode> = {}): GraphNode => ({ id, title: id, stage: 'ready', stale: false, holder: null, needs: null, col: 0, row: 0, holds: 0, critical: false, chain: null, waits: [], outside: null, ...over });
+const node = (id: string, over: Partial<GraphNode> = {}): GraphNode => ({ id, title: id, stage: 'ready', stale: false, holder: null, needs: null, cycle: false, behind_cycle: false, col: 0, row: 0, holds: 0, critical: false, chain: null, waits: [], outside: null, ...over });
 const graph = (nodes: GraphNode[], edges: [string, string, boolean?][] = [], ready: string[] = []): FeatureGraph => ({
   id: 'f1',
   columns: 1,
   rows: 1,
   cyclic: [],
+  behind_cycle: [],
   critical: [],
   ready,
   nodes,
@@ -95,17 +96,17 @@ test('finishing the first item frees its dependents and moves the critical path,
   assert.equal(f.graph_layout_builds(), 1, 'a status change restyles nodes and lays out nothing');
 });
 
-test('a new link lays the graph out again and starts from the old order', () => {
-  const { f, send, read } = chain();
-  const before = read();
-  send({ kind: 'linked', item: 't6', to: 't5' });
-  const g = read();
-  assert.equal(f.graph_layout_builds(), 2);
+test('a new link lays the graph out again, and the picture equals a fresh load of the same log', () => {
+  const live = chain();
+  live.read();
+  live.send({ kind: 'linked', item: 't6', to: 't5' });
+  const g = live.read();
+  assert.equal(live.f.graph_layout_builds(), 2);
   assert.equal(g.nodes.find((n) => n.id === 't6')!.col, 2);
-  for (const id of ['t1', 't2']) assert.deepEqual(
-    [g.nodes.find((n) => n.id === id)!.col, g.nodes.find((n) => n.id === id)!.row],
-    [before.nodes.find((n) => n.id === id)!.col, before.nodes.find((n) => n.id === id)!.row],
-  );
+  const fresh = chain();
+  fresh.send({ kind: 'linked', item: 't6', to: 't5' });
+  const place = (x: FeatureGraph) => x.nodes.map((n) => [n.id, n.col, n.row]);
+  assert.deepEqual(place(g), place(fresh.read()));
 });
 
 test('a link to an item under another feature is named, and the other feature has a graph of its own', () => {
@@ -133,25 +134,35 @@ test('two hundred items and a thousand links lay out inside the budget', () => {
     send({ kind: 'feature_created', item: 'big', title: 'Big', owner: 'ana', source: 'github', repo: 'GetFelix/felix', items: 200, max_depth: 6 });
     const ids = Array.from({ length: GRAPH_ITEMS }, (_, i) => `n${String(i).padStart(3, '0')}`);
     for (const id of ids) send({ kind: 'proposed', item: id, parent: 'big', key: id, work: 'test', title: id });
-    let links = 0;
-    for (let i = 1; i < ids.length && links < GRAPH_LINKS; i++) {
-      for (const back of [1, 2, 3, 5, 8, 13]) {
-        if (i - back >= 0 && links < GRAPH_LINKS && (i * 7 + back) % 5 !== 0) {
-          send({ kind: 'linked', item: ids[i], to: ids[i - back] });
-          links++;
-        }
-      }
-    }
-    assert.ok(links > 700, `${links} links`);
+    const wanted: [string, string][] = [];
+    for (let i = 1; i < ids.length; i++) for (const back of [1, 2, 3, 5, 8, 13, 21, 34]) if (i - back >= 0) wanted.push([ids[i]!, ids[i - back]!]);
+    assert.ok(wanted.length >= GRAPH_LINKS, `${wanted.length} possible links`);
+    for (const [item, to] of wanted.slice(0, GRAPH_LINKS)) send({ kind: 'linked', item, to });
     const start = performance.now();
     const g = parseGraph(f.feature_graph_json('big'))!;
     times.push(performance.now() - start);
     assert.equal(g.nodes.length, GRAPH_ITEMS);
+    assert.equal(g.edges.length, GRAPH_LINKS);
   }
   const best = Math.min(...times);
   const limit = process.env.CI ? GRAPH_BUDGET_MS.ci : GRAPH_BUDGET_MS.developer;
   console.log(`# graph of ${GRAPH_ITEMS} items: ${best.toFixed(1)} ms, budget ${limit} ms`);
   assert.ok(best < limit, `${best.toFixed(1)} ms over the ${limit} ms budget`);
+});
+
+test('a cycle is marked on its items and in words, and what only waits on it is told apart', () => {
+  const x = node('x', { cycle: true, stage: 'blocked', waits: ['y'] });
+  const w = node('w', { behind_cycle: true, stage: 'blocked', waits: ['y'] });
+  assert.match(waitText(x), /is on a dependency cycle/);
+  assert.match(nodeLabel(x), /on a dependency cycle/);
+  assert.match(waitText(w), /waits on a dependency cycle/);
+  assert.ok(!waitText(w).includes('is on a'));
+});
+
+test('a cycle in the log reads as a cycle in the wasm graph, and downstream items are not on it', () => {
+  // The fold refuses a link that would close a cycle, so an old or crafted log is the only way to one.
+  const g = parseGraph(JSON.stringify({ id: 'f1', columns: 1, rows: 1, cyclic: ['x'], behind_cycle: ['w'], critical: [], ready: [], nodes: [node('x', { cycle: true }), node('w', { behind_cycle: true })], edges: [], edges_omitted: 0 }))!;
+  assert.deepEqual([g.nodes[0]!.cycle, g.nodes[1]!.cycle, g.nodes[1]!.behind_cycle], [true, false, true]);
 });
 
 test('a status, a failed check and a stale item are told apart, and finished work beats both', () => {

@@ -188,12 +188,12 @@ export function graphView(on: GraphHandlers) {
       if (c.node) {
         const n = c.node;
         const st = statusOf(n);
-        l1.textContent = `${STATUS_WORDS[st].glyph} ${n.id} · ${STATUS_WORDS[st].label}${n.holds ? ` · holds ${n.holds}` : ''}`;
+        l1.textContent = `${STATUS_WORDS[st].glyph} ${n.id} · ${n.cycle ? 'cycle' : STATUS_WORDS[st].label}${n.holds ? ` · holds ${n.holds}` : ''}`;
         l2.textContent = clip(n.title, 30);
         tip.textContent = nodeLabel(n);
         ge.setAttribute('aria-label', nodeLabel(n));
         ge.setAttribute('aria-pressed', String(v.node === n.id));
-        ge.setAttribute('class', ['gnode', `s-${st}`, n.critical ? 'critical' : '', n.holds ? 'holder' : '', v.node === n.id ? 'selected' : '', chain.has(n.id) ? 'in-chain' : '', dim && !chain.has(n.id) ? 'dim' : ''].filter(Boolean).join(' '));
+        ge.setAttribute('class', ['gnode', `s-${st}`, n.critical ? 'critical' : '', n.holds ? 'holder' : '', n.cycle ? 'cycle' : '', n.behind_cycle ? 'behind-cycle' : '', v.node === n.id ? 'selected' : '', chain.has(n.id) ? 'in-chain' : '', dim && !chain.has(n.id) ? 'dim' : ''].filter(Boolean).join(' '));
       } else {
         l1.textContent = `✓ ${plural(c.folded.length, 'finished item')}`;
         l2.textContent = 'Press Enter to show';
@@ -256,7 +256,8 @@ export function graphView(on: GraphHandlers) {
             h('span', { dir: 'auto' }, ` ${n.title}`),
             n.holder && grp.key !== 'ready' ? h('span', { class: 'muted small' }, ` · held by ${n.holder}`) : null,
             why ? h('span', { class: 'muted small' }, ` · ${why}`) : null,
-            n.stale ? h('span', { class: 'stale-label' }, ' · stale') : null);
+            n.stale ? h('span', { class: 'stale-label' }, ' · stale') : null,
+            n.cycle ? h('span', { class: 'stale-label' }, ' · on a cycle') : null);
         })))));
   }
 
@@ -287,7 +288,7 @@ export function graphView(on: GraphHandlers) {
     const open = g.nodes.filter((n) => !['done', 'closed'].includes(n.stage ?? '')).length;
     const crit = g.critical.length;
     const f = filterText(v);
-    summary.textContent = `${plural(g.nodes.length, 'item')}, ${open} not finished, ${g.ready.length} ready${crit ? `, critical path ${crit} long: ${g.critical.join(' then ')}` : ', nothing waits on anything open'}${f ? `. Showing ${keep.length} (${f})` : ''}${g.cyclic.length ? `. A cycle through ${g.cyclic.join(', ')} is left out of the layout` : ''}.`;
+    summary.textContent = `${plural(g.nodes.length, 'item')}, ${open} not finished, ${g.ready.length} ready${crit ? `, critical path ${crit} long: ${g.critical.join(' then ')}` : ', nothing waits on anything open'}${f ? `. Showing ${keep.length} (${f})` : ''}${g.cyclic.length ? `. ${plural(g.cyclic.length, 'item')} on a dependency cycle (${g.cyclic.join(', ')}) sit in the first column` : ''}${g.behind_cycle.length ? `, and ${g.behind_cycle.join(', ')} only wait${g.behind_cycle.length === 1 ? 's' : ''} on it` : ''}.`;
     fill(legend, 'An arrow runs from what must finish first to what waits for it. A heavy outline marks the critical path. A box that says "holds N" keeps N open items from starting. A dashed arrow is a link already satisfied. Focus an item to highlight what must finish before it.');
 
     scroll.hidden = v.mode !== 'graph';

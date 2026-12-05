@@ -13,6 +13,10 @@ export interface GraphNode {
   stale: boolean;
   holder: string | null;
   needs: string | null;
+  /** On a dependency cycle, which the layout leaves out. */
+  cycle: boolean;
+  /** Only waits, directly or not, on a cycle. */
+  behind_cycle: boolean;
   col: number;
   row: number;
   /** Open items it holds back, directly or through others. */
@@ -42,6 +46,7 @@ export interface FeatureGraph {
   columns: number;
   rows: number;
   cyclic: string[];
+  behind_cycle: string[];
   critical: string[];
   ready: string[];
   nodes: GraphNode[];
@@ -106,6 +111,8 @@ export const finished = (s: GraphStatus): boolean => s === 'done' || s === 'clos
 export function waitText(n: GraphNode): string {
   const parts: string[] = [];
   if (n.waits.length) parts.push(`waits for ${n.waits.join(', ')} (depends on)`);
+  if (n.cycle) parts.push('is on a dependency cycle');
+  else if (n.behind_cycle) parts.push('waits on a dependency cycle');
   if (n.outside?.length) parts.push(`${n.waits.length ? 'and ' : 'waits for '}${n.outside.join(', ')}, under another feature`);
   return parts.join(' ');
 }

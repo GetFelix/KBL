@@ -24,7 +24,6 @@ fn a_column_is_the_longest_chain_behind_the_item() {
     let l = layout(
         &ids(&["a", "b", "c", "d"]),
         &pairs(&[("a", "b"), ("b", "c"), ("c", "d"), ("a", "d")]),
-        None,
     );
     let col = |s: &str| l.cells[&id(s)].col;
     assert_eq!([col("a"), col("b"), col("c"), col("d")], [0, 1, 2, 3]);
@@ -38,7 +37,6 @@ fn the_longest_chain_wins_whichever_prerequisite_is_visited_last() {
     let l = layout(
         &ids(&["a", "b", "c", "e", "z"]),
         &pairs(&[("a", "z"), ("b", "c"), ("c", "e"), ("e", "z")]),
-        None,
     );
     assert_eq!(l.cells[&id("z")].col, 3);
 }
@@ -48,11 +46,21 @@ fn a_cycle_is_set_aside_and_the_rest_still_lays_out() {
     let l = layout(
         &ids(&["a", "b", "x", "y"]),
         &pairs(&[("a", "b"), ("x", "y"), ("y", "x")]),
-        None,
     );
     assert_eq!(l.cyclic, ids(&["x", "y"]));
+    assert!(l.behind_cycle.is_empty());
     assert_eq!(l.cells[&id("b")].col, 1);
     assert_eq!(l.cells.len(), 4);
+}
+
+#[test]
+fn what_only_waits_on_a_cycle_is_not_on_it() {
+    let l = layout(
+        &ids(&["x", "y", "w", "ok"]),
+        &pairs(&[("x", "y"), ("y", "x"), ("y", "w")]),
+    );
+    assert_eq!(l.cyclic, ids(&["x", "y"]));
+    assert_eq!(l.behind_cycle, ids(&["w"]));
 }
 
 #[test]
@@ -60,7 +68,6 @@ fn rows_in_a_column_are_distinct_and_edges_to_strangers_are_ignored() {
     let l = layout(
         &ids(&["a", "b", "c"]),
         &pairs(&[("a", "b"), ("a", "c"), ("ghost", "a")]),
-        None,
     );
     assert_eq!(l.cells[&id("a")].col, 0);
     let rows: BTreeSet<u32> = ["b", "c"].iter().map(|s| l.cells[&id(s)].row).collect();
@@ -73,33 +80,34 @@ fn ordering_removes_a_crossing_the_id_order_would_draw() {
     let l = layout(
         &ids(&["a", "b", "m", "n"]),
         &pairs(&[("a", "n"), ("b", "m")]),
-        None,
     );
     let row = |s: &str| l.cells[&id(s)].row;
     assert_eq!(row("a") < row("b"), row("n") < row("m"));
 }
 
 #[test]
-fn the_previous_order_is_kept_when_nothing_pulls_against_it() {
-    let nodes = ids(&["a", "b", "c"]);
-    let first = layout(&nodes, &[], None);
-    let mut moved = first.clone();
-    moved.cells.get_mut(&id("a")).unwrap().row = 2;
-    moved.cells.get_mut(&id("c")).unwrap().row = 0;
-    let again = layout(&nodes, &[], Some(&moved));
-    assert_eq!(again.cells[&id("c")].row, 0);
-    assert_eq!(again.cells[&id("a")].row, 2);
+fn the_same_input_draws_the_same_picture_whatever_came_before() {
+    let nodes = ids(&["a", "b", "c", "d"]);
+    let edges = pairs(&[("a", "c"), ("b", "c"), ("b", "d")]);
+    let fresh = layout(&nodes, &edges);
+    // Growing the graph one link at a time and arriving at the same input gives the same cells.
+    let mut grown = layout(&nodes, &[]);
+    for k in 1..=edges.len() {
+        grown = layout(&nodes, &edges[..k]);
+    }
+    assert_eq!(grown, fresh);
+    assert_eq!(layout(&nodes, &edges), fresh);
 }
 
 #[test]
 fn layout_is_deterministic_whatever_the_input_order() {
     let edges = pairs(&[("a", "c"), ("b", "c"), ("c", "d"), ("b", "e")]);
-    let one = layout(&ids(&["a", "b", "c", "d", "e"]), &edges, None);
+    let one = layout(&ids(&["a", "b", "c", "d", "e"]), &edges);
     let mut rev_nodes = ids(&["a", "b", "c", "d", "e"]);
     rev_nodes.reverse();
     let mut rev_edges = edges.clone();
     rev_edges.reverse();
-    assert_eq!(layout(&rev_nodes, &rev_edges, None), one);
+    assert_eq!(layout(&rev_nodes, &rev_edges), one);
 }
 
 #[test]
@@ -176,7 +184,7 @@ fn two_hundred_items_lay_out_inside_the_budget() {
         }
     }
     let start = std::time::Instant::now();
-    let l = layout(&nodes, &edges, None);
+    let l = layout(&nodes, &edges);
     assert_eq!(l.cells.len(), 200);
     // Debug builds are far slower than the wasm release the budget names.
     assert!(start.elapsed().as_millis() < 1500, "{:?}", start.elapsed());

@@ -766,3 +766,6 @@ textarea.field { padding: var(--space-2); min-height: 4rem; resize: vertical; }
 .graph-row.s-blocked .graph-status, .graph-row.s-failed .graph-status { color: var(--danger); }
 .graph-row.s-ready .graph-status { color: var(--ok); }
 @media (forced-colors: active) { .gnode .gbox { stroke: CanvasText; fill: Canvas; } .graph-canvas .edge { stroke: CanvasText; } .graph-canvas .arrowhead { fill: CanvasText; } }
+.gnode.cycle .gbox { stroke: var(--danger); stroke-dasharray: 8 3; stroke-width: 3; }
+.gnode.cycle .gline1 { fill: var(--danger); }
+.gnode.behind-cycle .gbox { stroke-dasharray: 3 3; }

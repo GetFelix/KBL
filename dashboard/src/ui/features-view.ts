@@ -394,14 +394,17 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
   let tabsKey = '';
   /** The feature's tabs as links, so each has an address of its own; a plain click switches in place. */
   function renderTabs(s: ViewState, f: FeaturePage) {
-    const key = `${f.id}|${s.graph.tab}|${f.items.length}`;
+    const key = `${f.id}|${f.items.length}|${JSON.stringify(s.graph)}`;
     if (key === tabsKey) return;
     tabsKey = key;
+    // Each link carries the whole current state, so a copied or opened link shows the same filters and selection.
     const tab = (which: GraphView['tab'], label: string, extra = '') =>
-      go(toAddress(location.search, { view: 'features', feature: f.id, open: null, query: '', filters: {}, layout: 'list', graph: which === 'graph' ? { tab: 'graph', mode: s.graph.mode, ...(s.graph.status ? { status: s.graph.status } : {}) } : NO_GRAPH }) || '?',
+      go(toAddress(location.search, { view: 'features', feature: f.id, open: null, query: '', filters: {}, layout: 'list', graph: which === 'graph' ? { ...s.graph, tab: 'graph' } : NO_GRAPH }) || '?',
         () => { on.setGraph({ tab: which }); if (which === 'graph') queueMicrotask(() => graph.focus()); },
         { class: 'feature-tab', 'data-focus': `tab:${which}`, ...(s.graph.tab === which ? { 'aria-current': 'page' } : {}) }, label, extra);
+    const had = tabs.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
     fill(tabs, tab('overview', 'Overview'), tab('graph', 'Dependency graph', f.items.length ? ` (${f.items.length})` : ''));
+    if (had) byFocus(tabs, had)?.focus({ preventScroll: true });
   }
 
   const itemHref = (f: FeaturePage, item: string) => toAddress(location.search, { view: 'features', feature: f.id, open: item, query: '', filters: {}, layout: 'list' }) || '?';

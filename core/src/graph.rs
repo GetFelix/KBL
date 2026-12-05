@@ -30,12 +30,15 @@ pub struct Layout {
     pub rows: u32,
     /// Nodes on a cycle. They sit in column 0 and take no part in ordering.
     pub cyclic: Vec<ItemId>,
+    /// Nodes that only wait, directly or not, on a cycle. They are placed like the cycle's.
+    pub behind_cycle: Vec<ItemId>,
 }
 
 /// Places `nodes` in columns and rows. `edges` are `(prerequisite, dependent)`
-/// and any naming a node outside `nodes` is ignored. `previous` seeds the order
-/// inside each column, so a small change does not move the rest.
-pub fn layout(nodes: &[ItemId], edges: &[(ItemId, ItemId)], previous: Option<&Layout>) -> Layout {
+/// and any naming a node outside `nodes` is ignored. The result depends only on
+/// the nodes and edges, never on an earlier layout, so a live log and a fresh
+/// load draw the same picture.
+pub fn layout(nodes: &[ItemId], edges: &[(ItemId, ItemId)]) -> Layout {
     let ids: Vec<&ItemId> = nodes.iter().collect::<BTreeSet<_>>().into_iter().collect();
     let index: BTreeMap<&ItemId, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
     let n = ids.len();
@@ -60,14 +63,6 @@ pub fn layout(nodes: &[ItemId], edges: &[(ItemId, ItemId)], previous: Option<&La
     let mut by_col: Vec<Vec<usize>> = vec![Vec::new(); columns_n];
     for (v, &c) in col.iter().enumerate() {
         by_col[if in_order.contains(&v) { c } else { 0 }].push(v);
-    }
-    let seed = |v: usize| {
-        previous
-            .and_then(|p| p.cells.get(ids[v]))
-            .map_or(u32::MAX, |c| c.row)
-    };
-    for list in &mut by_col {
-        list.sort_by_key(|&v| (seed(v), v));
     }
 
     let mut pos: Vec<usize> = vec![0; n];
@@ -120,15 +115,33 @@ pub fn layout(nodes: &[ItemId], edges: &[(ItemId, ItemId)], previous: Option<&La
             );
         }
     }
-    let cyclic = (0..n)
-        .filter(|v| !in_order.contains(v))
-        .map(|v| ids[v].clone())
-        .collect();
+    // Of the nodes Kahn left, those that reach themselves are on a cycle.
+    let reaches_self = |v: usize| {
+        let mut seen = vec![false; n];
+        let mut stack = vec![v];
+        while let Some(x) = stack.pop() {
+            for &y in &succs[x] {
+                if y == v {
+                    return true;
+                }
+                if !seen[y] {
+                    seen[y] = true;
+                    stack.push(y);
+                }
+            }
+        }
+        false
+    };
+    let left: Vec<usize> = (0..n).filter(|v| !in_order.contains(v)).collect();
+    let (cyclic, behind_cycle): (Vec<usize>, Vec<usize>) =
+        left.into_iter().partition(|&v| reaches_self(v));
+    let named = |list: Vec<usize>| list.into_iter().map(|v| ids[v].clone()).collect();
     Layout {
         columns: if n == 0 { 0 } else { by_col.len() as u32 },
         rows: by_col.iter().map(Vec::len).max().unwrap_or(0) as u32,
         cells,
-        cyclic,
+        cyclic: named(cyclic),
+        behind_cycle: named(behind_cycle),
     }
 }
 

@@ -388,13 +388,15 @@ impl Folder {
                 .iter()
                 .map(|e| (e.prerequisite.clone(), e.dependent.clone()))
                 .collect();
-            let kept = layouts.get(&id);
-            if let Some(k) = kept.filter(|k| k.nodes == g.nodes && k.links == links) {
+            if let Some(k) = layouts
+                .get(&id)
+                .filter(|k| k.nodes == g.nodes && k.links == links)
+            {
                 return k.layout.clone();
             }
             self.graph_layout_builds
                 .set(self.graph_layout_builds.get() + 1);
-            let layout = graph::layout(&g.nodes, &links, kept.map(|k| &k.layout));
+            let layout = graph::layout(&g.nodes, &links);
             layouts.insert(
                 id.clone(),
                 GraphLayout {

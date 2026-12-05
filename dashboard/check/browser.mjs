@@ -1653,6 +1653,16 @@ try {
       await page.eval(`(() => { const s = document.querySelector('.graph-bar select'); s.value = 'ready'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
       await page.waitFor(`document.querySelectorAll('.graph-row').length === 2 && location.search.includes('status=ready')`);
       check(await page.eval(`[...document.querySelectorAll('.graph-row')].every((r) => r.classList.contains('s-ready'))`), `${tag}: the status filter keeps what matches and is in the address`);
+      // The tab link carries the whole state, and Back undoes a tab switch.
+      check(await page.eval(`document.querySelector('[data-focus="tab:graph"]').getAttribute('href').includes('status=ready') && document.querySelector('[data-focus="tab:graph"]').getAttribute('href').includes('gview=list')`), `${tag}: the Dependency graph link keeps the filters and the list form`);
+      await page.eval(`document.querySelector('[data-focus="tab:overview"]').click(); true`);
+      await page.waitFor(`!location.search.includes('tab=graph') && !document.querySelector('.feature-overview').hidden`);
+      await page.eval(`document.querySelector('[data-focus="tab:graph"]').click(); true`);
+      await page.waitFor(`location.search.includes('tab=graph') && !document.querySelector('.graph').hidden`);
+      await new Promise((ok) => setTimeout(ok, 400));
+      await page.eval(`history.back(); true`);
+      await page.waitFor(`!location.search.includes('tab=graph') && !document.querySelector('.feature-overview').hidden && document.querySelector('.graph').hidden`);
+      check(await page.eval(`document.querySelector('.feature-tab[aria-current=page]').textContent === 'Overview'`), `${tag}: Back from the graph tab returns to the overview`);
     }
   }
 
