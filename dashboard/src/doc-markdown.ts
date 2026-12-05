@@ -122,7 +122,7 @@ function inline(src: string, b: Budget, depth: number): Inline[] {
           const label = src.slice(open + 1, close);
           const href = safeHref(target.replace(/^<(.*)>$/, '$1'));
           if (image) push({ t: 'image', alt: visible(label), href });
-          else if (href) push({ t: 'link', href, c: noLinks(inline(label, b, depth + 1)) });
+          else if (href) push({ t: 'link', href, c: inline(label, b, depth + 1) });
           else {
             flush();
             out.push(...inline(label, b, depth + 1));
@@ -249,9 +249,4 @@ export function parseMarkdown(text: string): Parsed {
   const b: Budget = { n: 0, truncated: false };
   const lines = withoutFrontMatter(text.replace(/\r\n?/g, '\n').split('\n'));
   return { blocks: blocks(lines, b, 0), truncated: b.truncated };
-}
-
-/** A link inside a link label would nest anchors, so the inner one keeps only its text. */
-function noLinks(nodes: Inline[]): Inline[] {
-  return nodes.flatMap((n): Inline[] => (n.t === 'link' ? noLinks(n.c) : n.t === 'em' || n.t === 'strong' ? [{ ...n, c: noLinks(n.c) }] : [n]));
 }

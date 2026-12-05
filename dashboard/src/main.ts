@@ -40,6 +40,7 @@ import { sourcesView } from './ui/sources-view.ts';
 import { parsePlaces, type Place, type Stalled } from './sources.ts';
 import { viewDialog } from './ui/view-dialog.ts';
 import { assignDialog, blockDialog, confirmDialog, needsDialog, redoDialog, signInDialog, type ConfirmKind } from './ui/write-dialogs.ts';
+import { clearDrafts } from './doc-editor.ts';
 import { forgetGateway, forgetPerson, loadGateway, loadPerson, saveGateway, savePerson } from './session.ts';
 import { plain } from './plain-text.ts';
 import { Tracker } from './tracker.ts';
@@ -263,6 +264,8 @@ const signInSso = async (s: Signed) => {
 // which drops the gateway connection made with it.
 const signOut = () => ui.features.confirmLeave(doSignOut);
 const doSignOut = () => {
+  // Only an explicit sign-out drops drafts; a 401 or an expired session keeps them for the same person.
+  clearDrafts(sessionStorage);
   tracker = null;
   trackerTeam = null;
   orgAdmin = false;
