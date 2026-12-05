@@ -359,7 +359,7 @@ export function flowText(f: CumulativeFlow | null): string {
 }
 
 /** The step sizes a duration axis may use, in ms: whole seconds, minutes, hours and days. */
-const DURATION_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400, 172_800, 604_800, 1_209_600, 2_592_000].map((s) => s * 1000);
+const DURATION_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400, 172_800, 604_800, 1_209_600, 2_592_000, 7_776_000, 15_552_000, 31_536_000, 63_072_000, 157_680_000, 315_360_000, 630_720_000, 1_576_800_000].map((s) => s * 1000);
 
 /** Round tick values from 0 up to the first one at or above `max`, at most `limit` steps. */
 function niceTicks(max: number, steps: readonly number[], limit: number): number[] {
@@ -379,10 +379,10 @@ export const durationTicks = (maxMs: number, limit = 4): number[] => niceTicks(m
 /** Ticks for a count axis: 0, 5, 10 and so on. */
 export const countTicks = (max: number, limit = 4): number[] => niceTicks(max, [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000], limit);
 
-/** A tick's label in its own whole unit: 30s, 5m, 2h, 7d. */
+/** A tick's label in its own whole unit: 30s, 5m, 2h, 7d, 90d, 3y (a year is 365 days). */
 export function tickLabel(ms: number): string {
   if (ms === 0) return '0';
-  for (const [unit, size] of [['d', 86_400_000], ['h', 3_600_000], ['m', 60_000]] as const) if (ms % size === 0) return `${ms / size}${unit}`;
+  for (const [unit, size] of [['y', 31_536_000_000], ['d', 86_400_000], ['h', 3_600_000], ['m', 60_000]] as const) if (ms % size === 0) return `${ms / size}${unit}`;
   return `${Math.round(ms / 1000)}s`;
 }
 

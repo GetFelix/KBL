@@ -358,6 +358,12 @@ try {
         return { want, bad: have.filter((f) => f !== want).length, n: have.length, scale };
       })()`);
       check(sizes.n > 0 && sizes.bad === 0, `${theme} ${width}px: all ${sizes.n} chart labels are ${sizes.want}, the page's label size`);
+      const ticks = await page.eval(`(() => {
+        const r = [...document.querySelectorAll('.age-chart .age-tick')].map((t) => t.getBoundingClientRect());
+        const overlap = r.some((a, i) => r.some((b, j) => j > i && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom));
+        return { n: r.length, overlap };
+      })()`);
+      check(ticks.n <= 8 && !ticks.overlap, `${theme} ${width}px: the aging axis has ${ticks.n} tick labels and none overlap`);
       check(sizes.scale, `${theme} ${width}px: charts draw at their real pixel size, not scaled`);
       check(await page.eval(`document.querySelector('.home').getBoundingClientRect().width <= 1600`), `${theme} ${width}px: Home content is capped at 1600px`);
       if (width !== 1920) await shoot(`home-wide-${width}-${theme}`, true);

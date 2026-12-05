@@ -21,6 +21,18 @@ test('duration ticks are round values in one whole unit, never 36s', () => {
   }
 });
 
+test('any range from seconds to years gets three to six ascending round ticks', () => {
+  const Y = 365 * D;
+  for (const max of [45 * S, 50 * M, 20 * H, 9 * D, 1116 * D, 5 * Y]) {
+    const t = durationTicks(max);
+    assert.ok(t.length >= 3 && t.length <= 6, `${max}: ${t.length} ticks (${t.map(tickLabel)})`);
+    assert.ok(t.every((v, i) => i === 0 || v > t[i - 1]!), `${max}: ascending`);
+    assert.match(t.map(tickLabel).join(' '), /^0( \d+[smhdy])+$/);
+  }
+  assert.deepEqual(durationTicks(1116 * D).map(tickLabel), ['0', '1y', '2y', '3y', '4y']);
+  assert.deepEqual(durationTicks(60 * D).map(tickLabel), ['0', '30d', '60d']);
+});
+
 test('tick labels pick the largest whole unit', () => {
   assert.deepEqual([0, 30 * S, 5 * M, 2 * H, 36 * H, 7 * D].map(tickLabel), ['0', '30s', '5m', '2h', '36h', '7d']);
 });
