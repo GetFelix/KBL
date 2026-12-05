@@ -790,6 +790,9 @@
  "tracker/src/tracker/features.rs#Tracker::rulings_read": [
   "let seen = WorkRecord::RulingsSeen {"
  ],
+ "tracker/src/tracker/features.rs#count_act": [
+  "\"team\" => team.to_string(),"
+ ],
  "tracker/src/tracker/features.rs#raise_budget": [
   "if items < total || max_depth < depth {",
   "return Err(refused(\"over_ceiling\"));"
@@ -803,7 +806,7 @@
  "tracker/src/tracker/ingest.rs#allowed": [
   "fn allowed(record: &WorkRecord) -> bool {"
  ],
- "tracker/src/tracker/ingest.rs#ingest_record_checked": [
+ "tracker/src/tracker/ingest.rs#ingest_record_inner": [
   ".any(|id| closed.contains(&id.to_ascii_lowercase()))",
   "&& text.len() > INLINE_LIMIT",
   "if !targets(&record).into_iter().all(reaches) {",
@@ -1059,7 +1062,7 @@
   "if role >= Role::Admin || feature.owner == *person {",
   "decider.is_some_and(covers)"
  ],
- "tracker/src/tracker/features.rs#Tracker::feature_act": [
+ "tracker/src/tracker/features.rs#Tracker::feature_act_inner": [
   "allowed(&act, role, &person, f, target, decider.as_deref())?;",
   "records.iter_mut().for_each(redact_record);"
  ],

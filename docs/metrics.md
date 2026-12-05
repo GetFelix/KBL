@@ -29,7 +29,9 @@ port, or leave the endpoint off and read the tracker's view of the same agents.
 ## What a scrape can show
 
 Labels are route templates, tool names, the source adapter's name, team names
-and fixed result words. A scrape never carries item ids, titles, comment or
+and fixed result words. The feature series use only the team and a fixed act,
+outcome or light, never a feature, ruling, proposal or person, so nothing ranks
+people. A scrape never carries item ids, titles, comment or
 issue text, agent or person names, repo names, upstream ids or tokens. A
 request's route label is the template (`/v1/work/items/{item}`), not the path
 it was called with. The `team` label is the team's name as configured on the
@@ -72,6 +74,9 @@ Latency histograms use buckets from 5 ms to 60 s.
 | `kbl_tracker_fold_rebuilds_total` | counter | `team` | Rebuilds of the fold from the log |
 | `kbl_tracker_fold_rebuild_seconds` | histogram | `team` | Time to read the log and fold it |
 | `kbl_tracker_tip_read_failures_total` | counter | `team` | Reads of the stream tip that failed, so the gauges above went stale |
+| `kbl_tracker_features` | gauge | `team`, `light` | Features by light (`green`, `amber`, `red`, `gray`, `closed`), set every few seconds with the fold gauges. A light with none reads 0 |
+| `kbl_tracker_feature_acts_total` | counter | `team`, `act`, `outcome` | Writes to a feature space. `act` is `create`, `owner`, `link_spec`, `publish`, `thread`, `resolve`, `commit`, `supersede`, `stale`, `budget`, `propose`, `agent_propose`, `accept`, `reject`, `close`, `retry_writeback` or `reopen`. `outcome` is `ok`, `refused` (the fold or the tracker said no, such as a moved ruling set, a closed feature, a budget over the ceiling or a proposal cap), `forbidden` (the caller's role or grant), `invalid` or `error`. Rulings are the `ok` of `commit`, `supersede` and `accept`; open proposals are `propose` and `agent_propose` less `accept` and `reject` |
+| `kbl_tracker_feature_upstream_total` | counter | `team`, `outcome` | Upstream proposals ingest sent: `relayed` (written) or `refused` (not from ingest, the wrong source or repo, a closed feature or repo, or a bad field) |
 
 The offsets are Felix offsets. The tip can pass the applied offset by more
 than one when Felix skips offsets that hold no record, so read

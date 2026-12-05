@@ -26,7 +26,7 @@ use kbl_core::work::{
     ReadyRecord, RefusalReason, ReleaseWhy, TIERS, Usage, WORK_EVENTS, WorkKind, WorkLogged,
     WorkRecord, read, ready_stream, valid_review_tier,
 };
-use kbl_core::work_fold::{Reject, Stage, State};
+use kbl_core::work_fold::{Light, Reject, Stage, State};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -1513,6 +1513,31 @@ impl<B: Broker> Tracker<B> {
         }
     }
 
+    /// Sets the count of features per light for the team. Every light is set,
+    /// so one with none reads zero, not stale.
+    async fn sample_features(&self, team: &str) {
+        let mut counts = [0usize; 5];
+        {
+            let core = self.0.core.lock().await;
+            for id in core.state.features.keys() {
+                if let Some(l) = core.state.feature_light(id) {
+                    counts[match l.light {
+                        Light::Green => 0,
+                        Light::Amber => 1,
+                        Light::Red => 2,
+                        Light::Gray => 3,
+                        Light::Closed => 4,
+                    }] += 1;
+                }
+            }
+        }
+        let names = ["green", "amber", "red", "gray", "closed"];
+        for (n, c) in names.into_iter().zip(counts) {
+            metrics::gauge!("kbl_tracker_features", "team" => team.to_string(), "light" => n)
+                .set(c as f64);
+        }
+    }
+
     /// Sets the fold gauges: the offset the fold has reached, the stream's
     /// committed tip, and the records between them. The tip is read from
     /// Felix, so a record another writer appended shows as lag until a rebuild.
@@ -1527,6 +1552,7 @@ impl<B: Broker> Tracker<B> {
             .await
         {
             Ok((unfolded, tip)) => {
+                self.sample_features(&team).await;
                 if let Some(at) = applied {
                     metrics::gauge!("kbl_tracker_fold_applied_offset", "team" => team.clone())
                         .set(at as f64);

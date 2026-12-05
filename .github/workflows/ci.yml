@@ -215,6 +215,11 @@ jobs:
         run: |
           cargo build --locked -p kbl-ingest
           node dev/check-tracker-fix-check.mjs
+      # After the checks that raise the log's format below 30.
+      - name: Race two deciders, forge an upstream proposal and close a feature
+        run: |
+          cargo build --locked -p kbl-tool -p kbl-tracker
+          node dev/check-features.mjs
       # On a stack of its own with 20 s tokens, then the stack is recreated as it was.
       - name: Outlive the first Felix token, holding a claim
         run: |
