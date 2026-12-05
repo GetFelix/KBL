@@ -97,7 +97,7 @@ export interface CreateArgs {
 
 /** The New feature dialog. `done` gets the new feature's id so the page can open it. */
 export function createDialog(send: Send, done: (id: string | null, said: string) => void) {
-  const s = shell('New feature', 'feature-form-dialog', 'feature-new-title');
+  const s = shell('New feature', 'feature-form-dialog feature-create-dialog', 'feature-new-title');
   return {
     el: s.dialog.el,
     isOpen: s.dialog.isOpen,
@@ -166,7 +166,7 @@ export type EditKind = 'link-spec' | 'owner' | 'budget';
 
 /** The three small forms on a feature page, each one FeatureAct. `done` says what happened. */
 export function editDialog(send: Send, done: (said: string) => void) {
-  const s = shell('Change the feature', 'feature-form-dialog', 'feature-edit-title');
+  const s = shell('Change the feature', 'feature-form-dialog feature-edit-dialog', 'feature-edit-title');
   return {
     el: s.dialog.el,
     isOpen: s.dialog.isOpen,
