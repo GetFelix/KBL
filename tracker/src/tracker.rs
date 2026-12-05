@@ -1513,22 +1513,20 @@ impl<B: Broker> Tracker<B> {
         }
     }
 
-    /// Sets the count of features per light for the team. Every light is set,
-    /// so one with none reads zero, not stale.
+    /// Sets the count of features per light for the team, from one pass over
+    /// the items. Every light is set, so one with none reads zero, not stale.
     async fn sample_features(&self, team: &str) {
         let mut counts = [0usize; 5];
         {
             let core = self.0.core.lock().await;
-            for id in core.state.features.keys() {
-                if let Some(l) = core.state.feature_light(id) {
-                    counts[match l.light {
-                        Light::Green => 0,
-                        Light::Amber => 1,
-                        Light::Red => 2,
-                        Light::Gray => 3,
-                        Light::Closed => 4,
-                    }] += 1;
-                }
+            for l in core.state.feature_lights().values() {
+                counts[match l.light {
+                    Light::Green => 0,
+                    Light::Amber => 1,
+                    Light::Red => 2,
+                    Light::Gray => 3,
+                    Light::Closed => 4,
+                }] += 1;
             }
         }
         let names = ["green", "amber", "red", "gray", "closed"];
@@ -1547,12 +1545,13 @@ impl<B: Broker> Tracker<B> {
             (core.state.at, core.tail)
         };
         let team = self.0.settings.team.clone();
+        // From the local fold, so a failed tip read below leaves it current.
+        self.sample_features(&team).await;
         match self
             .io(None, self.0.broker.read_to_tip(WORK_EVENTS, tail))
             .await
         {
             Ok((unfolded, tip)) => {
-                self.sample_features(&team).await;
                 if let Some(at) = applied {
                     metrics::gauge!("kbl_tracker_fold_applied_offset", "team" => team.clone())
                         .set(at as f64);

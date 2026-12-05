@@ -115,7 +115,7 @@ try {
     ],
     ["no source at all on ingest's token", viaIngest(proposed(feature, null)), "not_allowed"],
     ["a person writing an upstream source through the record route", viaRecords("tok-gab", proposed(feature, upstream("1005"))), "org_admin_only"],
-    ["an agent writing an upstream source", viaRecords("tok-w1", proposed(feature, upstream("1006"))), null],
+    ["an agent writing an upstream source", viaRecords("tok-w1", proposed(feature, upstream("1006"))), "org_admin_only"],
     [
       "an item id the fold derives",
       viaRecords("tok-gab", { kind: "proposed", item: "fx-forged", key: "forged", work: "fix", title: "x" }),

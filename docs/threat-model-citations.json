@@ -226,7 +226,7 @@
  "core/src/work_fold/feature.rs#State::feature_stage": [
   "} else if self.needs_you(id).is_some() {"
  ],
- "core/src/work_fold/feature.rs#State::feature_light": [
+ "core/src/work_fold/feature.rs#State::light_of": [
   ".filter(|e| e.kind == ThreadKind::Question && e.resolved.is_none())",
   "|| reserved.is_some()"
  ],
