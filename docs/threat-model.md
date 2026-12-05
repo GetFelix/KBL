@@ -808,6 +808,10 @@ each token and never a token. A format above the build's stops the reader.
 
 The records of [feature spaces](design/feature-spaces.md#threats) and their fold are built, with a row each under [Records on work.events](#records-on-workevents), and so are the person routes, under [Person routes](#person-routes). The `decider` grant, spec publishing, the agent tools, agent and upstream proposals, the spec copy, stale work, the write-back and `/decide` from an upstream account are built too. Until the grant, only an org admin commits, or a token-file person without an org log. Their threats, including who can commit or supersede, forged upstream proposals and edited source comments, are analysed there, and each gets its row in this page with the pull request that builds it.
 
+## Planned: spec editor
+
+The [spec editor design](design/spec-editor.md#threats) analyses saving a doc as a pull request as the signed-in person, reading docs and call-graph files, derived dependencies and rendering untrusted Markdown and Mermaid. Each route, tool and record gets its row here with the pull request that builds it.
+
 ## Gaps
 
 | Issue | Gap |

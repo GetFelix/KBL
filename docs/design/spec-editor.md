@@ -1,0 +1,657 @@
+# Spec editor
+
+Design for the Spec editor milestone (0.5.0), which merges four issues: the editor and modeler views
+([#557](https://github.com/GetFelix/KBL/issues/557)), artifacts and derived dependencies
+([#562](https://github.com/GetFelix/KBL/issues/562)), the dependency graph
+([#563](https://github.com/GetFelix/KBL/issues/563)) and the analysis agent with flows and a call graph
+([#564](https://github.com/GetFelix/KBL/issues/564)). Status: proposed, nothing here is built. It builds on
+[feature spaces](feature-spaces.md), which v0.4.0 ships first.
+
+A feature's spec, API files and data models live in the repo, and today a person edits them in an editor and a pull
+request that KBL never sees. Nobody can tell from KBL which item changes which file, which item must wait for which, or
+whether the spec says what the rulings decided. This page designs a place to edit those files inside KBL, saved as pull
+requests, and a set of views over them: a dependency graph, flowcharts and a call graph.
+
+The tracker still runs no model. Everything below is a fold over records, a parse of a file, or claimable agent work
+that a person decides on.
+
+## Decisions
+
+Decided before this page was written, and the design works inside them:
+
+1. v0.4.0 ships first. This is 0.5.0, built step by step, and tracked in KBL itself.
+2. Artifacts are repo files, edited in KBL and saved as pull requests through the source's grant, as the signed-in
+   person. No artifact text goes in the log (the rule of #557).
+3. APIs and endpoints are OpenAPI files, and data models are JSON Schema files. Both are edited through structured
+   forms (paths, methods, parameters, request and response bodies; model fields, types, required, references) with
+   validation and a live preview. Specs and designs are Markdown. KBL derives typed links from content (an endpoint
+   returns or accepts a model, a model references a model) and lets people add typed links (a component uses an API,
+   a design covers a component).
+4. Three visualizations. A dependency graph of a feature's items (#563) with live status, blockers, the critical path
+   and derived or proposed edges. Flowcharts: Mermaid files in the repo, rendered, and written in the editor or
+   produced by the analysis agent as a pull request. A call graph, read from a deterministic per-commit index such as
+   rust-analyzer or SCIP produced in CI, and never computed by a model.
+5. KBL never calls a model. Analysis (triage, flows, proposed links and dependencies) is claimable agent work, decided
+   like rulings. Nothing ranks people.
+
+Decided in this design, because the issues left them open:
+
+- Records and the API call a repo file a **doc**, and the dashboard says "Artifact". The payload store
+  ([`core/src/artifact.rs`](../../core/src/artifact.rs)) keeps its name. The word differs on purpose, as `ruling` and
+  "Decision" do in feature spaces.
+- A control the person may not use stays visible and disabled with the reason, as on the feature page. It does not
+  disappear. This is how "no grant, no save button" is read.
+- Content is never derived from a pull request head. Derived links and dependencies come only from a doc as read at a
+  commit on the default branch, so a branch cannot hold other people's work back.
+
+## Terms
+
+- **Doc:** a repo file linked to a feature. It has a kind: `spec`, `design` and `component` (Markdown), `api`
+  (OpenAPI 3.x, YAML or JSON), `model` (JSON Schema 2020-12, JSON or YAML) and `flow` (Mermaid).
+- **Doc read:** ingest's record of a doc at a default-branch commit: a bounded summary of what the file defines and
+  refers to. The fold works from summaries and never sees file text.
+- **Rel:** a typed link between two docs. Either a person added it, or the fold derived it from two doc reads.
+- **Edge:** "item A must finish before item B". Three kinds: **hard** (the existing `depends_on`, or one a person
+  confirmed), **derived** (from docs or code, with a reason) and **proposed** (an agent's suggestion, binding nothing).
+- **Analysis item:** a claimable item that asks an agent to map a feature's docs, edges and code.
+- **Save:** one write of an edited doc as a commit on a pull request, made as the person.
+
+## What it looks like
+
+```mermaid
+flowchart LR
+  P[Person in the dashboard] -->|edit, validate, preview| E[Editor]
+  E -->|save: text by hash, no log text| T[Tracker]
+  T -->|doc_save_requested| L[(work.events)]
+  I[Ingest] -->|reads request, writes PR as the person| G[Source repo]
+  G -->|merge to default branch| I
+  I -->|doc_read: bounded summary| L
+  L -->|fold: rels, derived edges| V[Graph, flows, call graph, light]
+  A[Analysis agent] -->|proposals, flow PRs| L
+  CI[CI call-graph job] -->|index per commit| I
+```
+
+The repo stays the source of truth. The log holds links, summaries, proposals and the fact that a save happened, never
+a doc's text. The save text travels through a short-lived cache entry that ingest deletes (see
+[Saving as a pull request](#saving-as-a-pull-request)).
+
+## Records
+
+All records go on the team's `work.events` and need one new format. A tracker that does not know the format refuses
+to start on the log ([upgrades.md](../upgrades.md#formats)), and old logs are unchanged: a team that never links a doc
+has none of these records. Format 31 is the next number if v0.4.0 raises none. Like format 30 for feature spaces, one
+format covers every record of the release, so a record added by a later step of this milestone joins it until it
+ships. A release that has shipped never gains a record, and a later one takes the next format.
+
+Optional fields default to today's behaviour: `ruling_proposed` and a person's propose route gain an optional
+`section`, and a record written without it is byte for byte what it was.
+
+| Record | Fields | Written by |
+|---|---|---|
+| `doc_linked` | `a` (number), `feature`, `kind`, `repo`, `path` (at most 256 bytes each), `title` (at most 120). At most 60 per feature. A path is plain segments, never `..` or absolute | Owner, decider, or an accepted analysis proposal |
+| `doc_unlinked` | `a` | Owner or decider |
+| `doc_rel_added`, `doc_rel_removed` | `l`, `from`, `to`, `rel`: `uses`, `accepts`, `returns`, `references` or `covers`. At most 300 by hand per feature | Triager or above |
+| `doc_read` | `a`, `commit`, `digest` of the file's bytes, `bytes`, and either `summary` (below) or `error` (a code: `too_large`, `not_text`, `bad_syntax`, `too_deep`, `unsupported_version`) | Ingest only |
+| `item_doc_linked`, `item_doc_unlinked` | `item`, `a`, `role` (`changes` or `reads`), optional `section` (at most 128 bytes: a heading slug or a JSON pointer). At most 10 per item, 1000 per feature | Triager or above, or an accepted proposal |
+| `dependency_dismissed`, `dependency_restored` | `item`, `on`. Dismisses a derived edge. At most 200 live per feature | Triager or above |
+| `edge_added`, `edge_removed` | `item`, `on`, and `why` (at most 200 bytes) on add. A hard edge a person adds or removes | Triager or above |
+| `analysis_requested` | `feature`. Opens an `analysis` item if none is open | Owner, decider, or triager |
+| `analysis_proposed` | `q`, `what` (`edge`, `doc`, `doc_rel`, `item_doc` or `item_code`), the fields of the thing proposed, `reason` (at most 200 bytes), `docs` (the docs it rests on, at most 4). The proposer and attempt are the record's `by` and the claim | An agent holding an `analysis` item under the feature |
+| `analysis_accepted`, `analysis_rejected` | `q`, and `reason` (at most 1 KiB) on reject | Triager or above |
+| `code_index_read` | `repo`, `commit`, `digest`, `symbols`, `edges` (counts), or `error` | Ingest only |
+| `item_code_linked`, `item_code_unlinked` | `item`, `repo`, `symbol` (at most 256 bytes). At most 50 per item, 1000 per feature | Triager or above, or an accepted proposal |
+| `code_analysis_read` | `feature`, `index` (a digest), `links_version`, `edges` and `overlaps` (item pairs, at most 100 each), `slice` (a digest) | Ingest only |
+| `doc_save_requested` | `request`, `a`, `base` (the commit the editor opened), `digest` of the text, `mode`: `new_pr` or `update_pr`. The person is the record's `by` | Triager or above, with a repo grant |
+| `doc_saved`, `doc_save_failed` | `request`, and `pr` (a URL, at most 512 bytes) with `head`, or `why` (at most 1 KiB) and `code`: `conflict`, `no_access`, `no_grant`, `expired`, `refused` | Ingest only |
+
+`summary` in a `doc_read` is the only content that reaches the log, and it is capped, so one doc cannot flood the
+fold:
+
+| Doc kind | Summary |
+|---|---|
+| `api` | `ops`: at most 200 of `{key: "GET /orders/{id}", accepts: [refs], returns: [refs]}`, where a ref is a repo-relative path and optional pointer, at most 8 per side. Operation keys are at most 128 bytes |
+| `model` | `defs`: at most 200 definition names. `refs`: at most 200 `{from, to}` references to other files, `from` a pointer in this file |
+| `spec`, `design`, `component` | `sections`: at most 200 heading slugs, and `covers`: the ruling numbers named by `kbl` markers (see [Rulings in the spec](#modeler-views)) |
+| `flow` | `nodes`: at most 200 `{id, doc, section}` bindings from `%% kbl` comment lines (see [Flowcharts](#flowcharts)) |
+
+Everything a summary holds is computed by one pure function in `kbl-core`. Ingest calls it to write the record, and the
+dashboard calls the same function through wasm to preview an unsaved edit, so preview and fold agree. A `doc_read` is
+only accepted for a linked doc, at a commit ingest says is on the default branch, and a newer one replaces the older
+for that doc.
+
+### Routes
+
+All person routes take the usual `request_key` and run the permission check before the append, so a refused call writes
+nothing. Each sits at `/v1/work/features/docs/...` and the same path under a team.
+
+| Route | Record | Who |
+|---|---|---|
+| `POST .../docs/link`, `.../unlink` | `doc_linked`, `doc_unlinked` | Owner, decider |
+| `POST .../docs/rel`, `.../docs/rel/remove` | `doc_rel_added`, `doc_rel_removed` | Triager or above |
+| `POST .../docs/items`, `.../docs/items/remove` | `item_doc_linked`, `item_doc_unlinked` | Triager or above |
+| `POST .../edges/add`, `.../edges/remove` | `edge_added`, `edge_removed` | Triager or above |
+| `POST .../edges/dismiss`, `.../edges/restore` | `dependency_dismissed`, `dependency_restored` | Triager or above |
+| `POST .../analysis/request` | `analysis_requested` | Owner, decider, triager |
+| `POST .../analysis/accept`, `.../analysis/reject` | `analysis_accepted`, `analysis_rejected` | Triager or above |
+| `POST .../docs/save` `{doc, base, text, mode}` | Stores the text, then `doc_save_requested` | Triager or above, with the repo grant |
+| `POST .../docs/get` `{feature}` | None. Docs, rels (by hand and derived), item links, edges with reasons, proposals | Viewer or above |
+| `POST /v1/ingest/records` | `doc_read`, `code_index_read`, `code_analysis_read`, `doc_saved`, `doc_save_failed` | Ingest token, these five kinds only |
+
+Agent tools in `kbl-mcp`: `work_propose_link` (`{what, ...fields, reason, docs}`, writes `analysis_proposed` as the
+agent) and `work_docs` (read only: the feature's docs with their summaries, the item links and the code index digest,
+for the held `analysis` item). There is no agent tool to link, accept or save, and the fold takes those kinds from a
+person's token only. Person MCP tools get `feature_docs`, which reads what `docs/get` reads and cuts it the way
+`feature_status` does.
+
+## Derived links and dependencies
+
+Everything here is a fold, so a replay gives the same answer, and each derived thing carries the reason a person sees.
+
+**Derived rels.** For each `api` doc, an operation's `accepts` or `returns` ref that resolves to another linked doc
+(path match, after resolving relative to the doc's own directory) is a rel `accepts` or `returns` from the api doc to
+that doc. For each `model` doc, a `refs` entry that resolves to another linked doc is `references`. A ref to a path that
+is not a linked doc makes no rel. The page lists it as "unlinked reference" with a button that links the file. Nothing
+fetches a URL, and a ref outside the repo or past 8 hops of the same chain is ignored.
+
+**Derived edges.** An edge "B waits for A" follows when A and B are different open items under the feature and one of
+two rules holds:
+
+1. *Same doc.* A links a doc X with role `changes`, and B links X with role `reads`.
+2. *One hop.* A links X with `changes`, B links Y with `changes` or `reads`, and Y depends on X through a rel.
+
+A rel makes `from` depend on `to` for `uses`, `accepts`, `returns` and `references`, and `to` depend on `from` for
+`covers` (the design comes first). Two items that both `change` one doc get no edge. They get an **overlap** flag
+instead, because ordering them is a person's call. Only one hop is derived: longer chains arrive through the items'
+own edges, so a rule never explodes.
+
+The result is the edge set `E = hard ∪ derived`, built in a fixed order so replays agree:
+
+1. Hard edges first, in the order of their records.
+2. Then derived edges, sorted by `(B, A, rule)`, skipping any dismissed pair.
+3. A derived edge that would close a cycle with the edges already placed is **skipped**, and the page lists it as
+   "not applied: would make a cycle with gh-1204".
+4. At most 20 derived edges per item. The ones after that, in the same order, are **omitted** and counted.
+
+An applied derived edge holds work back exactly as `depends_on` does: B stays Blocked until A is done, or closed as
+dropped by a person. Like a ruling change, it never takes away a claim already held. A person can dismiss a derived
+edge, and the dismissal is a record naming the pair. It stays dismissed until restored, even if the reason changes.
+
+Bounds, so the fold stays cheap: 200 items, 60 docs, 600 rels, 1000 item-doc links per feature give at most 4000
+derived edges before the per-item cap, and the work is a join over those, linear in the links. A skipped or omitted
+edge turns the light red, since the order is then not what the docs say and a person should look (new condition 9
+under [The light](#the-light)).
+
+**Proposed and confirmed edges.** An agent's `analysis_proposed` of kind `edge` binds nothing. A person accepts it,
+and the fold then adds a hard edge naming the proposal, or rejects it. A proposal that matches a derived edge is
+accepted by the fold itself and shown as confirmed. A hard edge that would make a cycle is refused at the record
+(`409` `would_cycle`), also at accept time, so a proposal that was fine when made can still be refused later, and that
+writes nothing. A wrong hard edge is visible in the item's panel with who added it, and `edge_removed` takes it out.
+
+**Ordering the ready set.** Deterministic, in `kbl-core`, never by a model and never by who is working:
+
+1. Items that unblock the most downstream open items (counting through hard and derived edges) first.
+2. Then the item on the longest chain of unfinished work.
+3. Then by item id.
+
+The critical path is the longest chain of unfinished items, each item weighing one. There are no estimates, so nothing
+here reads a person's speed. Ties break by item id.
+
+## The dependency graph
+
+This ships first, on today's `depends_on` edges alone (step 1), and gains derived and proposed edges when the records
+land.
+
+- **Nodes** are the feature's items. **Layout** is layered, left to right, so what can start is on the left: each item
+  takes the length of the longest chain behind it as its column, a few barycenter sweeps order each column, and
+  spacing is fixed. It lives in `kbl-core` and runs in wasm, so the tests and the budget can see it.
+- **Status** comes from the fold: ready, held (by whom, a recorded field), blocked, done, stale, failed. A label and an
+  icon carry it, never colour alone.
+- **Edges** are drawn by kind: solid for hard, solid with a small mark for derived, dashed for proposed. A derived edge
+  shows its reason on focus and hover.
+- **Blockers.** An item that holds others back is outlined and shows how many it holds. Selecting a blocked item
+  highlights the chain back to what holds it. The critical path is outlined.
+- **Layers.** An optional artifact layer adds docs as a second kind of node, joined to the items that link them, and
+  the code layer adds the symbols of a call-graph slice.
+- **Interaction.** Enter opens the item. Filters: status, doc, blocked only, critical path only. Pan and zoom with
+  `+`, `-`, `0` and arrow keys, and fit to view. The address keeps view, filters and selection (`?view=features&feature=<id>&tab=graph&status=blocked`).
+- **List form.** The same data as a list grouped Ready, Blocked, Held and Done, each blocked row saying "waits for
+  gh-1204 (derived: gh-1204 changes orders.openapi.yaml, which this item reads)". A toggle switches views, and a
+  screen reader starts on the list. Both are drawn from one structure, so they cannot disagree.
+
+**Performance.** One feature is at most 200 items, plus 60 docs when the doc layer is on, so at most 260 nodes and, at
+the caps above, a few thousand edges. The bounds that keep it responsive:
+
+| Measure | Bound |
+|---|---|
+| Layout of 200 items and 1000 edges, in wasm | Under 50 ms on a developer machine and under 150 ms on a CI runner. `dashboard/check/budget.mjs` fails over it |
+| Re-layout on a status change | None. A status change restyles the node. Only a change to the nodes or edges lays out again, and it starts from the previous column order so nodes do not jump |
+| Nodes drawn | Over 80 visible, finished subtrees collapse to one node with a count. A click expands them |
+| Edges drawn | At most 2000. Over that the view says how many it left out and the list still has all of them |
+| Rendering | SVG built with `createElementNS`, one element per node and edge, updated in place by item id |
+
+If the layout budget is missed, the same function moves into a worker. It takes and returns plain structures, so it can
+move without a rewrite.
+
+## The editor
+
+A person opens a feature, picks the **Artifacts** tab, and sees its docs grouped by kind, with a state beside each: at
+the published commit, at the head of an open pull request, or modified here and not saved. Opening a doc shows the
+editor.
+
+```text
+ Features / Retention windows / Artifacts                       [ Text | Form | Preview ]
+ ---------------------------------------------------------------------------------------
+ Docs                   openapi/retention.yaml      @ 7c1e9a4 (default branch)   saved: no
+  spec                  paths:                                  GET /windows        200 -> Window
+   docs/retention.md      /windows:                             POST /windows       201 -> Window
+  api                       get:                                                      
+   retention.yaml *         summary: List windows               Problems (1)
+  model                     responses:                          line 14: $ref models/window.json
+   window.schema.json         '200':                              is not a linked doc [ Link it ]
+  flow
+   retention.mmd        [ Save as pull request... ]  Mod+S      [ Discard draft ]
+```
+
+**What it opens.** The doc at the feature's published commit for a spec, otherwise the head of the default branch, or
+the head of the open pull request this person's earlier save started. The header says which, with the commit.
+
+**Three modes over one buffer.** *Text* is the file. *Form* is a structured editor for `api` and `model` docs (see
+[Structured forms](#structured-forms)). *Preview* is a rendered view and sits beside Text or Form when the screen is
+wide. The text buffer is the single truth. A form change is a text edit applied to the buffer, so one undo history
+covers typing and forms, and the form never holds state the file does not.
+
+**Keys.** They come from `src/keys.ts` like every other key, so the `?` overlay and the palette show them. In the
+editor: `Mod+S` save, `Mod+Z` and `Mod+Shift+Z` undo and redo, `Mod+F` find, `Mod+Alt+M` toggle modes, `F8` next problem. `Mod+K` stays the
+palette, and the editor does not bind it. `Esc` leaves the editor and returns focus to the page, so Tab is not a
+trap. The editor's own Tab key indents. A visible hint says how to leave, and the editor's Tab-to-leave toggle is
+available for people who need Tab to move focus. Everything the page offers is also in the palette: "Save doc as pull
+request", "Discard draft", "Link doc", "Show problems".
+
+**Conflicts with upstream commits.** The editor records the commit it opened (`base`). On save, and when it sees a
+newer default-branch or pull-request head through the live log, it three-way merges `base`, the buffer and the new head
+in wasm. No conflict merges quietly and says so ("Merged 2 upstream changes"). A conflict opens a two-column view of
+the hunks (yours, theirs, result) where each hunk takes yours, theirs or a hand edit, and nothing saves until none is
+open. Nothing is overwritten silently, including when the new head arrives while a save is in flight: ingest commits
+only with the head it was told, and a `409` makes the dashboard run the merge again.
+
+**Drafts.** An unsaved buffer is kept in the tab's `sessionStorage`, keyed by person, doc and `base`. It goes when the
+tab closes. Leaving with unsaved changes asks first, and the guard is a confirm dialog like the other destructive
+ones, opening on Cancel.
+
+**Accessibility.** Checked by the dashboard's browser check like every view:
+- Every control has a name and a visible focus ring, and targets are at least 24 px.
+- Validation problems are a list with links to lines. A change in the count is announced politely, and an error does
+  not move focus.
+- Forms are native inputs with visible labels. Adding and removing rows are buttons. There are no drag handles and no
+  hover-only controls.
+- The preview is read only and not live. State changes (saved, conflict, merged) go to the polite announcer.
+- Motion stops under `prefers-reduced-motion`, and nothing is shown by colour alone.
+
+## Structured forms
+
+Both file types are edited through forms that write minimal text edits, so a save changes only what the person
+touched and the pull request diff stays small and reviewable.
+
+- **JSON Schema model forms.** Fields (name, type, description), `required`, `enum`, `items`, `format`, `$ref` to a
+  linked model (a picker of linked docs and their `defs`), and `oneOf`, `anyOf` and `allOf` as lists of subschemas.
+  Preview: a table of fields and a small reference graph of the model and what it references, drawn by the graph
+  layout.
+- **OpenAPI forms.** Paths, methods, parameters (name, in, required, schema), request body, responses by status, each
+  with a schema that is inline or a `$ref` to a model file. Servers, security and webhooks are shown and kept, but
+  not edited. Preview: the endpoint list as a table with each operation's accepted and returned models linked.
+- **Validation** is a bounded validator in `kbl-core` for the part of OpenAPI 3.x and JSON Schema 2020-12 the forms
+  edit. It reports a JSON pointer, a line, and a message. A keyword it does not edit is kept as written and marked "not
+  editable here". It is not a full meta-schema engine, and a file that it passes can still fail a stricter tool, so
+  the page says "checked for the fields this editor edits". CI in the repo is where full checks belong.
+- **Text edits, not rewrites.** The parser keeps source spans. A scalar change replaces its span, an added or removed
+  entry inserts or deletes a whole node with matching indentation, and comments, key order and quoting elsewhere are
+  untouched. A node the form cannot patch safely (a YAML anchor or alias, a merge key, a flow-style node it must
+  restructure) is read only in the form with the reason shown, and Text mode edits it.
+- **Parse limits.** A doc over 256 KiB is not parsed. Nesting over 64 levels, more than 50,000 nodes or an alias
+  expansion that would pass 10 times the file's own node count stops the parse with `too_deep` or `too_large`.
+
+## Rendering libraries
+
+Every library is bundled by the build and served from the dashboard's own origin. The CSP is
+`default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:`, with no inline
+styles, no `eval` and no remote scripts, and the browser check fails on any violation. Rust crates enter through
+Cargo and the wasm build. npm packages enter through a lockfile PR, because npmjs is not reachable from some build
+machines: the lockfile is refreshed by a CI job (a `workflow_dispatch` job that runs `npm install --package-lock-only`
+and opens a PR, added in step 4 if none exists), pinned to exact versions as the dashboard's dev dependencies are, and
+`npm audit` and license checks run on the PR.
+
+| Need | Choice | Why this and not another |
+|---|---|---|
+| Markdown | `pulldown-cmark` in the wasm build. It returns a typed node list, not HTML. The dashboard builds elements with `createElement` and `textContent` | The node list means there is no HTML string to sanitize and no `innerHTML`, so XSS is excluded by construction and no sanitizer library is added. Raw HTML in a doc is shown as text. It runs in linear time. A client-side HTML sanitizer plus a JS Markdown parser adds two npm dependencies and a trust decision for each |
+| Text editor | CodeMirror 6, as a lazily loaded chunk with `state`, `view`, `commands`, `language`, `search`, `lint` and the Markdown, JSON and YAML language packs | Undo history, IME input, selection, large-document handling and accessibility are the parts a hand-built editor gets wrong. It is modular, so only these packages are bundled. It loads only on the Artifacts tab, so the rest of the dashboard's load does not change. Its stylesheet is adopted through `adoptedStyleSheets`, which the CSP does not govern, and it sets styles through the CSSOM. Step 4 starts with a spike that opens the editor under the real CSP in the browser check, and fails the step if it needs `unsafe-inline` or a nonce |
+| YAML and JSON with spans | A YAML parser that reports source positions, chosen in step 3 among the maintained Rust ones (such as `saphyr`), and a small in-tree JSON scanner with spans (serde_json has none) | Minimal text edits need spans. Both run in wasm and in ingest from one crate. Requirements: spans, no `unsafe` in our path, an alias-expansion cap we control |
+| Diff and merge | `similar` (Myers diff) in wasm, with a small in-tree three-way merge on top | Needed for the commit diff and for upstream conflicts. A merge on lines is about 200 lines of code, and not worth an npm package |
+| Graph layout | In-tree layered layout in `kbl-core` | A layered layout of at most 260 nodes is a few hundred lines, and being in the fold's crate makes it testable and measurable by the existing budget test. A JS layout library would be a new npm dependency, would run apart from the wasm, and the larger ones are far over this need |
+| Mermaid | An in-tree parser, layout and renderer for the `flowchart` and `sequenceDiagram` subset (see [Flowcharts](#flowcharts)) | Mermaid's own library is well over a megabyte of script, injects `style` attributes and builds SVG as HTML strings, and cannot be made to fit this CSP or to take our live overlay without forking it. The files remain valid Mermaid, so GitHub renders them too. Step 10 starts with a short spike on the Rust Mermaid renderers that exist and keeps the in-tree subset unless one passes the CSP, size and overlay tests |
+| SVG output | `createElementNS` with presentation classes from the stylesheet | No `style` attributes, so the CSP holds. Colour comes from the theme's custom properties, so both themes work |
+
+Net new browser dependencies are the CodeMirror packages. The rest is Rust, built into the wasm the dashboard already
+loads. The wasm grows with the Markdown parser, the YAML parser and the diff, and the step that adds each reports the
+size in its PR, with a limit in `check/budget.mjs`.
+
+## Saving as a pull request
+
+```mermaid
+sequenceDiagram
+  participant D as Dashboard
+  participant T as Tracker
+  participant L as work.events
+  participant I as Ingest
+  participant G as Source repo
+  D->>G: person authorizes the App (user flow)
+  G-->>T: code, exchanged for a user token
+  D->>T: POST docs/save (text, base, mode)
+  T->>T: store text under save/request, seal the token to the worker group
+  T->>L: doc_save_requested (digest, no text)
+  I->>L: reads the request
+  I->>G: commit on the KBL branch, open or update the PR, as the person
+  I->>T: delete save/request
+  I->>L: doc_saved (PR url, head) or doc_save_failed
+  L-->>D: live record shows the PR
+```
+
+- **As the person.** The save uses the source's GitHub App in its user flow, as the person-proof design already does
+  ([Sources](sources.md#github)). The commit and pull request are theirs, and GitHub limits the token to what both the
+  App and the person may do, so a person who cannot push to the repo cannot save to it. KBL adds no right the person
+  lacks. A repo with no grant (no App, or no write permission for the person) shows Save disabled with the reason.
+- **One branch per doc.** The branch is `kbl/<feature>/<doc-slug>`. The first save opens a pull request from it
+  against the default branch (`mode: new_pr`). Later saves add a commit to the open one (`update_pr`). A save with no
+  open pull request and an existing branch that has moved is a conflict, and the dashboard merges again.
+- **The text takes a side road.** The text is at most 256 KiB UTF-8, the same bound as a spec copy. The tracker stores
+  it under `save/<request>` in the team cache (not the content-addressed store), writes the record with its `digest`,
+  and ingest deletes the entry after it writes the commit. An entry left behind expires after a day. The text is never
+  on the log.
+- **The user token.** The tracker exchanges the authorization code with the App's client secret, as for person proof,
+  and seals the token to the active keys of the source's worker group, then drops it. It never goes on the log or in the
+  cache in the clear. Ingest opens it, uses it once, and forgets it. A token is good for ten minutes in the request
+  and dies with the request.
+- **What ingest writes.** A commit to the branch with the saved bytes, a pull request title `Update <path>` and a body
+  that names the feature and the person and says it was edited in KBL. The body holds no doc text. Ingest commits only
+  against the head the request named. A `422` or a moved head is `doc_save_failed` with `conflict`.
+- **Limits.** One save per doc per person per 10 seconds, 30 an hour per person, and 5 open KBL branches per person per
+  feature.
+- **Merging is not done by KBL.** A person reviews and merges the pull request in the source like any other change.
+  Once merged, ingest reads the doc at the new default-branch commit and the derived links follow.
+
+The App's Contents permission has to rise from read to write for this, and so does Pull requests. That also raises the
+reach of the installation token ingest uses, so ingest asks for installation tokens with `permissions` narrowed to the
+read set, as GitHub lets it do per token. Only the person's user token carries write.
+
+## Modeler views
+
+All of these come from the fold and the doc summaries. They write nothing and suggest no text.
+
+- **Rulings in the spec.** A spec section can name the rulings it covers with a marker comment right under its
+  heading, `<!-- kbl: D3 D5 -->`. It stays in the repo, is invisible when rendered and is reviewed in the pull
+  request. Each section's margin lists the rulings its marker names, and the rulings no section names are flagged. At
+  publish the `covers` list is prefilled from the markers, and the person confirms it, so the fold's coverage rule
+  does not change. A "Cover this ruling" button inserts the marker line as a text edit in the buffer. It adds a
+  reference, not words.
+- **Diff between spec commits.** A line diff of two spec copies (the ones ingest already stores by digest), with the
+  rulings each change brings in or drops from the markers and from `covers`.
+- **Split preview.** The tracker's publish logic, run as a function of the fold in wasm on a copy: the `split` item
+  publishing would open, its depth, and its cost against the feature's budget, with `split_refused` or `over_budget`
+  shown as the fold would. It is the same code as the fold, so the preview cannot promise what publish refuses.
+- **Supersede chains.** For each ruling, what it replaced and what replaced it, from the existing fold.
+- **Proposals in the margin.** Open proposals sit at the section they name. A person's and an agent's
+  `ruling_proposed` may carry `section` (a heading slug), and one without a section lists under "Not placed". Accept
+  and reject appear for deciders, with the feature page's own button states.
+
+## Flowcharts
+
+Flows are Mermaid files in the repo, with kind `flow`.
+
+- **Authored two ways.** A person writes one in the editor, with Text mode and a live preview beside it. Or the analysis
+  agent opens a pull request that adds or changes one, through the same path as any agent's pull request. Merging it is
+  a person's act. After that, a person (or an accepted `doc` proposal) links the file.
+- **Supported subset.** `flowchart` and `graph` (nodes, edges, labels, subgraphs, directions) and `sequenceDiagram`
+  (participants, messages, notes, activations). Anything else, including `click` directives, `%%{init}` and HTML
+  labels, is not run: the file shows as source with "This diagram uses features KBL does not draw. Open on GitHub."
+  Labels are text, always.
+- **Binding steps to docs and items.** A comment line in the file, `%% kbl A -> docs/orders.openapi.yaml#GET /orders`,
+  binds node `A` to a doc and an optional section. GitHub ignores it. The binding is in the repo, reviewed with the
+  diagram, and read into `doc_read`'s `nodes`. A step with a binding shows the items that link that doc with role
+  `changes`.
+- **Live overlay.** Each bound step takes the status of its items: in progress, blocked, done, as recorded, as a label
+  and an icon as well as colour. The step links to its doc and to the items. A list form keeps the same data for screen
+  readers and for diagrams too large to read.
+- **Bounds.** A flow doc is parsed to at most 200 nodes and 400 edges, and a diagram past that is shown as source.
+  Layout reuses the graph layout and renders to SVG the same way.
+
+## Analysis agent
+
+When a spec is first published, or when a person asks (`analysis_requested`), the fold opens one `analysis` item under
+the feature. It draws on the feature's budget like a `split` item, hangs at depth 1 and is claimed by an eligible agent
+like any other. Re-analysis after a spec change is a new item. It never edits an old one.
+
+The agent reads through `work_docs`: the docs and their summaries, the feature's items and links, and the code index
+digest. It writes through `work_propose_link` and the normal pull-request path:
+
+1. **Triage proposals.** Which docs each item touches (`item_doc`), the order (`edge`), and docs that are missing or not
+   yet linked (`doc`, `doc_rel`). They are proposals in one queue per feature, decided by a person.
+2. **Flow diagrams.** A pull request that adds or changes `flow` files. After merge they become docs.
+3. **Code links.** `item_code` proposals naming the symbols an item will change. A person confirms them, or they are
+   confirmed when the call graph already contains the symbol and a deterministic rule agrees, which the fold checks
+   (`code_analysis_read` listing the symbol as present in the index).
+
+Bounds, in the same spirit as ruling proposals: at most 40 open proposals per agent per feature, 100 from all agents,
+200 in all per agent, and 1000 kept on a feature. A claim that ends leaves its proposals open for a person to reject.
+Nothing an agent writes holds work until a person accepts it or a deterministic source agrees. A wrong proposal costs
+a rejection, never a silent block. The page shows each step of the analysis on the item's attempt, as for any agent.
+
+## Call graph
+
+CI produces a call graph per commit with a deterministic tool, and KBL reads it. Neither KBL nor an agent computes it.
+
+- **The file.** A CI job runs rust-analyzer's SCIP output (or another SCIP indexer) and `kbl-tool code-index`, which
+  turns the SCIP index into `kbl-callgraph/1`: nodes (symbol, file, line) and caller-to-callee edges. It is
+  compressed, at most 16 MiB, and written to the branch `kbl-index` as `index/<commit>.json.gz`, so ingest needs only
+  Contents read.
+- **What ingest accepts.** It reads the newest index for a default-branch commit, validates the schema, and refuses a
+  file over the size, 500,000 nodes, 2,000,000 edges, a symbol over 256 bytes, a duplicate node or an edge to a node
+  that does not exist. It stores the validated file in the team cache under its digest and writes `code_index_read`
+  with counts only. The index shows its age in commits, and an old one is flagged, not trusted less.
+- **Slices, not the whole program.** From the symbols an item links (`item_code_linked`), ingest takes the
+  neighbourhood out to two calls, at most 300 nodes and 1000 edges for a feature. It stores that slice by digest. The
+  view draws the slice. A feature that links too many symbols is told to narrow them, and the slice is cut by a fixed
+  order.
+- **What the fold derives.** `code_analysis_read` carries pairs: an item-to-item edge where A's symbols are called by
+  B's (reason: the call path, kept in the slice), and an overlap where two ready items link the same symbol. The fold
+  treats the edges as derived edges under the same rules as docs (explained, dismissable, skipped if they would make a
+  cycle, counted against the 20 per item). Overlaps are warnings on both cards and on the graph, and block nothing, so
+  a person can order them with a hard edge or leave them. The record is recomputed whenever the index or the links
+  change, and `links_version` ties it to the links it read, so the fold ignores one that is stale.
+- **Verifiable.** The edge function is a pure function in `kbl-core`, and `kbl-tool code-edges` runs it on a file and a
+  link list, so anyone can check what ingest wrote.
+- **Symbol search.** Linking a symbol needs a picker. The tracker serves
+  `POST .../code/symbols {repo, query}` from the stored index with a prefix search, at most 50 results.
+
+## The light
+
+`feature_light` gets two changes. Both read records and counts, never text, as before.
+
+- Condition 8's exclusion list gains `analysis`: at least one item other than `split`, `spec_update`, `rework` and
+  `analysis` must exist.
+- A new red condition 9: no derived edge is skipped for a cycle or omitted over the cap, and no `doc_read` of a linked
+  doc has a stale `error` that is newer than its last good read. The page lists the doc and the error code. An open
+  `analysis` item is amber like other open work, and open proposals about edges and docs do not hold the light, because
+  they order work and bind nothing.
+
+## What it maps to in Felix
+
+Nothing new. The records go on `work.events`, and the tracker stays the only writer.
+
+| Part | Felix |
+|---|---|
+| The records above | `work.events`. The fold keeps docs, rels, derived edges, proposals and links in the tracker's memory and rebuilds them on start |
+| Doc text, saves | Never on the log. A save is a temporary cache entry `save/<request>`, deleted by ingest |
+| Spec copies, call-graph files and slices | The team cache by content hash, like feature spaces' spec copy. Written once, never changed |
+| The page's read model | A cache key `docs/<feature>`, a projection written with `cache_put_if`, rebuilt from the fold |
+| Analysis items | The same ready streams and one consumer group as every item |
+
+## Failure cases
+
+- **A doc read fails.** The last good summary stays in force and the page shows the error code. The light goes red only if
+  the error is newer than the last good read.
+- **A file is renamed or deleted upstream.** Ingest records `doc_read` with `error: not_found`. Derived rels drop out of
+  the fold since the summary is gone, and the page says so. A person unlinks or relinks the doc.
+- **Two people edit one doc.** Each has their own draft. The second save sees a moved head and merges against it, or
+  takes the conflict view.
+- **A save is lost.** The tracker wrote `doc_save_requested` and then stopped. Ingest reads the request from the log,
+  not from a call, so the save completes after the restart or, with no live token (it expires in ten minutes), fails as
+  `expired`. The person saves again. The draft is still in the tab.
+- **A pull request is closed unmerged.** The branch stays, and the next save opens a new pull request from it.
+- **A cycle through derived edges.** The edge is skipped and shown, the light turns red, and a person dismisses or fixes
+  the link. Work is never wedged, because a skipped edge holds nothing.
+- **A derived edge holds an item whose blocker was dropped.** The blocker closed as dropped by a person counts as done,
+  like any `depends_on`.
+- **The feature closes.** Links, saves and proposals are refused with `feature_closed`. Reading still works.
+- **An index is missing or old.** The call-graph tab says so. Nothing derived from code appears, and nothing is held
+  back by it.
+- **A format that is not raised.** The new routes are refused with `format`, and everything else works.
+
+## Threats
+
+Every new route, tool and record kind gets a row in [threat-model.md](../threat-model.md) with the build, and CI fails
+without one. The analysis is here first.
+
+| Route or record | What an attacker controls | What they could steer | Check |
+|---|---|---|---|
+| `POST .../docs/save` | `text`, `base`, `doc`, branch name inputs | Write to a repo the person cannot reach, overwrite someone's work, push text that looks like it came from a reviewer | The token is the person's own, so GitHub enforces their access. The branch is derived from ids, not typed. Ingest commits only against the named head. The tracker refuses a person below triager or without a repo grant. Rate limits and the 256 KiB bound apply. The commit and PR name the person |
+| The user token in the save request | A stolen request or cache entry | Use a person's GitHub write access | It is sealed to the worker group's pinned keys, lives ten minutes and is used once. The tracker sees it while it exchanges the code, which the threat model states. It is never logged or cached in the clear |
+| The App's raised Contents and Pull requests permission | A leaked ingest installation token | Push to any repo of the installation | Ingest asks for installation tokens narrowed to the read permissions. Write exists only in a person's user token |
+| `doc_linked` and its `path` | Repo, path, kind | Read or write a file outside the intended repo, path traversal, a symlink to a secret | Plain segments only. The repo must be one the team's source rules name. Ingest refuses a symlink or a non-regular file as `not_text` |
+| `doc_read` | Nothing directly: it comes from file content | Plant a summary that lies about a file | Ingest alone writes it, from the file at a default-branch commit, with the commit and digest. A person can recompute it with the same function. A doc read from a pull-request head is never accepted |
+| Derived edges | Anyone who can merge to the default branch | Hold work back by writing refs into a model or an API file | Needs merge rights on the default branch. Capped at 20 per item, explained on the page, dismissable by a person, never applied when they would make a cycle. The light turns red when one is skipped, so a poisoned file shows |
+| `dependency_dismissed`, `edge_added`, `edge_removed` | Item ids, `why` | Remove a real blocker, or add a false one | Triager or above. Items must be under the feature. A cycle is refused. The record names who, and the page shows it |
+| `analysis_proposed` | `what`, fields, `reason`, `docs` | Plant a text or a link in front of a person, fill the queue, steer order | Binds nothing until a person accepts. The writer must hold an `analysis` item under the feature. Per-agent and per-feature caps. Fields are validated as the real records would be. The reason is plain text, at most 200 bytes, redacted for secrets |
+| `analysis_accepted` | `q` | Accept an old proposal that no longer holds | The fold re-checks every rule at accept (cycle, caps, items still under the feature) and refuses with the reason, writing nothing |
+| Markdown rendering | Any text in a doc | Script, a `javascript:` link, a tracking image, raw HTML, a link that looks like a button | Nodes, not HTML. Raw HTML is shown as text. Links allow `http`, `https`, `mailto` and repo-relative paths, open with `rel="noopener noreferrer"`, and show the host. Images are not fetched (CSP `img-src 'self' data:`), and the alt text and link show. Front matter is ignored. Node count is capped at 20,000 |
+| OpenAPI and JSON Schema parsing | Any file content | A parse bomb: deep nesting, a huge file, alias expansion, a `$ref` loop or a `$ref` to a URL | 256 KiB, depth 64, 50,000 nodes, alias expansion capped at 10 times the file, `$ref` only in-document or repo-relative among linked docs, 8 hops, never a network fetch. The parser runs in wasm in the page and in ingest |
+| Mermaid rendering | Any file content | `click` handlers, HTML in labels, `%%{init}` to set styles or scripts, an enormous diagram | Only the subset runs. Directives and HTML are not interpreted. Labels are text nodes. SVG gets no `style` attribute and no `on*` attribute. 200 nodes, 400 edges |
+| The editor's clipboard and drafts | A pasted file | Hidden characters (bidi controls) that change what a reviewer sees | The editor shows bidi and zero-width characters visibly. Drafts stay in `sessionStorage` of the tab, per person and doc |
+| `code_index_read`, the call-graph file | CI output, so anyone who can push to `kbl-index` or change the CI job | Forge links that order work, hide an overlap, or crash the page with a huge file | Same trust as the repo's code. Size, node, edge and symbol limits, schema validation, duplicates and dangling edges refused. The page reads a slice of at most 300 nodes, not the file. Derived code edges obey the doc edge rules, so a forged file costs a dismissal |
+| `code_analysis_read` | Ingest, if compromised | Order work | Ingest alone writes it. The edges are pairs of items under the feature, at most 100, with a reason in the slice. They are dismissable. The pure function lets anyone recompute |
+| `item_code_linked` | Symbols | Fill the index search, or link a symbol that does not exist | At most 50 per item. A symbol not in the index is allowed but flagged "not in index" and gives no derived edge |
+| `POST .../code/symbols` | `query` | Read the whole index through search | Prefix search, at most 50 results, viewer and above, rate limited |
+| Metrics | None | Rank people | They count docs, edges and proposals and the time a proposal waited (p50, p85), per team and feature, never per person |
+
+Abuses these rows do not fully stop, and the plan accepts:
+
+- A person with merge rights can write a bad ref. The check is who may merge, not whether the file is right. The fold's
+  reasons and the dismissal make it visible and reversible.
+- A triager can add a wrong hard edge. It is shown with its author, and removable.
+- The tracker briefly holds a user token in memory while exchanging the code. If GitHub's PKCE flow works for the App,
+  the browser can exchange it and the tracker never sees it (see [Open questions](#open-questions)).
+- Validation of OpenAPI and JSON Schema covers the fields the forms edit, so a file can pass KBL and fail a stricter
+  tool. The pull request's own CI is where that is caught.
+
+Gaps to file with the build are those of the other person routes: no per-person quota beyond the rates above, and tokens
+are long-lived ([#121](https://github.com/GetFelix/KBL/issues/121)).
+
+## Metrics
+
+Per team: docs per feature, derived edges applied, skipped and dismissed (a high dismissal rate says the derivation is
+noisy), proposals accepted and rejected by kind, the time a proposal waited for a person (p50 and p85, never a mean),
+and saves by outcome (`doc_saved`, `conflict`, `no_access`). Nothing is per person or per agent, and no number ranks
+either.
+
+## Out of scope
+
+- Storing doc text in KBL, or a KBL-only doc with no repo.
+- A model writing, rewriting or suggesting doc, ruling or spec text. The marker line and a form change are references
+  and edits the person makes.
+- Merging a pull request, or publishing a spec commit, automatically.
+- Full OpenAPI or JSON Schema validation, code generation from docs, or a mock server.
+- Diagram types beyond `flowchart` and `sequenceDiagram`, and diagram editing by drag and drop.
+- Call graphs for languages with no SCIP indexer, and a whole-program call graph view.
+- Real-time co-editing of one buffer. Two people edit two drafts and merge.
+- Estimates, velocity and anything that ranks people or agents.
+
+## Open questions
+
+1. **User token without the tracker seeing it.** The tracker exchanges the App's authorization code, so it sees the user
+   token for a moment. If GitHub's PKCE support for the App's user flow allows a browser-side exchange, the browser can
+   seal the token itself. *Recommendation:* build with the tracker exchange and the threat-model line above, and switch
+   to PKCE in the browser if the App supports it when step 5 starts.
+2. **One App or two.** Raising Contents to write on the same App changes what a leaked App key could do, even though
+   ingest narrows its installation tokens. *Recommendation:* one App for 0.5.0, with a documented option for an org to
+   register a second, separate "KBL editor" App that only the user flow uses, named per source.
+3. **Lossless YAML edits.** Minimal text edits cover most OpenAPI files, but anchors, merge keys and flow style fall
+   back to Text mode. *Recommendation:* accept that, show the reason, and count in metrics how often it happens.
+   Decide on a full lossless library only if the number is high.
+4. **Where CI puts the call graph.** Options: an orphan branch (`kbl-index`, needs only Contents read for ingest),
+   a release asset, or an Actions artifact (needs the `actions` permission). *Recommendation:* the orphan branch, with
+   a pruning rule of the newest 20 commits.
+5. **Drafts across tabs and devices.** `sessionStorage` loses a draft when the tab closes. *Recommendation:* keep it for
+   0.5.0 and offer "Save as pull request" as the durable step. A server-side draft would put doc text in KBL's cache for
+   long, which this design avoids.
+6. **Where comments on a doc live.** Review comments belong on the pull request. *Recommendation:* the editor links to
+   the pull request and shows its state, and builds no comment system.
+7. **Component docs.** A `component` is Markdown with no derived content, so its rels are all by hand. *Recommendation:*
+   keep it that way. A front-matter convention can come later if people ask.
+8. **Format number.** 31 assumes v0.4.0 raises none. *Recommendation:* take the next free number when step 3 starts,
+   and put it in the upgrades table in the same change.
+9. **Size of `code_analysis_read`.** `code_analysis_read` holds up to 100 edges and 100 overlaps in one record.
+   *Recommendation:* step 11 checks the worst case against the log's record limit and lowers the caps if it does not
+   fit.
+
+## Implementation issues
+
+To be filed after this page is reviewed, in build order. Each updates [threat-model.md](../threat-model.md) and the
+docs it touches, ships by itself, and says what it proves. S is under 300 changed lines, M up to 800, L more. All
+assume feature spaces (v0.4.0) is released. Step 1 needs no new format.
+
+1. **Dependency graph on today's edges.** Layered layout, critical path, blocker chains and ready-set ordering in
+   `kbl-core` and wasm. The graph view and its list form, filters in the address, live updates, collapse, and the
+   layout budget in `check/budget.mjs`. Depends on: none. L. Proves: #563 on hard `depends_on` alone, the layout meets
+   its time bound at 200 items, and the list and graph read one structure.
+2. **Doc records, rels, links and derived edges.** The doc, rel, item-link, edge, dismissal and analysis-request
+   records, the fold with the order, skip and caps above, the new format, the `section` field on `ruling_proposed`,
+   golden logs, the light's condition 9, and the graph's edge kinds. Depends on: 1. L. Proves: replay gives the same
+   derived edges, a cycle skips and goes red, an old log is unchanged, and a refused record writes nothing.
+3. **Reading docs.** The summary function for `api`, `model` and Markdown docs (parse limits, spans, the YAML choice),
+   `doc_read` through ingest, the tracker's routes for docs, rels, links and edges with person and agent checks, the
+   `docs/get` read, and the threat rows. Depends on: 2. L. Proves: the same summary in ingest and in wasm, parse bombs
+   and bad paths are refused, and a pull-request head is never read.
+4. **Artifacts tab and the editor.** The lockfile PR for CodeMirror, the CSP spike, the editor in Text and Preview
+   modes with the Markdown renderer, problems, keys and palette entries, drafts and the leave guard, the open-at-commit
+   rules, read-only with a reason, and the accessibility checks in the browser check. Depends on: 3. L. Proves: the
+   editor runs under the real CSP with no violation, one undo history, Esc is not a trap, and untrusted Markdown
+   renders as text and safe links only.
+5. **Save as a pull request.** The App's user flow, sealed token, `docs/save`, the cache entry and its deletion,
+   ingest's commit and pull request as the person, `doc_saved` and `doc_save_failed`, the three-way merge and the
+   conflict view, rate limits, and the permission change with the narrowed installation tokens. Depends on: 4. L.
+   Proves: the save is the person's, a moved head becomes a conflict view and never an overwrite, no text is on the
+   log, and a lost request fails as `expired` and not as a stuck save.
+6. **Model forms.** The JSON Schema validator and the span-preserving edits, the model form, the preview and its
+   reference graph, `$ref` pickers over linked docs, and the one undo history across form and text. Depends on: 4. M.
+   Proves: a form change touches only its span, and comments and key order survive, and a node the form cannot patch is
+   read only with a reason.
+7. **OpenAPI forms.** The operation, parameter, body and response forms, the endpoint preview, the derived `accepts`
+   and `returns` shown live in the editor before save, and the unlinked-reference prompt. Depends on: 6, 3. L. Proves:
+   a preview of an unsaved edit shows the same derived rels the fold makes after merge.
+8. **Modeler views.** The `kbl` markers and their margin, coverage and the flagged rulings, the spec commit diff, the
+   split preview as a fold function, supersede chains and proposals in the margin with `section`. Depends on: 4. M.
+   Proves: the preview refuses what publish refuses, and coverage from markers matches the fold's `covers`.
+9. **Analysis item and proposals.** The `analysis` kind and its opening on publish and on request, `work_docs` and
+   `work_propose_link`, proposal caps, accept and reject with re-checks, confirmed edges as hard edges, and the
+   proposals queue in the dashboard. Depends on: 3. M. Proves: a proposal binds nothing until accepted, a cycle is
+   refused at accept as well as at proposal, and caps stop one agent from taking the queue.
+10. **Flowcharts.** The Mermaid subset parser, layout and SVG renderer, the `%% kbl` bindings in `doc_read`, the
+    preview in the editor, the live overlay and its list form, the unsupported-diagram fallback, and the Rust renderer
+    spike. Depends on: 4, 1. L. Proves: no CSP violation, a hostile diagram is text, and overlay status equals the
+    items' recorded status.
+11. **Code index and call graph.** `kbl-tool code-index` (SCIP to `kbl-callgraph/1`) and the CI example, ingest's
+    validated read, `code_index_read`, item code links and the symbol search, the slice, `code_analysis_read`, derived
+    code edges, overlap warnings, and the call-graph tab. Depends on: 2, 9. L. Proves: a forged or oversized file is
+    refused, derived code edges follow the doc edge rules, and `kbl-tool code-edges` reproduces ingest's record.
+12. **Close-out.** Metrics, the tracker's reload test with docs, `dev/check-spec-editor.mjs` (a save conflict, a parse
+    bomb, a hostile Markdown and Mermaid file, a forged call graph, a cycle through derived edges, against the dev
+    stack), the upgrades table row, `work-tracker.md`, the dashboard UX page and the docs-site status rows. Depends
+    on: 1 to 11. M. Proves: the milestone's claims hold end to end and every doc claim has code behind it.
