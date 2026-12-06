@@ -1746,7 +1746,7 @@ try {
       await page.eval(`document.querySelector('[data-focus="editor-discard"]').click(); true`);
       await page.waitFor(`document.querySelector('dialog.editor-guard[open]')`);
       await page.eval(`[...document.querySelectorAll('dialog.editor-guard[open] button')].find((b) => b.textContent === 'Discard draft').click(); true`);
-      check(await page.eval(`document.querySelector('.editor-text').value === '' && sessionStorage.length === 0`), `${tag}: Discard draft empties the text and the kept draft`);
+      check(await page.eval(`document.querySelector('.editor-text').value === '' && Object.keys(sessionStorage).every((k) => !k.startsWith('kbl-draft:'))`), `${tag}: Discard draft empties the text and the kept draft`);
       await page.eval(`document.querySelector('[data-focus="editor-back"]').click(); true`);
       await page.waitFor(`document.querySelector('.doc-editor').hidden`);
       await page.eval(`window.__ft.viewer = { person: 'lee', role: 'reviewer', owner: false, decide: false, comment: true, propose: true, close: false, retry: false }; true`);

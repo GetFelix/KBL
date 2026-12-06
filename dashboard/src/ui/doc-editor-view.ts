@@ -350,7 +350,8 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     /** The guard dialogs, which hold the keyboard while open. */
     dialogOpen: () => guard.isOpen() || discardBox.isOpen(),
     dirty,
-    docNumber: () => (isOpen && doc ? doc.a : null),
+    // Still the last artifact after close(), so Back can put the focus on its row.
+    docNumber: () => (doc ? doc.a : null),
     focus: () => (isOpen ? text.focus() : undefined),
   };
 }
