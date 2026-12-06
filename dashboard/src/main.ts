@@ -40,6 +40,7 @@ import { sourcesView } from './ui/sources-view.ts';
 import { parsePlaces, type Place, type Stalled } from './sources.ts';
 import { viewDialog } from './ui/view-dialog.ts';
 import { assignDialog, blockDialog, confirmDialog, needsDialog, redoDialog, signInDialog, type ConfirmKind } from './ui/write-dialogs.ts';
+import { clearDrafts } from './doc-editor.ts';
 import { forgetGateway, forgetPerson, loadGateway, loadPerson, saveGateway, savePerson } from './session.ts';
 import { plain } from './plain-text.ts';
 import { Tracker } from './tracker.ts';
@@ -261,7 +262,10 @@ const signInSso = async (s: Signed) => {
 // Drops the token from memory and from this tab's storage. A write still in flight finishes; the next one is not sent.
 // A single sign-on session also ends at the tracker; the page then reloads to the sign-in screen,
 // which drops the gateway connection made with it.
-const signOut = () => {
+const signOut = () => ui.features.confirmLeave(doSignOut);
+const doSignOut = () => {
+  // Only an explicit sign-out drops drafts; a 401 or an expired session keeps them for the same person.
+  clearDrafts(sessionStorage);
   tracker = null;
   trackerTeam = null;
   orgAdmin = false;
@@ -379,15 +383,17 @@ const featureSources = async (): Promise<SourceChoices | string> => {
   return sourceChoices(rows);
 };
 
-const openFeature = (id: string | null) => {
-  store.dispatch({ type: 'feature', id });
-  ui.features.focus();
-};
+const openFeature = (id: string | null) =>
+  ui.features.confirmLeave(() => {
+    store.dispatch({ type: 'feature', id });
+    ui.features.focus();
+  });
 
-const showView = (view: View) => {
-  store.dispatch({ type: 'view', view });
-  ui.main.focus();
-};
+const showView = (view: View) =>
+  ui.features.confirmLeave(() => {
+    store.dispatch({ type: 'view', view });
+    ui.main.focus();
+  });
 
 // The palette lists the features, so it reads them first: they are not kept current while nothing shows them.
 const openPalette = (query?: string) => {
@@ -545,6 +551,15 @@ const run = (id: CommandId): void => {
       return undoLast();
     case 'signIn':
       return signInBox.open();
+    case 'docSave':
+    case 'docMode':
+    case 'docProblem':
+    case 'docProblems':
+    case 'docDiscard':
+    case 'docLink':
+    case 'docLeave':
+      ui.features.editorCommand(id);
+      return;
   }
 };
 
@@ -617,6 +632,7 @@ const palette = paletteView(
   store.get,
   { run, openItem, filter: (facet, value) => store.dispatch({ type: 'filter', facet, value }), group: (group) => store.dispatch({ type: 'group', group }), openView: (search) => store.dispatch({ type: 'openView', search }), openFeature },
   mac,
+  () => ui.features.editorOpen(),
 );
 const help = helpView(mac);
 // Set once the fold exists; Spend does nothing before then.

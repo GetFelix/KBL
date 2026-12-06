@@ -50,15 +50,24 @@ export type CommandId =
   | 'needs'
   | 'redo'
   | 'undo'
-  | 'signIn';
+  | 'signIn'
+  | 'docSave'
+  | 'docMode'
+  | 'docProblem'
+  | 'docProblems'
+  | 'docDiscard'
+  | 'docLink'
+  | 'docLeave';
 
 export interface Command {
   id: CommandId;
   /** What the palette and the overlay show. */
   label: string;
-  group: 'Navigation' | 'View' | 'Actions' | 'General';
+  group: 'Navigation' | 'View' | 'Actions' | 'Editor' | 'General';
   /** Key chords as shown to people: `Mod` is Cmd on a Mac and Ctrl elsewhere. Empty for palette-only commands. */
   keys: string[];
+  /** `editor` commands run only while the artifact editor is open, and its own key handler reads them, not the page's. */
+  scope?: 'editor';
 }
 
 export const COMMANDS: readonly Command[] = [
@@ -111,6 +120,14 @@ export const COMMANDS: readonly Command[] = [
   { id: 'featureGraph', label: 'Show the dependency graph of this feature, or its overview', group: 'View', keys: [] },
   { id: 'proposeDecision', label: 'Propose a decision', group: 'Actions', keys: [] },
   { id: 'signIn', label: 'Sign in to the tracker', group: 'Actions', keys: [] },
+  // The artifact editor. Typing, Mod+Z and Mod+Shift+Z are the text field's own and are not listed.
+  { id: 'docSave', label: 'Save artifact as pull request', group: 'Editor', keys: ['Mod+S'], scope: 'editor' },
+  { id: 'docMode', label: 'Switch the editor between text and preview', group: 'Editor', keys: ['Mod+Alt+M'], scope: 'editor' },
+  { id: 'docProblem', label: 'Go to the next problem in the text', group: 'Editor', keys: ['F8'], scope: 'editor' },
+  { id: 'docLeave', label: 'Leave the text and return to the page', group: 'Editor', keys: ['Escape'], scope: 'editor' },
+  { id: 'docProblems', label: 'Show problems', group: 'Editor', keys: [], scope: 'editor' },
+  { id: 'docDiscard', label: 'Discard draft', group: 'Editor', keys: [], scope: 'editor' },
+  { id: 'docLink', label: 'Link artifact', group: 'Editor', keys: [], scope: 'editor' },
 ];
 
 /** The first chord bound to a command, for labels outside the palette and the overlay. */
@@ -133,7 +150,7 @@ function chordMatches(chord: string, press: KeyPress, mac: boolean): boolean {
   const key = parts.pop() ?? '';
   const wantsMod = parts.includes('Mod');
   const mod = mac ? press.metaKey : press.ctrlKey;
-  if (wantsMod !== mod || press.altKey) return false;
+  if (wantsMod !== mod || parts.includes('Alt') !== press.altKey) return false;
   // The other platform's modifier must be up, or Ctrl+K on a Mac would open the palette and eat Emacs keys.
   if (mac ? press.ctrlKey : press.metaKey) return false;
   return key.length === 1 ? press.key.toLowerCase() === key.toLowerCase() : press.key === key;
@@ -142,11 +159,21 @@ function chordMatches(chord: string, press: KeyPress, mac: boolean): boolean {
 /** The command a key press runs, or undefined. Plain keys do nothing while typing, except Escape and arrows. */
 export function commandFor(press: KeyPress, mac: boolean): CommandId | undefined {
   for (const c of COMMANDS) {
+    if (c.scope) continue;
     for (const chord of c.keys) {
       const plain = !chord.includes('Mod+');
       if (press.inText && plain && !['Escape', 'ArrowDown', 'ArrowUp', 'Enter'].includes(chord)) continue;
       if (chordMatches(chord, press, mac)) return c.id;
     }
+  }
+  return undefined;
+}
+
+/** The editor command a key press runs. Only the editor's own key handler calls this, so keys in its text field work. */
+export function editorCommandFor(press: Omit<KeyPress, 'inText'>, mac: boolean): CommandId | undefined {
+  for (const c of COMMANDS) {
+    if (c.scope !== 'editor') continue;
+    for (const chord of c.keys) if (chordMatches(chord, { ...press, inText: true }, mac)) return c.id;
   }
   return undefined;
 }

@@ -35,7 +35,9 @@ import { refusalText } from '../features.ts';
 import type { Request } from '../writes.ts';
 import type { ViewState } from '../state.ts';
 import type { Send } from './feature-dialogs.ts';
+import { docEditor } from './doc-editor-view.ts';
 import { fill, h } from './dom.ts';
+import type { CommandId } from '../keys.ts';
 
 export interface DocsHandlers {
   send: Send;
@@ -44,6 +46,7 @@ export interface DocsHandlers {
 }
 
 let ids = 0;
+const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export function docsView(on: DocsHandlers) {
@@ -52,7 +55,18 @@ export function docsView(on: DocsHandlers) {
   const intro = h('p', { class: 'muted small' }, 'The files this feature is built from. Ingest reads each one from its repo’s default branch and the tracker keeps a short summary, never the file itself.');
   const status = h('p', { class: 'muted small', role: 'status' });
   const body = h('div', { class: 'docs-body' });
-  el.append(title, intro, status, body);
+  const editor = docEditor({
+    say: on.say,
+    leave: () => leaveEditor(),
+    link: () => {
+      const go = () => {
+        leaveEditor();
+        body.querySelector<HTMLElement>('form[aria-label="Link an artifact"] input, form[aria-label="Link an artifact"] select')?.focus();
+      };
+      editor.dirty() ? editor.leave() : go();
+    },
+  }, mac, window.sessionStorage);
+  el.append(title, intro, status, body, editor.el);
 
   let page: DocsPage | null = null;
   let feature = '';
@@ -60,6 +74,15 @@ export function docsView(on: DocsHandlers) {
   let checking = false;
   let problem = '';
   let readId = 0;
+  let person = '';
+
+  /** Back to the list: the artifact that was open has the keyboard, so Back lands where the person came from. */
+  function leaveEditor(): void {
+    const a = editor.docNumber();
+    editor.close();
+    draw();
+    if (a !== null) body.querySelector<HTMLElement>(`[data-focus="open:${a}"]`)?.focus();
+  }
 
   async function refresh(): Promise<void> {
     const mine = ++readId;
@@ -156,10 +179,16 @@ export function docsView(on: DocsHandlers) {
       un.setAttribute('aria-describedby', note.id);
     }
     un.addEventListener('click', () => (c.enabled ? void write(unlinkRequest(feature, d.a), err, un, 'Artifact unlinked.') : on.say(c.reason)));
+    const edit = h('button', { type: 'button', class: 'button small', 'data-focus': `open:${d.a}`, 'aria-label': `Open ${d.path} in the editor` }, 'Open');
+    edit.addEventListener('click', () => {
+      editor.open(d, person, feature, { signedIn, checking, page });
+      draw();
+      editor.focus();
+    });
     return h('li', { class: 'doc-row', 'data-doc': String(d.a) },
       h('div', { class: 'doc-head' }, h('strong', {}, d.title), ' ', h('code', {}, d.path), ' ', h('span', { class: 'muted small' }, d.repo)),
       h('p', { class: d.failing ? 'small doc-state doc-failing' : 'muted small doc-state' }, docState(d)),
-      link ? h('div', {}, un, note, err) : null);
+      link ? h('div', { class: 'doc-actions' }, edit, un, note, err) : null);
   }
 
   function relForm(p: DocsPage): HTMLElement {
@@ -236,6 +265,12 @@ export function docsView(on: DocsHandlers) {
 
   function draw(): void {
     const p = page;
+    // The editor owns the tab while it is open; a refresh only tells it what the person may now do.
+    intro.hidden = body.hidden = editor.isOpen();
+    if (editor.isOpen()) {
+      status.textContent = '';
+      return editor.sync({ signedIn, checking, page });
+    }
     if (!signedIn) {
       status.textContent = '';
       return fill(body, h('p', { class: 'muted' }, 'Sign in to the tracker to see this feature’s artifacts. Sign in to act.'),
@@ -290,10 +325,14 @@ export function docsView(on: DocsHandlers) {
   function render(s: ViewState): void {
     const open = s.view === 'features' && !!s.feature && s.graph.tab === 'artifacts';
     el.hidden = !open;
-    if (!open) return;
+    // Out of the tab the editor is not open: the palette, F8 and Link must not reach it. The draft stays in the tab.
+    if (!open) return editor.close();
     const who = s.tracker.kind === 'signed-in' ? s.tracker.person : '';
     const f = s.feature!;
+    person = who;
     if (f === feature && !!who === signedIn && (page || problem || checking)) return;
+    // The guard ran before this (main.ts), so a change here only closes the editor. The draft stays in the tab.
+    editor.close();
     feature = f;
     signedIn = !!who;
     page = null;
@@ -302,5 +341,5 @@ export function docsView(on: DocsHandlers) {
     draw();
   }
 
-  return { el, render, refresh, focus: () => el.querySelector<HTMLElement>('input, select, button')?.focus() };
+  return { el, render, refresh, confirmLeave: editor.confirmLeave, editorOpen: editor.isOpen, editorCommand: (id: CommandId) => editor.run(id), isOpen: editor.dialogOpen, focus: () => el.querySelector<HTMLElement>('input, select, button')?.focus() };
 }

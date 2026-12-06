@@ -69,6 +69,7 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
   // The next number each feature record takes, a refusal to send back, and who the tracker says the viewer is.
   window.__ft = { docs: [
       { a: 1, kind: 'api', repo: 'GetFelix/felix', path: 'api/orders.yaml', title: 'Orders API', by: 'maintainer', read: { commit: 'a'.repeat(40), digest: 'sha256:x', bytes: 900, found: { ops: 3, defs: 2, refs: 1, sections: 0, covers: [] } }, error: null, failing: false },
+      { a: 3, kind: 'spec', repo: 'GetFelix/felix', path: 'docs/retention.md', title: 'Retention spec', by: 'maintainer', read: null, error: null, failing: false },
       { a: 2, kind: 'model', repo: 'GetFelix/felix', path: 'models/order.json', title: 'Order model', by: 'maintainer', read: null, error: { code: 'bad_syntax', at: 2 }, failing: true },
     ],
     docsPage(link) {
@@ -1696,16 +1697,58 @@ try {
       await page.eval(`document.querySelector('[data-focus=sign-in]').click(); true`);
       await page.waitFor(`!!document.querySelector('#tracker-token')`);
       await page.eval(`document.querySelector('#tracker-token').value = 'person-token'; document.querySelector('.sign-in-dialog form').requestSubmit(); true`);
-      await page.waitFor(`document.querySelectorAll('.doc-row').length === 2`);
-      check(await page.eval(`[...document.querySelectorAll('.doc-group h3')].map((e) => e.firstChild.textContent.trim()).join() === 'API (OpenAPI),Data model (JSON Schema)' && document.querySelector('[data-doc="1"]').textContent.includes('3 operations') && document.querySelector('[data-doc="2"]').textContent.includes('does not parse')`), `${tag}: artifacts are grouped by kind with what was read and what failed`);
+      await page.waitFor(`document.querySelectorAll('.doc-row').length === 3`);
+      check(await page.eval(`[...document.querySelectorAll('.doc-group h3')].map((e) => e.firstChild.textContent.trim()).join() === 'Spec,API (OpenAPI),Data model (JSON Schema)' && document.querySelector('[data-doc="1"]').textContent.includes('3 operations') && document.querySelector('[data-doc="2"]').textContent.includes('does not parse')`), `${tag}: artifacts are grouped by kind with what was read and what failed`);
       check(await page.eval(`document.querySelector('.docs-rels').textContent.includes('read from the file') && document.querySelector('.docs-unlinked').textContent.includes('models/customer.json') && document.querySelector('.docs-edges').textContent.includes('both change api/orders.yaml')`), `${tag}: relations, unlinked references and derived edges are shown with their reason`);
       await axe(`artifacts ${theme}`);
       await shoot(`artifacts-${theme}`);
       await page.eval(`document.querySelector('[data-focus="unlink:2"]').click(); true`);
-      await page.waitFor(`document.querySelectorAll('.doc-row').length === 1`);
+      await page.waitFor(`document.querySelectorAll('.doc-row').length === 2`);
       check(await page.eval(`window.__tracker.calls.findLast((c) => c.url === '/v1/work/features/docs/unlink').body.doc === 2`), `${tag}: Unlink sends the artifact to the unlink route`);
       await page.eval(`(() => { const f = document.querySelector('form[aria-label="Link an artifact"]'); f.requestSubmit(); return true; })()`);
       check(await page.eval(`document.querySelector('form[aria-label="Link an artifact"] .field-error').textContent.length > 0`), `${tag}: an empty link form names what is missing`);
+      // The editor: a native text box under the real CSP, a preview that draws text and safe links only, Esc that leaves,
+      // a draft that survives leaving, and a guard that opens on Cancel.
+      await page.eval(`document.querySelector('[data-focus="open:3"]').click(); true`);
+      await page.waitFor(`!document.querySelector('.doc-editor').hidden`);
+      check(await page.eval(`document.activeElement === document.querySelector('.editor-text') && document.querySelector('.docs-body').hidden && document.querySelector('.editor-text').labels[0].textContent === 'Text of docs/retention.md'`), `${tag}: Open puts the keyboard in a labelled text box`);
+      await page.send('Input.insertText', { text: '# Title\n\n[go](javascript:alert(1)) <b>raw</b> and a \u202e hidden mark\n\n[ok](https://example.com/a)\n' });
+      await page.waitFor(`document.querySelector('.editor-problems h4').textContent === '1 problem'`);
+      check(await page.eval(`document.querySelector('.editor-problems-list').textContent.includes('Hidden character U+202E') && document.querySelector('.editor-problems-list button').textContent.startsWith('Line 3')`), `${tag}: a hidden character is a problem with its line`);
+      check(await page.eval(`/draft/i.test(document.querySelector('.doc-editor [role=status]').textContent) && !document.querySelector('[data-focus="editor-discard"]').hidden`), `${tag}: typing keeps a draft and offers to discard it`);
+      await page.eval(`document.querySelector('[data-focus="editor-preview"]').click(); true`);
+      check(await page.eval(`(() => { const p = document.querySelector('.editor-preview'); return !p.hidden && p.querySelector('h4')?.textContent === 'Title' && !p.querySelector('b, script, img') && ![...p.querySelectorAll('a')].some((a) => !/^https:/.test(a.href)) && p.textContent.includes('<b>raw</b>') && p.textContent.includes('U+202E') && p.querySelector('a').getAttribute('rel') === 'noopener noreferrer' && p.textContent.includes('(example.com)'); })()`), `${tag}: the preview draws raw html as text, drops a script link, shows hidden characters and a link's host`);
+      await axe(`editor preview ${theme}`);
+      await shoot(`editor-preview-${theme}`);
+      await page.eval(`document.querySelector('[data-focus="editor-text"]').click(); true`);
+      await axe(`editor text ${theme}`);
+      await press(page, 'Escape');
+      check(await page.eval(`document.activeElement === document.querySelector('.doc-editor h3') && !document.querySelector('.doc-editor').hidden`), `${tag}: Esc leaves the text box for the editor's heading and keeps the editor open`);
+      await press(page, 'Tab');
+      check(await page.eval(`document.activeElement !== document.querySelector('.editor-text') && document.querySelector('.doc-editor').contains(document.activeElement)`), `${tag}: Tab moves on, so the editor is not a trap`);
+      await page.eval(`document.querySelector('.editor-text').focus(); true`);
+      await press(page, 's', MOD);
+      check(await page.eval(`document.querySelector('[data-focus="editor-save"]').getAttribute('aria-disabled') === 'true' && /not available yet/.test(document.querySelector('.editor-actions + .control-reason').textContent)`), `${tag}: Save stays in the page, disabled, with its reason`);
+      await page.eval(`document.querySelector('[data-focus="editor-back"]').click(); true`);
+      await page.waitFor(`document.querySelector('dialog.editor-guard[open]')`);
+      check(await page.eval(`document.activeElement.textContent === 'Keep editing'`), `${tag}: the leave guard opens on Keep editing`);
+      await axe(`editor guard ${theme}`);
+      await page.eval(`document.activeElement.click(); true`);
+      check(await page.eval(`!document.querySelector('.doc-editor').hidden`), `${tag}: Keep editing stays`);
+      await page.eval(`document.querySelector('[data-focus="editor-back"]').click(); true`);
+      await page.waitFor(`document.querySelector('dialog.editor-guard[open]')`);
+      await page.eval(`[...document.querySelectorAll('dialog.editor-guard[open] button')].find((b) => b.textContent === 'Leave').click(); true`);
+      await page.waitFor(`document.querySelector('.doc-editor').hidden && !document.querySelector('.docs-body').hidden`);
+      check(await page.eval(`document.activeElement === document.querySelector('[data-focus="open:3"]')`), `${tag}: leaving returns to the artifact that was open`);
+      await page.eval(`document.querySelector('[data-focus="open:3"]').click(); true`);
+      await page.waitFor(`!document.querySelector('.doc-editor').hidden`);
+      check(await page.eval(`document.querySelector('.editor-text').value.includes('hidden mark') && /restored/i.test(document.querySelector('.doc-editor [role=status]').textContent)`), `${tag}: the draft comes back when the artifact is reopened`);
+      await page.eval(`document.querySelector('[data-focus="editor-discard"]').click(); true`);
+      await page.waitFor(`document.querySelector('dialog.editor-guard[open]')`);
+      await page.eval(`[...document.querySelectorAll('dialog.editor-guard[open] button')].find((b) => b.textContent === 'Discard draft').click(); true`);
+      check(await page.eval(`document.querySelector('.editor-text').value === '' && Object.keys(sessionStorage).every((k) => !k.startsWith('kbl-draft:'))`), `${tag}: Discard draft empties the text and the kept draft`);
+      await page.eval(`document.querySelector('[data-focus="editor-back"]').click(); true`);
+      await page.waitFor(`document.querySelector('.doc-editor').hidden`);
       await page.eval(`window.__ft.viewer = { person: 'lee', role: 'reviewer', owner: false, decide: false, comment: true, propose: true, close: false, retry: false }; true`);
       await page.eval(`document.querySelector('[data-focus="tab:overview"]').click(); true`);
       await page.waitFor(`!document.querySelector('.feature-overview').hidden`);

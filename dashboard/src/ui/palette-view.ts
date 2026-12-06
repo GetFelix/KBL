@@ -25,9 +25,10 @@ const MAX_ROWS = 50;
 /** Commands that act on the open feature page, so they are listed only there. */
 const FEATURE_PAGE_COMMANDS: ReadonlySet<string> = new Set(['commitDecision', 'publishSpec', 'proposeDecision', 'featureGraph']);
 
-export function entries(s: ViewState): Entry[] {
+/** `editor` is true while an artifact is open in the editor, which is when its commands are listed. */
+export function entries(s: ViewState, editor = false): Entry[] {
   return [
-    ...COMMANDS.filter((c) => c.id !== 'palette' && (!FLAG_COMMANDS.has(c.id) || logTakesFlags(s.items)) && (c.id !== 'assign' || (logTakesAssignees(s.items) && s.tracker.kind === 'signed-in')) && (c.id !== 'needs' || (logTakesNeeds(s.items) && s.tracker.kind === 'signed-in')) && (c.id !== 'redo' || s.tracker.kind === 'signed-in') && (!FEATURE_PAGE_COMMANDS.has(c.id) || (s.view === 'features' && s.feature !== null)) && (c.id !== 'goFeature' || (s.featureCount ?? 0) > 0)).map((c) => ({ key: `cmd:${c.id}`, label: c.label, section: 'Commands' })),
+    ...COMMANDS.filter((c) => c.id !== 'palette' && (c.scope !== 'editor' || editor) && (!FLAG_COMMANDS.has(c.id) || logTakesFlags(s.items)) && (c.id !== 'assign' || (logTakesAssignees(s.items) && s.tracker.kind === 'signed-in')) && (c.id !== 'needs' || (logTakesNeeds(s.items) && s.tracker.kind === 'signed-in')) && (c.id !== 'redo' || s.tracker.kind === 'signed-in') && (!FEATURE_PAGE_COMMANDS.has(c.id) || (s.view === 'features' && s.feature !== null)) && (c.id !== 'goFeature' || (s.featureCount ?? 0) > 0)).map((c) => ({ key: `cmd:${c.id}`, label: c.label, section: 'Commands' })),
     // One entry per recorded filter value, so "tier 1" or a repo name is a few keystrokes away.
     ...facets(inScope(s), s.filters).flatMap(({ facet, label, values }) =>
       values.map(([v, n]) => ({
@@ -46,7 +47,7 @@ export function entries(s: ViewState): Entry[] {
   ];
 }
 
-export function paletteView(getState: () => ViewState, on: PaletteHandlers, mac: boolean) {
+export function paletteView(getState: () => ViewState, on: PaletteHandlers, mac: boolean, editorOpen: () => boolean = () => false) {
   const m = modal('Command palette', 'palette');
   const input = h('input', {
     type: 'text',
@@ -82,7 +83,7 @@ export function paletteView(getState: () => ViewState, on: PaletteHandlers, mac:
   };
 
   const paint = () => {
-    shown = rank(entries(getState()), input.value).slice(0, MAX_ROWS);
+    shown = rank(entries(getState(), editorOpen()), input.value).slice(0, MAX_ROWS);
     active = Math.min(active, Math.max(0, shown.length - 1));
     none.textContent = shown.length ? '' : `No command or item matches “${input.value}”.`;
     list.replaceChildren(

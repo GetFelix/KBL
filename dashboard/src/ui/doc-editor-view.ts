@@ -1,0 +1,357 @@
+// The artifact editor (docs/design/spec-editor.md#the-editor): one text buffer in a native textarea, so undo, redo, input
+// methods and selection are the browser's own and there is a single history. Text and Preview modes, a problems list,
+// the keys from the registry, a draft kept in this tab, and a guard before leaving with changes.
+// The text is never sent anywhere: the repo is not read from here and saving is the next step.
+import {
+  baseOf,
+  decodeFile,
+  draftKey,
+  dropDraft,
+  EDIT_MAX_BYTES,
+  editorControls,
+  findProblems,
+  hasPreview,
+  INDENT,
+  keepDraft,
+  lineOf,
+  loadDraft,
+  nextProblem,
+  offsetOfLine,
+  openedAt,
+  problemCount,
+  type DraftStore,
+  type EditorContext,
+  type Problem,
+} from '../doc-editor.ts';
+import type { DocRow } from '../feature-docs.ts';
+import { editorCommandFor, type CommandId } from '../keys.ts';
+import { modal } from './dialog.ts';
+import { renderMarkdown } from './markdown-view.ts';
+import { h } from './dom.ts';
+
+export interface EditorHandlers {
+  say(text: string): void;
+  /** Leaves the editor for the artifact list, after the guard. */
+  leave(): void;
+  /** Leaves the editor and puts the keyboard on the form that links an artifact. */
+  link(): void;
+}
+
+let ids = 0;
+
+export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
+  const n = ++ids;
+  const titleId = `ed-title-${n}`;
+  const el = h('section', { class: 'doc-editor', 'aria-labelledby': titleId, hidden: true });
+  const title = h('h3', { id: titleId, tabindex: '-1' });
+  const back = h('button', { type: 'button', class: 'button small', 'data-focus': 'editor-back' }, 'Back to artifacts');
+  const opened = h('p', { class: 'muted small' });
+  const source = h('p', { class: 'muted small', role: 'status' });
+  const reason = h('p', { class: 'muted small control-reason', id: `ed-reason-${n}` });
+  const textMode = h('button', { type: 'button', class: 'button small', 'data-focus': 'editor-text', 'aria-pressed': 'true' }, 'Text');
+  const previewMode = h('button', { type: 'button', class: 'button small', 'data-focus': 'editor-preview', 'aria-pressed': 'false' }, 'Preview');
+  const fileInput = h('input', { type: 'file', hidden: true, tabindex: '-1', accept: '.md,.markdown,.txt,.json,.yaml,.yml,.mmd,.mermaid,text/*,application/json', 'aria-hidden': 'true' });
+  const openFile = h('button', { type: 'button', class: 'button small', 'data-focus': 'editor-file' }, 'Open a copy from your computer');
+  const tabId = `ed-tab-${n}`;
+  const tabIndent = h('input', { type: 'checkbox', id: tabId });
+  const text = h('textarea', { class: 'editor-text', id: `ed-text-${n}`, spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off', wrap: 'off', maxlength: String(EDIT_MAX_BYTES), 'aria-describedby': `ed-hint-${n} ed-reason-${n}` });
+  const textLabel = h('label', { for: text.id, class: 'editor-label' });
+  const preview = h('div', { class: 'editor-preview', role: 'region', tabindex: '0', hidden: true });
+  const hint = h('p', { class: 'muted small', id: `ed-hint-${n}` });
+  const problemsHead = h('h4', {}, 'No problems');
+  const problemsList = h('ul', { class: 'plain-list editor-problems-list' });
+  const problemsBox = h('section', { class: 'editor-problems', 'aria-labelledby': `ed-problems-${n}`, tabindex: '-1' }, problemsHead, problemsList);
+  problemsHead.id = `ed-problems-${n}`;
+  const save = h('button', { type: 'button', class: 'button small primary', 'data-focus': 'editor-save' }, 'Save as pull request');
+  const discard = h('button', { type: 'button', class: 'button small', 'data-focus': 'editor-discard' }, 'Discard draft');
+  const saveNote = h('p', { class: 'muted small control-reason', id: `ed-save-${n}` });
+  const fileErr = h('p', { class: 'field-error', role: 'alert' });
+  const guard = modal('Leave the editor', 'editor-guard');
+  const discardBox = modal('Discard the draft', 'editor-guard');
+
+  el.append(
+    h('div', { class: 'editor-head' }, title, back),
+    opened, source, reason,
+    h('div', { class: 'editor-bar', role: 'group', 'aria-label': 'Editor modes and actions' }, textMode, previewMode, openFile, h('label', { class: 'editor-tab', for: tabId }, tabIndent, ' Tab indents'), fileInput),
+    fileErr,
+    textLabel,
+    text, preview,
+    hint,
+    problemsBox,
+    h('div', { class: 'editor-actions' }, save, discard),
+    saveNote,
+    guard.el, discardBox.el,
+  );
+
+  let doc: DocRow | null = null;
+  let ctx: EditorContext = { signedIn: false, checking: false, page: null };
+  let key = '';
+  let original = '';
+  let mode: 'text' | 'preview' = 'text';
+  let problems: Problem[] = [];
+  let announced = -1;
+  let timer = 0;
+  let isOpen = false;
+  let kept = true;
+
+  const controls = () => editorControls(ctx);
+  const dirty = () => isOpen && text.value !== original;
+  const chord = (id: CommandId) => (id === 'docSave' ? (mac ? '⌘ S' : 'Ctrl S') : id === 'docMode' ? (mac ? '⌘ Option M' : 'Ctrl Alt M') : '');
+
+  const beforeUnload = (e: BeforeUnloadEvent) => {
+    if (!dirty()) return;
+    e.preventDefault();
+    e.returnValue = '';
+  };
+  window.addEventListener('beforeunload', beforeUnload);
+
+  function paintProblems(speak: boolean): void {
+    if (!doc) return;
+    problems = findProblems(text.value, doc.kind, doc.path);
+    problemsHead.textContent = problemCount(problems.length);
+    problemsList.replaceChildren(...problems.map((p, i) => h('li', {},
+      p.line > 0
+        ? h('button', { type: 'button', class: 'button small ghost', 'data-focus': `problem:${i}`, onclick: () => goTo(p.line) }, `Line ${p.line}: ${p.message}`)
+        : h('span', { class: 'small' }, p.message))));
+    // A change in the count is said once, politely. Focus stays where the person is typing.
+    if (speak && problems.length !== announced) on.say(problemCount(problems.length));
+    announced = problems.length;
+  }
+
+  function goTo(line: number): void {
+    setMode('text');
+    const at = offsetOfLine(text.value, line);
+    text.focus();
+    text.setSelectionRange(at, at);
+    // A textarea does not scroll to a programmatic selection everywhere, so put the line near the top by its height.
+    const lh = parseFloat(getComputedStyle(text).lineHeight) || 18;
+    text.scrollTop = Math.max(0, (line - 3) * lh);
+  }
+
+  function paintPreview(): void {
+    preview.replaceChildren(renderMarkdown(text.value));
+  }
+
+  function setMode(next: 'text' | 'preview'): void {
+    if (next === 'preview' && !(doc && hasPreview(doc.kind))) return void on.say('This kind of artifact has no preview yet.');
+    mode = next;
+    textMode.setAttribute('aria-pressed', String(next === 'text'));
+    previewMode.setAttribute('aria-pressed', String(next === 'preview'));
+    text.hidden = next !== 'text';
+    preview.hidden = next !== 'preview';
+    if (next === 'preview') paintPreview();
+    (next === 'text' ? text : preview).focus({ preventScroll: true });
+  }
+
+  function remember(): void {
+    kept = keepDraft(store, key, text.value, original);
+    const said = kept ? 'Changes kept as a draft in this tab. They go when the tab closes.' : 'This text is too large or the tab will not keep it, so there is no draft.';
+    // Only when it changes, so a screen reader does not read it again on every key.
+    if (dirty() && source.textContent !== said) source.textContent = said;
+    discard.hidden = !dirty();
+  }
+
+  function changed(): void {
+    remember();
+    window.clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      paintProblems(true);
+      if (mode === 'preview') paintPreview();
+    }, 300);
+  }
+
+  function paintControls(): void {
+    const c = controls();
+    text.readOnly = !c.edit.enabled;
+    text.setAttribute('aria-readonly', String(!c.edit.enabled));
+    reason.textContent = c.edit.enabled ? '' : c.edit.reason;
+    reason.hidden = c.edit.enabled;
+    for (const b of [openFile]) {
+      if (c.edit.enabled) b.removeAttribute('aria-disabled');
+      else b.setAttribute('aria-disabled', 'true');
+    }
+    const saveReason = c.edit.enabled ? c.save.reason : c.edit.reason;
+    if (c.save.enabled) save.removeAttribute('aria-disabled');
+    else save.setAttribute('aria-disabled', 'true');
+    save.setAttribute('aria-describedby', saveNote.id);
+    saveNote.textContent = saveReason;
+    hint.textContent = `Esc leaves the text box. ${tabIndent.checked ? 'Tab inserts two spaces; Esc then Tab moves on.' : 'Tab moves on; tick “Tab indents” to indent with it.'} Undo and redo work as in any text box${doc && hasPreview(doc.kind) ? `. ${chord('docMode')} switches between text and preview.` : '.'}`;
+  }
+
+  function run(id: CommandId): boolean {
+    if (!isOpen || !doc) return false;
+    if (id === 'docSave') {
+      const c = controls();
+      on.say(c.save.enabled ? 'Saving.' : c.edit.enabled ? c.save.reason : c.edit.reason);
+      return true;
+    }
+    if (id === 'docMode') {
+      if (!hasPreview(doc.kind)) return (on.say('This kind of artifact has no preview yet.'), true);
+      setMode(mode === 'text' ? 'preview' : 'text');
+      return true;
+    }
+    if (id === 'docProblem') {
+      const next = nextProblem(problems, lineOf(text.value, text.selectionStart));
+      if (next) goTo(next.line);
+      else on.say(problemCount(problems.length));
+      return true;
+    }
+    if (id === 'docProblems') {
+      problemsBox.focus();
+      problemsBox.scrollIntoView({ block: 'nearest' });
+      return true;
+    }
+    if (id === 'docDiscard') return (askDiscard(), true);
+    if (id === 'docLink') return (on.link(), true);
+    if (id === 'docLeave') return (title.focus(), true);
+    return false;
+  }
+
+  el.addEventListener('keydown', (e) => {
+    if (e.isComposing || (e.target as Element).closest('dialog')) return;
+    // On a Mac Option changes the letter, so the key is read from the physical key when Option is down.
+    const k = e.altKey && e.code.startsWith('Key') ? e.code.slice(3).toLowerCase() : e.key;
+    const id = editorCommandFor({ key: k, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey }, mac);
+    // Esc leaves the text box only; anywhere else it keeps its page meaning (close the feature).
+    if (id === 'docLeave' && e.target !== text && e.target !== preview) return;
+    if (id) {
+      e.preventDefault();
+      e.stopPropagation();
+      run(id);
+      return;
+    }
+    if (e.key === 'Tab' && !e.shiftKey && e.target === text && tabIndent.checked && !text.readOnly && text.selectionStart === text.selectionEnd && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      // insertText keeps the browser's single undo history, which setRangeText would break.
+      document.execCommand('insertText', false, INDENT);
+    }
+  });
+
+  text.addEventListener('input', changed);
+  tabIndent.addEventListener('change', paintControls);
+  textMode.addEventListener('click', () => setMode('text'));
+  previewMode.addEventListener('click', () => setMode('preview'));
+  back.addEventListener('click', () => leave());
+  save.addEventListener('click', () => run('docSave'));
+  discard.addEventListener('click', () => askDiscard());
+  openFile.addEventListener('click', () => {
+    if (!controls().edit.enabled) return on.say(controls().edit.reason);
+    fileInput.click();
+  });
+  fileInput.addEventListener('change', async () => {
+    const f = fileInput.files?.[0];
+    fileInput.value = '';
+    if (!f || !doc) return;
+    fileErr.textContent = '';
+    // Checked before it is read, so a huge file is never pulled into memory.
+    if (f.size > EDIT_MAX_BYTES) return void (fileErr.textContent = `That file is over ${EDIT_MAX_BYTES / 1024} KiB, the most an artifact holds here.`);
+    const r = decodeFile(new Uint8Array(await f.arrayBuffer()));
+    if ('error' in r) return void (fileErr.textContent = r.error);
+    text.value = r.text;
+    original = r.text;
+    source.textContent = `Opened from ${f.name.slice(0, 80)} on your computer.`;
+    dropDraft(store, key);
+    discard.hidden = true;
+    paintProblems(true);
+    if (mode === 'preview') paintPreview();
+    text.focus();
+  });
+
+  function dialogActions(box: ReturnType<typeof modal>, heading: string, why: string, cancel: string, go: string, danger: boolean, act: () => void): void {
+    const keep = h('button', { type: 'button', class: 'button', onclick: () => box.close() }, cancel);
+    const yes = h('button', { type: 'button', class: danger ? 'button danger' : 'button', onclick: () => { box.close(); act(); } }, go);
+    box.body.replaceChildren(h('h2', {}, heading), h('p', {}, why), h('div', { class: 'dialog-actions' }, h('span', { class: 'spacer' }, ''), yes, keep));
+    box.open();
+    // The safe choice has the focus, as the other destructive dialogs do.
+    keep.focus();
+  }
+
+  /** Runs `go` at once, or after the person confirms when there are changes. Used for every way out of the editor. */
+  function confirmLeave(go: () => void): void {
+    if (!dirty()) return go();
+    const why = kept
+      ? 'Your changes are kept as a draft in this tab until it closes. Leaving does not save them to the repo.'
+      : 'These changes are too large to keep as a draft, so leaving loses them. Any earlier draft of this artifact stays.';
+    dialogActions(guard, 'Leave the editor?', why, 'Keep editing', 'Leave', !kept, go);
+  }
+
+  function leave(): void {
+    confirmLeave(() => (close(), on.leave()));
+  }
+
+  function askDiscard(): void {
+    if (!dirty()) return on.say('There is no draft to discard.');
+    dialogActions(discardBox, 'Discard the draft?', 'The text goes back to the version you opened. This cannot be undone.', 'Keep the draft', 'Discard draft', true, () => {
+      text.value = original;
+      dropDraft(store, key);
+      discard.hidden = true;
+      source.textContent = 'Draft discarded.';
+      on.say('Draft discarded.');
+      paintProblems(false);
+      if (mode === 'preview') paintPreview();
+      text.focus();
+    });
+  }
+
+  function close(): void {
+    window.clearTimeout(timer);
+    isOpen = false;
+    el.hidden = true;
+  }
+
+  /** Opens a doc. A draft kept in this tab for the same person, doc and base comes back. */
+  function open(d: DocRow, who: string, feature: string, c: EditorContext): void {
+    doc = d;
+    ctx = c;
+    kept = true;
+    key = draftKey(location.origin, feature, who, d.a, baseOf(d));
+    original = '';
+    const draft = loadDraft(store, key);
+    text.value = draft ?? '';
+    title.textContent = `Editing ${d.path}`;
+    textLabel.textContent = `Text of ${d.path}`;
+    preview.setAttribute('aria-label', `Preview of ${d.path}`);
+    opened.textContent = openedAt(d);
+    source.textContent = draft !== null ? 'Draft restored from this tab. It was not saved to the repo.' : 'Empty. Open a copy of the file from your computer to start from the repo’s text.';
+    fileErr.textContent = '';
+    previewMode.hidden = !hasPreview(d.kind);
+    isOpen = true;
+    el.hidden = false;
+    setMode('text');
+    discard.hidden = !dirty();
+    announced = -1;
+    paintControls();
+    paintProblems(false);
+    text.focus();
+  }
+
+  /** Called when the page's answer changes, so a role change shows at once. */
+  function sync(c: EditorContext): void {
+    ctx = c;
+    if (!isOpen) return;
+    // A failed re-read is not an unlink: keep the editor and let the controls say why they are off.
+    if (!c.page) return paintControls();
+    const d = c.page.docs.find((x) => x.a === doc?.a);
+    // The artifact was unlinked under the editor: the draft stays in the tab, the editor closes.
+    if (!d) return (close(), on.say('This artifact was unlinked, so the editor closed. Your draft stays in this tab.'), on.leave());
+    doc = d;
+    paintControls();
+  }
+
+  return {
+    el,
+    open,
+    sync,
+    close,
+    leave,
+    confirmLeave,
+    run,
+    isOpen: () => isOpen,
+    /** The guard dialogs, which hold the keyboard while open. */
+    dialogOpen: () => guard.isOpen() || discardBox.isOpen(),
+    dirty,
+    // Still the last artifact after close(), so Back can put the focus on its row.
+    docNumber: () => (doc ? doc.a : null),
+    focus: () => (isOpen ? text.focus() : undefined),
+  };
+}
