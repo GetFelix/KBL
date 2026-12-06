@@ -3,7 +3,9 @@ use felix_client::{CursorErrorReason, SubscribeCursorError};
 
 use serde_json::json;
 
-use super::{Refused, acks_are_durable, pages_to_tip, past_the_tail, settle_with};
+use super::{
+    Claims, READY_CLAIMS, Refused, acks_are_durable, pages_to_tip, past_the_tail, settle_with,
+};
 
 fn refused(reason: CursorErrorReason) -> anyhow::Error {
     anyhow::Error::from(SubscribeCursorError {
@@ -235,4 +237,11 @@ fn a_broker_without_a_class_is_still_read_by_its_words() {
         "denied",
     );
     assert!(!super::is_not_ready(&anyhow::Error::from(other)));
+}
+
+/// The ready groups are configured durable: a claim must survive a leader
+/// change. Moving this to a leader-held setting needs a failover test first.
+#[test]
+fn the_ready_groups_are_durable() {
+    assert_eq!(READY_CLAIMS, Claims::Durable);
 }
