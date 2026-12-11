@@ -716,6 +716,8 @@ pattern[data-stage='proposed'] { --band: var(--line-strong); }
 .control-reason:focus { outline: 2px solid var(--focus); outline-offset: 2px; }
 .is-disabled, .button[aria-disabled='true'].is-disabled { opacity: 0.7; cursor: not-allowed; }
 .link-button { border: 0; background: none; padding: 0; font: inherit; color: var(--accent-ink); text-decoration: underline; cursor: pointer; }
+/* The references in a condition sit close together in a line, so each is a full-size target. */
+.condition-refs .link-button { min-height: var(--target-min); min-width: var(--target-min); padding: 0 var(--space-1); }
 .feature-form { margin-top: var(--space-4); padding-top: var(--space-3); border-top: 1px solid var(--line); }
 .feature-form .form-row, .proposal-actions, .thread-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 textarea.field { padding: var(--space-2); min-height: 4rem; resize: vertical; }

@@ -15,7 +15,7 @@ export function specDiffView(send: Send, say: (text: string) => void) {
   const go = h('button', { type: 'button', class: 'button small', 'data-focus': 'diff-go' }, 'Compare');
   const note = h('p', { class: 'muted small' });
   const status = h('p', { class: 'small', role: 'status' });
-  const out = h('div', { class: 'spec-diff-out', tabindex: '-1', 'aria-label': 'Differences' });
+  const out = h('div', { class: 'spec-diff-out', role: 'group', tabindex: '-1', 'aria-label': 'Differences' });
   const form = h('div', { class: 'form-row spec-diff-pick' },
     h('label', { for: from.id }, 'From'), from, h('label', { for: to.id }, 'To'), to, go);
   el.append(title, note, form, status, out);

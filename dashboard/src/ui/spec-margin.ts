@@ -21,7 +21,7 @@ let ids = 0;
 export function specMargin(on: MarginHandlers) {
   const n = ++ids;
   const titleId = `margin-title-${n}`;
-  const el = h('aside', { class: 'spec-margin', 'aria-labelledby': titleId });
+  const el = h('section', { class: 'spec-margin', 'aria-labelledby': titleId });
   const title = h('h4', { id: titleId, tabindex: '-1', 'data-focus': 'margin-title' }, 'Decisions in this text');
   const body = h('div', { class: 'spec-margin-body' });
   el.append(title, body);

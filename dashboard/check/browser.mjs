@@ -1862,7 +1862,7 @@ try {
           && win.querySelector('.margin-ruling[data-ruling="9"]').textContent.includes('unknown')
           && !!win.querySelector('.margin-proposal[data-proposal="2"] [data-focus="margin-accept:2"]')
           && !!m.querySelector('.margin-unplaced .margin-proposal[data-proposal="1"]')
-          && /Not named in this text \(1\)/.test(m.querySelector('.margin-flagged h5').textContent);
+          && /Not named in this text \\(1\\)/.test(m.querySelector('.margin-flagged h5').textContent);
       })()`), `${tag}: the margin lists each section's decisions, flags D1, and places P2 at its section and P1 under Not placed`);
       await axe(`decisions margin ${theme}`);
       await shoot(`editor-margin-${theme}`);
