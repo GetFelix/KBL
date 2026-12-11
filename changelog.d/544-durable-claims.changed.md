@@ -1,0 +1,1 @@
+The tracker names its ready groups' claims as durable on every start, so Felix making leader-held claims the default does not let a failover give a claimed item to a second agent. The call is a no-op until the pinned `felix-client` has `group_configure_stream`; the tracker token needs `group.manage` then.

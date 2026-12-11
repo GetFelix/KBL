@@ -449,10 +449,27 @@ pub(crate) async fn connect(target: Target, kind: Kind) -> Result<Felix> {
         for lane in 0..LANES {
             let stream = ready_stream(lane);
             settle("create the ready groups", || felix.ensure_group(&stream)).await?;
+            settle("configure the ready groups' claims", || {
+                felix.configure_claims(&stream, READY_CLAIMS)
+            })
+            .await?;
         }
     }
     Ok(felix)
 }
+
+/// How a group holds its claims. Mirrors Felix's `GroupClaims`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Claims {
+    /// Every claim and ack goes through the group's log, so a claim survives a
+    /// leader change.
+    Durable,
+}
+
+/// The ready groups stay durable: an agent that claimed an item must not see
+/// it handed to someone else after a failover. Felix's `leader` claims keep
+/// them in the leader's memory and would give the item out again.
+pub(crate) const READY_CLAIMS: Claims = Claims::Durable;
 
 /// Reads `work.events` from the control plane and refuses it unless its acks
 /// are durable.
@@ -662,6 +679,21 @@ impl Felix {
                 .await
                 .with_context(|| format!("create group {READY_GROUP} on {stream}"))?;
         }
+        Ok(())
+    }
+}
+
+impl Felix {
+    /// Sets the group's claims on `stream`, on every start so a group made by
+    /// an older KBL is switched too. Needs the `group.manage` permission.
+    ///
+    /// The pinned `felix-client` (0.7.2) has no `group_configure_stream`, and
+    /// Felix before 0.8 only has durable claims, so there is nothing to set
+    /// yet. When the pin moves to a release with it, call
+    /// `client.group_configure_stream(tenant, namespace, stream, READY_GROUP,
+    /// GroupClaims::Durable)` here, and the team token needs `group.manage`.
+    async fn configure_claims(&self, stream: &str, claims: Claims) -> Result<()> {
+        let _ = (stream, claims);
         Ok(())
     }
 }
