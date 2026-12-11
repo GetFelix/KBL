@@ -220,3 +220,219 @@ async fn feature_writes_upstream_relays_and_lights_are_counted_without_naming_an
         );
     }
 }
+
+#[tokio::test]
+async fn the_spec_editor_series_count_docs_edges_proposals_waits_and_saves_without_naming_anyone() {
+    use crate::tracker::features::{EdgeAct, FeatureAct, NewFeature};
+    use crate::tracker::saves::SaveAsk;
+    use kbl_core::artifact::ArtifactId;
+    use kbl_core::org::Role;
+    use kbl_core::work::{
+        DocKind, DocRole, FORMAT_V30, FORMAT_V31, LinkProposal, SaveCode, SaveMode, WorkKind,
+    };
+
+    const BASE: &str = "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3";
+    let exporter = kbl_metrics::install("kbl-tracker-test");
+    let fake = Fake::default();
+    let t = start_with(&fake, team_settings("t-docs")).await;
+    for to in [FORMAT_V30, FORMAT_V31] {
+        t.person_record(key("gab"), WorkRecord::FormatRaised { to })
+            .await
+            .unwrap();
+    }
+    let new = NewFeature {
+        title: "Retention windows".into(),
+        source: "github".into(),
+        repo: "o/r".into(),
+        owner: key("zed"),
+        upstream: None,
+        items: None,
+        max_depth: None,
+    };
+    let made = t
+        .feature_create(key("gab"), Role::Triager, new)
+        .await
+        .unwrap();
+    let f = ItemId::new(made["item"].as_str().unwrap()).unwrap();
+    let act = |a| t.feature_act(key("zed"), Role::OrgAdmin, None, &f, a);
+    act(FeatureAct::AnalysisRequest).await.unwrap();
+    let reply = claim(&t, "w1").await;
+    let a = ItemId::new(claimed_id(&reply).expect("the analysis item is claimed")).unwrap();
+    for (kind, path) in [
+        (DocKind::Api, "api/orders.yaml"),
+        (DocKind::Model, "models/order.json"),
+        (DocKind::Flow, "docs/orders.mmd"),
+    ] {
+        let link = FeatureAct::DocLink {
+            kind,
+            repo: "o/r".into(),
+            path: path.into(),
+            title: path.into(),
+        };
+        act(link).await.unwrap();
+    }
+    for k in ["t1", "t2", "t3", "t4"] {
+        let under = WorkRecord::Proposed {
+            item: item(k),
+            parent: Some(f.clone()),
+            key: key(k),
+            work: WorkKind::Test,
+            title: format!("work on {k}"),
+            review: None,
+        };
+        t.person_record(key("gab"), under).await.unwrap();
+    }
+    // t1 waits for t2 by hand, so t2 reading what t1 changes would close a loop.
+    let hand = FeatureAct::Edge {
+        item: item("t1"),
+        on: item("t2"),
+        how: EdgeAct::Add {
+            why: "first".into(),
+        },
+    };
+    act(hand).await.unwrap();
+    for (k, role) in [
+        ("t1", DocRole::Changes),
+        ("t2", DocRole::Reads),
+        ("t3", DocRole::Reads),
+        ("t4", DocRole::Reads),
+    ] {
+        let wire = FeatureAct::ItemDoc {
+            item: item(k),
+            doc: 1,
+            role,
+            section: None,
+        };
+        act(wire).await.unwrap();
+    }
+    let dismiss = FeatureAct::Edge {
+        item: item("t3"),
+        on: item("t1"),
+        how: EdgeAct::Dismiss,
+    };
+    act(dismiss).await.unwrap();
+    // Three proposals: one accepted, one rejected, one left open.
+    let w1 = agent("w1");
+    let proposals = [
+        LinkProposal::Edge {
+            item: item("t3"),
+            on: item("t2"),
+        },
+        LinkProposal::ItemDoc {
+            item: item("t4"),
+            a: 2,
+            role: DocRole::Reads,
+            section: None,
+        },
+        LinkProposal::ItemDoc {
+            item: item("t2"),
+            a: 2,
+            role: DocRole::Reads,
+            section: None,
+        },
+    ];
+    for p in proposals {
+        t.agent_propose_link(&w1, &a, p, "the docs say so".into(), vec![1])
+            .await
+            .unwrap();
+    }
+    act(FeatureAct::AnalysisAccept { q: 1 }).await.unwrap();
+    let reject = FeatureAct::AnalysisReject {
+        q: 2,
+        reason: "not this one".into(),
+    };
+    act(reject).await.unwrap();
+    // A decision refused by the fold waits on: no wait is recorded for it.
+    assert!(act(FeatureAct::AnalysisAccept { q: 2 }).await.is_err());
+    // Saves: a conflict, one that lands, and one a restart lost.
+    let zed = key("zed");
+    let ask = |mode| SaveAsk {
+        person: &zed,
+        role: Role::Triager,
+        feature: &f,
+        doc: 1,
+        base: BASE,
+        mode,
+    };
+    let digest = ArtifactId::of(b"openapi: 3.1.0").as_str().to_owned();
+    let (request, _) = t
+        .doc_save_begin(&ask(SaveMode::NewPr), &digest)
+        .await
+        .unwrap();
+    let moved = Err((SaveCode::Conflict, "the branch moved".into()));
+    t.doc_save_end(&f, request, moved).await.unwrap();
+    let (request, _) = t
+        .doc_save_begin(&ask(SaveMode::NewPr), &digest)
+        .await
+        .unwrap();
+    let landed = Ok(("https://github.com/o/r/pull/7".into(), "a".repeat(40)));
+    t.doc_save_end(&f, request, landed).await.unwrap();
+    t.doc_save_begin(&ask(SaveMode::NewPr), &digest)
+        .await
+        .unwrap();
+    t.doc_saves_sweep(&f, &|_| false).await.unwrap();
+    t.sample_fold().await;
+
+    let text = exporter.render();
+    let n = |name: &str, more: &[&str]| {
+        let mut has = vec!["team=\"t-docs\""];
+        has.extend_from_slice(more);
+        value(&text, name, &has)
+    };
+    let docs = "kbl_tracker_feature_docs";
+    assert_eq!(n(docs, &["kind=\"api\""]), Some(1.0), "{text}");
+    assert_eq!(n(docs, &["kind=\"flow\""]), Some(1.0), "{text}");
+    assert_eq!(n(docs, &["kind=\"spec\""]), Some(0.0), "{text}");
+    let edges = "kbl_tracker_derived_edges";
+    for (state, want) in [
+        ("applied", 1.0),
+        ("skipped", 1.0),
+        ("omitted", 0.0),
+        ("dismissed", 1.0),
+    ] {
+        let label = format!("state=\"{state}\"");
+        assert_eq!(n(edges, &[&label]), Some(want), "{state}: {text}");
+    }
+    let props = "kbl_tracker_link_proposals";
+    assert_eq!(
+        n(props, &["what=\"edge\"", "state=\"accepted\""]),
+        Some(1.0),
+        "{text}"
+    );
+    assert_eq!(
+        n(props, &["what=\"item_doc\"", "state=\"rejected\""]),
+        Some(1.0),
+        "{text}"
+    );
+    assert_eq!(
+        n(props, &["what=\"item_doc\"", "state=\"open\""]),
+        Some(1.0),
+        "{text}"
+    );
+    assert_eq!(
+        n(props, &["what=\"doc\"", "state=\"open\""]),
+        Some(0.0),
+        "{text}"
+    );
+    let waits = "kbl_tracker_link_proposal_wait_seconds_count";
+    assert_eq!(
+        n(waits, &["what=\"edge\"", "outcome=\"accepted\""]),
+        Some(1.0),
+        "{text}"
+    );
+    assert_eq!(
+        n(waits, &["what=\"item_doc\"", "outcome=\"rejected\""]),
+        Some(1.0),
+        "{text}"
+    );
+    let saves = "kbl_tracker_doc_saves_total";
+    for outcome in ["saved", "conflict", "expired"] {
+        let label = format!("outcome=\"{outcome}\"");
+        assert_eq!(n(saves, &[&label]), Some(1.0), "{outcome}: {text}");
+    }
+    for line in text.lines().filter(|l| l.contains("team=\"t-docs\"")) {
+        for named in [f.as_str(), "zed", "w1", "o/r", "t1", a.as_str()] {
+            assert!(!line.contains(named), "{named} in {line}");
+        }
+    }
+}

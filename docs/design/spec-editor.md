@@ -4,8 +4,11 @@ Design for the Spec editor milestone (0.5.0), which merges four issues: the edit
 ([#557](https://github.com/GetFelix/KBL/issues/557)), artifacts and derived dependencies
 ([#562](https://github.com/GetFelix/KBL/issues/562)), the dependency graph
 ([#563](https://github.com/GetFelix/KBL/issues/563)) and the analysis agent with flows and a call graph
-([#564](https://github.com/GetFelix/KBL/issues/564)). Status: proposed, nothing here is built. It builds on
-[feature spaces](feature-spaces.md), which v0.4.0 ships first.
+([#564](https://github.com/GetFelix/KBL/issues/564)). Status: built in steps 1 to 12 ([#581](https://github.com/GetFelix/KBL/issues/581)
+to [#592](https://github.com/GetFelix/KBL/issues/592)), with no drawn Mermaid diagram, no CodeMirror and no three-way
+merge. The design below is what was planned; each "What step N built" section under
+[Implementation issues](#implementation-issues) says where the build differs, and there the code is the source. It
+builds on [feature spaces](feature-spaces.md), which v0.4.0 ships first.
 
 A feature's spec, API files and data models live in the repo, and today a person edits them in an editor and a pull
 request that KBL never sees. Nobody can tell from KBL which item changes which file, which item must wait for which, or
@@ -37,7 +40,8 @@ Decided before this page was written, and the design works inside them:
 Decided on review of this page:
 
 - Flowcharts use the real Mermaid library, bundled with the dashboard (no CDN) and added through the CI lockfile
-  refresh, not an in-tree subset. Step 10 opens with a spike, and the fallback is rendering to SVG in CI.
+  refresh, not an in-tree subset. Step 10 opens with a spike, and the fallback is rendering to SVG in CI. (Not built:
+  adding the library waits on the repo owner, so flows have a list form only. See [What step 10 built](#what-step-10-built).)
 - Kept as written below: the doc and "Artifact" naming, disabled controls with a reason, links from the default branch
   only, the App's Contents and Pull requests write permission with ingest's tokens narrowed to read, and format 31.
 
@@ -268,8 +272,10 @@ editor.
    retention.mmd        [ Save as pull request... ]  Mod+S      [ Discard draft ]
 ```
 
-**What it opens.** The doc at the feature's published commit for a spec, otherwise the head of the default branch, or
-the head of the open pull request this person's earlier save started. The header says which, with the commit.
+**What it opens.** No route returns a doc's text, so the editor opens a draft kept in the tab or a file the person
+picks, and the header names the commit ingest last read at the default branch's head. A save goes on top of the
+person's own open pull request when there is one, and otherwise on that commit. The plan to open the text at the
+commit is not built.
 
 **Three modes over one buffer.** *Text* is the file. *Form* is a structured editor for `api` and `model` docs (see
 [Structured forms](#structured-forms)). *Preview* is a rendered view and sits beside Text or Form when the screen is
@@ -277,18 +283,15 @@ wide. The text buffer is the single truth. A form change is a text edit applied 
 covers typing and forms, and the form never holds state the file does not.
 
 **Keys.** They come from `src/keys.ts` like every other key, so the `?` overlay and the palette show them. In the
-editor: `Mod+S` save, `Mod+Z` and `Mod+Shift+Z` undo and redo, `Mod+F` find, `Mod+Alt+M` toggle modes, `F8` next problem. `Mod+K` stays the
-palette, and the editor does not bind it. `Esc` leaves the editor and returns focus to the page, so Tab is not a
-trap. The editor's own Tab key indents. A visible hint says how to leave, and the editor's Tab-to-leave toggle is
-available for people who need Tab to move focus. Everything the page offers is also in the palette: "Save doc as pull
-request", "Discard draft", "Link doc", "Show problems".
+editor: `Mod+S` save, `Mod+Alt+M` toggle modes, `F8` next problem; undo, redo and find are the text box's and the
+browser's own. `Mod+K` stays the palette, and the editor does not bind it. `Esc` leaves the text box for the editor's
+heading, and Tab moves focus on unless the person ticks "Tab indents", so the editor is not a trap. Everything the page
+offers is also in the palette: "Save artifact as pull request", "Discard draft", "Link artifact", "Show problems".
 
-**Conflicts with upstream commits.** The editor records the commit it opened (`base`). On save, and when it sees a
-newer default-branch or pull-request head through the live log, it three-way merges `base`, the buffer and the new head
-in wasm. No conflict merges quietly and says so ("Merged 2 upstream changes"). A conflict opens a two-column view of
-the hunks (yours, theirs, result) where each hunk takes yours, theirs or a hand edit, and nothing saves until none is
-open. Nothing is overwritten silently, including when the new head arrives while a save is in flight: the tracker
-commits only on the head it was told, and a moved head is a conflict.
+**Conflicts with upstream commits.** The editor records the commit it opened (`base`). Nothing is overwritten
+silently, including when the new head arrives while a save is in flight: the tracker commits only on the head it was
+told and moves a branch only unforced, so a moved head is a `conflict`, the draft stays in the tab, and the page says to
+reload and save again. The planned three-way merge in wasm, with a two-column view of the hunks, is not built.
 
 **Drafts.** An unsaved buffer is kept in the tab's `sessionStorage`, keyed by person, doc and `base`. It goes when the
 tab closes. Leaving with unsaved changes asks first, and the guard is a confirm dialog like the other destructive
@@ -323,32 +326,31 @@ touched and the pull request diff stays small and reviewable.
   entry inserts or deletes a whole node with matching indentation, and comments, key order and quoting elsewhere are
   untouched. A node the form cannot patch safely (a YAML anchor or alias, a merge key, a flow-style node it must
   restructure) is read only in the form with the reason shown, and Text mode edits it.
-- **Parse limits.** A doc over 256 KiB is not parsed. Nesting over 64 levels, more than 50,000 nodes or an alias
-  expansion that would pass 10 times the file's own node count stops the parse with `too_deep` or `too_large`.
+- **Parse limits.** A doc over 256 KiB is not parsed. Nesting over 64 levels or more than 50,000 nodes stops the
+  parse with `too_deep` or `too_large`. A YAML alias is never expanded, so a billion-laughs file stays the size it is
+  (the plan's cap at 10 times the file's node count is not needed).
 
 ## Rendering libraries
 
 Every library is bundled by the build and served from the dashboard's own origin. The CSP is
 `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:`, with no inline
 styles, no `eval` and no remote scripts, and the browser check fails on any violation. Rust crates enter through
-Cargo and the wasm build. npm packages enter through a lockfile PR, because npmjs is not reachable from some build
-machines: the lockfile is refreshed by a CI job (a `workflow_dispatch` job that runs `npm install --package-lock-only`
-and opens a PR, added in step 4 if none exists), pinned to exact versions as the dashboard's dev dependencies are, and
-`npm audit` and license checks run on the PR.
+Cargo and the wasm build. npm packages would enter through a lockfile PR, because npmjs is not reachable from some
+build machines, pinned to exact versions, with `npm audit` and license checks on the PR. Adding any dependency is the
+repo owner's decision, and the milestone shipped without one: every row below is what was built, and the plan's
+choice is kept beside it.
 
-| Need | Choice | Why this and not another |
+| Need | Built | Planned, not built |
 |---|---|---|
-| Markdown | `pulldown-cmark` in the wasm build. It returns a typed node list, not HTML. The dashboard builds elements with `createElement` and `textContent` | The node list means there is no HTML string to sanitize and no `innerHTML`, so XSS is excluded by construction and no sanitizer library is added. Raw HTML in a doc is shown as text. It runs in linear time. A client-side HTML sanitizer plus a JS Markdown parser adds two npm dependencies and a trust decision for each |
-| Text editor | CodeMirror 6, as a lazily loaded chunk with `state`, `view`, `commands`, `language`, `search`, `lint` and the Markdown, JSON and YAML language packs | Undo history, IME input, selection, large-document handling and accessibility are the parts a hand-built editor gets wrong. It is modular, so only these packages are bundled. It loads only on the Artifacts tab, so the rest of the dashboard's load does not change. Its stylesheet is adopted through `adoptedStyleSheets`, which the CSP does not govern, and it sets styles through the CSSOM. Step 4 starts with a spike that opens the editor under the real CSP in the browser check, and fails the step if it needs `unsafe-inline` or a nonce |
-| YAML and JSON with spans | A YAML parser that reports source positions, chosen in step 3 among the maintained Rust ones (such as `saphyr`), and a small in-tree JSON scanner with spans (serde_json has none) | Minimal text edits need spans. Both run in wasm and in ingest from one crate. Requirements: spans, no `unsafe` in our path, an alias-expansion cap we control |
-| Diff and merge | `similar` (Myers diff) in wasm, with a small in-tree three-way merge on top | Needed for the commit diff and for upstream conflicts. A merge on lines is about 200 lines of code, and not worth an npm package |
-| Graph layout | In-tree layered layout in `kbl-core` | A layered layout of at most 260 nodes is a few hundred lines, and being in the fold's crate makes it testable and measurable by the existing budget test. A JS layout library would be a new npm dependency, would run apart from the wasm, and the larger ones are far over this need |
-| Mermaid | The real Mermaid library, bundled with the dashboard and loaded lazily, only on flow views (see [Flowcharts](#flowcharts)) | Authors and GitHub already use it, so every valid file renders and no subset needs documenting. It is added through the CI lockfile PR like CodeMirror. Step 10 opens with a spike that measures the bundle, confirms the lazy chunk loads only on flow views, and renders a hostile corpus under the real CSP with `securityLevel: 'strict'` and labels as text. If the spike finds a blocker (an inline script or style it cannot avoid), the fallback is rendering the diagram to SVG in CI and showing that file |
-| SVG output | `createElementNS` with presentation classes from the stylesheet | No `style` attributes, so the CSP holds. Colour comes from the theme's custom properties, so both themes work |
+| Markdown | A bounded in-tree parser in the dashboard (`dashboard/src/doc-markdown.ts`) that returns a typed node list, not HTML. The page builds elements with `createElement` and `textContent`, so there is no HTML string to sanitize and no `innerHTML`. Raw HTML in a doc is shown as text. The summary ingest writes reads Markdown with the core's own outline (`kbl_core::spec_marks`) | `pulldown-cmark` in the wasm build |
+| Text editor | A native `textarea`: its own undo history (form changes are typed into it), input methods, selection and accessibility, under the same CSP with no spike | CodeMirror 6 in a lazily loaded chunk |
+| YAML and JSON with spans | `yaml-rust2` events placed by line and column, and an in-tree JSON scanner with spans (`core/src/model_form/spans.rs`), in one crate that ingest and the wasm share | A YAML parser such as `saphyr` |
+| Diff and merge | An in-tree line diff for the spec commit diff (`kbl_core::spec_marks::diff`). No three-way merge: a moved head is a `conflict` and the draft stays in the tab | `similar` with an in-tree three-way merge and a conflict view |
+| Graph layout | In-tree layered layout in `kbl-core`, held to its time bound by `check/budget.mjs` | As built |
+| Mermaid | Not drawn. An in-tree reader (`kbl_core::flow::read`) lists a diagram's nodes, edges and messages as text, and the `%% kbl` bindings are read by the summary function, so flows have a list form and a live overlay with no library | The Mermaid library in a lazy chunk with `securityLevel: 'strict'`, or SVG rendered in CI |
+| SVG output | `createElementNS` with presentation classes from the stylesheet, for the dependency graph, a model's reference graph and the call-graph slice | As built |
 
-Net new browser dependencies are the CodeMirror packages and Mermaid, each in a lazy chunk. The rest is Rust, built into the wasm the dashboard already
-loads. The wasm grows with the Markdown parser, the YAML parser and the diff, and the step that adds each reports the
-size in its PR, with a limit in `check/budget.mjs`.
+Net new browser dependencies: none. The wasm grows with the summary, form and flow code only.
 
 ## Saving as a pull request
 
@@ -425,20 +427,20 @@ Flows are Mermaid files in the repo, with kind `flow`.
 - **Authored two ways.** A person writes one in the editor, with Text mode and a live preview beside it. Or the analysis
   agent opens a pull request that adds or changes one, through the same path as any agent's pull request. Merging it is
   a person's act. After that, a person (or an accepted `doc` proposal) links the file.
-- **Real Mermaid, lazily loaded.** Rendering uses the Mermaid library with `securityLevel: 'strict'`, so labels are text, `click` handlers and HTML labels are inert, and `%%{init}` is not honoured. The chunk loads only when a flow view or a flow preview opens. Its output is an SVG the page inserts after checking it has no `script`, `foreignObject`, `style` attribute or `on*` attribute. A diagram the library refuses shows as source with the error and "Open on GitHub".
-  (participants, messages, notes, activations). Anything else, including `click` directives, `%%{init}` and HTML
-  labels, is not run: the file shows as source with "This diagram uses features KBL does not draw. Open on GitHub."
-  Labels are text, always.
+- **Not drawn: a list form.** The planned rendering with the Mermaid library is not built, because it needs a new
+  dependency (see [Rendering libraries](#rendering-libraries)). An in-tree reader lists a `flowchart` or `graph`'s
+  nodes, edges and subgraphs and a `sequenceDiagram`'s participants, messages and notes, as text. Nothing in the file
+  is run: `click` directives, `%%{init}` and HTML labels are named, and the view says "This diagram uses features KBL
+  does not draw. Open on GitHub." Labels are text, always.
 - **Binding steps to docs and items.** A comment line in the file, `%% kbl A -> docs/orders.openapi.yaml#GET /orders`,
   binds node `A` to a doc and an optional section. GitHub ignores it. The binding is in the repo, reviewed with the
   diagram, and read into `doc_read`'s `nodes`. A step with a binding shows the items that link that doc with role
   `changes`.
-- **Live overlay.** Each bound step takes the status of its items: in progress, blocked, done, as recorded, as a label
-  and an icon as well as colour. The step links to its doc and to the items. A list form keeps the same data for screen
-  readers and for diagrams too large to read. The overlay finds a step in the rendered SVG by its node id, so it works
-  for `flowchart` and `graph`. A `sequenceDiagram` renders without an overlay and its steps appear in the list form.
-- **Bounds.** A flow doc is at most 256 KiB and 200 nodes, and a diagram past that is shown as source and not rendered.
-  The `%% kbl` lines are read by the in-tree summary function, not by Mermaid.
+- **Live overlay.** Each bound step takes the status of its items (no items, not started, in progress, blocked,
+  done, as recorded) as a word and a mark, never colour alone. The step links to its doc and to the items. It is a
+  list, for every diagram type, since nothing is drawn.
+- **Bounds.** A flow doc is at most 256 KiB, 200 nodes and 1,000 edges, and the reader stops there. The `%% kbl` lines
+  are read by the in-tree summary function.
 
 ## Analysis agent
 
@@ -466,9 +468,9 @@ a rejection, never a silent block. The page shows each step of the analysis on t
 CI produces a call graph per commit with a deterministic tool, and KBL reads it. Neither KBL nor an agent computes it.
 
 - **The file.** A CI job runs rust-analyzer's SCIP output (or another SCIP indexer) and `kbl-tool code-index`, which
-  turns the SCIP index into `kbl-callgraph/1`: nodes (symbol, file, line) and caller-to-callee edges. It is
-  compressed, at most 16 MiB, and written to the branch `kbl-index` as `index/<commit>.json.gz`, so ingest needs only
-  Contents read.
+  turns the SCIP index into `kbl-callgraph/1`: nodes (symbol, file, line) and caller-to-callee edges. It is JSON, not
+  compressed (the workspace has no deflate library), at most 16 MiB, and written to the branch `kbl-index` as
+  `index/<commit>.json`, so ingest needs only Contents read.
 - **What ingest accepts.** It reads the newest index for a default-branch commit, validates the schema, and refuses a
   file over the size, 500,000 nodes, 2,000,000 edges, a symbol over 256 bytes, a duplicate node or an edge to a node
   that does not exist. It stores the validated file in the team cache under its digest and writes `code_index_read`
@@ -549,14 +551,14 @@ without one. The analysis is here first.
 | `analysis_proposed` | `what`, fields, `reason`, `docs` | Plant a text or a link in front of a person, fill the queue, steer order | Binds nothing until a person accepts. The writer must hold an `analysis` item under the feature. Per-agent and per-feature caps. Fields are validated as the real records would be. The reason is plain text, at most 200 bytes, redacted for secrets |
 | `analysis_accepted` | `q` | Accept an old proposal that no longer holds | The fold re-checks every rule at accept (cycle, caps, items still under the feature) and refuses with the reason, writing nothing |
 | Markdown rendering | Any text in a doc | Script, a `javascript:` link, a tracking image, raw HTML, a link that looks like a button | Nodes, not HTML. Raw HTML is shown as text. Links allow `http`, `https`, `mailto` and repo-relative paths, open with `rel="noopener noreferrer"`, and show the host. Images are not fetched (CSP `img-src 'self' data:`), and the alt text and link show. Front matter is ignored. Node count is capped at 20,000 |
-| OpenAPI and JSON Schema parsing | Any file content | A parse bomb: deep nesting, a huge file, alias expansion, a `$ref` loop or a `$ref` to a URL | 256 KiB, depth 64, 50,000 nodes, alias expansion capped at 10 times the file, `$ref` only in-document or repo-relative among linked docs, 8 hops, never a network fetch. The parser runs in wasm in the page and in ingest |
-| Mermaid rendering | Any file content | `click` handlers, HTML in labels, `%%{init}` to set styles or scripts, an enormous diagram | Mermaid runs with `securityLevel: 'strict'`, so directives and HTML labels are inert and labels are text. The output SVG is checked and refused if it holds `script`, `foreignObject`, a `style` attribute or an `on*` attribute. 200 nodes. The spike runs a hostile corpus under the real CSP, and the CI-rendered SVG is the fallback |
+| OpenAPI and JSON Schema parsing | Any file content | A parse bomb: deep nesting, a huge file, alias expansion, a `$ref` loop or a `$ref` to a URL | 256 KiB, depth 64, 50,000 nodes, YAML aliases never expanded, `$ref` only in-document or repo-relative among linked docs, 8 hops, never a network fetch. The parser runs in wasm in the page and in ingest |
+| Mermaid files | Any file content | `click` handlers, HTML in labels, `%%{init}` to set styles or scripts, an enormous diagram, a binding to a path outside the repo | Nothing is drawn or run: an in-tree reader lists the diagram as text, names `click`, `%%{init}` and HTML labels as not drawn, and stops at 256 KiB, 200 nodes and 1,000 edges. A binding names a plain repo path (no `..`, `.` or leading `/`) or binds nothing. If the Mermaid library is added later, it runs with `securityLevel: 'strict'` and its SVG is checked for `script`, `foreignObject`, `style` and `on*` before it is shown |
 | The editor's clipboard and drafts | A pasted file | Hidden characters (bidi controls) that change what a reviewer sees | The editor shows bidi and zero-width characters visibly. Drafts stay in `sessionStorage` of the tab, per person and doc |
 | `code_index_read`, the call-graph file | CI output, so anyone who can push to `kbl-index` or change the CI job | Forge links that order work, hide an overlap, or crash the page with a huge file | Same trust as the repo's code. Size, node, edge and symbol limits, schema validation, duplicates and dangling edges refused. The page reads a slice of at most 300 nodes, not the file. Derived code edges obey the doc edge rules, so a forged file costs a dismissal |
 | `code_analysis_read` | Ingest, if compromised | Order work | Ingest alone writes it. The edges are pairs of items under the feature, at most 100, with a reason in the slice. They are dismissable. The pure function lets anyone recompute |
 | `item_code_linked` | Symbols | Fill the index search, or link a symbol that does not exist | At most 50 per item. A symbol not in the index is allowed but flagged "not in index" and gives no derived edge |
 | `POST .../code/symbols` | `query` | Read the whole index through search | Prefix search, at most 50 results, viewer and above, rate limited |
-| Metrics | None | Rank people | They count docs, edges and proposals and the time a proposal waited (p50, p85), per team and feature, never per person |
+| Metrics | None | Rank people | They count docs, edges, proposals and saves and the time a proposal waited (a histogram for p50 and p85), per team only, never per feature, doc or person |
 
 Abuses these rows do not fully stop, and the plan accepts:
 
@@ -573,10 +575,11 @@ are long-lived ([#121](https://github.com/GetFelix/KBL/issues/121)).
 
 ## Metrics
 
-Per team: docs per feature, derived edges applied, skipped and dismissed (a high dismissal rate says the derivation is
-noisy), proposals accepted and rejected by kind, the time a proposal waited for a person (p50 and p85, never a mean),
-and saves by outcome (`doc_saved`, `conflict`, `no_access`). Nothing is per person or per agent, and no number ranks
-either.
+Per team: linked docs by kind, derived edges applied, skipped, omitted and dismissed (a high dismissal rate says the
+derivation is noisy), link proposals by kind and state, the time a link proposal waited for the person who accepted
+or rejected it (a histogram to read p50 and p85 from, never a mean), and saves by outcome (`saved` or the code of
+`doc_save_failed`). Feature writes on the docs count under the feature acts. Nothing is per feature, per person or
+per agent, and no number ranks either. The series are in [metrics.md](../metrics.md#tracker).
 
 ## Out of scope
 
@@ -604,7 +607,9 @@ either.
 3. **Lossless YAML edits.** Minimal text edits cover most OpenAPI files, but anchors, merge keys and flow style fall
    back to Text mode. *Recommendation:* accept that, show the reason, and count in metrics how often it happens.
    Decide on a full lossless library only if the number is high.
-   Decided: take the recommendation.
+   Decided: take the recommendation. Then at step 12: the fallback is shown with its reason, but not counted. The form
+   runs in the page and writes nothing, so the tracker never sees it, and counting it would mean a new route for page
+   telemetry. Ask people instead, or add the count with that route if the question comes back.
 4. **Where CI puts the call graph.** Options: an orphan branch (`kbl-index`, needs only Contents read for ingest),
    a release asset, or an Actions artifact (needs the `actions` permission). *Recommendation:* the orphan branch, with
    a pruning rule of the newest 20 commits.
@@ -981,3 +986,44 @@ Where step 11 differs from the text above, the code is the source:
   (callees left of their callers, linked symbols marked), and lists each edge's call path, every call and the symbols
   not in the graph in words under it. The form's repo is one the section lists: the feature's own and those it links.
 - A CI example for the job that writes the file is in [ingest-setup.md](../ingest-setup.md#code-index-for-the-call-graph).
+
+### What step 12 built
+
+Where step 12 differs from the text above, the code is the source:
+
+- The metrics are five series per team in `tracker/src/tracker/doc_metrics.rs` ([metrics.md](../metrics.md#tracker)):
+  `kbl_tracker_feature_docs` by kind, `kbl_tracker_derived_edges` by state (`applied`, `skipped`, `omitted`,
+  `dismissed`), `kbl_tracker_link_proposals` by what and state, `kbl_tracker_link_proposal_wait_seconds` by what and
+  outcome, and `kbl_tracker_doc_saves_total` by outcome. The gauges are set with the fold gauges from the local fold,
+  over every feature of the team, closed ones too, so a scrape sees what the log holds. No series names a feature: the
+  threats row's "per team and feature" would put feature ids in labels, which the feature series already refuse.
+- "Proposals accepted and rejected by kind" are the analysis agent's link proposals, the ones this design adds; ruling
+  proposals stay in the feature acts. The time a proposal waited is a histogram, so p50 and p85 come from its buckets
+  (1 minute to 4 weeks, `*_wait_seconds` in `kbl-metrics`), and it is recorded when a person accepts or rejects, from
+  the proposal's `at_ms`. A confirmed proposal waited for no person and is not recorded.
+- Saves count by how they ended: `saved`, or the `doc_save_failed` code (`conflict`, `no_access`, `no_grant`,
+  `expired`, `refused`); the plan's `doc_saved` is `saved`. A save a person cancels at GitHub writes nothing and is
+  not counted, and a refusal before GitHub (a base that is not the pull request's head, a rate limit) is an answer to
+  the call, not a save.
+- The doc acts (`doc_link`, `item_doc`, `edge_add`, `analysis_accept` and the rest) were already counted under
+  `kbl_tracker_feature_acts_total`; [metrics.md](../metrics.md#tracker) now lists them.
+- How often a YAML node falls back to Text mode is not counted (see [Open questions](#open-questions), 3).
+- The restart test (`tracker/src/tracker/tests/analysis.rs`) folds a log with docs of three kinds, reads with an
+  error, a rel, item links, a hand edge, accepted and rejected proposals, code links, a call graph, a code analysis
+  and two saves, and checks that the docs page, the agent's read, ingest's feature list, the code slice and the
+  feature page are the same after two restarts.
+- `dev/check-spec-editor.mjs` runs in CI's stack job after the features check, with the real `kbl-ingest` and a
+  stand-in GitHub served by the script (`dev/lib/spec-editor.mjs`, whose fixtures and stand-in are unit tested in
+  `dev/lib/spec-editor.test.mjs` with no stack). It checks ingest's reads at the default branch's head (a model
+  nested past 64 levels, an API past 50,000 nodes but under 256 KiB, a design over 256 KiB, a billion-laughs YAML,
+  a hostile Markdown file and a hostile Mermaid file), the flow overlay, a cycle through a one-hop and a same-doc
+  derived edge, forged call graphs on `kbl-index` and sent to the tracker, a forged `code_index_read`, and a save into
+  a branch someone else moved. It cannot draw the Markdown or a diagram: that is the dashboard's browser check, which
+  runs the hostile preview and the flow views.
+- The text above now says what was built where the build differs in a way a reader would rely on: the status line,
+  what the editor opens, its keys, conflicts, the parse limits (aliases are never expanded), the rendering libraries
+  (no CodeMirror, `pulldown-cmark`, `saphyr`, `similar` or Mermaid; net new browser dependencies: none), the
+  flowcharts (a list form, nothing drawn), the call-graph file (`index/<commit>.json`, not compressed), the Threats
+  rows for parsing, Mermaid files and metrics, the Metrics section, and open question 3. The step sections above
+  keep the rest: no three-way merge or conflict view, confirmed edges are not hard edges, no person MCP tool
+  `feature_docs`, proposed edges are not drawn on the graph, and the call graph is a section, not a tab.

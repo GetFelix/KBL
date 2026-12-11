@@ -44,7 +44,7 @@ jobs:
       # A changed stored fold result in wasm/golden needs a changelog fragment naming it.
       - run: node scripts/check-golden.mjs origin/${{ github.base_ref }}
         if: github.event_name == 'pull_request'
-      - run: node --test dev/lib/binaries.test.mjs dev/lib/script.test.mjs dev/lib/agents.test.mjs dev/confine.test.mjs dashboard/check/csp.test.mjs
+      - run: node --test dev/lib/binaries.test.mjs dev/lib/script.test.mjs dev/lib/agents.test.mjs dev/lib/spec-editor.test.mjs dev/confine.test.mjs dashboard/check/csp.test.mjs
       # Malformed changelog fragments, and the assembler's own tests.
       - run: python3 scripts/changelog_assemble.py --check
       - run: python3 -m unittest scripts/test_changelog_assemble.py
@@ -220,6 +220,11 @@ jobs:
         run: |
           cargo build --locked -p kbl-tool -p kbl-tracker
           node dev/check-features.mjs
+      # After the features check: it raises the log to 31.
+      - name: Read hostile docs, skip a derived cycle, refuse a forged call graph and save into a conflict
+        run: |
+          cargo build --locked -p kbl-tool -p kbl-tracker -p kbl-ingest
+          node dev/check-spec-editor.mjs
       # On a stack of its own with 20 s tokens, then the stack is recreated as it was.
       - name: Outlive the first Felix token, holding a claim
         run: |

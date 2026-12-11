@@ -187,6 +187,7 @@ impl<B: Broker> Tracker<B> {
         self.begin().await?;
         let mut core = self.0.core.lock().await;
         let item = feature.clone();
+        let ended = outcome.as_ref().err().map(|(code, _)| *code);
         let record = match outcome {
             Ok((pr, head)) => WorkRecord::DocSaved {
                 item,
@@ -203,7 +204,9 @@ impl<B: Broker> Tracker<B> {
         };
         tools::check_sizes(&record)?;
         let me = self.0.me.clone();
-        self.append(&mut core, Actor::Tracker, me, record).await
+        let offset = self.append(&mut core, Actor::Tracker, me, record).await?;
+        super::doc_metrics::count_save(&self.0.settings.team, ended);
+        Ok(offset)
     }
 
     /// Ends as `expired` every save of `feature` the fold has pending and
@@ -243,8 +246,11 @@ impl<B: Broker> Tracker<B> {
             code: SaveCode::Expired,
             why: "the tracker restarted before the save ended; save again".into(),
         };
-        self.append(core, Actor::Tracker, self.0.me.clone(), record)
-            .await
+        let offset = self
+            .append(core, Actor::Tracker, self.0.me.clone(), record)
+            .await?;
+        super::doc_metrics::count_save(&self.0.settings.team, Some(SaveCode::Expired));
+        Ok(offset)
     }
 }
 

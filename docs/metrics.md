@@ -29,9 +29,9 @@ port, or leave the endpoint off and read the tracker's view of the same agents.
 ## What a scrape can show
 
 Labels are route templates, tool names, the source adapter's name, team names
-and fixed result words. The feature series use only the team and a fixed act,
-outcome or light, never a feature, ruling, proposal or person, so nothing ranks
-people. A scrape never carries item ids, titles, comment or
+and fixed result words. The feature and spec editor series use only the team and a fixed act,
+outcome, light, doc kind, edge state or proposal kind, never a feature, ruling,
+proposal, doc, symbol or person, so nothing ranks people. A scrape never carries item ids, titles, comment or
 issue text, agent or person names, repo names, upstream ids or tokens. A
 request's route label is the template (`/v1/work/items/{item}`), not the path
 it was called with. The `team` label is the team's name as configured on the
@@ -75,8 +75,13 @@ Latency histograms use buckets from 5 ms to 60 s.
 | `kbl_tracker_fold_rebuild_seconds` | histogram | `team` | Time to read the log and fold it |
 | `kbl_tracker_tip_read_failures_total` | counter | `team` | Reads of the stream tip that failed, so the gauges above went stale |
 | `kbl_tracker_features` | gauge | `team`, `light` | Features by light (`green`, `amber`, `red`, `gray`, `closed`), set every few seconds with the fold gauges. A light with none reads 0 |
-| `kbl_tracker_feature_acts_total` | counter | `team`, `act`, `outcome` | Writes to a feature space. `act` is `create`, `owner`, `link_spec`, `publish`, `thread`, `resolve`, `commit`, `supersede`, `stale`, `budget`, `propose`, `agent_propose`, `accept`, `reject`, `close`, `retry_writeback` or `reopen`. `outcome` is `ok`, `refused` (the fold or the tracker said no, such as a moved ruling set, a closed feature, a budget over the ceiling or a proposal cap), `forbidden` (the caller's role or grant), `invalid` or `error`. Rulings are the `ok` of `commit`, `supersede` and `accept`; open proposals are `propose` and `agent_propose` less `accept` and `reject` |
+| `kbl_tracker_feature_acts_total` | counter | `team`, `act`, `outcome` | Writes to a feature space. `act` is `create`, `owner`, `link_spec`, `publish`, `thread`, `resolve`, `commit`, `supersede`, `stale`, `budget`, `propose`, `agent_propose`, `accept`, `reject`, `close`, `retry_writeback` or `reopen`; for a feature's docs ([spec editor](design/spec-editor.md#metrics)) `doc_link`, `doc_unlink`, `doc_rel`, `doc_rel_remove`, `item_doc`, `item_doc_remove`, `item_code`, `item_code_remove`, `edge_add`, `edge_remove`, `edge_dismiss`, `edge_restore`, `analysis_request`, `analysis_accept`, `analysis_reject` and `agent_propose_link` (an analysis agent's link proposal). `outcome` is `ok`, `refused` (the fold or the tracker said no, such as a moved ruling set, a closed feature, a budget over the ceiling or a proposal cap), `forbidden` (the caller's role or grant), `invalid` or `error`. Rulings are the `ok` of `commit`, `supersede` and `accept`; open proposals are `propose` and `agent_propose` less `accept` and `reject` |
 | `kbl_tracker_feature_upstream_total` | counter | `team`, `outcome` | Upstream proposals ingest sent: `relayed` (written) or `refused` (not from ingest, the wrong source or repo, a closed feature or repo, or a bad field) |
+| `kbl_tracker_feature_docs` | gauge | `team`, `kind` | Docs linked to the team's features, by kind (`spec`, `design`, `component`, `api`, `model`, `flow`), closed features included. Set with the fold gauges; a kind with none reads 0 |
+| `kbl_tracker_derived_edges` | gauge | `team`, `state` | Derived edges the fold worked out from docs and code: `applied`, `skipped` (it would close a cycle), `omitted` (past 20 for one item), and `dismissed` (a person set one aside). A high share dismissed says the derivation is noisy. Set with the fold gauges |
+| `kbl_tracker_link_proposals` | gauge | `team`, `what`, `state` | An analysis agent's link proposals, by what they propose (`edge`, `item_doc`, `doc`, `doc_rel`, `item_code`) and their state (`open`, `accepted`, `rejected`, `confirmed`: an edge a derived edge already made). Set with the fold gauges |
+| `kbl_tracker_link_proposal_wait_seconds` | histogram | `team`, `what`, `outcome` | How long a link proposal waited for the person who decided it, from the proposal to the accept or reject (`outcome`). Read p50 and p85 from the buckets, not a mean. Buckets run from 1 minute to 4 weeks |
+| `kbl_tracker_doc_saves_total` | counter | `team`, `outcome` | Saves of a doc as a pull request, by how they ended: `saved`, or the failure's code (`conflict`, `no_access`, `no_grant`, `expired` or `refused`, as `doc_save_failed` carries them). A save cancelled at GitHub writes nothing and is not counted |
 
 The offsets are Felix offsets. The tip can pass the applied offset by more
 than one when Felix skips offsets that hold no record, so read
@@ -122,4 +127,10 @@ time() - kbl_ingest_last_success_timestamp_seconds > 300
 
 # The fold is not keeping up with Felix
 kbl_tracker_fold_lag_records > 0
+
+# How long a link proposal waited for a person, 85th percentile, over a week
+histogram_quantile(0.85, sum by (le) (rate(kbl_tracker_link_proposal_wait_seconds_bucket[7d])))
+
+# Share of derived edges people set aside
+sum by (team) (kbl_tracker_derived_edges{state="dismissed"}) / sum by (team) (kbl_tracker_derived_edges{state=~"applied|dismissed"})
 ```

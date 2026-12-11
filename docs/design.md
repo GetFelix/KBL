@@ -7,6 +7,7 @@ they share: the scope, the terms, the components, the data model, the Felix gaps
 [design/supervision.md](design/supervision.md) is the current focus: one engineer supervising many agents, and the experiment that measures it.
 [design/sources.md](design/sources.md) designs connecting upstream trackers from the dashboard.
 [design/feature-spaces.md](design/feature-spaces.md) designs one place per feature for its spec, thread, committed decisions and a green light.
+[design/spec-editor.md](design/spec-editor.md) designs a feature's docs edited in KBL and saved as pull requests, the dependencies derived from them, flows and a call graph; it is built, and its "What step N built" sections say where the build differs.
 
 [felix-arena](https://github.com/GetFelix/felix-arena) uses a log as a live
 feed and a replay. [felix-metro](https://github.com/GetFelix/felix-metro)

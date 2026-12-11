@@ -60,3 +60,18 @@ fn latency_and_lag_histograms_get_their_own_buckets() {
         "{text}"
     );
 }
+
+#[test]
+fn wait_histograms_reach_weeks() {
+    let exporter = install("kbl-test");
+    metrics::histogram!("kbl_test_proposal_wait_seconds").record(2.0 * 86_400.0);
+    let text = exporter.render();
+    assert!(
+        text.contains("kbl_test_proposal_wait_seconds_bucket{le=\"259200\"} 1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("kbl_test_proposal_wait_seconds_bucket{le=\"86400\"} 0"),
+        "{text}"
+    );
+}
