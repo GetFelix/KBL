@@ -859,6 +859,11 @@ async fn publish_as_previewed(
                 let left = core.state.budgets.get(f).map(BudgetLeft::from);
                 assert_eq!(left, p.after);
             }
+            // The analysis item the first publish opens is the one the preview named.
+            if let Some(a) = &p.analysis {
+                let core = t.0.core.lock().await;
+                assert_eq!(core.state.open_analysis(f), Some(a));
+            }
             p.split
                 .map(|_| "split".to_owned())
                 .or(p.split_refused.map(str::to_owned))

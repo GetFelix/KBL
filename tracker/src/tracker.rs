@@ -3737,6 +3737,9 @@ fn purpose(work: WorkKind) -> Option<&'static str> {
         WorkKind::Rework => Some(
             "Rework: a ruling or a person made the item it sits beside stale. Redo that item's work to match the current rulings, and push to its pull request. Read context ruling (or marked) for what changed, replaced for the ruling it replaced, and so_far for where the item had got to.",
         ),
+        WorkKind::Analysis => Some(
+            "Analysis: map the feature's docs. Read them with work_docs, then propose with work_propose_link which docs each item changes or reads (item_doc), which item must wait for which (edge), files that should be linked (doc), how two docs relate (doc_rel) and the code symbols an item will change (item_code). Each proposal binds nothing until a person accepts it, so give a short plain reason and the docs it rests on. Flowcharts go in a pull request that adds Mermaid files. Do not edit docs or link anything yourself.",
+        ),
         _ => None,
     }
 }

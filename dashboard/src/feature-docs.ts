@@ -77,8 +77,12 @@ export interface DocsPage {
   notApplied: NotAppliedRow[];
   dismissed: { item: string; on: string }[];
   overlaps: { doc: number; a: string; b: string }[];
+  /** What analysis agents proposed, with why an accept would be refused now. */
+  proposals: LinkRow[];
+  /** The open analysis item under the feature, or null when no agent is asked to map the docs. */
+  analysis: string | null;
   /** What the signed-in person may do, as the tracker's own checks say. The routes decide again. */
-  viewer: { role: string; link: boolean; wire: boolean; save: boolean; saveOff: string };
+  viewer: { role: string; link: boolean; wire: boolean; save: boolean; saveOff: string; decideLinks: boolean; analysis: boolean };
 }
 
 const isKind = (k: unknown): k is DocKind => typeof k === 'string' && (KIND_ORDER as readonly string[]).includes(k);
@@ -103,7 +107,9 @@ export function parseDocs(body: unknown): DocsPage | null {
     notApplied: list(b.not_applied) as NotAppliedRow[],
     dismissed: list(b.dismissed) as { item: string; on: string }[],
     overlaps: list(b.overlaps) as { doc: number; a: string; b: string }[],
-    viewer: { role: String(v.role ?? ''), link: v.link === true, wire: v.wire === true, save: v.save === true, saveOff: typeof v.save_off === 'string' ? v.save_off : '' },
+    proposals: parseLinks(b.proposals),
+    analysis: typeof b.analysis === 'string' ? b.analysis : null,
+    viewer: { role: String(v.role ?? ''), link: v.link === true, wire: v.wire === true, save: v.save === true, saveOff: typeof v.save_off === 'string' ? v.save_off : '', decideLinks: v.decide_links === true, analysis: v.analysis === true },
   });
 }
 
@@ -253,6 +259,9 @@ export const REASONS = {
   link: 'Only the owner or a decider can link or unlink a file.',
   wire: 'Only a triager or above can wire work to files and to each other.',
   noViewer: 'The tracker did not say what you may do. Reload the page.',
+  decideLinks: 'Only a triager or above can accept or reject a proposed link.',
+  decided: 'Someone already decided this proposal.',
+  analysis: 'Only a triager, the owner or a decider can ask an agent to map the artifacts.',
 } as const;
 
 export interface DocsContext {
@@ -311,4 +320,132 @@ export const relText = (page: DocsPage, r: { from: number; to: number; rel: RelK
 /** The docs an item links, newest link last, for the item's row. */
 export function linksOf(page: DocsPage, item: string): ItemLinkRow[] {
   return page.itemLinks.filter((l) => l.item === item);
+}
+
+/** What an analysis agent proposed (core/src/work.rs `LinkProposal`). It binds nothing until a person accepts it. */
+export type LinkProposal =
+  | { what: 'edge'; item: string; on: string }
+  | { what: 'item_doc'; item: string; a: number; role: DocRole; section?: string | null }
+  | { what: 'doc'; doc_kind: DocKind; repo: string; path: string; title: string }
+  | { what: 'doc_rel'; from: number; to: number; rel: RelKind }
+  | { what: 'item_code'; item: string; repo: string; symbol: string };
+export type LinkState =
+  | { state: 'open' }
+  | { state: 'accepted'; by: string; at: number }
+  | { state: 'rejected'; by: string; at: number }
+  | { state: 'confirmed'; at: number };
+/** One proposal in the queue, as the core's `link_queue` gives it to the tracker and to the page's fold alike. */
+export interface LinkRow {
+  q: number;
+  link: LinkProposal;
+  reason: string;
+  docs: number[];
+  /** The agent, and the analysis item and attempt it held. */
+  by: string;
+  item: string;
+  attempt: number;
+  state: LinkState;
+  /** For an open one, why an accept would be refused now, by the fold's own check; absent when it would be taken. */
+  refused?: string;
+}
+
+const LINK_WHATS = ['edge', 'item_doc', 'doc', 'doc_rel', 'item_code'];
+const LINK_STATES = ['open', 'accepted', 'rejected', 'confirmed'];
+
+/** The queue's rows this build reads: a numbered proposal of a known kind in a known state. Others are left out. */
+export function parseLinks(x: unknown): LinkRow[] {
+  return list(x).filter((r): r is LinkRow => {
+    const v = r as Record<string, unknown> | null;
+    const link = v?.link as Record<string, unknown> | undefined;
+    const state = v?.state as Record<string, unknown> | undefined;
+    return !!v && typeof v.q === 'number' && typeof v.reason === 'string' && typeof v.by === 'string' && LINK_WHATS.includes(String(link?.what)) && LINK_STATES.includes(String(state?.state));
+  }).map((r) => ({ ...r, docs: Array.isArray(r.docs) ? r.docs : [] }));
+}
+
+export const linkAcceptRequest = (feature: string, proposal: number): Request => ({ path: '/v1/work/features/analysis/accept', body: { feature, proposal } });
+export const analysisRequest = (feature: string): Request => ({ path: '/v1/work/features/analysis/request', body: { feature } });
+export const linkRejectRequest = (feature: string, proposal: number, reason: string): Request => ({ path: '/v1/work/features/analysis/reject', body: { feature, proposal, reason: reason.trim() } });
+
+/** The fold's cap on a reject's reason, in bytes. */
+export const LINK_REJECT_MAX = 1024;
+export const linkRejectProblem = (reason: string): string => {
+  const r = reason.trim();
+  if (!r) return 'Say why, so the agent and the next person know.';
+  return new TextEncoder().encode(r).length > LINK_REJECT_MAX ? `A reason holds at most ${LINK_REJECT_MAX} bytes.` : '';
+};
+
+/** One sentence for what a proposal would add: "t1 waits for t2", "link docs/a.md (Spec) in o/r". */
+export function linkText(page: Pick<DocsPage, 'docs'>, l: LinkProposal): string {
+  const doc = (a: number) => page.docs.find((d) => d.a === a)?.path ?? `artifact ${a}`;
+  switch (l.what) {
+    case 'edge':
+      return `${l.item} waits for ${l.on}`;
+    case 'item_doc':
+      return `${l.item} ${ROLE_LABEL[l.role] ?? l.role} ${doc(l.a)}${l.section ? ` in ${l.section}` : ''}`;
+    case 'doc':
+      return `link ${l.path} in ${l.repo} as ${KIND_LABEL[l.doc_kind] ?? l.doc_kind}, titled ${l.title}`;
+    case 'doc_rel':
+      return `${doc(l.from)} ${REL_LABEL[l.rel] ?? l.rel} ${doc(l.to)}`;
+    case 'item_code':
+      return `${l.item} changes ${l.symbol} in ${l.repo}`;
+  }
+}
+
+/** Words for why an accept would be refused now, by the fold's code. */
+export const LINK_REFUSED: Record<string, string> = {
+  cycle: 'Accepting it would make two items wait for each other.',
+  not_yet: 'A link to code can be accepted once the code index is built.',
+  no_change: 'It is already there.',
+  duplicate: 'It is already there.',
+  unknown_doc: 'An artifact it names is no longer linked.',
+  outside_feature: 'An item it names is no longer under this feature.',
+  limit_reached: 'A limit on this feature is reached.',
+  feature_item: 'It names the feature itself, not one of its items.',
+  feature_closed: 'This feature is closed.',
+  bad_path: 'Its path is not one the tracker takes.',
+  too_long: 'One of its fields is too long.',
+};
+export const linkRefusedText = (code: string): string => LINK_REFUSED[code] ?? `The tracker would refuse it (${code}).`;
+
+/** Where a proposal stands, in words; '' for an open one. */
+export function linkStateText(s: LinkState): string {
+  if (s.state === 'accepted') return `Accepted by ${s.by}.`;
+  if (s.state === 'rejected') return `Rejected by ${s.by}.`;
+  if (s.state === 'confirmed') return 'Confirmed: the artifacts already make this dependency.';
+  return '';
+}
+
+/** The queue as the page shows it: open proposals first, oldest first, then the decided ones, newest first. */
+export function linkQueue(page: Pick<DocsPage, 'proposals'>): LinkRow[] {
+  const open = page.proposals.filter((p) => p.state.state === 'open').sort((a, b) => a.q - b.q);
+  const done = page.proposals.filter((p) => p.state.state !== 'open').sort((a, b) => b.q - a.q);
+  return [...open, ...done];
+}
+
+/** Whether Accept and Reject are open on proposal `p`, with the sentence that says why not. The route decides again. */
+export function linkControls(c: DocsContext, p: LinkRow): { accept: Control; reject: Control } {
+  const no = (reason: string) => ({ enabled: false, reason });
+  if (!c.signedIn) return { accept: no(REASONS.signedOut), reject: no(REASONS.signedOut) };
+  if (!c.page) return { accept: no(c.checking ? REASONS.checking : REASONS.noViewer), reject: no(c.checking ? REASONS.checking : REASONS.noViewer) };
+  if (c.page.closed) return { accept: no(REASONS.closed), reject: no(REASONS.closed) };
+  if (p.state.state !== 'open') return { accept: no(REASONS.decided), reject: no(REASONS.decided) };
+  if (!c.page.viewer.decideLinks) return { accept: no(REASONS.decideLinks), reject: no(REASONS.decideLinks) };
+  const yes = { enabled: true, reason: '' };
+  return { accept: p.refused ? no(linkRefusedText(p.refused)) : yes, reject: yes };
+}
+
+/**
+ * What the page's own fold says of the queue, for knowing when to read it again: the proposals' numbers and states.
+ * An agent proposes while the tab is open, and the page's fold sees it first.
+ */
+export const linksStamp = (links: readonly { q: number; state: { state: string } }[] | undefined): string => (links ?? []).map((l) => `${l.q}:${l.state.state}`).join(',');
+
+/** Whether a person may ask an agent to map the artifacts now: one analysis item at a time. */
+export function analysisControl(c: DocsContext): Control {
+  if (!c.signedIn) return { enabled: false, reason: REASONS.signedOut };
+  if (!c.page) return { enabled: false, reason: c.checking ? REASONS.checking : REASONS.noViewer };
+  if (c.page.closed) return { enabled: false, reason: REASONS.closed };
+  if (!c.page.viewer.analysis) return { enabled: false, reason: REASONS.analysis };
+  if (c.page.analysis) return { enabled: false, reason: `An agent is already asked to map the artifacts (${c.page.analysis}).` };
+  return { enabled: true, reason: '' };
 }

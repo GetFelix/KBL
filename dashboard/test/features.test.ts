@@ -491,3 +491,29 @@ test('the palette lists Commit decision, Publish spec commit and Propose a decis
   for (const l of ['Commit decision', 'Publish spec commit', 'Propose a decision']) assert.ok(labels(onPage).includes(l), `${l} is on a feature page`);
   assert.ok(!labels({ ...s, features: [], featureCount: 0 }).includes('Go to feature'), 'no feature, nothing to go to');
 });
+
+test('from format 31 the first publish opens an analysis item, and the page carries the link queue with the fold own refusals', () => {
+  const log: object[] = [
+    { v: 31, kind: 'format_raised', to: 31, by: 'gabriel' },
+    ...base.slice(1).map((r) => ({ v: 31, ...r })),
+    { v: 31, kind: 'proposed', item: 't1', parent: 'f1', key: 't1', work: 'test', title: 'work on t1' },
+    { v: 31, kind: 'proposed', item: 't2', parent: 'f1', key: 't2', work: 'test', title: 'work on t2' },
+    { v: 31, kind: 'spec_published', item: 'f1', commit: COMMIT },
+  ];
+  const f = fold(log);
+  const page = () => parsePage(f.feature_json('f1'))!;
+  const a = page().analysis!;
+  assert.ok(a, 'the publish opened an analysis item');
+  assert.deepEqual(page().links, []);
+  assert.equal(workSummary(page().items, page().light), '0 of 2 done', 'the split and analysis items are not work the summary counts');
+  let at = log.length;
+  const agent = (r: object) => assert.ok(f.apply(at++, encoder.encode(JSON.stringify({ v: 31, at_ms: 5000 + at, by: 'w1', actor: 'agent', ...r }))), JSON.stringify(r));
+  agent({ kind: 'claimed', item: a, attempt: 1, deadline_ms: 99_000 });
+  const source = { kind: 'agent', agent: 'w1', item: a, attempt: 1 };
+  agent({ kind: 'analysis_proposed', item: 'f1', q: 1, link: { what: 'edge', item: 't1', on: 't2' }, reason: 't1 reads what t2 changes', source });
+  agent({ kind: 'analysis_proposed', item: 'f1', q: 2, link: { what: 'item_code', item: 't1', repo: 'GetFelix/felix', symbol: 'felix::orders' }, reason: 't1 changes it', source });
+  const links = page().links as unknown as { q: number; state: { state: string }; refused?: string }[];
+  assert.deepEqual(links.map((l) => [l.q, l.state.state, l.refused ?? null]), [[1, 'open', null], [2, 'open', 'not_yet']]);
+  assert.ok(f.apply(at++, encoder.encode(JSON.stringify({ v: 31, at_ms: 9000, by: 'ana', actor: 'person', kind: 'analysis_accepted', item: 'f1', q: 1 }))));
+  assert.equal((page().links as unknown as { state: { state: string } }[])[0]!.state.state, 'accepted');
+});

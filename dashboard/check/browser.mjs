@@ -77,8 +77,9 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
     docsPage(link) {
       return { feature: 'ft-1', closed: false, docs: this.docs, rels: [{ l: 1, from: 1, to: 2, rel: 'uses', by: 'maintainer' }], derived_rels: [{ from: 1, to: 2, rel: 'returns' }], unlinked_refs: [{ doc: 1, path: 'models/customer.json' }],
         item_links: [], items: [{ id: 'gh-2219', title: 'Retention deletes a segment a reader still holds' }, { id: 'gh-2220', title: 'Second item' }], edges: [{ kind: 'derived', item: 'gh-2220', on: 'gh-2219', reason: 'both change api/orders.yaml' }],
-        not_applied: [], dismissed: [], overlaps: [], viewer: { role: link ? 'org_admin' : 'reviewer', link, wire: link } };
-    }, p: 1, n: 1, t: 2, made: 1, refuse: null, viewer: { person: 'maintainer', role: 'org_admin', owner: true, decide: true, comment: true, propose: true, close: true, retry: true } };
+        not_applied: [], dismissed: [], overlaps: [], proposals: this.links, analysis: this.analysis,
+        viewer: { role: link ? 'org_admin' : 'reviewer', link, wire: link, decide_links: link, analysis: link } };
+    }, links: [], analysis: null, p: 1, n: 1, t: 2, made: 1, refuse: null, viewer: { person: 'maintainer', role: 'org_admin', owner: true, decide: true, comment: true, propose: true, close: true, retry: true } };
   // The Sources routes (docs/work-tracker.md): connections, sources, rule templates and
   // dry runs, kept in the page. A check is done on its first read, as a worker would answer it.
   const rule = (name, extra = {}) => ({ name, mode: 'propose', ...extra });
@@ -226,6 +227,15 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
     if (url === '/v1/work/features/spec/copy') {
       const text = (window.__ft.copies ?? {})[body.commit];
       return text === undefined ? res(409, { error: 'ingest has not stored a copy of that commit', why: 'no_copy' }) : res(200, { commit: body.commit, digest: 'b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI', text });
+    }
+    // An analysis agent's link proposals: an accept or reject is kept in the page, as the fold would keep it.
+    if (url === '/v1/work/features/analysis/accept' || url === '/v1/work/features/analysis/reject') {
+      const l = window.__ft.links.find((x) => x.q === body.proposal);
+      if (!l || l.state.state !== 'open') return res(409, { error: 'proposal closed', why: 'proposal_closed' });
+      if (url.endsWith('accept') && l.refused) return res(409, { error: 'refused', why: l.refused });
+      if (url.endsWith('reject') && !body.reason) return res(409, { error: 'missing field', why: 'missing_field' });
+      l.state = { state: url.endsWith('accept') ? 'accepted' : 'rejected', by: 'maintainer', at: 9 };
+      return res(200, { proposal: body.proposal });
     }
     if (url === '/v1/work/features/docs/unlink') {
       window.__ft.docs = window.__ft.docs.filter((x) => x.a !== body.doc);
@@ -1914,6 +1924,73 @@ try {
       await axe(`publish preview ${theme}`);
       await press(page, 'Escape');
       check(!(await page.eval(`window.__tracker.calls.some((c) => c.url === '/v1/work/features/spec/publish')`)), `${tag}: the preview and the markers send nothing`);
+    }
+  }
+
+  // Proposed links: an analysis agent's proposals on the Artifacts tab. Accept is off with the fold's own reason when
+  // it would be refused, Reject asks for a reason in place, and the palette takes the keyboard to the queue.
+  {
+    for (const theme of ['dark', 'light']) {
+      const tag = `${theme} proposed links`;
+      await open(`${connected}&view=features&feature=ft-1&tab=artifacts`, { log: featureLog(), theme, width: 1280, height: 900 });
+      await page.waitFor(live);
+      await page.waitFor(`!!document.querySelector('[data-focus=sign-in]')`);
+      await page.eval(`(() => {
+        const by = { by: 'w1', item: 'fx-a', attempt: 1, at_ms: 1 };
+        window.__ft.analysis = 'fx-a';
+        window.__ft.links = [
+          { q: 1, link: { what: 'edge', item: 'gh-2220', on: 'gh-2219' }, reason: 'gh-2220 reads what gh-2219 changes', docs: [1], at: 5, state: { state: 'open' }, ...by },
+          { q: 2, link: { what: 'item_code', item: 'gh-2219', repo: 'GetFelix/felix', symbol: 'felix::retention' }, reason: 'it changes retention', docs: [], at: 6, state: { state: 'open' }, refused: 'not_yet', ...by },
+          { q: 3, link: { what: 'doc_rel', from: 1, to: 3, rel: 'references' }, reason: 'the API cites the spec', docs: [], at: 7, state: { state: 'open' }, ...by },
+        ];
+        return true;
+      })()`);
+      await page.eval(`document.querySelector('[data-focus=sign-in]').click(); true`);
+      await page.waitFor(`!!document.querySelector('#tracker-token')`);
+      await page.eval(`document.querySelector('#tracker-token').value = 'person-token'; document.querySelector('.sign-in-dialog form').requestSubmit(); true`);
+      await page.waitFor(`document.querySelectorAll('.link-row').length === 3`);
+      check(await page.eval(`(() => {
+        const s = document.querySelector('.docs-links');
+        const row = (q) => s.querySelector('.link-row[data-link="' + q + '"]');
+        return s.tagName === 'SECTION' && /\\(3 open\\)/.test(s.querySelector('h3').textContent) && s.textContent.includes('fx-a')
+          && row(1).textContent.includes('gh-2220 waits for gh-2219') && row(1).textContent.includes('Cites api/orders.yaml')
+          && row(3).textContent.includes('api/orders.yaml references docs/retention.md')
+          && !s.querySelector('[data-focus="analysis-request"]');
+      })()`), `${tag}: the queue names what each proposal adds, the agent's reason and the docs it cites`);
+      check(await page.eval(`(() => {
+        const b = document.querySelector('[data-focus="link-accept:2"]');
+        const why = document.getElementById(b.getAttribute('aria-describedby'));
+        return b.getAttribute('aria-disabled') === 'true' && /code index/.test(why.textContent) && !why.hidden && document.querySelector('[data-focus="link-reject:2"]').getAttribute('aria-disabled') === null;
+      })()`), `${tag}: Accept of a code link is off and says why, and Reject stays open`);
+      await axe(`proposed links ${theme}`);
+      await shoot(`links-${theme}`);
+      await page.eval(`document.querySelector('[data-focus="link-accept:1"]').click(); true`);
+      await page.waitFor(`document.querySelector('.link-row[data-link="1"]')?.dataset.state === 'accepted'`, 3000).catch(() => {});
+      check(await page.eval(`(() => {
+        const c = window.__tracker.calls.findLast((c) => c.url === '/v1/work/features/analysis/accept');
+        return c?.body.feature === 'ft-1' && c.body.proposal === 1 && !('reason' in c.body) && document.querySelector('.link-row[data-link="1"]').textContent.includes('Accepted by maintainer');
+      })()`), `${tag}: Accept sends the proposal to the accept route and the queue shows it accepted`);
+      await page.eval(`document.querySelector('[data-focus="link-reject:3"]').click(); true`);
+      await page.waitFor(`document.activeElement?.dataset.focus === 'link-reason:3'`, 3000).catch(() => {});
+      check(await page.eval(`document.activeElement?.dataset.focus === 'link-reason:3' && document.activeElement.labels[0].textContent === 'Why reject it'`), `${tag}: Reject asks for a reason in place, with the keyboard in a labelled box`);
+      await axe(`reject link ${theme}`);
+      await page.eval(`document.querySelector('form.link-reject').requestSubmit(); true`);
+      check(await page.eval(`document.querySelector('form.link-reject .field-error').textContent.length > 0 && !window.__tracker.calls.some((c) => c.url === '/v1/work/features/analysis/reject')`), `${tag}: a reject with no reason says so and sends nothing`);
+      await page.eval(`(() => { const i = document.querySelector('[data-focus="link-reason:3"]'); i.value = 'The spec does not cite the API'; document.querySelector('form.link-reject').requestSubmit(); return true; })()`);
+      await page.waitFor(`document.querySelector('.link-row[data-link="3"]')?.dataset.state === 'rejected'`, 3000).catch(() => {});
+      check(await page.eval(`(() => {
+        const c = window.__tracker.calls.findLast((c) => c.url === '/v1/work/features/analysis/reject');
+        return c?.body.proposal === 3 && c.body.reason === 'The spec does not cite the API' && !document.querySelector('form.link-reject') && document.activeElement?.dataset.focus === 'links-title';
+      })()`), `${tag}: the reject sends its reason, the queue shows it rejected, and the keyboard goes back to the queue`);
+      // The palette reaches the queue from another tab.
+      await page.eval(`document.querySelector('[data-focus="tab:overview"]').click(); true`);
+      await page.waitFor(`!document.querySelector('.feature-overview').hidden`);
+      await press(page, 'k', MOD);
+      for (const ch of 'proposed') await press(page, ch);
+      await page.waitFor(`[...document.querySelectorAll('.palette-row')].some((r) => r.textContent.includes('Show proposed links'))`, 3000).catch(() => {});
+      await page.eval(`[...document.querySelectorAll('.palette-row')].find((r) => r.textContent.includes('Show proposed links')).click(); true`);
+      await page.waitFor(`document.activeElement?.dataset.focus === 'links-title'`, 3000).catch(() => {});
+      check(await page.eval(`location.search.includes('tab=artifacts') && document.activeElement?.dataset.focus === 'links-title'`), `${tag}: Show proposed links in the palette opens the Artifacts tab with the keyboard on the queue`);
     }
   }
 

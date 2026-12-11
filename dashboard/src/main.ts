@@ -483,6 +483,13 @@ const run = (id: CommandId): void => {
     case 'featureGraph':
       if (s.view === 'features' && s.feature) store.dispatch({ type: 'graph', graph: { tab: s.graph.tab === 'graph' ? 'overview' : 'graph' } });
       return;
+    case 'linkProposals':
+      // The queue is on the Artifacts tab; the keyboard lands on it once the tab is drawn.
+      if (s.view === 'features' && s.feature) {
+        if (s.graph.tab !== 'artifacts') store.dispatch({ type: 'graph', graph: { tab: 'artifacts' } });
+        ui.features.focusLinks();
+      }
+      return;
     case 'groupBy':
       return ui.filters.focusGroup();
     case 'collapseGroups':

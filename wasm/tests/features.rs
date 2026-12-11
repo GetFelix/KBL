@@ -331,3 +331,54 @@ fn the_wasm_summary_is_the_one_ingest_writes() {
     let flow: Value = serde_json::from_str(&kbl_wasm::summarize_doc("flow", "a.mmd", "")).unwrap();
     assert_eq!(flow["error"], "unsupported_kind");
 }
+
+#[test]
+fn the_page_lists_link_proposals_as_the_tracker_queue_does() {
+    let mut lines: Vec<String> = std::fs::read_to_string(format!("{DIR}/format_31.jsonl"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    // The first publish opened the analysis item; an agent claims it and proposes two links.
+    let a = "fx-KHpUv9Fkag5Ru-W8Q2dF";
+    let source = format!(r#"{{"kind":"agent","agent":"w1","item":"{a}","attempt":1}}"#);
+    for line in [
+        format!(r#"{{"at_ms":2400,"by":"w1","actor":"agent","kind":"claimed","item":"{a}","attempt":1,"deadline_ms":92400}}"#),
+        format!(r#"{{"v":31,"at_ms":2410,"by":"w1","actor":"agent","kind":"analysis_proposed","item":"f1","q":1,"link":{{"what":"edge","item":"t1","on":"t2"}},"reason":"t1 reads the orders API t2 changes","docs":[1],"source":{source}}}"#),
+        format!(r#"{{"v":31,"at_ms":2420,"by":"w1","actor":"agent","kind":"analysis_proposed","item":"f1","q":2,"link":{{"what":"item_code","item":"t1","repo":"GetFelix/felix","symbol":"felix::orders"}},"reason":"t1 changes it","source":{source}}}"#),
+        r#"{"v":31,"at_ms":2430,"by":"ana","actor":"person","kind":"analysis_accepted","item":"f1","q":1}"#.to_owned(),
+    ] {
+        lines.push(line);
+    }
+    let mut folder = Folder::new();
+    let mut pairs = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        folder.apply(i as f64, line.as_bytes());
+        if let Ok(rec) = WorkLogged::decode(line.as_bytes()) {
+            pairs.push((i as u64, rec));
+        }
+        let state = fold(&pairs);
+        let page: Value = serde_json::from_str(&folder.feature_json("f1")).unwrap();
+        if page.is_null() {
+            continue;
+        }
+        let f1 = kbl_core::names::ItemId::new("f1").unwrap();
+        let want = serde_json::to_value(state.link_queue(&f1)).unwrap();
+        assert_eq!(page["links"], want, "after record {i}");
+    }
+    let state = fold(&pairs);
+    // The four records added here all decode; the golden log keeps its own bad lines.
+    let n = lines.len() as u64;
+    assert!((n - 4..n).all(|o| pairs.iter().any(|(at, _)| *at == o)));
+    assert!(
+        state.rejections.iter().all(|r| r.offset < 38),
+        "{:?}",
+        state.rejections
+    );
+    let page: Value = serde_json::from_str(&folder.feature_json("f1")).unwrap();
+    let links = page["links"].as_array().unwrap();
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[0]["state"]["state"], "accepted");
+    assert_eq!(links[1]["refused"], "not_yet");
+    assert_eq!(page["analysis"], a);
+}

@@ -39,6 +39,10 @@ fn feature_records() -> Vec<Value> {
         json!({"kind": "dependency_dismissed", "item": "t1", "on": "t2"}),
         json!({"kind": "dependency_restored", "item": "t1", "on": "t2"}),
         json!({"kind": "analysis_requested", "item": F}),
+        json!({"kind": "analysis_proposed", "item": F, "q": 1, "link": {"what": "edge", "item": "t1", "on": "t2"}, "reason": "x", "source": {"kind": "agent", "agent": "w1", "item": "a1", "attempt": 1}}),
+        json!({"kind": "analysis_accepted", "item": F, "q": 1}),
+        json!({"kind": "analysis_rejected", "item": F, "q": 1, "reason": "no"}),
+        json!({"kind": "proposed", "item": "a2", "parent": F, "key": "a", "work": "analysis", "title": "t"}),
         json!({"kind": "proposed", "item": "f2", "parent": null, "key": "k", "work": "feature", "title": "t"}),
     ]
 }

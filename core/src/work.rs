@@ -298,6 +298,20 @@ pub const MAX_DERIVED_PER_ITEM: usize = 20;
 pub const MAX_SAVE_PR: usize = 512;
 /// Longest reason a failed save records, in bytes.
 pub const MAX_SAVE_WHY: usize = 1024;
+/// Most open link proposals one agent has on one feature.
+pub const MAX_OPEN_LINKS_PER_AGENT: usize = 40;
+/// Most open link proposals all agents have on one feature, so a person's queue stays short.
+pub const MAX_OPEN_AGENT_LINKS: usize = 100;
+/// Most link proposals one agent ever makes on one feature, decided or not.
+pub const MAX_LINKS_PER_AGENT: usize = 200;
+/// Most link proposals one feature keeps, decided or not.
+pub const MAX_LINK_PROPOSALS: usize = 1000;
+/// Longest reason on a link proposal, in bytes.
+pub const MAX_LINK_REASON: usize = 200;
+/// Most docs a link proposal says it rests on.
+pub const MAX_LINK_DOCS: usize = 4;
+/// Longest code symbol a link names, in bytes.
+pub const MAX_SYMBOL: usize = 256;
 
 /// The highest record format this build reads and writes.
 pub const FORMAT: u32 = FORMAT_V31;
@@ -607,6 +621,10 @@ pub enum WorkKind {
     /// Redo the work of an item a ruling made stale. Only the fold creates
     /// it, beside the stale item. Format 30.
     Rework,
+    /// Map a feature's docs, edges and code as proposals a person decides.
+    /// Only the fold opens it, under the feature, on the spec's first publish
+    /// and on `analysis_requested`. Format 31.
+    Analysis,
 }
 
 impl WorkKind {
@@ -850,6 +868,55 @@ pub enum RelKind {
     Returns,
     References,
     Covers,
+}
+
+/// What an analysis proposal would add, with the fields of the record a
+/// person's accept makes of it: an edge "`item` waits for `on`", an item's
+/// link to doc `a`, a doc to link, a rel between two docs, or the code
+/// symbol an item changes. Format 31.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "what", rename_all = "snake_case")]
+pub enum LinkProposal {
+    Edge {
+        item: ItemId,
+        on: ItemId,
+    },
+    ItemDoc {
+        item: ItemId,
+        a: u32,
+        role: DocRole,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        section: Option<String>,
+    },
+    Doc {
+        doc_kind: DocKind,
+        repo: String,
+        path: String,
+        title: String,
+    },
+    DocRel {
+        from: u32,
+        to: u32,
+        rel: RelKind,
+    },
+    ItemCode {
+        item: ItemId,
+        repo: String,
+        symbol: String,
+    },
+}
+
+impl LinkProposal {
+    /// The word the record's `what` carries.
+    pub fn what(&self) -> &'static str {
+        match self {
+            LinkProposal::Edge { .. } => "edge",
+            LinkProposal::ItemDoc { .. } => "item_doc",
+            LinkProposal::Doc { .. } => "doc",
+            LinkProposal::DocRel { .. } => "doc_rel",
+            LinkProposal::ItemCode { .. } => "item_code",
+        }
+    }
 }
 
 /// How a save writes a doc: a new branch and pull request at `base`, or one
@@ -1951,8 +2018,32 @@ pub enum WorkRecord {
     DependencyDismissed { item: ItemId, on: ItemId },
     /// A person restores a dismissed derived edge. Format 31.
     DependencyRestored { item: ItemId, on: ItemId },
-    /// A person asks for an analysis of feature `item`'s docs. Format 31.
+    /// A person asks for an analysis of feature `item`'s docs. It opens an
+    /// `analysis` item under the feature when none is open. Format 31.
     AnalysisRequested { item: ItemId },
+    /// An agent holding an `analysis` item under feature `item` proposes link
+    /// `q`, numbered from one per feature. It binds nothing until a person
+    /// accepts it. `reason` says why in plain text, `docs` names the docs it
+    /// rests on, and `source` is the agent, the item and the attempt, taken
+    /// from the claim. Format 31.
+    AnalysisProposed {
+        item: ItemId,
+        q: u32,
+        link: LinkProposal,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        docs: Vec<u32>,
+        source: Source,
+    },
+    /// A person accepts link proposal `q`: the fold checks it again and adds
+    /// what it proposes, naming the proposal. Format 31.
+    AnalysisAccepted { item: ItemId, q: u32 },
+    /// A person turns link proposal `q` down. Format 31.
+    AnalysisRejected {
+        item: ItemId,
+        q: u32,
+        reason: String,
+    },
     /// Ingest read doc `a` of feature `item` at `commit` on the default branch
     /// and found `bytes` bytes with sha-256 `digest` (an artifact id). Either
     /// `summary` says what the file defines and refers to, or `error` says why
@@ -2123,6 +2214,9 @@ impl WorkRecord {
             WorkRecord::DependencyDismissed { .. } => "dependency_dismissed",
             WorkRecord::DependencyRestored { .. } => "dependency_restored",
             WorkRecord::AnalysisRequested { .. } => "analysis_requested",
+            WorkRecord::AnalysisProposed { .. } => "analysis_proposed",
+            WorkRecord::AnalysisAccepted { .. } => "analysis_accepted",
+            WorkRecord::AnalysisRejected { .. } => "analysis_rejected",
             WorkRecord::DocRead { .. } => "doc_read",
             WorkRecord::DocSaveRequested { .. } => "doc_save_requested",
             WorkRecord::DocSaved { .. } => "doc_saved",
@@ -2223,6 +2317,9 @@ impl WorkRecord {
             | WorkRecord::DependencyDismissed { item, .. }
             | WorkRecord::DependencyRestored { item, .. }
             | WorkRecord::AnalysisRequested { item }
+            | WorkRecord::AnalysisProposed { item, .. }
+            | WorkRecord::AnalysisAccepted { item, .. }
+            | WorkRecord::AnalysisRejected { item, .. }
             | WorkRecord::DocRead { item, .. }
             | WorkRecord::DocSaveRequested { item, .. }
             | WorkRecord::DocSaved { item, .. }
@@ -2366,10 +2463,17 @@ impl WorkRecord {
             | WorkRecord::DependencyDismissed { .. }
             | WorkRecord::DependencyRestored { .. }
             | WorkRecord::AnalysisRequested { .. }
+            | WorkRecord::AnalysisProposed { .. }
+            | WorkRecord::AnalysisAccepted { .. }
+            | WorkRecord::AnalysisRejected { .. }
             | WorkRecord::DocRead { .. }
             | WorkRecord::DocSaveRequested { .. }
             | WorkRecord::DocSaved { .. }
             | WorkRecord::DocSaveFailed { .. }
+            | WorkRecord::Proposed {
+                work: WorkKind::Analysis,
+                ..
+            }
             | WorkRecord::RulingProposed {
                 section: Some(_), ..
             } => FORMAT_V31,

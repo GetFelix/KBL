@@ -232,6 +232,8 @@ export interface PublishPreview {
   title?: string;
   depth?: number;
   split_refused?: string;
+  /** The analysis item the publish opens, from format 31 on the first publish. */
+  analysis?: string;
   budget?: BudgetLeft;
   after?: BudgetLeft;
 }
@@ -259,6 +261,7 @@ export function previewLines(p: PublishPreview, refusal: (why: string) => string
     ].filter(Boolean);
   }
   const lines = [`Publishing opens the split item ${p.split ?? ''}${p.title ? `, “${p.title}”` : ''}, at depth ${p.depth ?? 1}.`];
+  if (p.analysis) lines.push(`It also opens the analysis item ${p.analysis}: an agent maps the artifacts and proposes links for you to accept.`);
   if (p.budget && p.after) lines.push(`Budget: ${p.budget.items_left} items left before, ${p.after.items_left} after; ${dollars(p.budget.cost_left_micros)} of cost left.`);
   lines.push('The id is the one it would get now. If another record lands first, the item gets the next one.');
   return lines;

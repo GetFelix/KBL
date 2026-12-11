@@ -145,9 +145,14 @@ test('the split preview on the page names the split, and says over_budget as the
   assert.equal(first.split_due, true);
   assert.equal(first.depth, 1);
   assert.match(first.split ?? '', /./);
-  assert.equal(first.budget!.items_left - first.after!.items_left, 1);
+  // From format 31 the first publish also opens an analysis item, so it costs two.
+  assert.match(first.analysis ?? '', /^fx-/);
+  assert.notEqual(first.analysis, first.split);
+  assert.equal(first.budget!.items_left - first.after!.items_left, 2);
   const lines = previewLines(first, (w) => w);
   assert.match(lines[0], /opens the split item/);
+  assert.match(lines[1], /analysis item/);
+  assert.equal(previewLines({ ...first, analysis: undefined }, (w) => w).some((l) => /analysis/.test(l)), false);
   const bad = parsePreview(f.publish_preview('f1', 'ana', 'main', '[]', false))!;
   assert.equal(bad.refused, 'bad_spec');
   assert.match(previewLines(bad, (w) => `why ${w}`)[0], /refused: why bad_spec/);
