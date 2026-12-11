@@ -182,9 +182,11 @@ try {
   );
   const md = reads.get(doc["docs/spec.md"]).summary;
   check(md.sections.every((s) => /^[a-z0-9-]+$/.test(s)) && JSON.stringify(md.covers) === "[1]", `the hostile Markdown gave slugs and its marker only: ${JSON.stringify(md)}`);
+  // Compared field by field: the record keeps the struct's field order, not the alphabetical order of a JSON value.
+  const nodes = reads.get(doc["docs/orders.mmd"]).summary.nodes ?? [];
   check(
-    JSON.stringify(reads.get(doc["docs/orders.mmd"]).summary.nodes) === JSON.stringify([{ doc: "spec/orders.yaml", id: "A", section: "GET /orders" }]),
-    "the hostile flow bound its one plain step and none that leaves the repo",
+    nodes.length === 1 && nodes[0].id === "A" && nodes[0].doc === "spec/orders.yaml" && nodes[0].section === "GET /orders",
+    `the hostile flow bound its one plain step and none that leaves the repo: ${JSON.stringify(nodes)}`,
   );
   const logged = JSON.stringify(ofFeature(feature));
   for (const h of HOSTILE) check(!logged.includes(h), `no ${JSON.stringify(h)} from a file is on the log`);
