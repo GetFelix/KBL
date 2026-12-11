@@ -1314,7 +1314,8 @@ impl<B: Broker> Tracker<B> {
 
     /// The docs page of a feature: its docs with what ingest last read, the
     /// rels by hand and derived, the files they name that no doc is, each
-    /// item's links, the edges with their reasons, and what the caller may do.
+    /// item's links, the edges with their reasons, each flow doc's bound steps
+    /// with their items' stages, and what the caller may do.
     /// It carries counts of a summary and never its text, and no file's text
     /// is on the log. Any person of the team reads it.
     pub(crate) async fn feature_docs_get(
@@ -1362,6 +1363,7 @@ impl<B: Broker> Tracker<B> {
                             "refs": r.summary.refs.len(),
                             "sections": r.summary.sections.len(),
                             "covers": r.summary.covers,
+                            "nodes": r.summary.nodes.len(),
                         },
                     })
                 });
@@ -1483,6 +1485,8 @@ impl<B: Broker> Tracker<B> {
             "analysis_requests": d.analysis_requests,
             "analysis": s.open_analysis(feature),
             "proposals": s.link_queue(feature),
+            // Each flow doc's bound steps, with the items that change their docs at their recorded stage.
+            "flows": s.flow_overlays(feature),
             "viewer": {
                 "role": role,
                 "link": can(FeatureAct::DocLink { kind: DocKind::Spec, repo: String::new(), path: String::new(), title: String::new() }),

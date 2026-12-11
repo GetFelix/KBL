@@ -490,6 +490,13 @@ const run = (id: CommandId): void => {
         ui.features.focusLinks();
       }
       return;
+    case 'flowcharts':
+      // The flowcharts are on the Artifacts tab; the keyboard lands on them once the tab is drawn.
+      if (s.view === 'features' && s.feature) {
+        if (s.graph.tab !== 'artifacts') store.dispatch({ type: 'graph', graph: { tab: 'artifacts' } });
+        ui.features.focusFlows();
+      }
+      return;
     case 'groupBy':
       return ui.filters.focusGroup();
     case 'collapseGroups':
@@ -605,7 +612,7 @@ const ui = shell(
     mark: (id) => store.dispatch({ type: 'mark', id }),
     signIn: () => signInBox.open(),
     signOut,
-    features: { openFeature, openItem, setGraph: (graph) => store.dispatch({ type: 'graph', graph }), signIn: () => signInBox.open(), send: featureSend, readTracker: featureRead, mine: featureCall.mine, createRight: featureCall.createRight, sources: featureSources, previewPublish: (...a) => previewPublish?.(...a) ?? null },
+    features: { openFeature, openItem, setGraph: (graph) => store.dispatch({ type: 'graph', graph }), signIn: () => signInBox.open(), send: featureSend, readTracker: featureRead, mine: featureCall.mine, createRight: featureCall.createRight, sources: featureSources, previewPublish: (...a) => previewPublish?.(...a) ?? null, flowPreview: (...a) => flowPreview?.(...a) ?? null },
     confirm: confirmKind,
     setTier: (ids, tier) => write(ids, { kind: 'tier', tier }),
     acceptNow: (ids, tier) => write(ids, { kind: 'accept', tier }),
@@ -699,6 +706,8 @@ const metricsBox = metricsView({
 let readHealth: (() => { places: Place[]; stalled: Stalled[] }) | null = null;
 // Set once the fold exists: the publish dialog's split preview runs the tracker's publish on a copy of it.
 let previewPublish: ((feature: string, by: string, commit: string, covers: number[], resplit: boolean) => string) | null = null;
+/** The editor's flow preview on the page's fold: the text's read and its steps at the items' recorded status. */
+let flowPreview: ((feature: string, a: number, text: string) => string) | null = null;
 const sourcesBox = sourcesView({
   call: (method, path, body) => {
     const t = tracker;
@@ -916,6 +925,7 @@ async function main(url: string, room: string, token: () => string | null, sso: 
   readActivity = () => openActivity(sink);
   readHealth = () => ({ places: parsePlaces(fold.places_json(Date.now())), stalled: sources(sink, Date.now()).stalled });
   previewPublish = (feature, by, commit, covers, resplit) => fold.publish_preview(feature, by, commit, JSON.stringify(covers), resplit);
+  flowPreview = (feature, a, text) => fold.flow_preview(feature, a, text);
   // The flow only moves with the log or as a minute passes, so unchanged snapshots reuse it.
   let flowAt: { at: number; minute: number; flow: ReturnType<typeof cumulativeFlow> } | null = null;
   const readFlow = () => {

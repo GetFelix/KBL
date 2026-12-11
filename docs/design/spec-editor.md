@@ -866,3 +866,49 @@ Where step 9 differs from the text above, the code is the source:
   asks for the reason in place) and, when no analysis item is open, a button to ask for one. The tab reads the tracker
   again when the page's own fold shows a new proposal or decision. The palette's "Show proposed links" opens the tab
   with the keyboard on the queue; it has no key of its own.
+
+### What step 10 built
+
+Where step 10 differs from the text above, the code is the source:
+
+- The drawn diagram is not built. Drawing needs the Mermaid library, and adding it, or any other dependency, is still
+  the repo owner's decision, so the spike, the lazy chunk, the SVG check and the CI-rendered fallback wait on that
+  decision. What does not draw is built: the bindings, the reading of a diagram for the list form, the live overlay and
+  its list form, and the editor's preview in list form. Every flow view says the drawing is not built yet.
+- The `%% kbl A -> path#section` lines are read by one function, `kbl_core::flow::bindings`, into `doc_read`'s `nodes`
+  (`{id, doc, section?}`), which ingest's summary and the editor's preview both run. A path is written from the repo's
+  root, as the summaries' references are, not relative to the flow file, and has no `..`, `.` or leading `/`. A line
+  that starts `%% kbl` and does not read binds nothing and is a problem the editor lists with its line; a second binding
+  of a step is a problem and the first counts; past 200 bindings the rest are left out with one problem, as the other
+  summaries keep their first entries. Only a `flow` doc may carry bindings, and it carries nothing else. The summary
+  holds the bindings alone: the diagram itself is read only for the list form, so a diagram the reader cannot read
+  still binds its steps. Ingest now reads `flow` docs, which it skipped before.
+- The list form reads the diagram with an in-tree reader in `kbl-core` (`kbl_core::flow::read`, `flow_read` in wasm):
+  `flowchart` and `graph` node ids, labels, edges and edge labels, subgraphs (whose ids are not nodes), and
+  `sequenceDiagram` participants, messages and notes. It reads 256 KiB at most and stops at 200 nodes or 1,000 edges.
+  Labels are text: quotes and backticks are taken off, HTML in a label is flagged and kept as its characters, and a
+  label is cut at 256 bytes. A line it cannot read is listed by number and adds nothing. It names what it does not draw:
+  `click`, `%%{init}`, front-matter `config`, HTML in a label, a sequence diagram's `link`, `links`, `properties` and
+  `details`, and any other diagram type; the view then says "This diagram uses features KBL does not draw. Open on
+  GitHub." with the link, and still lists what it read. Styling lines (`classDef`, `class`, `style`, `linkStyle`) are
+  ignored, not flagged. A step bound to a node the diagram does not have is a problem only for a flowchart or sequence diagram
+  within the bounds and with nothing unsupported, where the reader can tell.
+- The overlay is `State::flow_steps` and `State::flow_overlays` in `kbl-core`: a step's items are those that link the
+  file its binding names, in the flow doc's repo, with role `changes`, whatever section they name (each item's own
+  section is shown), and each shows the stage, staleness and wait the fold records, in the graph's words and marks. The
+  step's status is read from those stages alone: a closed item counts for nothing; any item blocked or waiting on a
+  person makes the step blocked; all done makes it done; any held, in review or done makes it in progress; otherwise
+  not started; and a step with no item, or whose file the feature does not link, has no items. Nothing is stored, so
+  the overlay is the recorded status by construction, and a test walks hundreds of records and checks every step
+  against the fold after each. The tracker's `docs/get` answers with the overlay as `flows`, and the page's own fold
+  carries it on the feature page, so it moves with each record.
+- The Artifacts tab has a Flowcharts section: each linked flow doc with its steps, the file and section each binds, an
+  Open button for a linked file, and the items with their status as a word and a mark. It is painted from the page's
+  fold in place, so a record moves a step without redrawing the forms around it. The tracker keeps no flow text, so the
+  section lists the steps and links to the file on GitHub; the diagram's nodes, edges and the source show in the
+  editor's Preview, which reads the open text with `Folder.flow_preview` on the page's fold and writes nothing. A flow
+  has Text and Preview modes and no form. The palette's "Show flowcharts" opens the tab with the keyboard on the
+  section; it has no key of its own.
+- Lines, not UTF-16 offsets, locate a binding problem or an unread line, because the list form edits nothing in the
+  text. The step statuses are `no_items`, `not_started`, `in_progress`, `blocked` and `done`; the plan named three, and
+  the other two say what a step with no work or no started work is.

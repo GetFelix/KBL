@@ -4,6 +4,7 @@
 // through the wasm build; nothing here recomputes it, ranks a person or calls a model.
 import { outcome, type Outcome, type Request } from './writes.ts';
 import { plain, plainDeep } from './plain-text.ts';
+import type { FlowOverlay } from './flow.ts';
 
 /** The caps the fold enforces (core/src/work.rs), so a form refuses what the tracker would. */
 export const LIMITS = {
@@ -150,6 +151,8 @@ export interface FeaturePage {
   links?: { q: number; state: { state: string } }[];
   /** The open analysis item under the feature, if any. */
   analysis?: string | null;
+  /** The feature's flow docs and their bound steps, each at the status of the items that change its doc (`State::flow_overlays`). */
+  flows?: FlowOverlay[];
 }
 
 /** What the tracker says the caller may do on the page, from the checks its routes run. */

@@ -100,6 +100,29 @@ export function featureLog() {
   return log;
 }
 
+// featureLog at format 31 with a flow doc ingest read: step A bound to the API (fl1 changes it and is held), step B to the
+// retention spec (fl2 changes it, with a title that is markup), and step C to a file the feature does not link, under a
+// section that is markup too. Keeps its own function so the other checks' counts stay as they were.
+export const FLOW_HOSTILE = '<img src=x onerror=alert(1)>';
+export function flowLog() {
+  const log = featureLog();
+  let at = 1_700_004_000_000;
+  const rec = (r) => log.push({ v: 31, actor: 'person', by: 'maintainer', at_ms: at++, ...r });
+  rec({ kind: 'format_raised', to: 31 });
+  rec({ kind: 'proposed', item: 'fl1', parent: 'ft-1', key: 'fl1', work: 'test', title: 'Serve the orders list' });
+  rec({ kind: 'proposed', item: 'fl2', parent: 'ft-1', key: 'fl2', work: 'test', title: FLOW_HOSTILE });
+  rec({ kind: 'doc_linked', item: 'ft-1', a: 1, doc_kind: 'api', repo: 'GetFelix/felix', path: 'api/orders.yaml', title: 'Orders API' });
+  rec({ kind: 'doc_linked', item: 'ft-1', a: 2, doc_kind: 'model', repo: 'GetFelix/felix', path: 'models/order.json', title: 'Order model' });
+  rec({ kind: 'doc_linked', item: 'ft-1', a: 3, doc_kind: 'spec', repo: 'GetFelix/felix', path: 'docs/retention.md', title: 'Retention spec' });
+  rec({ kind: 'doc_linked', item: 'ft-1', a: 4, doc_kind: 'flow', repo: 'GetFelix/felix', path: 'docs/order.mmd', title: 'Order flow' });
+  rec({ kind: 'item_doc_linked', item: 'fl1', a: 1, role: 'changes', section: 'GET /orders' });
+  rec({ kind: 'item_doc_linked', item: 'fl2', a: 3, role: 'changes' });
+  rec({ actor: 'tracker', by: 'tracker', kind: 'doc_read', item: 'ft-1', a: 4, commit: '7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3', digest: 'b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI', bytes: 120,
+    summary: { nodes: [{ id: 'A', doc: 'api/orders.yaml', section: 'GET /orders' }, { id: 'B', doc: 'docs/retention.md' }, { id: 'C', doc: 'docs/nowhere.md', section: FLOW_HOSTILE }] } });
+  rec({ actor: 'agent', by: 'w1', kind: 'claimed', item: 'fl1', attempt: 1, deadline_ms: at + 3_600_000 });
+  return log;
+}
+
 // featureLog plus six items under ft-1: gt2 and gt5 wait on gt1, gt3 and gt4 on gt2, gt6 waits on nothing. The critical
 // path is gt1, gt2, gt3. Keeps its own function so the other checks' counts stay as they were.
 export function graphLog() {

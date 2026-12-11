@@ -11,8 +11,8 @@ export const EDIT_MAX_BYTES = 256 * 1024;
 export const MAX_PROBLEMS = 50;
 
 export const MARKDOWN_KINDS: ReadonlySet<DocKind> = new Set(['spec', 'design', 'component']);
-/** Markdown kinds preview as a page; a model previews as its fields and references, an API as its endpoints. */
-export const hasPreview = (kind: DocKind): boolean => MARKDOWN_KINDS.has(kind) || kind === 'model' || kind === 'api';
+/** Markdown kinds preview as a page; a model previews as its fields and references, an API as its endpoints, a flow as its steps in list form until the drawn diagram is built. */
+export const hasPreview = (kind: DocKind): boolean => MARKDOWN_KINDS.has(kind) || kind === 'model' || kind === 'api' || kind === 'flow';
 /** A model and an API have a form: other kinds are edited as text. */
 export const hasForm = (kind: DocKind): boolean => kind === 'model' || kind === 'api';
 

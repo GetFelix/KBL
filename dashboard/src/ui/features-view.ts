@@ -68,6 +68,8 @@ export interface FeatureHandlers {
   sources(): Promise<SourceChoices | string>;
   /** The tracker's publish run on the page's own fold (`Folder.publish_preview`), as JSON, or null before the fold loads. */
   previewPublish?(feature: string, by: string, commit: string, covers: number[], resplit: boolean): string | null;
+  /** The steps an unsaved flow text binds, on the page's own fold (`Folder.flow_preview`), as JSON, or null before the fold loads. */
+  flowPreview?(feature: string, a: number, text: string): string | null;
 }
 
 /** The address of a feature page, or of the list, keeping the page's own parameters such as the gateway. */
@@ -413,6 +415,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
       const f = latest?.featurePage;
       if (f) reason.open('reject', f, p, b);
     },
+    flowPreview: (feature, a, text) => on.flowPreview?.(feature, a, text) ?? null,
   });
   page.append(msg, body);
   body.append(head, note, tabs, overview, graph.el, docs.el);
@@ -751,7 +754,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
 
   const isOpen = () => panel.isOpen() || publish.isOpen() || reason.isOpen() || created.isOpen() || edit.isOpen() || docs.isOpen();
 
-  return { el, render, trigger, move, isOpen, focusLinks: () => docs.focusLinks(), editorOpen: docs.editorOpen, confirmLeave: docs.confirmLeave, editorCommand: docs.editorCommand, toggleGraphMode: () => graph.toggleMode(), /** After opening a feature the focus is on its name; back on the list it returns to the row it left. */
+  return { el, render, trigger, move, isOpen, focusLinks: () => docs.focusLinks(), focusFlows: () => docs.focusFlows(), editorOpen: docs.editorOpen, confirmLeave: docs.confirmLeave, editorCommand: docs.editorCommand, toggleGraphMode: () => graph.toggleMode(), /** After opening a feature the focus is on its name; back on the list it returns to the row it left. */
     focus: () => {
       if (latest?.feature) return page.querySelector<HTMLElement>('.feature-name')?.focus();
       (list.querySelector<HTMLElement>(`.feature-row[data-feature="${CSS.escape(lastFeature ?? '')}"]`) ?? list.querySelector<HTMLElement>('.feature-row'))?.focus();

@@ -37,7 +37,7 @@ export interface DocRow {
   path: string;
   title: string;
   by: string;
-  read: { commit: string; digest: string; bytes: number; found: { ops: number; defs: number; refs: number; sections: number; covers: number[] } } | null;
+  read: { commit: string; digest: string; bytes: number; found: { ops: number; defs: number; refs: number; sections: number; covers: number[]; nodes?: number } } | null;
   error: { code: string; at: number } | null;
   failing: boolean;
   /** The newest save as a pull request and how it ended, or null when none was asked for. */
@@ -300,7 +300,7 @@ export function docState(d: DocRow): string {
   const err = d.failing && d.error ? `Last read failed: ${READ_ERROR[d.error.code] ?? d.error.code}.` : '';
   if (d.read) {
     const f = d.read.found;
-    const found = [f.ops && `${f.ops} ${f.ops === 1 ? 'operation' : 'operations'}`, f.defs && `${f.defs} ${f.defs === 1 ? 'definition' : 'definitions'}`, f.sections && `${f.sections} ${f.sections === 1 ? 'section' : 'sections'}`, f.covers.length && `covers ${f.covers.map((n) => `D${n}`).join(', ')}`].filter(Boolean).join(', ');
+    const found = [f.ops && `${f.ops} ${f.ops === 1 ? 'operation' : 'operations'}`, f.defs && `${f.defs} ${f.defs === 1 ? 'definition' : 'definitions'}`, f.sections && `${f.sections} ${f.sections === 1 ? 'section' : 'sections'}`, f.nodes && `${f.nodes} bound ${f.nodes === 1 ? 'step' : 'steps'}`, f.covers.length && `covers ${f.covers.map((n) => `D${n}`).join(', ')}`].filter(Boolean).join(', ');
     return [`Read at ${SHORT(d.read.commit)} on the default branch${found ? `: ${found}` : ''}.`, err].filter(Boolean).join(' ');
   }
   return err || 'Not read yet. Ingest reads it from the default branch.';

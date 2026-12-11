@@ -12,6 +12,7 @@
 //! - [`doc_read`]: the bounded summary of a doc's file, the same in ingest and in the dashboard.
 //! - [`model_form`] and [`api_form`]: the editor's forms for JSON Schema and OpenAPI docs, as text edits.
 //! - [`spec_marks`]: a Markdown doc's sections and `kbl` markers, the marker edit and the line diff of two versions.
+//! - [`flow`]: a Mermaid flow doc's `%% kbl` step bindings and its diagram as the list form reads it.
 //! - [`task`]: the task that goes on the tasks stream.
 //! - [`record`]: one record per step on the run log.
 //! - [`work`]: the records on `work.events`, and the key shapes of items, edges, context and budgets.
@@ -29,6 +30,7 @@ pub mod artifact;
 pub mod codec;
 pub mod content;
 pub mod doc_read;
+pub mod flow;
 pub mod graph;
 pub mod intake;
 pub mod lease;

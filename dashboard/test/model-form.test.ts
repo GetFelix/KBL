@@ -164,6 +164,7 @@ test('the mode key goes through text, form and preview for a model or an API, an
   assert.deepEqual([nextMode('text', 'model'), nextMode('form', 'model'), nextMode('preview', 'model')], ['form', 'preview', 'text']);
   assert.deepEqual([nextMode('text', 'spec'), nextMode('preview', 'spec')], ['preview', 'text']);
   assert.deepEqual([nextMode('text', 'api'), nextMode('form', 'api'), nextMode('preview', 'api')], ['form', 'preview', 'text']);
-  assert.equal(nextMode('text', 'flow'), 'text');
+  // A flow has a preview (its list form) and no form.
+  assert.deepEqual([nextMode('text', 'flow'), nextMode('preview', 'flow')], ['preview', 'text']);
   assert.match(COMMANDS.find((c) => c.id === 'docMode')!.label, /form/);
 });

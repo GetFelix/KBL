@@ -10,6 +10,23 @@
   "|| file.starts_with('/')",
   "|| first.contains(':')"
  ],
+ "core/src/doc_read.rs#DocSummary::fits": [
+  "DocKind::Flow => !ops && !model && !text,"
+ ],
+ "core/src/doc_read.rs#DocSummary::within_caps": [
+  "&& self.nodes.len() <= MAX_FLOW_NODES",
+  "&& self.nodes.iter().all(FlowNode::plain)"
+ ],
+ "core/src/flow.rs#Reader::label": [
+  "self.flag(Feature::Html, line);"
+ ],
+ "core/src/flow.rs#diagram": [
+  "if text.len() > MAX_DOC_BYTES {"
+ ],
+ "core/src/flow.rs#scan": [
+  "Ok(_) if out.nodes.len() == MAX_FLOW_NODES => {",
+  "Ok(node) if seen.contains(&node.id) => push_problem("
+ ],
  "core/src/intake.rs#resolve_rules": [
   "return Err(\"a source takes a template or a rule list, not both\".into());",
   "Some(Value::String(r)) if same_repo(r) => {}"
@@ -389,6 +406,17 @@
   "let mut copy = state.clone();",
   "if let Err(why) = copy.try_apply(offset, &rec) {",
   "match copy.publish_split(feature, offset, due) {"
+ ],
+ "core/src/work_fold/flows.rs#State::flow_overlays": [
+  ".filter(|(_, d)| d.kind == DocKind::Flow)"
+ ],
+ "core/src/work_fold/flows.rs#State::flow_steps": [
+  ".find(|l| l.a == a && l.role == DocRole::Changes)?;",
+  "stage: self.stage(item),"
+ ],
+ "core/src/work_fold/flows.rs#StepStatus::of": [
+  "let open: Vec<Stage> = stages.into_iter().filter(|s| *s != Stage::Closed).collect();",
+  ".any(|s| matches!(s, Stage::Blocked | Stage::NeedsYou))"
  ],
  "core/src/work_fold/human_wait.rs#KEPT_WAITS": [
   "const KEPT_WAITS: usize = 20_000;"

@@ -33,6 +33,7 @@ use crate::work::{
 mod decide;
 mod docs;
 mod feature;
+mod flows;
 mod graph;
 mod human_wait;
 mod snapshots;
@@ -59,6 +60,7 @@ pub use feature::{
     PublishPreview, PublishSplit, Ruling, RulingProposal, SpecCommit, SpecLink, Stale, ThreadNote,
     WriteBack, WriteBackState, preview_publish,
 };
+pub use flows::{FlowOverlay, FlowStep, StepItem, StepStatus};
 pub use graph::{EdgeKind, FeatureGraph, GraphEdge, NotApplied};
 pub use human_wait::{HumanWaitStats, KindStats, QueueEntry, WaitKind};
 pub use trust::{MIN_SAMPLE, TrustStats};

@@ -840,7 +840,7 @@ impl<B: Broker> Tracker<B> {
                 .docs
                 .docs
                 .iter()
-                .filter(|(_, d)| kbl_core::doc_read::summarized(d.kind) && !shut(&t.source, &d.repo))
+                .filter(|(_, d)| !shut(&t.source, &d.repo))
                 .map(|(a, d)| {
                     json!({
                         "a": a,
