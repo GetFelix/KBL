@@ -41,11 +41,13 @@ fn at_31(rig: &Rig) {
         .person(WorkRecord::FormatRaised { to: FORMAT_V31 });
 }
 
+/// The doc file reads, apart from the call graph's own read of the index
+/// branch, which tests/code.rs counts.
 fn contents(rig: &Rig) -> Vec<String> {
     rig.gh
         .sent()
         .iter()
-        .filter(|r| r.url.contains("/contents/"))
+        .filter(|r| r.url.contains("/contents/") && !r.url.ends_with("?ref=kbl-index"))
         .map(|r| r.url.clone())
         .collect()
 }

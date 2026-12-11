@@ -1,0 +1,12 @@
+{
+  "feature": "f1",
+  "repo": "GetFelix/felix",
+  "links_version": 5,
+  "links": [
+    { "item": "t1", "symbol": "rust-analyzer cargo felix 0.4.0 orders/retain()." },
+    { "item": "t2", "symbol": "rust-analyzer cargo felix 0.4.0 orders/purge()." },
+    { "item": "t3", "symbol": "rust-analyzer cargo felix 0.4.0 users/get()." },
+    { "item": "t4", "symbol": "rust-analyzer cargo felix 0.4.0 orders/retain()." },
+    { "item": "t5", "symbol": "rust-analyzer cargo felix 0.4.0 billing/charge()." }
+  ]
+}

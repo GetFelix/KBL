@@ -9,6 +9,7 @@ use crate::testing::{Fake, Script, cut, fixture, issue, labels, ok, status};
 
 const LIST: &str = "/repos/GetFelix/felix/issues?";
 
+mod code;
 mod commands;
 mod decisions;
 mod docs;

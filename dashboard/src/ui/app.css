@@ -815,6 +815,21 @@ textarea.field { padding: var(--space-2); min-height: 4rem; resize: vertical; }
 .flow-source { max-height: 20rem; overflow: auto; padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-md); white-space: pre; font-family: var(--font-mono); font-size: var(--text-sm); }
 .flow-source:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
+/* The Code section: code links, each repo's call graph and the slice around the links. */
+.docs-code h3:focus { outline: 2px solid var(--focus); outline-offset: 2px; }
+.code-repo, .code-link-row { padding: var(--space-2) 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.code-form { max-width: 40rem; margin-top: var(--space-3); }
+.code-form input, .code-form select { min-height: var(--target-min); }
+.code-hits { margin: var(--space-1) 0 var(--space-2); max-height: 16rem; overflow: auto; }
+.code-hit { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); padding: var(--space-1) 0; overflow-wrap: anywhere; }
+.code-slice { margin-top: var(--space-2); }
+.code-slice h5 { margin: var(--space-2) 0 var(--space-1); }
+.code-paths li { overflow-wrap: anywhere; }
+.code-calls summary { display: inline-flex; align-items: center; min-height: var(--target-min); min-width: var(--target-min); cursor: pointer; }
+.code-calls summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.code-left-out { border-left: 3px solid var(--warn); padding-left: var(--space-2); }
+.gnode.code-linked .gbox { stroke: var(--accent-ink); stroke-width: 2; }
+
 /* The artifact editor. */
 .doc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-1); }
 .editor-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }

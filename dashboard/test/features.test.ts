@@ -513,7 +513,10 @@ test('from format 31 the first publish opens an analysis item, and the page carr
   agent({ kind: 'analysis_proposed', item: 'f1', q: 1, link: { what: 'edge', item: 't1', on: 't2' }, reason: 't1 reads what t2 changes', source });
   agent({ kind: 'analysis_proposed', item: 'f1', q: 2, link: { what: 'item_code', item: 't1', repo: 'GetFelix/felix', symbol: 'felix::orders' }, reason: 't1 changes it', source });
   const links = page().links as unknown as { q: number; state: { state: string }; refused?: string }[];
-  assert.deepEqual(links.map((l) => [l.q, l.state.state, l.refused ?? null]), [[1, 'open', null], [2, 'open', 'not_yet']]);
+  // From step 11 a code link is accepted like any other: the fold refuses neither.
+  assert.deepEqual(links.map((l) => [l.q, l.state.state, l.refused ?? null]), [[1, 'open', null], [2, 'open', null]]);
   assert.ok(f.apply(at++, encoder.encode(JSON.stringify({ v: 31, at_ms: 9000, by: 'ana', actor: 'person', kind: 'analysis_accepted', item: 'f1', q: 1 }))));
   assert.equal((page().links as unknown as { state: { state: string } }[])[0]!.state.state, 'accepted');
+  assert.ok(f.apply(at++, encoder.encode(JSON.stringify({ v: 31, at_ms: 9001, by: 'ana', actor: 'person', kind: 'analysis_accepted', item: 'f1', q: 2 }))));
+  assert.deepEqual((page().links as unknown as { q: number; state: { state: string } }[]).map((l) => [l.q, l.state.state]), [[1, 'accepted'], [2, 'accepted']]);
 });

@@ -624,7 +624,9 @@ either.
 9. **Size of `code_analysis_read`.** `code_analysis_read` holds up to 100 edges and 100 overlaps in one record.
    *Recommendation:* step 11 checks the worst case against the log's record limit and lowers the caps if it does not
    fit.
-   Decided: take the recommendation.
+   Decided: take the recommendation. Checked in step 11: the record carries item pairs only, and its reasons are in the
+   slice, so the worst case (100 edges and 100 overlaps of 64-byte item ids, a 256-byte repo) is about 29 KiB as
+   logged, under felix-gateway's 64 KiB payload. The caps stay at 100. A test pins it.
 
 ## Implementation issues
 
@@ -912,3 +914,70 @@ Where step 10 differs from the text above, the code is the source:
 - Lines, not UTF-16 offsets, locate a binding problem or an unread line, because the list form edits nothing in the
   text. The step statuses are `no_items`, `not_started`, `in_progress`, `blocked` and `done`; the plan named three, and
   the other two say what a step with no work or no started work is.
+
+### What step 11 built
+
+Where step 11 differs from the text above, the code is the source:
+
+- `kbl-tool code-index --scip index.scip --commit <sha> --out <file>` reads the SCIP file with an in-tree reader
+  (`kbl_core::callgraph::scip`), not a protobuf library: the workspace has none of its own and adding one is the repo
+  owner's decision. It reads only the fields a call graph needs (documents, their paths and occurrences, and each
+  occurrence's range, symbol, roles and enclosing range), skips every other field without looking inside, refuses
+  groups, a varint over ten bytes, a length past the end and a string that is not UTF-8, and bounds the file (512 MiB),
+  the documents (200,000), the occurrences (50,000,000) and each string (64 KiB). Nesting is fixed by the schema walk.
+  A mutation fuzz test feeds it thousands of forged files and none panics.
+- The graph rule: a node is a callable symbol (a SCIP method descriptor, ending `).`) with its definition's file and
+  line; a reference inside a definition's span is a call from it, where the span is the definition's
+  `enclosing_range`, or else runs to the next definition in the file. Local symbols, a repeated definition and a
+  symbol over 256 bytes or with a control character are skipped, and the tool says how many. The rule reads the index
+  alone, so the same index always gives the same file.
+- The file is `index/<commit>.json`, not `.json.gz`: there is no deflate library in the workspace either. The 16 MiB
+  limit counts the uncompressed file. `kbl_core::callgraph::parse` is the one check, in ingest, in the tracker and in
+  the tool, and refuses with a code: `not_found`, `too_large`, `not_text`, `bad_syntax`, `bad_format`, `wrong_commit`,
+  `too_many_nodes`, `too_many_edges`, `symbol_too_long`, `bad_node`, `duplicate_node`, `duplicate_edge` or
+  `dangling_edge`. It never cuts a file.
+- Ingest reads the file CI wrote for the default branch's head, once per head, from the `kbl-index` branch and only
+  there, and only for a repo the worker serves. A file still missing is asked for again at the same head for up to 6
+  polls, because CI writes it minutes after the push. It sends a checked file to `POST /v1/ingest/callgraphs?repo&commit`,
+  where the tracker checks it again with the same function, stores it in the team cache by the digest of the whole
+  file (in 1 MiB parts under a manifest, as artifacts are) with its counts, and answers the digest; the
+  `code_index_read` that follows must name that digest, commit and counts (`no_such_index`). A failed read records its
+  code once per commit, and a file still missing at a later commit is not recorded again. A failed read leaves the good
+  one in force. The index's age shows as the commit read beside the head, not as a count of commits.
+- `code_index_read` is per repo, not per feature: one file serves every feature in the repo. It is taken only for a
+  repo an open feature names as its own or links code in, so search works before the first link.
+- `item_code_linked` and `item_code_unlinked` carry the repo, and a link needs a repo the team's work names
+  (`unknown_repo`). The person routes are `POST /v1/work/features/code/link` and `/unlink`, a triager's or above as
+  wiring is. At most 50 symbols an item and 1000 a feature. Each change moves the feature's `code_version`, which is
+  the `links_version` an analysis must match.
+- The analysis is per feature and repo, so `code_analysis_read` carries `repo`. `kbl_core::callgraph::analyse` is the
+  pure function: an edge "B waits for A" where a symbol B links calls a symbol A links in one or two calls, by the
+  shortest call path with ties broken by symbol order; no edge between two items that link a symbol in common, which
+  get an overlap instead, as two items that change one doc do; and no edge from a symbol the index lacks, which the
+  slice lists as not in the index. Each walk out from a linked symbol is bounded, and the slice keeps the call path of
+  each edge, the nodes out to two calls (300 at most) and the calls between them (1000 at most), with counts of what it
+  left out. The page says to narrow the links when anything was left out.
+- Ingest stores the slice (`POST /v1/ingest/slices`) before it writes the record, and the tracker refuses a record
+  whose slice is not stored or whose feature, repo, index and call-path pairs differ from it (`slice_mismatch`). The
+  fold refuses an analysis for links or an index that have moved on (`not_current`), and one already in force goes inert
+  the moment either moves, so a stale analysis holds nothing.
+- Code edges are derived edges through the same function as the doc edges (`Rule::Calls`): explained, dismissable,
+  skipped if they would close a cycle, and counted against the 20 per item. When a doc rule and a code rule give the
+  same pair, the doc reason is kept. Overlaps are computed for open items, not ready ones, as doc overlaps are.
+- `kbl-tool code-edges --index <file> --links <file> [--slice <file>]` prints the record ingest writes for the same
+  files. One fixture (`core/tests/callgraph`) is the tool's expected output and ingest's: the tool's test compares its
+  output with it, and ingest's test serves the fixture as the head's file and compares the record it writes, byte for
+  byte, with the same file.
+- Accepting an analysis agent's `item_code` proposal now links the symbol, naming the proposal, under the link route's
+  checks, its repo rule (`unknown_repo`) included; `not_yet` is kept for logs folded by an older build. `POST /v1/work/docs` answers `code_index` with each repo's commit in force or the
+  read's error, the links and the overlaps. The agent gets no symbol search: it proposes and a person checks.
+- Symbol search (`POST /v1/work/features/code/symbols {feature, repo, query}`) matches the start of the full symbol or
+  of its short name (`orders/retain()`), because nobody types a SCIP package and version. It is a viewer's or above,
+  at most 50 results, 60 searches a minute a person (`429` after), with the two newest parsed graphs kept in memory.
+  `.../code/slice {feature, repo}` reads the stored slice of the analysis in force.
+- The Artifacts tab has a Code section, not a call-graph tab: per repo the graph in force or why the last read failed,
+  whether the code edges are current, the links with Remove, the overlaps, and a form to link an item to a symbol with
+  the search. Show call graph draws the slice with the dependency graph's boxes, placed by `slice_view` in `kbl-core`
+  (callees left of their callers, linked symbols marked), and lists each edge's call path, every call and the symbols
+  not in the graph in words under it. The form's repo is one the section lists: the feature's own and those it links.
+- A CI example for the job that writes the file is in [ingest-setup.md](../ingest-setup.md#code-index-for-the-call-graph).

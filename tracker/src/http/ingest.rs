@@ -6,7 +6,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path, Query, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -30,6 +31,16 @@ pub(super) fn routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/ingest/roots", get(roots::<B>))
         .route("/v1/ingest/features", get(features::<B>))
         .route("/v1/ingest/specs", post(spec_put::<B>))
+        // A call-graph file is up to 16 MiB of JSON, sent as the raw body.
+        .route(
+            "/v1/ingest/callgraphs",
+            post(callgraph_put::<B>)
+                .layer(DefaultBodyLimit::max(kbl_core::callgraph::MAX_INDEX_BYTES)),
+        )
+        .route(
+            "/v1/ingest/slices",
+            post(slice_put::<B>).layer(DefaultBodyLimit::max(kbl_core::callgraph::MAX_SLICE_BYTES)),
+        )
         .route("/v1/ingest/decide", post(decide::<B>))
         .route("/v1/ingest/logins/prove", post(prove_login::<B>))
         .route("/v1/ingest/state/{source}", get(load::<B>).put(save::<B>))
@@ -316,6 +327,59 @@ async fn prove_login<B: Broker>(call: Call<B>, Json(b): Json<ProveBody>) -> Resp
 async fn spec_put<B: Broker>(call: Call<B>, Json(body): Json<SpecBody>) -> Response {
     match call.worker() {
         Ok(_) => reply(call.tracker().ingest_spec_put(&body.text).await),
+        Err(d) => denied(d),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallgraphParams {
+    repo: String,
+    commit: String,
+}
+
+/// `POST /v1/ingest/callgraphs?repo=&commit=` with the file as the body:
+/// checks a call-graph file again and stores it, answering with its digest
+/// and counts for the `code_index_read` that follows.
+async fn callgraph_put<B: Broker>(
+    State(app): State<Arc<App<B>>>,
+    call: Call<B>,
+    Query(q): Query<CallgraphParams>,
+    body: Bytes,
+) -> Response {
+    let w = match call.worker() {
+        Ok(w) => w,
+        Err(d) => return denied(d),
+    };
+    let closed = match call.teams.org() {
+        None => None,
+        Some(o) => match closed_to(&app, &o.org, call.team.name()) {
+            Some(c) => Some(c),
+            None => return super::org_unavailable(),
+        },
+    };
+    reply(
+        call.tracker()
+            .ingest_callgraph_put(
+                w.source.as_deref(),
+                closed.as_deref(),
+                &q.repo,
+                &q.commit,
+                body.to_vec(),
+            )
+            .await,
+    )
+}
+
+/// `POST /v1/ingest/slices` with the slice as the body: stores the slice an
+/// analysis names, answering with its digest.
+async fn slice_put<B: Broker>(call: Call<B>, body: Bytes) -> Response {
+    match call.worker() {
+        Ok(w) => reply(
+            call.tracker()
+                .ingest_slice_put(w.source.as_deref(), body.to_vec())
+                .await,
+        ),
         Err(d) => denied(d),
     }
 }

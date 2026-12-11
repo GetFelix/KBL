@@ -4,6 +4,7 @@
 import { plainDeep } from './plain-text.ts';
 import type { Control } from './features.ts';
 import type { Request } from './writes.ts';
+import { parseCode, type CodePage } from './code.ts';
 
 export type DocKind = 'spec' | 'design' | 'component' | 'api' | 'model' | 'flow';
 export type RelKind = 'uses' | 'accepts' | 'returns' | 'references' | 'covers';
@@ -81,8 +82,10 @@ export interface DocsPage {
   proposals: LinkRow[];
   /** The open analysis item under the feature, or null when no agent is asked to map the docs. */
   analysis: string | null;
+  /** The feature's code links, each repo's call graph in force and the code overlaps. */
+  code: CodePage;
   /** What the signed-in person may do, as the tracker's own checks say. The routes decide again. */
-  viewer: { role: string; link: boolean; wire: boolean; save: boolean; saveOff: string; decideLinks: boolean; analysis: boolean };
+  viewer: { role: string; link: boolean; wire: boolean; save: boolean; saveOff: string; decideLinks: boolean; analysis: boolean; codeLink: boolean; codeSearch: boolean };
 }
 
 const isKind = (k: unknown): k is DocKind => typeof k === 'string' && (KIND_ORDER as readonly string[]).includes(k);
@@ -109,7 +112,8 @@ export function parseDocs(body: unknown): DocsPage | null {
     overlaps: list(b.overlaps) as { doc: number; a: string; b: string }[],
     proposals: parseLinks(b.proposals),
     analysis: typeof b.analysis === 'string' ? b.analysis : null,
-    viewer: { role: String(v.role ?? ''), link: v.link === true, wire: v.wire === true, save: v.save === true, saveOff: typeof v.save_off === 'string' ? v.save_off : '', decideLinks: v.decide_links === true, analysis: v.analysis === true },
+    code: parseCode(b.code),
+    viewer: { role: String(v.role ?? ''), link: v.link === true, wire: v.wire === true, save: v.save === true, saveOff: typeof v.save_off === 'string' ? v.save_off : '', decideLinks: v.decide_links === true, analysis: v.analysis === true, codeLink: v.code_link === true, codeSearch: v.code_search === true },
   });
 }
 
@@ -394,7 +398,7 @@ export function linkText(page: Pick<DocsPage, 'docs'>, l: LinkProposal): string 
 /** Words for why an accept would be refused now, by the fold's code. */
 export const LINK_REFUSED: Record<string, string> = {
   cycle: 'Accepting it would make two items wait for each other.',
-  not_yet: 'A link to code can be accepted once the code index is built.',
+  not_yet: 'This tracker cannot accept a link to code yet: it is older than the code index.',
   no_change: 'It is already there.',
   duplicate: 'It is already there.',
   unknown_doc: 'An artifact it names is no longer linked.',

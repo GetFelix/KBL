@@ -497,6 +497,20 @@ pub(crate) trait Source: Send + Sync {
         }
     }
 
+    /// The call-graph file CI wrote for `commit` of `repo`: the file
+    /// `index/<commit>.json` on the index branch (`kbl-index`), read as
+    /// `read_file` reads one. A source with no index branch reports a missing
+    /// file.
+    fn read_index(
+        &self,
+        repo: &str,
+        commit: &str,
+        max: usize,
+    ) -> impl Future<Output = Result<FileRead, SourceError>> + Send {
+        let _ = (repo, commit, max);
+        async { Ok(FileRead::Missing) }
+    }
+
     /// The commit the repo's default branch is at now, for reading docs. Never
     /// a pull request's head or any other branch. None for a source with no
     /// default branch it can read.

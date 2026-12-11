@@ -6,6 +6,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use kbl_core::artifact::ArtifactId;
+use kbl_core::callgraph::{IndexCode, MAX_INDEX_BYTES};
 use kbl_core::doc_read::{MAX_DOC_BYTES, ReadCode, summarize};
 use kbl_core::work::{MAX_OPEN_UPSTREAM_PROPOSALS, WorkRecord};
 use kbl_core::work::{MAX_RULING_TEXT, MAX_RULING_TITLE, MAX_SPEC_BYTES, Source, SourceChange};
@@ -53,6 +54,14 @@ const SHARERS: usize = 5;
 /// Files a poll reads for docs in all, so a feature with many docs on a busy
 /// branch cannot spend the poll's requests. The rest wait for the next poll.
 const DOC_READS_PER_POLL: usize = 30;
+/// Call-graph files a poll reads in all, each up to 16 MiB. A read of a file
+/// for an analysis when no read this run kept its graph counts too. The rest
+/// wait for the next poll.
+const INDEX_READS_PER_POLL: usize = 4;
+/// Polls a head's call-graph file is asked for while it is missing: CI writes
+/// it after the push, so the first poll at a new head often finds none. After
+/// these, a repo with no index costs nothing until its branch moves.
+pub(super) const MISSING_INDEX_TRIES: u32 = 6;
 /// Ruling comments one feature gets in one poll.
 const WRITEBACKS_PER_FEATURE: usize = 3;
 /// Ruling comments one repo gets in one poll, so one busy repo cannot spend
@@ -106,6 +115,18 @@ impl Strangers {
     }
 }
 
+/// What one poll's code step has done so far, across features.
+#[derive(Default)]
+struct CodePoll {
+    /// Call-graph files read.
+    reads: usize,
+    /// Repos whose index this poll read: the read now in force, or None when
+    /// nothing new was written.
+    indexed: std::collections::HashMap<String, Option<(String, String)>>,
+    /// Feature and repo pairs analysed.
+    analysed: HashSet<(String, String)>,
+}
+
 impl<S: Upstream, T: Tracker> Ingest<S, T> {
     /// One pass over the open features of this source: spec copies, then
     /// proposals. A feature whose read fails is left for the next poll; only a
@@ -153,6 +174,7 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
         // The default branch's head, asked once per repo a poll.
         let mut heads: std::collections::HashMap<String, Option<String>> = Default::default();
         let mut doc_reads = 0;
+        let mut code = CodePoll::default();
         for (at, f) in ours.into_iter().enumerate() {
             // Out of pages: the next poll starts at this feature, so every
             // feature gets its turn.
@@ -161,7 +183,13 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                 break;
             }
             let remaining = total - at;
-            for step in [Step::Spec, Step::Docs, Step::Proposals, Step::Decisions] {
+            for step in [
+                Step::Spec,
+                Step::Docs,
+                Step::Code,
+                Step::Proposals,
+                Step::Decisions,
+            ] {
                 let room = NEW_PER_POLL
                     .saturating_sub(made)
                     .min(NEW_PER_REPO.saturating_sub(per_repo.get(&f.repo).copied().unwrap_or(0)));
@@ -189,6 +217,7 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                         .read_docs(&f, &mut heads, &mut doc_reads)
                         .await
                         .map(|()| 0),
+                    Step::Code => self.read_code(&f, &mut heads, &mut code).await.map(|()| 0),
                     _ => self.propose_from_comments(&f, room, remaining).await,
                 };
                 match done {
@@ -273,16 +302,9 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             if !self.settings.repos.contains(&doc.repo) {
                 continue;
             }
-            let head = match heads.get(&doc.repo) {
-                Some(h) => h.clone(),
-                None => {
-                    self.spend_pages(2);
-                    let h = self.source.default_head(&doc.repo).await?;
-                    heads.insert(doc.repo.clone(), h.clone());
-                    h
-                }
+            let Some(head) = self.head_of(&doc.repo, heads).await? else {
+                continue;
             };
-            let Some(head) = head else { continue };
             if doc.read_commit.as_deref() == Some(&head)
                 || doc.error_commit.as_deref() == Some(&head)
             {
@@ -308,6 +330,224 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             self.send(&record).await?;
         }
         Ok(())
+    }
+
+    /// The default branch's head of `repo`, asked once per repo a poll.
+    async fn head_of(
+        &self,
+        repo: &str,
+        heads: &mut std::collections::HashMap<String, Option<String>>,
+    ) -> Result<Option<String>, SourceError> {
+        if let Some(h) = heads.get(repo) {
+            return Ok(h.clone());
+        }
+        self.spend_pages(2);
+        let h = self.source.default_head(repo).await?;
+        heads.insert(repo.to_owned(), h.clone());
+        Ok(h)
+    }
+
+    /// Reads the call graph CI wrote for the head of each repo the feature's
+    /// code is in, when the log has no read of that head, and writes
+    /// `code_index_read`. Then, for each repo with code links whose analysis
+    /// is not current, runs the edge function `kbl-tool code-edges` runs,
+    /// stores the slice and writes `code_analysis_read`
+    /// (docs/design/spec-editor.md#call-graph).
+    async fn read_code(
+        &self,
+        f: &UpFeature,
+        heads: &mut std::collections::HashMap<String, Option<String>>,
+        poll: &mut CodePoll,
+    ) -> Result<(), SourceError> {
+        for work in &f.code {
+            // Under the same grant as the feature's own repo.
+            if !self.settings.repos.contains(&work.repo) {
+                continue;
+            }
+            let index = self.read_index(work, heads, poll).await?;
+            let fresh = poll.indexed.contains_key(&work.repo);
+            if work.links.links.is_empty() || (work.analysed && !fresh) {
+                continue;
+            }
+            let Some((commit, digest)) = index else {
+                continue;
+            };
+            if !poll
+                .analysed
+                .insert((f.item.to_string(), work.repo.clone()))
+            {
+                continue;
+            }
+            let Some(graph) = self.graph_of(&work.repo, &commit, &digest, poll).await? else {
+                continue;
+            };
+            let analysis = kbl_core::callgraph::analyse(&graph, &digest, &work.links);
+            let slice = match self.tracker.put_slice(&analysis.slice_bytes).await {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("kbl-ingest: feature {}: {e:#}", f.item);
+                    continue;
+                }
+            };
+            if let WorkRecord::CodeAnalysisRead { slice: named, .. } = &analysis.record
+                && *named != slice
+            {
+                eprintln!(
+                    "kbl-ingest: feature {}: the tracker stored the slice as {slice}",
+                    f.item
+                );
+                continue;
+            }
+            self.send(&analysis.record).await?;
+        }
+        Ok(())
+    }
+
+    /// The index in force for `work.repo` after reading the head's file if
+    /// the log has not: its commit and digest.
+    async fn read_index(
+        &self,
+        work: &kbl_core::work_fold::CodeWork,
+        heads: &mut std::collections::HashMap<String, Option<String>>,
+        poll: &mut CodePoll,
+    ) -> Result<Option<(String, String)>, SourceError> {
+        if let Some(done) = poll.indexed.get(&work.repo) {
+            return Ok(done.clone().or_else(|| work.index.clone()));
+        }
+        if poll.reads >= INDEX_READS_PER_POLL || self.pages_left() < 3 {
+            return Ok(work.index.clone());
+        }
+        let Some(head) = self.head_of(&work.repo, heads).await? else {
+            return Ok(work.index.clone());
+        };
+        // A missing file is asked for again at the same head, as CI may not
+        // have written it yet; any other outcome stands for the head.
+        let read_already = work.index.as_ref().is_some_and(|(c, _)| *c == head)
+            || work
+                .error
+                .as_ref()
+                .is_some_and(|(c, code)| *c == head && *code != IndexCode::NotFound);
+        // What this run already tried at the head: a file it read, or one
+        // still missing after every try, is not asked for again until it moves.
+        let tries_left = match self.code_tried.lock().unwrap().get(&work.repo) {
+            Some((h, left)) if *h == head => *left,
+            _ => MISSING_INDEX_TRIES,
+        };
+        if read_already || tries_left == 0 {
+            return Ok(work.index.clone());
+        }
+        poll.reads += 1;
+        self.spend_pages(1);
+        self.code_tried
+            .lock()
+            .unwrap()
+            .insert(work.repo.clone(), (head.clone(), 0));
+        let read = self
+            .source
+            .read_index(&work.repo, &head, MAX_INDEX_BYTES)
+            .await?;
+        if matches!(read, FileRead::Missing) {
+            self.code_tried
+                .lock()
+                .unwrap()
+                .insert(work.repo.clone(), (head.clone(), tries_left - 1));
+        }
+        let failed = |code| WorkRecord::CodeIndexRead {
+            repo: work.repo.clone(),
+            commit: head.clone(),
+            digest: None,
+            symbols: 0,
+            edges: 0,
+            error: Some(code),
+        };
+        let parsed = match read {
+            FileRead::Missing => Err(IndexCode::NotFound),
+            FileRead::TooLarge => Err(IndexCode::TooLarge),
+            FileRead::NotText => Err(IndexCode::NotText),
+            FileRead::Text(text) => kbl_core::callgraph::parse(text.as_bytes(), Some(&head))
+                .map(|g| (g, text.into_bytes())),
+        };
+        let (graph, bytes) = match parsed {
+            Ok(p) => p,
+            Err(code) => {
+                // The log says a missing file once, not at every try or commit.
+                let said = code == IndexCode::NotFound
+                    && work
+                        .error
+                        .as_ref()
+                        .is_some_and(|(_, c)| *c == IndexCode::NotFound);
+                if !said {
+                    self.send(&failed(code)).await?;
+                }
+                poll.indexed.insert(work.repo.clone(), None);
+                return Ok(work.index.clone());
+            }
+        };
+        let stored = match self.tracker.put_callgraph(&work.repo, &head, &bytes).await {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("kbl-ingest: repo {}: {e:#}", work.repo);
+                poll.indexed.insert(work.repo.clone(), None);
+                return Ok(work.index.clone());
+            }
+        };
+        let record = WorkRecord::CodeIndexRead {
+            repo: work.repo.clone(),
+            commit: head.clone(),
+            digest: Some(stored.digest.clone()),
+            symbols: stored.symbols,
+            edges: stored.edges,
+            error: None,
+        };
+        if !matches!(self.send(&record).await?, Sent::Written) {
+            poll.indexed.insert(work.repo.clone(), None);
+            return Ok(work.index.clone());
+        }
+        let now = (head, stored.digest.clone());
+        *self.code_graph.lock().unwrap() = Some((stored.digest, std::sync::Arc::new(graph)));
+        poll.indexed.insert(work.repo.clone(), Some(now.clone()));
+        Ok(Some(now))
+    }
+
+    /// The checked graph of digest `digest`: the one this run kept, or the
+    /// file at `commit` read again. None when it cannot be had this poll or
+    /// the file is no longer the one the log names.
+    async fn graph_of(
+        &self,
+        repo: &str,
+        commit: &str,
+        digest: &str,
+        poll: &mut CodePoll,
+    ) -> Result<Option<std::sync::Arc<kbl_core::callgraph::CallGraph>>, SourceError> {
+        if let Some((d, g)) = &*self.code_graph.lock().unwrap()
+            && d == digest
+        {
+            return Ok(Some(g.clone()));
+        }
+        if poll.reads >= INDEX_READS_PER_POLL || self.pages_left() < 1 {
+            return Ok(None);
+        }
+        poll.reads += 1;
+        self.spend_pages(1);
+        let FileRead::Text(text) = self
+            .source
+            .read_index(repo, commit, MAX_INDEX_BYTES)
+            .await?
+        else {
+            return Ok(None);
+        };
+        if ArtifactId::of(text.as_bytes()).as_str() != digest {
+            eprintln!(
+                "kbl-ingest: repo {repo}: the call graph of {commit} has changed since it was read"
+            );
+            return Ok(None);
+        }
+        let Ok(graph) = kbl_core::callgraph::parse(text.as_bytes(), Some(commit)) else {
+            return Ok(None);
+        };
+        let graph = std::sync::Arc::new(graph);
+        *self.code_graph.lock().unwrap() = Some((digest.to_owned(), graph.clone()));
+        Ok(Some(graph))
     }
 
     /// Reads the feature's upstream issue: new marked comments become
@@ -853,6 +1093,7 @@ enum Halt {
 enum Step {
     Spec,
     Docs,
+    Code,
     Proposals,
     Decisions,
 }

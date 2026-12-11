@@ -55,6 +55,8 @@ fn allowed(record: &WorkRecord) -> bool {
         | WorkRecord::CommandsRead { .. } => true,
         // Only a read of a file, never a link: which files are docs is a person's call.
         WorkRecord::DocRead { .. } => true,
+        // What it read of a call graph and the analysis of it; never a code link.
+        WorkRecord::CodeIndexRead { .. } | WorkRecord::CodeAnalysisRead { .. } => true,
         // A policy acceptance is the tracker's own write, never ingest's.
         WorkRecord::Accepted { admitted_by, .. } => admitted_by.is_none(),
         WorkRecord::IntakeTier { .. } => true,
@@ -130,6 +132,7 @@ fn source_ids(state: &kbl_core::work_fold::State, record: &WorkRecord) -> Vec<St
     | WorkRecord::WritebackPosted { item, .. }
     | WorkRecord::WritebackFailed { item, .. }
     | WorkRecord::DocRead { item, .. }
+    | WorkRecord::CodeAnalysisRead { item, .. }
     | WorkRecord::CommandsRead { item, .. } = record
         && let Some(t) = state.items.get(item).and_then(|it| it.target.as_ref())
     {
@@ -144,6 +147,21 @@ fn source_ids(state: &kbl_core::work_fold::State, record: &WorkRecord) -> Vec<St
             && let Some(d) = state.features.get(item).and_then(|f| f.docs.docs.get(a))
         {
             ids.push(format!("{}:{}", t.source, d.repo));
+        }
+        // An analysis is also about the repo whose code it read.
+        if let WorkRecord::CodeAnalysisRead { repo, .. } = record {
+            ids.push(format!("{}:{repo}", t.source));
+        }
+    }
+    // An index read is about the repo for every open feature that reads its code.
+    if let WorkRecord::CodeIndexRead { repo, .. } = record {
+        for (id, f) in &state.features {
+            if let Some(t) = state.items.get(id).and_then(|it| it.target.as_ref())
+                && f.closed.is_none()
+                && state.code_work(id).iter().any(|w| w.repo == *repo)
+            {
+                ids.push(format!("{}:{repo}", t.source));
+            }
         }
     }
     match record {
@@ -326,6 +344,8 @@ impl<B: Broker> Tracker<B> {
         {
             return Err(refused("no_such_copy"));
         }
+        // The call graph or slice a code record names must be one stored here.
+        self.check_code_record(&record).await?;
         self.begin().await?;
         let kind = record.kind();
         let stored = self.stored_context(&record).await?;
@@ -360,6 +380,7 @@ impl<B: Broker> Tracker<B> {
                     | WorkRecord::WritebackFailed { .. }
                     | WorkRecord::CommandsRead { .. }
                     | WorkRecord::DocRead { .. }
+                    | WorkRecord::CodeAnalysisRead { .. }
             ) {
                 let item = record
                     .item()
@@ -380,6 +401,9 @@ impl<B: Broker> Tracker<B> {
                 if let WorkRecord::RulingProposed { p, .. } = &mut record {
                     *p = u32::try_from(f.proposals.len() + 1).unwrap_or(u32::MAX);
                 }
+            }
+            if !Self::code_index_source_ok(&core.state, &record, source) {
+                return Err(refused("wrong_source"));
             }
             if let Some(closed) = closed
                 && source_ids(&core.state, &record)
@@ -852,9 +876,17 @@ impl<B: Broker> Tracker<B> {
                     })
                 })
                 .collect();
+            // The repos whose call graph ingest reads, with the links to analyse.
+            let code: Vec<_> = core
+                .state
+                .code_work(id)
+                .into_iter()
+                .filter(|w| !shut(&t.source, &w.repo))
+                .collect();
             out.push(json!({
                 "item": id,
                 "docs": docs,
+                "code": code,
                 "source": t.source,
                 "repo": t.repo,
                 "upstream": f.upstream,

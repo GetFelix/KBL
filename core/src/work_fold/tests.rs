@@ -3204,6 +3204,7 @@ mod assignee;
 mod blocks;
 mod card_actions;
 mod classes;
+mod code;
 mod decide;
 mod docs;
 mod features;

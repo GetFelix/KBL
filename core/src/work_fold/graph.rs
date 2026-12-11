@@ -50,7 +50,8 @@ pub struct FeatureGraph {
     pub outside: BTreeMap<ItemId, Vec<ItemId>>,
     /// Derived edges that hold nothing: skipped for a cycle or left out over the cap.
     pub not_applied: Vec<NotApplied>,
-    /// Pairs of items that both change one doc, with the doc's path.
+    /// Pairs of items that both change one doc, with the doc's path, and
+    /// pairs of open items that link one code symbol, with the symbol.
     pub overlaps: Vec<(ItemId, ItemId, String)>,
 }
 
@@ -132,6 +133,8 @@ impl State {
                     (o.a.clone(), o.b.clone(), path)
                 })
                 .collect();
+            // Two open items that link one code symbol, named by the symbol.
+            graph.overlaps.extend(self.code_overlaps(id));
         }
         Some(graph)
     }

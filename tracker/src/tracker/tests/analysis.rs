@@ -98,7 +98,10 @@ async fn the_holder_reads_the_docs_and_proposes_as_itself_and_nothing_binds() {
     assert_eq!(read["feature"], json!(f));
     assert_eq!(read["docs"][0]["path"], "api/orders.yaml");
     assert_eq!(read["items"].as_array().unwrap().len(), 3);
-    assert!(read["code_index"].is_null());
+    // The feature's own repo, with no call graph read yet and no code linked.
+    assert_eq!(read["code_index"]["repos"][0]["repo"], "o/r");
+    assert!(read["code_index"]["repos"][0]["commit"].is_null());
+    assert_eq!(read["code_index"]["links"], json!([]));
     let done = t
         .agent_propose_link(
             &w1,
@@ -264,7 +267,7 @@ async fn a_triager_decides_and_an_accept_that_would_make_a_cycle_writes_nothing(
 }
 
 #[tokio::test]
-async fn an_item_code_accept_waits_and_a_proposed_reason_is_redacted() {
+async fn an_item_code_accept_links_the_symbol_and_a_proposed_reason_is_redacted() {
     let fake = Fake::default();
     let (t, f, a) = analysing(&fake).await;
     let code = LinkProposal::ItemCode {
@@ -278,7 +281,38 @@ async fn an_item_code_accept_waits_and_a_proposed_reason_is_redacted() {
         .unwrap();
     let page = docs_page(&t, &f, Role::Triager).await;
     assert!(!page.to_string().contains(secret));
-    assert_eq!(page["proposals"][0]["refused"], "not_yet");
+    assert!(page["proposals"][0].get("refused").is_none());
+    act(&t, Role::Triager, &f, FeatureAct::AnalysisAccept { q: 1 })
+        .await
+        .unwrap();
+    let page = docs_page(&t, &f, Role::Triager).await;
+    let link = &page["code"]["links"][0];
+    assert_eq!(
+        (&link["item"], &link["symbol"], &link["proposal"]),
+        (&json!("t1"), &json!("orders::retain"), &json!(1))
+    );
+    let read = t.agent_docs(&agent("w1"), &a).await.unwrap();
+    assert_eq!(read["code_index"]["links"][0]["symbol"], "orders::retain");
+}
+
+#[tokio::test]
+async fn an_item_code_accept_needs_a_repo_the_teams_work_names() {
+    let fake = Fake::default();
+    let (t, f, a) = analysing(&fake).await;
+    let code = LinkProposal::ItemCode {
+        item: item("t1"),
+        repo: "stranger/elsewhere".into(),
+        symbol: "orders::retain".into(),
+    };
+    t.agent_propose_link(&agent("w1"), &a, code, "it calls out".into(), vec![])
+        .await
+        .unwrap();
     let got = act(&t, Role::Triager, &f, FeatureAct::AnalysisAccept { q: 1 }).await;
-    assert_eq!(why(got.unwrap_err()), "not_yet");
+    assert!(
+        matches!(&got, Err(Error::Refused { why }) if why == "unknown_repo"),
+        "{got:?}"
+    );
+    let page = docs_page(&t, &f, Role::Triager).await;
+    assert_eq!(page["proposals"][0]["state"]["state"], "open");
+    assert!(page["code"]["links"].as_array().is_none_or(Vec::is_empty));
 }

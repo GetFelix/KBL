@@ -266,6 +266,10 @@ struct Inner {
     roots_show_open: bool,
     /// Spec copies stored, by artifact id.
     specs: BTreeMap<String, String>,
+    /// Call-graph files stored, by artifact id, with their commit.
+    graphs: BTreeMap<String, (String, Vec<u8>)>,
+    /// Slices stored, by artifact id.
+    slices: BTreeMap<String, Vec<u8>>,
     /// People who hold the decider grant right now, as the org log would say.
     deciders: HashSet<String>,
     /// Commands relayed to `/v1/ingest/decide` and `/v1/ingest/logins/prove`.
@@ -302,6 +306,8 @@ impl Default for Fake {
             refused: 0,
             roots_show_open: false,
             specs: BTreeMap::new(),
+            graphs: BTreeMap::new(),
+            slices: BTreeMap::new(),
             deciders: HashSet::new(),
             decides_sent: 0,
             ahead_ms: 0,
@@ -728,6 +734,7 @@ impl Tracker for Fake {
                         .map(|m| m.user_id)
                         .collect(),
                     commands_through: f.commands_through,
+                    code: i.state.code_work(id),
                     writebacks: f
                         .writebacks
                         .iter()
@@ -866,6 +873,44 @@ impl Tracker for Fake {
         Ok(digest)
     }
 
+    async fn put_callgraph(
+        &self,
+        repo: &str,
+        commit: &str,
+        bytes: &[u8],
+    ) -> Result<crate::tracker_api::GraphStored> {
+        let _ = repo;
+        // The tracker checks the file again, with the same function.
+        let graph = kbl_core::callgraph::parse(bytes, Some(commit))
+            .map_err(|c| anyhow::anyhow!("refused: {}", c.as_str()))?;
+        let digest = kbl_core::artifact::ArtifactId::of(bytes)
+            .as_str()
+            .to_owned();
+        self.0
+            .lock()
+            .unwrap()
+            .graphs
+            .insert(digest.clone(), (commit.to_owned(), bytes.to_vec()));
+        Ok(crate::tracker_api::GraphStored {
+            digest,
+            symbols: graph.nodes.len() as u64,
+            edges: graph.edges.len() as u64,
+        })
+    }
+
+    async fn put_slice(&self, bytes: &[u8]) -> Result<String> {
+        kbl_core::callgraph::parse_slice(bytes).ok_or_else(|| anyhow::anyhow!("bad_slice"))?;
+        let digest = kbl_core::artifact::ArtifactId::of(bytes)
+            .as_str()
+            .to_owned();
+        self.0
+            .lock()
+            .unwrap()
+            .slices
+            .insert(digest.clone(), bytes.to_vec());
+        Ok(digest)
+    }
+
     async fn roots(&self) -> Result<Listed> {
         self.0.lock().unwrap().roots_calls += 1;
         Ok(Listed {
@@ -944,6 +989,18 @@ impl Tracker for Fake {
                 if !self.0.lock().unwrap().specs.contains_key(digest) =>
             {
                 return Ok(Appended::Refused("no_such_copy".into()));
+            }
+            // As the tracker does: a read names a stored file and an analysis
+            // a stored slice.
+            WorkRecord::CodeIndexRead {
+                digest: Some(d), ..
+            } if !self.0.lock().unwrap().graphs.contains_key(d.as_str()) => {
+                return Ok(Appended::Refused("no_such_index".into()));
+            }
+            WorkRecord::CodeAnalysisRead { slice, .. }
+                if !self.0.lock().unwrap().slices.contains_key(slice.as_str()) =>
+            {
+                return Ok(Appended::Refused("no_such_slice".into()));
             }
             _ => {}
         }

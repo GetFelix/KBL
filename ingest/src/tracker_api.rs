@@ -142,6 +142,19 @@ pub(crate) struct UpFeature {
     /// the next read starts after it.
     #[serde(default)]
     pub(crate) commands_through: Option<u64>,
+    /// Per repo the feature's code is in: its code links, the call graph
+    /// in force and whether the analysis the log holds is current. A
+    /// tracker older than the call graph lists none.
+    #[serde(default)]
+    pub(crate) code: Vec<kbl_core::work_fold::CodeWork>,
+}
+
+/// What the tracker made of a call-graph file it stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GraphStored {
+    pub(crate) digest: String,
+    pub(crate) symbols: u64,
+    pub(crate) edges: u64,
 }
 
 /// A committed ruling to tell the upstream issue about, as committed.
@@ -243,6 +256,18 @@ pub(crate) trait Tracker: Send + Sync {
 
     /// Stores a spec copy and returns its artifact id.
     fn put_spec(&self, text: &str) -> impl Future<Output = Result<String>> + Send;
+
+    /// Stores the call-graph file CI wrote for `commit` of `repo`, which the
+    /// tracker checks again, and returns its digest and counts.
+    fn put_callgraph(
+        &self,
+        repo: &str,
+        commit: &str,
+        bytes: &[u8],
+    ) -> impl Future<Output = Result<GraphStored>> + Send;
+
+    /// Stores the slice an analysis names and returns its digest.
+    fn put_slice(&self, bytes: &[u8]) -> impl Future<Output = Result<String>> + Send;
 
     /// Relays a `/decide` comment.
     fn decide(&self, relay: &DecideRelay) -> impl Future<Output = Result<Relayed>> + Send;
@@ -486,6 +511,49 @@ impl Tracker for Http {
         match (status, body["digest"].as_str()) {
             (200, Some(d)) => Ok(d.to_owned()),
             _ => bail!("could not store a spec copy: {status}: {body}"),
+        }
+    }
+
+    async fn put_callgraph(&self, repo: &str, commit: &str, bytes: &[u8]) -> Result<GraphStored> {
+        let (status, body) = self
+            .send(
+                "/v1/ingest/callgraphs",
+                self.client
+                    .post(format!("{}/v1/ingest/callgraphs", self.base))
+                    .query(&[("repo", repo), ("commit", commit)])
+                    .header("content-type", "application/octet-stream")
+                    .body(bytes.to_vec()),
+            )
+            .await?;
+        let count = |k: &str| body[k].as_u64();
+        match (
+            status,
+            body["digest"].as_str(),
+            count("symbols"),
+            count("edges"),
+        ) {
+            (200, Some(d), Some(symbols), Some(edges)) => Ok(GraphStored {
+                digest: d.to_owned(),
+                symbols,
+                edges,
+            }),
+            _ => bail!("could not store a call graph: {status}: {body}"),
+        }
+    }
+
+    async fn put_slice(&self, bytes: &[u8]) -> Result<String> {
+        let (status, body) = self
+            .send(
+                "/v1/ingest/slices",
+                self.client
+                    .post(format!("{}/v1/ingest/slices", self.base))
+                    .header("content-type", "application/json")
+                    .body(bytes.to_vec()),
+            )
+            .await?;
+        match (status, body["digest"].as_str()) {
+            (200, Some(d)) => Ok(d.to_owned()),
+            _ => bail!("could not store a slice: {status}: {body}"),
         }
     }
 

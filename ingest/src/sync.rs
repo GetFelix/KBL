@@ -82,6 +82,14 @@ pub(crate) struct Ingest<S, T> {
     /// One small entry a feature, whatever a thread holds. Only a cache:
     /// cleared on a restart, which delays a drop and loses nothing.
     reads: Mutex<HashMap<String, features::Pending>>,
+    /// Per repo, the head whose call graph this run last read and how many
+    /// more polls a file missing there is asked for, so a file CI writes a
+    /// few minutes after a push is still read at that head, and a bad one is
+    /// read once. Only a cache.
+    code_tried: Mutex<HashMap<String, (String, u32)>>,
+    /// The call graph this run read last, by digest, for the analyses that
+    /// follow its read. One graph at a time: a file can be 16 MiB.
+    code_graph: Mutex<Option<(String, std::sync::Arc<kbl_core::callgraph::CallGraph>)>>,
 }
 
 /// What one poll knows about the tracker's side, kept current as it writes.
@@ -123,6 +131,8 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             snapshot: AtomicU64::new(0),
             pages: AtomicUsize::new(0),
             reads: Mutex::default(),
+            code_tried: Mutex::default(),
+            code_graph: Mutex::default(),
         }
     }
 

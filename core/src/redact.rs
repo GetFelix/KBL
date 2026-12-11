@@ -1218,6 +1218,11 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::DocRead { .. }
         | WorkRecord::DocSaveRequested { .. }
         | WorkRecord::DocSaved { .. }
+        // A symbol names code as a path names a file; the rest are counts and digests.
+        | WorkRecord::ItemCodeLinked { .. }
+        | WorkRecord::ItemCodeUnlinked { .. }
+        | WorkRecord::CodeIndexRead { .. }
+        | WorkRecord::CodeAnalysisRead { .. }
         | WorkRecord::ProposalSourceChanged { .. } => {}
         // GitHub's own words: a token can show up in an echo of a request.
         WorkRecord::DocSaveFailed { why, .. } => redact_in(why),

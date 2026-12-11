@@ -1492,6 +1492,43 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
             bounded("base", base, kbl_core::work::MAX_COMMIT)?;
             bounded("digest", digest, kbl_core::work::MAX_UPSTREAM_NAME)
         }
+        WorkRecord::ItemCodeLinked { repo, symbol, .. }
+        | WorkRecord::ItemCodeUnlinked { repo, symbol, .. } => {
+            bounded("repo", repo, kbl_core::work::MAX_DOC_FIELD)?;
+            bounded("symbol", symbol, kbl_core::work::MAX_SYMBOL)
+        }
+        WorkRecord::CodeIndexRead {
+            repo,
+            commit,
+            digest,
+            ..
+        } => {
+            bounded("repo", repo, kbl_core::work::MAX_DOC_FIELD)?;
+            bounded("commit", commit, kbl_core::work::MAX_COMMIT)?;
+            if let Some(digest) = digest {
+                bounded("digest", digest, kbl_core::work::MAX_UPSTREAM_NAME)?;
+            }
+            Ok(())
+        }
+        WorkRecord::CodeAnalysisRead {
+            repo,
+            index,
+            slice,
+            edges,
+            overlaps,
+            ..
+        } => {
+            bounded("repo", repo, kbl_core::work::MAX_DOC_FIELD)?;
+            bounded("index", index, kbl_core::work::MAX_UPSTREAM_NAME)?;
+            bounded("slice", slice, kbl_core::work::MAX_UPSTREAM_NAME)?;
+            let max = kbl_core::callgraph::MAX_CODE_PAIRS;
+            if edges.len() > max || overlaps.len() > max {
+                return Err(Error::Invalid(format!(
+                    "at most {max} edges and {max} overlaps"
+                )));
+            }
+            Ok(())
+        }
         WorkRecord::DocSaved { pr, head, .. } => {
             bounded("pr", pr, kbl_core::work::MAX_SAVE_PR)?;
             bounded("head", head, kbl_core::work::MAX_COMMIT)

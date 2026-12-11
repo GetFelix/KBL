@@ -312,6 +312,10 @@ pub const MAX_LINK_REASON: usize = 200;
 pub const MAX_LINK_DOCS: usize = 4;
 /// Longest code symbol a link names, in bytes.
 pub const MAX_SYMBOL: usize = 256;
+/// Most code symbols one item links.
+pub const MAX_ITEM_CODE: usize = 50;
+/// Most code links one feature's items have.
+pub const MAX_FEATURE_ITEM_CODE: usize = 1000;
 
 /// The highest record format this build reads and writes.
 pub const FORMAT: u32 = FORMAT_V31;
@@ -917,6 +921,23 @@ impl LinkProposal {
             LinkProposal::ItemCode { .. } => "item_code",
         }
     }
+}
+
+/// "`item` waits for `on`", derived by ingest from the call graph: code `item`
+/// links calls code `on` links. Format 31.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodeEdge {
+    pub item: ItemId,
+    pub on: ItemId,
+}
+
+/// Two items, `a` before `b`, that link one code symbol. Format 31.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodeOverlap {
+    pub a: ItemId,
+    pub b: ItemId,
 }
 
 /// How a save writes a doc: a new branch and pull request at `base`, or one
@@ -2093,6 +2114,54 @@ pub enum WorkRecord {
         #[serde(default)]
         why: String,
     },
+    /// A person says work item `item`, which is under a feature, changes code
+    /// symbol `symbol` of `repo`. A symbol the call graph does not define is
+    /// allowed and gives no derived edge. Format 31.
+    ItemCodeLinked {
+        item: ItemId,
+        repo: String,
+        symbol: String,
+    },
+    /// A person takes the link from `item` to `symbol` away. Format 31.
+    ItemCodeUnlinked {
+        item: ItemId,
+        repo: String,
+        symbol: String,
+    },
+    /// Ingest read the call graph of `repo` at `commit`, a default-branch
+    /// commit, from the index branch: `digest` (an artifact id of the file)
+    /// with `symbols` nodes and `edges` edges, or `error` says why it could
+    /// not. A newer read replaces the older; an error leaves the last good one
+    /// in force. Written only by ingest. Format 31.
+    CodeIndexRead {
+        repo: String,
+        commit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        digest: Option<String>,
+        #[serde(default)]
+        symbols: u64,
+        #[serde(default)]
+        edges: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<crate::callgraph::IndexCode>,
+    },
+    /// Ingest ran the call graph's edge function on feature `item`'s code links
+    /// in `repo`, as of `links_version`, against the index of digest `index`:
+    /// the derived `edges` and `overlaps` (at most 100 each), and `slice`, the
+    /// digest of the stored part of the graph that holds each edge's call
+    /// path. The fold ignores one whose index or links have moved on. Written
+    /// only by ingest. Format 31.
+    CodeAnalysisRead {
+        item: ItemId,
+        repo: String,
+        index: String,
+        links_version: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        edges: Vec<CodeEdge>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        overlaps: Vec<CodeOverlap>,
+        slice: String,
+    },
     /// An operation the tracker refused and logged. Only the tracker writes it.
     Refused {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2221,6 +2290,10 @@ impl WorkRecord {
             WorkRecord::DocSaveRequested { .. } => "doc_save_requested",
             WorkRecord::DocSaved { .. } => "doc_saved",
             WorkRecord::DocSaveFailed { .. } => "doc_save_failed",
+            WorkRecord::ItemCodeLinked { .. } => "item_code_linked",
+            WorkRecord::ItemCodeUnlinked { .. } => "item_code_unlinked",
+            WorkRecord::CodeIndexRead { .. } => "code_index_read",
+            WorkRecord::CodeAnalysisRead { .. } => "code_analysis_read",
             WorkRecord::Unknown => "unknown",
         }
     }
@@ -2323,7 +2396,10 @@ impl WorkRecord {
             | WorkRecord::DocRead { item, .. }
             | WorkRecord::DocSaveRequested { item, .. }
             | WorkRecord::DocSaved { item, .. }
-            | WorkRecord::DocSaveFailed { item, .. } => Some(item),
+            | WorkRecord::DocSaveFailed { item, .. }
+            | WorkRecord::ItemCodeLinked { item, .. }
+            | WorkRecord::ItemCodeUnlinked { item, .. }
+            | WorkRecord::CodeAnalysisRead { item, .. } => Some(item),
             WorkRecord::RulesSet { root, .. } | WorkRecord::Refused { item: root, .. } => {
                 root.as_ref()
             }
@@ -2341,6 +2417,7 @@ impl WorkRecord {
             | WorkRecord::FlakeSet { .. }
             | WorkRecord::FlakeCleared { .. }
             | WorkRecord::MainStatus { .. }
+            | WorkRecord::CodeIndexRead { .. }
             | WorkRecord::Unknown => None,
         }
     }
@@ -2470,6 +2547,10 @@ impl WorkRecord {
             | WorkRecord::DocSaveRequested { .. }
             | WorkRecord::DocSaved { .. }
             | WorkRecord::DocSaveFailed { .. }
+            | WorkRecord::ItemCodeLinked { .. }
+            | WorkRecord::ItemCodeUnlinked { .. }
+            | WorkRecord::CodeIndexRead { .. }
+            | WorkRecord::CodeAnalysisRead { .. }
             | WorkRecord::Proposed {
                 work: WorkKind::Analysis,
                 ..

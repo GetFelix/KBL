@@ -40,15 +40,17 @@ const routesIn = (source, label) => {
     const args = balanced(text, m.index + m[0].length);
     const lit = args.match(/^\s*"([^"]+)"\s*,([\s\S]*)$/);
     if (!lit) throw new Error(`${label}: a .route( whose path is not a string literal; update this script`);
-    // The calls at depth 0 of the method router: `get(..)`, then `.post(..)`.
+    // The calls at depth 0 of the method router: `get(..)`, then `.post(..)`, then any `.layer(..)`.
     const body = lit[2];
     const methods = [];
     let i = 0;
     for (;;) {
       const call = body.slice(i).match(/^[\s.]*([a-z_]\w*)\s*\(/);
       if (!call) break;
-      if (!METHODS.includes(call[1])) throw new Error(`${label}: ${lit[1]} uses ${call[1]}(, which this script does not know; update it`);
-      methods.push(call[1].toUpperCase());
+      // `.layer(..)` on the method router (a body limit, say) adds no method.
+      const layer = call[1] === 'layer' && methods.length > 0;
+      if (!layer && !METHODS.includes(call[1])) throw new Error(`${label}: ${lit[1]} uses ${call[1]}(, which this script does not know; update it`);
+      if (!layer) methods.push(call[1].toUpperCase());
       const open = i + call[0].length;
       i = open + balanced(body, open).length + 1;
     }
@@ -155,6 +157,8 @@ const telling = (text) => text.length >= 16 && /[a-z]{3}/i.test(text) && !text.s
     { path: '/c/{*rest}', methods: ['ANY'] },
     { path: '/h', methods: ['GET'] },
   ], 'routes');
+  want(routesIn('.route("/l", post(l).layer(Limit::max(9)))', 'self-test'), [{ path: '/l', methods: ['POST'] }], 'a layered route');
+  throws(() => routesIn('.route("/l", layer(l))', 'self-test'), 'a layer with no method');
   throws(() => routesIn('.route(PATH, get(a))', 'self-test'), 'a const path');
   throws(() => routesIn('.route("/a", on(MethodFilter::GET, a))', 'self-test'), 'an unknown method router');
   throws(() => routesIn('.nest("/v2", inner)', 'self-test'), 'a nested router');
