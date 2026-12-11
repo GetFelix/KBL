@@ -1740,6 +1740,9 @@ try {
       check(await page.eval(`document.querySelector('.editor-text').value.includes('summary: Order something') && document.activeElement.dataset.focus === '${summary}'`), `${tag}: an API form change edits the text in place and keeps the keyboard on its control`);
       await page.eval(`document.querySelector('.api-form [data-focus="form-undo"]').click(); true`);
       check(await page.eval(`document.querySelector('.editor-text').value.includes('summary: Place an order') && document.querySelector('.api-form input[data-focus="${summary}"]').value === 'Place an order'`), `${tag}: Undo in the API form takes the change back through the text box's history`);
+      // The problems list repaints once typing has paused, and every form change and undo above is typing, so wait
+      // for that pause before checking it.
+      await page.waitFor(`[...document.querySelectorAll('.editor-problems-list li')].some((li) => li.textContent.includes('models/customer.json') && !!li.querySelector('[data-focus="problem-link:models/customer.json"]'))`, 3000).catch(() => {});
       check(await page.eval(`[...document.querySelectorAll('.editor-problems-list li')].some((li) => li.textContent.includes('models/customer.json') && !!li.querySelector('[data-focus="problem-link:models/customer.json"]'))`), `${tag}: an unlinked reference is a problem with Link it beside it`);
       await axe(`api form ${theme}`);
       await page.eval(`document.querySelector('[data-focus="editor-preview"]').click(); true`);
