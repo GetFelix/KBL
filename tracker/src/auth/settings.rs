@@ -345,7 +345,7 @@ fn is_loopback(url: &Url) -> bool {
 }
 
 /// A scheme, host and port only, no trailing slash.
-fn origin(raw: &str, what: &str) -> Result<String> {
+pub(crate) fn origin(raw: &str, what: &str) -> Result<String> {
     let url = Url::parse(raw).with_context(|| format!("{what} is not a URL"))?;
     anyhow::ensure!(
         (url.path() == "/" || url.path().is_empty())

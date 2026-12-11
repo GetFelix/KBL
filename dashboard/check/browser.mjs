@@ -68,7 +68,9 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
   window.__tracker = { calls: [], refuse: {}, delay: 0, token: 'person-token' };
   // The next number each feature record takes, a refusal to send back, and who the tracker says the viewer is.
   window.__ft = { docs: [
-      { a: 1, kind: 'api', repo: 'GetFelix/felix', path: 'api/orders.yaml', title: 'Orders API', by: 'maintainer', read: { commit: 'a'.repeat(40), digest: 'sha256:x', bytes: 900, found: { ops: 3, defs: 2, refs: 1, sections: 0, covers: [] } }, error: null, failing: false },
+      { a: 1, kind: 'api', repo: 'GetFelix/felix', path: 'api/orders.yaml', title: 'Orders API', by: 'maintainer', read: { commit: 'a'.repeat(40), digest: 'sha256:x', bytes: 900, found: { ops: 3, defs: 2, refs: 1, sections: 0, covers: [] } }, error: null, failing: false,
+        save: { request: 1, by: 'maintainer', mode: 'new_pr', base: 'a'.repeat(40), state: 'saved', pr: 'https://github.com/GetFelix/felix/pull/12', head: 'b'.repeat(40), code: null, why: null },
+        pr: { request: 1, by: 'maintainer', pr: 'https://github.com/GetFelix/felix/pull/12', head: 'b'.repeat(40) } },
       { a: 3, kind: 'spec', repo: 'GetFelix/felix', path: 'docs/retention.md', title: 'Retention spec', by: 'maintainer', read: null, error: null, failing: false },
       { a: 2, kind: 'model', repo: 'GetFelix/felix', path: 'models/order.json', title: 'Order model', by: 'maintainer', read: null, error: { code: 'bad_syntax', at: 2 }, failing: true },
     ],
@@ -1700,6 +1702,7 @@ try {
       await page.waitFor(`document.querySelectorAll('.doc-row').length === 3`);
       check(await page.eval(`[...document.querySelectorAll('.doc-group h3')].map((e) => e.firstChild.textContent.trim()).join() === 'Spec,API (OpenAPI),Data model (JSON Schema)' && document.querySelector('[data-doc="1"]').textContent.includes('3 operations') && document.querySelector('[data-doc="2"]').textContent.includes('does not parse')`), `${tag}: artifacts are grouped by kind with what was read and what failed`);
       check(await page.eval(`document.querySelector('.docs-rels').textContent.includes('read from the file') && document.querySelector('.docs-unlinked').textContent.includes('models/customer.json') && document.querySelector('.docs-edges').textContent.includes('both change api/orders.yaml')`), `${tag}: relations, unlinked references and derived edges are shown with their reason`);
+      check(await page.eval(`(() => { const a = document.querySelector('[data-doc="1"] .doc-save a'); return document.querySelector('[data-doc="1"] .doc-save').textContent.includes('Saved by maintainer') && a?.href === 'https://github.com/GetFelix/felix/pull/12' && a.rel === 'noopener noreferrer'; })()`), `${tag}: an artifact's last save shows with a link to its pull request`);
       await axe(`artifacts ${theme}`);
       await shoot(`artifacts-${theme}`);
       await page.eval(`document.querySelector('[data-focus="unlink:2"]').click(); true`);
@@ -1728,7 +1731,7 @@ try {
       check(await page.eval(`document.activeElement !== document.querySelector('.editor-text') && document.querySelector('.doc-editor').contains(document.activeElement)`), `${tag}: Tab moves on, so the editor is not a trap`);
       await page.eval(`document.querySelector('.editor-text').focus(); true`);
       await press(page, 's', MOD);
-      check(await page.eval(`document.querySelector('[data-focus="editor-save"]').getAttribute('aria-disabled') === 'true' && /not available yet/.test(document.querySelector('.editor-actions + .control-reason').textContent)`), `${tag}: Save stays in the page, disabled, with its reason`);
+      check(await page.eval(`document.querySelector('[data-focus="editor-save"]').getAttribute('aria-disabled') === 'true' && /not set up on this tracker/.test(document.querySelector('.editor-actions + .control-reason').textContent) && !window.__tracker.calls.some((c) => c.url === '/v1/work/features/docs/save')`), `${tag}: with saving off, Save stays in the page, disabled, with its reason, and sends nothing`);
       await page.eval(`document.querySelector('[data-focus="editor-back"]').click(); true`);
       await page.waitFor(`document.querySelector('dialog.editor-guard[open]')`);
       check(await page.eval(`document.activeElement.textContent === 'Keep editing'`), `${tag}: the leave guard opens on Keep editing`);

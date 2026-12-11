@@ -7,14 +7,21 @@ use kbl_core::org::Role;
 use super::features::post;
 use super::*;
 
-const COMMIT: &str = "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3";
-const DIGEST: &str = "b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI";
+pub(super) const COMMIT: &str = "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3";
+pub(super) const DIGEST: &str = "b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI";
 
 /// The token file: `ops` is the org admin, and the rest get their roles from the org log.
 const TOKENS: &str = r#"{"agents":{"tok-w1":"w1"},"people":{"tok-ops":"ops","tok-lee":"lee","tok-kim":"kim","tok-pat":"pat","tok-ann":"ann","tok-rae":"rae","tok-tri":"tri","tok-viw":"viw"},"ingest":{"tok-i1":"i1"}}"#;
 
-async fn app_at_31() -> (OrgApp, String, String, String) {
-    let o = org_app_with(TOKENS, Some(r#"{"people":{"tok-ops":"ops"}}"#)).await;
+pub(super) async fn app_at_31() -> (OrgApp, String, String, String) {
+    app_at_31_with(None).await
+}
+
+/// `app_at_31`, saving docs as pull requests with `saves` when given.
+pub(super) async fn app_at_31_with(
+    saves: Option<Arc<crate::saves::Saves>>,
+) -> (OrgApp, String, String, String) {
+    let o = org_app_saving(TOKENS, Some(r#"{"people":{"tok-ops":"ops"}}"#), saves).await;
     docs_app_people(&o).await;
     let raise30 = json!({"kind": "format_raised", "to": kbl_core::work::FORMAT_V30});
     post(&o.app, "tok-ops", &raise30).await;
@@ -97,11 +104,11 @@ async fn docs_app_people(o: &OrgApp) {
         .unwrap();
 }
 
-fn link_body(f: &str, path: &str) -> Value {
+pub(super) fn link_body(f: &str, path: &str) -> Value {
     json!({"feature": f, "doc_kind": "api", "repo": "o/r", "path": path, "title": "Orders API"})
 }
 
-async fn docs_of(app: &Router, f: &str) -> Value {
+pub(super) async fn docs_of(app: &Router, f: &str) -> Value {
     let (status, body) = call(
         app,
         "/v1/work/features/docs/get",

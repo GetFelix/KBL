@@ -8,6 +8,7 @@ mod felix;
 mod http;
 mod org;
 mod policy;
+mod saves;
 mod teams;
 mod tracker;
 
@@ -60,6 +61,11 @@ struct Cli {
     /// gateway and the identity providers. See docs/design/sign-in.md.
     #[arg(long, env = "KBL_SIGN_IN_FILE")]
     sign_in_file: Option<PathBuf>,
+    /// JSON file that turns on saving a doc as a pull request: the GitHub
+    /// App's client id and secret file, GitHub's URLs and the dashboard's
+    /// origin. See docs/design/spec-editor.md.
+    #[arg(long, env = "KBL_SAVE_FILE")]
+    save_file: Option<PathBuf>,
     #[arg(long, env = "KBL_TENANT", default_value = "agents")]
     tenant: String,
     /// The team's Felix namespace, which is also the team's name. With teams
@@ -220,6 +226,12 @@ async fn serve() -> Result<()> {
         Some(path) => Some(Arc::new(auth::SignIn::new(auth::Settings::load(path)?)?)),
         None => None,
     };
+    let saves = match &cli.save_file {
+        Some(path) => Some(Arc::new(saves::Saves::new(saves::SaveSettings::load(
+            path,
+        )?))),
+        None => None,
+    };
     let ttl = Duration::from_millis(cli.lease_ttl_ms);
     let policy = match &cli.triage_policy_file {
         Some(path) => TriagePolicy::load(path)?,
@@ -238,8 +250,12 @@ async fn serve() -> Result<()> {
         .await
         .with_context(|| format!("listen on {}", cli.listen))?;
     eprintln!("kbl-tracker: listening on {}", listener.local_addr()?);
-    let teams = Arc::new(match sign_in {
+    let teams = match sign_in {
         Some(s) => teams.with_sign_in(s),
+        None => teams,
+    };
+    let teams = Arc::new(match saves {
+        Some(s) => teams.with_saves(s),
         None => teams,
     });
     let maintain = teams.clone();

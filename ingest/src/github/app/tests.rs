@@ -50,6 +50,18 @@ struct Fake {
     ping_always_401: std::sync::atomic::AtomicBool,
     /// The installation GitHub knows now; 0 means 77, and any id mints.
     current_installation: AtomicU64,
+    /// What each mint asked for: its body, or null for none.
+    minted_with: StdMutex<Vec<Value>>,
+    /// Lookups of an installation by its id.
+    installation_reads: AtomicUsize,
+}
+
+/// What the fake's installation granted the App: more than ingest uses.
+fn granted() -> Value {
+    json!({
+        "contents": "write", "pull_requests": "write", "issues": "write", "metadata": "read",
+        "checks": "write", "actions": "read", "workflows": "write", "statuses": "read",
+    })
 }
 
 fn bearer(h: &HeaderMap) -> String {
@@ -65,8 +77,13 @@ async fn serve(fake: Arc<Fake>) -> String {
         State(f): State<Arc<Fake>>,
         axum::extract::Path(id): axum::extract::Path<u64>,
         h: HeaderMap,
+        body: axum::body::Bytes,
     ) -> (StatusCode, axum::Json<Value>) {
         let n = f.mints.fetch_add(1, Ordering::SeqCst) + 1;
+        f.minted_with
+            .lock()
+            .unwrap()
+            .push(serde_json::from_slice(&body).unwrap_or(Value::Null));
         let current = f.current_installation.load(Ordering::SeqCst);
         if current != 0 && id != current {
             return (
@@ -95,7 +112,13 @@ async fn serve(fake: Arc<Fake>) -> String {
     async fn discover(State(f): State<Arc<Fake>>) -> axum::Json<Value> {
         f.discoveries.fetch_add(1, Ordering::SeqCst);
         let current = f.current_installation.load(Ordering::SeqCst);
-        axum::Json(json!({ "id": if current == 0 { 77 } else { current } }))
+        axum::Json(
+            json!({ "id": if current == 0 { 77 } else { current }, "permissions": granted() }),
+        )
+    }
+    async fn installation(State(f): State<Arc<Fake>>) -> axum::Json<Value> {
+        f.installation_reads.fetch_add(1, Ordering::SeqCst);
+        axum::Json(json!({ "id": 9, "permissions": granted() }))
     }
     async fn ping(State(f): State<Arc<Fake>>, h: HeaderMap) -> (StatusCode, axum::Json<Value>) {
         f.pings.fetch_add(1, Ordering::SeqCst);
@@ -116,6 +139,7 @@ async fn serve(fake: Arc<Fake>) -> String {
     let app = Router::new()
         .route("/app", get(whoami))
         .route("/app/installations/{id}/access_tokens", post(mint))
+        .route("/app/installations/{id}", get(installation))
         .route("/repos/{owner}/{repo}/installation", get(discover))
         .route("/orgs/{org}/installation", get(discover))
         .route("/ping", get(ping))
@@ -232,14 +256,51 @@ async fn a_mint_and_an_installation_lookup_are_charged_to_the_budget() {
     let by_id = rig.auth(Installation::Id(9)).with_budget(b.clone());
     by_id.token().await.unwrap();
     by_id.token().await.unwrap();
-    // One mint; the second call came from the cache and cost nothing.
-    assert_eq!(b.snapshot().tokens, 999);
+    // One read of the installation's grant and one mint; the second call
+    // came from the cache and cost nothing.
+    assert_eq!(b.snapshot().tokens, 998);
     let b = budget();
     let by_repo = rig
         .auth(Installation::Repo("o/r".into()))
         .with_budget(b.clone());
     by_repo.token().await.unwrap();
     assert_eq!(b.snapshot().tokens, 998);
+}
+
+#[tokio::test]
+async fn a_token_asks_for_what_ingest_uses_and_no_more_than_the_grant() {
+    let rig = Rig::new("narrow").await;
+    let want = json!({ "permissions": {
+        "actions": "read", "checks": "read", "contents": "read", "issues": "write",
+        "metadata": "read", "pull_requests": "write", "statuses": "read",
+    }});
+    // Found from a repo: the lookup's answer carries the grant.
+    rig.auth(Installation::Repo("o/r".into()))
+        .token()
+        .await
+        .unwrap();
+    // A fixed id: the grant is read once, then every mint reuses it.
+    let by_id = rig.auth(Installation::Id(9));
+    by_id.token().await.unwrap();
+    rig.at(START + 3600 - 100);
+    by_id.token().await.unwrap();
+    assert_eq!(rig.fake.installation_reads.load(Ordering::SeqCst), 1);
+    let asked = rig.fake.minted_with.lock().unwrap().clone();
+    assert_eq!(asked, vec![want.clone(), want.clone(), want]);
+    // Contents write and workflows, which the App holds for saving docs, never reach ingest.
+    assert!(!format!("{asked:?}").contains("workflows"));
+}
+
+#[test]
+fn a_grant_that_is_not_known_narrows_nothing() {
+    assert_eq!(narrowed(&Value::Null), None);
+    assert_eq!(narrowed(&json!({})), Some(json!({})));
+    let all =
+        narrowed(&json!({ "contents": "admin", "administration": "write", "members": "read" }));
+    assert_eq!(
+        all,
+        Some(json!({ "contents": "read", "administration": "read", "members": "read" }))
+    );
 }
 
 #[tokio::test]

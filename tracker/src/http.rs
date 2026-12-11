@@ -53,6 +53,7 @@ pub(crate) mod ingest;
 mod logins;
 mod members;
 mod org;
+mod saves;
 mod sources;
 
 /// A call the token does not allow: status and why.
@@ -131,6 +132,7 @@ pub(crate) fn router_with<B: Broker>(
         .route("/v1/auth/refresh", post(auth::refresh::<B>))
         .route("/v1/auth/logout", post(auth::logout::<B>))
         .route("/v1/auth/agent-token", post(auth::agent_token::<B>))
+        .route("/v1/docs/save/callback", get(saves::callback::<B>))
         .route(
             "/.well-known/openid-configuration",
             get(auth::discovery::<B>),
@@ -294,6 +296,7 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/features/reopen", post(features::reopen::<B>))
         .route("/v1/work/features/docs/get", post(features::docs_get::<B>))
         .route("/v1/work/features/docs/link", post(features::doc_link::<B>))
+        .route("/v1/work/features/docs/save", post(saves::save::<B>))
         .route(
             "/v1/work/features/docs/unlink",
             post(features::doc_unlink::<B>),
@@ -1481,6 +1484,9 @@ fn feature_record(record: &WorkRecord) -> bool {
             | WorkRecord::DependencyRestored { .. }
             | WorkRecord::AnalysisRequested { .. }
             | WorkRecord::DocRead { .. }
+            | WorkRecord::DocSaveRequested { .. }
+            | WorkRecord::DocSaved { .. }
+            | WorkRecord::DocSaveFailed { .. }
             | WorkRecord::Proposed {
                 work: WorkKind::Feature | WorkKind::Rework,
                 ..

@@ -1208,7 +1208,11 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::WritebackRetried { .. }
         | WorkRecord::SpecFetched { .. }
         | WorkRecord::DocRead { .. }
+        | WorkRecord::DocSaveRequested { .. }
+        | WorkRecord::DocSaved { .. }
         | WorkRecord::ProposalSourceChanged { .. } => {}
+        // GitHub's own words: a token can show up in an echo of a request.
+        WorkRecord::DocSaveFailed { why, .. } => redact_in(why),
         WorkRecord::RulesSet { text, checks, .. } => {
             redact_opt(text);
             if let Some(c) = checks {

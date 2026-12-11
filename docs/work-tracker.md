@@ -305,6 +305,25 @@ that person; taking a person out of the map or the file ends their sign-in
 at its next use. The routes, the sign-in file and each provider's set-up are
 in [sign-in](design/sign-in.md). Person tokens keep working for scripts.
 
+With a save file (`--save-file`, or `KBL_SAVE_FILE`), a triager or above can save an artifact they edited as a pull
+request, as themselves (see [the spec editor](design/spec-editor.md#saving-as-a-pull-request)). The file is JSON:
+
+```json
+{
+  "client_id": "Iv23li...",
+  "client_secret_file": "github-app-client-secret",
+  "public_url": "https://kbl.example.com",
+  "dashboard_url": "https://kbl.example.com"
+}
+```
+
+`client_id` and the secret are the GitHub App's own (the App ingest signs in as), and the secret file must be mode 600
+or 400. Register `<public_url>/v1/docs/save/callback` as the App's callback URL, and give the App Contents and Pull
+requests write. Ingest's own tokens are still narrowed to what it uses, so the raised permission is only in a person's
+token, which the tracker holds in memory for one save and never stores. `dashboard_url` defaults to `public_url`.
+`web_url` and `api_url` default to `https://github.com` and `https://api.github.com`, for GitHub Enterprise; plain
+`http` needs `allow_insecure_http`. Without the file, Save stays disabled with its reason.
+
 `grants` is optional. It lists, per agent, the repositories it may file a
 [prerequisite](#prerequisites-in-another-repo) in or link to, beyond the
 repository of the tree it is working in. Each entry is `source:owner/repo`, so a
@@ -574,6 +593,7 @@ the team's token file with no grant is `org_admin` when the tracker runs without
 | `POST /v1/work/features/spec/link` `{feature, repo, path}` | `spec_linked` | A decider |
 | `POST /v1/work/features/docs/get` `{feature}` | None. The Artifacts tab's data: the linked docs with what ingest last read of each, the rels by hand and the ones read from the files, references to files no one linked, item links, edges with their reasons, dismissals and the viewer's rights. Paths, counts and codes only, never a file's text | Any person of the team |
 | `POST /v1/work/features/docs/link` `{feature, doc_kind, repo, path, title}`, `.../docs/unlink` `{feature, doc}` | `doc_linked`, `doc_unlinked`. The repo must be one the team's work already names (`unknown_repo`) | A decider |
+| `POST /v1/work/features/docs/save` `{feature, doc, base, text, mode, return?}` | None yet. Keeps `text` (at most 256 KiB) in the tracker's memory for at most 10 minutes, sets a `kbl_save` cookie and answers `{authorize_url}`, GitHub's page where the person lets the KBL App act for them. `base` is the commit the draft was read at, or the head of the person's own pull request with `mode: update_pr`. When GitHub sends the browser back to `GET /v1/docs/save/callback`, the tracker writes `doc_save_requested` as the person, commits the text to `kbl/<feature>/<doc>-<slug>` and opens or updates the pull request with the person's own GitHub token, then writes `doc_saved` or `doc_save_failed` (`conflict`, `no_access`, `no_grant`, `expired`, `refused`) and sends the browser to `return` with `saved=<n>` or `save_error=<code>`. The token is never stored. One save of a doc per person every 10 seconds, and 30 an hour per person (`429`). `404` `save_off` unless the tracker has a save file | A triager or above |
 | `POST /v1/work/features/docs/rel` `{feature, from, to, rel}`, `.../docs/rel/remove` `{feature, rel}`, `.../docs/items` `{feature, item, doc, role, section?}`, `.../docs/items/remove` `{feature, item, doc}` | `doc_rel_added`, `doc_rel_removed`, `item_doc_linked`, `item_doc_unlinked` | A triager or above |
 | `POST /v1/work/features/edges/add` `{feature, item, on, why?}`, `.../edges/remove`, `.../edges/dismiss`, `.../edges/restore` `{feature, item, on}` | `edge_added`, `edge_removed`, `dependency_dismissed`, `dependency_restored` | A triager or above |
 | `POST /v1/work/features/analysis/request` `{feature}` | `analysis_requested` | A triager or above, or a decider |
@@ -1350,6 +1370,15 @@ token and is sent once more; a second 401 stops the request with an error that
 names the App id, never the credential. The key, the JWT and the token are never
 logged, and an error from GitHub is passed through the secret redactor first.
 The token stays in memory.
+
+Each token asks for no more than ingest uses: Contents, Checks, Commit statuses,
+Administration, Members and Metadata read, and Issues, Pull requests and Actions
+write, each no higher than the installation grants and none it lacks. So the
+Contents write that [saving an artifact as a pull
+request](design/spec-editor.md#saving-as-a-pull-request) adds to the App is
+never in ingest's tokens. Ingest learns the grant from the installation lookup,
+or with one `GET /app/installations/{id}` for a fixed `installation_id`; when
+GitHub will not say, it logs that and asks for the whole grant.
 
 `open_prerequisites: true` on a rule lets ingest open issues in that rule's
 `repo` for prerequisites, as in

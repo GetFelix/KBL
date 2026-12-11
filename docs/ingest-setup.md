@@ -107,7 +107,9 @@ What the source credential needs:
 | GitLab | A token with `read_api` and a role in each rule's project | `comment`, `transition_on_pr`, `transition_on_merge`: the `api` scope and the Reporter role or higher. `open_prerequisites`: `api` and Guest or higher |
 
 A fine-grained GitHub token or a GitHub App installation must be granted each
-repository the rules name. For an App, see
+repository the rules name. An App may also hold Contents write, for
+[saving an artifact as a pull request](design/spec-editor.md#saving-as-a-pull-request): ingest's own installation
+tokens ask only for what ingest uses, Contents read among them, so that write is in a person's token alone. For an App, see
 [the credential options](work-tracker.md#running-the-ingest-worker); for Jira
 OAuth, the token needs the `read:me` scope so ingest can tell its own comments
 from others.

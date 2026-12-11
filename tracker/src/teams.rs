@@ -21,6 +21,7 @@ use crate::auth::SignIn;
 use crate::config::{Caller, Tokens};
 use crate::felix::Broker;
 use crate::org::{Org, OrgUnavailable};
+use crate::saves::Saves;
 use crate::tracker::Tracker;
 
 /// How long a team that is not serving waits between tries to start it.
@@ -128,6 +129,8 @@ pub(crate) struct Teams<B> {
     added_rx: Mutex<Option<mpsc::UnboundedReceiver<Arc<Team<B>>>>>,
     /// Sign-in, when configured: its access tokens stand for a person.
     sign_in: Option<Arc<SignIn>>,
+    /// Saving docs as pull requests, when configured.
+    saves: Option<Arc<Saves>>,
 }
 
 /// A team a token is in, and who it is there.
@@ -177,6 +180,7 @@ impl<B: Broker> Teams<B> {
             added,
             added_rx: Mutex::new(Some(added_rx)),
             sign_in: None,
+            saves: None,
         })
     }
 
@@ -188,6 +192,16 @@ impl<B: Broker> Teams<B> {
 
     pub(crate) fn sign_in(&self) -> Option<&Arc<SignIn>> {
         self.sign_in.as_ref()
+    }
+
+    /// Turns on saving docs as pull requests.
+    pub(crate) fn with_saves(mut self, saves: Arc<Saves>) -> Self {
+        self.saves = Some(saves);
+        self
+    }
+
+    pub(crate) fn saves(&self) -> Option<&Arc<Saves>> {
+        self.saves.as_ref()
     }
 
     /// The person a sign-in access token stands for, if it is one.

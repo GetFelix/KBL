@@ -17,8 +17,8 @@ use crate::doc_read::{DocSummary, MAX_DOC_BYTES, ReadCode};
 use crate::names::{ItemId, Key};
 use crate::work::{
     Actor, DocKind, DocRole, MAX_DERIVED_PER_ITEM, MAX_DISMISSALS, MAX_DOC_FIELD, MAX_DOC_TITLE,
-    MAX_DOCS, MAX_EDGE_WHY, MAX_FEATURE_ITEM_DOCS, MAX_ITEM_DOCS, MAX_RELS, MAX_SECTION, RelKind,
-    WorkLogged, WorkRecord,
+    MAX_DOCS, MAX_EDGE_WHY, MAX_FEATURE_ITEM_DOCS, MAX_ITEM_DOCS, MAX_RELS, MAX_SAVE_PR,
+    MAX_SAVE_WHY, MAX_SECTION, RelKind, SaveCode, SaveMode, WorkLogged, WorkRecord,
 };
 
 /// A repo file linked to a feature.
@@ -41,6 +41,57 @@ pub struct Doc {
     /// except `not_found`, which takes it away with the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read: Option<DocFile>,
+    /// The newest save of the doc as a pull request, and how it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save: Option<DocSave>,
+    /// The pull request the doc was last saved to, with its head after that save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<DocPr>,
+}
+
+/// Where a save stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveState {
+    /// Requested and not yet ended. Only the tracker that holds it in memory
+    /// can end it, so a restart ends it as `expired`.
+    Pending,
+    Saved,
+    Failed,
+}
+
+/// A save of a doc as a pull request: who asked, against which commit, and
+/// how it ended. The text is never here, only its digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocSave {
+    pub request: u32,
+    pub by: Key,
+    pub at: u64,
+    pub mode: SaveMode,
+    pub base: String,
+    pub digest: String,
+    pub state: SaveState,
+    /// The offset of the record that ended it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<SaveCode>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+}
+
+/// The pull request a doc was last saved to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocPr {
+    pub request: u32,
+    pub by: Key,
+    pub pr: String,
+    pub head: String,
+    pub at: u64,
 }
 
 /// A doc's file as ingest last read it at a default-branch commit.
@@ -216,6 +267,9 @@ pub struct DocSpace {
     pub last_analysis_request: Option<u64>,
     #[serde(default, skip_serializing_if = "Derived::is_empty")]
     pub derived: Derived,
+    /// How many save numbers were handed out. A number is never reused.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub saves_issued: u32,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -482,6 +536,23 @@ fn plain_path(path: &str) -> bool {
             .all(|s| !s.is_empty() && s != "." && s != "..")
 }
 
+/// A commit id: 40 lowercase hex digits, so a branch name or a pull request
+/// ref never stands in for one.
+fn commit_id(commit: &str) -> bool {
+    commit.len() == 40
+        && commit
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// An https URL of bounded length with no whitespace or control character.
+fn pr_url(url: &str) -> bool {
+    url.starts_with("https://")
+        && url.len() > "https://".len()
+        && url.len() <= MAX_SAVE_PR
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
 fn plain_repo(repo: &str) -> bool {
     !repo.chars().any(|c| c.is_control() || c.is_whitespace())
 }
@@ -534,9 +605,15 @@ impl State {
     }
 
     pub(super) fn docs_step(&mut self, offset: u64, rec: &WorkLogged) -> Result<(), Reject> {
-        // A read of a file is ingest's, which writes as the tracker; every
-        // link is a person's. An agent writes none of them.
-        let writer = if matches!(rec.record, WorkRecord::DocRead { .. }) {
+        // A read of a file is ingest's, which writes as the tracker, and so
+        // is the end of a save; every link and the ask to save are a
+        // person's. An agent writes none of them.
+        let writer = if matches!(
+            rec.record,
+            WorkRecord::DocRead { .. }
+                | WorkRecord::DocSaved { .. }
+                | WorkRecord::DocSaveFailed { .. }
+        ) {
             Actor::Tracker
         } else {
             Actor::Person
@@ -557,12 +634,7 @@ impl State {
             } => {
                 let f = self.features.get(item).ok_or(Reject::NotAFeature)?;
                 let doc = f.docs.docs.get(a).ok_or(Reject::UnknownDoc)?;
-                // A commit id, so a branch name or a pull request ref never stands in for one.
-                if commit.len() != 40
-                    || !commit
-                        .bytes()
-                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-                {
+                if !commit_id(commit) {
                     return Err(Reject::BadSpec);
                 }
                 if *bytes > MAX_DOC_BYTES as u64 {
@@ -662,6 +734,8 @@ impl State {
                     read_error: None,
                     read_ok_at: None,
                     read: None,
+                    save: None,
+                    pr: None,
                 };
                 let d = &mut self.features.get_mut(item).ok_or(Reject::NotAFeature)?.docs;
                 d.docs_issued = *a;
@@ -859,6 +933,95 @@ impl State {
                     return Err(Reject::NoChange);
                 }
             }
+            WorkRecord::DocSaveRequested {
+                item,
+                request,
+                a,
+                base,
+                digest,
+                mode,
+            } => {
+                let f = self.open_feature(item)?;
+                let d = &f.docs;
+                let doc = d.docs.get(a).ok_or(Reject::UnknownDoc)?;
+                if *request != next(d.saves_issued) {
+                    return Err(Reject::BadNumber);
+                }
+                if !commit_id(base) || ArtifactId::parse(digest).is_err() {
+                    return Err(Reject::BadSpec);
+                }
+                // One save of a doc at a time: they would write the same branch.
+                if doc.save.as_ref().map(|s| s.state) == Some(SaveState::Pending) {
+                    return Err(Reject::TooManyOpen);
+                }
+                // A commit on the doc's branch needs a pull request it was saved to.
+                if *mode == SaveMode::UpdatePr && doc.pr.is_none() {
+                    return Err(Reject::UnknownEntry);
+                }
+                let save = DocSave {
+                    request: *request,
+                    by,
+                    at: offset,
+                    mode: *mode,
+                    base: base.clone(),
+                    digest: digest.clone(),
+                    state: SaveState::Pending,
+                    ended: None,
+                    pr: None,
+                    head: None,
+                    code: None,
+                    why: String::new(),
+                };
+                self.doc_mut(item, *a)?.save = Some(save);
+                self.features
+                    .get_mut(item)
+                    .ok_or(Reject::NotAFeature)?
+                    .docs
+                    .saves_issued = *request;
+            }
+            WorkRecord::DocSaved {
+                item,
+                request,
+                pr,
+                head,
+            } => {
+                if !pr_url(pr) || !commit_id(head) {
+                    return Err(Reject::BadSpec);
+                }
+                // A save ends even on a feature closed meanwhile: the pull request is there.
+                let doc = self.pending_save(item, *request)?;
+                let save = doc.save.as_mut().ok_or(Reject::UnknownEntry)?;
+                save.state = SaveState::Saved;
+                save.ended = Some(offset);
+                save.pr = Some(pr.clone());
+                save.head = Some(head.clone());
+                doc.pr = Some(DocPr {
+                    request: *request,
+                    by: save.by.clone(),
+                    pr: pr.clone(),
+                    head: head.clone(),
+                    at: offset,
+                });
+            }
+            WorkRecord::DocSaveFailed {
+                item,
+                request,
+                code,
+                why,
+            } => {
+                if why.len() > MAX_SAVE_WHY {
+                    return Err(Reject::TooLong);
+                }
+                if why.chars().any(|c| c.is_control() && c != '\n') {
+                    return Err(Reject::BadSpec);
+                }
+                let doc = self.pending_save(item, *request)?;
+                let save = doc.save.as_mut().ok_or(Reject::UnknownEntry)?;
+                save.state = SaveState::Failed;
+                save.ended = Some(offset);
+                save.code = Some(*code);
+                save.why = why.clone();
+            }
             WorkRecord::AnalysisRequested { item } => {
                 self.open_feature(item)?;
                 let d = &mut self.features.get_mut(item).ok_or(Reject::NotAFeature)?.docs;
@@ -868,6 +1031,21 @@ impl State {
             _ => return Err(Reject::NotAFeature),
         }
         Ok(())
+    }
+
+    /// The doc whose newest save is `request` and still pending: there is
+    /// at most one end to a save.
+    fn pending_save(&mut self, feature: &ItemId, request: u32) -> Result<&mut Doc, Reject> {
+        let f = self.features.get_mut(feature).ok_or(Reject::NotAFeature)?;
+        f.docs
+            .docs
+            .values_mut()
+            .find(|d| {
+                d.save
+                    .as_ref()
+                    .is_some_and(|s| s.request == request && s.state == SaveState::Pending)
+            })
+            .ok_or(Reject::UnknownEntry)
     }
 
     fn doc_mut(&mut self, feature: &ItemId, a: u32) -> Result<&mut Doc, Reject> {

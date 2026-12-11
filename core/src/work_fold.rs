@@ -50,8 +50,8 @@ pub use decide::{
     DecideCmd, DecideNote, LoginChallengeNote, LoginMap, Verdict, challenge_digest, decide_digest,
 };
 pub use docs::{
-    Derived, DerivedEdge, DerivedRel, Doc, DocFile, DocReadError, DocRel, DocSpace, HandEdge,
-    ItemDoc, Overlap, Rule, UnlinkedRef,
+    Derived, DerivedEdge, DerivedRel, Doc, DocFile, DocPr, DocReadError, DocRel, DocSave, DocSpace,
+    HandEdge, ItemDoc, Overlap, Rule, SaveState, UnlinkedRef,
 };
 pub use feature::{
     DocError, Feature, FeatureClosure, FeatureLight, Light, ProposalState, Ruling, RulingProposal,
@@ -978,7 +978,7 @@ pub enum Reject {
     UnknownInput,
     /// A path has used its claims.
     TooManyTries,
-    /// Two attempts are open already.
+    /// Two attempts are open already, or a doc already has a save in flight.
     TooManyOpen,
     /// The item is closed.
     Closed,
@@ -4601,7 +4601,10 @@ impl State {
             | WorkRecord::DependencyDismissed { .. }
             | WorkRecord::DependencyRestored { .. }
             | WorkRecord::AnalysisRequested { .. }
-            | WorkRecord::DocRead { .. } => self.docs_step(offset, rec)?,
+            | WorkRecord::DocRead { .. }
+            | WorkRecord::DocSaveRequested { .. }
+            | WorkRecord::DocSaved { .. }
+            | WorkRecord::DocSaveFailed { .. } => self.docs_step(offset, rec)?,
             WorkRecord::LoginChallenge { .. }
             | WorkRecord::LoginMapped { .. }
             | WorkRecord::LoginUnmapped { .. }

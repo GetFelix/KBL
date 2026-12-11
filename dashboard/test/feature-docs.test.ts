@@ -12,6 +12,10 @@ import {
   parseDocs,
   pathProblem,
   repoProblem,
+  savePlan,
+  saveRequest,
+  saveState,
+  takeSaveResult,
   titleProblem,
   type DocRow,
 } from '../src/feature-docs.ts';
@@ -81,4 +85,53 @@ test('the artifacts tab is in the address and nothing else is', () => {
   assert.equal(decodeGraph('?tab=artifacts').tab, 'artifacts');
   assert.equal(encodeGraph('?feature=ft-1', { tab: 'artifacts', mode: 'graph' }, 'ft-1'), 'feature=ft-1&tab=artifacts');
   assert.equal(encodeGraph('?tab=artifacts', { tab: 'artifacts', mode: 'graph' }, null), '');
+});
+
+const READ = '7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3';
+const HEAD = '9d8c7b6a5f4e3d2c1b0a99887766554433221100';
+const PR = 'https://github.com/o/r/pull/7';
+const read = { commit: READ, digest: 'b-x', bytes: 3, found: { ops: 0, defs: 0, refs: 0, sections: 0, covers: [] } };
+
+test('a doc carries its last save and pull request, and only an https link is kept', () => {
+  const p = parseDocs(body([
+    doc(1, 'spec', 'a.md', { read, save: { request: 2, by: 'tri', mode: 'update_pr', base: HEAD, state: 'saved', pr: PR, head: HEAD }, pr: { request: 2, by: 'tri', pr: PR, head: HEAD } }),
+    doc(2, 'spec', 'b.md', { save: { request: 1, by: 'tri', mode: 'new_pr', base: READ, state: 'failed', code: 'conflict', why: 'moved' }, pr: { request: 1, by: 'tri', pr: 'javascript:alert(1)', head: HEAD } }),
+  ], { role: 'triager', link: false, wire: true, save: true, save_off: null }))!;
+  assert.equal(p.viewer.save, true);
+  assert.equal(p.viewer.saveOff, '');
+  assert.equal(p.docs[0]!.pr?.pr, PR);
+  assert.equal(p.docs[0]!.save?.state, 'saved');
+  assert.equal(p.docs[1]!.pr, null);
+  assert.match(saveState(p.docs[1]!), /failed: The file or its pull request moved/);
+  assert.match(saveState(p.docs[0]!), /Saved by tri/);
+  assert.equal(saveState(doc(3, 'spec', 'c.md') as unknown as DocRow), '');
+});
+
+test('a save updates the person own pull request at its head, and otherwise opens a new one on the read commit', () => {
+  const row = (extra: Record<string, unknown>) => parseDocs(body([doc(1, 'api', 'api/o.yaml', extra)]))!.docs[0]!;
+  assert.deepEqual(savePlan(row({ read }), 'tri'), { mode: 'new_pr', base: READ });
+  assert.equal(savePlan(row({}), 'tri'), null);
+  const mine = { request: 1, by: 'tri', pr: PR, head: HEAD };
+  assert.deepEqual(savePlan(row({ read, pr: mine }), 'tri'), { mode: 'update_pr', base: HEAD });
+  // Someone else's pull request is theirs: a new one from the read commit.
+  assert.deepEqual(savePlan(row({ read, pr: mine }), 'ann'), { mode: 'new_pr', base: READ });
+  // After a conflict on the update, the next save starts a new pull request.
+  const conflicted = { request: 2, by: 'tri', mode: 'update_pr', base: HEAD, state: 'failed', code: 'conflict' };
+  assert.deepEqual(savePlan(row({ read, pr: mine, save: conflicted }), 'tri'), { mode: 'new_pr', base: READ });
+  const req = saveRequest('ft-1', row({ read }), 'tri', '# x', '/?feature=ft-1&tab=artifacts');
+  assert.deepEqual(req, { path: '/v1/work/features/docs/save', body: { feature: 'ft-1', doc: 1, base: READ, text: '# x', mode: 'new_pr', return: '/?feature=ft-1&tab=artifacts' } });
+  assert.equal(saveRequest('ft-1', row({}), 'tri', '# x', '/'), null);
+});
+
+test('the result GitHub sends back is read once and dropped from the address', () => {
+  assert.deepEqual(takeSaveResult('?feature=f'), { message: null, failed: false, search: '?feature=f' });
+  const ok = takeSaveResult('?feature=f&saved=3');
+  assert.equal(ok.search, '?feature=f');
+  assert.equal(ok.failed, false);
+  assert.match(ok.message!, /Saved as a pull request/);
+  const bad = takeSaveResult('?save_error=conflict');
+  assert.equal(bad.search, '');
+  assert.equal(bad.failed, true);
+  assert.match(bad.message!, /draft stays/);
+  assert.match(takeSaveResult('?save_error=made_up').message!, /did not take the save/);
 });

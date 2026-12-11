@@ -1488,6 +1488,15 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
             }
             Ok(())
         }
+        WorkRecord::DocSaveRequested { base, digest, .. } => {
+            bounded("base", base, kbl_core::work::MAX_COMMIT)?;
+            bounded("digest", digest, kbl_core::work::MAX_UPSTREAM_NAME)
+        }
+        WorkRecord::DocSaved { pr, head, .. } => {
+            bounded("pr", pr, kbl_core::work::MAX_SAVE_PR)?;
+            bounded("head", head, kbl_core::work::MAX_COMMIT)
+        }
+        WorkRecord::DocSaveFailed { why, .. } => bounded("why", why, kbl_core::work::MAX_SAVE_WHY),
         WorkRecord::SpecFetched { commit, digest, .. } => {
             bounded("commit", commit, kbl_core::work::MAX_COMMIT)?;
             bounded("digest", digest, kbl_core::work::MAX_UPSTREAM_NAME)

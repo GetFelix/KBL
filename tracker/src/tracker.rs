@@ -42,6 +42,7 @@ pub(crate) use ingest::FeatureWant;
 pub(crate) mod logins;
 pub(crate) mod reads;
 mod request_keys;
+pub(crate) mod saves;
 pub(crate) mod selection;
 mod snapshots;
 mod texts;

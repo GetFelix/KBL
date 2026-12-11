@@ -69,9 +69,9 @@ Decided in this design, because the issues left them open:
 flowchart LR
   P[Person in the dashboard] -->|edit, validate, preview| E[Editor]
   E -->|save: text by hash, no log text| T[Tracker]
-  T -->|doc_save_requested| L[(work.events)]
-  I[Ingest] -->|reads request, writes PR as the person| G[Source repo]
-  G -->|merge to default branch| I
+  T -->|doc_save_requested, doc_saved| L[(work.events)]
+  T -->|commit and PR as the person| G[Source repo]
+  G -->|merge to default branch| I[Ingest]
   I -->|doc_read: bounded summary| L
   L -->|fold: rels, derived edges| V[Graph, flows, call graph, light]
   A[Analysis agent] -->|proposals, flow PRs| L
@@ -79,7 +79,7 @@ flowchart LR
 ```
 
 The repo stays the source of truth. The log holds links, summaries, proposals and the fact that a save happened, never
-a doc's text. The save text travels through a short-lived cache entry that ingest deletes (see
+a doc's text. The save text waits in the tracker's memory for one save and is never stored (see
 [Saving as a pull request](#saving-as-a-pull-request)).
 
 ## Records
@@ -115,8 +115,8 @@ Optional fields default to today's behaviour: `ruling_proposed` and a person's p
 | `code_index_read` | `repo`, `commit`, `digest`, `symbols`, `edges` (counts), or `error` | Ingest only |
 | `item_code_linked`, `item_code_unlinked` | `item`, `repo`, `symbol` (at most 256 bytes). At most 50 per item, 1000 per feature | Triager or above, or an accepted proposal |
 | `code_analysis_read` | `feature`, `index` (a digest), `links_version`, `edges` and `overlaps` (item pairs, at most 100 each), `slice` (a digest) | Ingest only |
-| `doc_save_requested` | `request`, `a`, `base` (the commit the editor opened), `digest` of the text, `mode`: `new_pr` or `update_pr`. The person is the record's `by` | Triager or above, with a repo grant |
-| `doc_saved`, `doc_save_failed` | `request`, and `pr` (a URL, at most 512 bytes) with `head`, or `why` (at most 1 KiB) and `code`: `conflict`, `no_access`, `no_grant`, `expired`, `refused` | Ingest only |
+| `doc_save_requested` | `request`, `a`, `base` (the commit the editor opened), `digest` of the text, `mode`: `new_pr` or `update_pr`. The person is the record's `by` | The tracker, as the person, once GitHub gave the person's token: triager or above |
+| `doc_saved`, `doc_save_failed` | `request`, and `pr` (a URL, at most 512 bytes) with `head`, or `why` (at most 1 KiB) and `code`: `conflict`, `no_access`, `no_grant`, `expired`, `refused` | The tracker only, as it ends the save |
 
 `summary` in a `doc_read` is the only content that reaches the log, and it is capped, so one doc cannot flood the
 fold:
@@ -147,11 +147,11 @@ nothing. Each sits at `/v1/work/features/docs/...` and the same path under a tea
 | `POST .../edges/dismiss`, `.../edges/restore` | `dependency_dismissed`, `dependency_restored` | Triager or above |
 | `POST .../analysis/request` | `analysis_requested` | Owner, decider, triager |
 | `POST .../analysis/accept`, `.../analysis/reject` | `analysis_accepted`, `analysis_rejected` | Triager or above |
-| `POST .../docs/save` `{doc, base, text, mode}` | Stores the text, then `doc_save_requested` | Triager or above, with the repo grant |
+| `POST .../docs/save` `{doc, base, text, mode}` | None yet: keeps the text in memory and answers GitHub's authorize URL. `doc_save_requested` is written by the callback | Triager or above |
 | `POST .../docs/get` `{feature}` | None. Docs, rels (by hand and derived), item links, edges with reasons, proposals | Any person of the team |
 
 `/v1/work/records` stays an org admin's for every doc kind except `doc_read`: the fold cannot tell an owner or decider from another person, so people use these routes. `doc_read` is the tracker's actor only, so a person's generic record is refused by the fold as well.
-| `POST /v1/ingest/records` | `doc_read`, `code_index_read`, `code_analysis_read`, `doc_saved`, `doc_save_failed` | Ingest token, these five kinds only |
+| `POST /v1/ingest/records` | `doc_read`, `code_index_read`, `code_analysis_read` | Ingest token, these three kinds only. `doc_saved` and `doc_save_failed` are the tracker's own, written as it ends a save |
 
 Agent tools in `kbl-mcp`: `work_propose_link` (`{what, ...fields, reason, docs}`, writes `analysis_proposed` as the
 agent) and `work_docs` (read only: the feature's docs with their summaries, the item links and the code index digest,
@@ -287,8 +287,8 @@ request", "Discard draft", "Link doc", "Show problems".
 newer default-branch or pull-request head through the live log, it three-way merges `base`, the buffer and the new head
 in wasm. No conflict merges quietly and says so ("Merged 2 upstream changes"). A conflict opens a two-column view of
 the hunks (yours, theirs, result) where each hunk takes yours, theirs or a hand edit, and nothing saves until none is
-open. Nothing is overwritten silently, including when the new head arrives while a save is in flight: ingest commits
-only with the head it was told, and a `409` makes the dashboard run the merge again.
+open. Nothing is overwritten silently, including when the new head arrives while a save is in flight: the tracker
+commits only on the head it was told, and a moved head is a conflict.
 
 **Drafts.** An unsaved buffer is kept in the tab's `sessionStorage`, keyed by person, doc and `base`. It goes when the
 tab closes. Leaving with unsaved changes asks first, and the guard is a confirm dialog like the other destructive
@@ -357,18 +357,17 @@ sequenceDiagram
   participant D as Dashboard
   participant T as Tracker
   participant L as work.events
-  participant I as Ingest
-  participant G as Source repo
-  D->>G: person authorizes the App (user flow)
-  G-->>T: code, exchanged for a user token
+  participant G as GitHub
   D->>T: POST docs/save (text, base, mode)
-  T->>T: store text under save/request, seal the token to the worker group
-  T->>L: doc_save_requested (digest, no text)
-  I->>L: reads the request
-  I->>G: commit on the KBL branch, open or update the PR, as the person
-  I->>T: delete save/request
-  I->>L: doc_saved (PR url, head) or doc_save_failed
-  L-->>D: live record shows the PR
+  T->>T: check, keep the text in memory (10 min), draw state, PKCE verifier and a binding cookie
+  T-->>D: GitHub's authorize URL
+  D->>G: person authorizes the App (user flow)
+  G-->>T: callback with code and state, in the same browser
+  T->>G: exchange the code for the person's user token
+  T->>L: doc_save_requested as the person (digest, no text)
+  T->>G: commit on the KBL branch, open or update the PR, as the person
+  T->>L: doc_saved (PR url, head) or doc_save_failed
+  T-->>D: back to the dashboard with the save's number or a code; text and token dropped
 ```
 
 - **As the person.** The save uses the source's GitHub App in its user flow, as the person-proof design already does
@@ -378,25 +377,26 @@ sequenceDiagram
 - **One branch per doc.** The branch is `kbl/<feature>/<doc-slug>`. The first save opens a pull request from it
   against the default branch (`mode: new_pr`). Later saves add a commit to the open one (`update_pr`). A save with no
   open pull request and an existing branch that has moved is a conflict, and the dashboard merges again.
-- **The text takes a side road.** The text is at most 256 KiB UTF-8, the same bound as a spec copy. The tracker stores
-  it under `save/<request>` in the team cache (not the content-addressed store), writes the record with its `digest`,
-  and ingest deletes the entry after it writes the commit. An entry left behind expires after a day. The text is never
-  on the log.
-- **The user token.** The tracker exchanges the authorization code with the App's client secret, as for person proof,
-  and seals the token to the active keys of the source's worker group, then drops it. It never goes on the log or in the
-  cache in the clear. Ingest opens it, uses it once, and forgets it. A token is good for ten minutes in the request
-  and dies with the request.
-- **What ingest writes.** A commit to the branch with the saved bytes, a pull request title `Update <path>` and a body
-  that names the feature and the person and says it was edited in KBL. The body holds no doc text. Ingest commits only
-  against the head the request named. A `422` or a moved head is `doc_save_failed` with `conflict`.
+- **The text waits in memory.** The text is at most 256 KiB UTF-8, the same bound as a spec copy. The tracker keeps
+  it in its own memory while the person is at GitHub, for at most ten minutes, and writes the record with its
+  `digest`. It is never in the cache, the content-addressed store or the log, and it goes when the save ends.
+- **The user token.** The tracker exchanges the authorization code with the App's client secret and the PKCE verifier,
+  and makes the commit and the pull request itself, as the person, with their user token. The token is never stored,
+  not even sealed: it lives in the tracker's memory for that one request and is dropped when it ends. A tracker that
+  restarts mid-save loses it, and the save fails as `expired`.
+- **What the tracker writes.** A commit to the branch with the saved bytes, a pull request title `Update <path>` and a
+  body that names the feature and the person and says it was edited in KBL. The body holds no doc text. The tracker
+  commits only on the base the request named, and moves the branch with an unforced update. A `422` or a moved head is
+  `doc_save_failed` with `conflict`.
 - **Limits.** One save per doc per person per 10 seconds, 30 an hour per person, and 5 open KBL branches per person per
   feature.
 - **Merging is not done by KBL.** A person reviews and merges the pull request in the source like any other change.
   Once merged, ingest reads the doc at the new default-branch commit and the derived links follow.
 
 The App's Contents permission has to rise from read to write for this, and so does Pull requests. That also raises the
-reach of the installation token ingest uses, so ingest asks for installation tokens with `permissions` narrowed to the
-read set, as GitHub lets it do per token. Only the person's user token carries write.
+reach of the installation token ingest uses, so ingest asks for installation tokens with `permissions` narrowed to
+what it uses (Contents read), as GitHub lets it do per token. Only the person's user token, held by the tracker for one
+save, carries Contents write.
 
 ## Modeler views
 
@@ -506,7 +506,7 @@ Nothing new. The records go on `work.events`, and the tracker stays the only wri
 | Part | Felix |
 |---|---|
 | The records above | `work.events`. The fold keeps docs, rels, derived edges, proposals and links in the tracker's memory and rebuilds them on start |
-| Doc text, saves | Never on the log. A save is a temporary cache entry `save/<request>`, deleted by ingest |
+| Doc text, saves | Never on the log or in the cache. A save's text waits in the tracker's memory for at most ten minutes |
 | Spec copies, call-graph files and slices | The team cache by content hash, like feature spaces' spec copy. Written once, never changed |
 | The page's read model | A cache key `docs/<feature>`, a projection written with `cache_put_if`, rebuilt from the fold |
 | Analysis items | The same ready streams and one consumer group as every item |
@@ -519,9 +519,9 @@ Nothing new. The records go on `work.events`, and the tracker stays the only wri
   the fold since the summary is gone, and the page says so. A person unlinks or relinks the doc.
 - **Two people edit one doc.** Each has their own draft. The second save sees a moved head and merges against it, or
   takes the conflict view.
-- **A save is lost.** The tracker wrote `doc_save_requested` and then stopped. Ingest reads the request from the log,
-  not from a call, so the save completes after the restart or, with no live token (it expires in ten minutes), fails as
-  `expired`. The person saves again. The draft is still in the tab.
+- **A save is lost.** The tracker wrote `doc_save_requested` and then stopped. The text and the token were only in its
+  memory, so the save cannot complete: the next read of the feature, or the next save of the doc, writes
+  `doc_save_failed` with `expired`. The person saves again. The draft is still in the tab.
 - **A pull request is closed unmerged.** The branch stays, and the next save opens a new pull request from it.
 - **A cycle through derived edges.** The edge is skipped and shown, the light turns red, and a person dismisses or fixes
   the link. Work is never wedged, because a skipped edge holds nothing.
@@ -539,9 +539,9 @@ without one. The analysis is here first.
 
 | Route or record | What an attacker controls | What they could steer | Check |
 |---|---|---|---|
-| `POST .../docs/save` | `text`, `base`, `doc`, branch name inputs | Write to a repo the person cannot reach, overwrite someone's work, push text that looks like it came from a reviewer | The token is the person's own, so GitHub enforces their access. The branch is derived from ids, not typed. Ingest commits only against the named head. The tracker refuses a person below triager or without a repo grant. Rate limits and the 256 KiB bound apply. The commit and PR name the person |
-| The user token in the save request | A stolen request or cache entry | Use a person's GitHub write access | It is sealed to the worker group's pinned keys, lives ten minutes and is used once. The tracker sees it while it exchanges the code, which the threat model states. It is never logged or cached in the clear |
-| The App's raised Contents and Pull requests permission | A leaked ingest installation token | Push to any repo of the installation | Ingest asks for installation tokens narrowed to the read permissions. Write exists only in a person's user token |
+| `POST .../docs/save` | `text`, `base`, `doc`, branch name inputs | Write to a repo the person cannot reach, overwrite someone's work, push text that looks like it came from a reviewer | The token is the person's own, so GitHub enforces their access. The branch is derived from ids, not typed. The tracker commits only on the named base and moves a branch only unforced. The tracker refuses a person below triager, and checks the role again when GitHub sends the browser back. Rate limits and the 256 KiB bound apply. The commit and PR name the person |
+| The user token in the save | A forged callback, a replayed code or state, a tracker's memory | Use a person's GitHub write access, or make a victim's token commit an attacker's text | The callback needs the state of a save waiting in memory and the binding cookie of the browser that started it, and takes the save once. The code is exchanged with the client secret and the PKCE verifier. The token is never stored, sealed or logged: it lives in the tracker's memory for the one request. Anyone who can read the tracker's memory can use a token for that request, which the threat model states |
+| The App's raised Contents and Pull requests permission | A leaked ingest installation token | Push to any repo of the installation | Ingest asks for installation tokens narrowed to the permissions it uses, Contents read among them. Contents write exists only in a person's user token |
 | `doc_linked` and its `path` | Repo, path, kind | Read or write a file outside the intended repo, path traversal, a symlink to a secret | Plain segments only. The repo must be one the team's source rules name. Ingest refuses a symlink or a non-regular file as `not_text` |
 | `doc_read` | Nothing directly: it comes from file content | Plant a summary that lies about a file | Ingest alone writes it, from the file at a default-branch commit, with the commit and digest. A person can recompute it with the same function. A doc read from a pull-request head is never accepted |
 | Derived edges | Anyone who can merge to the default branch | Hold work back by writing refs into a model or an API file | Needs merge rights on the default branch. Capped at 20 per item, explained on the page, dismissable by a person, never applied when they would make a cycle. The light turns red when one is skipped, so a poisoned file shows |
@@ -596,7 +596,8 @@ either.
    token for a moment. If GitHub's PKCE support for the App's user flow allows a browser-side exchange, the browser can
    seal the token itself. *Recommendation:* build with the tracker exchange and the threat-model line above, and switch
    to PKCE in the browser if the App supports it when step 5 starts.
-   Decided: take the recommendation.
+   Decided: take the recommendation. Then decided at step 5: the tracker exchanges the code (with PKCE) and commits
+   itself, as the person, and never stores the token, so there is nothing to seal and no worker sees it.
 2. **One App or two.** (Decided: one App, as recommended. The option of a second App stays documented.) Raising Contents to write on the same App changes what a leaked App key could do, even though
    ingest narrows its installation tokens. *Recommendation:* one App for 0.5.0, with a documented option for an org to
    register a second, separate "KBL editor" App that only the user flow uses, named per source.
@@ -648,9 +649,9 @@ assume feature spaces (v0.4.0) is released. Step 1 needs no new format.
    rules, read-only with a reason, and the accessibility checks in the browser check. Depends on: 3. L. Proves: the
    editor runs under the real CSP with no violation, one undo history, Esc is not a trap, and untrusted Markdown
    renders as text and safe links only.
-5. **Save as a pull request.** The App's user flow, sealed token, `docs/save`, the cache entry and its deletion,
-   ingest's commit and pull request as the person, `doc_saved` and `doc_save_failed`, the three-way merge and the
-   conflict view, rate limits, and the permission change with the narrowed installation tokens. Depends on: 4. L.
+5. **Save as a pull request.** The App's user flow, `docs/save` with the text in the tracker's memory, the tracker's
+   commit and pull request as the person with a token it never stores, `doc_saved` and `doc_save_failed`, the
+   three-way merge and the conflict view, rate limits, and the permission change with the narrowed installation tokens. Depends on: 4. L.
    Proves: the save is the person's, a moved head becomes a conflict view and never an overwrite, no text is on the
    log, and a lost request fails as `expired` and not as a stuck save.
 6. **Model forms.** The JSON Schema validator and the span-preserving edits, the model form, the preview and its
@@ -700,3 +701,37 @@ Where step 4 differs from the text above, the code is the source:
   two readings of the design).
 - Read only for anyone who is not a triager or above, and for a closed feature, with the reason shown.
 
+
+### What step 5 built
+
+Where step 5 differs from the text above, the code is the source:
+
+- The tracker, not ingest, exchanges the code and makes the commit and the pull request, as the person, with their user
+  token. The token is never stored, not even sealed to the worker group, and no cache entry holds the text: both live
+  in the tracker's memory for the one save. The save route answers GitHub's authorize URL and writes nothing;
+  `doc_save_requested` is written when GitHub sends the browser back, so a save the person cancels at GitHub leaves no
+  record. A save lost to a restart is ended as `expired` by the next read of the feature or the next save of the doc.
+- Saving is off unless the tracker is started with a save file (`KBL_SAVE_FILE`: the App's client id, its client
+  secret file, the tracker's public URL and the dashboard's). The page says so on a disabled Save.
+- The callback is `GET /v1/docs/save/callback`, one route for every team. A binding cookie (HttpOnly, `SameSite=Lax`,
+  scoped to that path) ties it to the browser that started the save, so another site cannot finish a save with a
+  victim's GitHub session. The person's role is checked again there.
+- The branch is `kbl/<feature>/<doc number>-<path slug>`, so two docs whose paths slug alike do not share one. The
+  commit is made with the Git Data API on the base commit, and the branch is created at it, or moved to it unforced.
+- Whether the person can push to the repo is known only at GitHub, so Save is not disabled for it in advance: a repo
+  they cannot write ends as `no_grant` and the page says why.
+- Only a triager or above saves, not the owner or a decider below triager. Linking is a decider's; editing a file's
+  text is triage, as wiring is.
+- `update_pr` adds a commit only to the person's own pull request, at the head the log holds for it. Someone else's
+  pull request, or one whose last save failed with `conflict`, gets a new pull request on the commit ingest read. A
+  merged pull request whose branch was deleted costs one `conflict` and the next save opens a new one.
+- No three-way merge and no conflict view. A moved head is `doc_save_failed` with `conflict`, the draft stays in the
+  tab, and the page says to reload and save again. The merge comes with a later step.
+- The editor still cannot open the repo's text: there is no read of a file's text, so the person starts from a draft or
+  a file they pick, as in step 4. An empty text is refused in the page, because it would empty the file.
+- No cap of 5 open branches per person per feature: one branch per doc, one save of a doc at a time (the fold refuses a
+  second pending save), at most 4 saves waiting at GitHub per person and 256 in all.
+- Ingest's installation tokens are narrowed to what ingest uses, not to read only, because ingest writes issues, pull
+  requests and Actions re-runs: Contents, Checks, Commit statuses, Administration, Members and Metadata read; Issues,
+  Pull requests and Actions write; each no higher than the installation grants. A grant GitHub will not report is not
+  narrowed, and ingest says so in its log.

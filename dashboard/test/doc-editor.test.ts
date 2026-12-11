@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { clearDrafts, decodeFile, draftKey, EDIT_MAX_BYTES, editorControls, findProblems, keepDraft, lineOf, loadDraft, nextProblem, offsetOfLine, type DraftStore } from '../src/doc-editor.ts';
+import { authorizeUrl, clearDrafts, decodeFile, draftKey, EDIT_MAX_BYTES, editorControls, findProblems, holdDraft, keepDraft, lineOf, loadDraft, nextProblem, offsetOfLine, saveControl, saveRefusal, type DraftStore } from '../src/doc-editor.ts';
+import type { DocRow } from '../src/feature-docs.ts';
 import { parseDocs } from '../src/feature-docs.ts';
 
 const mem = (): DraftStore & { m: Map<string, string> } => {
@@ -19,11 +20,50 @@ test('only a triager or above edits, and a refusal says why', () => {
   assert.equal(closed.edit.enabled, false);
 });
 
-test('a triager edits, and save stays off with its reason until the save step exists', () => {
-  const c = editorControls({ signedIn: true, checking: false, page: page({ role: 'triager', link: false, wire: true }) });
-  assert.equal(c.edit.enabled, true);
-  assert.equal(c.save.enabled, false);
-  assert.match(c.save.reason, /not available yet/);
+test('a triager edits, and save follows what the tracker says of saving', () => {
+  const off = editorControls({ signedIn: true, checking: false, page: page({ role: 'triager', link: false, wire: true }) });
+  assert.equal(off.edit.enabled, true);
+  assert.equal(off.save.enabled, false);
+  assert.match(off.save.reason, /not set up on this tracker/);
+  const github = editorControls({ signedIn: true, checking: false, page: page({ role: 'triager', link: false, wire: true, save: false, save_off: 'not_github' }) });
+  assert.match(github.save.reason, /GitHub repo/);
+  const on = editorControls({ signedIn: true, checking: false, page: page({ role: 'triager', link: false, wire: true, save: true }) });
+  assert.equal(on.save.enabled, true);
+});
+
+const READ = '7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3';
+const HEAD = '9d8c7b6a5f4e3d2c1b0a99887766554433221100';
+const docRow = (extra: Partial<DocRow> = {}): DocRow => ({
+  a: 1, kind: 'spec', repo: 'o/r', path: 'docs/spec.md', title: 'Spec', by: 'ann', error: null, failing: false, save: null, pr: null,
+  read: { commit: READ, digest: 'b-x', bytes: 3, found: { ops: 0, defs: 0, refs: 0, sections: 0, covers: [] } },
+  ...extra,
+});
+
+test('save acts on a text with a base, one save at a time, never an empty text', () => {
+  const ctx = { signedIn: true, checking: false, page: page({ role: 'triager', link: false, wire: true, save: true }) };
+  assert.equal(saveControl(ctx, docRow(), 'tri', '# Spec\n').enabled, true);
+  assert.match(saveControl(ctx, docRow(), 'tri', '  \n').reason, /empty/);
+  assert.match(saveControl(ctx, docRow({ read: null }), 'tri', 'x').reason, /no commit to base/);
+  const pending = docRow({ save: { request: 1, by: 'tri', mode: 'new_pr', base: READ, state: 'pending' } });
+  assert.match(saveControl(ctx, pending, 'tri', 'x').reason, /under way/);
+  assert.match(saveControl(ctx, docRow(), 'tri', 'x'.repeat(EDIT_MAX_BYTES + 1)).reason, /256 KiB/);
+  // A doc never read can still be saved to the person's own pull request.
+  const own = docRow({ read: null, pr: { request: 1, by: 'tri', pr: 'https://github.com/o/r/pull/7', head: HEAD } });
+  assert.equal(saveControl(ctx, own, 'tri', 'x').enabled, true);
+  const viewer = { signedIn: true, checking: false, page: page({ role: 'viewer', link: false, wire: false, save: false, save_off: 'triager_required' }) };
+  assert.match(saveControl(viewer, docRow(), 'viw', 'x').reason, /triager/);
+});
+
+test('the draft is held before GitHub, and only an http or https approval address is opened', () => {
+  const store = mem();
+  assert.equal(holdDraft(store, 'k', 'same as the file'), true);
+  assert.equal(store.m.get('k'), 'same as the file');
+  assert.equal(holdDraft(store, 'k', 'x'.repeat(EDIT_MAX_BYTES + 1)), false);
+  assert.equal(store.m.get('k'), 'same as the file');
+  assert.equal(authorizeUrl({ authorize_url: 'https://github.com/login/oauth/authorize?state=s' }), 'https://github.com/login/oauth/authorize?state=s');
+  for (const bad of [null, {}, { authorize_url: 'javascript:alert(1)' }, { authorize_url: 'not a url' }, { authorize_url: 7 }]) assert.equal(authorizeUrl(bad), null);
+  assert.match(saveRefusal('rate_limited'), /Wait a little/);
+  assert.equal(saveRefusal('something_new'), '');
 });
 
 test('problems: hidden characters, size and bad JSON, each with a line', () => {

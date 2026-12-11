@@ -294,6 +294,10 @@ pub const MAX_EDGE_WHY: usize = 200;
 pub const MAX_DISMISSALS: usize = 200;
 /// Most derived edges the fold applies to one item.
 pub const MAX_DERIVED_PER_ITEM: usize = 20;
+/// Longest pull request URL a saved doc records, in bytes.
+pub const MAX_SAVE_PR: usize = 512;
+/// Longest reason a failed save records, in bytes.
+pub const MAX_SAVE_WHY: usize = 1024;
 
 /// The highest record format this build reads and writes.
 pub const FORMAT: u32 = FORMAT_V31;
@@ -846,6 +850,43 @@ pub enum RelKind {
     Returns,
     References,
     Covers,
+}
+
+/// How a save writes a doc: a new branch and pull request at `base`, or one
+/// more commit on the doc's branch, whose head must be `base`. Format 31.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveMode {
+    NewPr,
+    UpdatePr,
+}
+
+/// Why a save failed. Format 31.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveCode {
+    /// The branch exists already, or its head is not the one the save named.
+    Conflict,
+    /// The person's token may not read or write the repo.
+    NoAccess,
+    /// The App is not installed on the repo, or the person did not authorize it.
+    NoGrant,
+    /// The save was not finished before the tracker that held it stopped.
+    Expired,
+    /// GitHub refused the save for another reason.
+    Refused,
+}
+
+impl SaveCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SaveCode::Conflict => "conflict",
+            SaveCode::NoAccess => "no_access",
+            SaveCode::NoGrant => "no_grant",
+            SaveCode::Expired => "expired",
+            SaveCode::Refused => "refused",
+        }
+    }
 }
 
 /// What triage could not settle by itself.
@@ -1931,6 +1972,36 @@ pub enum WorkRecord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<crate::doc_read::ReadCode>,
     },
+    /// A person saves doc `a` of feature `item` as save `request`, numbered
+    /// from one per feature and never reused: text with sha-256 `digest` (an
+    /// artifact id) committed against `base`, a 40-hex commit. The text is
+    /// never on the log. Written by the tracker as the person, once they have
+    /// authorized the save. Format 31.
+    DocSaveRequested {
+        item: ItemId,
+        request: u32,
+        a: u32,
+        base: String,
+        digest: String,
+        mode: SaveMode,
+    },
+    /// The tracker made save `request`: a commit `head` on pull request `pr`.
+    /// Written only by the tracker. Format 31.
+    DocSaved {
+        item: ItemId,
+        request: u32,
+        pr: String,
+        head: String,
+    },
+    /// Save `request` failed with `code`, and `why` says how. Written only by
+    /// the tracker. Format 31.
+    DocSaveFailed {
+        item: ItemId,
+        request: u32,
+        code: SaveCode,
+        #[serde(default)]
+        why: String,
+    },
     /// An operation the tracker refused and logged. Only the tracker writes it.
     Refused {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2053,6 +2124,9 @@ impl WorkRecord {
             WorkRecord::DependencyRestored { .. } => "dependency_restored",
             WorkRecord::AnalysisRequested { .. } => "analysis_requested",
             WorkRecord::DocRead { .. } => "doc_read",
+            WorkRecord::DocSaveRequested { .. } => "doc_save_requested",
+            WorkRecord::DocSaved { .. } => "doc_saved",
+            WorkRecord::DocSaveFailed { .. } => "doc_save_failed",
             WorkRecord::Unknown => "unknown",
         }
     }
@@ -2149,7 +2223,10 @@ impl WorkRecord {
             | WorkRecord::DependencyDismissed { item, .. }
             | WorkRecord::DependencyRestored { item, .. }
             | WorkRecord::AnalysisRequested { item }
-            | WorkRecord::DocRead { item, .. } => Some(item),
+            | WorkRecord::DocRead { item, .. }
+            | WorkRecord::DocSaveRequested { item, .. }
+            | WorkRecord::DocSaved { item, .. }
+            | WorkRecord::DocSaveFailed { item, .. } => Some(item),
             WorkRecord::RulesSet { root, .. } | WorkRecord::Refused { item: root, .. } => {
                 root.as_ref()
             }
@@ -2290,6 +2367,9 @@ impl WorkRecord {
             | WorkRecord::DependencyRestored { .. }
             | WorkRecord::AnalysisRequested { .. }
             | WorkRecord::DocRead { .. }
+            | WorkRecord::DocSaveRequested { .. }
+            | WorkRecord::DocSaved { .. }
+            | WorkRecord::DocSaveFailed { .. }
             | WorkRecord::RulingProposed {
                 section: Some(_), ..
             } => FORMAT_V31,

@@ -1205,3 +1205,176 @@ fn a_replay_of_reads_gives_the_same_state_however_it_is_cut() {
     assert_eq!(docs(&back), docs(&whole));
     assert!(docs(&back).docs[&1].read.is_some());
 }
+
+const BASE: &str = "1111111111111111111111111111111111111111";
+const PR: &str = "https://github.com/GetFelix/felix/pull/9";
+
+fn save_of(request: u32, a: u32, mode: crate::work::SaveMode, base: &str) -> WorkRecord {
+    WorkRecord::DocSaveRequested {
+        item: id("f1"),
+        request,
+        a,
+        base: base.into(),
+        digest: crate::artifact::ArtifactId::of(b"text").to_string(),
+        mode,
+    }
+}
+
+fn saved(request: u32, head: &str) -> WorkRecord {
+    WorkRecord::DocSaved {
+        item: id("f1"),
+        request,
+        pr: PR.into(),
+        head: head.into(),
+    }
+}
+
+fn save_failed(request: u32, code: crate::work::SaveCode) -> WorkRecord {
+    WorkRecord::DocSaveFailed {
+        item: id("f1"),
+        request,
+        code,
+        why: "the branch kbl/f1/orders exists".into(),
+    }
+}
+
+#[test]
+fn a_person_asks_to_save_and_only_the_tracker_ends_the_save() {
+    use crate::work::{SaveCode, SaveMode};
+    let mut l = same_doc();
+    let by_agent = l.agent("bot", save_of(1, 1, SaveMode::NewPr, BASE));
+    let by_tracker = l.tracker(save_of(1, 1, SaveMode::NewPr, BASE));
+    let asked = l.person(save_of(1, 1, SaveMode::NewPr, BASE));
+    // A person, an org admin through the records route, or an agent cannot end it.
+    let ended_by_person = l.person(saved(1, HEAD));
+    let ended_by_agent = l.agent("bot", save_failed(1, SaveCode::Refused));
+    let pending = fold(&l.0);
+    let save = docs(&pending).docs[&1].save.clone().unwrap();
+    assert_eq!(
+        (save.request, save.state, save.at, save.by.as_str()),
+        (1, SaveState::Pending, asked, "gabriel")
+    );
+    let done = l.tracker(saved(1, HEAD));
+    // At most one end.
+    let again = l.tracker(save_failed(1, SaveCode::Expired));
+    assert_eq!(
+        rejections(&l),
+        [
+            (by_agent, Reject::ActorNotAllowed),
+            (by_tracker, Reject::ActorNotAllowed),
+            (ended_by_person, Reject::ActorNotAllowed),
+            (ended_by_agent, Reject::ActorNotAllowed),
+            (again, Reject::UnknownEntry),
+        ]
+    );
+    let s = fold(&l.0);
+    let d = &docs(&s).docs[&1];
+    let save = d.save.as_ref().unwrap();
+    assert_eq!(save.state, SaveState::Saved);
+    assert_eq!((save.ended, save.pr.as_deref()), (Some(done), Some(PR)));
+    let pr = d.pr.as_ref().unwrap();
+    assert_eq!((pr.head.as_str(), pr.by.as_str()), (HEAD, "gabriel"));
+    assert_eq!(docs(&s).saves_issued, 1);
+}
+
+#[test]
+fn a_save_names_a_linked_doc_in_order_and_one_save_of_a_doc_runs_at_a_time() {
+    use crate::work::{SaveCode, SaveMode};
+    let mut l = same_doc();
+    let unknown = l.person(save_of(1, 9, SaveMode::NewPr, BASE));
+    let skipped = l.person(save_of(2, 1, SaveMode::NewPr, BASE));
+    let branch = l.person(save_of(1, 1, SaveMode::NewPr, "refs/heads/main"));
+    let mut no_digest = save_of(1, 1, SaveMode::NewPr, BASE);
+    if let WorkRecord::DocSaveRequested { digest, .. } = &mut no_digest {
+        *digest = "sha256 of the text".into();
+    }
+    let no_digest = l.person(no_digest);
+    // An update needs a pull request the doc was saved to.
+    let no_pr = l.person(save_of(1, 1, SaveMode::UpdatePr, BASE));
+    l.person(save_of(1, 1, SaveMode::NewPr, BASE));
+    let busy = l.person(save_of(2, 1, SaveMode::NewPr, BASE));
+    // An end names a pending request, an https URL and a commit id.
+    let unknown_end = l.tracker(saved(7, HEAD));
+    let mut http = saved(1, HEAD);
+    if let WorkRecord::DocSaved { pr, .. } = &mut http {
+        *pr = "http://github.com/x/pull/1".into();
+    }
+    let http = l.tracker(http);
+    let moved = l.tracker(saved(1, "main"));
+    let mut long = save_failed(1, SaveCode::Refused);
+    if let WorkRecord::DocSaveFailed { why, .. } = &mut long {
+        *why = "x".repeat(crate::work::MAX_SAVE_WHY + 1);
+    }
+    let long = l.tracker(long);
+    l.tracker(save_failed(1, SaveCode::Conflict));
+    // Ended, the doc takes the next save, numbered on.
+    l.person(save_of(2, 1, SaveMode::NewPr, BASE));
+    assert_eq!(
+        rejections(&l),
+        [
+            (unknown, Reject::UnknownDoc),
+            (skipped, Reject::BadNumber),
+            (branch, Reject::BadSpec),
+            (no_digest, Reject::BadSpec),
+            (no_pr, Reject::UnknownEntry),
+            (busy, Reject::TooManyOpen),
+            (unknown_end, Reject::UnknownEntry),
+            (http, Reject::BadSpec),
+            (moved, Reject::BadSpec),
+            (long, Reject::TooLong),
+        ]
+    );
+    let s = fold(&l.0);
+    let save = docs(&s).docs[&1].save.as_ref().unwrap();
+    assert_eq!((save.request, save.state), (2, SaveState::Pending));
+    assert!(docs(&s).docs[&1].pr.is_none());
+}
+
+#[test]
+fn an_update_follows_a_saved_pull_request_and_a_failure_keeps_it() {
+    use crate::work::{SaveCode, SaveMode};
+    let mut l = same_doc();
+    l.person(save_of(1, 1, SaveMode::NewPr, BASE));
+    l.tracker(saved(1, HEAD));
+    l.person(save_of(2, 1, SaveMode::UpdatePr, HEAD));
+    l.tracker(save_failed(2, SaveCode::Conflict));
+    l.person(save_of(3, 1, SaveMode::UpdatePr, HEAD));
+    assert!(rejections(&l).is_empty(), "{:?}", rejections(&l));
+    let s = fold(&l.0);
+    let d = &docs(&s).docs[&1];
+    // The failed update leaves the pull request and its head as they were.
+    assert_eq!(d.pr.as_ref().map(|p| p.request), Some(1));
+    assert_eq!(d.save.as_ref().map(|s| s.mode), Some(SaveMode::UpdatePr));
+    // Text never reaches the state: only the digest does.
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(!json.contains("\"text\""));
+}
+
+#[test]
+fn a_closed_feature_refuses_a_save_and_still_takes_its_end() {
+    use crate::work::SaveMode;
+    let mut l = same_doc();
+    l.person(save_of(1, 1, SaveMode::NewPr, BASE));
+    l.person(WorkRecord::FeatureClosed {
+        item: id("f1"),
+        reason: "done".into(),
+    });
+    let refused = l.person(save_of(2, 1, SaveMode::NewPr, BASE));
+    l.tracker(saved(1, HEAD));
+    assert_eq!(rejections(&l), [(refused, Reject::FeatureClosed)]);
+    let s = fold(&l.0);
+    assert_eq!(
+        docs(&s).docs[&1].save.as_ref().map(|s| s.state),
+        Some(SaveState::Saved)
+    );
+}
+
+#[test]
+fn save_records_need_format_31() {
+    use crate::work::SaveMode;
+    let mut l = Log::default();
+    l.person(WorkRecord::FormatRaised { to: FORMAT_V30 });
+    l.person(feature());
+    let early = l.person(save_of(1, 1, SaveMode::NewPr, BASE));
+    assert_eq!(rejections(&l), [(early, Reject::Format)]);
+}

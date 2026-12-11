@@ -29,7 +29,7 @@ fn not_configured() -> Response {
 }
 
 /// No answer of these routes is kept by a cache or a proxy.
-fn no_store(mut res: Response) -> Response {
+pub(super) fn no_store(mut res: Response) -> Response {
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     res
@@ -246,7 +246,7 @@ pub(super) async fn agent_token<B: Broker>(
     }
 }
 
-fn found(location: &str) -> Response {
+pub(super) fn found(location: &str) -> Response {
     let mut res = StatusCode::FOUND.into_response();
     if let Ok(v) = HeaderValue::from_str(location) {
         res.headers_mut().insert(header::LOCATION, v);
@@ -287,18 +287,25 @@ fn refresh_cookie(s: &SignIn, value: &str) -> String {
     )
 }
 
-fn cookie(name: &str, value: &str, path: &str, max_age: u64, same: &str, secure: bool) -> String {
+pub(super) fn cookie(
+    name: &str,
+    value: &str,
+    path: &str,
+    max_age: u64,
+    same: &str,
+    secure: bool,
+) -> String {
     let secure = if secure { "; Secure" } else { "" };
     format!("{name}={value}; Path={path}; Max-Age={max_age}; HttpOnly; SameSite={same}{secure}")
 }
 
-fn add_cookie(res: &mut Response, cookie: &str) {
+pub(super) fn add_cookie(res: &mut Response, cookie: &str) {
     if let Ok(v) = HeaderValue::from_str(cookie) {
         res.headers_mut().append(header::SET_COOKIE, v);
     }
 }
 
-fn read_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(super) fn read_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
