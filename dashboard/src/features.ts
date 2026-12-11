@@ -77,6 +77,8 @@ export interface Proposal {
   by: string;
   at: number;
   source?: ProposalSource | null;
+  /** The heading slug of the spec section it is about, which places it in the editor's margin. */
+  section?: string | null;
   state: 'open' | 'rejected' | { accepted: { ruling: number } };
   decided_at?: number | null;
   source_change?: { state: 'edited' | 'removed'; digest?: string } | null;
@@ -131,6 +133,8 @@ export interface FeaturePage {
   repo: string | null;
   upstream: string | null;
   spec: { repo: string; path: string; at: number } | null;
+  /** The newest good read of the spec file by ingest: its commit and the decisions its `kbl` markers name. */
+  spec_read?: { commit: string; covers: number[] } | null;
   published: SpecCommit[];
   thread: ThreadEntry[];
   rulings: Ruling[];
@@ -536,8 +540,10 @@ export function supersedeRequest(feature: string, a: { supersedes: number; title
   return { path: `${PATH}/rulings/supersede`, body };
 }
 
-export function proposeRequest(feature: string, a: { title: string; text: string }): Request {
-  return { path: `${PATH}/rulings/propose`, body: { feature, title: a.title.trim(), text: a.text.trim() } };
+export function proposeRequest(feature: string, a: { title: string; text: string; section?: string }): Request {
+  const body: Record<string, unknown> = { feature, title: a.title.trim(), text: a.text.trim() };
+  if (a.section?.trim()) body.section = a.section.trim();
+  return { path: `${PATH}/rulings/propose`, body };
 }
 
 export function acceptRequest(feature: string, a: { proposal: number; version: number; text?: string; affects?: string[] }): Request {
@@ -551,10 +557,12 @@ export function rejectRequest(feature: string, proposal: number, reason: string)
   return { path: `${PATH}/proposals/reject`, body: { feature, proposal, reason: reason.trim() } };
 }
 
-export function publishRequest(feature: string, input: string, covers: number[]): Request | string {
+export function publishRequest(feature: string, input: string, covers: number[], resplit = false): Request | string {
   const commit = commitFrom(input);
   if (!commit) return 'Enter a 40-character commit id, or a link to a commit.';
-  return { path: `${PATH}/spec/publish`, body: { feature, commit, covers: [...covers].sort((a, b) => a - b) } };
+  const body: Record<string, unknown> = { feature, commit, covers: [...covers].sort((a, b) => a - b) };
+  if (resplit) body.resplit = true;
+  return { path: `${PATH}/spec/publish`, body };
 }
 
 export function threadRequest(feature: string, a: { kind: 'comment' | 'question'; text: string; replyTo?: number | null }): Request {
@@ -598,6 +606,12 @@ const WHY: Readonly<Record<string, string>> = {
   outside_feature: 'That item is not under this feature.',
   unknown_doc: 'That artifact is no longer linked.',
   feature_item: 'The feature itself cannot be linked. Pick one of its items.',
+  unknown_commit: 'That commit is not one this feature published.',
+  no_copy: 'Ingest has not stored a copy of that commit yet.',
+  not_a_feature: 'That is not a feature.',
+  missing_field: 'Something the tracker needs is missing.',
+  over_budget: 'The feature’s budget cannot pay for it.',
+  format: 'The log is at an older format. A person raises it first.',
 };
 
 /** What a person reads for a refused or failed write: the plain sentence for a known `why`, then the tracker's own words. */

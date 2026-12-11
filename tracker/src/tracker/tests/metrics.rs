@@ -134,6 +134,7 @@ async fn feature_writes_upstream_relays_and_lights_are_counted_without_naming_an
     let propose = || FeatureAct::Propose {
         title: "Windows".into(),
         text: "One per stream.".into(),
+        section: None,
     };
     act(Role::Reviewer, propose()).await.unwrap();
     let reject = FeatureAct::Reject {

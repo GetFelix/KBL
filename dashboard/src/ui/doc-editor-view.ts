@@ -23,6 +23,7 @@ import {
   keepDraft,
   lineOf,
   loadDraft,
+  MARKDOWN_KINDS,
   nextProblem,
   offsetOfLine,
   openedAt,
@@ -33,17 +34,19 @@ import {
   type EditorContext,
   type Problem,
 } from '../doc-editor.ts';
-import { refusalText } from '../features.ts';
+import { refusalText, type Proposal } from '../features.ts';
+import { coverEdit, isSpecFile, margin as marginOf, readOutline, sectionAt, type SpecCore } from '../spec-marks.ts';
 import { docControls, kindFor, saveRequest, saveState, type DocKind, type DocRow } from '../feature-docs.ts';
 import type { Send } from './feature-dialogs.ts';
 import { editorCommandFor, type CommandId } from '../keys.ts';
 import { editText, linkedPaths, mergeProblems, modelProblems, readForm, readGraph, refChoices, type Edit, type ModelCore } from '../model-form.ts';
 import { apiEditText, apiProblems, linkKind, readApiForm, readApiPreview, schemaChoices, type ApiCore, type ApiEdit } from '../api-form.ts';
-import init, { api_edit, api_form, api_preview, api_problems, model_edit, model_form, model_graph, model_problems } from '../wasm/kbl_wasm.js';
+import init, { api_edit, api_form, api_preview, api_problems, model_edit, model_form, model_graph, model_problems, spec_cover, spec_diff, spec_outline } from '../wasm/kbl_wasm.js';
 import { modal } from './dialog.ts';
 import { apiFormView } from './api-form-view.ts';
 import { linkButton, renderApiPreview } from './api-preview.ts';
 import { modelFormView } from './model-form-view.ts';
+import { specMargin } from './spec-margin.ts';
 import { renderModelPreview } from './model-preview.ts';
 import { renderMarkdown } from './markdown-view.ts';
 import { h } from './dom.ts';
@@ -63,10 +66,15 @@ export interface EditorHandlers {
   linkFile(path: string, kind: DocKind): Promise<boolean>;
   /** Opens another linked artifact in the editor, after the leave guard. */
   openDoc(a: number): void;
+  /** The feature page's own Accept and Reject for an open proposal in the margin. */
+  accept(p: Proposal, opener: HTMLElement): void;
+  reject(p: Proposal, opener: HTMLElement): void;
 }
 
 /** Whether a kind is read by the core's forms, so the editor needs the wasm for its form, problems and preview. */
 const structured = (kind: DocKind | undefined): boolean => kind === 'model' || kind === 'api';
+/** Whether a kind has the decisions margin, which reads the text's markers through the core. */
+const marked = (kind: DocKind | undefined): boolean => !!kind && MARKDOWN_KINDS.has(kind);
 
 let ids = 0;
 
@@ -107,6 +115,13 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     redo: () => history('redo'),
     say: (t) => on.say(t),
   });
+  const margin = specMargin({
+    goTo: (line) => goTo(line),
+    cover: (slug, num) => cover(slug, num),
+    accept: (p, b) => on.accept(p, b),
+    reject: (p, b) => on.reject(p, b),
+    say: (t) => on.say(t),
+  });
   const apiForm = apiFormView({
     apply: (e, focus) => applyEdit(e, focus),
     undo: () => history('undo'),
@@ -119,8 +134,9 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     opened, source, reason,
     h('div', { class: 'editor-bar', role: 'group', 'aria-label': 'Editor modes and actions' }, textMode, formMode, previewMode, openFile, h('label', { class: 'editor-tab', for: tabId }, tabIndent, ' Tab indents'), fileInput),
     fileErr,
-    textLabel,
-    text, modelForm.el, apiForm.el, preview,
+    h('div', { class: 'editor-main' },
+      h('div', { class: 'editor-pane' }, textLabel, text, modelForm.el, apiForm.el, preview),
+      margin.el),
     hint,
     problemsBox,
     h('div', { class: 'editor-actions' }, save, discard),
@@ -135,7 +151,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   let original = '';
   let mode: EditorMode = 'text';
   // The core's form functions, loaded on the first model or API opened. The page has usually loaded them already.
-  let core: (ModelCore & ApiCore) | null = null;
+  let core: (ModelCore & ApiCore & SpecCore) | null = null;
   let problems: Problem[] = [];
   let announced = -1;
   let timer = 0;
@@ -218,6 +234,50 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     preview.replaceChildren(renderMarkdown(text.value));
   }
 
+  /** What the margin was last painted from, so a sync that changes nothing leaves it alone. */
+  let marginKey = '';
+  let marginText: string | null = null;
+
+  /** The decisions margin of a Markdown text, from the core's walk of the text and the fold's feature page. */
+  function paintMargin(force = false): void {
+    margin.el.hidden = !marked(doc?.kind);
+    if (!doc || margin.el.hidden) return;
+    if (!core) return void (margin.el.hidden = true);
+    const key = JSON.stringify([ctx.feature?.rulings, ctx.feature?.proposals, ctx.feature?.spec, ctx.decide?.viewer, ctx.decide?.signedIn, ctx.decide?.checking, controls().edit]);
+    if (!force && key === marginKey && text.value === marginText) return;
+    marginKey = key;
+    marginText = text.value;
+    const o = readOutline(core, text.value);
+    const m = marginOf(o, ctx.feature ?? null, ctx.decide ?? { signedIn: ctx.signedIn, checking: ctx.checking, viewer: null }, isSpecFile(ctx.feature ?? null, doc));
+    margin.paint(m, controls().edit, sectionAt(o, lineOf(text.value, text.selectionStart)));
+  }
+
+  /** Names decision `num` under the heading `slug`, typed into the text box so it is one step of its undo history. */
+  function cover(slug: string, num: number): boolean {
+    if (!doc || !core) return false;
+    if (!controls().edit.enabled) return (on.say(controls().edit.reason), false);
+    const r = coverEdit(core, text.value, slug, num);
+    if ('error' in r) return (on.say(r.error), false);
+    // The text box is hidden in Preview mode, and typing needs it focused.
+    if (mode === 'preview') setMode('text');
+    typeInto(r);
+    paintMargin(true);
+    return true;
+  }
+
+  /** Types a replacement into the text box as the person would, so it joins the single undo history. */
+  function typeInto(r: { start: number; end: number; text: string }): void {
+    text.focus({ preventScroll: true });
+    text.setSelectionRange(r.start, r.end);
+    // insertText keeps the single undo history; an empty replacement is a delete. Only into the text box itself.
+    const done = document.activeElement === text && (r.text ? document.execCommand('insertText', false, r.text) : r.start === r.end || document.execCommand('delete'));
+    if (!done) {
+      // A browser without insertText on a textarea: the change still lands, outside the undo history.
+      text.setRangeText(r.text, r.start, r.end, 'end');
+      changed();
+    }
+  }
+
   /** The reason the form is locked, as last painted, so a sync that changes nothing leaves the form alone. */
   let formLock: string | null = null;
 
@@ -248,10 +308,10 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     if (core) return true;
     try {
       await init();
-      core = { model_form, model_problems, model_edit, model_graph, api_form, api_problems, api_edit, api_preview };
+      core = { model_form, model_problems, model_edit, model_graph, api_form, api_problems, api_edit, api_preview, spec_outline, spec_cover, spec_diff };
       return true;
     } catch {
-      on.say('The form could not load. Text mode still works.');
+      on.say(marked(doc?.kind) ? 'The decisions margin could not load. Text mode still works.' : 'The form could not load. Text mode still works.');
       return false;
     }
   }
@@ -295,15 +355,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
       on.say(r.error);
       return paintForm(focus);
     }
-    text.focus({ preventScroll: true });
-    text.setSelectionRange(r.start, r.end);
-    // insertText keeps the single undo history; an empty replacement is a delete.
-    const done = r.text ? document.execCommand('insertText', false, r.text) : r.start === r.end || document.execCommand('delete');
-    if (!done) {
-      // A browser without insertText on a textarea: the change still lands, outside the undo history.
-      text.setRangeText(r.text, r.start, r.end, 'end');
-      changed();
-    }
+    typeInto(r);
     paintForm(focus);
   }
 
@@ -327,10 +379,12 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
 
   function changed(): void {
     remember();
+    margin.typed();
     window.clearTimeout(timer);
     timer = window.setTimeout(() => {
       paintProblems(true);
       paintSave();
+      paintMargin();
       if (mode === 'preview') paintPreview();
     }, 300);
   }
@@ -395,6 +449,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     const modes = doc && hasForm(doc.kind) ? 'text, form and preview' : 'text and preview';
     hint.textContent = `Esc leaves the text box. ${tabIndent.checked ? 'Tab inserts two spaces; Esc then Tab moves on.' : 'Tab moves on; tick “Tab indents” to indent with it.'} Undo and redo work as in any text box${doc && hasPreview(doc.kind) ? `. ${chord('docMode')} switches between ${modes}.` : '.'}`;
     if (mode === 'form' && formLock !== (c.edit.enabled ? '' : c.edit.reason)) paintForm();
+    paintMargin();
   }
 
   function run(id: CommandId): boolean {
@@ -449,6 +504,10 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   });
 
   text.addEventListener('input', changed);
+  // Leaving the text box for the margin: its section picker follows the caret.
+  text.addEventListener('blur', () => {
+    if (core && marked(doc?.kind)) margin.caret(sectionAt(readOutline(core, text.value), lineOf(text.value, text.selectionStart)));
+  });
   tabIndent.addEventListener('change', paintControls);
   textMode.addEventListener('click', () => setMode('text'));
   formMode.addEventListener('click', () => setMode('form'));
@@ -475,6 +534,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     dropDraft(store, key);
     discard.hidden = true;
     paintProblems(true);
+    paintMargin();
     if (mode === 'preview') paintPreview();
     if (mode === 'form') return paintForm('');
     text.focus();
@@ -511,6 +571,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
       source.textContent = 'Draft discarded.';
       on.say('Draft discarded.');
       paintProblems(false);
+      paintMargin();
       if (mode === 'preview') paintPreview();
       if (mode === 'form') return paintForm('');
       text.focus();
@@ -554,11 +615,13 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     setMode('text');
     discard.hidden = !dirty();
     announced = -1;
+    marginKey = '';
+    marginText = null;
     paintControls();
     paintProblems(false);
     text.focus();
-    // The model and API checks come from the core; the list is painted again once it is here.
-    if (structured(d.kind) && !core) void loadCore().then((ok) => ok && isOpen && doc === d && paintProblems(false));
+    // The model and API checks and the decisions margin come from the core; they are painted again once it is here.
+    if ((structured(d.kind) || marked(d.kind)) && !core) void loadCore().then((ok) => ok && isOpen && doc === d && (paintProblems(false), paintMargin()));
   }
 
   /** Called when the page's answer changes, so a role change shows at once. */

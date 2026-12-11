@@ -265,6 +265,10 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
             "/v1/work/features/spec/publish",
             post(features::publish::<B>),
         )
+        .route(
+            "/v1/work/features/spec/copy",
+            post(features::spec_copy::<B>),
+        )
         .route("/v1/work/features/thread", post(features::thread::<B>))
         .route(
             "/v1/work/features/thread/resolve",
@@ -2060,6 +2064,8 @@ struct RulingProposeBody {
     item: ItemId,
     title: String,
     text: String,
+    /// The heading slug of the spec section the proposal is about.
+    section: Option<String>,
 }
 
 /// An agent proposes a ruling on the feature above the item it holds. It
@@ -2072,7 +2078,8 @@ async fn ruling_propose<B: Broker>(
         Ok(a) => reply(
             call.keyed(
                 rk,
-                call.tracker().agent_propose(&a, &b.item, b.title, b.text),
+                call.tracker()
+                    .agent_propose(&a, &b.item, b.title, b.text, b.section),
             )
             .await,
         ),

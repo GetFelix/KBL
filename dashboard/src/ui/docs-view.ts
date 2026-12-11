@@ -33,7 +33,7 @@ import {
   type DocsPage,
   type RelKind,
 } from '../feature-docs.ts';
-import { refusalText } from '../features.ts';
+import { refusalText, type ControlContext, type FeaturePage, type Proposal } from '../features.ts';
 import type { Request } from '../writes.ts';
 import type { ViewState } from '../state.ts';
 import type { Send } from './feature-dialogs.ts';
@@ -45,6 +45,9 @@ export interface DocsHandlers {
   send: Send;
   say(text: string): void;
   signIn(): void;
+  /** The feature page's own Accept and Reject, for a proposal in the editor's margin. */
+  accept(p: Proposal, opener: HTMLElement): void;
+  reject(p: Proposal, opener: HTMLElement): void;
 }
 
 let ids = 0;
@@ -84,11 +87,13 @@ export function docsView(on: DocsHandlers) {
       // The guard asks first when the open text has changes; the draft stays in the tab either way.
       editor.confirmLeave(() => {
         editor.close();
-        editor.open(d, person, feature, { signedIn, checking, page });
+        editor.open(d, person, feature, context());
         draw();
         editor.focus();
       });
     },
+    accept: (p, b) => on.accept(p, b),
+    reject: (p, b) => on.reject(p, b),
   }, mac, window.sessionStorage);
   const saved = takeSaved();
   const savedNote = h('p', { class: saved.failed ? 'field-error docs-saved' : 'small docs-saved', role: saved.failed ? 'alert' : 'status', hidden: !saved.message }, saved.message ?? '');
@@ -102,6 +107,10 @@ export function docsView(on: DocsHandlers) {
   let problem = '';
   let readId = 0;
   let person = '';
+  /** The fold's page of the feature and what the tracker says the viewer may do on it, for the editor's margin. */
+  let featurePage: FeaturePage | null = null;
+  let decide: ControlContext | undefined;
+  const context = () => ({ signedIn, checking, page, feature: featurePage, decide });
 
   /** Back to the list: the artifact that was open has the keyboard, so Back lands where the person came from. */
   function leaveEditor(): void {
@@ -227,7 +236,7 @@ export function docsView(on: DocsHandlers) {
     un.addEventListener('click', () => (c.enabled ? void write(unlinkRequest(feature, d.a), err, un, 'Artifact unlinked.') : on.say(c.reason)));
     const edit = h('button', { type: 'button', class: 'button small', 'data-focus': `open:${d.a}`, 'aria-label': `Open ${d.path} in the editor` }, 'Open');
     edit.addEventListener('click', () => {
-      editor.open(d, person, feature, { signedIn, checking, page });
+      editor.open(d, person, feature, context());
       draw();
       editor.focus();
     });
@@ -318,7 +327,7 @@ export function docsView(on: DocsHandlers) {
     intro.hidden = body.hidden = editor.isOpen();
     if (editor.isOpen()) {
       status.textContent = '';
-      return editor.sync({ signedIn, checking, page });
+      return editor.sync(context());
     }
     if (!signedIn) {
       status.textContent = '';
@@ -376,7 +385,7 @@ export function docsView(on: DocsHandlers) {
   }
 
   /** Called on every render: shows the tab, and reads when the feature or the sign-in changed. */
-  function render(s: ViewState): void {
+  function render(s: ViewState, viewer?: ControlContext): void {
     const open = s.view === 'features' && !!s.feature && s.graph.tab === 'artifacts';
     el.hidden = !open;
     // Out of the tab the editor is not open: the palette, F8 and Link must not reach it. The draft stays in the tab.
@@ -384,6 +393,13 @@ export function docsView(on: DocsHandlers) {
     const who = s.tracker.kind === 'signed-in' ? s.tracker.person : '';
     const f = s.feature!;
     person = who;
+    // A new record or a new answer from the tracker repaints the margin: a proposal placed, a decision committed.
+    const nextPage = s.featurePage ?? null;
+    if (nextPage !== featurePage || JSON.stringify(viewer) !== JSON.stringify(decide)) {
+      featurePage = nextPage;
+      decide = viewer;
+      if (f === feature && editor.isOpen()) editor.sync(context());
+    }
     if (f === feature && !!who === signedIn && (page || problem || checking)) return;
     // The guard ran before this (main.ts), so a change here only closes the editor. The draft stays in the tab.
     editor.close();

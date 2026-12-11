@@ -315,6 +315,55 @@ async fn a_spec_copy_must_be_one_ingest_stored_and_names_a_published_commit() {
 }
 
 #[tokio::test]
+async fn the_page_reads_a_stored_copy_of_a_published_commit_and_nothing_else() {
+    let fake = Fake::default();
+    let (t, f) = featured(&fake).await;
+    let act = |act: FeatureAct| t.feature_act(key("ana"), Role::OrgAdmin, None, &f, act);
+    act(FeatureAct::LinkSpec {
+        repo: "o/r".into(),
+        path: "docs/spec.md".into(),
+    })
+    .await
+    .unwrap();
+    act(FeatureAct::Publish {
+        commit: COMMIT.into(),
+        covers: vec![],
+        resplit: false,
+    })
+    .await
+    .unwrap();
+    // Published, not yet copied.
+    assert_eq!(refusal(t.feature_spec_copy(&f, COMMIT).await), "no_copy");
+    let stored = t
+        .ingest_spec_put("# Spec\n<!-- kbl: D1 -->\n")
+        .await
+        .unwrap();
+    let digest = stored["digest"].as_str().unwrap().to_owned();
+    let rec = WorkRecord::SpecFetched {
+        item: f.clone(),
+        commit: COMMIT.into(),
+        digest: digest.clone(),
+    };
+    t.ingest_record(key("ingest-gh"), rec).await.unwrap();
+    let got = t.feature_spec_copy(&f, COMMIT).await.unwrap();
+    assert_eq!(got["text"], "# Spec\n<!-- kbl: D1 -->\n");
+    assert_eq!(got["digest"], json!(digest));
+    // A commit the feature never published, and a feature that is not one.
+    let other = "8d2f0b5c3e4a516273849506b7c8d9e0f1a2b3c4";
+    assert_eq!(
+        refusal(t.feature_spec_copy(&f, other).await),
+        "unknown_commit"
+    );
+    assert_eq!(
+        refusal(
+            t.feature_spec_copy(&ItemId::new("nope").unwrap(), COMMIT)
+                .await
+        ),
+        "not_a_feature"
+    );
+}
+
+#[tokio::test]
 async fn a_spec_copy_over_the_cap_is_not_stored() {
     let fake = Fake::default();
     let (t, _) = featured(&fake).await;
@@ -798,6 +847,7 @@ async fn a_restart_on_a_log_with_features_proposals_rulings_and_upstream_records
     ana(FeatureAct::Propose {
         title: "No windows".into(),
         text: "Drop windows.".into(),
+        section: None,
     })
     .await
     .unwrap();

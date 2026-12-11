@@ -110,6 +110,31 @@ pub(super) async fn get<B: Broker>(
     )
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SpecCopyBody {
+    feature: ItemId,
+    commit: String,
+}
+
+/// The copy ingest stored of the spec at one of the feature's published
+/// commits, for the page's diff. Any person of the team reads it, as the page
+/// that names the commit; it writes nothing.
+pub(super) async fn spec_copy<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Json(b): Json<SpecCopyBody>,
+) -> Response {
+    if let Err(res) = role_of(&call, &headers) {
+        return *res;
+    }
+    reply(
+        call.tracker()
+            .feature_spec_copy(&b.feature, &b.commit)
+            .await,
+    )
+}
+
 /// How many feature ids `mine` answers with at most.
 const MINE_CAP: usize = 200;
 
@@ -345,6 +370,8 @@ pub(super) struct ProposeBody {
     feature: ItemId,
     title: String,
     text: String,
+    /// The heading slug of the spec section the proposal is about.
+    section: Option<String>,
 }
 
 pub(super) async fn propose<B: Broker>(
@@ -355,6 +382,7 @@ pub(super) async fn propose<B: Broker>(
     let propose = FeatureAct::Propose {
         title: b.title,
         text: b.text,
+        section: b.section,
     };
     act(&call, &headers, rk, b.feature, propose).await
 }
