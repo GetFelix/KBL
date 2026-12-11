@@ -134,6 +134,7 @@ test('references to another file are written relative to this one, and only link
   assert.equal(unlinked.length, 1);
   assert.equal(unlinked[0].line, 12);
   assert.match(unlinked[0].message, /not a linked artifact/);
+  assert.equal(unlinked[0].link, 'shared/money.json', 'the problem names the repo path the page offers to link');
 });
 
 test('a broken JSON file is reported once, not by both checks', () => {
@@ -159,9 +160,10 @@ test('names the form refuses before asking the core', () => {
   assert.equal(nameProblem('id2', ['id']), '');
 });
 
-test('the mode key goes through text, form and preview for a model, and text and preview for a spec', () => {
+test('the mode key goes through text, form and preview for a model or an API, and text and preview for a spec', () => {
   assert.deepEqual([nextMode('text', 'model'), nextMode('form', 'model'), nextMode('preview', 'model')], ['form', 'preview', 'text']);
   assert.deepEqual([nextMode('text', 'spec'), nextMode('preview', 'spec')], ['preview', 'text']);
-  assert.equal(nextMode('text', 'api'), 'text');
+  assert.deepEqual([nextMode('text', 'api'), nextMode('form', 'api'), nextMode('preview', 'api')], ['form', 'preview', 'text']);
+  assert.equal(nextMode('text', 'flow'), 'text');
   assert.match(COMMANDS.find((c) => c.id === 'docMode')!.label, /form/);
 });

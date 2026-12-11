@@ -1,6 +1,6 @@
 // The artifact editor (docs/design/spec-editor.md#the-editor): one text buffer in a native textarea, so undo, redo, input
 // methods and selection are the browser's own and there is a single history. Text and Preview modes, a Form mode for
-// models, a problems list, the keys from the registry, a draft kept in this tab, and a guard before leaving with changes.
+// models and APIs, a problems list that offers to link a file the text names, the keys from the registry, a draft kept in this tab, and a guard before leaving with changes.
 // A form change is applied to the textarea as typed text (execCommand insertText), so it joins that single history.
 // The text leaves the tab only when the person saves: it goes to the tracker, the browser goes to GitHub to approve the
 // save, and the draft stays in the tab for when it comes back.
@@ -34,12 +34,15 @@ import {
   type Problem,
 } from '../doc-editor.ts';
 import { refusalText } from '../features.ts';
-import { saveRequest, saveState, type DocRow } from '../feature-docs.ts';
+import { docControls, kindFor, saveRequest, saveState, type DocKind, type DocRow } from '../feature-docs.ts';
 import type { Send } from './feature-dialogs.ts';
 import { editorCommandFor, type CommandId } from '../keys.ts';
 import { editText, linkedPaths, mergeProblems, modelProblems, readForm, readGraph, refChoices, type Edit, type ModelCore } from '../model-form.ts';
-import init, { model_edit, model_form, model_graph, model_problems } from '../wasm/kbl_wasm.js';
+import { apiEditText, apiProblems, linkKind, readApiForm, readApiPreview, schemaChoices, type ApiCore, type ApiEdit } from '../api-form.ts';
+import init, { api_edit, api_form, api_preview, api_problems, model_edit, model_form, model_graph, model_problems } from '../wasm/kbl_wasm.js';
 import { modal } from './dialog.ts';
+import { apiFormView } from './api-form-view.ts';
+import { linkButton, renderApiPreview } from './api-preview.ts';
 import { modelFormView } from './model-form-view.ts';
 import { renderModelPreview } from './model-preview.ts';
 import { renderMarkdown } from './markdown-view.ts';
@@ -56,7 +59,14 @@ export interface EditorHandlers {
   go(url: string): void;
   /** The page's own address, for GitHub to send the browser back to. */
   here(): string;
+  /** Links a repo file the text names to the feature, in the artifact's repo. Resolves to whether it was linked. */
+  linkFile(path: string, kind: DocKind): Promise<boolean>;
+  /** Opens another linked artifact in the editor, after the leave guard. */
+  openDoc(a: number): void;
 }
+
+/** Whether a kind is read by the core's forms, so the editor needs the wasm for its form, problems and preview. */
+const structured = (kind: DocKind | undefined): boolean => kind === 'model' || kind === 'api';
 
 let ids = 0;
 
@@ -97,6 +107,12 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     redo: () => history('redo'),
     say: (t) => on.say(t),
   });
+  const apiForm = apiFormView({
+    apply: (e, focus) => applyEdit(e, focus),
+    undo: () => history('undo'),
+    redo: () => history('redo'),
+    say: (t) => on.say(t),
+  });
 
   el.append(
     h('div', { class: 'editor-head' }, title, back),
@@ -104,7 +120,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     h('div', { class: 'editor-bar', role: 'group', 'aria-label': 'Editor modes and actions' }, textMode, formMode, previewMode, openFile, h('label', { class: 'editor-tab', for: tabId }, tabIndent, ' Tab indents'), fileInput),
     fileErr,
     textLabel,
-    text, modelForm.el, preview,
+    text, modelForm.el, apiForm.el, preview,
     hint,
     problemsBox,
     h('div', { class: 'editor-actions' }, save, discard),
@@ -118,8 +134,8 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   let key = '';
   let original = '';
   let mode: EditorMode = 'text';
-  // The core's model functions, loaded on the first model opened. The page has usually loaded them already.
-  let core: ModelCore | null = null;
+  // The core's form functions, loaded on the first model or API opened. The page has usually loaded them already.
+  let core: (ModelCore & ApiCore) | null = null;
   let problems: Problem[] = [];
   let announced = -1;
   let timer = 0;
@@ -148,12 +164,17 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   function paintProblems(speak: boolean): void {
     if (!doc) return;
     problems = findProblems(text.value, doc.kind, doc.path);
-    if (doc.kind === 'model' && core) problems = mergeProblems(problems, modelProblems(core, doc.path, text.value, linkedPaths(doc, ctx.page?.docs ?? [])), MAX_PROBLEMS);
+    const linked = linkedPaths(doc, ctx.page?.docs ?? []);
+    if (doc.kind === 'model' && core) problems = mergeProblems(problems, modelProblems(core, doc.path, text.value, linked), MAX_PROBLEMS);
+    if (doc.kind === 'api' && core) problems = mergeProblems(problems, apiProblems(core, doc.path, text.value, linked), MAX_PROBLEMS);
+    const link = docControls(ctx).link;
     problemsHead.textContent = problemCount(problems.length);
     problemsList.replaceChildren(...problems.map((p, i) => h('li', {},
       p.line > 0
         ? h('button', { type: 'button', class: 'button small ghost', 'data-focus': `problem:${i}`, onclick: () => goTo(p.line) }, `Line ${p.line}: ${p.message}`)
-        : h('span', { class: 'small' }, p.message))));
+        : h('span', { class: 'small' }, p.message),
+      // A file the text names that is not linked: the same link the artifact page makes, with the same checks.
+      p.link ? [' ', linkButton(p.link, link, { link: (path) => void linkIt(path), say: on.say }, 'problem-link')] : null)));
     // A change in the count is said once, politely. Focus stays where the person is typing.
     if (speak && problems.length !== announced) on.say(problemCount(problems.length));
     announced = problems.length;
@@ -169,7 +190,26 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     text.scrollTop = Math.max(0, (line - 3) * lh);
   }
 
+  /** Links a file the text names, then puts the keyboard back in the editor: the button it was on is gone once linked. */
+  async function linkIt(path: string): Promise<void> {
+    if (!doc) return;
+    const ok = await on.linkFile(path, linkKind(path, kindFor));
+    if (!ok || !isOpen) return;
+    const active = document.activeElement;
+    if (!active || active === document.body || !el.contains(active)) (mode === 'preview' ? preview : problemsBox).focus({ preventScroll: true });
+  }
+
   function paintPreview(): void {
+    if (doc?.kind === 'api') {
+      if (!core) return void preview.replaceChildren(h('p', {}, 'Loading the preview.'));
+      const docs = ctx.page?.docs ?? [];
+      preview.replaceChildren(renderApiPreview(readApiPreview(core, doc, text.value, docs), ctx.page, docControls(ctx).link, {
+        open: (a) => on.openDoc(a),
+        link: (path) => void linkIt(path),
+        say: on.say,
+      }));
+      return;
+    }
     if (doc?.kind === 'model') {
       if (!core) return void preview.replaceChildren(h('p', {}, 'Loading the preview.'));
       preview.replaceChildren(renderModelPreview(readForm(core, doc.path, text.value), readGraph(core, doc.path, text.value)));
@@ -181,16 +221,26 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   /** The reason the form is locked, as last painted, so a sync that changes nothing leaves the form alone. */
   let formLock: string | null = null;
 
+  /** The form view for the open artifact's kind. */
+  const formView = () => (doc?.kind === 'api' ? apiForm : modelForm);
+
   function paintForm(focus?: string): void {
     if (!doc || !core) return;
-    const read = readForm(core, doc.path, text.value);
     const c = controls();
     formLock = c.edit.enabled ? '' : c.edit.reason;
     // Painting replaces the controls, so the keyboard goes back to the one it was on.
+    const view = formView();
     const active = document.activeElement;
-    const key = focus ?? (active instanceof HTMLElement && modelForm.el.contains(active) ? (active.dataset.focus ?? '') : undefined);
-    modelForm.paint(read, 'form' in read ? refChoices(doc, read.form, ctx.page?.docs ?? []) : [], formLock);
-    if (key !== undefined) modelForm.focus(key);
+    const key = focus ?? (active instanceof HTMLElement && view.el.contains(active) ? (active.dataset.focus ?? '') : undefined);
+    const docs = ctx.page?.docs ?? [];
+    if (doc.kind === 'api') {
+      const read = readApiForm(core, doc.path, text.value);
+      apiForm.paint(read, 'form' in read ? schemaChoices(doc, read.form, docs) : [], formLock);
+    } else {
+      const read = readForm(core, doc.path, text.value);
+      modelForm.paint(read, 'form' in read ? refChoices(doc, read.form, docs) : [], formLock);
+    }
+    if (key !== undefined) view.focus(key);
   }
 
   /** Loads the core's model functions once. Failing leaves Text mode, which needs nothing. */
@@ -198,7 +248,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     if (core) return true;
     try {
       await init();
-      core = { model_form, model_problems, model_edit, model_graph };
+      core = { model_form, model_problems, model_edit, model_graph, api_form, api_problems, api_edit, api_preview };
       return true;
     } catch {
       on.say('The form could not load. Text mode still works.');
@@ -209,7 +259,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   function setMode(next: EditorMode): void {
     if (next === 'preview' && !(doc && hasPreview(doc.kind))) return void on.say('This kind of artifact has no preview yet.');
     if (next === 'form' && !(doc && hasForm(doc.kind))) return void on.say('This kind of artifact has no form.');
-    if (next !== 'text' && doc?.kind === 'model' && !core) {
+    if (next !== 'text' && structured(doc?.kind) && !core) {
       // The wasm is usually loaded with the page; when it is not, the mode follows once it is.
       void loadCore().then((ok) => {
         if (ok && isOpen) (paintProblems(false), setMode(next));
@@ -225,7 +275,8 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     text.classList.toggle('sr-only', next === 'form');
     text.tabIndex = next === 'form' ? -1 : 0;
     textLabel.classList.toggle('sr-only', next === 'form');
-    modelForm.el.hidden = next !== 'form';
+    modelForm.el.hidden = next !== 'form' || doc?.kind !== 'model';
+    apiForm.el.hidden = next !== 'form' || doc?.kind !== 'api';
     preview.hidden = next !== 'preview';
     if (next === 'preview') paintPreview();
     if (next === 'form') return paintForm('');
@@ -236,10 +287,10 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
    * Applies a form change as typed text, so it is one step of the text box's history, then paints the form again and
    * puts the keyboard back on the control that made it.
    */
-  function applyEdit(e: Edit, focus: string): void {
+  function applyEdit(e: Edit | ApiEdit, focus: string): void {
     if (!doc || !core) return;
     if (!controls().edit.enabled) return on.say(controls().edit.reason);
-    const r = editText(core, doc.path, text.value, e);
+    const r = doc.kind === 'api' ? apiEditText(core, doc.path, text.value, e as ApiEdit) : editText(core, doc.path, text.value, e as Edit);
     if ('error' in r) {
       on.say(r.error);
       return paintForm(focus);
@@ -472,10 +523,15 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     el.hidden = true;
   }
 
+  /** The feature's artifacts as the references read them, so a sync knows when they changed. */
+  let docsKey = '';
+  const keyOfDocs = (docs: readonly DocRow[]) => JSON.stringify(docs.map((x) => [x.a, x.kind, x.repo, x.path]));
+
   /** Opens a doc. A draft kept in this tab for the same person, doc and base comes back. */
   function open(d: DocRow, person: string, f: string, c: EditorContext): void {
     doc = d;
     ctx = c;
+    docsKey = keyOfDocs(c.page?.docs ?? []);
     kept = true;
     who = person;
     feature = f;
@@ -501,8 +557,8 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     paintControls();
     paintProblems(false);
     text.focus();
-    // The model checks come from the core; the list is painted again once it is here.
-    if (d.kind === 'model' && !core) void loadCore().then((ok) => ok && isOpen && doc === d && paintProblems(false));
+    // The model and API checks come from the core; the list is painted again once it is here.
+    if (structured(d.kind) && !core) void loadCore().then((ok) => ok && isOpen && doc === d && paintProblems(false));
   }
 
   /** Called when the page's answer changes, so a role change shows at once. */
@@ -514,8 +570,16 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     const d = c.page.docs.find((x) => x.a === doc?.a);
     // The artifact was unlinked under the editor: the draft stays in the tab, the editor closes.
     if (!d) return (close(), on.say('This artifact was unlinked, so the editor closed. Your draft stays in this tab.'), on.leave());
+    const docsBefore = docsKey;
     doc = d;
     paintControls();
+    // A link or an unlink changes what the text's references resolve to, so the lists that read them are painted again.
+    docsKey = keyOfDocs(c.page.docs);
+    if (docsKey !== docsBefore) {
+      paintProblems(false);
+      if (mode === 'preview') paintPreview();
+      if (mode === 'form') paintForm();
+    }
   }
 
   return {
@@ -532,6 +596,6 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     dirty,
     // Still the last artifact after close(), so Back can put the focus on its row.
     docNumber: () => (doc ? doc.a : null),
-    focus: () => (!isOpen ? undefined : mode === 'form' ? modelForm.focus() : text.focus()),
+    focus: () => (!isOpen ? undefined : mode === 'form' ? formView().focus() : text.focus()),
   };
 }

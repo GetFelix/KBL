@@ -11,10 +11,10 @@ export const EDIT_MAX_BYTES = 256 * 1024;
 export const MAX_PROBLEMS = 50;
 
 export const MARKDOWN_KINDS: ReadonlySet<DocKind> = new Set(['spec', 'design', 'component']);
-/** Markdown kinds preview as a page; a model previews as its fields and references. */
-export const hasPreview = (kind: DocKind): boolean => MARKDOWN_KINDS.has(kind) || kind === 'model';
-/** Only a model has a form: other kinds are edited as text. */
-export const hasForm = (kind: DocKind): boolean => kind === 'model';
+/** Markdown kinds preview as a page; a model previews as its fields and references, an API as its endpoints. */
+export const hasPreview = (kind: DocKind): boolean => MARKDOWN_KINDS.has(kind) || kind === 'model' || kind === 'api';
+/** A model and an API have a form: other kinds are edited as text. */
+export const hasForm = (kind: DocKind): boolean => kind === 'model' || kind === 'api';
 
 export type EditorMode = 'text' | 'form' | 'preview';
 
@@ -76,6 +76,8 @@ export interface Problem {
   /** 1-based; 0 for a problem of the whole file. */
   line: number;
   message: string;
+  /** The repo path of a file the text names that is not linked to the feature, which the page offers to link. */
+  link?: string;
 }
 
 const hex = (c: string) => `U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;

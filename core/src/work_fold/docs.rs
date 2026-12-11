@@ -276,6 +276,42 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
+/// What one doc's summary derives, given every linked doc of the feature by
+/// `(repo, path)`: the rels from doc `a` (in `repo`) to the linked docs its
+/// summary names, and the files it names that no linked doc is. The fold
+/// derives with this, and the editor's preview runs it on the summary of an
+/// unsaved text, so the preview shows what the fold makes once that text is
+/// merged and read.
+pub fn summary_rels(
+    a: u32,
+    repo: &str,
+    summary: &DocSummary,
+    linked: &BTreeMap<(&str, &str), u32>,
+) -> (BTreeSet<DerivedRel>, BTreeSet<String>) {
+    let named = summary
+        .ops
+        .iter()
+        .flat_map(|o| {
+            let acc = o.accepts.iter().map(|r| (r, RelKind::Accepts));
+            acc.chain(o.returns.iter().map(|r| (r, RelKind::Returns)))
+        })
+        .chain(summary.refs.iter().map(|r| (&r.to, RelKind::References)));
+    let (mut rels, mut unlinked) = (BTreeSet::new(), BTreeSet::new());
+    for (target, rel) in named {
+        let path = target.split('#').next().unwrap_or("");
+        match linked.get(&(repo, path)) {
+            Some(&to) if to != a => {
+                rels.insert(DerivedRel { from: a, to, rel });
+            }
+            Some(_) => {}
+            None => {
+                unlinked.insert(path.to_owned());
+            }
+        }
+    }
+    (rels, unlinked)
+}
+
 impl DocSpace {
     pub(super) fn is_empty(&self) -> bool {
         *self == DocSpace::default()
@@ -286,40 +322,24 @@ impl DocSpace {
         self.item_docs.values().map(Vec::len).sum()
     }
 
+    /// Every linked doc by `(repo, path)`, as derivation looks a file up.
+    fn by_path(&self) -> BTreeMap<(&str, &str), u32> {
+        self.docs
+            .iter()
+            .map(|(a, d)| ((d.repo.as_str(), d.path.as_str()), *a))
+            .collect()
+    }
+
     /// The rels the fold derives from the docs' summaries: an `api` doc
     /// accepts or returns the linked doc its operations name, and a `model`
     /// doc references the linked doc its `$ref`s name. A file that no linked
     /// doc is makes none.
     pub fn derived_rels(&self) -> BTreeSet<DerivedRel> {
-        let by_path: BTreeMap<(&str, &str), u32> = self
-            .docs
-            .iter()
-            .map(|(a, d)| ((d.repo.as_str(), d.path.as_str()), *a))
-            .collect();
+        let by_path = self.by_path();
         let mut out = BTreeSet::new();
         for (a, doc) in &self.docs {
             let Some(read) = &doc.read else { continue };
-            let sums = &read.summary;
-            let named = sums
-                .ops
-                .iter()
-                .flat_map(|o| {
-                    let acc = o.accepts.iter().map(|r| (r, RelKind::Accepts));
-                    acc.chain(o.returns.iter().map(|r| (r, RelKind::Returns)))
-                })
-                .chain(sums.refs.iter().map(|r| (&r.to, RelKind::References)));
-            for (target, rel) in named {
-                let path = target.split('#').next().unwrap_or("");
-                if let Some(to) = by_path.get(&(doc.repo.as_str(), path))
-                    && to != a
-                {
-                    out.insert(DerivedRel {
-                        from: *a,
-                        to: *to,
-                        rel,
-                    });
-                }
-            }
+            out.extend(summary_rels(*a, &doc.repo, &read.summary, &by_path).0);
         }
         out
     }
@@ -327,29 +347,16 @@ impl DocSpace {
     /// Files the docs' summaries name that no linked doc is, so the page can
     /// offer to link them. Sorted, and cut at [`MAX_UNLINKED_REFS`].
     pub fn unlinked_refs(&self) -> Vec<UnlinkedRef> {
-        let linked: BTreeSet<(&str, &str)> = self
-            .docs
-            .values()
-            .map(|d| (d.repo.as_str(), d.path.as_str()))
-            .collect();
+        let by_path = self.by_path();
         let mut out = BTreeSet::new();
         for (a, doc) in &self.docs {
             let Some(read) = &doc.read else { continue };
-            let sums = &read.summary;
-            let named = sums
-                .ops
-                .iter()
-                .flat_map(|o| o.accepts.iter().chain(&o.returns))
-                .chain(sums.refs.iter().map(|r| &r.to));
-            for target in named {
-                let path = target.split('#').next().unwrap_or("");
-                if !linked.contains(&(doc.repo.as_str(), path)) {
-                    out.insert(UnlinkedRef {
-                        doc: *a,
-                        path: path.to_owned(),
-                    });
-                }
-            }
+            let (_, unlinked) = summary_rels(*a, &doc.repo, &read.summary, &by_path);
+            out.extend(
+                unlinked
+                    .into_iter()
+                    .map(|path| UnlinkedRef { doc: *a, path }),
+            );
         }
         out.into_iter().take(MAX_UNLINKED_REFS).collect()
     }

@@ -1378,3 +1378,95 @@ fn save_records_need_format_31() {
     let early = l.person(save_of(1, 1, SaveMode::NewPr, BASE));
     assert_eq!(rejections(&l), [(early, Reject::Format)]);
 }
+
+#[test]
+fn the_preview_of_an_unsaved_api_edit_derives_what_the_fold_does_once_it_is_read() {
+    use crate::api_form::{ApiEdit, LinkedDoc, edit, preview};
+    use crate::doc_read::summarize;
+    use crate::model_form::apply;
+
+    const API: &str = "openapi: 3.1.0\ninfo:\n  title: Orders\n  version: '1'\npaths:\n  /orders:\n    get:\n      responses:\n        '200':\n          description: The orders\n          content:\n            application/json:\n              schema:\n                $ref: ../models/order.json\n";
+    let mut l = base();
+    l.person(doc(1, DocKind::Api, "api/orders.yaml"));
+    l.person(doc(2, DocKind::Model, "models/order.json"));
+    l.person(doc(3, DocKind::Model, "models/refund.json"));
+    l.person(links("t1", 3, DocRole::Changes));
+    l.person(links("t2", 1, DocRole::Changes));
+    l.tracker(read(
+        1,
+        summarize(DocKind::Api, "api/orders.yaml", API.as_bytes()).unwrap(),
+    ));
+    // The person adds an operation that takes a refund and returns an unlinked file, and does not save.
+    let mut text = API.to_owned();
+    for e in [
+        ApiEdit::AddOperation {
+            path: "/refunds".into(),
+            method: "post".into(),
+        },
+        ApiEdit::AddBody {
+            at: "/paths/~1refunds/post".into(),
+            media: "application/json".into(),
+        },
+        ApiEdit::Schema {
+            pointer: "/paths/~1refunds/post/requestBody/content/application~1json/schema".into(),
+            reference: Some("../models/refund.json".into()),
+            kind: None,
+        },
+        ApiEdit::AddContent {
+            at: "/paths/~1refunds/post/responses/200".into(),
+            media: "application/json".into(),
+        },
+        ApiEdit::Schema {
+            pointer: "/paths/~1refunds/post/responses/200/content/application~1json/schema".into(),
+            reference: Some("../models/receipt.json".into()),
+            kind: None,
+        },
+    ] {
+        text = apply(&text, &edit("api/orders.yaml", &text, &e).unwrap());
+    }
+    let s = fold(&l.0);
+    let linked: Vec<LinkedDoc> = docs(&s)
+        .docs
+        .iter()
+        .map(|(a, d)| LinkedDoc {
+            a: *a,
+            repo: d.repo.clone(),
+            path: d.path.clone(),
+        })
+        .collect();
+    let shown = preview("api/orders.yaml", &text, 1, "GetFelix/felix", &linked).unwrap();
+    // Before the merge the fold still derives from the published text.
+    assert_eq!(docs(&s).derived_rels().len(), 1);
+    // Merged and read by ingest, the fold derives exactly what the preview showed.
+    l.tracker(read(
+        1,
+        summarize(DocKind::Api, "api/orders.yaml", text.as_bytes()).unwrap(),
+    ));
+    let s = fold(&l.0);
+    let derived: Vec<DerivedRel> = docs(&s).derived_rels().into_iter().collect();
+    assert_eq!(shown.rels, derived);
+    assert_eq!(
+        derived,
+        [
+            DerivedRel {
+                from: 1,
+                to: 2,
+                rel: RelKind::Returns
+            },
+            DerivedRel {
+                from: 1,
+                to: 3,
+                rel: RelKind::Accepts
+            }
+        ]
+    );
+    let unlinked: Vec<String> = docs(&s)
+        .unlinked_refs()
+        .into_iter()
+        .map(|u| u.path)
+        .collect();
+    assert_eq!(shown.unlinked, unlinked);
+    assert_eq!(unlinked, ["models/receipt.json"]);
+    // The new rel orders work: t2 changes the api, which now accepts the refund model t1 changes.
+    assert_eq!(pairs(&s), [("t2".into(), "t1".into())]);
+}

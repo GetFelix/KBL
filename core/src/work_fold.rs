@@ -51,7 +51,7 @@ pub use decide::{
 };
 pub use docs::{
     Derived, DerivedEdge, DerivedRel, Doc, DocFile, DocPr, DocReadError, DocRel, DocSave, DocSpace,
-    HandEdge, ItemDoc, Overlap, Rule, SaveState, UnlinkedRef,
+    HandEdge, ItemDoc, Overlap, Rule, SaveState, UnlinkedRef, summary_rels,
 };
 pub use feature::{
     DocError, Feature, FeatureClosure, FeatureLight, Light, ProposalState, Ruling, RulingProposal,

@@ -60,13 +60,18 @@ pub fn model_form(path: &str, text: &str) -> String {
 }
 
 /// What is wrong with a model's text for the keywords the form edits, as
-/// `[{pointer, line, message}]`. `linked` is `[{path, defs}]`, the linked
+/// `[{pointer, line, message, link?}]`. `linked` is `[{path, defs}]`, the linked
 /// docs a `$ref` may name; anything else that does not parse counts as none.
+/// `link` is the repo path of a file the text names that is not linked.
 #[wasm_bindgen]
 pub fn model_problems(path: &str, text: &str, linked: &str) -> String {
     let linked: Vec<kbl_core::model_form::Linked> =
         serde_json::from_str(linked).unwrap_or_default();
-    let out: Vec<serde_json::Value> = kbl_core::model_form::problems(path, text, &linked)
+    problems_json(text, kbl_core::model_form::problems(path, text, &linked))
+}
+
+fn problems_json(text: &str, problems: Vec<kbl_core::model_form::Problem>) -> String {
+    let out: Vec<serde_json::Value> = problems
         .into_iter()
         .map(|p| {
             let line = if p.pointer.is_empty() && p.at == 0 {
@@ -74,10 +79,26 @@ pub fn model_problems(path: &str, text: &str, linked: &str) -> String {
             } else {
                 text[..p.at.min(text.len())].matches('\n').count() + 1
             };
-            json!({ "pointer": p.pointer, "line": line, "message": p.message })
+            let mut v = json!({ "pointer": p.pointer, "line": line, "message": p.message });
+            if let Some(link) = p.link {
+                v["link"] = json!(link);
+            }
+            v
         })
         .collect();
     serde_json::Value::Array(out).to_string()
+}
+
+/// A text edit as the page applies it: `{start, end, text}` with offsets in
+/// UTF-16 code units, as a textarea counts them, or `{"error": why}`.
+fn edit_json(text: &str, made: Result<kbl_core::model_form::TextEdit, String>) -> String {
+    match made {
+        Ok(e) => {
+            let units = |b: usize| text[..b].encode_utf16().count();
+            json!({ "start": units(e.start), "end": units(e.end), "text": e.text }).to_string()
+        }
+        Err(why) => json!({ "error": why }).to_string(),
+    }
 }
 
 /// The text replacement one form change makes: `{start, end, text}`, with
@@ -88,12 +109,56 @@ pub fn model_edit(path: &str, text: &str, edit: &str) -> String {
     let Ok(edit) = serde_json::from_str::<kbl_core::model_form::Edit>(edit) else {
         return json!({ "error": "The page sent a change this build does not read." }).to_string();
     };
-    match kbl_core::model_form::edit(path, text, &edit) {
-        Ok(e) => {
-            let units = |b: usize| text[..b].encode_utf16().count();
-            json!({ "start": units(e.start), "end": units(e.end), "text": e.text }).to_string()
-        }
-        Err(why) => json!({ "error": why }).to_string(),
+    edit_json(text, kbl_core::model_form::edit(path, text, &edit))
+}
+
+/// The API form of an `api` doc's text: `{"form": ...}`, or `{"error": "<code>"}`
+/// for a file the form cannot read.
+#[wasm_bindgen]
+pub fn api_form(path: &str, text: &str) -> String {
+    match kbl_core::api_form::form(path, text) {
+        Ok(form) => json!({ "form": form }).to_string(),
+        Err(code) => json!({ "error": code.as_str() }).to_string(),
+    }
+}
+
+/// What is wrong with an API's text for the parts the form edits, in the
+/// shape [`model_problems`] answers.
+#[wasm_bindgen]
+pub fn api_problems(path: &str, text: &str, linked: &str) -> String {
+    let linked: Vec<kbl_core::model_form::Linked> =
+        serde_json::from_str(linked).unwrap_or_default();
+    problems_json(text, kbl_core::api_form::problems(path, text, &linked))
+}
+
+/// The text replacement one API form change makes, as [`model_edit`] answers.
+/// `edit` is a [`kbl_core::api_form::ApiEdit`] as JSON.
+#[wasm_bindgen]
+pub fn api_edit(path: &str, text: &str, edit: &str) -> String {
+    let Ok(edit) = serde_json::from_str::<kbl_core::api_form::ApiEdit>(edit) else {
+        return json!({ "error": "The page sent a change this build does not read." }).to_string();
+    };
+    edit_json(text, kbl_core::api_form::edit(path, text, &edit))
+}
+
+/// The endpoint preview of an unsaved API text and the rels the fold derives
+/// once it is merged and read: `{ops, rels, unlinked}`, or `{"error": "<code>"}`.
+/// `docs` is `{"own": a, "repo": ..., "docs": [{a, repo, path}]}`, the doc being
+/// edited and the feature's linked docs.
+#[wasm_bindgen]
+pub fn api_preview(path: &str, text: &str, docs: &str) -> String {
+    let d: serde_json::Value = serde_json::from_str(docs).unwrap_or_default();
+    let (Some(own), Some(repo)) = (
+        d["own"].as_u64().and_then(|a| u32::try_from(a).ok()),
+        d["repo"].as_str(),
+    ) else {
+        return json!({ "error": "bad_syntax" }).to_string();
+    };
+    let linked: Vec<kbl_core::api_form::LinkedDoc> =
+        serde_json::from_value(d["docs"].clone()).unwrap_or_default();
+    match kbl_core::api_form::preview(path, text, own, repo, &linked) {
+        Ok(p) => serde_json::to_string(&p).unwrap_or_default(),
+        Err(code) => json!({ "error": code.as_str() }).to_string(),
     }
 }
 

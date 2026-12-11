@@ -457,7 +457,8 @@ fn files_under(
 
 // ---- api ---------------------------------------------------------------
 
-const METHODS: [&str; 8] = [
+/// The operations a path item may hold, in the order a summary reads them.
+pub const METHODS: [&str; 8] = [
     "get", "put", "post", "delete", "options", "head", "patch", "trace",
 ];
 
