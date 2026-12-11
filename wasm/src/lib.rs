@@ -49,6 +49,64 @@ pub fn summarize_doc(kind: &str, path: &str, text: &str) -> String {
     }
 }
 
+/// The model form of a `model` doc's text (docs/design/spec-editor.md#structured-forms):
+/// `{"form": ...}`, or `{"error": "<code>"}` for a file the form cannot read.
+#[wasm_bindgen]
+pub fn model_form(path: &str, text: &str) -> String {
+    match kbl_core::model_form::form(path, text) {
+        Ok(form) => json!({ "form": form }).to_string(),
+        Err(code) => json!({ "error": code.as_str() }).to_string(),
+    }
+}
+
+/// What is wrong with a model's text for the keywords the form edits, as
+/// `[{pointer, line, message}]`. `linked` is `[{path, defs}]`, the linked
+/// docs a `$ref` may name; anything else that does not parse counts as none.
+#[wasm_bindgen]
+pub fn model_problems(path: &str, text: &str, linked: &str) -> String {
+    let linked: Vec<kbl_core::model_form::Linked> =
+        serde_json::from_str(linked).unwrap_or_default();
+    let out: Vec<serde_json::Value> = kbl_core::model_form::problems(path, text, &linked)
+        .into_iter()
+        .map(|p| {
+            let line = if p.pointer.is_empty() && p.at == 0 {
+                0
+            } else {
+                text[..p.at.min(text.len())].matches('\n').count() + 1
+            };
+            json!({ "pointer": p.pointer, "line": line, "message": p.message })
+        })
+        .collect();
+    serde_json::Value::Array(out).to_string()
+}
+
+/// The text replacement one form change makes: `{start, end, text}`, with
+/// offsets in UTF-16 code units as a textarea counts them, or `{"error": why}`.
+/// `edit` is a [`kbl_core::model_form::Edit`] as JSON.
+#[wasm_bindgen]
+pub fn model_edit(path: &str, text: &str, edit: &str) -> String {
+    let Ok(edit) = serde_json::from_str::<kbl_core::model_form::Edit>(edit) else {
+        return json!({ "error": "The page sent a change this build does not read." }).to_string();
+    };
+    match kbl_core::model_form::edit(path, text, &edit) {
+        Ok(e) => {
+            let units = |b: usize| text[..b].encode_utf16().count();
+            json!({ "start": units(e.start), "end": units(e.end), "text": e.text }).to_string()
+        }
+        Err(why) => json!({ "error": why }).to_string(),
+    }
+}
+
+/// The model's reference graph, placed by the dependency graph's layout:
+/// `{nodes, edges, columns, rows, omitted}`, or `{"error": "<code>"}`.
+#[wasm_bindgen]
+pub fn model_graph(path: &str, text: &str) -> String {
+    match kbl_core::model_form::ref_graph(path, text) {
+        Ok(g) => serde_json::to_string(&g).unwrap_or_default(),
+        Err(code) => json!({ "error": code.as_str() }).to_string(),
+    }
+}
+
 /// A graph layout and what it was made from.
 struct GraphLayout {
     nodes: Vec<ItemId>,

@@ -12,6 +12,9 @@
  "core/src/lease.rs#step": [
   "Some(l) if l.free(now_ms) => Step::Take,"
  ],
+ "core/src/model_form.rs#edit": [
+  "if parse(syntax, &apply(text, &out)).is_err() {"
+ ],
  "core/src/names.rs#worker": [
   "if Self::new(suffix).is_ok() && is_valid_key(&s) {"
  ],

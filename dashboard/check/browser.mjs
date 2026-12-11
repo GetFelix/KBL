@@ -1705,6 +1705,28 @@ try {
       check(await page.eval(`(() => { const a = document.querySelector('[data-doc="1"] .doc-save a'); return document.querySelector('[data-doc="1"] .doc-save').textContent.includes('Saved by maintainer') && a?.href === 'https://github.com/GetFelix/felix/pull/12' && a.rel === 'noopener noreferrer'; })()`), `${tag}: an artifact's last save shows with a link to its pull request`);
       await axe(`artifacts ${theme}`);
       await shoot(`artifacts-${theme}`);
+      // The model form: a change made in the form is typed into the one text box, so undo takes it back; the preview
+      // draws the fields and the reference graph under the real CSP.
+      await page.eval(`document.querySelector('[data-focus="open:2"]').click(); true`);
+      await page.waitFor(`!document.querySelector('.doc-editor').hidden`);
+      await page.send('Input.insertText', { text: '{"type":"object","properties":{"id":{"type":"string"},"line":{"$ref":"#/$defs/Line"}},"$defs":{"Line":{"type":"object"}}}' });
+      await page.eval(`document.querySelector('[data-focus="editor-form"]').click(); true`);
+      await page.waitFor(`!document.querySelector('.model-form').hidden && !!document.querySelector('.model-form select[data-focus="field||id|type"]')`);
+      check(await page.eval(`document.querySelector('.model-form h4').textContent === 'The whole file' && document.querySelector('[data-focus="editor-form"]').getAttribute('aria-pressed') === 'true'`), `${tag}: Form shows the model's schemas`);
+      await page.eval(`(() => { const s = document.querySelector('.model-form select[data-focus="field||id|type"]'); s.value = 'integer'; s.dispatchEvent(new Event('change')); return true; })()`);
+      check(await page.eval(`document.querySelector('.editor-text').value.includes('"id":{"type":"integer"}') && document.activeElement.dataset.focus === 'field||id|type'`), `${tag}: a form change edits the text in place and keeps the keyboard on its control`);
+      await page.eval(`document.querySelector('[data-focus="form-undo"]').click(); true`);
+      check(await page.eval(`document.querySelector('.editor-text').value.includes('"id":{"type":"string"}') && document.querySelector('.model-form select[data-focus="field||id|type"]').value === 'string'`), `${tag}: Undo in the form takes the change back through the text box's history`);
+      await axe(`model form ${theme}`);
+      await page.eval(`document.querySelector('[data-focus="editor-preview"]').click(); true`);
+      check(await page.eval(`(() => { const p = document.querySelector('.editor-preview'); return !p.hidden && !!p.querySelector('table.mf-table') && p.querySelectorAll('.mf-graph .gnode').length === 2 && p.textContent.includes('Root refers to Line'); })()`), `${tag}: the model preview lists fields and draws the reference graph with the same facts as its list`);
+      await axe(`model preview ${theme}`);
+      await shoot(`editor-model-${theme}`);
+      await page.eval(`document.querySelector('[data-focus="editor-discard"]').click(); true`);
+      await page.waitFor(`document.querySelector('dialog.editor-guard[open]')`);
+      await page.eval(`[...document.querySelectorAll('dialog.editor-guard[open] button')].find((b) => b.textContent === 'Discard draft').click(); true`);
+      await page.eval(`document.querySelector('[data-focus="editor-back"]').click(); true`);
+      await page.waitFor(`document.querySelector('.doc-editor').hidden && !document.querySelector('.docs-body').hidden`);
       await page.eval(`document.querySelector('[data-focus="unlink:2"]').click(); true`);
       await page.waitFor(`document.querySelectorAll('.doc-row').length === 2`);
       check(await page.eval(`window.__tracker.calls.findLast((c) => c.url === '/v1/work/features/docs/unlink').body.doc === 2`), `${tag}: Unlink sends the artifact to the unlink route`);

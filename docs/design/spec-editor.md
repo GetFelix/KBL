@@ -735,3 +735,22 @@ Where step 5 differs from the text above, the code is the source:
   requests and Actions re-runs: Contents, Checks, Commit statuses, Administration, Members and Metadata read; Issues,
   Pull requests and Actions write; each no higher than the installation grants. A grant GitHub will not report is not
   narrowed, and ingest says so in its log.
+
+### What step 6 built
+
+Where step 6 differs from the text above, the code is the source:
+
+- The form, the checks and the edits are in `core/src/model_form.rs` and run in the page through wasm
+  (`model_form`, `model_problems`, `model_edit`, `model_graph`), so the form and the text cannot disagree. Offsets
+  cross into the page in UTF-16 units, as the text box counts them. No dependency is added: YAML is read with the
+  `yaml-rust2` events `doc_read` already uses, placed by line and column, since its own index counts characters.
+- A form change is typed into the text box (`execCommand('insertText')`), and the form's Undo and Redo run the text
+  box's own history, so there is one history across form and text. The text box stays in the page, out of sight, while
+  Form mode is shown. A browser without `insertText` on a text box still gets the change, outside the history.
+- The `$ref` picker offers the file's own definitions and the feature's other linked model files. It cannot list the
+  definitions of another file, because the page holds only a count of them from `doc_read`; a `#/$defs/Name` after a
+  file name is typed in Text mode, and the check does not say whether that name exists.
+- `oneOf`, `anyOf` and `allOf` are listed with their members and edited in Text mode, as are `items` that refer to a
+  schema and a field that allows more than one type. Flow-style maps and lists are edited in place.
+- The mode key now goes text, form, preview for a model and text, preview for Markdown kinds. A model's preview is
+  the field tables and the reference graph, drawn with the dependency graph's layout and listed in words under it.

@@ -1,6 +1,7 @@
 // The artifact editor (docs/design/spec-editor.md#the-editor): one text buffer in a native textarea, so undo, redo, input
-// methods and selection are the browser's own and there is a single history. Text and Preview modes, a problems list,
-// the keys from the registry, a draft kept in this tab, and a guard before leaving with changes.
+// methods and selection are the browser's own and there is a single history. Text and Preview modes, a Form mode for
+// models, a problems list, the keys from the registry, a draft kept in this tab, and a guard before leaving with changes.
+// A form change is applied to the textarea as typed text (execCommand insertText), so it joins that single history.
 // The text leaves the tab only when the person saves: it goes to the tracker, the browser goes to GitHub to approve the
 // save, and the draft stays in the tab for when it comes back.
 import {
@@ -12,8 +13,12 @@ import {
   EDIT_MAX_BYTES,
   editorControls,
   findProblems,
+  hasForm,
   hasPreview,
   holdDraft,
+  MAX_PROBLEMS,
+  nextMode,
+  type EditorMode,
   INDENT,
   keepDraft,
   lineOf,
@@ -32,7 +37,11 @@ import { refusalText } from '../features.ts';
 import { saveRequest, saveState, type DocRow } from '../feature-docs.ts';
 import type { Send } from './feature-dialogs.ts';
 import { editorCommandFor, type CommandId } from '../keys.ts';
+import { editText, linkedPaths, mergeProblems, modelProblems, readForm, readGraph, refChoices, type Edit, type ModelCore } from '../model-form.ts';
+import init, { model_edit, model_form, model_graph, model_problems } from '../wasm/kbl_wasm.js';
 import { modal } from './dialog.ts';
+import { modelFormView } from './model-form-view.ts';
+import { renderModelPreview } from './model-preview.ts';
 import { renderMarkdown } from './markdown-view.ts';
 import { h } from './dom.ts';
 
@@ -61,6 +70,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   const source = h('p', { class: 'muted small', role: 'status' });
   const reason = h('p', { class: 'muted small control-reason', id: `ed-reason-${n}` });
   const textMode = h('button', { type: 'button', class: 'button small', 'data-focus': 'editor-text', 'aria-pressed': 'true' }, 'Text');
+  const formMode = h('button', { type: 'button', class: 'button small', 'data-focus': 'editor-form', 'aria-pressed': 'false' }, 'Form');
   const previewMode = h('button', { type: 'button', class: 'button small', 'data-focus': 'editor-preview', 'aria-pressed': 'false' }, 'Preview');
   const fileInput = h('input', { type: 'file', hidden: true, tabindex: '-1', accept: '.md,.markdown,.txt,.json,.yaml,.yml,.mmd,.mermaid,text/*,application/json', 'aria-hidden': 'true' });
   const openFile = h('button', { type: 'button', class: 'button small', 'data-focus': 'editor-file' }, 'Open a copy from your computer');
@@ -81,14 +91,20 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   const fileErr = h('p', { class: 'field-error', role: 'alert' });
   const guard = modal('Leave the editor', 'editor-guard');
   const discardBox = modal('Discard the draft', 'editor-guard');
+  const modelForm = modelFormView({
+    apply: (e, focus) => applyEdit(e, focus),
+    undo: () => history('undo'),
+    redo: () => history('redo'),
+    say: (t) => on.say(t),
+  });
 
   el.append(
     h('div', { class: 'editor-head' }, title, back),
     opened, source, reason,
-    h('div', { class: 'editor-bar', role: 'group', 'aria-label': 'Editor modes and actions' }, textMode, previewMode, openFile, h('label', { class: 'editor-tab', for: tabId }, tabIndent, ' Tab indents'), fileInput),
+    h('div', { class: 'editor-bar', role: 'group', 'aria-label': 'Editor modes and actions' }, textMode, formMode, previewMode, openFile, h('label', { class: 'editor-tab', for: tabId }, tabIndent, ' Tab indents'), fileInput),
     fileErr,
     textLabel,
-    text, preview,
+    text, modelForm.el, preview,
     hint,
     problemsBox,
     h('div', { class: 'editor-actions' }, save, discard),
@@ -101,7 +117,9 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   let ctx: EditorContext = { signedIn: false, checking: false, page: null };
   let key = '';
   let original = '';
-  let mode: 'text' | 'preview' = 'text';
+  let mode: EditorMode = 'text';
+  // The core's model functions, loaded on the first model opened. The page has usually loaded them already.
+  let core: ModelCore | null = null;
   let problems: Problem[] = [];
   let announced = -1;
   let timer = 0;
@@ -130,6 +148,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   function paintProblems(speak: boolean): void {
     if (!doc) return;
     problems = findProblems(text.value, doc.kind, doc.path);
+    if (doc.kind === 'model' && core) problems = mergeProblems(problems, modelProblems(core, doc.path, text.value, linkedPaths(doc, ctx.page?.docs ?? [])), MAX_PROBLEMS);
     problemsHead.textContent = problemCount(problems.length);
     problemsList.replaceChildren(...problems.map((p, i) => h('li', {},
       p.line > 0
@@ -151,18 +170,100 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   }
 
   function paintPreview(): void {
+    if (doc?.kind === 'model') {
+      if (!core) return void preview.replaceChildren(h('p', {}, 'Loading the preview.'));
+      preview.replaceChildren(renderModelPreview(readForm(core, doc.path, text.value), readGraph(core, doc.path, text.value)));
+      return;
+    }
     preview.replaceChildren(renderMarkdown(text.value));
   }
 
-  function setMode(next: 'text' | 'preview'): void {
+  /** The reason the form is locked, as last painted, so a sync that changes nothing leaves the form alone. */
+  let formLock: string | null = null;
+
+  function paintForm(focus?: string): void {
+    if (!doc || !core) return;
+    const read = readForm(core, doc.path, text.value);
+    const c = controls();
+    formLock = c.edit.enabled ? '' : c.edit.reason;
+    // Painting replaces the controls, so the keyboard goes back to the one it was on.
+    const active = document.activeElement;
+    const key = focus ?? (active instanceof HTMLElement && modelForm.el.contains(active) ? (active.dataset.focus ?? '') : undefined);
+    modelForm.paint(read, 'form' in read ? refChoices(doc, read.form, ctx.page?.docs ?? []) : [], formLock);
+    if (key !== undefined) modelForm.focus(key);
+  }
+
+  /** Loads the core's model functions once. Failing leaves Text mode, which needs nothing. */
+  async function loadCore(): Promise<boolean> {
+    if (core) return true;
+    try {
+      await init();
+      core = { model_form, model_problems, model_edit, model_graph };
+      return true;
+    } catch {
+      on.say('The form could not load. Text mode still works.');
+      return false;
+    }
+  }
+
+  function setMode(next: EditorMode): void {
     if (next === 'preview' && !(doc && hasPreview(doc.kind))) return void on.say('This kind of artifact has no preview yet.');
+    if (next === 'form' && !(doc && hasForm(doc.kind))) return void on.say('This kind of artifact has no form.');
+    if (next !== 'text' && doc?.kind === 'model' && !core) {
+      // The wasm is usually loaded with the page; when it is not, the mode follows once it is.
+      void loadCore().then((ok) => {
+        if (ok && isOpen) (paintProblems(false), setMode(next));
+      });
+      return;
+    }
     mode = next;
     textMode.setAttribute('aria-pressed', String(next === 'text'));
+    formMode.setAttribute('aria-pressed', String(next === 'form'));
     previewMode.setAttribute('aria-pressed', String(next === 'preview'));
-    text.hidden = next !== 'text';
+    // In Form mode the text box stays in the page, out of sight, because form changes are typed into it.
+    text.hidden = next === 'preview';
+    text.classList.toggle('sr-only', next === 'form');
+    text.tabIndex = next === 'form' ? -1 : 0;
+    textLabel.classList.toggle('sr-only', next === 'form');
+    modelForm.el.hidden = next !== 'form';
     preview.hidden = next !== 'preview';
     if (next === 'preview') paintPreview();
+    if (next === 'form') return paintForm('');
     (next === 'text' ? text : preview).focus({ preventScroll: true });
+  }
+
+  /**
+   * Applies a form change as typed text, so it is one step of the text box's history, then paints the form again and
+   * puts the keyboard back on the control that made it.
+   */
+  function applyEdit(e: Edit, focus: string): void {
+    if (!doc || !core) return;
+    if (!controls().edit.enabled) return on.say(controls().edit.reason);
+    const r = editText(core, doc.path, text.value, e);
+    if ('error' in r) {
+      on.say(r.error);
+      return paintForm(focus);
+    }
+    text.focus({ preventScroll: true });
+    text.setSelectionRange(r.start, r.end);
+    // insertText keeps the single undo history; an empty replacement is a delete.
+    const done = r.text ? document.execCommand('insertText', false, r.text) : r.start === r.end || document.execCommand('delete');
+    if (!done) {
+      // A browser without insertText on a textarea: the change still lands, outside the undo history.
+      text.setRangeText(r.text, r.start, r.end, 'end');
+      changed();
+    }
+    paintForm(focus);
+  }
+
+  /** Undo or redo from the form: the text box's own history, which holds the form's changes too. */
+  function history(which: 'undo' | 'redo'): void {
+    if (!controls().edit.enabled) return on.say(controls().edit.reason);
+    const before = text.value;
+    text.focus({ preventScroll: true });
+    document.execCommand(which);
+    if (text.value === before) on.say(which === 'undo' ? 'Nothing to undo.' : 'Nothing to redo.');
+    paintForm(which === 'undo' ? 'form-undo' : 'form-redo');
   }
 
   function remember(): void {
@@ -240,7 +341,9 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
       else b.setAttribute('aria-disabled', 'true');
     }
     paintSave();
-    hint.textContent = `Esc leaves the text box. ${tabIndent.checked ? 'Tab inserts two spaces; Esc then Tab moves on.' : 'Tab moves on; tick “Tab indents” to indent with it.'} Undo and redo work as in any text box${doc && hasPreview(doc.kind) ? `. ${chord('docMode')} switches between text and preview.` : '.'}`;
+    const modes = doc && hasForm(doc.kind) ? 'text, form and preview' : 'text and preview';
+    hint.textContent = `Esc leaves the text box. ${tabIndent.checked ? 'Tab inserts two spaces; Esc then Tab moves on.' : 'Tab moves on; tick “Tab indents” to indent with it.'} Undo and redo work as in any text box${doc && hasPreview(doc.kind) ? `. ${chord('docMode')} switches between ${modes}.` : '.'}`;
+    if (mode === 'form' && formLock !== (c.edit.enabled ? '' : c.edit.reason)) paintForm();
   }
 
   function run(id: CommandId): boolean {
@@ -254,7 +357,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     }
     if (id === 'docMode') {
       if (!hasPreview(doc.kind)) return (on.say('This kind of artifact has no preview yet.'), true);
-      setMode(mode === 'text' ? 'preview' : 'text');
+      setMode(nextMode(mode, doc.kind));
       return true;
     }
     if (id === 'docProblem') {
@@ -297,6 +400,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   text.addEventListener('input', changed);
   tabIndent.addEventListener('change', paintControls);
   textMode.addEventListener('click', () => setMode('text'));
+  formMode.addEventListener('click', () => setMode('form'));
   previewMode.addEventListener('click', () => setMode('preview'));
   back.addEventListener('click', () => leave());
   save.addEventListener('click', () => run('docSave'));
@@ -321,6 +425,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     discard.hidden = true;
     paintProblems(true);
     if (mode === 'preview') paintPreview();
+    if (mode === 'form') return paintForm('');
     text.focus();
   });
 
@@ -356,6 +461,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
       on.say('Draft discarded.');
       paintProblems(false);
       if (mode === 'preview') paintPreview();
+      if (mode === 'form') return paintForm('');
       text.focus();
     });
   }
@@ -386,6 +492,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     source.textContent = draft !== null ? 'Draft restored from this tab. It was not saved to the repo.' : 'Empty. Open a copy of the file from your computer to start from the repo’s text.';
     fileErr.textContent = '';
     previewMode.hidden = !hasPreview(d.kind);
+    formMode.hidden = !hasForm(d.kind);
     isOpen = true;
     el.hidden = false;
     setMode('text');
@@ -394,6 +501,8 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     paintControls();
     paintProblems(false);
     text.focus();
+    // The model checks come from the core; the list is painted again once it is here.
+    if (d.kind === 'model' && !core) void loadCore().then((ok) => ok && isOpen && doc === d && paintProblems(false));
   }
 
   /** Called when the page's answer changes, so a role change shows at once. */
@@ -423,6 +532,6 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     dirty,
     // Still the last artifact after close(), so Back can put the focus on its row.
     docNumber: () => (doc ? doc.a : null),
-    focus: () => (isOpen ? text.focus() : undefined),
+    focus: () => (!isOpen ? undefined : mode === 'form' ? modelForm.focus() : text.focus()),
   };
 }
