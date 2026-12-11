@@ -10,6 +10,7 @@
 //! - [`artifact`]: content-hash ids for big payloads, and the inline limit.
 //! - [`content`]: a short text kept inline, or a pointer to an artifact.
 //! - [`doc_read`]: the bounded summary of a doc's file, the same in ingest and in the dashboard.
+//! - [`model_form`] and [`api_form`]: the editor's forms for JSON Schema and OpenAPI docs, as text edits.
 //! - [`task`]: the task that goes on the tasks stream.
 //! - [`record`]: one record per step on the run log.
 //! - [`work`]: the records on `work.events`, and the key shapes of items, edges, context and budgets.
@@ -22,6 +23,7 @@
 //! - [`redact`]: known secret patterns, cut from what an agent reports before it is written.
 //! - [`stored`]: the values kept in the results, leases and presence caches.
 
+pub mod api_form;
 pub mod artifact;
 pub mod codec;
 pub mod content;

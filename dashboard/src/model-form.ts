@@ -121,8 +121,13 @@ export function refChoices(own: DocRow, form: Form, docs: readonly DocRow[]): { 
 /** The problems the core finds, with the lines the editor jumps to. `linked` holds repo paths. */
 export function modelProblems(core: ModelCore, path: string, text: string, linked: readonly string[]): Problem[] {
   if (!text.trim()) return [];
-  const all = JSON.parse(core.model_problems(path, text, JSON.stringify(linked.map((p) => ({ path: p }))))) as { line: number; message: string }[];
-  return all.map((p) => ({ line: p.line, message: p.message }));
+  return coreProblems(core.model_problems(path, text, JSON.stringify(linked.map((p) => ({ path: p })))));
+}
+
+/** The core's problems answer as the editor's list: a line, the words, and the file to link when there is one. */
+export function coreProblems(answer: string): Problem[] {
+  const all = JSON.parse(answer) as { line: number; message: string; link?: unknown }[];
+  return all.map((p) => (typeof p.link === 'string' ? { line: p.line, message: p.message, link: p.link } : { line: p.line, message: p.message }));
 }
 
 /** The reference graph, or null when the text has none to draw. */

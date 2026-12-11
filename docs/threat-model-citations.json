@@ -1,4 +1,15 @@
 {
+ "core/src/api_form.rs#edit": [
+  "if parse(syntax, &apply(text, &out)).is_err() {"
+ ],
+ "core/src/api_form.rs#preview": [
+  "let summary = summarize(DocKind::Api, path, text.as_bytes())?;",
+  "let (rels, unlinked) = summary_rels(own, repo, &summary, &linked);"
+ ],
+ "core/src/api_form.rs#ref_ok": [
+  "|| file.starts_with('/')",
+  "|| first.contains(':')"
+ ],
  "core/src/intake.rs#resolve_rules": [
   "return Err(\"a source takes a template or a rule list, not both\".into());",
   "Some(Value::String(r)) if same_repo(r) => {}"

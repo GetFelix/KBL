@@ -754,3 +754,35 @@ Where step 6 differs from the text above, the code is the source:
   schema and a field that allows more than one type. Flow-style maps and lists are edited in place.
 - The mode key now goes text, form, preview for a model and text, preview for Markdown kinds. A model's preview is
   the field tables and the reference graph, drawn with the dependency graph's layout and listed in words under it.
+
+### What step 7 built
+
+Where step 7 differs from the text above, the code is the source:
+
+- The form, the checks and the edits are in `core/src/api_form.rs` and run in the page through wasm (`api_form`,
+  `api_problems`, `api_edit`, `api_preview`), on the model form's parser, edits and JSON Schema check, with the same
+  UTF-16 offsets and the same one history. No dependency is added.
+- The derived `accepts` and `returns` are shown in Preview mode, under "Relations once this is merged", not in Text
+  mode. The preview reads the unsaved text with `summarize`, as ingest does, and derives with `summary_rels`, which
+  the fold's `derived_rels` and `unlinked_refs` now call too, so the two cannot drift. A test edits a file through
+  the form's edits and checks that the preview's rels and unlinked files equal the fold's once that text is read.
+- A schema is picked from a type written in place, a schema under `components/schemas` of the same file, or a linked
+  model file of the same repo, written relative to the API file. A new type keeps the rest of an inline schema; a
+  swap between a type and a `$ref` keeps its description and is refused, with the reason, for a schema with keywords
+  of its own (properties, `oneOf`, and the like), which is changed in Text mode or moved to a model file. The fields
+  of an inline object schema are listed, not edited.
+- `components`, `servers`, `security`, `webhooks` and other top-level keys are not edited. Servers, security and
+  webhooks are listed (20 lines each at most); the rest are named as kept. A parameter, body or response that is a
+  `$ref` shows where it is defined and can be removed, and is changed there or in Text mode; a path item that is a
+  `$ref` is read only.
+- A new operation starts with a `200` response, since an operation needs one. A new path parameter is required. A new
+  parameter, body or response is written with its keys in alphabetical order (`in`, `name`, `required`, `schema`),
+  because the core's JSON values keep no insertion order. Removing a path's last operation removes the path.
+- The check covers the version, paths and their templates against the declared path parameters, operation ids,
+  parameters, bodies, responses, media types and the schemas under them. It does not walk `components`, so the
+  preview's list of unlinked files can name a file the problems list does not.
+- Link it is in the preview and beside an unlinked-file problem, for models as well as APIs. It sends the artifact
+  page's link request for the open doc's repo, with the file name as title and the kind guessed from the path (an API
+  path is `api`, anything else `model`), and is offered or shown disabled with its reason by the same check as the
+  artifact page's link form. A linked model in the endpoint table opens in the editor, behind the leave guard.
+- The mode key now goes text, form, preview for an API too.

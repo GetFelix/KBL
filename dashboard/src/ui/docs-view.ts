@@ -77,6 +77,18 @@ export function docsView(on: DocsHandlers) {
       };
       editor.dirty() ? editor.leave() : go();
     },
+    linkFile: (path, kind) => linkFile(path, kind),
+    openDoc: (a) => {
+      const d = page?.docs.find((x) => x.a === a);
+      if (!d) return on.say('That artifact is no longer linked.');
+      // The guard asks first when the open text has changes; the draft stays in the tab either way.
+      editor.confirmLeave(() => {
+        editor.close();
+        editor.open(d, person, feature, { signedIn, checking, page });
+        draw();
+        editor.focus();
+      });
+    },
   }, mac, window.sessionStorage);
   const saved = takeSaved();
   const savedNote = h('p', { class: saved.failed ? 'field-error docs-saved' : 'small docs-saved', role: saved.failed ? 'alert' : 'status', hidden: !saved.message }, saved.message ?? '');
@@ -133,6 +145,25 @@ export function docsView(on: DocsHandlers) {
     } finally {
       button.removeAttribute('aria-disabled');
     }
+  }
+
+  /**
+   * Links a file the open artifact names, in that artifact's repo, by the same route and checks as the link form. The
+   * route decides again; a refusal is said, and the editor keeps its text.
+   */
+  async function linkFile(path: string, kind: DocKind): Promise<boolean> {
+    const c = docControls({ signedIn, checking, page }).link;
+    if (!c.enabled) return (on.say(c.reason), false);
+    const open = page?.docs.find((d) => d.a === editor.docNumber());
+    if (!open) return false;
+    const title = path.split('/').pop() ?? path;
+    const why = pathProblem(path) || titleProblem(title);
+    if (why) return (on.say(why), false);
+    const r = await on.send(linkRequest(feature, { kind, repo: open.repo, path, title }));
+    if (r.outcome.status !== 'ok') return (on.say(refusalText(r.outcome)), false);
+    on.say(`${path} linked.`);
+    await refresh();
+    return true;
   }
 
   const field = (label: string, input: HTMLElement, hint = '') => {

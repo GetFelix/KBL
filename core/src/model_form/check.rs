@@ -34,6 +34,9 @@ pub struct Problem {
     #[serde(skip)]
     pub at: usize,
     pub message: String,
+    /// The repo path of a file the text refers to that is not linked to the feature, so the page can offer to link it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 pub(crate) struct Check<'a> {
@@ -55,14 +58,30 @@ impl<'a> Check<'a> {
         }
     }
 
-    fn say(&mut self, pointer: &str, node: &Node, message: impl Into<String>) {
+    pub(crate) fn say(&mut self, pointer: &str, node: &Node, message: impl Into<String>) {
+        self.say_link(pointer, node, message, None);
+    }
+
+    fn say_link(
+        &mut self,
+        pointer: &str,
+        node: &Node,
+        message: impl Into<String>,
+        link: Option<String>,
+    ) {
         if self.out.len() < MAX_PROBLEMS {
             self.out.push(Problem {
                 pointer: pointer.to_owned(),
                 at: node.start,
                 message: message.into(),
+                link,
             });
         }
+    }
+
+    /// Whether the check has said all it may, or walked as far as it may.
+    pub(crate) fn full(&self) -> bool {
+        self.visits > MAX_VISITS || self.out.len() >= MAX_PROBLEMS
     }
 
     pub(crate) fn run(&mut self) {
@@ -78,9 +97,9 @@ impl<'a> Check<'a> {
         self.schema("", root);
     }
 
-    fn schema(&mut self, at: &str, node: &Node) {
+    pub(crate) fn schema(&mut self, at: &str, node: &Node) {
         self.visits += 1;
-        if self.visits > MAX_VISITS || self.out.len() >= MAX_PROBLEMS {
+        if self.full() {
             return;
         }
         match &node.kind {
@@ -203,7 +222,7 @@ impl<'a> Check<'a> {
         }
     }
 
-    fn reference(&mut self, p: &str, v: &Node) {
+    pub(crate) fn reference(&mut self, p: &str, v: &Node) {
         let Some(r) = v.as_str() else {
             return self.say(
                 p,
@@ -227,11 +246,15 @@ impl<'a> Check<'a> {
             );
         }
         let target = resolve(self.path, file);
-        match target.and_then(|t| self.linked.iter().find(|l| l.path == t)) {
-            None => self.say(
+        match target
+            .as_deref()
+            .and_then(|t| self.linked.iter().find(|l| l.path == t))
+        {
+            None => self.say_link(
                 p,
                 v,
                 format!("$ref {file} is not a linked artifact of this feature."),
+                target,
             ),
             Some(l) => {
                 let def = fragment

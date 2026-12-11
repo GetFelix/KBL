@@ -1727,6 +1727,38 @@ try {
       await page.eval(`[...document.querySelectorAll('dialog.editor-guard[open] button')].find((b) => b.textContent === 'Discard draft').click(); true`);
       await page.eval(`document.querySelector('[data-focus="editor-back"]').click(); true`);
       await page.waitFor(`document.querySelector('.doc-editor').hidden && !document.querySelector('.docs-body').hidden`);
+      // The API form: the same one text box under the real CSP. A form change is undone through it, the preview lists
+      // the endpoints with the models they take and give, and Link it sends the artifact page's own link request.
+      await page.eval(`document.querySelector('[data-focus="open:1"]').click(); true`);
+      await page.waitFor(`!document.querySelector('.doc-editor').hidden`);
+      await page.send('Input.insertText', { text: "openapi: 3.1.0\ninfo:\n  title: Orders\n  version: '1'\nservers:\n  - url: https://api.example.com\npaths:\n  /orders:\n    post:\n      summary: Place an order\n      requestBody:\n        content:\n          application/json:\n            schema:\n              $ref: ../models/customer.json\n      responses:\n        '200':\n          description: The order\n          content:\n            application/json:\n              schema:\n                $ref: ../models/order.json\n" });
+      const summary = 'op|/paths/~1orders/post|summary';
+      await page.eval(`document.querySelector('[data-focus="editor-form"]').click(); true`);
+      await page.waitFor(`!document.querySelector('.api-form').hidden && !!document.querySelector('.api-form input[data-focus="${summary}"]')`);
+      check(await page.eval(`document.querySelector('.api-form .af-op legend').textContent === 'POST /orders' && document.querySelector('.api-form .af-shown').textContent.includes('https://api.example.com') && document.querySelector('.model-form:not(.api-form)').hidden`), `${tag}: Form shows the API's operations, and servers read-only`);
+      await page.eval(`(() => { const b = document.querySelector('.api-form input[data-focus="${summary}"]'); b.value = 'Order something'; b.dispatchEvent(new Event('change')); return true; })()`);
+      check(await page.eval(`document.querySelector('.editor-text').value.includes('summary: Order something') && document.activeElement.dataset.focus === '${summary}'`), `${tag}: an API form change edits the text in place and keeps the keyboard on its control`);
+      await page.eval(`document.querySelector('.api-form [data-focus="form-undo"]').click(); true`);
+      check(await page.eval(`document.querySelector('.editor-text').value.includes('summary: Place an order') && document.querySelector('.api-form input[data-focus="${summary}"]').value === 'Place an order'`), `${tag}: Undo in the API form takes the change back through the text box's history`);
+      // The problems list repaints once typing has paused, and every form change and undo above is typing, so wait
+      // for that pause before checking it.
+      await page.waitFor(`[...document.querySelectorAll('.editor-problems-list li')].some((li) => li.textContent.includes('models/customer.json') && !!li.querySelector('[data-focus="problem-link:models/customer.json"]'))`, 3000).catch(() => {});
+      check(await page.eval(`[...document.querySelectorAll('.editor-problems-list li')].some((li) => li.textContent.includes('models/customer.json') && !!li.querySelector('[data-focus="problem-link:models/customer.json"]'))`), `${tag}: an unlinked reference is a problem with Link it beside it`);
+      await axe(`api form ${theme}`);
+      await page.eval(`document.querySelector('[data-focus="editor-preview"]').click(); true`);
+      check(await page.eval(`(() => { const p = document.querySelector('.editor-preview'); const row = p.querySelector('table.mf-table tbody tr'); return !p.hidden && !!row && row.textContent.includes('POST') && row.textContent.includes('/orders') && !!row.querySelector('[data-focus="open-doc:2"]') && p.textContent.includes('api/orders.yaml returns models/order.json') && !!p.querySelector('[data-focus="link:models/customer.json"]'); })()`), `${tag}: the API preview lists endpoints with their models, the relations the fold will derive, and what is not linked`);
+      await axe(`api preview ${theme}`);
+      await shoot(`editor-api-${theme}`);
+      await page.eval(`document.querySelector('.editor-preview [data-focus="link:models/customer.json"]').click(); true`);
+      await page.waitFor(`document.querySelector('.editor-preview').textContent.includes('api/orders.yaml accepts models/customer.json')`);
+      check(await page.eval(`(() => { const c = window.__tracker.calls.findLast((c) => c.url === '/v1/work/features/docs/link'); return c.body.path === 'models/customer.json' && c.body.doc_kind === 'model' && c.body.repo === 'GetFelix/felix' && !document.querySelector('.editor-preview [data-focus="link:models/customer.json"]'); })()`), `${tag}: Link it links the file through the artifact link route and the preview derives the new relation at once`);
+      await page.eval(`document.querySelector('[data-focus="editor-discard"]').click(); true`);
+      await page.waitFor(`document.querySelector('dialog.editor-guard[open]')`);
+      await page.eval(`[...document.querySelectorAll('dialog.editor-guard[open] button')].find((b) => b.textContent === 'Discard draft').click(); true`);
+      await page.eval(`document.querySelector('[data-focus="editor-back"]').click(); true`);
+      await page.waitFor(`document.querySelector('.doc-editor').hidden && !document.querySelector('.docs-body').hidden && document.querySelectorAll('.doc-row').length === 4`);
+      await page.eval(`document.querySelector('[data-focus="unlink:4"]').click(); true`);
+      await page.waitFor(`document.querySelectorAll('.doc-row').length === 3`);
       await page.eval(`document.querySelector('[data-focus="unlink:2"]').click(); true`);
       await page.waitFor(`document.querySelectorAll('.doc-row').length === 2`);
       check(await page.eval(`window.__tracker.calls.findLast((c) => c.url === '/v1/work/features/docs/unlink').body.doc === 2`), `${tag}: Unlink sends the artifact to the unlink route`);

@@ -13,9 +13,9 @@
 //! Every function here is pure and bounded by [`doc_read`](crate::doc_read)'s
 //! limits, so the page runs it through wasm on each change.
 
-mod check;
-mod edit;
-mod spans;
+pub(crate) mod check;
+pub(crate) mod edit;
+pub(crate) mod spans;
 
 use std::collections::BTreeMap;
 
@@ -363,6 +363,7 @@ pub fn problems(path: &str, text: &str, linked: &[Linked]) -> Vec<Problem> {
                 ReadCode::NotText => "The file is not text.".into(),
                 _ => "The file does not parse, so the form cannot read it.".into(),
             },
+            link: None,
         }],
     }
 }
