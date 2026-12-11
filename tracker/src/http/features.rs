@@ -501,9 +501,19 @@ pub(super) async fn docs_get<B: Broker>(
         Err(res) => return *res,
     };
     let decider = (call.teams.org()).and_then(|o| o.org.decider_in(call.team.name(), &person));
+    let saving = call.teams.saves().cloned();
+    if let Some(saves) = &saving {
+        super::saves::sweep(saves, &call, &b.feature).await;
+    }
     reply(
         call.tracker()
-            .feature_docs_get(&b.feature, &person, role, decider.as_deref())
+            .feature_docs_get(
+                &b.feature,
+                &person,
+                role,
+                decider.as_deref(),
+                saving.is_some(),
+            )
             .await,
     )
 }

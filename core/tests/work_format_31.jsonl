@@ -30,3 +30,9 @@
 {"v":31,"at_ms":2300,"by":"ana","actor":"person","kind":"doc_read","item":"f1","a":1,"commit":"7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3","digest":"b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI","bytes":10,"summary":{"ops":[]}}
 {"v":31,"at_ms":2310,"by":"tracker","actor":"tracker","kind":"doc_read","item":"f1","a":3,"commit":"refs/pull/9/head","digest":"b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI","bytes":10,"summary":{"sections":["retention"]}}
 {"v":31,"at_ms":2320,"by":"tracker","actor":"tracker","kind":"doc_read","item":"f1","a":3,"commit":"7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3","error":"bad_syntax"}
+{"v":31,"at_ms":2330,"by":"ana","actor":"person","kind":"doc_save_requested","item":"f1","request":1,"a":1,"base":"7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3","digest":"b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI","mode":"new_pr"}
+{"v":31,"at_ms":2340,"by":"ana","actor":"person","kind":"doc_saved","item":"f1","request":1,"pr":"https://github.com/GetFelix/felix/pull/9","head":"9d8c7b6a5f4e3d2c1b0a99887766554433221100"}
+{"v":31,"at_ms":2350,"by":"tracker","actor":"tracker","kind":"doc_saved","item":"f1","request":1,"pr":"https://github.com/GetFelix/felix/pull/9","head":"9d8c7b6a5f4e3d2c1b0a99887766554433221100"}
+{"v":31,"at_ms":2360,"by":"ana","actor":"person","kind":"doc_save_requested","item":"f1","request":2,"a":1,"base":"9d8c7b6a5f4e3d2c1b0a99887766554433221100","digest":"b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI","mode":"update_pr"}
+{"v":31,"at_ms":2370,"by":"tracker","actor":"tracker","kind":"doc_save_failed","item":"f1","request":2,"code":"conflict","why":"the branch head moved"}
+{"v":31,"at_ms":2380,"by":"tracker","actor":"tracker","kind":"doc_save_failed","item":"f1","request":2,"code":"expired"}

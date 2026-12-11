@@ -16,6 +16,7 @@ mod docs;
 mod features;
 mod leases;
 mod members;
+mod saves;
 mod sources;
 
 /// A tracker with teams on: `default` adopted, `tok-ops` its org admin and
@@ -60,6 +61,15 @@ async fn org_app() -> OrgApp {
 /// `org_app` with `tokens` for `default`, and the org admins named by
 /// `admins` (a token file), or every person of `tokens`.
 async fn org_app_with(tokens: &str, admins: Option<&str>) -> OrgApp {
+    org_app_saving(tokens, admins, None).await
+}
+
+/// `org_app_with`, saving docs as pull requests with `saves` when given.
+async fn org_app_saving(
+    tokens: &str,
+    admins: Option<&str>,
+    saves: Option<Arc<crate::saves::Saves>>,
+) -> OrgApp {
     let brokers: Arc<StdMutex<HashMap<String, Quiet>>> = Arc::default();
     let made = brokers.clone();
     let start: Starter<Quiet> = Arc::new(move |team: TeamName| {
@@ -89,18 +99,20 @@ async fn org_app_with(tokens: &str, admins: Option<&str>) -> OrgApp {
         tokens.clone(),
         64,
     );
-    let teams = Arc::new(
-        Teams::with_org(
-            vec![first],
-            Some(OrgSide {
-                org,
-                start,
-                admins,
-                inflight: 64,
-            }),
-        )
-        .unwrap(),
-    );
+    let teams = Teams::with_org(
+        vec![first],
+        Some(OrgSide {
+            org,
+            start,
+            admins,
+            inflight: 64,
+        }),
+    )
+    .unwrap();
+    let teams = Arc::new(match saves {
+        Some(s) => teams.with_saves(s),
+        None => teams,
+    });
     let leases = Arc::<crate::http::ingest::leases::Groups>::default();
     OrgApp {
         app: router_with(teams.clone(), leases.clone()),

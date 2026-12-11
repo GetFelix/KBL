@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 pub(crate) mod jwt;
 mod login;
-mod provider;
+pub(crate) mod provider;
 pub(crate) mod settings;
 
 use jwt::Keys;
@@ -47,7 +47,7 @@ pub(crate) const AGENT_TOKEN_SECS: u64 = 300;
 /// Unix seconds. Injected so tests can move time.
 pub(crate) type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
-fn system_clock() -> Clock {
+pub(crate) fn system_clock() -> Clock {
     Arc::new(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -515,12 +515,12 @@ pub(crate) fn safe_return(path: &str) -> String {
     if ok { path.to_owned() } else { "/".into() }
 }
 
-fn hash(value: &str) -> String {
+pub(crate) fn hash(value: &str) -> String {
     TokenHash::of(value).as_str().to_owned()
 }
 
 /// 256 random bits, base64url.
-fn draw() -> Result<String, Fail> {
+pub(crate) fn draw() -> Result<String, Fail> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| Fail::Busy)?;
     Ok(jwt::b64(&bytes))

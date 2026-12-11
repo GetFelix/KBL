@@ -1,8 +1,8 @@
-// What the artifact editor decides without a page (docs/design/spec-editor.md#the-editor): who may edit, the bounds on
-// the text, the problems list, and the draft kept in the tab. No DOM, so it is tested alone. The text never goes to the
-// tracker from here: saving is the next step, and a draft lives in this tab's sessionStorage and nowhere else.
+// What the artifact editor decides without a page (docs/design/spec-editor.md#the-editor): who may edit and save, the
+// bounds on the text, the problems list, and the draft kept in the tab. No DOM, so it is tested alone. The text goes to
+// the tracker only when the person saves; until then, and after, the draft lives in this tab's sessionStorage.
 import { HIDDEN } from './doc-markdown.ts';
-import { REASONS, type DocKind, type DocRow, type DocsPage } from './feature-docs.ts';
+import { REASONS, SAVE_OFF, savePlan, type DocKind, type DocRow, type DocsPage } from './feature-docs.ts';
 import type { Control } from './features.ts';
 
 /** The save bound of the design: 256 KiB of UTF-8, the same as a spec copy. */
@@ -15,7 +15,10 @@ export const hasPreview = (kind: DocKind): boolean => MARKDOWN_KINDS.has(kind);
 
 export const EDITOR_REASONS = {
   readOnly: 'Only a triager or above can edit and save an artifact.',
-  save: 'Saving as a pull request is not available yet. Your draft stays in this tab.',
+  noBase: 'Ingest has not read this artifact yet, so there is no commit to base a pull request on. Your draft stays in this tab.',
+  empty: 'The text is empty. Open a copy of the file first: saving an empty text would empty the file.',
+  tooLarge: 'The text is over 256 KiB, the most a save holds.',
+  pending: 'A save of this artifact is under way. Wait for it to end, then save again.',
 } as const;
 
 export interface EditorContext {
@@ -24,14 +27,28 @@ export interface EditorContext {
   page: DocsPage | null;
 }
 
-/** Whether this person may change the text, and whether the save button can act. Saving is the next step, so it never can. */
+/** Whether this person may change the text, and whether the tracker would take a save from them at all. */
 export function editorControls(c: EditorContext): { edit: Control; save: Control } {
   const no = (reason: string) => ({ edit: { enabled: false, reason }, save: { enabled: false, reason } });
   if (!c.signedIn) return no(REASONS.signedOut);
   if (!c.page) return no(c.checking ? REASONS.checking : REASONS.noViewer);
   if (c.page.closed) return no(REASONS.closed);
   if (!c.page.viewer.wire) return no(EDITOR_REASONS.readOnly);
-  return { edit: { enabled: true, reason: '' }, save: { enabled: false, reason: EDITOR_REASONS.save } };
+  const v = c.page.viewer;
+  const save = v.save ? { enabled: true, reason: '' } : { enabled: false, reason: SAVE_OFF[v.saveOff] ?? SAVE_OFF.not_configured! };
+  return { edit: { enabled: true, reason: '' }, save };
+}
+
+/** Whether Save can act on this doc and text now, with the sentence that says why not. The route decides again. */
+export function saveControl(c: EditorContext, d: DocRow, person: string, text: string): Control {
+  const e = editorControls(c);
+  if (!e.edit.enabled) return e.edit;
+  if (!e.save.enabled) return e.save;
+  if (d.save?.state === 'pending') return { enabled: false, reason: EDITOR_REASONS.pending };
+  if (!savePlan(d, person)) return { enabled: false, reason: EDITOR_REASONS.noBase };
+  if (!text.trim()) return { enabled: false, reason: EDITOR_REASONS.empty };
+  if (byteLength(text) > EDIT_MAX_BYTES) return { enabled: false, reason: EDITOR_REASONS.tooLarge };
+  return { enabled: true, reason: '' };
 }
 
 export const byteLength = (s: string): number => new TextEncoder().encode(s).length;
@@ -160,6 +177,46 @@ export function keepDraft(store: DraftStore, key: string, text: string, original
   } catch {
     return false;
   }
+}
+
+/** Keeps the text as the draft whatever it is, before the browser leaves for GitHub, so it is here when it comes back. */
+export function holdDraft(store: DraftStore, key: string, text: string): boolean {
+  try {
+    if (byteLength(text) > EDIT_MAX_BYTES) return false;
+    store.setItem(key, text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The address the tracker answered to approve a save at GitHub, or null for one the page will not open. */
+export function authorizeUrl(body: unknown): string | null {
+  const raw = (body as { authorize_url?: unknown } | null)?.authorize_url;
+  if (typeof raw !== 'string') return null;
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Words for a save the tracker refused before the browser left, by its `why`; '' for one with no words of its own. */
+export function saveRefusal(why: string): string {
+  const words: Record<string, string> = {
+    rate_limited: 'You saved this a moment ago, or many times this hour. Wait a little and save again. Your draft stays in this tab.',
+    save_busy: 'Too many saves are waiting on GitHub. Save again in a few minutes. Your draft stays in this tab.',
+    save_off: SAVE_OFF.not_configured!,
+    not_github: SAVE_OFF.not_github!,
+    triager_required: SAVE_OFF.triager_required!,
+    feature_closed: SAVE_OFF.feature_closed!,
+    conflict: 'The pull request moved since this page read it. Reload the page and save again. Your draft stays in this tab.',
+    not_your_pull_request: 'This artifact was last saved to someone else’s pull request. Reload the page and save again as a new one. Your draft stays in this tab.',
+    no_pull_request: 'There is no pull request to add to yet. Reload the page and save again. Your draft stays in this tab.',
+    unknown_doc: 'That artifact is no longer linked. Your draft stays in this tab.',
+  };
+  return words[why] ?? '';
 }
 
 export function dropDraft(store: DraftStore, key: string): void {

@@ -2058,6 +2058,8 @@ fn the_thirty_first_format_stamps_the_doc_records_and_derives_edges() {
             (21, Reject::NoChange),
             (29, Reject::ActorNotAllowed),
             (30, Reject::BadSpec),
+            (33, Reject::ActorNotAllowed),
+            (37, Reject::UnknownEntry),
         ]
     );
     let id = |s: &str| ItemId::new(s).unwrap();
@@ -2103,6 +2105,20 @@ fn the_thirty_first_format_stamps_the_doc_records_and_derives_edges() {
         "bad_syntax"
     );
     assert_eq!(s.features[&f1].docs.unlinked_refs().len(), 1);
+    // A save the tracker ended stands, a person's end of it does not, and a
+    // failed update keeps the pull request the first save opened.
+    let api = &s.features[&f1].docs.docs[&1];
+    let save = api.save.as_ref().unwrap();
+    assert_eq!(
+        (save.request, save.state, save.code),
+        (
+            2,
+            kbl_core::work_fold::SaveState::Failed,
+            Some(kbl_core::work::SaveCode::Conflict)
+        )
+    );
+    assert_eq!(api.pr.as_ref().map(|p| p.request), Some(1));
+    assert_eq!(s.features[&f1].docs.saves_issued, 2);
 
     // A reader at format 30 refuses the raise and every doc record: their `v` is above its own.
     let above: Vec<_> = log

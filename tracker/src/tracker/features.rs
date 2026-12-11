@@ -1069,6 +1069,7 @@ impl<B: Broker> Tracker<B> {
         person: &Key,
         role: Role,
         decider: Option<&[String]>,
+        saving: bool,
     ) -> Result<Value, Error> {
         self.begin().await?;
         let core = self.0.core.lock().await;
@@ -1078,6 +1079,18 @@ impl<B: Broker> Tracker<B> {
         })?;
         let target = s.items.get(feature).and_then(|i| i.target.as_ref());
         let can = |act: FeatureAct| allowed(&act, role, person, f, target, decider).is_ok();
+        // Why Save is off for the caller, first reason first, or none.
+        let save_off = if !saving {
+            Some("not_configured")
+        } else if role < Role::Triager {
+            Some("triager_required")
+        } else if f.closed.is_some() {
+            Some("feature_closed")
+        } else if target.is_none_or(|t| t.source != "github") {
+            Some("not_github")
+        } else {
+            None
+        };
         let d = &f.docs;
         let docs: Vec<Value> = d
             .docs
@@ -1108,6 +1121,26 @@ impl<B: Broker> Tracker<B> {
                     "read": read,
                     "error": doc.read_error.as_ref().map(|e| json!({ "code": e.code, "at": e.at })),
                     "failing": doc.read_failing(),
+                    "save": doc.save.as_ref().map(|v| json!({
+                        "request": v.request,
+                        "by": v.by,
+                        "mode": v.mode,
+                        "base": v.base,
+                        "state": v.state,
+                        "at": v.at,
+                        "ended": v.ended,
+                        "pr": v.pr,
+                        "head": v.head,
+                        "code": v.code,
+                        "why": (!v.why.is_empty()).then_some(&v.why),
+                    })),
+                    "pr": doc.pr.as_ref().map(|p| json!({
+                        "request": p.request,
+                        "by": p.by,
+                        "pr": p.pr,
+                        "head": p.head,
+                        "at": p.at,
+                    })),
                 })
             })
             .collect();
@@ -1199,6 +1232,8 @@ impl<B: Broker> Tracker<B> {
                 "link": can(FeatureAct::DocLink { kind: DocKind::Spec, repo: String::new(), path: String::new(), title: String::new() }),
                 "wire": can(FeatureAct::DocRelRemove { rel: 1 }),
                 "analysis": can(FeatureAct::AnalysisRequest),
+                "save": save_off.is_none(),
+                "save_off": save_off,
             },
         }))
     }

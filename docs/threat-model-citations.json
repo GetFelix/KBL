@@ -241,7 +241,13 @@
   "if mine.len() >= MAX_ITEM_DOCS || d.item_link_count() >= MAX_FEATURE_ITEM_DOCS {",
   "if self.reaches(on, item) {",
   "if d.dismissed.len() >= MAX_DISMISSALS {",
-  "let feature = self.edge_feature(item, on)?;"
+  "let feature = self.edge_feature(item, on)?;",
+  "| WorkRecord::DocSaveFailed { .. }",
+  "if doc.save.as_ref().map(|s| s.state) == Some(SaveState::Pending) {",
+  "if *mode == SaveMode::UpdatePr && doc.pr.is_none() {"
+ ],
+ "core/src/work_fold/docs.rs#State::pending_save": [
+  ".is_some_and(|s| s.request == request && s.state == SaveState::Pending)"
  ],
  "core/src/work_fold/docs.rs#plain_path": [
   ".all(|s| !s.is_empty() && s != \".\" && s != \"..\")"
@@ -428,6 +434,10 @@
  ],
  "ingest/src/github/app.rs#bot_login": [
   "Ok(format!(\"{slug}[bot]\"))"
+ ],
+ "ingest/src/github/app.rs#narrowed": [
+  "for (name, most) in INGEST_PERMISSIONS {",
+  "let Some(has) = granted.get(*name).and_then(Value::as_str).and_then(rank) else {"
  ],
  "ingest/src/github/transport.rs#read_capped": [
   "if bytes.len() + chunk.len() > max {"
@@ -899,6 +909,18 @@
  "tracker/src/http/org.rs#org_record": [
   "let (org, by) = match org_admin(&app, req.headers()) {"
  ],
+ "tracker/src/http/saves.rs#callback": [
+  "add_cookie(&mut res, &binding_cookie(&saves, \"\"));"
+ ],
+ "tracker/src/http/saves.rs#finish": [
+  "let role = role.ok_or(SaveCode::Refused)?;",
+  "if !saves.run(&p.team, &p.feature, p.doc) {"
+ ],
+ "tracker/src/http/saves.rs#save": [
+  "if role < Role::Triager {",
+  "if b.text.len() > MAX_TEXT {",
+  "if let Err(e) = call.tracker().doc_save_check(&ask).await {"
+ ],
  "tracker/src/http/sources.rs#bulk": [
   "let who = match who(app, team, req.headers(), Power::TeamAdmin) {",
   "if b.sources.is_empty() || b.sources.len() > MAX_SOURCES_PER_RECORD {",
@@ -962,6 +984,28 @@
  "tracker/src/org/backoff.rs#raise_pool_backoff": [
   "let target = now_ms().saturating_add(wait_ms.min(MAX_BACKOFF_MS));",
   "if held >= target {"
+ ],
+ "tracker/src/saves.rs#Saves::admit": [
+  "return Err(NotStarted::Limited(at + DOC_EVERY_SECS - now));",
+  "if times.len() >= PER_HOUR {"
+ ],
+ "tracker/src/saves.rs#Saves::start": [
+  "if theirs.len() >= MAX_PENDING_PER_PERSON {",
+  "binding: hash(&binding),",
+  "until: now + PENDING_SECS,"
+ ],
+ "tracker/src/saves.rs#Saves::take": [
+  ".is_some_and(|p| provider::same(&hash(b), &p.binding))",
+  "let p = pending.remove(&key)?;"
+ ],
+ "tracker/src/saves/github.rs#GitHub::exchange": [
+  "(\"code_verifier\", verifier),",
+  "(\"redirect_uri\", redirect_uri),"
+ ],
+ "tracker/src/saves/github.rs#GitHub::save": [
+  ".pointer(\"/permissions/push\")",
+  "let moved = json!({ \"sha\": head, \"force\": false });",
+  "Some(json!({ \"message\": job.message, \"tree\": sha(&tree, \"/sha\")?, \"parents\": [job.base] })),"
  ],
  "tracker/src/teams.rs#Teams::still_has": [
   "self.person_by_email(email).as_ref() == Some(person)"
@@ -1164,6 +1208,19 @@
  ],
  "tracker/src/tracker/request_keys.rs#take": [
   "if !set.lock().expect(\"running lock\").insert(id.clone()) {"
+ ],
+ "tracker/src/tracker/saves.rs#Tracker::doc_save_begin": [
+  "self.expire(&mut core, ask.feature, request).await?;",
+  "self.append(&mut core, Actor::Person, ask.person.clone(), record)"
+ ],
+ "tracker/src/tracker/saves.rs#Tracker::doc_saves_sweep": [
+  ".filter(|(a, s)| s.state == SaveState::Pending && !running(*a))"
+ ],
+ "tracker/src/tracker/saves.rs#check": [
+  "if ask.role < Role::Triager {",
+  "if !on_github || !github_repo(&doc.repo) {",
+  "if pr.by != *ask.person {",
+  "if pr.head != ask.base {"
  ],
  "tracker/src/tracker/selection.rs#Filter::matches": [
   "&& core.state.can_take(&it.id, &self.capabilities)"

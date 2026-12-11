@@ -1,8 +1,10 @@
 // The artifact editor (docs/design/spec-editor.md#the-editor): one text buffer in a native textarea, so undo, redo, input
 // methods and selection are the browser's own and there is a single history. Text and Preview modes, a problems list,
 // the keys from the registry, a draft kept in this tab, and a guard before leaving with changes.
-// The text is never sent anywhere: the repo is not read from here and saving is the next step.
+// The text leaves the tab only when the person saves: it goes to the tracker, the browser goes to GitHub to approve the
+// save, and the draft stays in the tab for when it comes back.
 import {
+  authorizeUrl,
   baseOf,
   decodeFile,
   draftKey,
@@ -11,6 +13,7 @@ import {
   editorControls,
   findProblems,
   hasPreview,
+  holdDraft,
   INDENT,
   keepDraft,
   lineOf,
@@ -19,11 +22,15 @@ import {
   offsetOfLine,
   openedAt,
   problemCount,
+  saveControl,
+  saveRefusal,
   type DraftStore,
   type EditorContext,
   type Problem,
 } from '../doc-editor.ts';
-import type { DocRow } from '../feature-docs.ts';
+import { refusalText } from '../features.ts';
+import { saveRequest, saveState, type DocRow } from '../feature-docs.ts';
+import type { Send } from './feature-dialogs.ts';
 import { editorCommandFor, type CommandId } from '../keys.ts';
 import { modal } from './dialog.ts';
 import { renderMarkdown } from './markdown-view.ts';
@@ -35,6 +42,11 @@ export interface EditorHandlers {
   leave(): void;
   /** Leaves the editor and puts the keyboard on the form that links an artifact. */
   link(): void;
+  send: Send;
+  /** Sends the browser to GitHub to approve a save. */
+  go(url: string): void;
+  /** The page's own address, for GitHub to send the browser back to. */
+  here(): string;
 }
 
 let ids = 0;
@@ -64,7 +76,8 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   problemsHead.id = `ed-problems-${n}`;
   const save = h('button', { type: 'button', class: 'button small primary', 'data-focus': 'editor-save' }, 'Save as pull request');
   const discard = h('button', { type: 'button', class: 'button small', 'data-focus': 'editor-discard' }, 'Discard draft');
-  const saveNote = h('p', { class: 'muted small control-reason', id: `ed-save-${n}` });
+  const saveNote = h('p', { class: 'muted small control-reason', id: `ed-save-${n}`, role: 'status' });
+  const lastSave = h('p', { class: 'small editor-last-save' });
   const fileErr = h('p', { class: 'field-error', role: 'alert' });
   const guard = modal('Leave the editor', 'editor-guard');
   const discardBox = modal('Discard the draft', 'editor-guard');
@@ -80,6 +93,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     problemsBox,
     h('div', { class: 'editor-actions' }, save, discard),
     saveNote,
+    lastSave,
     guard.el, discardBox.el,
   );
 
@@ -93,13 +107,21 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   let timer = 0;
   let isOpen = false;
   let kept = true;
+  let who = '';
+  let feature = '';
+  /** A save is on its way to the tracker. */
+  let saving = false;
+  /** The browser is leaving for GitHub with the draft kept, so the guard stays quiet. */
+  let leaving = false;
+  /** The tracker's refusal of the last save, shown until the next try. */
+  let refusal = '';
 
   const controls = () => editorControls(ctx);
   const dirty = () => isOpen && text.value !== original;
   const chord = (id: CommandId) => (id === 'docSave' ? (mac ? '⌘ S' : 'Ctrl S') : id === 'docMode' ? (mac ? '⌘ Option M' : 'Ctrl Alt M') : '');
 
   const beforeUnload = (e: BeforeUnloadEvent) => {
-    if (!dirty()) return;
+    if (leaving || !dirty()) return;
     e.preventDefault();
     e.returnValue = '';
   };
@@ -156,8 +178,55 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     window.clearTimeout(timer);
     timer = window.setTimeout(() => {
       paintProblems(true);
+      paintSave();
       if (mode === 'preview') paintPreview();
     }, 300);
+  }
+
+  /** The save button, its reason, and the artifact's last save with its pull request. */
+  function paintSave(): void {
+    const c = controls();
+    const s = doc ? saveControl(ctx, doc, who, text.value) : c.save;
+    const enabled = s.enabled && !saving;
+    if (enabled) save.removeAttribute('aria-disabled');
+    else save.setAttribute('aria-disabled', 'true');
+    save.setAttribute('aria-describedby', saveNote.id);
+    saveNote.textContent = saving ? 'Sending the text to the tracker.' : refusal || (s.enabled ? 'Saving opens GitHub to approve it, then comes back here.' : s.reason);
+    const said = doc ? saveState(doc) : '';
+    const pr = doc?.pr?.pr ?? null;
+    lastSave.replaceChildren(...(said ? [said] : []), ...(pr ? [' ', h('a', { href: pr, rel: 'noopener noreferrer', target: '_blank' }, 'Open the pull request')] : []));
+    lastSave.hidden = !said && !pr;
+  }
+
+  async function startSave(): Promise<void> {
+    if (!doc || saving) return;
+    const req = saveRequest(feature, doc, who, text.value, on.here());
+    if (!req) return on.say(saveControl(ctx, doc, who, text.value).reason);
+    saving = true;
+    refusal = '';
+    paintSave();
+    // Kept before the text leaves, so the draft is here when GitHub sends the browser back.
+    kept = holdDraft(store, key, text.value);
+    try {
+      const r = await on.send(req);
+      if (r.outcome.status !== 'ok') {
+        refusal = (r.outcome.status === 'refused' && saveRefusal(r.outcome.why)) || refusalText(r.outcome);
+        on.say(refusal);
+        return;
+      }
+      const url = authorizeUrl(r.body);
+      if (!url) {
+        refusal = 'The tracker did not say where to approve the save. Your draft stays in this tab.';
+        on.say(refusal);
+        return;
+      }
+      leaving = true;
+      on.say('Opening GitHub to approve the save. Your draft stays in this tab.');
+      on.go(url);
+    } finally {
+      saving = false;
+      paintSave();
+    }
   }
 
   function paintControls(): void {
@@ -170,19 +239,17 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
       if (c.edit.enabled) b.removeAttribute('aria-disabled');
       else b.setAttribute('aria-disabled', 'true');
     }
-    const saveReason = c.edit.enabled ? c.save.reason : c.edit.reason;
-    if (c.save.enabled) save.removeAttribute('aria-disabled');
-    else save.setAttribute('aria-disabled', 'true');
-    save.setAttribute('aria-describedby', saveNote.id);
-    saveNote.textContent = saveReason;
+    paintSave();
     hint.textContent = `Esc leaves the text box. ${tabIndent.checked ? 'Tab inserts two spaces; Esc then Tab moves on.' : 'Tab moves on; tick “Tab indents” to indent with it.'} Undo and redo work as in any text box${doc && hasPreview(doc.kind) ? `. ${chord('docMode')} switches between text and preview.` : '.'}`;
   }
 
   function run(id: CommandId): boolean {
     if (!isOpen || !doc) return false;
     if (id === 'docSave') {
-      const c = controls();
-      on.say(c.save.enabled ? 'Saving.' : c.edit.enabled ? c.save.reason : c.edit.reason);
+      const c = saveControl(ctx, doc, who, text.value);
+      if (saving) on.say('The save is on its way.');
+      else if (c.enabled) void startSave();
+      else on.say(c.reason);
       return true;
     }
     if (id === 'docMode') {
@@ -300,10 +367,14 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   }
 
   /** Opens a doc. A draft kept in this tab for the same person, doc and base comes back. */
-  function open(d: DocRow, who: string, feature: string, c: EditorContext): void {
+  function open(d: DocRow, person: string, f: string, c: EditorContext): void {
     doc = d;
     ctx = c;
     kept = true;
+    who = person;
+    feature = f;
+    refusal = '';
+    leaving = false;
     key = draftKey(location.origin, feature, who, d.a, baseOf(d));
     original = '';
     const draft = loadDraft(store, key);

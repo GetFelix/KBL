@@ -31,6 +31,49 @@ const REFRESH_BEFORE: u64 = 5 * 60;
 /// local clock far ahead of GitHub's does not mint on every request.
 const REUSE_FOR: u64 = 60;
 
+/// The most each installation token asks for, by GitHub App permission.
+/// The App itself may hold more: saving a doc as a pull request needs
+/// contents write, which only the tracker uses, with a person's own token.
+/// Each token asks for the lesser of this and what the installation granted,
+/// so ingest's tokens never carry contents write or anything it does not use.
+pub(crate) const INGEST_PERMISSIONS: &[(&str, &str)] = &[
+    ("actions", "write"),
+    ("administration", "read"),
+    ("checks", "read"),
+    ("contents", "read"),
+    ("issues", "write"),
+    ("members", "read"),
+    ("metadata", "read"),
+    ("pull_requests", "write"),
+    ("statuses", "read"),
+];
+
+/// The permissions a token asks for: each of ingest's, at the lower of its
+/// ceiling and the installation's grant, and none the installation lacks.
+/// None when the grant is not known: the token then carries the whole grant.
+pub(crate) fn narrowed(granted: &Value) -> Option<Value> {
+    let granted = granted.as_object()?;
+    let rank = |level: &str| match level {
+        "read" => Some(1),
+        "write" => Some(2),
+        "admin" => Some(3),
+        _ => None,
+    };
+    let mut out = serde_json::Map::new();
+    for (name, most) in INGEST_PERMISSIONS {
+        let Some(has) = granted.get(*name).and_then(Value::as_str).and_then(rank) else {
+            continue;
+        };
+        let level = if has >= rank(most).unwrap_or(1) {
+            *most
+        } else {
+            "read"
+        };
+        out.insert((*name).to_owned(), json!(level));
+    }
+    Some(Value::Object(out))
+}
+
 /// Unix seconds. A function so tests move time.
 pub(crate) type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 /// Where progress lines go. A function so tests can read them.
@@ -69,6 +112,8 @@ pub(crate) struct AppAuth {
     // Held across the mint, so requests that arrive together mint once.
     cache: Mutex<Option<Cached>>,
     installation_id: Mutex<Option<u64>>,
+    /// What the installation granted the App, as GitHub last said.
+    granted: Mutex<Option<Value>>,
 }
 
 impl fmt::Debug for AppAuth {
@@ -119,6 +164,7 @@ impl AppAuth {
                 Installation::Id(id) => Some(id),
                 _ => None,
             }),
+            granted: Mutex::new(None),
         })
     }
 
@@ -161,7 +207,9 @@ impl AppAuth {
     /// only to the App's own JWT, not to an installation token.
     pub(crate) async fn bot_login(&self) -> Result<String> {
         let jwt = self.jwt((self.clock)())?;
-        let (status, body) = self.call("GET", &format!("{}/app", self.api), &jwt).await?;
+        let (status, body) = self
+            .call("GET", &format!("{}/app", self.api), &jwt, None)
+            .await?;
         if status != 200 {
             bail!(
                 "GitHub would not name App {} ({status}): {}",
@@ -184,11 +232,14 @@ impl AppAuth {
         let (id, status, body) = loop {
             let id = self.installation_id(&jwt).await?;
             let url = format!("{}/app/installations/{id}/access_tokens", self.api);
-            let (status, body) = self.call("POST", &url, &jwt).await?;
+            let ask = self.granted(&jwt, id).await.as_ref().and_then(narrowed);
+            let body = ask.map(|p| json!({ "permissions": p }));
+            let (status, body) = self.call("POST", &url, &jwt, body.as_ref()).await?;
             let stale = status == 404 || status == 401;
             if stale && !rediscovered && !matches!(self.installation, Installation::Id(_)) {
                 rediscovered = true;
                 *self.installation_id.lock().await = None;
+                *self.granted.lock().await = None;
                 (self.log)(&format!(
                     "GitHub answered {status} for installation {id}; looking the installation up again"
                 ));
@@ -235,7 +286,7 @@ impl AppAuth {
             Installation::Id(_) => unreachable!("an id is known from the start"),
         };
         let (status, body) = self
-            .call("GET", &format!("{}/{path}", self.api), jwt)
+            .call("GET", &format!("{}/{path}", self.api), jwt, None)
             .await?;
         if status != 200 {
             bail!(
@@ -247,24 +298,59 @@ impl AppAuth {
             .as_u64()
             .ok_or_else(|| anyhow!("GitHub's installation answer has no id"))?;
         *known = Some(id);
+        if body["permissions"].is_object() {
+            *self.granted.lock().await = Some(body["permissions"].clone());
+        }
         Ok(id)
     }
 
-    async fn call(&self, method: &str, url: &str, jwt: &str) -> Result<(u16, Value)> {
+    /// What installation `id` granted the App: from its lookup, or asked
+    /// once for an id the config fixed. None when GitHub would not say; the
+    /// token then asks for nothing narrower than the installation.
+    async fn granted(&self, jwt: &str, id: u64) -> Option<Value> {
+        let mut granted = self.granted.lock().await;
+        if granted.is_none() {
+            let url = format!("{}/app/installations/{id}", self.api);
+            match self.call("GET", &url, jwt, None).await {
+                Ok((200, body)) if body["permissions"].is_object() => {
+                    *granted = Some(body["permissions"].clone());
+                }
+                Ok((status, _)) => (self.log)(&format!(
+                    "GitHub answered {status} for installation {id}'s permissions; its tokens are not narrowed"
+                )),
+                Err(e) => (self.log)(&format!(
+                    "could not read installation {id}'s permissions ({e:#}); its tokens are not narrowed"
+                )),
+            }
+        }
+        granted.clone()
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        url: &str,
+        jwt: &str,
+        body: Option<&Value>,
+    ) -> Result<(u16, Value)> {
         let res = match &self.budget {
-            Some(b) => b.metered(self.send(method, url, jwt)).await?,
-            None => self.send(method, url, jwt).await?,
+            Some(b) => b.metered(self.send(method, url, jwt, body)).await?,
+            None => self.send(method, url, jwt, body).await?,
         };
         Ok((res.status, res.body))
     }
 
-    async fn send(&self, method: &str, url: &str, jwt: &str) -> Result<Res> {
-        let res = self
+    async fn send(&self, method: &str, url: &str, jwt: &str, body: Option<&Value>) -> Result<Res> {
+        let mut req = self
             .client
             .request(reqwest::Method::from_bytes(method.as_bytes())?, url)
             .bearer_auth(jwt)
             .header("accept", "application/vnd.github+json")
-            .header("x-github-api-version", "2022-11-28")
+            .header("x-github-api-version", "2022-11-28");
+        if let Some(b) = body {
+            req = req.json(b);
+        }
+        let res = req
             .send()
             .await
             // A reqwest error can carry the URL but never a header.

@@ -22,6 +22,8 @@ import {
   relRequest,
   relText,
   repoProblem,
+  saveState,
+  takeSaveResult,
   REL_LABEL,
   ROLE_LABEL,
   titleProblem,
@@ -47,6 +49,13 @@ export interface DocsHandlers {
 
 let ids = 0;
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+
+/** What became of a save, read once from the address GitHub sent the browser back to, and dropped from it. */
+function takeSaved(): { message: string | null; failed: boolean } {
+  const r = takeSaveResult(location.search);
+  if (r.message) history.replaceState(history.state, '', `${location.pathname}${r.search}${location.hash}`);
+  return r;
+}
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export function docsView(on: DocsHandlers) {
@@ -57,6 +66,9 @@ export function docsView(on: DocsHandlers) {
   const body = h('div', { class: 'docs-body' });
   const editor = docEditor({
     say: on.say,
+    send: on.send,
+    go: (url) => location.assign(url),
+    here: () => `${location.pathname}${location.search}${location.hash}`,
     leave: () => leaveEditor(),
     link: () => {
       const go = () => {
@@ -66,7 +78,10 @@ export function docsView(on: DocsHandlers) {
       editor.dirty() ? editor.leave() : go();
     },
   }, mac, window.sessionStorage);
-  el.append(title, intro, status, body, editor.el);
+  const saved = takeSaved();
+  const savedNote = h('p', { class: saved.failed ? 'field-error docs-saved' : 'small docs-saved', role: saved.failed ? 'alert' : 'status', hidden: !saved.message }, saved.message ?? '');
+  let savedSaid = false;
+  el.append(title, intro, savedNote, status, body, editor.el);
 
   let page: DocsPage | null = null;
   let feature = '';
@@ -185,9 +200,12 @@ export function docsView(on: DocsHandlers) {
       draw();
       editor.focus();
     });
+    const said = saveState(d);
+    const pr = d.pr?.pr ?? null;
     return h('li', { class: 'doc-row', 'data-doc': String(d.a) },
       h('div', { class: 'doc-head' }, h('strong', {}, d.title), ' ', h('code', {}, d.path), ' ', h('span', { class: 'muted small' }, d.repo)),
       h('p', { class: d.failing ? 'small doc-state doc-failing' : 'muted small doc-state' }, docState(d)),
+      said || pr ? h('p', { class: d.save?.state === 'failed' ? 'small doc-save doc-failing' : 'muted small doc-save' }, said, pr ? [' ', h('a', { href: pr, rel: 'noopener noreferrer', target: '_blank', 'aria-label': `Open the pull request for ${d.path}` }, 'Open the pull request')] : null) : null,
       link ? h('div', { class: 'doc-actions' }, edit, un, note, err) : null);
   }
 
@@ -282,6 +300,11 @@ export function docsView(on: DocsHandlers) {
     }
     const c = docControls({ signedIn, checking, page: p });
     status.textContent = `${plural(p.docs.length, 'artifact')}, ${plural(p.rels.length + p.derivedRels.length, 'relation')}.`;
+    // Said once, the first time the list is drawn after GitHub sent the browser back.
+    if (saved.message && !savedSaid) {
+      savedSaid = true;
+      on.say(saved.message);
+    }
     const groups = groupDocs(p.docs);
     const sections: (HTMLElement | null)[] = [];
     sections.push(groups.length
