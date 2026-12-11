@@ -1853,8 +1853,8 @@ try {
       await page.eval(`document.querySelector('[data-focus="open:4"]').click(); true`);
       await page.waitFor(`!document.querySelector('.doc-editor').hidden`);
       await page.send('Input.insertText', { text: '# Retention\n\n## Windows\n<!-- kbl: D9 -->\nWhole segments.\n\n## Readers\nA reader holds a segment.\n' });
-      // The margin repaints once typing pauses.
-      await page.waitFor(`document.querySelectorAll('.spec-margin .margin-section').length === 3 && !!document.querySelector('[data-focus="margin-cover:1"]')`, 3000).catch(() => {});
+      // The margin repaints once typing pauses, and again when the pushed proposal reaches the page.
+      await page.waitFor(`document.querySelectorAll('.spec-margin .margin-section').length === 3 && !!document.querySelector('[data-focus="margin-cover:1"]') && !!document.querySelector('.spec-margin [data-focus="margin-accept:2"]') && !!document.querySelector('.spec-margin .margin-unplaced [data-proposal="1"]')`, 3000).catch(() => {});
       check(await page.eval(`(() => {
         const m = document.querySelector('.spec-margin');
         const win = m.querySelector('.margin-section[data-section="windows"]');
