@@ -122,7 +122,7 @@ export const COMMANDS: readonly Command[] = [
   { id: 'signIn', label: 'Sign in to the tracker', group: 'Actions', keys: [] },
   // The artifact editor. Typing, Mod+Z and Mod+Shift+Z are the text field's own and are not listed.
   { id: 'docSave', label: 'Save artifact as pull request', group: 'Editor', keys: ['Mod+S'], scope: 'editor' },
-  { id: 'docMode', label: 'Switch the editor between text and preview', group: 'Editor', keys: ['Mod+Alt+M'], scope: 'editor' },
+  { id: 'docMode', label: 'Switch the editor between text, form and preview', group: 'Editor', keys: ['Mod+Alt+M'], scope: 'editor' },
   { id: 'docProblem', label: 'Go to the next problem in the text', group: 'Editor', keys: ['F8'], scope: 'editor' },
   { id: 'docLeave', label: 'Leave the text and return to the page', group: 'Editor', keys: ['Escape'], scope: 'editor' },
   { id: 'docProblems', label: 'Show problems', group: 'Editor', keys: [], scope: 'editor' },

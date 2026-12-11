@@ -30,6 +30,7 @@ pub mod graph;
 pub mod intake;
 pub mod lease;
 pub mod legacy_env;
+pub mod model_form;
 pub mod names;
 pub mod org;
 pub mod org_fold;

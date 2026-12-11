@@ -11,7 +11,18 @@ export const EDIT_MAX_BYTES = 256 * 1024;
 export const MAX_PROBLEMS = 50;
 
 export const MARKDOWN_KINDS: ReadonlySet<DocKind> = new Set(['spec', 'design', 'component']);
-export const hasPreview = (kind: DocKind): boolean => MARKDOWN_KINDS.has(kind);
+/** Markdown kinds preview as a page; a model previews as its fields and references. */
+export const hasPreview = (kind: DocKind): boolean => MARKDOWN_KINDS.has(kind) || kind === 'model';
+/** Only a model has a form: other kinds are edited as text. */
+export const hasForm = (kind: DocKind): boolean => kind === 'model';
+
+export type EditorMode = 'text' | 'form' | 'preview';
+
+/** The mode after `now` when the mode key is pressed: text, then form where there is one, then preview where there is one. */
+export function nextMode(now: EditorMode, kind: DocKind): EditorMode {
+  const order: EditorMode[] = ['text', ...(hasForm(kind) ? ['form' as const] : []), ...(hasPreview(kind) ? ['preview' as const] : [])];
+  return order[(order.indexOf(now) + 1) % order.length];
+}
 
 export const EDITOR_REASONS = {
   readOnly: 'Only a triager or above can edit and save an artifact.',
