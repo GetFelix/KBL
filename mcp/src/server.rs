@@ -888,7 +888,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Read what you need to map the feature above the `analysis` item you hold: its docs with ingest's last summary of each (never the file's text), the rels by hand and derived, the files the docs name that are not linked, the items with their stage and doc links, the edges, and the link proposals so far (`mine` marks yours). Read only. Refused for an item you do not hold or that is not an `analysis` item."
+        description = "Read what you need to map the feature above the `analysis` item you hold: its docs with ingest's last summary of each (never the file's text), the rels by hand and derived, the files the docs name that are not linked, the items with their stage and doc links, the edges, the link proposals so far (`mine` marks yours), and `code_index`: per repo the commit of the call graph in force, the code symbols items link and the items that link one symbol in common. Read only. Refused for an item you do not hold or that is not an `analysis` item."
     )]
     async fn work_docs(&self, Parameters(a): Parameters<WorkDocsArgs>) -> Result<String, String> {
         let item = self.item_or_held(a.item).await?;

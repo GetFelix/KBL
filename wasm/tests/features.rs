@@ -390,6 +390,7 @@ fn the_page_lists_link_proposals_as_the_tracker_queue_does() {
     let links = page["links"].as_array().unwrap();
     assert_eq!(links.len(), 2);
     assert_eq!(links[0]["state"]["state"], "accepted");
-    assert_eq!(links[1]["refused"], "not_yet");
+    // A code link is accepted as any other link since the call graph landed.
+    assert!(links[1].get("refused").is_none());
     assert_eq!(page["analysis"], a);
 }

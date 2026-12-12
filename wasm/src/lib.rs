@@ -202,6 +202,19 @@ pub fn flow_read(text: &str) -> String {
     serde_json::to_string(&kbl_core::flow::read(text)).unwrap_or_default()
 }
 
+/// A stored call-graph slice as the page draws it
+/// (docs/design/spec-editor.md#call-graph): `{repo, commit, nodes: [{symbol,
+/// label, file, line, items, col, row}], edges, columns, rows, paths,
+/// not_in_index, left_out}`, or `{"error": "bad_slice"}` for a text the
+/// tracker's own check would refuse.
+#[wasm_bindgen]
+pub fn slice_view(text: &str) -> String {
+    match kbl_core::callgraph::parse_slice(text.as_bytes()) {
+        Some(s) => serde_json::to_string(&kbl_core::callgraph::slice_view(&s)).unwrap_or_default(),
+        None => json!({ "error": "bad_slice" }).to_string(),
+    }
+}
+
 /// A graph layout and what it was made from.
 struct GraphLayout {
     nodes: Vec<ItemId>,

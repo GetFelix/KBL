@@ -619,7 +619,11 @@ const WHY: Readonly<Record<string, string>> = {
   missing_field: 'Something the tracker needs is missing.',
   over_budget: 'The feature’s budget cannot pay for it.',
   format: 'The log is at an older format. A person raises it first.',
-  not_yet: 'A link to code can be accepted once the code index is built.',
+  not_yet: 'This tracker cannot accept a link to code yet: it is older than the code index.',
+  rate_limited: 'Too many searches. Wait a minute and search again.',
+  viewer_required: 'Only a viewer and above can search the code.',
+  no_such_slice: 'The tracker does not hold that part of the call graph. Read the page again.',
+  too_long: 'A field is longer than the tracker takes.',
 };
 
 /** What a person reads for a refused or failed write: the plain sentence for a known `why`, then the tracker's own words. */

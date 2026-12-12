@@ -36,6 +36,7 @@ use tracing::Instrument as _;
 use self::selection::Filter;
 use crate::felix::{Broker, ConditionalWrite, ExtendError, holder_token};
 
+pub(crate) mod code;
 pub(crate) mod features;
 mod ingest;
 pub(crate) use ingest::FeatureWant;
@@ -816,6 +817,8 @@ struct Inner<B> {
     /// Whether `Core::unfinished` holds an accept, so `begin` locks the core
     /// to finish it only when there is one.
     parked: AtomicBool,
+    /// Parsed call graphs for symbol search, and each person's searches.
+    code: StdMutex<code::CodeCache>,
 }
 
 pub(crate) struct Tracker<B>(Arc<Inner<B>>);
@@ -851,6 +854,7 @@ impl<B: Broker> Tracker<B> {
             running: StdMutex::default(),
             seen: StdMutex::new((Instant::now(), HashMap::new())),
             workers: StdMutex::default(),
+            code: StdMutex::default(),
         }));
         // Read once before taking the lease: a build that cannot read the log
         // must not hold the lease and keep a build that can from starting.

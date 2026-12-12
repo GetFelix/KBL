@@ -11,6 +11,7 @@ use super::*;
 use crate::org::{Org, OrgError};
 use crate::teams::{OrgSide, Starter};
 
+mod code;
 mod decide;
 mod docs;
 mod features;

@@ -14,6 +14,9 @@ import { bigLog, featureLog, fixtureLog, FLOW_HOSTILE, flowLog, graphLog, homeOv
 const shots = process.argv[2];
 if (shots) mkdirSync(shots, { recursive: true });
 const axeSource = readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8');
+// The call-graph slice of the shared fixture, as the tracker answers it, for the Code section's checks.
+const SLICE_FIXTURE = readFileSync(new URL('../../core/tests/callgraph/slice.json', import.meta.url), 'utf8');
+const CODE_HOSTILE = '<img src=x onerror=alert(1)>';
 
 // Replaces WebSocket before the page's code runs: answers `join`, pages `read`s of the
 // fixture log, and `subscribe`s from the cursor. `mode` picks the gateway's behaviour.
@@ -66,6 +69,9 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
     '/v1/work/questions/answer': (b) => ({ kind: 'answer', item: b.item, question: b.question, text: b.text ?? { text: '' }, chosen: b.chosen, then: { then: 'resume' }, evidence: [] }),
   };
   window.__tracker = { calls: [], refuse: {}, delay: 0, token: 'person-token' };
+  // The slice kbl-tool code-edges writes for the shared call-graph fixture (core/tests/callgraph).
+  const SLICE = ${SLICE_FIXTURE};
+  window.__slice = SLICE;
   // The next number each feature record takes, a refusal to send back, and who the tracker says the viewer is.
   window.__ft = { docs: [
       { a: 1, kind: 'api', repo: 'GetFelix/felix', path: 'api/orders.yaml', title: 'Orders API', by: 'maintainer', read: { commit: 'a'.repeat(40), digest: 'sha256:x', bytes: 900, found: { ops: 3, defs: 2, refs: 1, sections: 0, covers: [] } }, error: null, failing: false,
@@ -77,9 +83,9 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
     docsPage(link) {
       return { feature: 'ft-1', closed: false, docs: this.docs, rels: [{ l: 1, from: 1, to: 2, rel: 'uses', by: 'maintainer' }], derived_rels: [{ from: 1, to: 2, rel: 'returns' }], unlinked_refs: [{ doc: 1, path: 'models/customer.json' }],
         item_links: [], items: [{ id: 'gh-2219', title: 'Retention deletes a segment a reader still holds' }, { id: 'gh-2220', title: 'Second item' }], edges: [{ kind: 'derived', item: 'gh-2220', on: 'gh-2219', reason: 'both change api/orders.yaml' }],
-        not_applied: [], dismissed: [], overlaps: [], proposals: this.links, analysis: this.analysis,
-        viewer: { role: link ? 'org_admin' : 'reviewer', link, wire: link, decide_links: link, analysis: link } };
-    }, links: [], analysis: null, p: 1, n: 1, t: 2, made: 1, refuse: null, viewer: { person: 'maintainer', role: 'org_admin', owner: true, decide: true, comment: true, propose: true, close: true, retry: true } };
+        not_applied: [], dismissed: [], overlaps: [], proposals: this.links, analysis: this.analysis, code: this.code,
+        viewer: { role: link ? 'org_admin' : 'reviewer', link, wire: link, decide_links: link, analysis: link, code_link: link, code_search: true } };
+    }, links: [], analysis: null, code: { repos: [], links: [], overlaps: [], version: 0 }, symbols: [], slice: null, p: 1, n: 1, t: 2, made: 1, refuse: null, viewer: { person: 'maintainer', role: 'org_admin', owner: true, decide: true, comment: true, propose: true, close: true, retry: true } };
   // The Sources routes (docs/work-tracker.md): connections, sources, rule templates and
   // dry runs, kept in the page. A check is done on its first read, as a worker would answer it.
   const rule = (name, extra = {}) => ({ name, mode: 'propose', ...extra });
@@ -237,6 +243,26 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
       l.state = { state: url.endsWith('accept') ? 'accepted' : 'rejected', by: 'maintainer', at: 9 };
       return res(200, { proposal: body.proposal });
     }
+    // Code links, the symbol search and the call graph's slice, kept in the page as the tracker keeps them.
+    if (url === '/v1/work/features/code/link') {
+      const c = window.__ft.code;
+      if (c.links.some((l) => l.item === body.item && l.repo === body.repo && l.symbol === body.symbol)) return res(409, { error: 'duplicate', why: 'duplicate' });
+      c.links.push({ item: body.item, title: null, repo: body.repo, symbol: body.symbol, by: 'maintainer', proposal: null });
+      c.version += 1;
+      return res(200, { kind: 'item_code_linked', offset: 1 });
+    }
+    if (url === '/v1/work/features/code/unlink') {
+      const c = window.__ft.code;
+      c.links = c.links.filter((l) => !(l.item === body.item && l.repo === body.repo && l.symbol === body.symbol));
+      c.version += 1;
+      return res(200, { kind: 'item_code_unlinked', offset: 1 });
+    }
+    if (url === '/v1/work/features/code/symbols') {
+      const short = (s) => s.slice(s.lastIndexOf(' ') + 1);
+      const hits = window.__ft.symbols.filter((s) => s.symbol.startsWith(body.query) || short(s.symbol).startsWith(body.query)).slice(0, 50);
+      return res(200, { repo: body.repo, index: { commit: SLICE.commit, digest: SLICE.index }, symbols: hits });
+    }
+    if (url === '/v1/work/features/code/slice') return res(200, window.__ft.slice ? { repo: body.repo, digest: 'b-s', slice: window.__ft.slice } : { repo: body.repo, slice: null });
     if (url === '/v1/work/features/docs/unlink') {
       window.__ft.docs = window.__ft.docs.filter((x) => x.a !== body.doc);
       return res(200, { kind: 'doc_unlinked', offset: 1 });
@@ -2072,6 +2098,81 @@ try {
       await page.eval(`[...document.querySelectorAll('dialog.editor-guard[open] button')].find((b) => b.textContent === 'Discard draft').click(); true`);
       await page.eval(`document.querySelector('[data-focus="editor-back"]').click(); true`);
       await page.waitFor(`document.querySelector('.doc-editor').hidden && !document.querySelector('.docs-body').hidden`, 3000).catch(() => {});
+    }
+  }
+
+  // Code: the Artifacts tab's Code section with a repo's call graph in force, two items that link one symbol, a symbol that
+  // is markup kept as text, the search with its Use, a link that shows on the next read, and the slice around the links
+  // drawn with the core's placement and listed in words under the drawing.
+  {
+    const RETAIN = 'rust-analyzer cargo felix 0.4.0 orders/retain().';
+    for (const theme of ['dark', 'light']) {
+      const tag = `${theme} code`;
+      await open(`${connected}&view=features&feature=ft-1&tab=artifacts`, { log: featureLog(), theme, width: 1280, height: 900 });
+      await page.waitFor(live);
+      await page.waitFor(`!!document.querySelector('[data-focus=sign-in]')`);
+      await page.eval(`(() => {
+        const s = window.__slice;
+        window.__ft.code = {
+          repos: [{ repo: 'GetFelix/felix', index: { commit: s.commit, digest: s.index, symbols: 4, edges: 3, at: 7 }, error: null, analysis: { at: 9, edges: 3, overlaps: 1, slice: 'b-s' }, analysed: true }],
+          links: [
+            { item: 'gh-2219', title: null, repo: 'GetFelix/felix', symbol: ${JSON.stringify(RETAIN)}, by: 'maintainer', proposal: null },
+            { item: 'gh-2220', title: null, repo: 'GetFelix/felix', symbol: ${JSON.stringify(RETAIN)}, by: 'maintainer', proposal: 2 },
+            { item: 'gh-2220', title: null, repo: 'GetFelix/felix', symbol: ${JSON.stringify(CODE_HOSTILE)}, by: 'maintainer', proposal: null },
+          ],
+          overlaps: [{ a: 'gh-2219', b: 'gh-2220', symbol: ${JSON.stringify(RETAIN)} }],
+          version: 3,
+        };
+        window.__ft.symbols = s.nodes.map((n) => ({ symbol: n.symbol, file: n.file, line: n.line }));
+        window.__ft.slice = s;
+        return true;
+      })()`);
+      await page.eval(`document.querySelector('[data-focus=sign-in]').click(); true`);
+      await page.waitFor(`!!document.querySelector('#tracker-token')`);
+      await page.eval(`document.querySelector('#tracker-token').value = 'person-token'; document.querySelector('.sign-in-dialog form').requestSubmit(); true`);
+      await page.waitFor(`document.querySelectorAll('.docs-code .code-link-row').length === 3`, 3000).catch(() => {});
+      check(await page.eval(`(() => {
+        const s = document.querySelector('.docs-code');
+        const repo = s.querySelector('.code-repo[data-repo="GetFelix/felix"]');
+        const rows = [...s.querySelectorAll('.code-link-row')].map((r) => r.textContent);
+        return s.tagName === 'SECTION' && s.querySelector('h3').textContent.startsWith('Code')
+          && repo.textContent.includes('Call graph of 5d2c0a7: 4 symbols, 3 calls.') && repo.textContent.includes('3 code edges and 1 overlap from the latest links.')
+          && rows.length === 3 && rows[0].includes('gh-2219 changes orders/retain()') && rows[1].includes('accepted from L2 by maintainer')
+          && s.querySelector('.docs-overlaps').textContent.includes('gh-2219 and gh-2220 both change orders/retain().');
+      })()`), `${tag}: each repo says which call graph is in force and whether the code edges are current, and each link and overlap is listed`);
+      check(await page.eval(`(() => {
+        const s = document.querySelector('.docs-code');
+        const row = [...s.querySelectorAll('.code-link-row')].find((r) => r.querySelector('code[title]').title === ${JSON.stringify(CODE_HOSTILE)});
+        return !s.querySelector('img, script') && !!row && row.querySelector('button').getAttribute('aria-label').endsWith(${JSON.stringify(CODE_HOSTILE)});
+      })()`), `${tag}: a symbol that is markup is kept as text, in the row's title and its Remove label, and makes no element`);
+      await axe(`code ${theme}`);
+      await shoot(`code-${theme}`);
+      // The search finds symbols by their short name; Use puts the full symbol in the form, and the link lands.
+      await page.eval(`(() => { const q = document.querySelector('[data-focus="code-query"]'); q.value = 'orders/'; document.querySelector('[data-focus="code-search"]').click(); return true; })()`);
+      await page.waitFor(`document.querySelectorAll('.code-hit').length === 3`, 3000).catch(() => {});
+      check(await page.eval(`[...document.querySelectorAll('.code-hit code')].map((c) => c.textContent).join(',') === 'orders/purge(),orders/retain(),orders/sweep()'`), `${tag}: a search by short name lists the matching symbols with where each is defined`);
+      await page.eval(`[...document.querySelectorAll('.code-hit')].find((li) => li.querySelector('code').textContent === 'orders/sweep()').querySelector('button').click(); true`);
+      await page.waitFor(`document.activeElement?.dataset.focus === 'code-symbol'`, 3000).catch(() => {});
+      check(await page.eval(`document.activeElement?.dataset.focus === 'code-symbol' && document.activeElement.value === 'rust-analyzer cargo felix 0.4.0 orders/sweep().'`), `${tag}: Use puts the full symbol in the form with the keyboard on it`);
+      await page.eval(`document.querySelector('form[aria-label="Link an item to code"]').requestSubmit(); true`);
+      await page.waitFor(`document.querySelectorAll('.docs-code .code-link-row').length === 4`, 3000).catch(() => {});
+      check(await page.eval(`(() => {
+        const call = window.__tracker.calls.find((c) => c.url === '/v1/work/features/code/link');
+        return document.querySelectorAll('.docs-code .code-link-row').length === 4 && !!call && call.body.symbol === 'rust-analyzer cargo felix 0.4.0 orders/sweep().' && call.body.item === 'gh-2219' && call.body.repo === 'GetFelix/felix';
+      })()`), `${tag}: the link is sent with the full symbol and shows on the next read`);
+      // The slice: why each code edge holds, the drawing, every call in words, and the symbols the graph lacks.
+      await page.eval(`document.querySelector('[data-focus="code-slice:GetFelix/felix"]').click(); true`);
+      await page.waitFor(`document.querySelectorAll('.code-slice svg .gnode').length === window.__slice.nodes.length`, 3000).catch(() => {});
+      check(await page.eval(`(() => {
+        const c = document.querySelector('.code-slice');
+        const paths = [...c.querySelectorAll('.code-paths li')].map((l) => l.textContent);
+        return c.querySelectorAll('svg .gnode').length === window.__slice.nodes.length && c.querySelectorAll('svg .gnode.code-linked').length === window.__slice.nodes.filter((n) => (n.items || []).length).length
+          && paths.includes('t2 waits for t1: orders/purge() calls orders/sweep() calls orders/retain().') && paths.includes('t3 waits for t2: users/get() calls orders/purge().')
+          && c.querySelector('.code-calls summary').textContent.startsWith('Every call drawn') && c.textContent.includes('Not in the call graph, so no edge: t5 billing/charge()')
+          && document.querySelector('[data-focus="code-slice:GetFelix/felix"]').getAttribute('aria-expanded') === 'true' && !c.querySelector('img, script');
+      })()`), `${tag}: the slice is drawn as boxes with the linked symbols marked, and each code edge's call path, every call and the symbols not in the graph are listed in words`);
+      await axe(`code slice ${theme}`);
+      await shoot(`code-slice-${theme}`);
     }
   }
 

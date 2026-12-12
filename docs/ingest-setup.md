@@ -101,7 +101,7 @@ What the source credential needs:
 
 | Source | Always | Only when a rule sets it |
 |---|---|---|
-| GitHub | Read access to issues and pull requests on each rule's `repo` | `open_prerequisites`: issues write on that repo. Drafting an agent's pull request after its issue is dropped: pull requests write. Re-running a failed check on the [flake list](work-tracker.md#known-flaky-checks): Actions write (the `actions: write` App permission). The job log a [failed check](work-tracker.md#failed-checks-become-fix-work) reports: Actions read; without it the check's own output is used. The [default branch's](work-tracker.md#a-red-default-branch-becomes-fix-work) checks: Contents read, Checks read and Commit statuses read (most of which reading pull requests already needs); without them no `main_status` is written. Copying a [feature's](design/feature-spaces.md#upstream) spec and reading its marked comments: Contents read on the spec's repo, and issues and collaborators read on the feature's; without them the feature gets no copy and no proposals. Telling the feature's issue about each committed ruling: issues write on the feature's repo; without it the comment is refused and the feature shows a failed write-back its owner can retry once the permission is given, and the ruling stands. Ingest reads 50 features a poll and goes on from the last one on the next poll, so a source with more waits a few polls, not forever |
+| GitHub | Read access to issues and pull requests on each rule's `repo` | `open_prerequisites`: issues write on that repo. Drafting an agent's pull request after its issue is dropped: pull requests write. Re-running a failed check on the [flake list](work-tracker.md#known-flaky-checks): Actions write (the `actions: write` App permission). The job log a [failed check](work-tracker.md#failed-checks-become-fix-work) reports: Actions read; without it the check's own output is used. The [default branch's](work-tracker.md#a-red-default-branch-becomes-fix-work) checks: Contents read, Checks read and Commit statuses read (most of which reading pull requests already needs); without them no `main_status` is written. A [call graph](#code-index-for-the-call-graph) for a repo whose code a feature reads: Contents read on that repo, which reads the `kbl-index` branch; without it the repo's index shows `not_found`. Copying a [feature's](design/feature-spaces.md#upstream) spec and reading its marked comments: Contents read on the spec's repo, and issues and collaborators read on the feature's; without them the feature gets no copy and no proposals. Telling the feature's issue about each committed ruling: issues write on the feature's repo; without it the comment is refused and the feature shows a failed write-back its owner can retry once the permission is given, and the ruling stands. Ingest reads 50 features a poll and goes on from the last one on the next poll, so a source with more waits a few polls, not forever |
 | Jira | Browse projects on each rule's project | `comment`: add comments. `link_pr`: link issues. `transition_on_pr` or `transition_on_merge`: transition issues |
 | Azure DevOps | Work Items (Read) on each rule's project | `comment`, `link_pr`, `transition_on_pr` or `transition_on_merge`: Work Items (Read & write) |
 | GitLab | A token with `read_api` and a role in each rule's project | `comment`, `transition_on_pr`, `transition_on_merge`: the `api` scope and the Reporter role or higher. `open_prerequisites`: `api` and Guest or higher |
@@ -132,6 +132,77 @@ users/<login> --jq .id` prints; a login alone is refused. A tracker with no org 
 
 Commands are opt-in: set `"decide_commands": true` in `ingest.json` to read `/decide` and `/kbl-link` comments. Left unset
 (the default), ingest reads no command at all and relays none; feature proposals still sync.
+
+### Code index for the call graph
+
+A feature's call-graph edges come from a file the repo's own CI writes, never from ingest or an agent
+([design](design/spec-editor.md#call-graph)). For each push to the default branch a job indexes the code with a SCIP
+indexer, turns the index into a `kbl-callgraph/1` file with `kbl-tool code-index`, and commits it to the branch
+`kbl-index` as `index/<commit>.json`. Ingest reads that file for the default branch's head, only from that branch,
+with Contents read, and only for a repo an open feature names as its own or links code in. A file still missing is
+asked for again at the same head for a few polls, so a job that takes some minutes is fine; one that never runs shows
+`not_found` on the feature's Artifacts tab and adds no edges.
+
+The file is at most 16 MiB, 500,000 symbols and 2,000,000 calls, uncompressed. `kbl-tool code-index` refuses a SCIP
+file over 512 MiB and writes nothing past the limits, so a job that fails there needs a smaller index, not a retry.
+This example is for a Rust repo with rust-analyzer; any SCIP indexer works the same way:
+
+```yaml
+# .github/workflows/kbl-index.yml
+name: kbl index
+on:
+  push:
+    branches: [main]   # the default branch
+permissions:
+  contents: write      # this job pushes to kbl-index; ingest itself needs only read
+concurrency:
+  group: kbl-index
+  cancel-in-progress: false
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    env:
+      KBL_TAG: vX.Y.Z                         # a release whose kbl-tool has code-index
+      KBL_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup component add rust-analyzer
+      - run: rust-analyzer scip .             # writes index.scip
+      - name: Get kbl-tool
+        run: |
+          base=https://github.com/GetFelix/KBL/releases/download/$KBL_TAG
+          curl -fLO "$base/kbl-$KBL_TAG-$KBL_TARGET.tar.gz" -O "$base/SHA256SUMS"
+          grep "kbl-$KBL_TAG-$KBL_TARGET.tar.gz" SHA256SUMS | sha256sum -c
+          tar -xzf "kbl-$KBL_TAG-$KBL_TARGET.tar.gz"
+      - name: Write the call graph
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          "kbl-$KBL_TAG-$KBL_TARGET/kbl-tool" code-index --scip index.scip \
+            --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/out/$GITHUB_SHA.json"
+      - name: Commit it to kbl-index
+        run: |
+          git config user.name "kbl-index"
+          git config user.email "kbl-index@users.noreply.github.com"
+          if git fetch --depth 1 origin kbl-index; then
+            git worktree add "$RUNNER_TEMP/index" FETCH_HEAD
+          else
+            git worktree add --orphan -b kbl-index "$RUNNER_TEMP/index"
+          fi
+          cd "$RUNNER_TEMP/index"
+          # Ingest reads only the head's file, so the branch keeps the newest.
+          git rm -rq --ignore-unmatch index
+          mkdir -p index
+          cp "$RUNNER_TEMP/out/$GITHUB_SHA.json" index/
+          git add index
+          git commit -qm "Call graph of $GITHUB_SHA"
+          git push origin HEAD:kbl-index
+```
+
+`kbl-tool code-index` prints how many symbols and calls it wrote, how many symbols it skipped (over 256 bytes, or in
+a file whose path is not plain) and how many repeated definitions it ignored, and checks the file it wrote with the
+same function ingest and the tracker use. To check the edges ingest recorded for a feature, run
+`kbl-tool code-edges --index <file> --links <links.json>` on the same file and the feature's links: it prints the
+same `code_analysis_read`.
 
 ## 3. Check it
 

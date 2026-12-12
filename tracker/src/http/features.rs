@@ -773,3 +773,103 @@ pub(super) async fn analysis_reject<B: Broker>(
     };
     act(&call, &headers, rk, b.feature, reject).await
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CodeLinkBody {
+    feature: ItemId,
+    item: ItemId,
+    repo: String,
+    symbol: String,
+}
+
+/// Says an item changes or reads a code symbol. Triager and above.
+pub(super) async fn code_link<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<CodeLinkBody>,
+) -> Response {
+    let link = FeatureAct::ItemCode {
+        item: b.item,
+        repo: b.repo,
+        symbol: b.symbol,
+    };
+    act(&call, &headers, rk, b.feature, link).await
+}
+
+pub(super) async fn code_unlink<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<CodeLinkBody>,
+) -> Response {
+    let unlink = FeatureAct::ItemCodeRemove {
+        item: b.item,
+        repo: b.repo,
+        symbol: b.symbol,
+    };
+    act(&call, &headers, rk, b.feature, unlink).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SymbolsBody {
+    feature: ItemId,
+    repo: String,
+    #[serde(default)]
+    query: String,
+}
+
+/// Symbols of a repo's call graph that start with `query`, for the link
+/// form. Viewer and above, rate limited per person; it writes nothing.
+pub(super) async fn code_symbols<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Json(b): Json<SymbolsBody>,
+) -> Response {
+    let (person, role) = match role_of(&call, &headers) {
+        Ok(found) => found,
+        Err(res) => return *res,
+    };
+    if role < Role::Viewer {
+        return refused(
+            StatusCode::FORBIDDEN,
+            "searching code is for a viewer and above",
+            "viewer_required",
+        );
+    }
+    let found = call
+        .tracker()
+        .feature_code_symbols(&person, &b.feature, &b.repo, &b.query)
+        .await;
+    if matches!(&found, Err(Error::Refused { why }) if why == "rate_limited") {
+        let mut res = refused(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many searches: wait a minute and search again",
+            "rate_limited",
+        );
+        res.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return res;
+    }
+    reply(found)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SliceBody {
+    feature: ItemId,
+    repo: String,
+}
+
+/// The slice of the call graph around a feature's linked code, for the call
+/// graph view. Any person of the team, as the docs page.
+pub(super) async fn code_slice<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Json(b): Json<SliceBody>,
+) -> Response {
+    if let Err(res) = role_of(&call, &headers) {
+        return *res;
+    }
+    reply(call.tracker().feature_code_slice(&b.feature, &b.repo).await)
+}

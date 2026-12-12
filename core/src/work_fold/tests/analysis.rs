@@ -589,24 +589,42 @@ fn an_accept_adds_what_each_kind_proposes_naming_the_proposal() {
 }
 
 #[test]
-fn an_item_code_proposal_is_kept_and_its_accept_waits_for_the_code_index() {
+fn an_accepted_item_code_proposal_links_the_symbol_and_names_the_proposal() {
     let (mut l, a) = held();
+    let code = |symbol: &str| LinkProposal::ItemCode {
+        item: id("t1"),
+        repo: "GetFelix/felix".into(),
+        symbol: symbol.into(),
+    };
     l.agent(
         "w1",
-        propose(
-            1,
-            LinkProposal::ItemCode {
-                item: id("t1"),
-                repo: "GetFelix/felix".into(),
-                symbol: "felix::orders::retain".into(),
-            },
-            src("w1", &a, 1),
-        ),
+        propose(1, code("felix::orders::retain"), src("w1", &a, 1)),
     );
-    let at = l.person(accept(1));
-    assert_eq!(rejections(&l), [(at, Reject::NotYet)]);
-    assert!(links(&fold(&l.0))[0].is_open());
-    l.person(reject(1));
+    l.agent(
+        "w1",
+        propose(2, code("felix::orders::purge"), src("w1", &a, 1)),
+    );
+    l.person(accept(1));
+    let s = fold(&l.0);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let d = &s.features[&id("f1")].docs;
+    let linked = &d.item_code[&id("t1")][0];
+    assert_eq!(
+        (linked.symbol.as_str(), linked.proposal, &linked.by),
+        ("felix::orders::retain", Some(1), &key("gabriel"))
+    );
+    assert_eq!(d.code_version, 1);
+    assert!(matches!(links(&s)[0].state, LinkState::Accepted { .. }));
+    // A person links the second symbol meanwhile, so its accept is a duplicate.
+    l.person(WorkRecord::ItemCodeLinked {
+        item: id("t1"),
+        repo: "GetFelix/felix".into(),
+        symbol: "felix::orders::purge".into(),
+    });
+    let at = l.person(accept(2));
+    assert_eq!(rejections(&l), [(at, Reject::Duplicate)]);
+    assert!(links(&fold(&l.0))[1].is_open());
+    l.person(reject(2));
     assert_eq!(rejections(&l).len(), 1);
 }
 
@@ -686,6 +704,12 @@ fn the_queue_says_why_an_accept_would_be_refused_as_the_fold_does() {
         why: "t2 first".into(),
     });
     l.person(reject(2));
+    // t1 already links the symbol the third proposes.
+    l.person(WorkRecord::ItemCodeLinked {
+        item: id("t1"),
+        repo: "GetFelix/felix".into(),
+        symbol: "felix::retain".into(),
+    });
     let s = fold(&l.0);
     let queue = s.link_queue(&id("f1"));
     let got: Vec<_> = queue.iter().map(|e| (e.link.q, e.refused)).collect();
@@ -694,11 +718,11 @@ fn the_queue_says_why_an_accept_would_be_refused_as_the_fold_does() {
         [
             (1, Some(Reject::Cycle)),
             (2, None),
-            (3, Some(Reject::NotYet))
+            (3, Some(Reject::Duplicate))
         ]
     );
     // The fold refuses each accept the queue marks, for the same reason.
-    for (q, why) in [(1, Reject::Cycle), (3, Reject::NotYet)] {
+    for (q, why) in [(1, Reject::Cycle), (3, Reject::Duplicate)] {
         let mut t = s.clone();
         let rec = WorkLogged::new(0, key("gabriel"), Actor::Person, accept(q));
         assert_eq!(t.try_apply(l.0.len() as u64, &rec), Err(why));

@@ -1,0 +1,28 @@
+{
+  "kind": "code_analysis_read",
+  "item": "f1",
+  "repo": "GetFelix/felix",
+  "index": "b-lWNSBnbGtrg0tmNno-HKB0Bshua3ouStciIvLn6WrcM",
+  "links_version": 5,
+  "edges": [
+    {
+      "item": "t2",
+      "on": "t1"
+    },
+    {
+      "item": "t2",
+      "on": "t4"
+    },
+    {
+      "item": "t3",
+      "on": "t2"
+    }
+  ],
+  "overlaps": [
+    {
+      "a": "t1",
+      "b": "t4"
+    }
+  ],
+  "slice": "b-RQXQQfe_pU37wDr-MUndlZEFoSnvfgjW_Vf9fqHyiFg"
+}

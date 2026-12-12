@@ -1018,25 +1018,42 @@ impl<T: Transport> Source for Github<T> {
         if !(in_repo && clean && sha) {
             return Ok(FileRead::Missing);
         }
-        let encoded: Vec<String> = segments.iter().map(|s| percent_encode(s)).collect();
-        let url = format!(
-            "{}/repos/{repo}/contents/{}?ref={commit}",
-            self.api,
-            encoded.join("/")
-        );
-        let res = self.call(Req::file(url, max)).await?;
-        let raw = res
-            .headers
-            .get("content-type")
-            .is_some_and(|t| t.contains("raw"));
-        Ok(match (res.status, res.body.as_str()) {
-            (200, Some(text)) if raw && text.len() <= max => FileRead::Text(text.to_owned()),
-            (413, _) => FileRead::TooLarge,
-            (415, _) => FileRead::NotText,
-            // A directory, a symlink or a submodule answers 200 with JSON rather than raw text.
-            (200, _) => FileRead::NotText,
-            _ => FileRead::Missing,
-        })
+        self.read_raw(repo, &segments, commit, max).await
+    }
+
+    async fn read_index(
+        &self,
+        repo: &str,
+        commit: &str,
+        max: usize,
+    ) -> Result<FileRead, SourceError> {
+        let plain = |p: &str| {
+            !p.is_empty()
+                && p != "."
+                && p != ".."
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        };
+        let in_repo = repo
+            .split_once('/')
+            .is_some_and(|(o, n)| plain(o) && plain(n));
+        let sha = commit.len() == 40
+            && commit
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if !(in_repo && sha) {
+            return Ok(FileRead::Missing);
+        }
+        // The file CI wrote for the commit, on the index branch: never a
+        // path or a ref anything upstream chose.
+        let name = format!("{commit}.json");
+        self.read_raw(
+            repo,
+            &["index", &name],
+            kbl_core::callgraph::INDEX_BRANCH,
+            max,
+        )
+        .await
     }
 
     async fn file_at(
@@ -1658,6 +1675,38 @@ pub(crate) fn cut_bytes(s: &str, max: usize) -> String {
         end -= 1;
     }
     s[..end].to_owned()
+}
+impl<T: Transport> Github<T> {
+    /// The raw text of the file at `segments` in `repo` at `reference`, if it
+    /// is a file of at most `max` bytes of UTF-8. The caller checks the repo,
+    /// the segments and the reference.
+    async fn read_raw(
+        &self,
+        repo: &str,
+        segments: &[&str],
+        reference: &str,
+        max: usize,
+    ) -> Result<FileRead, SourceError> {
+        let encoded: Vec<String> = segments.iter().map(|s| percent_encode(s)).collect();
+        let url = format!(
+            "{}/repos/{repo}/contents/{}?ref={reference}",
+            self.api,
+            encoded.join("/")
+        );
+        let res = self.call(Req::file(url, max)).await?;
+        let raw = res
+            .headers
+            .get("content-type")
+            .is_some_and(|t| t.contains("raw"));
+        Ok(match (res.status, res.body.as_str()) {
+            (200, Some(text)) if raw && text.len() <= max => FileRead::Text(text.to_owned()),
+            (413, _) => FileRead::TooLarge,
+            (415, _) => FileRead::NotText,
+            // A directory, a symlink or a submodule answers 200 with JSON rather than raw text.
+            (200, _) => FileRead::NotText,
+            _ => FileRead::Missing,
+        })
+    }
 }
 
 /// `s` with everything but letters, digits and `-._~` as `%XX`.

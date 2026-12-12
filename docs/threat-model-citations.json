@@ -10,6 +10,15 @@
   "|| file.starts_with('/')",
   "|| first.contains(':')"
  ],
+ "core/src/callgraph.rs#CallGraph::new": [
+  "if nodes.len() > MAX_NODES {",
+  "if edges.len() > MAX_EDGES {",
+  "if edges.iter().any(|(a, b)| *a >= n || *b >= n) {"
+ ],
+ "core/src/callgraph.rs#parse": [
+  "if bytes.len() > MAX_INDEX_BYTES {",
+  "if commit.is_some_and(|c| c != wire.commit) {"
+ ],
  "core/src/doc_read.rs#DocSummary::fits": [
   "DocKind::Flow => !ops && !model && !text,"
  ],
@@ -243,6 +252,15 @@
   "if it.parent.is_some() {",
   "if it.closed.is_some() {"
  ],
+ "core/src/work_fold/code.rs#State::check_item_code": [
+  "if !plain_repo(repo) || check_symbol(symbol).is_err() {",
+  "if mine.len() >= MAX_ITEM_CODE || all >= MAX_FEATURE_ITEM_CODE {"
+ ],
+ "core/src/work_fold/code.rs#State::code_step": [
+  "if rec.actor != writer {",
+  "if current != Some(index.as_str()) || *links_version != f.docs.code_version {",
+  "if edges.len() > MAX_CODE_PAIRS || overlaps.len() > MAX_CODE_PAIRS {"
+ ],
  "core/src/work_fold/decide.rs#State::decide_handled": [
   "let r = f.ruling(*ruling).ok_or(Reject::NotProven)?;",
   "&& r.via.is_none();",
@@ -301,7 +319,6 @@
   "if self.open_analysis(item).is_none() {"
  ],
  "core/src/work_fold/docs.rs#State::link_accept_check": [
-  "if matches!(link, LinkProposal::ItemCode { .. }) {",
   "self.check_link(feature, link)?;"
  ],
  "core/src/work_fold/docs.rs#State::link_proposed": [
@@ -518,7 +535,13 @@
   "if message.contains(\"rate limit\") || message.contains(\"abuse\") {"
  ],
  "ingest/src/github.rs#read_file": [
-  "if !(in_repo && clean && sha) {",
+  "if !(in_repo && clean && sha) {"
+ ],
+ "ingest/src/github.rs#read_index": [
+  "if !(in_repo && sha) {",
+  "kbl_core::callgraph::INDEX_BRANCH,"
+ ],
+ "ingest/src/github.rs#read_raw": [
   "(200, Some(text)) if raw && text.len() <= max => FileRead::Text(text.to_owned()),"
  ],
  "ingest/src/github.rs#review_state": [
@@ -656,6 +679,10 @@
  ],
  "ingest/src/sync/features.rs#propose_from_comments": [
   "|| self.own.contains(&c.author.to_ascii_lowercase())"
+ ],
+ "ingest/src/sync/features.rs#read_index": [
+  "if read_already || tries_left == 0 {",
+  "FileRead::Text(text) => kbl_core::callgraph::parse(text.as_bytes(), Some(&head))"
  ],
  "ingest/src/webhook.rs#hook": [
   "if app.secret.is_empty() || !same(&hex(&hmac_sha256(&app.secret, &body)), signed) {",
@@ -1187,9 +1214,39 @@
   "&& (self.lane_is_all_own(agent, tier).await",
   "if tier >= TIERS && self.is_own_work(agent, &record).await {"
  ],
+ "tracker/src/tracker/code.rs#Tracker::check_code_record": [
+  "Some(meta) if meta == want => Ok(()),",
+  "return Err(refused(\"slice_mismatch\"));"
+ ],
+ "tracker/src/tracker/code.rs#Tracker::code_index_source_ok": [
+  "Self::code_repo_wanted(state, repo, source, None)"
+ ],
+ "tracker/src/tracker/code.rs#Tracker::feature_code_slice": [
+  ".get_blob(slice_name, &digest, callgraph::MAX_SLICE_BYTES)"
+ ],
+ "tracker/src/tracker/code.rs#Tracker::feature_code_symbols": [
+  "if query.len() > kbl_core::work::MAX_SYMBOL || query.chars().any(char::is_control) {",
+  "if !s.code_work(feature).iter().any(|w| w.repo == repo) {",
+  ".search(query, callgraph::MAX_SEARCH)"
+ ],
+ "tracker/src/tracker/code.rs#Tracker::graph": [
+  ".get_blob(index_name, digest, callgraph::MAX_INDEX_BYTES)",
+  "let Ok(graph) = callgraph::parse(&bytes, None) else {"
+ ],
+ "tracker/src/tracker/code.rs#Tracker::ingest_callgraph_put": [
+  "if !Self::code_repo_wanted(&core.state, repo, source, closed) {",
+  "let graph = callgraph::parse(&bytes, Some(commit)).map_err(|c| refused(c.as_str()))?;"
+ ],
+ "tracker/src/tracker/code.rs#Tracker::ingest_slice_put": [
+  "let slice = callgraph::parse_slice(&bytes).ok_or_else(|| refused(\"bad_slice\"))?;",
+  "if self.index_meta(&slice.index).await?.is_none() {"
+ ],
+ "tracker/src/tracker/code.rs#agent_code": [
+  "\"commit\": w.index.as_ref().map(|(c, _)| c),"
+ ],
  "tracker/src/tracker/features.rs#Tracker::agent_docs": [
   "let (feature, attempt) = Self::analysis_held(&core, agent, item)?;",
-  "\"code_index\": Value::Null,"
+  "\"code_index\": super::code::agent_code(s, &feature),"
  ],
  "tracker/src/tracker/features.rs#Tracker::agent_feature_note": [
   "let attempt = tools::held(&core, agent, item)?;",

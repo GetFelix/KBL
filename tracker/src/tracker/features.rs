@@ -144,6 +144,17 @@ pub(crate) enum FeatureAct {
         item: ItemId,
         doc: u32,
     },
+    /// Says an item under the feature changes or reads a code symbol.
+    ItemCode {
+        item: ItemId,
+        repo: String,
+        symbol: String,
+    },
+    ItemCodeRemove {
+        item: ItemId,
+        repo: String,
+        symbol: String,
+    },
     /// A hard edge, a dismissal of a derived one, or their undoing: "`item` waits for `on`".
     Edge {
         item: ItemId,
@@ -196,6 +207,8 @@ impl FeatureAct {
             Self::DocRelRemove { .. } => "doc_rel_remove",
             Self::ItemDoc { .. } => "item_doc",
             Self::ItemDocRemove { .. } => "item_doc_remove",
+            Self::ItemCode { .. } => "item_code",
+            Self::ItemCodeRemove { .. } => "item_code_remove",
             Self::Edge { how, .. } => match how {
                 EdgeAct::Add { .. } => "edge_add",
                 EdgeAct::Remove => "edge_remove",
@@ -319,6 +332,8 @@ fn allowed(
         | FeatureAct::DocRelRemove { .. }
         | FeatureAct::ItemDoc { .. }
         | FeatureAct::ItemDocRemove { .. }
+        | FeatureAct::ItemCode { .. }
+        | FeatureAct::ItemCodeRemove { .. }
         | FeatureAct::Edge { .. }
         // Deciding what an analysis proposed is the same wiring, so the same role.
         | FeatureAct::AnalysisAccept { .. }
@@ -554,6 +569,38 @@ fn records_for(
                 json!({}),
             )
         }
+        FeatureAct::ItemCode {
+            item: work,
+            repo,
+            symbol,
+        } => {
+            under(state, &item, &[&work])?;
+            // Code in a repo the team's work names, as a doc must be.
+            if !known_repo(state, &item, f, &repo) {
+                return Err(Error::Refused {
+                    why: "unknown_repo".into(),
+                });
+            }
+            let rec = WorkRecord::ItemCodeLinked {
+                item: work,
+                repo,
+                symbol,
+            };
+            (vec![rec], json!({}))
+        }
+        FeatureAct::ItemCodeRemove {
+            item: work,
+            repo,
+            symbol,
+        } => {
+            under(state, &item, &[&work])?;
+            let rec = WorkRecord::ItemCodeUnlinked {
+                item: work,
+                repo,
+                symbol,
+            };
+            (vec![rec], json!({}))
+        }
         FeatureAct::Edge {
             item: waiter,
             on,
@@ -574,13 +621,15 @@ fn records_for(
         }
         FeatureAct::AnalysisRequest => (vec![WorkRecord::AnalysisRequested { item }], json!({})),
         FeatureAct::AnalysisAccept { q } => {
-            // A proposed doc goes through the link route's repo rule too.
+            // A proposed doc or code link goes through the link route's repo rule too.
             let doc_repo =
                 f.docs
                     .proposals
                     .get((q as usize).wrapping_sub(1))
                     .and_then(|p| match &p.link {
-                        LinkProposal::Doc { repo, .. } => Some(repo.clone()),
+                        LinkProposal::Doc { repo, .. } | LinkProposal::ItemCode { repo, .. } => {
+                            Some(repo.clone())
+                        }
                         _ => None,
                     });
             if let Some(repo) = doc_repo
@@ -829,8 +878,10 @@ impl<B: Broker> Tracker<B> {
     /// What the holder of an `analysis` item reads to map the feature above it:
     /// its docs with ingest's last summaries, the rels by hand and derived, the
     /// items with their links and stages, the edges, and the link proposals so
-    /// far. No file's text is on the log, so none is here; there is no code
-    /// index yet, so its digest is null (docs/design/spec-editor.md#call-graph).
+    /// far, and per repo the code index in force, the code links and their
+    /// overlaps. No file's text is on the log, so none is here, and no symbol
+    /// search: the agent proposes a symbol and a person checks it
+    /// (docs/design/spec-editor.md#call-graph).
     pub(crate) async fn agent_docs(
         &self,
         agent: &AgentName,
@@ -908,7 +959,7 @@ impl<B: Broker> Tracker<B> {
             "edges": edges,
             "dismissed": d.dismissed.iter().map(|(i, on)| json!({ "item": i, "on": on })).collect::<Vec<_>>(),
             "proposals": proposals,
-            "code_index": Value::Null,
+            "code_index": super::code::agent_code(s, &feature),
         }))
     }
 
@@ -1487,12 +1538,16 @@ impl<B: Broker> Tracker<B> {
             "proposals": s.link_queue(feature),
             // Each flow doc's bound steps, with the items that change their docs at their recorded stage.
             "flows": s.flow_overlays(feature),
+            // Code links, each repo's call graph in force and the code overlaps.
+            "code": super::code::code_page(s, feature),
             "viewer": {
                 "role": role,
                 "link": can(FeatureAct::DocLink { kind: DocKind::Spec, repo: String::new(), path: String::new(), title: String::new() }),
                 "wire": can(FeatureAct::DocRelRemove { rel: 1 }),
                 "analysis": can(FeatureAct::AnalysisRequest),
                 "decide_links": can(FeatureAct::AnalysisAccept { q: 1 }),
+                "code_link": can(FeatureAct::ItemCode { item: feature.clone(), repo: String::new(), symbol: String::new() }),
+                "code_search": role >= Role::Viewer,
                 "save": save_off.is_none(),
                 "save_off": save_off,
             },

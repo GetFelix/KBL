@@ -51,6 +51,7 @@ import type { ViewState } from '../state.ts';
 import type { Send } from './feature-dialogs.ts';
 import { docEditor } from './doc-editor-view.ts';
 import { renderFlows } from './flow-view.ts';
+import { codeView } from './code-view.ts';
 import { flowsOf } from '../flow.ts';
 import { fill, h } from './dom.ts';
 import type { CommandId } from '../keys.ts';
@@ -140,6 +141,8 @@ export function docsView(on: DocsHandlers) {
   /** What the Flowcharts section was last painted from. */
   let flowsKey = '';
   const context = () => ({ signedIn, checking, page, feature: featurePage, decide });
+  /** The Code section: code links, each repo's call graph and the slice around the links. */
+  const code = codeView({ send: on.send, say: on.say, write: (req, err, b, said) => write(req, err, b, said), redraw: () => draw() });
 
   /** Opens a linked artifact in the editor from a flow step. */
   function openFromFlow(a: number): void {
@@ -495,6 +498,7 @@ export function docsView(on: DocsHandlers) {
         : mini('Dismiss', `Dismiss: ${e.item} waits for ${e.on}`, c.wire.enabled, c.wire.reason, (b, err) => void write(edgeRequest(feature, 'dismiss', e.item, e.on), err, b, 'Dependency dismissed.'), `edge:${e.item}:${e.on}`)));
     const dismissed = p.dismissed.map((d) => h('li', { class: 'edge-row' }, h('code', {}, d.item), ' no longer waits for ', h('code', {}, d.on), ' ',
       mini('Restore', `Restore: ${d.item} waits for ${d.on}`, c.wire.enabled, c.wire.reason, (b, err) => void write(edgeRequest(feature, 'restore', d.item, d.on), err, b, 'Dependency restored.'), `restore:${d.item}:${d.on}`)));
+    sections.push(code.section(p, { signedIn, checking }));
     sections.push(h('section', { class: 'docs-edges', 'aria-label': 'Dependencies' }, h('h3', {}, 'Dependencies'),
       edgeRows.length ? h('ul', { class: 'plain-list' }, ...edgeRows) : h('p', { class: 'muted' }, 'No dependencies yet.'),
       p.notApplied.length ? h('ul', { class: 'plain-list' }, ...p.notApplied.map((n) => h('li', { class: 'small muted' }, `Not applied: ${n.item} waits for ${n.on} (${n.cycle ? 'it would make a loop' : n.reason}).`))) : null,

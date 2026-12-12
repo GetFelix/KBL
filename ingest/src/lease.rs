@@ -838,6 +838,23 @@ impl<S: Source> Source for Fenced<S> {
         .await
     }
 
+    async fn read_index(
+        &self,
+        repo: &str,
+        commit: &str,
+        max: usize,
+    ) -> Result<FileRead, SourceError> {
+        if !self.lessee.names(repo) {
+            return Ok(FileRead::Missing);
+        }
+        self.lessee.check(Some(repo))?;
+        scoped(
+            vec![repo.to_owned()],
+            self.inner.read_index(repo, commit, max),
+        )
+        .await
+    }
+
     async fn default_head(&self, repo: &str) -> Result<Option<String>, SourceError> {
         if !self.lessee.names(repo) {
             return Ok(None);

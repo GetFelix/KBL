@@ -6,6 +6,7 @@
 
 mod agents;
 mod backup;
+mod code;
 mod experiment;
 mod felix;
 mod members;
@@ -95,6 +96,11 @@ enum Command {
     /// Set up an upstream source for the ingest worker.
     #[command(subcommand)]
     Source(source::SourceCommand),
+    /// Turn a SCIP index into the call-graph file CI writes to `kbl-index`.
+    CodeIndex(code::IndexArgs),
+    /// Print the `code_analysis_read` ingest writes for a call-graph file and
+    /// a feature's code links, to check the one on the log.
+    CodeEdges(code::EdgesArgs),
 }
 
 #[derive(Subcommand)]
@@ -213,6 +219,8 @@ async fn serve() -> Result<()> {
         Command::Agent(command) => agents::run(&target.namespace, command).await,
         Command::Member(command) => members::run(&target.namespace, command).await,
         Command::Source(command) => source::run(command),
+        Command::CodeIndex(args) => code::run_index(args),
+        Command::CodeEdges(args) => code::run_edges(args),
     }
 }
 

@@ -30,6 +30,7 @@ use crate::work::{
     MAX_MILESTONE_LEN, MAX_NEEDS, Vocabulary, plain_class_value,
 };
 
+mod code;
 mod decide;
 mod docs;
 mod feature;
@@ -47,6 +48,7 @@ pub use snapshots::{
 #[cfg(test)]
 mod tests;
 
+pub use code::{CodeIndex, CodeRead, CodeWork, IndexError, IndexFile, ItemCode};
 pub use decide::{
     DecideCmd, DecideNote, LoginChallengeNote, LoginMap, Verdict, challenge_digest, decide_digest,
 };
@@ -1097,8 +1099,9 @@ pub enum Reject {
     /// A login mapping with no live challenge behind it, or a `/decide` note
     /// the log does not back.
     NotProven,
-    /// An accept of a link proposal the fold cannot apply yet: an
-    /// `item_code` waits for the code index (docs/design/spec-editor.md#call-graph).
+    /// An accept of a link proposal the fold could not apply yet. Before the
+    /// code index was built an `item_code` accept was refused with it; nothing
+    /// refuses with it now, and it stays so an older state still reads.
     NotYet,
 }
 
@@ -1280,6 +1283,10 @@ pub struct State {
     /// Feature roots by item. Format 30.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<ItemId, Feature>,
+    /// Each repo's call graph as ingest last read it, for the repos whose code
+    /// a feature links. Format 31.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub code_indexes: BTreeMap<String, CodeIndex>,
     /// Upstream logins mapped to people, oldest first. Format 30.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub logins: Vec<LoginMap>,
@@ -4615,6 +4622,10 @@ impl State {
             | WorkRecord::DocSaveRequested { .. }
             | WorkRecord::DocSaved { .. }
             | WorkRecord::DocSaveFailed { .. } => self.docs_step(offset, rec)?,
+            WorkRecord::ItemCodeLinked { .. }
+            | WorkRecord::ItemCodeUnlinked { .. }
+            | WorkRecord::CodeIndexRead { .. }
+            | WorkRecord::CodeAnalysisRead { .. } => self.code_step(offset, rec)?,
             WorkRecord::LoginChallenge { .. }
             | WorkRecord::LoginMapped { .. }
             | WorkRecord::LoginUnmapped { .. }

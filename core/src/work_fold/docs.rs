@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use super::code::{CodeRead, ItemCode};
 use super::{Reject, State};
 use crate::artifact::ArtifactId;
 use crate::doc_read::{DocSummary, MAX_DOC_BYTES, ReadCode};
@@ -20,7 +21,7 @@ use crate::work::{
     MAX_DOC_TITLE, MAX_DOCS, MAX_EDGE_WHY, MAX_FEATURE_ITEM_DOCS, MAX_FEATURE_REASON,
     MAX_ITEM_DOCS, MAX_LINK_DOCS, MAX_LINK_PROPOSALS, MAX_LINK_REASON, MAX_LINKS_PER_AGENT,
     MAX_OPEN_AGENT_LINKS, MAX_OPEN_LINKS_PER_AGENT, MAX_RELS, MAX_SAVE_PR, MAX_SAVE_WHY,
-    MAX_SECTION, MAX_SYMBOL, RelKind, SaveCode, SaveMode, Source, WorkKind, WorkLogged, WorkRecord,
+    MAX_SECTION, RelKind, SaveCode, SaveMode, Source, WorkKind, WorkLogged, WorkRecord,
 };
 
 /// A repo file linked to a feature.
@@ -253,6 +254,10 @@ pub enum Rule {
         links: u32,
         rel: RelKind,
     },
+    /// Code the waiting item links calls code the other links, in one or two
+    /// calls, by ingest's current analysis of the call graph. The path is in
+    /// the analysis's slice.
+    Calls,
 }
 
 /// "`waiter` waits for `prerequisite`", derived from docs.
@@ -336,6 +341,16 @@ pub struct DocSpace {
     /// Link proposals from analysis, numbered from one in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proposals: Vec<ProposedLink>,
+    /// Each item's code links, in the order they were made.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub item_code: BTreeMap<ItemId, Vec<ItemCode>>,
+    /// Moves on with every change to the code links, so an analysis made for
+    /// older links is stale.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub code_version: u32,
+    /// Ingest's newest analysis of the code links, by repo.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub code: BTreeMap<String, CodeRead>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -467,10 +482,13 @@ impl DocSpace {
     /// The edges the docs derive, given every hard edge `hard` as
     /// `(waiter, prerequisite)`. A pure function of the records, so a replay
     /// derives the same set in the same order.
+    /// `code` is the feature's current code edges, as `(waiter,
+    /// prerequisite)`: they join the doc edges under the same rules.
     pub(super) fn derive(
         &self,
         hard: &BTreeSet<(ItemId, ItemId)>,
         earlier: &BTreeSet<(ItemId, ItemId)>,
+        code: &[(ItemId, ItemId)],
     ) -> Derived {
         let mut changers: BTreeMap<u32, Vec<&ItemId>> = BTreeMap::new();
         let mut links: BTreeMap<u32, Vec<&ItemId>> = BTreeMap::new();
@@ -534,6 +552,13 @@ impl DocSpace {
                             .or_insert(rule);
                     }
                 }
+            }
+        }
+
+        // Code edges come last in the order of reasons, so a doc's reason wins a pair.
+        for (b, a) in code {
+            if a != b {
+                found.entry((b, a)).or_insert(Rule::Calls);
             }
         }
 
@@ -726,7 +751,7 @@ fn next(issued: u32) -> u32 {
 impl State {
     /// The feature an item-level doc record is about: the item's root, which
     /// must be an open feature, and the item must not be the feature itself.
-    fn feature_for_item(&self, item: &ItemId) -> Result<ItemId, Reject> {
+    pub(super) fn feature_for_item(&self, item: &ItemId) -> Result<ItemId, Reject> {
         let root = self.item(item)?.root.clone();
         if root == *item {
             return Err(Reject::FeatureItem);
@@ -739,7 +764,7 @@ impl State {
     }
 
     /// Whether `id` is an item under feature `feature`.
-    fn under(&self, id: &ItemId, feature: &ItemId) -> bool {
+    pub(super) fn under(&self, id: &ItemId, feature: &ItemId) -> bool {
         self.items
             .get(id)
             .is_some_and(|i| i.root == *feature && i.id != *feature)
@@ -1182,7 +1207,11 @@ impl State {
                             },
                         );
                     }
-                    LinkProposal::ItemCode { .. } => return Err(Reject::NotYet),
+                    LinkProposal::ItemCode {
+                        item: w,
+                        repo,
+                        symbol,
+                    } => self.link_code(item, w, repo, symbol, by.clone(), offset, q)?,
                 }
                 self.feature_mut_docs(item)?.proposals[i].state =
                     LinkState::Accepted { by, at: offset };
@@ -1213,10 +1242,6 @@ impl State {
         let f = self.open_feature(feature)?;
         let i = proposal_index(&f.docs, q)?;
         let link = &f.docs.proposals[i].link;
-        // A code link has nowhere to go until the code index lands.
-        if matches!(link, LinkProposal::ItemCode { .. }) {
-            return Err(Reject::NotYet);
-        }
         self.check_link(feature, link)?;
         Ok(i)
     }
@@ -1378,17 +1403,7 @@ impl State {
             } => check_new_doc(d, repo, path, title),
             LinkProposal::DocRel { from, to, rel } => check_new_rel(d, *from, *to, *rel),
             LinkProposal::ItemCode { item, repo, symbol } => {
-                same(self.feature_for_item(item)?)?;
-                if repo.len() > MAX_DOC_FIELD || symbol.len() > MAX_SYMBOL {
-                    return Err(Reject::TooLong);
-                }
-                if repo.is_empty() || symbol.is_empty() {
-                    return Err(Reject::MissingField);
-                }
-                if !plain_repo(repo) || symbol.chars().any(char::is_control) {
-                    return Err(Reject::BadPath);
-                }
-                Ok(())
+                same(self.check_item_code(item, repo, symbol)?)
             }
         }
     }
@@ -1529,13 +1544,18 @@ impl State {
             | WorkRecord::DocRelRemoved { item, .. }
             | WorkRecord::DocRead { item, .. }
             | WorkRecord::AnalysisRequested { item }
-            | WorkRecord::AnalysisAccepted { item, .. } => Some(item.clone()),
+            | WorkRecord::AnalysisAccepted { item, .. }
+            | WorkRecord::CodeAnalysisRead { item, .. } => Some(item.clone()),
             WorkRecord::ItemDocLinked { item, .. }
             | WorkRecord::ItemDocUnlinked { item, .. }
             | WorkRecord::DependencyDismissed { item, .. }
             | WorkRecord::DependencyRestored { item, .. }
             | WorkRecord::EdgeAdded { item, .. }
-            | WorkRecord::EdgeRemoved { item, .. } => self.items.get(item).map(|i| i.root.clone()),
+            | WorkRecord::EdgeRemoved { item, .. }
+            | WorkRecord::ItemCodeLinked { item, .. }
+            | WorkRecord::ItemCodeUnlinked { item, .. } => {
+                self.items.get(item).map(|i| i.root.clone())
+            }
             _ => None,
         };
         let dirty = std::mem::take(&mut self.docs_dirty.0);
@@ -1568,7 +1588,8 @@ impl State {
         let Some(f) = self.features.get(feature) else {
             return Vec::new();
         };
-        let derived = f.docs.derive(&self.edges, earlier);
+        let code = self.code_edges(feature);
+        let derived = f.docs.derive(&self.edges, earlier, &code);
         let applied = |d: &Derived| {
             d.applied
                 .iter()
@@ -1650,6 +1671,10 @@ impl State {
                 e.prerequisite,
                 path(&doc),
                 e.waiter
+            ),
+            Rule::Calls => format!(
+                "{} links code that calls code {} links, in the call graph",
+                e.waiter, e.prerequisite
             ),
             Rule::OneHop { changes, links, .. } | Rule::OneHopRead { changes, links, .. } => {
                 format!(

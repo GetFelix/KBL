@@ -2741,6 +2741,7 @@ async fn rules_read_answers_only_the_holder_and_matches_the_claim() {
 mod analysis;
 mod assignee;
 mod blocks;
+mod code;
 mod facets;
 mod features;
 mod fit_hold;
