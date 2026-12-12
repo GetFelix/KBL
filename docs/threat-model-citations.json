@@ -1244,6 +1244,12 @@
  "tracker/src/tracker/code.rs#agent_code": [
   "\"commit\": w.index.as_ref().map(|(c, _)| c),"
  ],
+ "tracker/src/tracker/doc_metrics.rs#Tracker::sample_docs": [
+  "metrics::gauge!(\"kbl_tracker_feature_docs\", \"team\" => team.to_string(), \"kind\" => kind)"
+ ],
+ "tracker/src/tracker/doc_metrics.rs#count_save": [
+  "let outcome = outcome.map_or(\"saved\", SaveCode::as_str);"
+ ],
  "tracker/src/tracker/features.rs#Tracker::agent_docs": [
   "let (feature, attempt) = Self::analysis_held(&core, agent, item)?;",
   "\"code_index\": super::code::agent_code(s, &feature),"

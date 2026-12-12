@@ -17,13 +17,28 @@ use metrics_exporter_prometheus::{
 
 pub use serve::{check_listen, router, serve};
 
-/// Latency buckets, in seconds, for every histogram not named `*_lag_seconds`.
+/// Latency buckets, in seconds, for every histogram not named `*_lag_seconds`
+/// or `*_wait_seconds`.
 const LATENCY_BUCKETS: &[f64] = &[
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0,
 ];
 /// Lag buckets, in seconds: from one poll interval to a day.
 const LAG_BUCKETS: &[f64] = &[
     1.0, 5.0, 15.0, 60.0, 300.0, 900.0, 3600.0, 21_600.0, 86_400.0,
+];
+/// Wait buckets, in seconds, for what waits on a person: from a minute to four weeks.
+const WAIT_BUCKETS: &[f64] = &[
+    60.0,
+    300.0,
+    900.0,
+    3600.0,
+    14_400.0,
+    28_800.0,
+    86_400.0,
+    259_200.0,
+    604_800.0,
+    1_209_600.0,
+    2_419_200.0,
 ];
 
 /// Builds a recorder with the service's buckets that is not installed, so a
@@ -38,6 +53,9 @@ pub fn local_recorder() -> (PrometheusRecorder, PrometheusHandle) {
 fn builder() -> PrometheusBuilder {
     PrometheusBuilder::new()
         .set_buckets_for_metric(Matcher::Suffix("lag_seconds".into()), LAG_BUCKETS)
+        .and_then(|b| {
+            b.set_buckets_for_metric(Matcher::Suffix("wait_seconds".into()), WAIT_BUCKETS)
+        })
         .and_then(|b| b.set_buckets(LATENCY_BUCKETS))
         .expect("the bucket lists are not empty")
 }

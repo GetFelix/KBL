@@ -37,6 +37,7 @@ use self::selection::Filter;
 use crate::felix::{Broker, ConditionalWrite, ExtendError, holder_token};
 
 pub(crate) mod code;
+mod doc_metrics;
 pub(crate) mod features;
 mod ingest;
 pub(crate) use ingest::FeatureWant;
@@ -1553,6 +1554,7 @@ impl<B: Broker> Tracker<B> {
         let team = self.0.settings.team.clone();
         // From the local fold, so a failed tip read below leaves it current.
         self.sample_features(&team).await;
+        self.sample_docs(&team).await;
         match self
             .io(None, self.0.broker.read_to_tip(WORK_EVENTS, tail))
             .await

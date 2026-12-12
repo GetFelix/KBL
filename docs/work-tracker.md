@@ -3479,6 +3479,11 @@ approvals are never counted as review.
 - Feature spaces: the count of features per team by light, and the counts of feature writes and upstream proposals
   by outcome, as Prometheus series ([metrics.md](metrics.md#tracker)). None names a feature, ruling or person. How
   long a proposal waited for a decider is not published yet: the fold keeps a proposal's offset, not its time.
+- Spec editor: linked docs per team by kind, derived edges applied, skipped, omitted and dismissed, link proposals
+  by kind and state, how long a link proposal waited for the person who accepted or rejected it (a histogram to read
+  p50 and p85 from), and saves of a doc by outcome, as Prometheus series ([metrics.md](metrics.md#tracker)). None
+  names a feature, doc, symbol or person. How often a YAML node falls back to Text mode is not counted: the form runs
+  in the page and the tracker never sees it.
 
 These come from `work.events` alone. Cost and minutes arrive as `cost` and
 `human` records. The numbers are published as they are, not picked.

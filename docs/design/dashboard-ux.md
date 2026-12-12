@@ -173,6 +173,52 @@ page does and checks a message gets through, and CI runs the page itself in Chro
   use tokens only.
 - **Motion.** None needed to understand anything; `prefers-reduced-motion` turns transitions off.
 
+## The Artifacts tab
+
+A feature's docs, the spec editor's views and the link queue live on the feature page's Artifacts tab
+([spec editor](spec-editor.md), built in steps 4 to 11; its "What step N built" sections are the detail). What the
+tab is today, where it is plainer than the design:
+
+- **Docs by kind.** Linked docs are grouped under headings (Spec, Design, Component, API (OpenAPI), Data model (JSON
+  Schema), Flowchart (Mermaid)), each with what ingest last read of it at the default branch's head (a count of operations,
+  definitions, sections or bound steps) or the code a read failed with, its last save and the pull request it opened.
+  Link and Unlink are offered to the feature's owner, a decider of its repo or an admin; anyone else sees the reason
+  instead of the control.
+- **The editor is a native text box,** not CodeMirror: one undo history (the box's own, which form changes are typed
+  into), input methods and selection come free, and no dependency was added. Modes are Text, Form (models and APIs)
+  and Preview, switched with `Mod+Alt+M`. `Mod+S` saves, `F8` goes to the next problem, `Esc` leaves the text box for
+  the editor's heading, and Tab moves focus unless "Tab indents" is ticked, so the box is not a trap. Find is the
+  browser's own. The text starts from a draft kept in the tab's `sessionStorage` or a file the person picks, since no
+  route returns a doc's text; the header names the commit it is based on. Leaving or discarding with changes opens a
+  confirm dialog on its safe button.
+- **Markdown preview** comes from an in-tree parser (`src/doc-markdown.ts`) that returns nodes, never an HTML string:
+  raw HTML shows as text, only `http`, `https`, `mailto` and repo paths link (a `javascript:` or `data:` link is dropped),
+  an image is not fetched and shows its alt text, a web link shows its host,
+  and bidi and zero-width characters show as visible marks and are listed as problems.
+- **Forms** for JSON Schema models and OpenAPI files are native inputs with visible labels, built from the core's form
+  functions in wasm; adding and removing rows are buttons. A change is a minimal text edit, and a node the form cannot
+  patch says why and is edited in Text mode. Problems are a list with links to lines.
+- **Margin** for Markdown kinds: each section's decisions with what replaced what, a Cover button for a flagged
+  decision, and the spec file's open proposals at their section or under Not placed. Accept and Reject open the
+  page's own decision panel.
+- **Saving** opens GitHub to approve, with the draft kept for the way back; the page says saved, or the failure's
+  reason (a conflict says to reload and save again). There is no three-way merge or conflict view yet.
+- **Proposed links**: the analysis agent's proposals, open first, each with what it adds, the agent's reason and the
+  docs it cites, and Accept off with the fold's own reason when an accept would be refused.
+- **Flowcharts** in list form only: each flow doc's bound steps, the file each binds and the items that change it,
+  with their status as a word and a mark. The diagram is not drawn (no Mermaid library), and the view says so; the
+  editor's Preview lists a diagram's nodes and edges.
+- **Code**: per repo the call graph in force or why the last read failed, the code links with Remove, the overlaps,
+  a symbol search to link an item, and Show call graph, which draws the slice with the dependency graph's boxes and
+  lists every call path in words under it.
+
+The palette has every editor command ("Save artifact as pull request", "Show problems", "Discard draft", "Link
+artifact") and the tab's views ("Show proposed links", "Show flowcharts"). The browser check runs axe, in both themes, on the
+tab, the editor's text and preview, its leave guard, the margin, the proposed links, the flowcharts, a flow's
+preview, the code section and the slice, and checks that Esc and Tab leave the text box; `node dashboard/check/browser.mjs <dir>` writes the
+shots `artifacts-*`, `editor-model-*`, `editor-api-*`, `editor-preview-*`, `editor-margin-*`, `flowcharts-*`,
+`editor-flow-*`, `code-*` and `code-slice-*` for both themes.
+
 ## Nielsen's heuristics
 
 | Heuristic | Status |

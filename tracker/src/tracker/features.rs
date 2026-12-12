@@ -1114,10 +1114,17 @@ impl<B: Broker> Tracker<B> {
         act: FeatureAct,
     ) -> Result<Value, Error> {
         let name = act.name();
+        let decided = match &act {
+            FeatureAct::AnalysisAccept { q } | FeatureAct::AnalysisReject { q, .. } => Some(*q),
+            _ => None,
+        };
         let result = self
             .feature_act_inner(person, role, decider, feature, act)
             .await;
         count_act(&self.0.settings.team, name, &result);
+        if let (Some(q), Ok(_)) = (decided, &result) {
+            self.observe_link_wait(feature, q).await;
+        }
         result
     }
 

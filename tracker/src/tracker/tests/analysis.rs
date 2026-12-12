@@ -316,3 +316,205 @@ async fn an_item_code_accept_needs_a_repo_the_teams_work_names() {
     assert_eq!(page["proposals"][0]["state"]["state"], "open");
     assert!(page["code"]["links"].as_array().is_none_or(Vec::is_empty));
 }
+
+#[tokio::test]
+async fn a_restart_on_a_log_with_docs_reads_links_edges_proposals_saves_and_code_serves_the_same_pages()
+ {
+    use crate::tracker::features::EdgeAct;
+    use crate::tracker::saves::SaveAsk;
+    use kbl_core::callgraph::{CallGraph, CodeLinks, Node};
+    use kbl_core::work::{RelKind, SaveCode, SaveMode};
+
+    const C1: &str = "1111111111111111111111111111111111111111";
+    let fake = Fake::default();
+    let (t, f, a) = analysing(&fake).await;
+    let admin = |act_| t.feature_act(key("gab"), Role::OrgAdmin, None, &f, act_);
+    for (kind, path) in [
+        (DocKind::Model, "models/order.json"),
+        (DocKind::Flow, "docs/orders.mmd"),
+        (DocKind::Spec, "docs/spec.md"),
+    ] {
+        let link = FeatureAct::DocLink {
+            kind,
+            repo: "o/r".into(),
+            path: path.into(),
+            title: path.into(),
+        };
+        admin(link).await.unwrap();
+    }
+    // What ingest read: the API returns the model, the model was a parse bomb,
+    // the flow binds a step to the API, and the spec has one section.
+    let read = |a_: u32, rest: Value| {
+        let mut r = json!({"kind": "doc_read", "item": f, "a": a_, "commit": C1});
+        r.as_object_mut()
+            .unwrap()
+            .extend(rest.as_object().unwrap().clone());
+        serde_json::from_value::<WorkRecord>(r).unwrap()
+    };
+    let digest = kbl_core::artifact::ArtifactId::of(b"x").as_str().to_owned();
+    let reads = [
+        read(
+            1,
+            json!({"digest": digest, "bytes": 1, "summary": {"ops": [{"key": "GET /orders", "returns": ["models/order.json"]}]}}),
+        ),
+        read(2, json!({"error": "too_deep"})),
+        read(
+            3,
+            json!({"digest": digest, "bytes": 1, "summary": {"nodes": [{"id": "A", "doc": "api/orders.yaml"}]}}),
+        ),
+        read(
+            4,
+            json!({"digest": digest, "bytes": 1, "summary": {"sections": ["retention"]}}),
+        ),
+    ];
+    for r in reads {
+        t.ingest_record(key("ingest"), r).await.unwrap();
+    }
+    // t1 changes the API, which returns the model t2 changes, so t1 waits
+    // for t2; a hand edge the other way leaves that derived edge skipped.
+    for (k, doc) in [("t1", 1), ("t2", 2)] {
+        let wire = FeatureAct::ItemDoc {
+            item: item(k),
+            doc,
+            role: DocRole::Changes,
+            section: None,
+        };
+        admin(wire).await.unwrap();
+    }
+    let hand = FeatureAct::Edge {
+        item: item("t2"),
+        on: item("t1"),
+        how: EdgeAct::Add {
+            why: "by hand".into(),
+        },
+    };
+    admin(hand).await.unwrap();
+    let covers = FeatureAct::DocRel {
+        from: 4,
+        to: 1,
+        rel: RelKind::Covers,
+    };
+    admin(covers).await.unwrap();
+    // One proposal accepted and one rejected.
+    let w1 = agent("w1");
+    let reads_spec = LinkProposal::ItemDoc {
+        item: item("t1"),
+        a: 4,
+        role: DocRole::Reads,
+        section: None,
+    };
+    let t2_reads_spec = LinkProposal::ItemDoc {
+        item: item("t2"),
+        a: 4,
+        role: DocRole::Reads,
+        section: None,
+    };
+    for p in [reads_spec, t2_reads_spec] {
+        t.agent_propose_link(&w1, &a, p, "the docs say so".into(), vec![1])
+            .await
+            .unwrap();
+    }
+    admin(FeatureAct::AnalysisAccept { q: 1 }).await.unwrap();
+    let reject = FeatureAct::AnalysisReject {
+        q: 2,
+        reason: "not this one".into(),
+    };
+    admin(reject).await.unwrap();
+    // Code: t1 links `a`, t2 links `b`, and `b` calls `a` through `x`.
+    for (k, symbol) in [("t1", "a"), ("t2", "b")] {
+        let link = FeatureAct::ItemCode {
+            item: item(k),
+            repo: "o/r".into(),
+            symbol: symbol.into(),
+        };
+        admin(link).await.unwrap();
+    }
+    let node = |s: &str| Node {
+        symbol: s.into(),
+        file: "src/lib.rs".into(),
+        line: 1,
+    };
+    let g = CallGraph::new(
+        C1.into(),
+        vec![node("a"), node("b"), node("x")],
+        vec![(1, 2), (2, 0)],
+    )
+    .unwrap();
+    let put = t
+        .ingest_callgraph_put(None, None, "o/r", C1, g.to_json())
+        .await
+        .unwrap();
+    let index = WorkRecord::CodeIndexRead {
+        repo: "o/r".into(),
+        commit: C1.into(),
+        digest: Some(put["digest"].as_str().unwrap().into()),
+        symbols: put["symbols"].as_u64().unwrap(),
+        edges: put["edges"].as_u64().unwrap(),
+        error: None,
+    };
+    t.ingest_record(key("ingest"), index).await.unwrap();
+    let listed = t
+        .ingest_features(None, None, &Default::default())
+        .await
+        .unwrap();
+    let links: CodeLinks =
+        serde_json::from_value(listed["features"][0]["code"][0]["links"].clone()).unwrap();
+    let out = kbl_core::callgraph::code_edges(&g.to_json(), &links).unwrap();
+    t.ingest_slice_put(None, out.slice_bytes.clone())
+        .await
+        .unwrap();
+    t.ingest_record(key("ingest"), out.record).await.unwrap();
+    // Two saves: one conflict, one that lands.
+    let ana = key("ana");
+    let ask = SaveAsk {
+        person: &ana,
+        role: Role::Triager,
+        feature: &f,
+        doc: 1,
+        base: C1,
+        mode: SaveMode::NewPr,
+    };
+    let (request, _) = t.doc_save_begin(&ask, &digest).await.unwrap();
+    let moved = Err((SaveCode::Conflict, "the branch moved".into()));
+    t.doc_save_end(&f, request, moved).await.unwrap();
+    let (request, _) = t.doc_save_begin(&ask, &digest).await.unwrap();
+    let landed = Ok(("https://github.com/o/r/pull/7".into(), "a".repeat(40)));
+    t.doc_save_end(&f, request, landed).await.unwrap();
+
+    let pages = |t: &Tracker<Fake>| {
+        let (t, f, a, w1) = (t.clone(), f.clone(), a.clone(), w1.clone());
+        async move {
+            (
+                t.feature_docs_get(&f, &key("gab"), Role::Triager, None, false)
+                    .await
+                    .unwrap(),
+                t.agent_docs(&w1, &a).await.unwrap(),
+                t.ingest_features(None, None, &Default::default())
+                    .await
+                    .unwrap(),
+                t.feature_code_slice(&f, "o/r").await.unwrap(),
+                t.feature_get(&f).await.unwrap(),
+            )
+        }
+    };
+    let before = pages(&t).await;
+    let docs = &before.0;
+    assert_eq!(docs["docs"].as_array().unwrap().len(), 4);
+    assert_eq!(docs["docs"][1]["error"]["code"], "too_deep", "{docs}");
+    assert_eq!(docs["derived_rels"][0]["rel"], "returns", "{docs}");
+    assert!(
+        !docs["not_applied"].as_array().unwrap().is_empty(),
+        "{docs}"
+    );
+    assert_eq!(docs["proposals"][0]["state"]["state"], "accepted");
+    assert_eq!(docs["proposals"][1]["state"]["state"], "rejected");
+    assert_eq!(docs["flows"][0]["steps"][0]["items"][0]["item"], "t1");
+    assert_eq!(docs["docs"][0]["save"]["state"], "saved", "{docs}");
+    assert_eq!(docs["code"]["repos"][0]["analysed"], true, "{docs}");
+    // No spec is published, which the light says before the skipped edge.
+    assert_eq!(before.4["light"]["light"], "gray");
+    let again = start(&fake).await;
+    assert_eq!(pages(&again).await, before);
+    // A second restart on the same log still folds to the same pages.
+    assert_eq!(pages(&start(&fake).await).await, before);
+}
