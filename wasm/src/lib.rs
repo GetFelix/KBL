@@ -172,6 +172,30 @@ pub fn model_graph(path: &str, text: &str) -> String {
     }
 }
 
+/// The sections of a Markdown doc's text and the rulings its `kbl` markers
+/// name, by the walk the `doc_read` summary is built from, so the margin's
+/// coverage is the fold's `covers`: `{sections: [{slug, title, level, line,
+/// covers, marker}], before, covers}`.
+#[wasm_bindgen]
+pub fn spec_outline(text: &str) -> String {
+    serde_json::to_string(&kbl_core::spec_marks::outline(text)).unwrap_or_default()
+}
+
+/// The text edit that names ruling `n` in the marker under heading `section`,
+/// as [`model_edit`] answers.
+#[wasm_bindgen]
+pub fn spec_cover(text: &str, section: &str, n: u32) -> String {
+    edit_json(text, kbl_core::spec_marks::cover(text, section, n))
+}
+
+/// The line diff of two versions of a Markdown doc with the rulings each change
+/// brings in or drops: `{hunks: [{section?, brought, dropped, lines: [{change,
+/// old?, new?, text}]}], brought, dropped, added, removed, omitted, too_large}`.
+#[wasm_bindgen]
+pub fn spec_diff(old: &str, new: &str) -> String {
+    serde_json::to_string(&kbl_core::spec_marks::diff(old, new)).unwrap_or_default()
+}
+
 /// A graph layout and what it was made from.
 struct GraphLayout {
     nodes: Vec<ItemId>,
@@ -511,6 +535,39 @@ impl Folder {
             })
             .clone()
             .unwrap_or_else(|| "null".into())
+    }
+
+    /// What publishing `commit` with `covers` (a JSON array of numbers) would
+    /// do, by the tracker's publish run as a function of a copy of this fold:
+    /// `{refused?, split_due, split?, title?, depth?, split_refused?, budget?,
+    /// after?}`. `by` is the person who would publish. The split's id is the one
+    /// it would get at the next offset; the real one follows where it lands.
+    pub fn publish_preview(
+        &self,
+        feature: &str,
+        by: &str,
+        commit: &str,
+        covers: &str,
+        resplit: bool,
+    ) -> String {
+        let Ok(feature) = ItemId::new(feature) else {
+            return json!({ "refused": "unknown_item", "split_due": false }).to_string();
+        };
+        let (Ok(by), Ok(covers)) = (
+            kbl_core::names::Key::new(by),
+            serde_json::from_str::<Vec<u32>>(covers),
+        ) else {
+            return json!({ "refused": "missing_field", "split_due": false }).to_string();
+        };
+        let p = kbl_core::work_fold::preview_publish(
+            &self.state,
+            &feature,
+            by,
+            commit,
+            &covers,
+            resplit,
+        );
+        serde_json::to_string(&p).unwrap_or_default()
     }
 
     /// How many graph layouts were made since this folder was made. A read of a

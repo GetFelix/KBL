@@ -1298,6 +1298,28 @@ impl State {
             .map(|(k, _)| k)
     }
 
+    /// Whether a publish on feature `id` is due to open a `split` item: the
+    /// spec's first commit, or one sent with `resplit`. Asked before the publish.
+    pub fn split_due(&self, id: &ItemId, resplit: bool) -> bool {
+        resplit
+            || self
+                .features
+                .get(id)
+                .is_some_and(|f| f.published.is_empty())
+    }
+
+    /// What the publish at `offset` did about the split, given whether one was
+    /// due ([`State::split_due`]). The tracker answers a publish with this, and
+    /// [`preview_publish`] calls it on a copy, so the two cannot disagree.
+    pub fn publish_split(&self, feature: &ItemId, offset: u64, due: bool) -> PublishSplit {
+        match self.published_split(feature, offset) {
+            Some(id) => PublishSplit::Opened(id.clone()),
+            // The publish stands; the owner raises the budget and publishes again with `resplit`.
+            None if due => PublishSplit::Refused,
+            None => PublishSplit::NotDue,
+        }
+    }
+
     /// A `rework` item for an item since dropped: nothing left to redo, so it
     /// never holds the light.
     fn moot_rework(&self, it: &Item) -> bool {
@@ -1468,6 +1490,117 @@ fn check_reason(reason: &str) -> Result<(), Reject> {
 pub(super) const DERIVED_ID_PREFIX: &str = "fx-";
 
 /// The id of the item a record at `offset` opens under a feature: the same on every replay.
+/// What a spec publish did about the work split.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PublishSplit {
+    /// The `split` item it opened.
+    Opened(ItemId),
+    /// A split was due and the budget could not pay for it: `split_refused`.
+    Refused,
+    /// No split was due: a later commit, sent without `resplit`.
+    NotDue,
+}
+
+impl PublishSplit {
+    /// The `split_refused` a publish answers with when the budget cannot pay.
+    pub const REFUSED: &'static str = "over_budget";
+}
+
+/// A feature's work budget as the split preview shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BudgetLeft {
+    pub items_left: u32,
+    pub max_depth: u8,
+    pub cost_left_micros: u64,
+}
+
+impl From<&Budget> for BudgetLeft {
+    fn from(b: &Budget) -> Self {
+        BudgetLeft {
+            items_left: b.items_left,
+            max_depth: b.max_depth,
+            cost_left_micros: b.cost_left_micros,
+        }
+    }
+}
+
+/// What publishing a spec commit would do now (docs/design/spec-editor.md#modeler-views).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct PublishPreview {
+    /// The fold's refusal of the publish itself, as the tracker would answer it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Reject>,
+    /// Whether the publish is due to open a split.
+    pub split_due: bool,
+    /// The split it would open: its id as of now (the real one follows the
+    /// offset the publish lands at), title and depth.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split: Option<ItemId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u8>,
+    /// `over_budget` when a split is due and the budget cannot pay for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split_refused: Option<&'static str>,
+    /// The feature's budget before the publish and after it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget: Option<BudgetLeft>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<BudgetLeft>,
+}
+
+/// The tracker's publish run on a copy of `state`: the `spec_published` that
+/// `by` would write, applied by the fold, then [`State::publish_split`]. It is
+/// the same code the publish runs, so the preview refuses what publish refuses
+/// and promises no split the budget cannot pay for. The tracker's own checks
+/// before the fold (who may publish, and the record's size) are not here: the
+/// page shows the role check on the button, and the dialog bounds the fields.
+pub fn preview_publish(
+    state: &State,
+    feature: &ItemId,
+    by: Key,
+    commit: &str,
+    covers: &[u32],
+    resplit: bool,
+) -> PublishPreview {
+    let mut copy = state.clone();
+    let due = copy.split_due(feature, resplit);
+    let mut out = PublishPreview {
+        split_due: due,
+        budget: copy.budgets.get(feature).map(BudgetLeft::from),
+        ..PublishPreview::default()
+    };
+    let rec = WorkLogged::new(
+        0,
+        by,
+        Actor::Person,
+        WorkRecord::SpecPublished {
+            item: feature.clone(),
+            commit: commit.to_owned(),
+            covers: covers.to_vec(),
+            resplit,
+        },
+    );
+    let offset = copy.at.map_or(0, |a| a + 1);
+    if let Err(why) = copy.try_apply(offset, &rec) {
+        out.refused = Some(why);
+        return out;
+    }
+    match copy.publish_split(feature, offset, due) {
+        PublishSplit::Opened(id) => {
+            let it = copy.items.get(&id);
+            out.title = it.map(|i| i.title.clone());
+            out.depth = it.map(|i| i.depth);
+            out.split = Some(id);
+        }
+        PublishSplit::Refused => out.split_refused = Some(PublishSplit::REFUSED),
+        PublishSplit::NotDue => {}
+    }
+    out.after = copy.budgets.get(feature).map(BudgetLeft::from);
+    out
+}
+
 pub(super) fn feature_item_id(feature: &ItemId, work: WorkKind, offset: u64) -> ItemId {
     derived_feature_id(&format!("{work:?}"), feature, offset)
 }

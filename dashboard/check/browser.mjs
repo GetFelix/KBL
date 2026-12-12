@@ -222,6 +222,11 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
       d.push({ a: d.length + 1, kind: body.doc_kind, repo: body.repo, path: body.path, title: body.title, by: 'maintainer', read: null, error: null, failing: false });
       return res(200, { kind: 'doc_linked', offset: 1 });
     }
+    // The stored copy of a published commit, for the diff of two commits.
+    if (url === '/v1/work/features/spec/copy') {
+      const text = (window.__ft.copies ?? {})[body.commit];
+      return text === undefined ? res(409, { error: 'ingest has not stored a copy of that commit', why: 'no_copy' }) : res(200, { commit: body.commit, digest: 'b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI', text });
+    }
     if (url === '/v1/work/features/docs/unlink') {
       window.__ft.docs = window.__ft.docs.filter((x) => x.a !== body.doc);
       return res(200, { kind: 'doc_unlinked', offset: 1 });
@@ -1811,6 +1816,104 @@ try {
       await page.waitFor(`!document.querySelector('.feature-overview').hidden`);
       await page.eval(`document.querySelector('[data-focus="tab:artifacts"]').click(); true`);
       await page.waitFor(`!document.querySelector('.docs').hidden`);
+    }
+  }
+
+  // The modeler views: the decisions margin of a Markdown text, Cover as one step of the text box's undo history,
+  // proposals placed at their section with the page's own Accept, the publish dialog's markers and split preview, and
+  // the diff of two published commits from the tracker's stored copies.
+  {
+    const C1 = '7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3';
+    const C2 = '8d2fab5c3e4a516273849506b7c8d9e0f1a2b3c4';
+    const DIGEST = 'b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI';
+    for (const theme of ['dark', 'light']) {
+      const tag = `${theme} modeler views`;
+      await open(`${connected}&view=features&feature=ft-1&tab=artifacts`, { log: featureLog(), theme, width: 1280, height: 900 });
+      await page.waitFor(live);
+      await page.waitFor(`!!document.querySelector('[data-focus=sign-in]')`);
+      // The spec file the feature links, linked as an artifact too; a proposal that names one of its sections; ingest's
+      // read of the file at C2 with the decisions its markers name; a second published commit and both stored copies.
+      await page.eval(`(() => {
+        window.__ft.docs.push({ a: 4, kind: 'spec', repo: 'GetFelix/felix', path: 'docs/design/retention.md', title: 'Retention design', by: 'maintainer', read: null, error: null, failing: false });
+        window.__ft.copies = ${JSON.stringify({ [C1]: '# Retention\n\n## Windows\nWhole segments.\n', [C2]: '# Retention\n\n## Windows\n<!-- kbl: D1 -->\nWhole segments only.\n' })};
+        const at_ms = Date.now();
+        window.__push({ v: 31, actor: 'person', by: 'gabriel', at_ms, kind: 'format_raised', to: 31 });
+        window.__push({ v: 31, actor: 'person', by: 'lee', at_ms, kind: 'ruling_proposed', item: 'ft-1', p: 2, title: 'Keep a week', text: 'Seven days.', section: 'windows' });
+        window.__push({ v: 31, actor: 'person', by: 'maintainer', at_ms, kind: 'spec_published', item: 'ft-1', commit: '${C2}', covers: [1] });
+        window.__push({ v: 31, actor: 'tracker', by: 'ingest-gh', at_ms, kind: 'spec_fetched', item: 'ft-1', commit: '${C1}', digest: '${DIGEST}' });
+        window.__push({ v: 31, actor: 'tracker', by: 'ingest-gh', at_ms, kind: 'spec_fetched', item: 'ft-1', commit: '${C2}', digest: '${DIGEST}' });
+        window.__push({ v: 31, actor: 'person', by: 'maintainer', at_ms, kind: 'doc_linked', item: 'ft-1', a: 1, doc_kind: 'spec', repo: 'GetFelix/felix', path: 'docs/design/retention.md', title: 'Retention design' });
+        window.__push({ v: 31, actor: 'tracker', by: 'tracker', at_ms, kind: 'doc_read', item: 'ft-1', a: 1, commit: '${'c'.repeat(40)}', digest: '${DIGEST}', bytes: 40, summary: { sections: ['retention', 'windows'], covers: [1] } });
+        return true;
+      })()`);
+      await page.eval(`document.querySelector('[data-focus=sign-in]').click(); true`);
+      await page.waitFor(`!!document.querySelector('#tracker-token')`);
+      await page.eval(`document.querySelector('#tracker-token').value = 'person-token'; document.querySelector('.sign-in-dialog form').requestSubmit(); true`);
+      await page.waitFor(`document.querySelectorAll('.doc-row').length === 4`);
+      await page.eval(`document.querySelector('[data-focus="open:4"]').click(); true`);
+      await page.waitFor(`!document.querySelector('.doc-editor').hidden`);
+      await page.send('Input.insertText', { text: '# Retention\n\n## Windows\n<!-- kbl: D9 -->\nWhole segments.\n\n## Readers\nA reader holds a segment.\n' });
+      // The margin repaints once typing pauses, and again when the pushed proposal reaches the page.
+      await page.waitFor(`document.querySelectorAll('.spec-margin .margin-section').length === 3 && !!document.querySelector('[data-focus="margin-cover:1"]') && !!document.querySelector('.spec-margin [data-focus="margin-accept:2"]') && !!document.querySelector('.spec-margin .margin-unplaced [data-proposal="1"]')`, 3000).catch(() => {});
+      check(await page.eval(`(() => {
+        const m = document.querySelector('.spec-margin');
+        const win = m.querySelector('.margin-section[data-section="windows"]');
+        return !m.hidden && m.querySelectorAll('.margin-section').length === 3
+          && win.querySelector('.margin-ruling[data-ruling="9"]').textContent.includes('unknown')
+          && !!win.querySelector('.margin-proposal[data-proposal="2"] [data-focus="margin-accept:2"]')
+          && !!m.querySelector('.margin-unplaced .margin-proposal[data-proposal="1"]')
+          && /Not named in this text \\(1\\)/.test(m.querySelector('.margin-flagged h5').textContent);
+      })()`), `${tag}: the margin lists each section's decisions, flags D1, and places P2 at its section and P1 under Not placed`);
+      await axe(`decisions margin ${theme}`);
+      await shoot(`editor-margin-${theme}`);
+      // Cover D1 under Readers: one text edit, the flag goes, the keyboard stays in the margin.
+      await page.eval(`(() => { const s = document.querySelector('.spec-margin [data-focus="margin-pick"]'); s.value = 'readers'; s.dispatchEvent(new Event('change')); return true; })()`);
+      check(await page.eval(`document.querySelector('[data-focus="margin-cover:1"]').getAttribute('aria-label') === 'Cover D1 under Readers'`), `${tag}: the Cover button names the section it writes under`);
+      await page.eval(`document.querySelector('[data-focus="margin-cover:1"]').click(); true`);
+      await page.waitFor(`document.activeElement?.dataset.focus === 'margin-section:readers'`, 3000).catch(() => {});
+      check(await page.eval(`document.querySelector('.editor-text').value.includes('## Readers\\n<!-- kbl: D1 -->\\nA reader') && !document.querySelector('[data-focus="margin-cover:1"]') && document.activeElement.dataset.focus === 'margin-section:readers'`), `${tag}: Cover adds the marker under the heading, clears the flag and keeps the keyboard in the margin`);
+      await page.eval(`document.querySelector('.editor-text').focus(); document.execCommand('undo'); true`);
+      check(await page.eval(`!document.querySelector('.editor-text').value.includes('kbl: D1')`), `${tag}: one Undo in the text box takes the marker back`);
+      await page.waitFor(`!!document.querySelector('[data-focus="margin-cover:1"]')`, 3000).catch(() => {});
+      check(await page.eval(`!!document.querySelector('[data-focus="margin-cover:1"]')`), `${tag}: after the undo the margin flags D1 again`);
+      // Accept from the margin opens the page's own commit panel for that proposal; Esc puts the keyboard back.
+      await page.eval(`document.querySelector('[data-focus="margin-accept:2"]').click(); true`);
+      await page.waitFor(`!!document.querySelector('dialog.decision-panel[open]')`, 3000).catch(() => {});
+      check(await page.eval(`!!document.querySelector('dialog.decision-panel[open]') && document.querySelector('dialog.decision-panel[open]').textContent.includes('P2')`), `${tag}: Accept in the margin opens the page's own panel for P2`);
+      await press(page, 'Escape');
+      await page.waitFor(`!document.querySelector('dialog.decision-panel[open]')`, 3000).catch(() => {});
+      check(await page.eval(`document.activeElement?.dataset.focus === 'margin-accept:2'`), `${tag}: closing the panel returns to the margin's Accept`);
+      await page.eval(`document.querySelector('[data-focus="editor-discard"]').click(); true`);
+      await page.waitFor(`document.querySelector('dialog.editor-guard[open]')`);
+      await page.eval(`[...document.querySelectorAll('dialog.editor-guard[open] button')].find((b) => b.textContent === 'Discard draft').click(); true`);
+      await page.eval(`document.querySelector('[data-focus="editor-back"]').click(); true`);
+      await page.waitFor(`document.querySelector('.doc-editor').hidden`);
+      // The overview's Spec section: the diff of the two stored copies.
+      await page.eval(`document.querySelector('[data-focus="tab:overview"]').click(); true`);
+      await page.waitFor(`!document.querySelector('.feature-overview').hidden && !!document.querySelector('[data-focus="diff-go"]')`);
+      await page.eval(`document.querySelector('[data-focus="diff-go"]').click(); true`);
+      await page.waitFor(`/added/.test(document.querySelector('.spec-diff [role=status]').textContent)`, 3000).catch(() => {});
+      check(await page.eval(`(() => {
+        const d = document.querySelector('.spec-diff');
+        const lines = [...d.querySelectorAll('.diff-line')];
+        return /markers bring in D1/.test(d.querySelector('[role=status]').textContent)
+          && lines.some((l) => l.dataset.change === 'added' && l.textContent.includes('Added, line') && l.querySelector('.diff-sign').textContent === '+')
+          && lines.some((l) => l.dataset.change === 'removed' && l.textContent.includes('Removed, line'))
+          && /the newer publish adds D1/.test(d.textContent)
+          && window.__tracker.calls.filter((c) => c.url === '/v1/work/features/spec/copy').length === 2;
+      })()`), `${tag}: the diff reads both stored copies and says, in words and marks, what each change brings in`);
+      await axe(`spec diff ${theme}`);
+      // The publish dialog: the commit ingest read ticks its markers, and the preview runs the fold's own publish.
+      await page.eval(`document.querySelector('[data-focus="publish"]').click(); true`);
+      await page.waitFor(`!!document.querySelector('dialog.publish-dialog[open] [data-focus="publish-use-read"]')`);
+      await page.eval(`document.querySelector('[data-focus="publish-use-read"]').click(); true`);
+      check(await page.eval(`document.querySelector('#cover-1').checked && /Ticked from the kbl markers/.test(document.querySelector('#publish-from').textContent) && document.querySelector('#publish-commit').value === '${'c'.repeat(40)}'`), `${tag}: the commit ingest read ticks the decisions its markers name`);
+      check(await page.eval(`/opens no split/.test(document.querySelector('.publish-preview').textContent)`), `${tag}: after the first commit the preview says publishing opens no split`);
+      await page.eval(`document.querySelector('#publish-resplit').click(); true`);
+      check(await page.eval(`/opens the split item/.test(document.querySelector('.publish-preview').textContent) && /depth 1/.test(document.querySelector('.publish-preview').textContent)`), `${tag}: Split the work again previews the split item, its depth and the budget`);
+      await axe(`publish preview ${theme}`);
+      await press(page, 'Escape');
+      check(!(await page.eval(`window.__tracker.calls.some((c) => c.url === '/v1/work/features/spec/publish')`)), `${tag}: the preview and the markers send nothing`);
     }
   }
 

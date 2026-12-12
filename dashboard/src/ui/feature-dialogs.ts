@@ -24,6 +24,7 @@ import {
   type Ruling,
 } from '../features.ts';
 import type { Outcome, Request } from '../writes.ts';
+import { decisionList, markerCovers, previewLines, type PublishPreview } from '../spec-marks.ts';
 import { modal } from './dialog.ts';
 import { h } from './dom.ts';
 
@@ -216,7 +217,10 @@ export function decisionPanel(send: Send, done: (d: Done) => void) {
 }
 
 /** Publishing a spec commit: the commit or a link to it, and the decisions it writes in. */
-export function publishDialog(send: Send, done: (d: Done) => void) {
+/** What publishing would do, from the page's own fold, or null when the fold is not loaded. */
+export type PreviewPublish = (feature: string, commit: string, covers: number[], resplit: boolean) => PublishPreview | null;
+
+export function publishDialog(send: Send, done: (d: Done) => void, preview?: PreviewPublish) {
   const m = modal('Publish a spec commit', 'publish-dialog');
   m.el.setAttribute('aria-labelledby', 'publish-title');
   m.el.removeAttribute('aria-label');
@@ -236,6 +240,70 @@ export function publishDialog(send: Send, done: (d: Done) => void) {
         covers.set(n, box);
         return h('li', {}, box, h('label', { for: box.id }, h('strong', {}, `D${n}`), ` ${r.title}`, current.has(n) ? '' : ' (replaced)', !uncovered.has(n) && current.has(n) ? ' (already in a published commit)' : ''));
       }));
+      const resplit = h('input', { type: 'checkbox', id: 'publish-resplit' }) as HTMLInputElement;
+      // Where the ticks came from, said once when they change: the markers at the commit, or the uncovered decisions.
+      const from = h('p', { class: 'muted small', id: 'publish-from', role: 'status' });
+      const read = feature.spec_read ?? null;
+      const useRead = read
+        ? h('button', { type: 'button', class: 'button small', 'data-focus': 'publish-use-read' }, `Use ${shortCommit(read.commit)}, the commit ingest last read`)
+        : null;
+      const previewBox = h('section', { class: 'publish-preview', 'aria-labelledby': 'publish-preview-title' },
+        h('h3', { id: 'publish-preview-title' }, 'What publishing does'),
+        h('div', { class: 'publish-preview-body' }));
+      const previewBody = previewBox.lastElementChild as HTMLElement;
+      const previewSaid = h('p', { class: 'sr-only', 'aria-live': 'polite' });
+      let ticked: string | null = null;
+      let timer = 0;
+
+      /** Ticks the decisions the spec's markers name at the typed commit, when ingest read that commit. */
+      function tickFromMarkers(): void {
+        const commit = commitFrom(input.value);
+        const marked = markerCovers(feature, commit);
+        const key = marked ? `${commit}` : null;
+        if (key === ticked) return;
+        ticked = key;
+        if (marked) {
+          for (const [n, b] of covers) b.checked = marked.includes(n);
+          from.textContent = `Ticked from the kbl markers in the spec at ${shortCommit(commit!)}: ${marked.length ? decisionList(marked) : 'none'}. Check them before you publish; they are your statement.`;
+        } else if (commit) {
+          from.textContent = read ? `Ingest has not read ${shortCommit(commit)}, so the ticks are the decisions no published commit covers yet.` : 'Ingest has not read the spec file yet, so the ticks are the decisions no published commit covers yet.';
+        } else from.textContent = '';
+      }
+
+      function paintPreview(): void {
+        if (!preview) return void (previewBox.hidden = true);
+        const commit = commitFrom(input.value);
+        if (!commit) {
+          previewBody.replaceChildren(h('p', { class: 'muted small' }, 'Enter the commit to see what publishing it would do.'));
+          return;
+        }
+        const chosen = [...covers].filter(([, b]) => b.checked).map(([n]) => n);
+        const p = preview(feature.id, commit, chosen, resplit.checked);
+        if (!p) return void previewBody.replaceChildren(h('p', { class: 'muted small' }, 'The preview could not run. Publishing still works.'));
+        const lines = previewLines(p, (why) => refusalText({ status: 'refused', why, reason: why }));
+        previewBody.replaceChildren(...lines.map((l, i) => h('p', { class: i === 0 ? (p.refused || p.split_refused ? 'small preview-refused' : 'small') : 'muted small' }, l)));
+        const said = lines[0] ?? '';
+        if (previewSaid.textContent !== said) previewSaid.textContent = said;
+      }
+
+      const later = () => {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(paintPreview, 300);
+      };
+      input.addEventListener('input', () => {
+        tickFromMarkers();
+        later();
+      });
+      for (const b of covers.values()) b.addEventListener('change', later);
+      resplit.addEventListener('change', paintPreview);
+      useRead?.addEventListener('click', () => {
+        input.value = read!.commit;
+        input.removeAttribute('aria-invalid');
+        tickFromMarkers();
+        paintPreview();
+        input.focus();
+      });
+
       const go = h('button', { type: 'submit', class: 'button primary' }, 'Publish');
       const form = h('form', { method: 'dialog', novalidate: true },
         h('h2', { id: 'publish-title' }, 'Publish a spec commit'),
@@ -243,9 +311,13 @@ export function publishDialog(send: Send, done: (d: Done) => void) {
         input,
         h('p', { id: 'publish-help', class: 'muted small' },
           feature.published.length ? `A 40-character commit id, or a link to one. The newest is ${shortCommit(feature.published.at(-1)!.commit)}.` : 'A 40-character commit id, or a link to one. The first commit opens the work split.'),
+        useRead,
         covers.size
-          ? h('fieldset', { class: 'built' }, h('legend', {}, 'Decisions this commit writes in'), list, h('p', { class: 'muted small' }, 'This is your statement: the tracker does not read the file.'))
+          ? h('fieldset', { class: 'built' }, h('legend', {}, 'Decisions this commit writes in'), list, from, h('p', { class: 'muted small' }, 'This is your statement: the tracker does not read the file.'))
           : h('p', { class: 'muted small' }, 'No decisions to cover yet.'),
+        h('div', { class: 'field-check' }, resplit, h('label', { for: resplit.id }, 'Split the work again'), h('p', { class: 'muted small' }, 'Opens a new split item for this commit, if the budget pays for it.')),
+        previewBox,
+        previewSaid,
         error,
         h('div', { class: 'dialog-actions' },
           h('span', { class: 'spacer' }),
@@ -253,7 +325,7 @@ export function publishDialog(send: Send, done: (d: Done) => void) {
           go));
       form.addEventListener('submit', (e) => {
         e.preventDefault();
-        const req = publishRequest(feature.id, input.value, [...covers].filter(([, b]) => b.checked).map(([n]) => n));
+        const req = publishRequest(feature.id, input.value, [...covers].filter(([, b]) => b.checked).map(([n]) => n), resplit.checked);
         if (typeof req === 'string') {
           error.textContent = req;
           input.setAttribute('aria-invalid', 'true');
@@ -261,10 +333,12 @@ export function publishDialog(send: Send, done: (d: Done) => void) {
         }
         input.removeAttribute('aria-invalid');
         void sending(go, 'Sending…', async () => {
-          const { outcome } = await send(req);
+          const { outcome, body } = await send(req);
           if (outcome.status === 'ok') {
             m.close();
-            done({ said: `Published ${shortCommit(commitFrom(input.value) ?? '')}.` });
+            const b = body as { split?: unknown; split_refused?: unknown } | null;
+            const split = typeof b?.split === 'string' ? ` It opened ${b.split}.` : b?.split_refused === 'over_budget' ? ' The split was refused as over_budget.' : '';
+            done({ said: `Published ${shortCommit(commitFrom(input.value) ?? '')}.${split}` });
             return true;
           }
           error.textContent = refusalText(outcome);
@@ -272,7 +346,11 @@ export function publishDialog(send: Send, done: (d: Done) => void) {
         });
       });
       m.body.replaceChildren(form);
-      m.el.addEventListener('close', () => opener?.isConnected && opener.focus(), { once: true });
+      m.el.addEventListener('close', () => {
+        window.clearTimeout(timer);
+        if (opener?.isConnected) opener.focus();
+      }, { once: true });
+      paintPreview();
       m.open();
       input.focus();
     },
