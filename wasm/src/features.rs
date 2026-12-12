@@ -227,6 +227,9 @@ pub(crate) fn page(
         "rulings": f.rulings,
         "current": f.current().map(|r| r.n).collect::<Vec<_>>(),
         "proposals": f.proposals,
+        // Link proposals from analysis, each open one with why an accept would be refused now.
+        "links": state.link_queue(id),
+        "analysis": state.open_analysis(id),
         "writebacks": f.writebacks,
         "reserved": f.reserved(),
         "version": f.version,

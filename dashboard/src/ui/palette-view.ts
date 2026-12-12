@@ -23,7 +23,7 @@ export interface PaletteHandlers {
 const MAX_ROWS = 50;
 
 /** Commands that act on the open feature page, so they are listed only there. */
-const FEATURE_PAGE_COMMANDS: ReadonlySet<string> = new Set(['commitDecision', 'publishSpec', 'proposeDecision', 'featureGraph']);
+const FEATURE_PAGE_COMMANDS: ReadonlySet<string> = new Set(['commitDecision', 'publishSpec', 'proposeDecision', 'featureGraph', 'linkProposals']);
 
 /** `editor` is true while an artifact is open in the editor, which is when its commands are listed. */
 export function entries(s: ViewState, editor = false): Entry[] {

@@ -421,6 +421,27 @@ struct WorkProposeRulingArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct WorkDocsArgs {
+    /// Defaults to the item you hold. It must be an `analysis` item.
+    item: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct WorkProposeLinkArgs {
+    /// Defaults to the item you hold. It must be an `analysis` item.
+    item: Option<String>,
+    /// What to add, as an object whose `what` says the kind: `{"what": "edge", "item", "on"}` (item waits for on), `{"what": "item_doc", "item", "a", "role": "changes"|"reads", "section"?}`, `{"what": "doc", "doc_kind": "spec"|"design"|"component"|"api"|"model"|"flow", "repo", "path", "title"}`, `{"what": "doc_rel", "from", "to", "rel": "uses"|"accepts"|"returns"|"references"|"covers"}` or `{"what": "item_code", "item", "repo", "symbol"}`. Docs are named by their number `a` from work_docs.
+    link: Value,
+    /// Why, in plain text, at most 200 bytes. A person reads it as written.
+    reason: String,
+    /// The numbers of the docs the proposal rests on, at most 4.
+    #[serde(default)]
+    docs: Vec<u32>,
+    /// Your own key for this write, as for work_propose_ruling.
+    request_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct WorkFeatureFindingArgs {
     /// Defaults to the item you hold. It must be under a feature.
     item: Option<String>,
@@ -862,6 +883,37 @@ impl Server {
         let reply = self
             .work()?
             .tool("/v1/work/rulings/propose", with_key(body, a.request_key))
+            .await?;
+        Ok(reply.to_string())
+    }
+
+    #[tool(
+        description = "Read what you need to map the feature above the `analysis` item you hold: its docs with ingest's last summary of each (never the file's text), the rels by hand and derived, the files the docs name that are not linked, the items with their stage and doc links, the edges, and the link proposals so far (`mine` marks yours). Read only. Refused for an item you do not hold or that is not an `analysis` item."
+    )]
+    async fn work_docs(&self, Parameters(a): Parameters<WorkDocsArgs>) -> Result<String, String> {
+        let item = self.item_or_held(a.item).await?;
+        let reply = self
+            .work()?
+            .tool("/v1/work/docs", json!({ "item": item }))
+            .await?;
+        Ok(reply.to_string())
+    }
+
+    #[tool(
+        description = "Propose a link on the feature above the `analysis` item you hold: an edge (one item waits for another), which doc an item changes or reads, a file to link as a doc, a rel between two docs, or a code symbol an item will change. It binds nothing: a triager accepts or rejects it in KBL, and you cannot do either. The tracker checks it as the record an accept would write, so a cycle, a doc that is not linked or an item outside the feature is refused, and so is the same link while one like it is open. At most 40 of yours are open at once on one feature and 200 in all; more is refused as `limit_reached`."
+    )]
+    async fn work_propose_link(
+        &self,
+        Parameters(a): Parameters<WorkProposeLinkArgs>,
+    ) -> Result<String, String> {
+        let item = self.item_or_held(a.item).await?;
+        if !a.link.is_object() {
+            return Err("link is an object with `what` and the fields of that kind".into());
+        }
+        let body = json!({ "item": item, "link": a.link, "reason": a.reason, "docs": a.docs });
+        let reply = self
+            .work()?
+            .tool("/v1/work/docs/propose", with_key(body, a.request_key))
             .await?;
         Ok(reply.to_string())
     }

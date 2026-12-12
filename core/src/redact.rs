@@ -1192,7 +1192,15 @@ pub fn redact_record(record: &mut WorkRecord) {
             redact_in(title);
             redact_in(text);
         }
+        // A proposed doc's title is shown as a doc's would be; the other fields name files and items.
+        WorkRecord::AnalysisProposed { reason, link, .. } => {
+            redact_in(reason);
+            if let crate::work::LinkProposal::Doc { title, .. } = link {
+                redact_in(title);
+            }
+        }
         WorkRecord::ProposalRejected { reason, .. }
+        | WorkRecord::AnalysisRejected { reason, .. }
         | WorkRecord::FeatureClosed { reason, .. }
         | WorkRecord::FeatureReopened { reason, .. } => redact_in(reason),
         WorkRecord::ItemMarkedStale { why, .. } => redact_in(why),
@@ -1273,6 +1281,7 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::DependencyDismissed { .. }
         | WorkRecord::DependencyRestored { .. }
         | WorkRecord::AnalysisRequested { .. }
+        | WorkRecord::AnalysisAccepted { .. }
         | WorkRecord::Unknown => {}
     }
 }

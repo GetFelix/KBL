@@ -2,6 +2,8 @@
 // them, and the edges that follow. Everything comes from the tracker's docs read, so what shows is what the log holds;
 // a button that cannot act stays in the page and says who can. The routes decide again on every write.
 import {
+  analysisControl,
+  analysisRequest,
   docControls,
   docName,
   docsGet,
@@ -14,8 +16,17 @@ import {
   KIND_LABEL,
   KIND_ORDER,
   kindFor,
+  linkAcceptRequest,
+  linkControls,
+  linkQueue,
+  linkRejectProblem,
+  linkRejectRequest,
   linkRequest,
   linksOf,
+  linksStamp,
+  linkStateText,
+  linkText,
+  LINK_REJECT_MAX,
   parseDocs,
   pathProblem,
   relRemoveRequest,
@@ -31,6 +42,7 @@ import {
   type DocKind,
   type DocRole,
   type DocsPage,
+  type LinkRow,
   type RelKind,
 } from '../feature-docs.ts';
 import { refusalText, type ControlContext, type FeaturePage, type Proposal } from '../features.ts';
@@ -110,6 +122,12 @@ export function docsView(on: DocsHandlers) {
   /** The fold's page of the feature and what the tracker says the viewer may do on it, for the editor's margin. */
   let featurePage: FeaturePage | null = null;
   let decide: ControlContext | undefined;
+  /** The page's fold's view of the queue when the tracker was last read, so a new proposal reads the tab again. */
+  let linksSeen = '';
+  /** The proposal whose Reject form is open, if any. */
+  let rejecting: number | null = null;
+  /** Set by the palette: the next draw puts the keyboard on the proposed links. */
+  let wantLinks = false;
   const context = () => ({ signedIn, checking, page, feature: featurePage, decide });
 
   /** Back to the list: the artifact that was open has the keyboard, so Back lands where the person came from. */
@@ -124,6 +142,7 @@ export function docsView(on: DocsHandlers) {
     const mine = ++readId;
     const f = feature;
     checking = true;
+    linksSeen = linksStamp(featurePage?.links);
     const r = await on.send(docsGet(f));
     if (mine !== readId || f !== feature) return;
     checking = false;
@@ -321,6 +340,74 @@ export function docsView(on: DocsHandlers) {
     return h('span', { class: 'mini' }, b, note, err);
   }
 
+  /** One proposal: what it adds, the agent's reason as text, who proposed it, and Accept and Reject or how it ended. */
+  function linkRow(p: DocsPage, l: LinkRow): HTMLElement {
+    const c = linkControls({ signedIn, checking, page: p }, l);
+    const what = linkText(p, l.link);
+    const cited = l.docs.length ? h('span', { class: 'muted small' }, ` Cites ${l.docs.map((a) => docName(p, a)).join(', ')}.`) : null;
+    const head = h('div', { class: 'link-head' }, h('span', { class: 'link-q muted small' }, `L${l.q}`), ' ', h('strong', {}, what));
+    const why = h('p', { class: 'small link-reason' }, h('span', { class: 'muted' }, `${l.by} on ${l.item}: `), l.reason, cited);
+    if (l.state.state !== 'open') {
+      return h('li', { class: 'link-row', 'data-link': String(l.q), 'data-state': l.state.state }, head, why, h('p', { class: 'muted small' }, linkStateText(l.state)));
+    }
+    const accept = mini('Accept', `Accept L${l.q}: ${what}`, c.accept.enabled, c.accept.reason, (b, e) => void write(linkAcceptRequest(feature, l.q), e, b, `Accepted: ${what}.`), `link-accept:${l.q}`);
+    const reject = mini('Reject', `Reject L${l.q}: ${what}`, c.reject.enabled, c.reject.reason, () => {
+      rejecting = l.q;
+      draw();
+      body.querySelector<HTMLElement>(`[data-focus="link-reason:${l.q}"]`)?.focus();
+    }, `link-reject:${l.q}`);
+    const form = rejecting === l.q ? rejectForm(l, what) : null;
+    return h('li', { class: 'link-row', 'data-link': String(l.q), 'data-state': 'open' }, head, why, h('div', { class: 'link-actions' }, accept, reject), form);
+  }
+
+  /** The reason a reject needs, asked in place under the proposal. Cancel puts the keyboard back on Reject. */
+  function rejectForm(l: LinkRow, what: string): HTMLElement {
+    const reason = h('input', { type: 'text', autocomplete: 'off', maxlength: String(LINK_REJECT_MAX), 'data-focus': `link-reason:${l.q}` });
+    const err = h('p', { class: 'field-error', role: 'alert' });
+    const send = h('button', { type: 'submit', class: 'button small' }, 'Reject proposal');
+    const cancel = h('button', { type: 'button', class: 'button small' }, 'Cancel');
+    const back = () => {
+      rejecting = null;
+      draw();
+      body.querySelector<HTMLElement>(`[data-focus="link-reject:${l.q}"]`)?.focus();
+    };
+    cancel.addEventListener('click', back);
+    const form = h('form', { class: 'link-reject', 'aria-label': `Reject L${l.q}`, novalidate: true }, field('Why reject it', reason, 'The agent and the next person read this.'), err, h('div', { class: 'link-actions' }, send, cancel));
+    form.addEventListener('keydown', (e) => {
+      if ((e as KeyboardEvent).key === 'Escape') {
+        e.stopPropagation();
+        back();
+      }
+    });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const text = (reason as HTMLInputElement).value;
+      const msg = linkRejectProblem(text);
+      err.textContent = msg;
+      if (msg) return void reason.focus();
+      void write(linkRejectRequest(feature, l.q, text), err, send, `Rejected: ${what}.`).then((ok) => {
+        if (!ok || rejecting !== l.q) return;
+        rejecting = null;
+        focusLinks();
+      });
+    });
+    return form;
+  }
+
+  /** The analysis queue: what agents proposed for this feature's artifacts and work, and the ask for an agent. */
+  function linksSection(p: DocsPage): HTMLElement {
+    const rows = linkQueue(p);
+    const open = rows.filter((l) => l.state.state === 'open').length;
+    const ask = analysisControl({ signedIn, checking, page: p });
+    const err = h('p', { class: 'field-error', role: 'alert' });
+    const asking = mini('Ask an agent to map the artifacts', 'Ask an agent to map the artifacts', ask.enabled, ask.reason, (b, e) => void write(analysisRequest(feature), e, b, 'An agent is asked to map the artifacts.'), 'analysis-request');
+    return h('section', { class: 'docs-links', 'aria-labelledby': 'docs-links-title' },
+      h('h3', { id: 'docs-links-title', tabindex: '-1', 'data-focus': 'links-title' }, 'Proposed links', ' ', h('span', { class: 'muted small' }, `(${open} open)`)),
+      h('p', { class: 'muted small' }, p.analysis ? `An agent maps the artifacts on ${p.analysis}. What it proposes links nothing until someone accepts it.` : 'An agent proposes how artifacts and items relate. Nothing is linked until someone accepts it.'),
+      p.analysis ? null : h('div', { class: 'link-actions' }, asking, err),
+      rows.length ? h('ul', { class: 'plain-list' }, ...rows.map((l) => linkRow(p, l))) : h('p', { class: 'muted' }, 'No proposals yet.'));
+  }
+
   function draw(): void {
     const p = page;
     // The editor owns the tab while it is open; a refresh only tells it what the person may now do.
@@ -356,6 +443,7 @@ export function docsView(on: DocsHandlers) {
         h('ul', { class: 'plain-list' }, ...p.unlinkedRefs.map((u) => h('li', {}, h('code', {}, u.path), ' ', h('span', { class: 'muted small' }, `in ${docName(p, u.doc)}`)))))
       : null;
     sections.push(unlinked);
+    sections.push(linksSection(p));
     const relRows = [
       ...p.rels.map((r) => h('li', { class: 'rel-row' }, relText(p, r), ' ', h('span', { class: 'muted small' }, 'by hand'), ' ',
         mini('Remove', `Remove: ${relText(p, r)}`, c.wire.enabled, c.wire.reason, (b, err) => void write(relRemoveRequest(feature, r.l), err, b, 'Relation removed.'), `rel:${r.l}`))),
@@ -381,7 +469,19 @@ export function docsView(on: DocsHandlers) {
     sections.push(h('div', { class: 'docs-forms' }, linkForm(p), relForm(p), itemForm(p), edgeForm(p)));
     const had = el.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
     fill(body, ...sections);
-    if (had) body.querySelector<HTMLElement>(`[data-focus="${CSS.escape(had)}"]`)?.focus({ preventScroll: true });
+    const links = wantLinks && !el.hidden ? body.querySelector<HTMLElement>('[data-focus="links-title"]') : null;
+    if (links) {
+      wantLinks = false;
+      links.focus();
+    } else if (had) body.querySelector<HTMLElement>(`[data-focus="${CSS.escape(had)}"]`)?.focus({ preventScroll: true });
+  }
+
+  /** The palette's "Show proposed links": the keyboard goes to the queue once the tab is drawn. */
+  function focusLinks(): void {
+    // The editor owns the tab while it is open; its own Back leads to the list.
+    if (editor.isOpen()) return on.say('Leave the editor to see the proposed links.');
+    wantLinks = true;
+    if (page) draw();
   }
 
   /** Called on every render: shows the tab, and reads when the feature or the sign-in changed. */
@@ -400,6 +500,10 @@ export function docsView(on: DocsHandlers) {
       decide = viewer;
       if (f === feature && editor.isOpen()) editor.sync(context());
     }
+    // The palette asked for the queue before the tab was shown: draw it now that it is.
+    if (wantLinks && f === feature && page) draw();
+    // An agent proposed, or someone decided, since the tab was read: read it again. A read under way says when it ends.
+    if (f === feature && signedIn && !!who && page && !checking && linksStamp(featurePage?.links) !== linksSeen) void refresh();
     if (f === feature && !!who === signedIn && (page || problem || checking)) return;
     // The guard ran before this (main.ts), so a change here only closes the editor. The draft stays in the tab.
     editor.close();
@@ -407,9 +511,10 @@ export function docsView(on: DocsHandlers) {
     signedIn = !!who;
     page = null;
     problem = '';
+    rejecting = null;
     if (signedIn) void refresh();
     draw();
   }
 
-  return { el, render, refresh, confirmLeave: editor.confirmLeave, editorOpen: editor.isOpen, editorCommand: (id: CommandId) => editor.run(id), isOpen: editor.dialogOpen, focus: () => el.querySelector<HTMLElement>('input, select, button')?.focus() };
+  return { el, render, refresh, confirmLeave: editor.confirmLeave, editorOpen: editor.isOpen, editorCommand: (id: CommandId) => editor.run(id), isOpen: editor.dialogOpen, focusLinks, focus: () => el.querySelector<HTMLElement>('input, select, button')?.focus() };
 }

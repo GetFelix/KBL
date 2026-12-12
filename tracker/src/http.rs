@@ -336,6 +336,14 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
             post(features::analysis_request::<B>),
         )
         .route(
+            "/v1/work/features/analysis/accept",
+            post(features::analysis_accept::<B>),
+        )
+        .route(
+            "/v1/work/features/analysis/reject",
+            post(features::analysis_reject::<B>),
+        )
+        .route(
             "/v1/work/features/rulings/writeback/retry",
             post(features::retry_writeback::<B>),
         )
@@ -368,6 +376,8 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/rulings", post(rulings::<B>))
         .route("/v1/work/rulings/propose", post(ruling_propose::<B>))
         .route("/v1/work/rulings/finding", post(ruling_finding::<B>))
+        .route("/v1/work/docs", post(docs_read::<B>))
+        .route("/v1/work/docs/propose", post(docs_propose::<B>))
         .route("/v1/work/flag", post(flag::<B>))
         .route("/v1/work/unflag", post(unflag::<B>))
         .route("/v1/work/retry", post(retry::<B>))
@@ -1487,12 +1497,15 @@ fn feature_record(record: &WorkRecord) -> bool {
             | WorkRecord::DependencyDismissed { .. }
             | WorkRecord::DependencyRestored { .. }
             | WorkRecord::AnalysisRequested { .. }
+            | WorkRecord::AnalysisProposed { .. }
+            | WorkRecord::AnalysisAccepted { .. }
+            | WorkRecord::AnalysisRejected { .. }
             | WorkRecord::DocRead { .. }
             | WorkRecord::DocSaveRequested { .. }
             | WorkRecord::DocSaved { .. }
             | WorkRecord::DocSaveFailed { .. }
             | WorkRecord::Proposed {
-                work: WorkKind::Feature | WorkKind::Rework,
+                work: WorkKind::Feature | WorkKind::Rework | WorkKind::Analysis,
                 ..
             }
     )
@@ -2092,6 +2105,47 @@ async fn ruling_propose<B: Broker>(
 struct RulingFindingBody {
     item: ItemId,
     text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocsReadBody {
+    item: ItemId,
+}
+
+/// The holder of an `analysis` item reads the feature's docs, links and
+/// proposals. It writes nothing.
+async fn docs_read<B: Broker>(call: Call<B>, Json(b): Json<DocsReadBody>) -> Response {
+    match call.agent() {
+        Ok(a) => reply(call.tracker().agent_docs(&a, &b.item).await),
+        Err(d) => denied(d),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocsProposeBody {
+    item: ItemId,
+    link: kbl_core::work::LinkProposal,
+    reason: String,
+    #[serde(default)]
+    docs: Vec<u32>,
+}
+
+/// The holder of an `analysis` item proposes a link on the feature above it.
+/// It writes `analysis_proposed` as the agent from the token; a person decides.
+async fn docs_propose<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<DocsProposeBody>) -> Response {
+    match call.agent() {
+        Ok(a) => reply(
+            call.keyed(
+                rk,
+                call.tracker()
+                    .agent_propose_link(&a, &b.item, b.link, b.reason, b.docs),
+            )
+            .await,
+        ),
+        Err(d) => denied(d),
+    }
 }
 
 /// An agent leaves a finding on the thread of the feature above its item.

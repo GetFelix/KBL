@@ -737,3 +737,39 @@ pub(super) async fn analysis_request<B: Broker>(
 ) -> Response {
     act(&call, &headers, rk, b.feature, FeatureAct::AnalysisRequest).await
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LinkDecideBody {
+    feature: ItemId,
+    proposal: u32,
+    /// Why, on a reject.
+    reason: Option<String>,
+}
+
+/// Accepts an analysis link proposal: the fold checks it again and adds what it
+/// proposes, naming the proposal. Triager or above.
+pub(super) async fn analysis_accept<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<LinkDecideBody>,
+) -> Response {
+    if b.reason.is_some() {
+        return reply(Err(Error::Invalid("an accept takes no reason".into())));
+    }
+    let accept = FeatureAct::AnalysisAccept { q: b.proposal };
+    act(&call, &headers, rk, b.feature, accept).await
+}
+
+/// Turns an analysis link proposal down, with a reason. Triager or above.
+pub(super) async fn analysis_reject<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<LinkDecideBody>,
+) -> Response {
+    let reject = FeatureAct::AnalysisReject {
+        q: b.proposal,
+        reason: b.reason.unwrap_or_default(),
+    };
+    act(&call, &headers, rk, b.feature, reject).await
+}

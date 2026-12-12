@@ -51,7 +51,8 @@ pub use decide::{
 };
 pub use docs::{
     Derived, DerivedEdge, DerivedRel, Doc, DocFile, DocPr, DocReadError, DocRel, DocSave, DocSpace,
-    HandEdge, ItemDoc, Overlap, Rule, SaveState, UnlinkedRef, summary_rels,
+    HandEdge, ItemDoc, LinkState, Overlap, ProposedLink, QueuedLink, Rule, SaveState, UnlinkedRef,
+    summary_rels,
 };
 pub use feature::{
     BudgetLeft, DocError, Feature, FeatureClosure, FeatureLight, Light, ProposalState,
@@ -1094,6 +1095,9 @@ pub enum Reject {
     /// A login mapping with no live challenge behind it, or a `/decide` note
     /// the log does not back.
     NotProven,
+    /// An accept of a link proposal the fold cannot apply yet: an
+    /// `item_code` waits for the code index (docs/design/spec-editor.md#call-graph).
+    NotYet,
 }
 
 /// What a triage policy acceptance changed on a root.
@@ -4602,6 +4606,9 @@ impl State {
             | WorkRecord::DependencyDismissed { .. }
             | WorkRecord::DependencyRestored { .. }
             | WorkRecord::AnalysisRequested { .. }
+            | WorkRecord::AnalysisProposed { .. }
+            | WorkRecord::AnalysisAccepted { .. }
+            | WorkRecord::AnalysisRejected { .. }
             | WorkRecord::DocRead { .. }
             | WorkRecord::DocSaveRequested { .. }
             | WorkRecord::DocSaved { .. }
@@ -5353,10 +5360,10 @@ impl State {
             return Err(Reject::Duplicate);
         }
         // Only `feature_created` makes a feature, and only the fold makes a
-        // `spec_update` or a `rework`, so no generic route can open one.
+        // `spec_update`, a `rework` or an `analysis`, so no generic route can open one.
         if matches!(
             work,
-            WorkKind::Feature | WorkKind::SpecUpdate | WorkKind::Rework
+            WorkKind::Feature | WorkKind::SpecUpdate | WorkKind::Rework | WorkKind::Analysis
         ) {
             return Err(Reject::FeatureItem);
         }

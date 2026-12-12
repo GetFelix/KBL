@@ -461,3 +461,88 @@ async fn the_ingest_token_writes_a_read_of_a_linked_file_and_nothing_else_about_
     assert_eq!(listed["features"][0]["docs"][0]["read_commit"], COMMIT);
     assert_eq!(listed["features"][0]["docs"][0]["path"], "api/a.yaml");
 }
+
+#[tokio::test]
+async fn a_triager_decides_link_proposals_and_only_an_agent_reads_or_proposes_on_the_agent_routes()
+{
+    let (o, f, a, b) = app_at_31().await;
+    let accept = "/v1/work/features/analysis/accept";
+    let reject = "/v1/work/features/analysis/reject";
+    let before = docs_of(&o.app, &f).await;
+    assert_eq!(before["proposals"], json!([]));
+    // Below triager, a decider grant that is not a triager's, an agent, no token.
+    for (path, body) in [
+        (accept, json!({"feature": f, "proposal": 1})),
+        (reject, json!({"feature": f, "proposal": 1, "reason": "no"})),
+    ] {
+        for token in [
+            Some("tok-rae"),
+            Some("tok-viw"),
+            Some("tok-kim"),
+            Some("tok-w1"),
+            None,
+        ] {
+            let (status, answer) = call(&o.app, path, token, body.clone()).await;
+            assert!(
+                matches!(status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED),
+                "{path} {token:?}: {status} {answer}"
+            );
+        }
+        // A triager reaches the fold, which has no such proposal.
+        let (status, answer) = call(&o.app, path, Some("tok-tri"), body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(why(&answer), Some("unknown_entry"));
+    }
+    // An accept takes no reason, and unknown fields are refused before the fold.
+    let (status, _) = call(
+        &o.app,
+        accept,
+        Some("tok-tri"),
+        json!({"feature": f, "proposal": 1, "reason": "x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(
+        &o.app,
+        reject,
+        Some("tok-tri"),
+        json!({"feature": f, "proposal": 1, "reason": "x", "extra": 1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(docs_of(&o.app, &f).await, before, "a refusal wrote");
+    // The agent routes are an agent's: a person's token is refused, and an agent
+    // that holds nothing reads and proposes nothing.
+    let read = json!({"item": a});
+    let propose = json!({"item": a, "link": {"what": "edge", "item": b, "on": a}, "reason": "b reads what a changes", "docs": []});
+    for (path, body) in [("/v1/work/docs", read), ("/v1/work/docs/propose", propose)] {
+        let (status, answer) = call(&o.app, path, Some("tok-tri"), body.clone()).await;
+        assert!(
+            matches!(status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED),
+            "{path}: {status} {answer}"
+        );
+        let (status, answer) = call(&o.app, path, Some("tok-w1"), body).await;
+        assert_ne!(status, StatusCode::OK, "{path}: {answer}");
+    }
+    // A link of a kind the record does not know is refused before the tracker.
+    let (status, _) = call(
+        &o.app,
+        "/v1/work/docs/propose",
+        Some("tok-w1"),
+        json!({"item": a, "link": {"what": "anything"}, "reason": "x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(docs_of(&o.app, &f).await, before);
+    // The triager's page says they decide; a viewer's says they do not.
+    let get = "/v1/work/features/docs/get";
+    let (_, tri) = call(&o.app, get, Some("tok-tri"), json!({"feature": f})).await;
+    let (_, viw) = call(&o.app, get, Some("tok-viw"), json!({"feature": f})).await;
+    assert_eq!(
+        (
+            &tri["viewer"]["decide_links"],
+            &viw["viewer"]["decide_links"]
+        ),
+        (&json!(true), &json!(false))
+    );
+}

@@ -16,9 +16,11 @@ use crate::artifact::ArtifactId;
 use crate::doc_read::{DocSummary, MAX_DOC_BYTES, ReadCode};
 use crate::names::{ItemId, Key};
 use crate::work::{
-    Actor, DocKind, DocRole, MAX_DERIVED_PER_ITEM, MAX_DISMISSALS, MAX_DOC_FIELD, MAX_DOC_TITLE,
-    MAX_DOCS, MAX_EDGE_WHY, MAX_FEATURE_ITEM_DOCS, MAX_ITEM_DOCS, MAX_RELS, MAX_SAVE_PR,
-    MAX_SAVE_WHY, MAX_SECTION, RelKind, SaveCode, SaveMode, WorkLogged, WorkRecord,
+    Actor, DocKind, DocRole, LinkProposal, MAX_DERIVED_PER_ITEM, MAX_DISMISSALS, MAX_DOC_FIELD,
+    MAX_DOC_TITLE, MAX_DOCS, MAX_EDGE_WHY, MAX_FEATURE_ITEM_DOCS, MAX_FEATURE_REASON,
+    MAX_ITEM_DOCS, MAX_LINK_DOCS, MAX_LINK_PROPOSALS, MAX_LINK_REASON, MAX_LINKS_PER_AGENT,
+    MAX_OPEN_AGENT_LINKS, MAX_OPEN_LINKS_PER_AGENT, MAX_RELS, MAX_SAVE_PR, MAX_SAVE_WHY,
+    MAX_SECTION, MAX_SYMBOL, RelKind, SaveCode, SaveMode, Source, WorkKind, WorkLogged, WorkRecord,
 };
 
 /// A repo file linked to a feature.
@@ -47,6 +49,9 @@ pub struct Doc {
     /// The pull request the doc was last saved to, with its head after that save.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<DocPr>,
+    /// The link proposal whose accept linked it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<u32>,
 }
 
 /// Where a save stands.
@@ -150,6 +155,9 @@ pub struct DocRel {
     pub rel: RelKind,
     pub by: Key,
     pub at: u64,
+    /// The link proposal whose accept added it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<u32>,
 }
 
 /// An item's link to a doc.
@@ -161,9 +169,13 @@ pub struct ItemDoc {
     pub section: Option<String>,
     pub by: Key,
     pub at: u64,
+    /// The link proposal whose accept made it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<u32>,
 }
 
-/// A hard edge a person added, with who and why.
+/// A hard edge a person added, with who and why. One a person accepted from
+/// an analysis names the proposal, and `by` is the person who accepted it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandEdge {
     pub item: ItemId,
@@ -172,6 +184,57 @@ pub struct HandEdge {
     pub why: String,
     pub by: Key,
     pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<u32>,
+}
+
+/// Where a link proposal stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum LinkState {
+    /// Waiting for a person. Only an open proposal counts against the open caps.
+    Open,
+    /// A person accepted it and the fold added what it proposes.
+    Accepted { by: Key, at: u64 },
+    /// A person turned it down.
+    Rejected { by: Key, at: u64 },
+    /// The docs already derive the edge it proposes, so the fold took it as
+    /// agreed. It adds no hard edge: the derived one holds the work.
+    Confirmed { at: u64 },
+}
+
+/// An agent's link proposal on a feature: what it would add, why, and who
+/// made it on which claim. It binds nothing until a person accepts it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposedLink {
+    pub q: u32,
+    pub link: LinkProposal,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub docs: Vec<u32>,
+    /// The agent, and the `analysis` item and attempt it held.
+    pub by: Key,
+    pub item: ItemId,
+    pub attempt: u32,
+    pub at: u64,
+    pub at_ms: u64,
+    pub state: LinkState,
+}
+
+impl ProposedLink {
+    pub fn is_open(&self) -> bool {
+        self.state == LinkState::Open
+    }
+}
+
+/// A link proposal as a person's queue shows it: the proposal, and for an open
+/// one the reason a person's accept would be refused now, if it would.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QueuedLink<'a> {
+    #[serde(flatten)]
+    pub link: &'a ProposedLink,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Reject>,
 }
 
 /// Why the fold derived an edge. A same-doc edge sorts before a one-hop one,
@@ -270,6 +333,9 @@ pub struct DocSpace {
     /// How many save numbers were handed out. A number is never reused.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub saves_issued: u32,
+    /// Link proposals from analysis, numbered from one in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proposals: Vec<ProposedLink>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -315,6 +381,21 @@ pub fn summary_rels(
 impl DocSpace {
     pub(super) fn is_empty(&self) -> bool {
         *self == DocSpace::default()
+    }
+
+    /// Marks each open edge proposal that an applied derived edge already
+    /// makes as confirmed: the docs agree, so no person needs to.
+    fn confirm_derived(&mut self, offset: u64) {
+        let applied = &self.derived.applied;
+        for p in &mut self.proposals {
+            if let (LinkState::Open, LinkProposal::Edge { item, on }) = (&p.state, &p.link)
+                && applied
+                    .iter()
+                    .any(|e| e.waiter == *item && e.prerequisite == *on)
+            {
+                p.state = LinkState::Confirmed { at: offset };
+            }
+        }
     }
 
     /// How many links the feature's items have to docs.
@@ -572,6 +653,71 @@ pub(super) fn check_section(section: &Option<String>) -> Result<(), Reject> {
     }
 }
 
+/// Whether a doc may be linked as `repo` and `path` titled `title`: what
+/// `doc_linked` checks after its number, and an accepted proposal of a doc too.
+fn check_new_doc(d: &DocSpace, repo: &str, path: &str, title: &str) -> Result<(), Reject> {
+    if repo.is_empty() || path.is_empty() || title.is_empty() {
+        return Err(Reject::MissingField);
+    }
+    if repo.len() > MAX_DOC_FIELD || path.len() > MAX_DOC_FIELD || title.len() > MAX_DOC_TITLE {
+        return Err(Reject::TooLong);
+    }
+    if !plain_path(path) || !plain_repo(repo) || title.chars().any(char::is_control) {
+        return Err(Reject::BadPath);
+    }
+    if d.docs.values().any(|x| x.repo == repo && x.path == path) {
+        return Err(Reject::Duplicate);
+    }
+    if d.docs.len() >= MAX_DOCS {
+        return Err(Reject::LimitReached);
+    }
+    Ok(())
+}
+
+/// Whether rel `rel` from doc `from` to doc `to` may be added: what
+/// `doc_rel_added` checks after its number.
+fn check_new_rel(d: &DocSpace, from: u32, to: u32, rel: RelKind) -> Result<(), Reject> {
+    if !d.docs.contains_key(&from) || !d.docs.contains_key(&to) {
+        return Err(Reject::UnknownDoc);
+    }
+    if from == to {
+        return Err(Reject::NoChange);
+    }
+    if d.rels
+        .values()
+        .any(|r| r.from == from && r.to == to && r.rel == rel)
+    {
+        return Err(Reject::Duplicate);
+    }
+    if d.rels.len() >= MAX_RELS {
+        return Err(Reject::LimitReached);
+    }
+    Ok(())
+}
+
+/// The index of link proposal `q`, which must be open.
+fn proposal_index(d: &DocSpace, q: u32) -> Result<usize, Reject> {
+    let i = (q as usize)
+        .checked_sub(1)
+        .filter(|i| *i < d.proposals.len())
+        .ok_or(Reject::UnknownEntry)?;
+    if !d.proposals[i].is_open() {
+        return Err(Reject::ProposalClosed);
+    }
+    Ok(i)
+}
+
+/// Plain text of at most `max` bytes, not empty, with no control character.
+fn plain_text(text: &str, max: usize) -> Result<(), Reject> {
+    if text.is_empty() {
+        return Err(Reject::MissingField);
+    }
+    if text.len() > max || text.chars().any(char::is_control) {
+        return Err(Reject::TooLong);
+    }
+    Ok(())
+}
+
 /// The number `issued` docs or rels have used up, plus one.
 fn next(issued: u32) -> u32 {
     issued.saturating_add(1)
@@ -614,16 +760,14 @@ impl State {
     pub(super) fn docs_step(&mut self, offset: u64, rec: &WorkLogged) -> Result<(), Reject> {
         // A read of a file is ingest's, which writes as the tracker, and so
         // is the end of a save; every link and the ask to save are a
-        // person's. An agent writes none of them.
-        let writer = if matches!(
-            rec.record,
+        // person's.
+        let writer = match rec.record {
             WorkRecord::DocRead { .. }
-                | WorkRecord::DocSaved { .. }
-                | WorkRecord::DocSaveFailed { .. }
-        ) {
-            Actor::Tracker
-        } else {
-            Actor::Person
+            | WorkRecord::DocSaved { .. }
+            | WorkRecord::DocSaveFailed { .. } => Actor::Tracker,
+            // A link proposal is the only doc record an agent writes, and it binds nothing.
+            WorkRecord::AnalysisProposed { .. } => Actor::Agent,
+            _ => Actor::Person,
         };
         if rec.actor != writer {
             return Err(Reject::ActorNotAllowed);
@@ -713,40 +857,8 @@ impl State {
                 if *a != next(d.docs_issued) {
                     return Err(Reject::BadNumber);
                 }
-                if repo.is_empty() || path.is_empty() || title.is_empty() {
-                    return Err(Reject::MissingField);
-                }
-                if repo.len() > MAX_DOC_FIELD
-                    || path.len() > MAX_DOC_FIELD
-                    || title.len() > MAX_DOC_TITLE
-                {
-                    return Err(Reject::TooLong);
-                }
-                if !plain_path(path) || !plain_repo(repo) || title.chars().any(char::is_control) {
-                    return Err(Reject::BadPath);
-                }
-                if d.docs.values().any(|x| x.repo == *repo && x.path == *path) {
-                    return Err(Reject::Duplicate);
-                }
-                if d.docs.len() >= MAX_DOCS {
-                    return Err(Reject::LimitReached);
-                }
-                let doc = Doc {
-                    kind: *doc_kind,
-                    repo: repo.clone(),
-                    path: path.clone(),
-                    title: title.clone(),
-                    by,
-                    at: offset,
-                    read_error: None,
-                    read_ok_at: None,
-                    read: None,
-                    save: None,
-                    pr: None,
-                };
-                let d = &mut self.features.get_mut(item).ok_or(Reject::NotAFeature)?.docs;
-                d.docs_issued = *a;
-                d.docs.insert(*a, doc);
+                check_new_doc(d, repo, path, title)?;
+                self.link_doc(item, *a, *doc_kind, repo, path, title, by, offset, None)?;
             }
             WorkRecord::DocUnlinked { item, a } => {
                 let f = self.open_feature(item)?;
@@ -773,21 +885,7 @@ impl State {
                 if *l != next(d.rels_issued) {
                     return Err(Reject::BadNumber);
                 }
-                if !d.docs.contains_key(from) || !d.docs.contains_key(to) {
-                    return Err(Reject::UnknownDoc);
-                }
-                if from == to {
-                    return Err(Reject::NoChange);
-                }
-                if d.rels
-                    .values()
-                    .any(|r| r.from == *from && r.to == *to && r.rel == *rel)
-                {
-                    return Err(Reject::Duplicate);
-                }
-                if d.rels.len() >= MAX_RELS {
-                    return Err(Reject::LimitReached);
-                }
+                check_new_rel(d, *from, *to, *rel)?;
                 let d = &mut self.features.get_mut(item).ok_or(Reject::NotAFeature)?.docs;
                 d.rels_issued = *l;
                 d.rels.insert(
@@ -798,6 +896,7 @@ impl State {
                         rel: *rel,
                         by,
                         at: offset,
+                        proposal: None,
                     },
                 );
             }
@@ -815,19 +914,7 @@ impl State {
                 role,
                 section,
             } => {
-                let feature = self.feature_for_item(item)?;
-                let d = &self.features[&feature].docs;
-                if !d.docs.contains_key(a) {
-                    return Err(Reject::UnknownDoc);
-                }
-                check_section(section)?;
-                let mine = d.item_docs.get(item).map_or(&[][..], Vec::as_slice);
-                if mine.iter().any(|l| l.a == *a) {
-                    return Err(Reject::Duplicate);
-                }
-                if mine.len() >= MAX_ITEM_DOCS || d.item_link_count() >= MAX_FEATURE_ITEM_DOCS {
-                    return Err(Reject::LimitReached);
-                }
+                let feature = self.check_item_doc(item, *a, section)?;
                 let d = &mut self
                     .features
                     .get_mut(&feature)
@@ -839,6 +926,7 @@ impl State {
                     section: section.clone(),
                     by,
                     at: offset,
+                    proposal: None,
                 });
             }
             WorkRecord::ItemDocUnlinked { item, a } => {
@@ -868,27 +956,8 @@ impl State {
                 if why.len() > MAX_EDGE_WHY || why.chars().any(char::is_control) {
                     return Err(Reject::TooLong);
                 }
-                if self.is_linked(item, on) {
-                    return Err(Reject::NoChange);
-                }
-                // Hard edges only: a derived edge that now closes a cycle is
-                // skipped, so it must not stop a person's own edge.
-                if self.reaches(on, item) {
-                    return Err(Reject::Cycle);
-                }
-                self.add_edge((item.clone(), on.clone()));
-                self.features
-                    .get_mut(&feature)
-                    .ok_or(Reject::NotAFeature)?
-                    .docs
-                    .hand_edges
-                    .push(HandEdge {
-                        item: item.clone(),
-                        on: on.clone(),
-                        why: why.clone(),
-                        by,
-                        at: offset,
-                    });
+                self.check_edge_links(item, on)?;
+                self.add_hand_edge(&feature, item, on, why, by, offset, None)?;
             }
             WorkRecord::EdgeRemoved { item, on } => {
                 let feature = self.edge_feature(item, on)?;
@@ -1034,9 +1103,364 @@ impl State {
                 let d = &mut self.features.get_mut(item).ok_or(Reject::NotAFeature)?.docs;
                 d.analysis_requests = d.analysis_requests.saturating_add(1);
                 d.last_analysis_request = Some(offset);
+                // One open at a time: a second ask while one waits is counted and opens nothing.
+                if self.open_analysis(item).is_none() {
+                    self.open_feature_item(
+                        item,
+                        WorkKind::Analysis,
+                        "Analyse the docs again",
+                        offset,
+                        [("asked", offset)],
+                    );
+                }
+            }
+            WorkRecord::AnalysisProposed {
+                item,
+                q,
+                link,
+                reason,
+                docs,
+                source,
+            } => self.link_proposed(offset, rec, item, *q, link, reason, docs, source)?,
+            WorkRecord::AnalysisAccepted { item, q } => {
+                let i = self.link_accept_check(item, *q)?;
+                let p = &self.features[item].docs.proposals[i];
+                let (link, why) = (p.link.clone(), p.reason.clone());
+                let q = Some(*q);
+                match &link {
+                    LinkProposal::Edge { item: w, on } => {
+                        self.add_hand_edge(item, w, on, &why, by.clone(), offset, q)?;
+                    }
+                    LinkProposal::ItemDoc {
+                        item: w,
+                        a,
+                        role,
+                        section,
+                    } => {
+                        let d = &mut self.feature_mut_docs(item)?;
+                        d.item_docs.entry(w.clone()).or_default().push(ItemDoc {
+                            a: *a,
+                            role: *role,
+                            section: section.clone(),
+                            by: by.clone(),
+                            at: offset,
+                            proposal: q,
+                        });
+                    }
+                    LinkProposal::Doc {
+                        doc_kind,
+                        repo,
+                        path,
+                        title,
+                    } => {
+                        let a = next(self.feature_mut_docs(item)?.docs_issued);
+                        self.link_doc(
+                            item,
+                            a,
+                            *doc_kind,
+                            repo,
+                            path,
+                            title,
+                            by.clone(),
+                            offset,
+                            q,
+                        )?;
+                    }
+                    LinkProposal::DocRel { from, to, rel } => {
+                        let d = self.feature_mut_docs(item)?;
+                        let l = next(d.rels_issued);
+                        d.rels_issued = l;
+                        d.rels.insert(
+                            l,
+                            DocRel {
+                                from: *from,
+                                to: *to,
+                                rel: *rel,
+                                by: by.clone(),
+                                at: offset,
+                                proposal: q,
+                            },
+                        );
+                    }
+                    LinkProposal::ItemCode { .. } => return Err(Reject::NotYet),
+                }
+                self.feature_mut_docs(item)?.proposals[i].state =
+                    LinkState::Accepted { by, at: offset };
+            }
+            WorkRecord::AnalysisRejected { item, q, reason } => {
+                let f = self.open_feature(item)?;
+                let i = proposal_index(&f.docs, *q)?;
+                if reason.is_empty() {
+                    return Err(Reject::MissingField);
+                }
+                if reason.len() > MAX_FEATURE_REASON {
+                    return Err(Reject::TooLong);
+                }
+                self.feature_mut_docs(item)?.proposals[i].state =
+                    LinkState::Rejected { by, at: offset };
             }
             _ => return Err(Reject::NotAFeature),
         }
+        Ok(())
+    }
+
+    /// Whether a person's accept of link proposal `q` on `feature` would be
+    /// taken now, and the proposal's index if so. The fold's accept runs this
+    /// first, and the page asks it to show Accept disabled with the reason, so
+    /// the two cannot disagree. Every rule is checked again: what was fine
+    /// when proposed may not be now.
+    pub fn link_accept_check(&self, feature: &ItemId, q: u32) -> Result<usize, Reject> {
+        let f = self.open_feature(feature)?;
+        let i = proposal_index(&f.docs, q)?;
+        let link = &f.docs.proposals[i].link;
+        // A code link has nowhere to go until the code index lands.
+        if matches!(link, LinkProposal::ItemCode { .. }) {
+            return Err(Reject::NotYet);
+        }
+        self.check_link(feature, link)?;
+        Ok(i)
+    }
+
+    /// Every link proposal on `feature` in number order, each open one with
+    /// what [`State::link_accept_check`] says of an accept now. The tracker's
+    /// docs read and the page's fold answer with it, so they agree.
+    pub fn link_queue(&self, feature: &ItemId) -> Vec<QueuedLink<'_>> {
+        let Some(f) = self.features.get(feature) else {
+            return Vec::new();
+        };
+        f.docs
+            .proposals
+            .iter()
+            .map(|p| QueuedLink {
+                link: p,
+                refused: p
+                    .is_open()
+                    .then(|| self.link_accept_check(feature, p.q).err())
+                    .flatten(),
+            })
+            .collect()
+    }
+
+    /// The open `analysis` item directly under feature `feature`, if any.
+    pub fn open_analysis(&self, feature: &ItemId) -> Option<&ItemId> {
+        self.items.get(feature)?.children.iter().find(|c| {
+            self.items
+                .get(*c)
+                .is_some_and(|i| i.work == WorkKind::Analysis && i.closed.is_none())
+        })
+    }
+
+    fn feature_mut_docs(&mut self, feature: &ItemId) -> Result<&mut DocSpace, Reject> {
+        Ok(&mut self
+            .features
+            .get_mut(feature)
+            .ok_or(Reject::NotAFeature)?
+            .docs)
+    }
+
+    /// Links doc `a` to `feature`; the checks have passed.
+    #[allow(clippy::too_many_arguments)]
+    fn link_doc(
+        &mut self,
+        feature: &ItemId,
+        a: u32,
+        kind: DocKind,
+        repo: &str,
+        path: &str,
+        title: &str,
+        by: Key,
+        offset: u64,
+        proposal: Option<u32>,
+    ) -> Result<(), Reject> {
+        let doc = Doc {
+            kind,
+            repo: repo.to_owned(),
+            path: path.to_owned(),
+            title: title.to_owned(),
+            by,
+            at: offset,
+            read_error: None,
+            read_ok_at: None,
+            read: None,
+            save: None,
+            pr: None,
+            proposal,
+        };
+        let d = self.feature_mut_docs(feature)?;
+        d.docs_issued = a;
+        d.docs.insert(a, doc);
+        Ok(())
+    }
+
+    /// The feature `item` is under, if it may link doc `a` at `section`: what
+    /// `item_doc_linked` checks.
+    fn check_item_doc(
+        &self,
+        item: &ItemId,
+        a: u32,
+        section: &Option<String>,
+    ) -> Result<ItemId, Reject> {
+        let feature = self.feature_for_item(item)?;
+        let d = &self.features[&feature].docs;
+        if !d.docs.contains_key(&a) {
+            return Err(Reject::UnknownDoc);
+        }
+        check_section(section)?;
+        let mine = d.item_docs.get(item).map_or(&[][..], Vec::as_slice);
+        if mine.iter().any(|l| l.a == a) {
+            return Err(Reject::Duplicate);
+        }
+        if mine.len() >= MAX_ITEM_DOCS || d.item_link_count() >= MAX_FEATURE_ITEM_DOCS {
+            return Err(Reject::LimitReached);
+        }
+        Ok(feature)
+    }
+
+    /// Whether a hard edge "`item` waits for `on`" is new and closes no cycle.
+    fn check_edge_links(&self, item: &ItemId, on: &ItemId) -> Result<(), Reject> {
+        if self.is_linked(item, on) {
+            return Err(Reject::NoChange);
+        }
+        // Hard edges only: a derived edge that now closes a cycle is
+        // skipped, so it must not stop a person's own edge.
+        if self.reaches(on, item) {
+            return Err(Reject::Cycle);
+        }
+        Ok(())
+    }
+
+    /// Adds a hard edge with who added it and why; the checks have passed.
+    #[allow(clippy::too_many_arguments)]
+    fn add_hand_edge(
+        &mut self,
+        feature: &ItemId,
+        item: &ItemId,
+        on: &ItemId,
+        why: &str,
+        by: Key,
+        offset: u64,
+        proposal: Option<u32>,
+    ) -> Result<(), Reject> {
+        self.add_edge((item.clone(), on.clone()));
+        self.feature_mut_docs(feature)?.hand_edges.push(HandEdge {
+            item: item.clone(),
+            on: on.clone(),
+            why: why.to_owned(),
+            by,
+            at: offset,
+            proposal,
+        });
+        Ok(())
+    }
+
+    /// Whether what `link` proposes could be written on feature `feature` now,
+    /// by the rules of the record an accept makes of it. Checked when it is
+    /// proposed and again when it is accepted.
+    fn check_link(&self, feature: &ItemId, link: &LinkProposal) -> Result<(), Reject> {
+        let same = |f: ItemId| {
+            if f == *feature {
+                Ok(())
+            } else {
+                Err(Reject::OutsideFeature)
+            }
+        };
+        let d = &self.open_feature(feature)?.docs;
+        match link {
+            LinkProposal::Edge { item, on } => {
+                same(self.edge_feature(item, on)?)?;
+                self.check_edge_links(item, on)
+            }
+            LinkProposal::ItemDoc {
+                item, a, section, ..
+            } => same(self.check_item_doc(item, *a, section)?),
+            LinkProposal::Doc {
+                repo, path, title, ..
+            } => check_new_doc(d, repo, path, title),
+            LinkProposal::DocRel { from, to, rel } => check_new_rel(d, *from, *to, *rel),
+            LinkProposal::ItemCode { item, repo, symbol } => {
+                same(self.feature_for_item(item)?)?;
+                if repo.len() > MAX_DOC_FIELD || symbol.len() > MAX_SYMBOL {
+                    return Err(Reject::TooLong);
+                }
+                if repo.is_empty() || symbol.is_empty() {
+                    return Err(Reject::MissingField);
+                }
+                if !plain_repo(repo) || symbol.chars().any(char::is_control) {
+                    return Err(Reject::BadPath);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Folds `analysis_proposed`: an agent holding an `analysis` item under
+    /// `feature` proposes `link`. Every refusal comes before the change.
+    #[allow(clippy::too_many_arguments)]
+    fn link_proposed(
+        &mut self,
+        offset: u64,
+        rec: &WorkLogged,
+        feature: &ItemId,
+        q: u32,
+        link: &LinkProposal,
+        reason: &str,
+        docs: &[u32],
+        source: &Source,
+    ) -> Result<(), Reject> {
+        let d = &self.open_feature(feature)?.docs;
+        if q != next(u32::try_from(d.proposals.len()).unwrap_or(u32::MAX)) {
+            return Err(Reject::BadNumber);
+        }
+        self.check_source(feature, rec, source)?;
+        let Source::Agent { item, attempt, .. } = source else {
+            return Err(Reject::ActorNotAllowed);
+        };
+        // Only the agent mapping the feature proposes links, not any worker under it.
+        if self.items.get(item).map(|i| i.work) != Some(WorkKind::Analysis) {
+            return Err(Reject::NotHolder);
+        }
+        plain_text(reason, MAX_LINK_REASON)?;
+        if docs.len() > MAX_LINK_DOCS {
+            return Err(Reject::TooLong);
+        }
+        if docs.iter().any(|a| !d.docs.contains_key(a)) {
+            return Err(Reject::UnknownDoc);
+        }
+        if docs.iter().enumerate().any(|(i, a)| docs[..i].contains(a)) {
+            return Err(Reject::Duplicate);
+        }
+        // Length first: the counts below walk the list.
+        if d.proposals.len() >= MAX_LINK_PROPOSALS {
+            return Err(Reject::LimitReached);
+        }
+        let mine = |p: &&ProposedLink| p.by == rec.by;
+        let open = |p: &&ProposedLink| p.is_open();
+        // The share is lifetime; the open counts free as a person decides.
+        if d.proposals.iter().filter(mine).count() >= MAX_LINKS_PER_AGENT
+            || d.proposals.iter().filter(open).count() >= MAX_OPEN_AGENT_LINKS
+            || d.proposals.iter().filter(open).filter(mine).count() >= MAX_OPEN_LINKS_PER_AGENT
+        {
+            return Err(Reject::LimitReached);
+        }
+        if d.proposals.iter().any(|p| p.is_open() && p.link == *link) {
+            return Err(Reject::Duplicate);
+        }
+        self.check_link(feature, link)?;
+        let note = ProposedLink {
+            q,
+            link: link.clone(),
+            reason: reason.to_owned(),
+            docs: docs.to_vec(),
+            by: rec.by.clone(),
+            item: item.clone(),
+            attempt: *attempt,
+            at: offset,
+            at_ms: rec.at_ms,
+            state: LinkState::Open,
+        };
+        let d = self.feature_mut_docs(feature)?;
+        d.proposals.push(note);
+        d.confirm_derived(offset);
         Ok(())
     }
 
@@ -1104,7 +1528,8 @@ impl State {
             | WorkRecord::DocRelAdded { item, .. }
             | WorkRecord::DocRelRemoved { item, .. }
             | WorkRecord::DocRead { item, .. }
-            | WorkRecord::AnalysisRequested { item } => Some(item.clone()),
+            | WorkRecord::AnalysisRequested { item }
+            | WorkRecord::AnalysisAccepted { item, .. } => Some(item.clone()),
             WorkRecord::ItemDocLinked { item, .. }
             | WorkRecord::ItemDocUnlinked { item, .. }
             | WorkRecord::DependencyDismissed { item, .. }
@@ -1174,6 +1599,7 @@ impl State {
         }
         if let Some(f) = self.features.get_mut(feature) {
             f.docs.derived = derived;
+            f.docs.confirm_derived(offset);
         }
         // An edge that appears or goes holds or frees its waiter without a
         // record of its own, so the waits that follow the waiter are redone.

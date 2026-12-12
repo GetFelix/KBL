@@ -146,6 +146,10 @@ export interface FeaturePage {
   closed: { by: string; at: number } | null;
   light: FeatureLight;
   items: FeatureItem[];
+  /** Analysis agents' link proposals, as the core's `link_queue` gives them (format 31). The Artifacts tab reads them from the tracker; the page's fold says when to read again. */
+  links?: { q: number; state: { state: string } }[];
+  /** The open analysis item under the feature, if any. */
+  analysis?: string | null;
 }
 
 /** What the tracker says the caller may do on the page, from the checks its routes run. */
@@ -499,7 +503,7 @@ export function threadRows(thread: readonly ThreadEntry[]): { entry: ThreadEntry
 
 /** What a feature's work looks like by stage, in the order an item moves: counts only, for the summary line. */
 export function workSummary(items: readonly FeatureItem[], light: FeatureLight): string {
-  const work = items.filter((i) => i.work !== 'split' && i.work !== 'spec_update' && i.work !== 'rework');
+  const work = items.filter((i) => i.work !== 'split' && i.work !== 'spec_update' && i.work !== 'rework' && i.work !== 'analysis');
   if (!work.length) return 'No work yet';
   const done = work.filter((i) => !light.not_done.includes(i.id)).length;
   return `${done} of ${work.length} done`;
@@ -612,6 +616,7 @@ const WHY: Readonly<Record<string, string>> = {
   missing_field: 'Something the tracker needs is missing.',
   over_budget: 'The feature’s budget cannot pay for it.',
   format: 'The log is at an older format. A person raises it first.',
+  not_yet: 'A link to code can be accepted once the code index is built.',
 };
 
 /** What a person reads for a refused or failed write: the plain sentence for a known `why`, then the tracker's own words. */

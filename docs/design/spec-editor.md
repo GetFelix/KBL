@@ -94,7 +94,7 @@ Step 2 built the doc, rel, item-link, edge, dismissal and analysis-request recor
 table in these ways, and the code is the source: the feature is `item` on the records about a feature, as on every
 feature record, and the doc kind is `doc_kind`, because `kind` names the record. `doc_linked` is numbered `a` from 1 and never reused, as is `doc_rel_added`'s `l`. The fold
 derives over the items that link a doc and reads whether an item is finished when it holds or draws an edge, so
-closing an item does not re-derive. `analysis_requested` only counts the ask until the `analysis` kind lands in step 9.
+closing an item does not re-derive. `analysis_requested` only counted the ask until step 9 added the `analysis` kind and the proposal records (see [What step 9 built](#what-step-9-built)).
 The doc-read half of condition 9 is set by `doc_read`, which step 3 builds. A failed read keeps the last good summary and the last error, so the light stays red until a later read succeeds; `not_found` clears the summary because a deleted file stops asserting rels. The error also records the commit it was read at, so ingest reads a file once per commit, not once per poll.
 
 Optional fields default to today's behaviour: `ruling_proposed` and a person's propose route gain an optional
@@ -820,3 +820,49 @@ Where step 8 differs from the text above, the code is the source:
 - `section` is taken by the person route, the agent route and the agent tool `work_propose_ruling`, and needs format
   31. The page's propose form does not ask for one yet, and the person MCP tool `feature_propose_ruling` still refuses
   it, so a person's proposal from the page lists under "Not placed".
+
+### What step 9 built
+
+Where step 9 differs from the text above, the code is the source:
+
+- `analysis_proposed` carries the proposal as one nested `link` object, tagged by `what` (`edge`, `item_doc`, `doc`,
+  `doc_rel`, `item_code`), beside `q`, `reason` and `docs`. The feature is `item`, as on every feature record, and
+  `analysis_accepted` and `analysis_rejected` name it and `q`. The proposer is a `source` of the agent kind: the agent,
+  the `analysis` item it holds and the attempt, which the tracker reads from the claim and the fold checks against the
+  hold, as for an agent's ruling proposal. Only the holder of an `analysis` item under the feature may propose
+  (`not_holder`); another worker under the feature may not.
+- A proposal is checked by the rules of the record its accept would write, when it is proposed and again when it is
+  accepted: one core function, `State::link_accept_check`, does the second, so a proposal that was fine when made but
+  would now close a loop, repeat a link or pass a cap is refused and writes nothing. A loop is `cycle` in both places,
+  through hard edges only, as for a person's edge. `State::link_queue` lists the proposals with, for each open one, the
+  reason an accept would be refused now; the tracker's `docs/get` and the page's fold both answer with it, so the
+  Artifacts tab shows Accept off with the fold's own reason. The page's fold caches a feature's page, so a reason that
+  turns on another feature (a loop through hard edges across trees) can lag there; the route decides again.
+- A code link (`item_code`) can be proposed, with its item under the feature and its repo and symbol bounded, but an
+  accept is `not_yet` until step 11 builds the code index and the item code records.
+- An open edge proposal that an applied derived edge already makes is marked confirmed, when it is proposed and after
+  every derivation. Confirmed is final and adds no hard edge: the derived edge holds the work, and if a person later
+  removes the doc facts behind it, the edge goes as any derived edge does. The plan's "confirmed edges as hard edges" is
+  not built.
+- A duplicate is refused only against open proposals, so a rejected link can be proposed again; the lifetime share of
+  200 per agent bounds that. The caps are per feature and count by the agent's key across its attempts.
+- Accept and reject are a triager's or above, as wiring by hand is. The accept route refuses a body with a `reason`
+  (`400`); a reject needs one of at most 1 KiB, redacted. A proposed doc must name a repo the team's work already
+  names (`unknown_repo`), at the proposal and at the accept, as the link route requires. What an accept adds names the
+  proposal (`proposal` on the doc, rel, item link or hand edge) and the accepting person as `by`; an edge's reason is
+  the agent's.
+- The first publish of a spec from format 31 opens the `analysis` item after the `split`, so the split has the budget
+  first; an analysis the budget cannot pay flags the feature over budget, as a split does. `analysis_requested` opens
+  one only when none is open, and otherwise only counts. The item is not work the light or the work summary counts.
+  The publish preview names the analysis item it would open, and its budget after counts it. The `format_31` golden
+  state changes for this: one new item, the feature's children gain it and its items left drop by one.
+- The agent routes are `POST /v1/work/docs` `{item}` (a read, as a POST with a body like the other agent reads) and
+  `POST /v1/work/docs/propose` `{item, link, reason, docs?}`, both refused with `not_analysis` for an item that is not
+  an `analysis` item. The read answers `code_index: null` until step 11, and marks the caller's own proposals `mine`.
+  The claim's `purpose` for an `analysis` item says what to read and propose and that nothing binds until a person
+  accepts. The person MCP tool `feature_docs` is not built.
+- Proposed edges are not drawn on the graph, dashed or otherwise: they are only in the queue, so the graph shows what
+  holds work. The queue is a "Proposed links" section on the Artifacts tab, open ones first, with Accept, Reject (which
+  asks for the reason in place) and, when no analysis item is open, a button to ask for one. The tab reads the tracker
+  again when the page's own fold shows a new proposal or decision. The palette's "Show proposed links" opens the tab
+  with the keyboard on the queue; it has no key of its own.

@@ -3199,6 +3199,7 @@ fn chained_answers_stop_at_the_depth_cap() {
 }
 
 mod agent_notes;
+mod analysis;
 mod assignee;
 mod blocks;
 mod card_actions;

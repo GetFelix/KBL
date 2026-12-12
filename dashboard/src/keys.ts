@@ -39,6 +39,7 @@ export type CommandId =
   | 'publishSpec'
   | 'proposeDecision'
   | 'featureGraph'
+  | 'linkProposals'
   | 'mark'
   | 'markAll'
   | 'clearMarks'
@@ -119,6 +120,7 @@ export const COMMANDS: readonly Command[] = [
   { id: 'publishSpec', label: 'Publish spec commit', group: 'Actions', keys: [] },
   { id: 'featureGraph', label: 'Show the dependency graph of this feature, or its overview', group: 'View', keys: [] },
   { id: 'proposeDecision', label: 'Propose a decision', group: 'Actions', keys: [] },
+  { id: 'linkProposals', label: 'Show proposed links: what agents propose for this feature', group: 'View', keys: [] },
   { id: 'signIn', label: 'Sign in to the tracker', group: 'Actions', keys: [] },
   // The artifact editor. Typing, Mod+Z and Mod+Shift+Z are the text field's own and are not listed.
   { id: 'docSave', label: 'Save artifact as pull request', group: 'Editor', keys: ['Mod+S'], scope: 'editor' },

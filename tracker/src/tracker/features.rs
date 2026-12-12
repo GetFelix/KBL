@@ -7,8 +7,8 @@ use kbl_core::artifact::ArtifactId;
 use kbl_core::org::Role;
 use kbl_core::redact::redact_record;
 use kbl_core::work::{
-    DEFAULT_FEATURE_DEPTH, DEFAULT_FEATURE_ITEMS, DocKind, DocRole, MAX_FEATURE_DEPTH,
-    MAX_FEATURE_ITEMS, RelKind, Source, Target, ThreadKind,
+    DEFAULT_FEATURE_DEPTH, DEFAULT_FEATURE_ITEMS, DocKind, DocRole, LinkProposal,
+    MAX_FEATURE_DEPTH, MAX_FEATURE_ITEMS, RelKind, Source, Target, ThreadKind,
 };
 use kbl_core::work_fold::{Budget, Feature, ProposalState, PublishSplit, State, decide_digest};
 
@@ -151,6 +151,14 @@ pub(crate) enum FeatureAct {
         how: EdgeAct,
     },
     AnalysisRequest,
+    /// Accepts an analysis link proposal: the fold checks it again and adds it.
+    AnalysisAccept {
+        q: u32,
+    },
+    AnalysisReject {
+        q: u32,
+        reason: String,
+    },
 }
 
 /// What a person does to the edge between two items.
@@ -195,6 +203,8 @@ impl FeatureAct {
                 EdgeAct::Restore => "edge_restore",
             },
             Self::AnalysisRequest => "analysis_request",
+            Self::AnalysisAccept { .. } => "analysis_accept",
+            Self::AnalysisReject { .. } => "analysis_reject",
         }
     }
 }
@@ -309,7 +319,10 @@ fn allowed(
         | FeatureAct::DocRelRemove { .. }
         | FeatureAct::ItemDoc { .. }
         | FeatureAct::ItemDocRemove { .. }
-        | FeatureAct::Edge { .. } => (role >= Role::Triager, "triager_required"),
+        | FeatureAct::Edge { .. }
+        // Deciding what an analysis proposed is the same wiring, so the same role.
+        | FeatureAct::AnalysisAccept { .. }
+        | FeatureAct::AnalysisReject { .. } => (role >= Role::Triager, "triager_required"),
         FeatureAct::AnalysisRequest => (
             role >= Role::Triager || may_decide(role, person, f, target, decider),
             "triager_required",
@@ -560,6 +573,32 @@ fn records_for(
             (vec![rec], json!({}))
         }
         FeatureAct::AnalysisRequest => (vec![WorkRecord::AnalysisRequested { item }], json!({})),
+        FeatureAct::AnalysisAccept { q } => {
+            // A proposed doc goes through the link route's repo rule too.
+            let doc_repo =
+                f.docs
+                    .proposals
+                    .get((q as usize).wrapping_sub(1))
+                    .and_then(|p| match &p.link {
+                        LinkProposal::Doc { repo, .. } => Some(repo.clone()),
+                        _ => None,
+                    });
+            if let Some(repo) = doc_repo
+                && !known_repo(state, &item, f, &repo)
+            {
+                return Err(Error::Refused {
+                    why: "unknown_repo".into(),
+                });
+            }
+            (
+                vec![WorkRecord::AnalysisAccepted { item, q }],
+                json!({ "proposal": q }),
+            )
+        }
+        FeatureAct::AnalysisReject { q, reason } => (
+            vec![WorkRecord::AnalysisRejected { item, q, reason }],
+            json!({ "proposal": q }),
+        ),
     })
 }
 
@@ -761,6 +800,177 @@ impl<B: Broker> Tracker<B> {
             (rec, json!({ "n": n }))
         })
         .await
+    }
+
+    /// The feature an analysis item `item` that `agent` holds maps, and the
+    /// attempt it holds it on. Only the holder of an `analysis` item reads a
+    /// feature's docs this way or proposes links.
+    fn analysis_held(
+        core: &Core,
+        agent: &AgentName,
+        item: &ItemId,
+    ) -> Result<(ItemId, u32), Error> {
+        let attempt = tools::held(core, agent, item)?;
+        let it = &core.state.items[item];
+        if it.work != WorkKind::Analysis {
+            return Err(Error::Refused {
+                why: "not_analysis".into(),
+            });
+        }
+        let feature = (core.state.feature_of(item))
+            .filter(|r| *r != item)
+            .cloned()
+            .ok_or_else(|| Error::Refused {
+                why: "not_under_a_feature".into(),
+            })?;
+        Ok((feature, attempt))
+    }
+
+    /// What the holder of an `analysis` item reads to map the feature above it:
+    /// its docs with ingest's last summaries, the rels by hand and derived, the
+    /// items with their links and stages, the edges, and the link proposals so
+    /// far. No file's text is on the log, so none is here; there is no code
+    /// index yet, so its digest is null (docs/design/spec-editor.md#call-graph).
+    pub(crate) async fn agent_docs(
+        &self,
+        agent: &AgentName,
+        item: &ItemId,
+    ) -> Result<Value, Error> {
+        self.begin().await?;
+        let core = self.0.core.lock().await;
+        let (feature, attempt) = Self::analysis_held(&core, agent, item)?;
+        let s = &core.state;
+        let f = s.features.get(&feature).ok_or_else(|| Error::Refused {
+            why: "not_a_feature".into(),
+        })?;
+        let d = &f.docs;
+        let docs: Vec<Value> = (d.docs.iter())
+            .map(|(a, doc)| {
+                json!({
+                    "a": a,
+                    "kind": doc.kind,
+                    "repo": doc.repo,
+                    "path": doc.path,
+                    "title": doc.title,
+                    "read": doc.read.as_ref().map(|r| json!({
+                        "commit": r.commit,
+                        "summary": r.summary,
+                    })),
+                    "error": doc.read_error.as_ref().map(|e| &e.code),
+                })
+            })
+            .collect();
+        let rels: Vec<Value> = (d.rels.iter())
+            .map(|(l, r)| json!({ "l": l, "from": r.from, "to": r.to, "rel": r.rel }))
+            .collect();
+        let derived_rels: Vec<Value> = (d.derived_rels().into_iter())
+            .map(|r| json!({ "from": r.from, "to": r.to, "rel": r.rel }))
+            .collect();
+        let items: Vec<Value> = (s.items.values())
+            .filter(|i| i.root == feature && i.id != feature)
+            .map(|i| {
+                json!({
+                    "id": i.id,
+                    "title": i.title,
+                    "work": i.work,
+                    "stage": s.stage(&i.id),
+                    "docs": d.item_docs.get(&i.id).map(|l| {
+                        l.iter()
+                            .map(|l| json!({ "a": l.a, "role": l.role, "section": l.section }))
+                            .collect::<Vec<_>>()
+                    }),
+                })
+            })
+            .collect();
+        let graph = s.feature_graph(&feature).unwrap_or_default();
+        let edges: Vec<Value> = (graph.edges.iter())
+            .map(|e| {
+                let kind = match &e.kind {
+                    kbl_core::work_fold::EdgeKind::Hard { .. } => "hard",
+                    kbl_core::work_fold::EdgeKind::Derived { .. } => "derived",
+                };
+                json!({ "kind": kind, "item": e.dependent, "on": e.prerequisite })
+            })
+            .collect();
+        let proposals: Vec<Value> = (d.proposals.iter())
+            .map(|p| json!({ "q": p.q, "link": p.link, "state": p.state, "mine": p.by == agent_key(agent) }))
+            .collect();
+        Ok(json!({
+            "item": item,
+            "attempt": attempt,
+            "feature": feature,
+            "spec": f.spec,
+            "docs": docs,
+            "rels": rels,
+            "derived_rels": derived_rels,
+            "unlinked_refs": d.unlinked_refs(),
+            "items": items,
+            "edges": edges,
+            "dismissed": d.dismissed.iter().map(|(i, on)| json!({ "item": i, "on": on })).collect::<Vec<_>>(),
+            "proposals": proposals,
+            "code_index": Value::Null,
+        }))
+    }
+
+    /// The holder of an `analysis` item proposes `link` on the feature above
+    /// it. The agent comes from the token and the item and attempt from the
+    /// claim. It binds nothing: only a person's accept adds what it proposes.
+    pub(crate) async fn agent_propose_link(
+        &self,
+        agent: &AgentName,
+        item: &ItemId,
+        link: LinkProposal,
+        reason: String,
+        docs: Vec<u32>,
+    ) -> Result<Value, Error> {
+        let result = self
+            .agent_propose_link_inner(agent, item, link, reason, docs)
+            .await;
+        count_act(&self.0.settings.team, "agent_propose_link", &result);
+        result
+    }
+
+    async fn agent_propose_link_inner(
+        &self,
+        agent: &AgentName,
+        item: &ItemId,
+        link: LinkProposal,
+        reason: String,
+        docs: Vec<u32>,
+    ) -> Result<Value, Error> {
+        self.begin().await?;
+        let mut core = self.0.core.lock().await;
+        let (feature, attempt) = Self::analysis_held(&core, agent, item)?;
+        let f = (core.state.features.get(&feature)).ok_or_else(|| Error::Refused {
+            why: "not_a_feature".into(),
+        })?;
+        // A doc only in a repo the team already works in, as the link route says.
+        if let LinkProposal::Doc { repo, .. } = &link
+            && !known_repo(&core.state, &feature, f, repo)
+        {
+            return Err(Error::Refused {
+                why: "unknown_repo".into(),
+            });
+        }
+        let q = next(f.docs.proposals.len());
+        let mut record = WorkRecord::AnalysisProposed {
+            item: feature.clone(),
+            q,
+            link,
+            reason,
+            docs,
+            source: Source::Agent {
+                agent: agent_key(agent),
+                item: item.clone(),
+                attempt,
+            },
+        };
+        // Agents paste secrets too.
+        redact_record(&mut record);
+        let offset = self
+            .agent_append(&mut core, agent, item, "analysis_proposed", record)
+            .await?;
+        Ok(json!({ "feature": feature, "proposal": q, "offset": offset }))
     }
 
     /// Writes one record for the holder of `item` on its feature, numbered
@@ -1271,11 +1481,14 @@ impl<B: Broker> Tracker<B> {
             "dismissed": dismissed,
             "overlaps": overlaps,
             "analysis_requests": d.analysis_requests,
+            "analysis": s.open_analysis(feature),
+            "proposals": s.link_queue(feature),
             "viewer": {
                 "role": role,
                 "link": can(FeatureAct::DocLink { kind: DocKind::Spec, repo: String::new(), path: String::new(), title: String::new() }),
                 "wire": can(FeatureAct::DocRelRemove { rel: 1 }),
                 "analysis": can(FeatureAct::AnalysisRequest),
+                "decide_links": can(FeatureAct::AnalysisAccept { q: 1 }),
                 "save": save_off.is_none(),
                 "save_off": save_off,
             },

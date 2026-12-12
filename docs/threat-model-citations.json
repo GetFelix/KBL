@@ -44,7 +44,9 @@
   ".any(|((t, _), c)| t == team && c.pool == *pool && tied.is_none_or(|v| v == c.vendor))"
  ],
  "core/src/redact.rs#redact_record": [
-  "pub fn redact_record(record: &mut WorkRecord) {"
+  "pub fn redact_record(record: &mut WorkRecord) {",
+  "WorkRecord::AnalysisProposed { reason, link, .. } => {",
+  "| WorkRecord::AnalysisRejected { reason, .. }"
  ],
  "core/src/spec_marks.rs#cover": [
   "return Err(\"That section is no longer in the text.\".into());",
@@ -143,7 +145,7 @@
   "(Actor::Agent, Some(p)) if work.is_live_child() => {",
   "if self.path_mut(p, attempt)?.posts >= MAX_POSTS {",
   "let refused = if depth > b.max_depth {",
-  "WorkKind::Feature | WorkKind::SpecUpdate | WorkKind::Rework",
+  "WorkKind::Feature | WorkKind::SpecUpdate | WorkKind::Rework | WorkKind::Analysis",
   "if self.format() >= FORMAT_V30 && id.as_str().starts_with(feature::DERIVED_ID_PREFIX) {"
  ],
  "core/src/work_fold.rs#reprice": [
@@ -249,6 +251,9 @@
   "if self.login_map(source, user_id).is_some() || edited {",
   "&& created_ms <= now_ms.saturating_add(MAX_SKEW_MS)"
  ],
+ "core/src/work_fold/docs.rs#DocSpace::confirm_derived": [
+  "p.state = LinkState::Confirmed { at: offset };"
+ ],
  "core/src/work_fold/docs.rs#DocSpace::derive": [
   "if reaches(&waits, prerequisite, waiter) {",
   "if *n >= MAX_DERIVED_PER_ITEM {"
@@ -256,21 +261,53 @@
  "core/src/work_fold/docs.rs#MAX_UNLINKED_REFS": [
   "pub(super) const MAX_UNLINKED_REFS: usize = 100;"
  ],
+ "core/src/work_fold/docs.rs#State::check_edge_links": [
+  "if self.reaches(on, item) {"
+ ],
+ "core/src/work_fold/docs.rs#State::check_item_doc": [
+  "if mine.len() >= MAX_ITEM_DOCS || d.item_link_count() >= MAX_FEATURE_ITEM_DOCS {"
+ ],
+ "core/src/work_fold/docs.rs#State::check_link": [
+  "same(self.edge_feature(item, on)?)?;",
+  "LinkProposal::DocRel { from, to, rel } => check_new_rel(d, *from, *to, *rel),"
+ ],
  "core/src/work_fold/docs.rs#State::docs_step": [
   "if rec.actor != writer {",
-  "if !plain_path(path) || !plain_repo(repo) || title.chars().any(char::is_control) {",
-  "if d.docs.len() >= MAX_DOCS {",
-  "if d.rels.len() >= MAX_RELS {",
-  "if mine.len() >= MAX_ITEM_DOCS || d.item_link_count() >= MAX_FEATURE_ITEM_DOCS {",
-  "if self.reaches(on, item) {",
   "if d.dismissed.len() >= MAX_DISMISSALS {",
   "let feature = self.edge_feature(item, on)?;",
-  "| WorkRecord::DocSaveFailed { .. }",
+  "| WorkRecord::DocSaveFailed { .. } => Actor::Tracker,",
   "if doc.save.as_ref().map(|s| s.state) == Some(SaveState::Pending) {",
-  "if *mode == SaveMode::UpdatePr && doc.pr.is_none() {"
+  "if *mode == SaveMode::UpdatePr && doc.pr.is_none() {",
+  "WorkRecord::AnalysisProposed { .. } => Actor::Agent,",
+  "let i = self.link_accept_check(item, *q)?;",
+  "if reason.len() > MAX_FEATURE_REASON {",
+  "if self.open_analysis(item).is_none() {"
+ ],
+ "core/src/work_fold/docs.rs#State::link_accept_check": [
+  "if matches!(link, LinkProposal::ItemCode { .. }) {",
+  "self.check_link(feature, link)?;"
+ ],
+ "core/src/work_fold/docs.rs#State::link_proposed": [
+  "self.check_source(feature, rec, source)?;",
+  "if self.items.get(item).map(|i| i.work) != Some(WorkKind::Analysis) {",
+  "plain_text(reason, MAX_LINK_REASON)?;",
+  "if d.proposals.len() >= MAX_LINK_PROPOSALS {",
+  "|| d.proposals.iter().filter(open).filter(mine).count() >= MAX_OPEN_LINKS_PER_AGENT",
+  "if d.proposals.iter().any(|p| p.is_open() && p.link == *link) {",
+  "self.check_link(feature, link)?;"
+ ],
+ "core/src/work_fold/docs.rs#State::link_queue": [
+  ".then(|| self.link_accept_check(feature, p.q).err())"
  ],
  "core/src/work_fold/docs.rs#State::pending_save": [
   ".is_some_and(|s| s.request == request && s.state == SaveState::Pending)"
+ ],
+ "core/src/work_fold/docs.rs#check_new_doc": [
+  "if !plain_path(path) || !plain_repo(repo) || title.chars().any(char::is_control) {",
+  "if d.docs.len() >= MAX_DOCS {"
+ ],
+ "core/src/work_fold/docs.rs#check_new_rel": [
+  "if d.rels.len() >= MAX_RELS {"
  ],
  "core/src/work_fold/docs.rs#check_section": [
   "Some(s) if s.len() > MAX_SECTION || s.chars().any(char::is_control) => Err(Reject::TooLong),"
@@ -318,7 +355,8 @@
   "Actor::Person => !only_ingest,",
   "if people().filter(mine).count() >= MAX_PROPOSALS_PER_PERSON",
   "|| people().filter(open).count() >= MAX_OPEN_PERSON_PROPOSALS",
-  "|| people().filter(open).filter(mine).count() >= MAX_OPEN_PER_PERSON"
+  "|| people().filter(open).filter(mine).count() >= MAX_OPEN_PER_PERSON",
+  "if first && self.format() >= FORMAT_V31 && self.open_analysis(id).is_none() {"
  ],
  "core/src/work_fold/feature.rs#State::is_stale": [
   ".is_some_and(|r| !self.finished(r))"
@@ -328,7 +366,8 @@
   "|| reserved.is_some()",
   "|| !derived_skipped.is_empty()",
   "|| !derived_omitted.is_empty()",
-  "|| !doc_errors.is_empty()"
+  "|| !doc_errors.is_empty()",
+  "WorkKind::Split | WorkKind::SpecUpdate | WorkKind::Rework | WorkKind::Analysis"
  ],
  "core/src/work_fold/feature.rs#State::mark_stale": [
   "let id = derived_feature_id(\"rework\", n, offset);",
@@ -882,6 +921,9 @@
  "tracker/src/http/features.rs#act": [
   "&& !call.teams.is_member(&call.team, owner)"
  ],
+ "tracker/src/http/features.rs#analysis_accept": [
+  "return reply(Err(Error::Invalid(\"an accept takes no reason\".into())));"
+ ],
  "tracker/src/http/features.rs#role_of": [
   "Some(o) => o.org.role_in(call.team.name(), &person),"
  ],
@@ -1117,9 +1159,23 @@
   "&& (self.lane_is_all_own(agent, tier).await",
   "if tier >= TIERS && self.is_own_work(agent, &record).await {"
  ],
+ "tracker/src/tracker/features.rs#Tracker::agent_docs": [
+  "let (feature, attempt) = Self::analysis_held(&core, agent, item)?;",
+  "\"code_index\": Value::Null,"
+ ],
  "tracker/src/tracker/features.rs#Tracker::agent_feature_note": [
   "let attempt = tools::held(&core, agent, item)?;",
   "agent: agent_key(agent),"
+ ],
+ "tracker/src/tracker/features.rs#Tracker::agent_propose_link_inner": [
+  "let (feature, attempt) = Self::analysis_held(&core, agent, item)?;",
+  "&& !known_repo(&core.state, &feature, f, repo)",
+  "agent: agent_key(agent),",
+  "redact_record(&mut record);"
+ ],
+ "tracker/src/tracker/features.rs#Tracker::analysis_held": [
+  "let attempt = tools::held(core, agent, item)?;",
+  "if it.work != WorkKind::Analysis {"
  ],
  "tracker/src/tracker/features.rs#Tracker::feature_act_inner": [
   "allowed(&act, role, &person, f, target, decider.as_deref())?;",
@@ -1157,7 +1213,8 @@
   "FeatureAct::Owner { .. } => (role >= Role::Admin, \"admin_required\"),",
   "(role >= Role::Reviewer, \"reviewer_required\")",
   "role >= Role::Admin || f.owner == *person,",
-  "} => (false, \"agents_write_findings\"),"
+  "} => (false, \"agents_write_findings\"),",
+  "| FeatureAct::AnalysisReject { .. } => (role >= Role::Triager, \"triager_required\"),"
  ],
  "tracker/src/tracker/features.rs#count_act": [
   "\"team\" => team.to_string(),"
@@ -1181,6 +1238,9 @@
  "tracker/src/tracker/features.rs#raise_budget": [
   "if items < total || max_depth < depth {",
   "return Err(refused(\"over_ceiling\"));"
+ ],
+ "tracker/src/tracker/features.rs#records_for": [
+  "&& !known_repo(state, &item, f, &repo)"
  ],
  "tracker/src/tracker/features.rs#under": [
   ".is_some_and(|it| it.root == *feature && it.id != *feature)"

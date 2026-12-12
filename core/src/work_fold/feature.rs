@@ -18,7 +18,7 @@ use super::{Budget, Closure, DEFAULT_COST_MICROS, DEFAULT_REDOS, Item, Reject, S
 use crate::artifact::ArtifactId;
 use crate::names::{ItemId, Key};
 use crate::work::{
-    Actor, MAX_AFFECTS, MAX_COMMIT, MAX_COVERS, MAX_FEATURE_DEPTH, MAX_FEATURE_FIELD,
+    Actor, FORMAT_V31, MAX_AFFECTS, MAX_COMMIT, MAX_COVERS, MAX_FEATURE_DEPTH, MAX_FEATURE_FIELD,
     MAX_FEATURE_ITEMS, MAX_FEATURE_REASON, MAX_FINDINGS_PER_AGENT, MAX_OPEN_AGENT_PROPOSALS,
     MAX_OPEN_PER_AGENT, MAX_OPEN_PER_PERSON, MAX_OPEN_PERSON_PROPOSALS,
     MAX_OPEN_UPSTREAM_PROPOSALS, MAX_PROPOSALS, MAX_PROPOSALS_PER_AGENT, MAX_PROPOSALS_PER_PERSON,
@@ -437,7 +437,7 @@ impl State {
             .filter(|i| {
                 !matches!(
                     i.work,
-                    WorkKind::Split | WorkKind::SpecUpdate | WorkKind::Rework
+                    WorkKind::Split | WorkKind::SpecUpdate | WorkKind::Rework | WorkKind::Analysis
                 )
             })
             .count();
@@ -564,7 +564,12 @@ impl State {
 
     /// Whether `src` is the writer of `rec`: the agent itself, holding an item
     /// under feature `id` on that attempt. A claim that has ended no longer speaks.
-    fn check_source(&self, id: &ItemId, rec: &WorkLogged, src: &Source) -> Result<(), Reject> {
+    pub(super) fn check_source(
+        &self,
+        id: &ItemId,
+        rec: &WorkLogged,
+        src: &Source,
+    ) -> Result<(), Reject> {
         let Source::Agent {
             agent,
             item,
@@ -863,6 +868,12 @@ impl State {
                     let title = format!("Split the spec at {}", &commit[..7]);
                     let entries = [("spec", link), ("published", offset)];
                     self.open_feature_item(id, WorkKind::Split, &title, offset, entries);
+                }
+                // From format 31 the first publish also asks an agent to map the docs.
+                if first && self.format() >= FORMAT_V31 && self.open_analysis(id).is_none() {
+                    let title = format!("Analyse the docs at {}", &commit[..7]);
+                    let entries = [("spec", link), ("published", offset)];
+                    self.open_feature_item(id, WorkKind::Analysis, &title, offset, entries);
                 }
             }
             WorkRecord::ThreadEntry {
@@ -1543,6 +1554,10 @@ pub struct PublishPreview {
     /// `over_budget` when a split is due and the budget cannot pay for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub split_refused: Option<&'static str>,
+    /// The `analysis` item the publish opens, as of now: from format 31 the
+    /// first publish asks an agent to map the docs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<ItemId>,
     /// The feature's budget before the publish and after it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget: Option<BudgetLeft>,
@@ -1566,6 +1581,7 @@ pub fn preview_publish(
 ) -> PublishPreview {
     let mut copy = state.clone();
     let due = copy.split_due(feature, resplit);
+    let had_analysis = copy.open_analysis(feature).cloned();
     let mut out = PublishPreview {
         split_due: due,
         budget: copy.budgets.get(feature).map(BudgetLeft::from),
@@ -1597,6 +1613,10 @@ pub fn preview_publish(
         PublishSplit::Refused => out.split_refused = Some(PublishSplit::REFUSED),
         PublishSplit::NotDue => {}
     }
+    out.analysis = copy
+        .open_analysis(feature)
+        .filter(|a| had_analysis.as_ref() != Some(*a))
+        .cloned();
     out.after = copy.budgets.get(feature).map(BudgetLeft::from);
     out
 }
