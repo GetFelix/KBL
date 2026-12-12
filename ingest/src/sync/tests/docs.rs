@@ -85,6 +85,27 @@ async fn a_linked_file_is_read_at_the_default_branch_head_and_summarised_once_pe
 }
 
 #[tokio::test]
+async fn a_flow_doc_is_read_for_its_step_bindings_alone() {
+    let rig = featured_rig();
+    f1(&rig);
+    at_31(&rig);
+    doc(&rig, 1, DocKind::Flow, "GetFelix/felix", "docs/order.mmd");
+    head_at(&rig, HEAD);
+    let flow = "flowchart LR\n%% kbl A -> api/orders.yaml#GET /orders\n%% kbl bad line\nA[\"<b>x</b>\"] --> B\nclick A \"javascript:alert(1)\"\n";
+    rig.gh.on("GET", "/contents/docs/order.mmd?ref=", raw(flow));
+    rig.ingest(json!([admit_rule()])).poll(false).await.unwrap();
+    let d = &rig.tracker.state().features[&id("f1")].docs.docs[&1];
+    let read = d.read.as_ref().expect("the flow doc is read");
+    assert_eq!(read.commit, HEAD);
+    // Only the well-formed binding reaches the log; nothing of the diagram does.
+    let want = kbl_core::doc_read::summarize(DocKind::Flow, "docs/order.mmd", flow.as_bytes());
+    assert_eq!(Ok(read.summary.clone()), want);
+    assert_eq!(read.summary.nodes.len(), 1);
+    assert_eq!(read.summary.nodes[0].doc, "api/orders.yaml");
+    assert!(read.summary.ops.is_empty() && read.summary.sections.is_empty());
+}
+
+#[tokio::test]
 async fn only_a_commit_id_of_the_default_branch_is_ever_requested() {
     let rig = featured_rig();
     f1(&rig);

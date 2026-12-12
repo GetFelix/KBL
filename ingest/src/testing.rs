@@ -683,7 +683,6 @@ impl Tracker for Fake {
                         .docs
                         .docs
                         .iter()
-                        .filter(|(_, d)| kbl_core::doc_read::summarized(d.kind))
                         .map(|(a, d)| UpDoc {
                             a: *a,
                             kind: d.kind,

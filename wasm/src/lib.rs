@@ -31,18 +31,15 @@ const DAY_MS: u64 = 86_400_000;
 
 /// The summary of a doc's text, by the same function ingest runs to write a
 /// `doc_read`, so a preview of an unsaved edit agrees with the fold. `kind` is a
-/// doc kind (`api`, `model`, `spec`, `design`, `component`) and `path` the file's
-/// repo path. Answers `{"summary": ...}`, or `{"error": "<code>"}`.
+/// doc kind (`api`, `model`, `spec`, `design`, `component`, `flow`) and `path`
+/// the file's repo path. Answers `{"summary": ...}`, or `{"error": "<code>"}`.
 #[wasm_bindgen]
 pub fn summarize_doc(kind: &str, path: &str, text: &str) -> String {
-    use kbl_core::doc_read::{summarize, summarized};
+    use kbl_core::doc_read::summarize;
     use kbl_core::work::DocKind;
     let Ok(kind) = serde_json::from_value::<DocKind>(json!(kind)) else {
         return json!({ "error": "unsupported_kind" }).to_string();
     };
-    if !summarized(kind) {
-        return json!({ "error": "unsupported_kind" }).to_string();
-    }
     match summarize(kind, path, text.as_bytes()) {
         Ok(summary) => json!({ "summary": summary }).to_string(),
         Err(code) => json!({ "error": code.as_str() }).to_string(),
@@ -194,6 +191,15 @@ pub fn spec_cover(text: &str, section: &str, n: u32) -> String {
 #[wasm_bindgen]
 pub fn spec_diff(old: &str, new: &str) -> String {
     serde_json::to_string(&kbl_core::spec_marks::diff(old, new)).unwrap_or_default()
+}
+
+/// A flow doc's text as the list form reads it (docs/design/spec-editor.md#flowcharts):
+/// `{diagram: {kind, keyword?, direction?, nodes, edges, notes, unsupported,
+/// unread, too_large}, bindings, problems}`, with lines counted from 1. The
+/// bindings are what `doc_read`'s summary holds once the text is merged and read.
+#[wasm_bindgen]
+pub fn flow_read(text: &str) -> String {
+    serde_json::to_string(&kbl_core::flow::read(text)).unwrap_or_default()
 }
 
 /// A graph layout and what it was made from.
@@ -568,6 +574,24 @@ impl Folder {
             resplit,
         );
         serde_json::to_string(&p).unwrap_or_default()
+    }
+
+    /// The editor's flow preview of an unsaved text of doc `a` under `feature`:
+    /// `{read, steps}`, where `read` is [`flow_read`] and `steps` are the steps its
+    /// bindings make in this fold, by the function the overlay of the read file
+    /// uses (`State::flow_steps`), with each item at its recorded stage. The text
+    /// `null` for a doc that is not linked to the feature.
+    pub fn flow_preview(&self, feature: &str, a: u32, text: &str) -> String {
+        let Ok(feature) = ItemId::new(feature) else {
+            return "null".into();
+        };
+        let Some(doc) = (self.state.features.get(&feature)).and_then(|f| f.docs.docs.get(&a))
+        else {
+            return "null".into();
+        };
+        let read = kbl_core::flow::read(text);
+        let steps = self.state.flow_steps(&feature, &doc.repo, &read.bindings);
+        json!({ "read": read, "steps": steps }).to_string()
     }
 
     /// How many graph layouts were made since this folder was made. A read of a

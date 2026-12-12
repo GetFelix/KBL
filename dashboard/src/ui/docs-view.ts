@@ -50,6 +50,8 @@ import type { Request } from '../writes.ts';
 import type { ViewState } from '../state.ts';
 import type { Send } from './feature-dialogs.ts';
 import { docEditor } from './doc-editor-view.ts';
+import { renderFlows } from './flow-view.ts';
+import { flowsOf } from '../flow.ts';
 import { fill, h } from './dom.ts';
 import type { CommandId } from '../keys.ts';
 
@@ -60,6 +62,8 @@ export interface DocsHandlers {
   /** The feature page's own Accept and Reject, for a proposal in the editor's margin. */
   accept(p: Proposal, opener: HTMLElement): void;
   reject(p: Proposal, opener: HTMLElement): void;
+  /** The steps an unsaved flow text binds, against the page's own fold (`Folder.flow_preview`), or null before it loads. */
+  flowPreview?(feature: string, a: number, text: string): string | null;
 }
 
 let ids = 0;
@@ -106,6 +110,7 @@ export function docsView(on: DocsHandlers) {
     },
     accept: (p, b) => on.accept(p, b),
     reject: (p, b) => on.reject(p, b),
+    flowPreview: (a, text) => on.flowPreview?.(feature, a, text) ?? null,
   }, mac, window.sessionStorage);
   const saved = takeSaved();
   const savedNote = h('p', { class: saved.failed ? 'field-error docs-saved' : 'small docs-saved', role: saved.failed ? 'alert' : 'status', hidden: !saved.message }, saved.message ?? '');
@@ -128,7 +133,33 @@ export function docsView(on: DocsHandlers) {
   let rejecting: number | null = null;
   /** Set by the palette: the next draw puts the keyboard on the proposed links. */
   let wantLinks = false;
+  /** Set by the palette: the next draw puts the keyboard on the flowcharts. */
+  let wantFlows = false;
+  /** The Flowcharts section, painted from the page's fold on every new record without redrawing the forms around it. */
+  const flowsBox = h('div', { class: 'docs-flows-box' });
+  /** What the Flowcharts section was last painted from. */
+  let flowsKey = '';
   const context = () => ({ signedIn, checking, page, feature: featurePage, decide });
+
+  /** Opens a linked artifact in the editor from a flow step. */
+  function openFromFlow(a: number): void {
+    const d = page?.docs.find((x) => x.a === a);
+    if (!d) return on.say('That artifact is no longer linked.');
+    editor.open(d, person, feature, context());
+    draw();
+    editor.focus();
+  }
+
+  /** The live overlay of the feature's flow docs, from the page's fold: the items' recorded status, read again on every record. */
+  function paintFlows(force = false): void {
+    const flows = flowsOf(featurePage);
+    const key = JSON.stringify([flows, featurePage?.source ?? null]);
+    if (!force && key === flowsKey) return;
+    flowsKey = key;
+    const had = flowsBox.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
+    fill(flowsBox, renderFlows(flows, featurePage?.source ?? null, { open: openFromFlow }));
+    if (had) flowsBox.querySelector<HTMLElement>(`[data-focus="${CSS.escape(had)}"]`)?.focus({ preventScroll: true });
+  }
 
   /** Back to the list: the artifact that was open has the keyboard, so Back lands where the person came from. */
   function leaveEditor(): void {
@@ -443,6 +474,8 @@ export function docsView(on: DocsHandlers) {
         h('ul', { class: 'plain-list' }, ...p.unlinkedRefs.map((u) => h('li', {}, h('code', {}, u.path), ' ', h('span', { class: 'muted small' }, `in ${docName(p, u.doc)}`)))))
       : null;
     sections.push(unlinked);
+    paintFlows(true);
+    sections.push(flowsBox);
     sections.push(linksSection(p));
     const relRows = [
       ...p.rels.map((r) => h('li', { class: 'rel-row' }, relText(p, r), ' ', h('span', { class: 'muted small' }, 'by hand'), ' ',
@@ -470,9 +503,13 @@ export function docsView(on: DocsHandlers) {
     const had = el.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
     fill(body, ...sections);
     const links = wantLinks && !el.hidden ? body.querySelector<HTMLElement>('[data-focus="links-title"]') : null;
+    const flows = wantFlows && !el.hidden ? body.querySelector<HTMLElement>('[data-focus="flows-title"]') : null;
     if (links) {
       wantLinks = false;
       links.focus();
+    } else if (flows) {
+      wantFlows = false;
+      flows.focus();
     } else if (had) body.querySelector<HTMLElement>(`[data-focus="${CSS.escape(had)}"]`)?.focus({ preventScroll: true });
   }
 
@@ -481,6 +518,13 @@ export function docsView(on: DocsHandlers) {
     // The editor owns the tab while it is open; its own Back leads to the list.
     if (editor.isOpen()) return on.say('Leave the editor to see the proposed links.');
     wantLinks = true;
+    if (page) draw();
+  }
+
+  /** The palette's "Show flowcharts": the keyboard goes to the Flowcharts section once the tab is drawn. */
+  function focusFlows(): void {
+    if (editor.isOpen()) return on.say('Leave the editor to see the flowcharts.');
+    wantFlows = true;
     if (page) draw();
   }
 
@@ -499,9 +543,11 @@ export function docsView(on: DocsHandlers) {
       featurePage = nextPage;
       decide = viewer;
       if (f === feature && editor.isOpen()) editor.sync(context());
+      // The overlay is the items' recorded status: a new record repaints it in place, the forms around it untouched.
+      if (f === feature && page && !editor.isOpen()) paintFlows();
     }
     // The palette asked for the queue before the tab was shown: draw it now that it is.
-    if (wantLinks && f === feature && page) draw();
+    if ((wantLinks || wantFlows) && f === feature && page) draw();
     // An agent proposed, or someone decided, since the tab was read: read it again. A read under way says when it ends.
     if (f === feature && signedIn && !!who && page && !checking && linksStamp(featurePage?.links) !== linksSeen) void refresh();
     if (f === feature && !!who === signedIn && (page || problem || checking)) return;
@@ -516,5 +562,5 @@ export function docsView(on: DocsHandlers) {
     draw();
   }
 
-  return { el, render, refresh, confirmLeave: editor.confirmLeave, editorOpen: editor.isOpen, editorCommand: (id: CommandId) => editor.run(id), isOpen: editor.dialogOpen, focusLinks, focus: () => el.querySelector<HTMLElement>('input, select, button')?.focus() };
+  return { el, render, refresh, confirmLeave: editor.confirmLeave, editorOpen: editor.isOpen, editorCommand: (id: CommandId) => editor.run(id), isOpen: editor.dialogOpen, focusLinks, focusFlows, focus: () => el.querySelector<HTMLElement>('input, select, button')?.focus() };
 }

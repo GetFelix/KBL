@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use yaml_rust2::parser::{Event, Parser};
 
-use crate::work::{DocKind, MAX_DOC_FIELD};
+use crate::work::{DocKind, MAX_DOC_FIELD, MAX_SECTION};
 
 /// Largest file read, in bytes.
 pub const MAX_DOC_BYTES: usize = 256 * 1024;
@@ -45,6 +45,8 @@ pub const MAX_SECTIONS: usize = 200;
 pub const MAX_COVERS: usize = 200;
 /// Longest reference, a repo-relative path and a pointer, in bytes.
 pub const MAX_REF: usize = 512;
+/// Most step bindings in a `flow` summary.
+pub const MAX_FLOW_NODES: usize = 200;
 
 /// Why a file gave no summary. The code goes on the log in a `doc_read`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -97,10 +99,38 @@ pub struct ModelRef {
     pub to: String,
 }
 
+/// A step of a `flow` doc bound to a doc by a `%% kbl A -> path#section`
+/// comment line ([`crate::flow::bindings`]): the node's id in the diagram, the
+/// repo path of the doc, and the section it names, if any.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowNode {
+    pub id: String,
+    pub doc: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+}
+
+impl FlowNode {
+    /// Whether the binding is within its caps: an id with no space or control
+    /// character, a plain repo path and a short plain section.
+    pub fn plain(&self) -> bool {
+        !self.id.is_empty()
+            && self.id.len() <= MAX_NAME
+            && !self.id.chars().any(|c| c.is_control() || c.is_whitespace())
+            && self.doc.len() <= MAX_DOC_FIELD
+            && !self.doc.contains('#')
+            && plain_ref(&self.doc)
+            && self.section.as_ref().is_none_or(|s| {
+                !s.is_empty() && s.len() <= MAX_SECTION && !s.chars().any(char::is_control)
+            })
+    }
+}
+
 /// What a file defines and refers to. Only the fields of the doc's kind are
 /// set: `ops` for `api`, `defs` and `refs` for `model`, `sections` and
-/// `covers` for the Markdown kinds. A reference is a repo-relative path and,
-/// after a `#`, a JSON pointer.
+/// `covers` for the Markdown kinds, `nodes` for `flow`. A reference is a
+/// repo-relative path and, after a `#`, a JSON pointer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DocSummary {
@@ -114,6 +144,8 @@ pub struct DocSummary {
     pub sections: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covers: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<FlowNode>,
 }
 
 impl DocSummary {
@@ -139,6 +171,15 @@ impl DocSummary {
             && self.sections.iter().all(name)
             && self.sections.iter().collect::<BTreeSet<_>>().len() == self.sections.len()
             && self.covers.len() <= MAX_COVERS
+            && self.nodes.len() <= MAX_FLOW_NODES
+            && self.nodes.iter().all(FlowNode::plain)
+            && self
+                .nodes
+                .iter()
+                .map(|n| &n.id)
+                .collect::<BTreeSet<_>>()
+                .len()
+                == self.nodes.len()
     }
 
     /// Whether this is a summary a doc of `kind` can have, within every cap.
@@ -148,13 +189,13 @@ impl DocSummary {
         let ops = !self.ops.is_empty();
         let model = !self.defs.is_empty() || !self.refs.is_empty();
         let text = !self.sections.is_empty() || !self.covers.is_empty();
+        let flow = !self.nodes.is_empty();
         self.within_caps()
             && match kind {
-                DocKind::Api => !model && !text,
-                DocKind::Model => !ops && !text,
-                DocKind::Spec | DocKind::Design | DocKind::Component => !ops && !model,
-                // Mermaid bindings arrive with the flow step; until then nothing is summarised.
-                DocKind::Flow => false,
+                DocKind::Api => !model && !text && !flow,
+                DocKind::Model => !ops && !text && !flow,
+                DocKind::Spec | DocKind::Design | DocKind::Component => !ops && !model && !flow,
+                DocKind::Flow => !ops && !model && !text,
             }
     }
 }
@@ -174,11 +215,6 @@ fn plain_ref(s: &str) -> bool {
             .all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
-/// Whether [`summarize`] reads a doc of this kind.
-pub fn summarized(kind: DocKind) -> bool {
-    kind != DocKind::Flow
-}
-
 /// The summary of the file `bytes`, which is the doc at repo path `path`.
 /// The path says whether to parse JSON (`.json`) or YAML, and what a relative
 /// reference is relative to.
@@ -194,7 +230,12 @@ pub fn summarize(kind: DocKind, path: &str, bytes: &[u8]) -> Result<DocSummary, 
         DocKind::Spec | DocKind::Design | DocKind::Component => Ok(markdown(text)),
         DocKind::Api => api(path, &parse(path, text)?),
         DocKind::Model => model(path, &parse(path, text)?),
-        DocKind::Flow => Err(ReadCode::UnsupportedVersion),
+        // The `%% kbl` lines alone, read by the same function the editor's
+        // preview runs; the diagram itself is not parsed into the summary.
+        DocKind::Flow => Ok(DocSummary {
+            nodes: crate::flow::bindings(text).nodes,
+            ..DocSummary::default()
+        }),
     }
 }
 

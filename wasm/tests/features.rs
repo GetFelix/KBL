@@ -328,8 +328,19 @@ fn the_wasm_summary_is_the_one_ingest_writes() {
     let bad: Value =
         serde_json::from_str(&kbl_wasm::summarize_doc("api", "a.yaml", "swagger: 2")).unwrap();
     assert_eq!(bad["error"], "unsupported_version");
-    let flow: Value = serde_json::from_str(&kbl_wasm::summarize_doc("flow", "a.mmd", "")).unwrap();
-    assert_eq!(flow["error"], "unsupported_kind");
+    // A flow doc's summary is its `%% kbl` bindings, as ingest writes it.
+    let flow: Value = serde_json::from_str(&kbl_wasm::summarize_doc(
+        "flow",
+        "a.mmd",
+        "graph TD\n%% kbl A -> api/a.yaml#GET /a\nA --> B\n",
+    ))
+    .unwrap();
+    assert_eq!(
+        flow["summary"]["nodes"],
+        serde_json::json!([{ "id": "A", "doc": "api/a.yaml", "section": "GET /a" }])
+    );
+    let bad: Value = serde_json::from_str(&kbl_wasm::summarize_doc("chart", "a.mmd", "")).unwrap();
+    assert_eq!(bad["error"], "unsupported_kind");
 }
 
 #[test]

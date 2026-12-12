@@ -798,6 +798,23 @@ textarea.field { padding: var(--space-2); min-height: 4rem; resize: vertical; }
 .link-reject { display: grid; gap: var(--space-1); max-width: 36rem; margin-top: var(--space-2); }
 .link-reject input { min-height: var(--target-min); }
 
+/* Flow docs in list form: each bound step's status is a word and a mark, never colour alone. */
+.docs-flows h3:focus { outline: 2px solid var(--focus); outline-offset: 2px; }
+.flow-doc, .flow-step { padding: var(--space-2) 0; border-bottom: 1px solid var(--line); }
+.flow-steps { margin-top: var(--space-2); }
+.flow-step-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); overflow-wrap: anywhere; }
+.flow-status, .flow-item-status { display: inline-block; min-width: 6.5rem; font-weight: var(--weight-bold); }
+.flow-step.s-blocked .flow-status, .flow-item.s-blocked .flow-item-status, .flow-item.s-failed .flow-item-status { color: var(--danger); }
+.flow-step.s-done .flow-status, .flow-item.s-done .flow-item-status { color: var(--ok); }
+.flow-items { padding-left: var(--space-4); }
+.flow-item { padding: var(--space-1) 0; overflow-wrap: anywhere; }
+.flow-github { display: inline-flex; align-items: center; min-height: var(--target-min); min-width: var(--target-min); }
+.flow-unsupported { border-left: 3px solid var(--warn); padding-left: var(--space-2); margin: var(--space-2) 0; }
+.flow-preview h4 { margin: var(--space-4) 0 var(--space-1); }
+.flow-nodes li, .flow-edges li, .flow-notes li, .flow-problems li { overflow-wrap: anywhere; }
+.flow-source { max-height: 20rem; overflow: auto; padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-md); white-space: pre; font-family: var(--font-mono); font-size: var(--text-sm); }
+.flow-source:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
 /* The artifact editor. */
 .doc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-1); }
 .editor-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }

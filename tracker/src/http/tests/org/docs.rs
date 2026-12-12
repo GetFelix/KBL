@@ -463,6 +463,62 @@ async fn the_ingest_token_writes_a_read_of_a_linked_file_and_nothing_else_about_
 }
 
 #[tokio::test]
+async fn a_flow_doc_read_by_ingest_shows_each_bound_step_with_its_items_at_their_stage() {
+    let (o, f, a, _) = app_at_31().await;
+    let link = |kind: &str, path: &str| json!({"feature": f, "doc_kind": kind, "repo": "o/r", "path": path, "title": path});
+    for (kind, path) in [("api", "api/a.yaml"), ("flow", "docs/order.mmd")] {
+        let (status, body) = call(
+            &o.app,
+            "/v1/work/features/docs/link",
+            Some("tok-ann"),
+            link(kind, path),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let (status, body) = call(
+        &o.app,
+        "/v1/work/features/docs/items",
+        Some("tok-tri"),
+        json!({"feature": f, "item": a, "doc": 1, "role": "changes"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Ingest lists the flow doc to read, and writes its bindings.
+    let (_, listed) = get_json(&o.app, "/v1/ingest/features", Some("tok-i1")).await;
+    let paths: Vec<&str> = listed["features"][0]["docs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|d| d["path"].as_str())
+        .collect();
+    assert_eq!(paths, ["api/a.yaml", "docs/order.mmd"]);
+    let read = json!({"record": {"kind": "doc_read", "item": f, "a": 2, "commit": COMMIT, "digest": DIGEST, "bytes": 3,
+        "summary": {"nodes": [{"id": "A", "doc": "api/a.yaml", "section": "GET /a"}, {"id": "B", "doc": "docs/x.md"}]}}});
+    let (status, body) = call(&o.app, "/v1/ingest/records", Some("tok-i1"), read).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Bindings on a doc that is not a flow do not fit, and are refused.
+    let wrong = json!({"record": {"kind": "doc_read", "item": f, "a": 1, "commit": COMMIT, "digest": DIGEST, "bytes": 3,
+        "summary": {"nodes": [{"id": "A", "doc": "api/a.yaml"}]}}});
+    let (status, body) = call(&o.app, "/v1/ingest/records", Some("tok-i1"), wrong).await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    let shown = docs_of(&o.app, &f).await;
+    assert_eq!(shown["docs"][1]["read"]["found"]["nodes"], 2);
+    let flow = &shown["flows"][0];
+    assert_eq!(
+        (flow["a"].as_u64(), flow["commit"].as_str()),
+        (Some(2), Some(COMMIT))
+    );
+    assert_eq!(flow["steps"][0]["a"], 1);
+    assert_eq!(flow["steps"][0]["items"][0]["item"], a.as_str());
+    assert_eq!(flow["steps"][0]["items"][0]["stage"], "ready");
+    assert_eq!(flow["steps"][0]["status"], "not_started");
+    // A file the feature does not link binds a step with no doc and no items.
+    assert_eq!(flow["steps"][1]["a"], Value::Null);
+    assert_eq!(flow["steps"][1]["status"], "no_items");
+}
+
+#[tokio::test]
 async fn a_triager_decides_link_proposals_and_only_an_agent_reads_or_proposes_on_the_agent_routes()
 {
     let (o, f, a, b) = app_at_31().await;

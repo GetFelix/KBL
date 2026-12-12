@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch, serve } from '../../scripts/lib/browser.mjs';
 import { FOLD_BUDGET_MS, ITEMS, PAINT_BUDGET_MS } from './budget.mjs';
-import { bigLog, featureLog, fixtureLog, graphLog, homeOverflowLog } from './fixture.mjs';
+import { bigLog, featureLog, fixtureLog, FLOW_HOSTILE, flowLog, graphLog, homeOverflowLog } from './fixture.mjs';
 
 const shots = process.argv[2];
 if (shots) mkdirSync(shots, { recursive: true });
@@ -1991,6 +1991,87 @@ try {
       await page.eval(`[...document.querySelectorAll('.palette-row')].find((r) => r.textContent.includes('Show proposed links')).click(); true`);
       await page.waitFor(`document.activeElement?.dataset.focus === 'links-title'`, 3000).catch(() => {});
       check(await page.eval(`location.search.includes('tab=artifacts') && document.activeElement?.dataset.focus === 'links-title'`), `${tag}: Show proposed links in the palette opens the Artifacts tab with the keyboard on the queue`);
+    }
+  }
+
+  // Flowcharts: a flow doc's bound steps on the Artifacts tab, each with the items that change its file at their recorded
+  // status as a word and a mark, labels that are markup kept as text, the overlay following a live record in place, the
+  // editor's list-form preview with the source as text, and the palette entry. The drawn diagram is not built: both say so.
+  {
+    for (const theme of ['dark', 'light']) {
+      const tag = `${theme} flowcharts`;
+      await open(`${connected}&view=features&feature=ft-1&tab=artifacts`, { log: flowLog(), theme, width: 1280, height: 900 });
+      await page.waitFor(live);
+      await page.waitFor(`!!document.querySelector('[data-focus=sign-in]')`);
+      await page.eval(`(() => {
+        window.__ft.docs.push({ a: 4, kind: 'flow', repo: 'GetFelix/felix', path: 'docs/order.mmd', title: 'Order flow', by: 'maintainer', read: { commit: '7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3', digest: 'sha256:x', bytes: 120, found: { ops: 0, defs: 0, refs: 0, sections: 0, covers: [], nodes: 3 } }, error: null, failing: false });
+        return true;
+      })()`);
+      await page.eval(`document.querySelector('[data-focus=sign-in]').click(); true`);
+      await page.waitFor(`!!document.querySelector('#tracker-token')`);
+      await page.eval(`document.querySelector('#tracker-token').value = 'person-token'; document.querySelector('.sign-in-dialog form').requestSubmit(); true`);
+      await page.waitFor(`document.querySelectorAll('.docs-flows .flow-step').length === 3`, 3000).catch(() => {});
+      check(await page.eval(`(() => {
+        const s = document.querySelector('.docs-flows');
+        const step = (id) => s.querySelector('.flow-step[data-step="' + id + '"]');
+        const status = (id) => step(id).querySelector('.flow-status').textContent.trim();
+        return s.tagName === 'SECTION' && s.querySelector('h3').textContent.startsWith('Flowcharts') && s.querySelector('.flow-not-drawn').textContent.includes('not built yet')
+          && status('A') === '◐ In progress' && status('B') === '· Not started' && status('C') === '○ No items'
+          && step('A').querySelector('.flow-item[data-item="fl1"] .flow-item-status').textContent.trim() === '‖ Held'
+          && step('A').textContent.includes('api/orders.yaml#GET /orders') && step('C').textContent.includes('is not linked to this feature')
+          && s.querySelector('.flow-github').href === 'https://github.com/GetFelix/felix/blob/7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3/docs/order.mmd'
+          && document.querySelector('[data-doc="4"]').textContent.includes('3 bound steps');
+      })()`), `${tag}: each bound step shows its file, its status and its items' status as a word and a mark, and says the drawing is not built`);
+      check(await page.eval(`(() => {
+        const s = document.querySelector('.docs-flows');
+        return !s.querySelector('img, script') && s.querySelector('.flow-item[data-item="fl2"]').textContent.includes(${JSON.stringify(FLOW_HOSTILE)})
+          && s.querySelector('.flow-step[data-step="C"]').textContent.includes(${JSON.stringify(FLOW_HOSTILE)});
+      })()`), `${tag}: an item title and a section that are markup show as text and make no element`);
+      await axe(`flowcharts ${theme}`);
+      await shoot(`flowcharts-${theme}`);
+      // A record that puts fl1 on a person's question turns step A blocked in place; what is typed in a form stays.
+      await page.eval(`(() => { const i = document.querySelector('form[aria-label="Link an artifact"] input[placeholder="owner/name"]'); i.value = 'GetFelix/typed'; return true; })()`);
+      await page.eval(`window.__push({ v: 31, actor: 'agent', by: 'w1', at_ms: 1800000000000, kind: 'question', item: 'fl1', attempt: 1, text: { text: 'Which page size?' }, options: ['50', '100'], default: '50' }); true`);
+      await page.waitFor(`document.querySelector('.flow-step[data-step="A"] .flow-status')?.textContent.trim() === '■ Blocked'`, 3000).catch(() => {});
+      check(await page.eval(`document.querySelector('.flow-step[data-step="A"] .flow-status').textContent.trim() === '■ Blocked' && document.querySelector('.flow-item[data-item="fl1"] .flow-item-status').textContent.trim() === '? Needs you' && document.querySelector('form[aria-label="Link an artifact"] input[placeholder="owner/name"]').value === 'GetFelix/typed'`), `${tag}: a live record moves the step to its items' new status, and the forms keep what was typed`);
+      // The palette reaches the flowcharts from another tab.
+      await page.eval(`document.querySelector('[data-focus="tab:overview"]').click(); true`);
+      await page.waitFor(`!document.querySelector('.feature-overview').hidden`);
+      await press(page, 'k', MOD);
+      for (const ch of 'flowcharts') await press(page, ch);
+      await page.waitFor(`[...document.querySelectorAll('.palette-row')].some((r) => r.textContent.includes('Show flowcharts'))`, 3000).catch(() => {});
+      await page.eval(`[...document.querySelectorAll('.palette-row')].find((r) => r.textContent.includes('Show flowcharts')).click(); true`);
+      await page.waitFor(`document.activeElement?.dataset.focus === 'flows-title'`, 3000).catch(() => {});
+      check(await page.eval(`location.search.includes('tab=artifacts') && document.activeElement?.dataset.focus === 'flows-title'`), `${tag}: Show flowcharts in the palette opens the Artifacts tab with the keyboard on the flowcharts`);
+      // The editor's preview: the list form of an unsaved text against the page's fold, the unsupported features named
+      // with the way to GitHub, every label as text, and the source as text.
+      await page.eval(`document.querySelector('[data-focus="open:4"]').click(); true`);
+      await page.waitFor(`!document.querySelector('.doc-editor').hidden && document.activeElement === document.querySelector('.editor-text')`, 3000).catch(() => {});
+      await page.send('Input.insertText', { text: `flowchart LR\n  %% kbl A -> api/orders.yaml#GET /orders\n  %% kbl Z ->\n  A["${FLOW_HOSTILE}"] -->|<script>alert(1)</script>| B\n  click A "javascript:alert(1)"\n` });
+      await page.eval(`document.querySelector('[data-focus="editor-preview"]').click(); true`);
+      await page.waitFor(`!!document.querySelector('.editor-preview .flow-preview')`, 3000).catch(() => {});
+      check(await page.eval(`(() => {
+        const p = document.querySelector('.editor-preview');
+        const u = p.querySelector('.flow-unsupported');
+        return !p.hidden && p.querySelector('.flow-not-drawn').textContent.includes('not built yet')
+          && u.querySelector('p').textContent === 'This diagram uses features KBL does not draw. Open on GitHub.'
+          && u.querySelector('a').href === 'https://github.com/GetFelix/felix/blob/7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3/docs/order.mmd'
+          && u.textContent.includes('Line 4: HTML in a label') && u.textContent.includes('Line 5: a click handler')
+          && !!p.querySelector('.flow-step[data-step="A"] .flow-item[data-item="fl1"]') && p.querySelector('.flow-problems').textContent.includes('Line 3:');
+      })()`), `${tag}: the preview lists the bound steps with their items, names what it does not draw with the way to GitHub, and lists the binding problems`);
+      check(await page.eval(`(() => {
+        const p = document.querySelector('.editor-preview');
+        return !p.querySelector('img, script') && p.querySelector('.flow-nodes').textContent.includes(${JSON.stringify(FLOW_HOSTILE)})
+          && p.querySelector('.flow-edges').textContent.includes('<script>alert(1)</script>') && p.querySelector('.flow-source').textContent.includes('click A')
+          && p.querySelector('.flow-source').children.length === 0;
+      })()`), `${tag}: labels and the source that are markup show as text and make no element`);
+      await axe(`flow preview ${theme}`);
+      await shoot(`editor-flow-${theme}`);
+      await page.eval(`document.querySelector('[data-focus="editor-discard"]').click(); true`);
+      await page.waitFor(`document.querySelector('dialog.editor-guard[open]')`, 3000).catch(() => {});
+      await page.eval(`[...document.querySelectorAll('dialog.editor-guard[open] button')].find((b) => b.textContent === 'Discard draft').click(); true`);
+      await page.eval(`document.querySelector('[data-focus="editor-back"]').click(); true`);
+      await page.waitFor(`document.querySelector('.doc-editor').hidden && !document.querySelector('.docs-body').hidden`, 3000).catch(() => {});
     }
   }
 

@@ -34,14 +34,16 @@ import {
   type EditorContext,
   type Problem,
 } from '../doc-editor.ts';
-import { refusalText, type Proposal } from '../features.ts';
+import { refusalText, specHref, type Proposal } from '../features.ts';
+import { parseFlowPreview, parseFlowRead } from '../flow.ts';
+import { renderFlowPreview } from './flow-view.ts';
 import { coverEdit, isSpecFile, margin as marginOf, readOutline, sectionAt, type SpecCore } from '../spec-marks.ts';
 import { docControls, kindFor, saveRequest, saveState, type DocKind, type DocRow } from '../feature-docs.ts';
 import type { Send } from './feature-dialogs.ts';
 import { editorCommandFor, type CommandId } from '../keys.ts';
 import { editText, linkedPaths, mergeProblems, modelProblems, readForm, readGraph, refChoices, type Edit, type ModelCore } from '../model-form.ts';
 import { apiEditText, apiProblems, linkKind, readApiForm, readApiPreview, schemaChoices, type ApiCore, type ApiEdit } from '../api-form.ts';
-import init, { api_edit, api_form, api_preview, api_problems, model_edit, model_form, model_graph, model_problems, spec_cover, spec_diff, spec_outline } from '../wasm/kbl_wasm.js';
+import init, { api_edit, api_form, api_preview, api_problems, flow_read, model_edit, model_form, model_graph, model_problems, spec_cover, spec_diff, spec_outline } from '../wasm/kbl_wasm.js';
 import { modal } from './dialog.ts';
 import { apiFormView } from './api-form-view.ts';
 import { linkButton, renderApiPreview } from './api-preview.ts';
@@ -69,10 +71,14 @@ export interface EditorHandlers {
   /** The feature page's own Accept and Reject for an open proposal in the margin. */
   accept(p: Proposal, opener: HTMLElement): void;
   reject(p: Proposal, opener: HTMLElement): void;
+  /** The steps a flow text binds against the page's own fold (`Folder.flow_preview`), as JSON, or null before it loads. */
+  flowPreview?(a: number, text: string): string | null;
 }
 
 /** Whether a kind is read by the core's forms, so the editor needs the wasm for its form, problems and preview. */
 const structured = (kind: DocKind | undefined): boolean => kind === 'model' || kind === 'api';
+/** Whether a kind's preview reads its text through the core: a flow's list form, before the page's fold loads. */
+const flowing = (kind: DocKind | undefined): boolean => kind === 'flow';
 /** Whether a kind has the decisions margin, which reads the text's markers through the core. */
 const marked = (kind: DocKind | undefined): boolean => !!kind && MARKDOWN_KINDS.has(kind);
 
@@ -151,7 +157,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   let original = '';
   let mode: EditorMode = 'text';
   // The core's form functions, loaded on the first model or API opened. The page has usually loaded them already.
-  let core: (ModelCore & ApiCore & SpecCore) | null = null;
+  let core: (ModelCore & ApiCore & SpecCore & { flow_read(text: string): string }) | null = null;
   let problems: Problem[] = [];
   let announced = -1;
   let timer = 0;
@@ -231,7 +237,27 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
       preview.replaceChildren(renderModelPreview(readForm(core, doc.path, text.value), readGraph(core, doc.path, text.value)));
       return;
     }
+    if (doc?.kind === 'flow') return paintFlowPreview(doc);
     preview.replaceChildren(renderMarkdown(text.value));
+  }
+
+  /**
+   * The list form of a flow text: the page's fold reads it and joins its steps to the items' recorded status. Before the
+   * fold loads, the core's read alone shows the bindings without their items.
+   */
+  function paintFlowPreview(d: DocRow): void {
+    const href = specHref(ctx.feature?.source ?? null, d, d.read?.commit ?? null);
+    const live = parseFlowPreview(on.flowPreview?.(d.a, text.value) ?? null);
+    const read = live ?? (core ? (() => {
+      const r = parseFlowRead(core.flow_read(text.value));
+      return r ? { read: r, steps: null } : null;
+    })() : null);
+    if (!read) return void preview.replaceChildren(h('p', {}, 'Loading the preview.'));
+    // Typing repaints the preview: the keyboard stays where it was when it was inside.
+    const active = document.activeElement;
+    const key = active instanceof HTMLElement && preview.contains(active) ? active.dataset.focus : undefined;
+    preview.replaceChildren(renderFlowPreview(read, text.value, href, { open: (a) => on.openDoc(a) }));
+    if (key) preview.querySelector<HTMLElement>(`[data-focus="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
   }
 
   /** What the margin was last painted from, so a sync that changes nothing leaves it alone. */
@@ -308,7 +334,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     if (core) return true;
     try {
       await init();
-      core = { model_form, model_problems, model_edit, model_graph, api_form, api_problems, api_edit, api_preview, spec_outline, spec_cover, spec_diff };
+      core = { model_form, model_problems, model_edit, model_graph, api_form, api_problems, api_edit, api_preview, spec_outline, spec_cover, spec_diff, flow_read };
       return true;
     } catch {
       on.say(marked(doc?.kind) ? 'The decisions margin could not load. Text mode still works.' : 'The form could not load. Text mode still works.');
@@ -621,7 +647,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     paintProblems(false);
     text.focus();
     // The model and API checks and the decisions margin come from the core; they are painted again once it is here.
-    if ((structured(d.kind) || marked(d.kind)) && !core) void loadCore().then((ok) => ok && isOpen && doc === d && (paintProblems(false), paintMargin()));
+    if ((structured(d.kind) || marked(d.kind) || flowing(d.kind)) && !core) void loadCore().then((ok) => ok && isOpen && doc === d && (paintProblems(false), paintMargin()));
   }
 
   /** Called when the page's answer changes, so a role change shows at once. */
