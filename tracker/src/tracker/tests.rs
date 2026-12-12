@@ -513,6 +513,7 @@ impl Fake {
             skipped_before: 0,
             publisher: None,
             timestamp_micros: None,
+            term: None,
         })
     }
 }

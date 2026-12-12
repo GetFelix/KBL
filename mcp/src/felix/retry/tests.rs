@@ -13,6 +13,7 @@ fn moving(after_ms: u64) -> anyhow::Error {
     e.detail = Some(ErrorDetail {
         reason: Some("moving".into()),
         retry_after_ms: Some(after_ms),
+        limit_bytes: None,
     });
     e.into()
 }

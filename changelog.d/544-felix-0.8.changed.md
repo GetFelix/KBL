@@ -1,0 +1,1 @@
+KBL now builds on Felix 0.8.0-preview.3 (`felix-client = "=0.8.0-preview.3"`), and the dev stack runs the 0.8.0-preview.3 broker and control plane. A 0.8 client and a 0.7 broker refuse each other, and a 0.8 broker will not open a data directory a 0.7 broker wrote, so upgrade the brokers and KBL together and start the brokers on empty data.

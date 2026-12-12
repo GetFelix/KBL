@@ -12,8 +12,8 @@ use bytes::Bytes;
 pub(crate) use felix_client::ConditionalWrite;
 use felix_client::{
     AckMode, BrokerError, CacheCondition, ClientConfig, Connection, CursorErrorReason, ErrorCode,
-    GroupMember, GroupPollOptions, GroupRecord, RetryClass, StartPosition, SubscribeCursorError,
-    quic_client_config, root_store_from_pem_file,
+    GroupClaims, GroupMember, GroupPollOptions, GroupRecord, RetryClass, StartPosition,
+    SubscribeCursorError, quic_client_config, root_store_from_pem_file,
 };
 use kbl_core::org::{ORG_EVENTS, ORG_TRACKER_CACHE};
 use kbl_core::work::{LANES, READY_GROUP, WORK_EVENTS, ready_stream};
@@ -458,18 +458,11 @@ pub(crate) async fn connect(target: Target, kind: Kind) -> Result<Felix> {
     Ok(felix)
 }
 
-/// How a group holds its claims. Mirrors Felix's `GroupClaims`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Claims {
-    /// Every claim and ack goes through the group's log, so a claim survives a
-    /// leader change.
-    Durable,
-}
-
 /// The ready groups stay durable: an agent that claimed an item must not see
 /// it handed to someone else after a failover. Felix's `leader` claims keep
-/// them in the leader's memory and would give the item out again.
-pub(crate) const READY_CLAIMS: Claims = Claims::Durable;
+/// them in the leader's memory and would give the item out again, and a group
+/// nobody configured is `leader`.
+pub(crate) const READY_CLAIMS: GroupClaims = GroupClaims::Durable;
 
 /// Reads `work.events` from the control plane and refuses it unless its acks
 /// are durable.
@@ -685,17 +678,39 @@ impl Felix {
 
 impl Felix {
     /// Sets the group's claims on `stream`, on every start so a group made by
-    /// an older KBL is switched too. Needs the `group.manage` permission.
-    ///
-    /// The pinned `felix-client` (0.7.2) has no `group_configure_stream`, and
-    /// Felix before 0.8 only has durable claims, so there is nothing to set
-    /// yet. When the pin moves to a release with it, call
-    /// `client.group_configure_stream(tenant, namespace, stream, READY_GROUP,
-    /// GroupClaims::Durable)` here, and the team token needs `group.manage`.
-    async fn configure_claims(&self, stream: &str, claims: Claims) -> Result<()> {
-        let _ = (stream, claims);
-        Ok(())
+    /// an older KBL is switched too, then reads the setting back. Needs the
+    /// `group.manage` permission, which the tracker's `ns.manage` grants.
+    async fn configure_claims(&self, stream: &str, claims: GroupClaims) -> Result<()> {
+        let client = self.main().await?;
+        let (tenant, namespace) = (self.tenant(), self.namespace());
+        let set =
+            placed(|| client.group_configure(tenant, namespace, stream, 0, READY_GROUP, claims))
+                .await
+                .with_context(|| format!("set {READY_GROUP}'s claims on {stream}"))?;
+        // A broker answers with the setting in force; reading it back as well
+        // catches a broker that answered one thing and kept another.
+        let info = placed(|| client.group_describe(tenant, namespace, stream, 0, READY_GROUP))
+            .await
+            .with_context(|| format!("describe {READY_GROUP} on {stream}"))?;
+        claims_hold(stream, claims, set, info.claims)
     }
+}
+
+/// Refuses a claims setting the broker did not keep.
+fn claims_hold(
+    stream: &str,
+    want: GroupClaims,
+    answered: GroupClaims,
+    described: GroupClaims,
+) -> Result<()> {
+    if answered != want || described != want {
+        return Err(Refused(format!(
+            "{READY_GROUP} on {stream} should hold {want:?} claims, but the broker answered \
+             {answered:?} and describes {described:?}"
+        ))
+        .into());
+    }
+    Ok(())
 }
 
 impl Broker for Felix {
@@ -1202,8 +1217,9 @@ async fn send(request: reqwest::RequestBuilder, doing: &str) -> Result<reqwest::
     bail!("{message}")
 }
 
-/// A request the control plane or IdP refused as wrong (a 4xx). Waiting does
-/// not change the answer, so startup does not retry it.
+/// A request refused as wrong: a 4xx from the control plane or IdP, or a
+/// broker that did not keep a group's claims setting. Waiting does not change
+/// the answer, so startup does not retry it.
 #[derive(Debug)]
 struct Refused(String);
 
