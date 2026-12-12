@@ -598,7 +598,7 @@ const ui = shell(
     mark: (id) => store.dispatch({ type: 'mark', id }),
     signIn: () => signInBox.open(),
     signOut,
-    features: { openFeature, openItem, setGraph: (graph) => store.dispatch({ type: 'graph', graph }), signIn: () => signInBox.open(), send: featureSend, readTracker: featureRead, mine: featureCall.mine, createRight: featureCall.createRight, sources: featureSources, previewPublish: (...a) => previewPublish?.(...a) ?? null },
+    features: { openFeature, openItem, setGraph: (graph) => store.dispatch({ type: 'graph', graph }), signIn: () => signInBox.open(), send: featureSend, readTracker: featureRead, mine: featureCall.mine, createRight: featureCall.createRight, sources: featureSources },
     confirm: confirmKind,
     setTier: (ids, tier) => write(ids, { kind: 'tier', tier }),
     acceptNow: (ids, tier) => write(ids, { kind: 'accept', tier }),
@@ -690,8 +690,6 @@ const metricsBox = metricsView({
   signIn: () => signInBox.open(),
 });
 let readHealth: (() => { places: Place[]; stalled: Stalled[] }) | null = null;
-// Set once the fold exists: the publish dialog's split preview runs the tracker's publish on a copy of it.
-let previewPublish: ((feature: string, by: string, commit: string, covers: number[], resplit: boolean) => string) | null = null;
 const sourcesBox = sourcesView({
   call: (method, path, body) => {
     const t = tracker;
@@ -908,7 +906,6 @@ async function main(url: string, room: string, token: () => string | null, sso: 
   readMetrics = (days) => metrics(sink, Date.now(), days);
   readActivity = () => openActivity(sink);
   readHealth = () => ({ places: parsePlaces(fold.places_json(Date.now())), stalled: sources(sink, Date.now()).stalled });
-  previewPublish = (feature, by, commit, covers, resplit) => fold.publish_preview(feature, by, commit, JSON.stringify(covers), resplit);
   // The flow only moves with the log or as a minute passes, so unchanged snapshots reuse it.
   let flowAt: { at: number; minute: number; flow: ReturnType<typeof cumulativeFlow> } | null = null;
   const readFlow = () => {

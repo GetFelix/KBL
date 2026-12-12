@@ -54,9 +54,8 @@ pub use docs::{
     HandEdge, ItemDoc, Overlap, Rule, SaveState, UnlinkedRef, summary_rels,
 };
 pub use feature::{
-    BudgetLeft, DocError, Feature, FeatureClosure, FeatureLight, Light, ProposalState,
-    PublishPreview, PublishSplit, Ruling, RulingProposal, SpecCommit, SpecLink, Stale, ThreadNote,
-    WriteBack, WriteBackState, preview_publish,
+    DocError, Feature, FeatureClosure, FeatureLight, Light, ProposalState, Ruling, RulingProposal,
+    SpecCommit, SpecLink, Stale, ThreadNote, WriteBack, WriteBackState,
 };
 pub use graph::{EdgeKind, FeatureGraph, GraphEdge, NotApplied};
 pub use human_wait::{HumanWaitStats, KindStats, QueueEntry, WaitKind};

@@ -951,7 +951,7 @@ fn merged_request_reported(state: &State, item: &ItemId) -> bool {
 
 /// The cache name of a stored spec copy. A state name is a key, which has no
 /// `:`, so the two never meet.
-pub(super) fn spec_name(digest: &str) -> String {
+fn spec_name(digest: &str) -> String {
     format!("spec:{digest}")
 }
 

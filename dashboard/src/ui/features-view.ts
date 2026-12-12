@@ -45,8 +45,6 @@ import { createDialog, editDialog, type EditKind } from './feature-form-dialogs.
 import { createNotice, formControls, knownPeople, publishControl, rightAfter, rightBackoff, rightNeedsRead, type CreateRight, type RightState, type SourceChoices } from '../feature-forms.ts';
 import { byFocus, fill, h } from './dom.ts';
 import { docsView } from './docs-view.ts';
-import { parsePreview } from '../spec-marks.ts';
-import { specDiffView } from './spec-diff-view.ts';
 import { graphView } from './graph-view.ts';
 import { NO_GRAPH, type GraphView } from '../feature-graph.ts';
 
@@ -66,8 +64,6 @@ export interface FeatureHandlers {
   createRight(): Promise<CreateRight | string>;
   /** The team's connected sources, or why they could not be read. */
   sources(): Promise<SourceChoices | string>;
-  /** The tracker's publish run on the page's own fold (`Folder.publish_preview`), as JSON, or null before the fold loads. */
-  previewPublish?(feature: string, by: string, commit: string, covers: number[], resplit: boolean): string | null;
 }
 
 /** The address of a feature page, or of the list, keeping the page's own parameters such as the gateway. */
@@ -107,12 +103,7 @@ function reasonLine(c: Control, extra = ''): HTMLElement {
 export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
   const el = h('div', { class: 'features' });
   const panel = decisionPanel(on.send, (d) => finished(d));
-  const publish = publishDialog(on.send, (d) => finished(d), (feature, commit, covers, resplit) => {
-    // The person who would publish: the fold checks nothing of them, the tracker's role check is the button's.
-    const by = latest?.tracker.kind === 'signed-in' ? latest.tracker.person : 'viewer';
-    const json = on.previewPublish?.(feature, by, commit, covers, resplit);
-    return json ? parsePreview(json) : null;
-  });
+  const publish = publishDialog(on.send, (d) => finished(d));
   const reason = reasonDialog(on.send, (d) => finished(d));
   let focusName: string | null = null;
   const created = createDialog(on.send, (id, said) => {
@@ -399,21 +390,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     openItem: (id) => on.openItem(id),
     say,
   });
-  const diff = specDiffView(on.send, say);
-  const docs = docsView({
-    send: on.send,
-    say,
-    signIn: () => on.signIn(),
-    // The editor's margin opens the same dialogs as the page's own Accept and Reject, with the same checks.
-    accept: (p, b) => void openPanel('accept', undefined, p, b).then(() => {
-      // The margin's button is in the editor, not the overview, so the overview does not take the keyboard back to it.
-      if (returnTo?.startsWith('margin-')) returnTo = null;
-    }),
-    reject: (p, b) => {
-      const f = latest?.featurePage;
-      if (f) reason.open('reject', f, p, b);
-    },
-  });
+  const docs = docsView({ send: on.send, say, signIn: () => on.signIn() });
   page.append(msg, body);
   body.append(head, note, tabs, overview, graph.el, docs.el);
   let tabsKey = '';
@@ -541,9 +518,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
               p.covers?.length ? `covers ${p.covers.map((n) => `D${n}`).join(', ')}` : 'covers no decision',
               p.digest ? (p.fetched_ms ? ` · copy fetched ${ago(p.fetched_ms, Date.now())}` : ' · copy stored') : ' · no copy fetched yet')))
         : null,
-      f.published.length ? diff.el : null,
     );
-    diff.render(f, ctx.signedIn);
 
     const resolveReason = reasonFor(c.resolve);
     fill(thread, h('h2', { id: 'feature-thread-title' }, 'Thread', h('span', { class: 'count muted' }, ` ${f.thread.length}`)), f.thread.some((e) => e.kind === 'question' && !e.resolved) ? resolveReason : null);
@@ -698,7 +673,7 @@ export function featuresView(on: FeatureHandlers, say: (text: string) => void) {
     overview.hidden = s.graph.tab !== 'overview';
     renderTabs(s, f);
     graph.render(s);
-    docs.render(s, context(s));
+    docs.render(s);
     if (overview.hidden) return;
     const key = `${s.tracker.kind === 'signed-in' ? s.tracker.person : ''}|${tracker?.checking}|${tracker?.problem}|${JSON.stringify(tracker?.data?.viewer ?? null)}`;
     if (f === lastPage && key === lastCtx) return;

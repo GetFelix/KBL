@@ -11,7 +11,6 @@
 //! - [`content`]: a short text kept inline, or a pointer to an artifact.
 //! - [`doc_read`]: the bounded summary of a doc's file, the same in ingest and in the dashboard.
 //! - [`model_form`] and [`api_form`]: the editor's forms for JSON Schema and OpenAPI docs, as text edits.
-//! - [`spec_marks`]: a Markdown doc's sections and `kbl` markers, the marker edit and the line diff of two versions.
 //! - [`task`]: the task that goes on the tasks stream.
 //! - [`record`]: one record per step on the run log.
 //! - [`work`]: the records on `work.events`, and the key shapes of items, edges, context and budgets.
@@ -40,7 +39,6 @@ pub mod org_fold;
 pub mod overlap;
 pub mod record;
 pub mod redact;
-pub mod spec_marks;
 pub mod stored;
 pub mod story;
 pub mod task;

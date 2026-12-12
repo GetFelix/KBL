@@ -168,24 +168,6 @@ fn under(state: &State, id: &ItemId) -> Vec<Value> {
         .collect()
 }
 
-/// The newest good read of the linked spec doc that is the file the spec link
-/// names: its commit and the rulings its `kbl` markers name, which the publish
-/// dialog ticks for that commit. None until ingest has read it.
-fn spec_read(f: &Feature) -> Value {
-    let Some(link) = &f.spec else {
-        return Value::Null;
-    };
-    f.docs
-        .docs
-        .values()
-        .filter(|d| d.repo == link.repo && d.path == link.path)
-        .find_map(|d| d.read.as_ref())
-        .map_or(
-            Value::Null,
-            |r| json!({ "commit": r.commit, "covers": r.summary.covers }),
-        )
-}
-
 /// Everything the page reads of feature `id` that the log holds, or None.
 pub(crate) fn page(
     state: &State,
@@ -221,7 +203,6 @@ pub(crate) fn page(
         "repo": target.map(|t| &t.repo),
         "upstream": f.upstream,
         "spec": f.spec,
-        "spec_read": spec_read(f),
         "published": published,
         "thread": thread,
         "rulings": f.rulings,

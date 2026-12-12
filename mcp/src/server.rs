@@ -414,8 +414,6 @@ struct WorkProposeRulingArgs {
     title: String,
     /// What you propose and why, at most 2 KiB. A decider reads it as written.
     text: String,
-    /// The heading slug of the spec section the proposal is about, at most 128 bytes, such as `retention-window`. Without it the proposal lists under "Not placed" in the spec's margin.
-    section: Option<String>,
     /// Your own key for this write, 1 to 64 characters of A-Z, a-z, 0-9, - and _. Send it again with the same key and arguments if you did not see the answer: the tracker answers with the first write (`replayed: true`) instead of writing twice.
     request_key: Option<String>,
 }
@@ -848,17 +846,14 @@ impl Server {
     }
 
     #[tool(
-        description = "Propose a ruling on the feature the item you hold is under. It commits nothing: a decider reads it in KBL and accepts or rejects it, and you cannot do either. Give a title and the text, and the spec section's heading slug if it is about one. At most 3 of yours are open at once on one feature; more is refused as `limit_reached` until a decider answers. Refused for an item you do not hold, an item under no feature, and a closed feature."
+        description = "Propose a ruling on the feature the item you hold is under. It commits nothing: a decider reads it in KBL and accepts or rejects it, and you cannot do either. Give a title and the text. At most 3 of yours are open at once on one feature; more is refused as `limit_reached` until a decider answers. Refused for an item you do not hold, an item under no feature, and a closed feature."
     )]
     async fn work_propose_ruling(
         &self,
         Parameters(a): Parameters<WorkProposeRulingArgs>,
     ) -> Result<String, String> {
         let item = self.item_or_held(a.item).await?;
-        let mut body = json!({ "item": item, "title": a.title, "text": a.text });
-        if let Some(section) = a.section {
-            body["section"] = json!(section);
-        }
+        let body = json!({ "item": item, "title": a.title, "text": a.text });
         let reply = self
             .work()?
             .tool("/v1/work/rulings/propose", with_key(body, a.request_key))

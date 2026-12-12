@@ -10,7 +10,7 @@ use kbl_core::work::{
     DEFAULT_FEATURE_DEPTH, DEFAULT_FEATURE_ITEMS, DocKind, DocRole, MAX_FEATURE_DEPTH,
     MAX_FEATURE_ITEMS, RelKind, Source, Target, ThreadKind,
 };
-use kbl_core::work_fold::{Budget, Feature, ProposalState, PublishSplit, State, decide_digest};
+use kbl_core::work_fold::{Budget, Feature, ProposalState, State, decide_digest};
 
 use super::*;
 
@@ -92,8 +92,6 @@ pub(crate) enum FeatureAct {
     Propose {
         title: String,
         text: String,
-        /// The heading slug of the spec section the proposal is about.
-        section: Option<String>,
     },
     Accept {
         proposal: u32,
@@ -410,15 +408,11 @@ fn records_for(
             json!({}),
         ),
         FeatureAct::Budget { items, max_depth } => raise_budget(state, item, items, max_depth)?,
-        FeatureAct::Propose {
-            title,
-            text,
-            section,
-        } => {
+        FeatureAct::Propose { title, text } => {
             let p = next(f.proposals.len());
             (
                 vec![WorkRecord::RulingProposed {
-                    section,
+                    section: None,
                     item,
                     p,
                     title,
@@ -720,13 +714,12 @@ impl<B: Broker> Tracker<B> {
         item: &ItemId,
         title: String,
         text: String,
-        section: Option<String>,
     ) -> Result<Value, Error> {
         let result = self
             .agent_feature_note(agent, item, "ruling_proposed", |f, feature, source| {
                 let p = next(f.proposals.len());
                 let rec = WorkRecord::RulingProposed {
-                    section,
+                    section: None,
                     item: feature,
                     p,
                     title,
@@ -886,9 +879,7 @@ impl<B: Broker> Tracker<B> {
             allowed(&act, role, &person, f, target, decider.as_deref())?;
             // A split is due on the first commit of a spec, or when asked for.
             let split_due = match &act {
-                FeatureAct::Publish { resplit, .. } => {
-                    Some(core.state.split_due(feature, *resplit))
-                }
+                FeatureAct::Publish { resplit, .. } => Some(*resplit || f.published.is_empty()),
                 _ => None,
             };
             let (mut records, numbers) = records_for(&core.state, feature, f, act)?;
@@ -908,12 +899,12 @@ impl<B: Broker> Tracker<B> {
             answer["kind"] = json!(kind);
             answer["offset"] = json!(offset);
             answer["item"] = json!(feature);
-            // The same function the page's split preview runs on a copy of the fold.
             if let Some(due) = split_due {
-                match core.state.publish_split(feature, offset, due) {
-                    PublishSplit::Opened(split) => answer["split"] = json!(split),
-                    PublishSplit::Refused => answer["split_refused"] = json!(PublishSplit::REFUSED),
-                    PublishSplit::NotDue => {}
+                match core.state.published_split(feature, offset) {
+                    Some(split) => answer["split"] = json!(split),
+                    // The publish stands; the owner raises the budget and publishes again with `resplit`.
+                    None if due => answer["split_refused"] = json!("over_budget"),
+                    None => {}
                 }
             }
             answer
@@ -1003,41 +994,6 @@ impl<B: Broker> Tracker<B> {
         }))
     }
 
-    /// The copy ingest stored of the feature's spec at a published `commit`,
-    /// for the page's diff of two commits (docs/design/spec-editor.md#modeler-views).
-    /// It reads only a copy the log names for that commit, and checks the bytes
-    /// against the name: no other cache entry is reachable, and nothing is stored.
-    pub(crate) async fn feature_spec_copy(
-        &self,
-        feature: &ItemId,
-        commit: &str,
-    ) -> Result<Value, Error> {
-        let refused = |why: &str| Error::Refused { why: why.into() };
-        self.begin().await?;
-        let digest = {
-            let core = self.0.core.lock().await;
-            let f = (core.state.features.get(feature)).ok_or_else(|| refused("not_a_feature"))?;
-            let c = (f.published.iter().rev().find(|c| c.commit == commit))
-                .ok_or_else(|| refused("unknown_commit"))?;
-            c.digest.clone().ok_or_else(|| refused("no_copy"))?
-        };
-        let got = self
-            .io(
-                None,
-                self.0.broker.cursor_get(&super::ingest::spec_name(&digest)),
-            )
-            .await
-            .map_err(Error::Felix)?;
-        let Some((bytes, _)) = got else {
-            return Err(refused("no_copy"));
-        };
-        if ArtifactId::of(&bytes).as_str() != digest {
-            return Err(refused("no_copy"));
-        }
-        let text = String::from_utf8(bytes).map_err(|_| refused("no_copy"))?;
-        Ok(json!({ "commit": commit, "digest": digest, "text": text }))
-    }
-
     /// The open features `person` is tied to: owner, assigned unfinished work
     /// under them, or allowed to decide by the same check the write routes run.
     /// At most `cap` ids in id order, and whether more were left out.
@@ -1095,7 +1051,7 @@ impl<B: Broker> Tracker<B> {
             "owner": f.owner == *person,
             "decide": can(FeatureAct::Resolve { entry: 1 }),
             "comment": can(FeatureAct::Thread { kind: ThreadKind::Comment, text: String::new(), reply_to: None }),
-            "propose": can(FeatureAct::Propose { title: String::new(), text: String::new(), section: None }),
+            "propose": can(FeatureAct::Propose { title: String::new(), text: String::new() }),
             "close": can(FeatureAct::Close { reason: String::new() }),
             "retry": can(FeatureAct::RetryWriteback { ruling: 1 }),
         });

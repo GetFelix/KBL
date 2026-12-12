@@ -716,8 +716,6 @@ pattern[data-stage='proposed'] { --band: var(--line-strong); }
 .control-reason:focus { outline: 2px solid var(--focus); outline-offset: 2px; }
 .is-disabled, .button[aria-disabled='true'].is-disabled { opacity: 0.7; cursor: not-allowed; }
 .link-button { border: 0; background: none; padding: 0; font: inherit; color: var(--accent-ink); text-decoration: underline; cursor: pointer; }
-/* The references in a condition sit close together in a line, so each is a full-size target. */
-.condition-refs .link-button { min-height: var(--target-min); min-width: var(--target-min); padding: 0 var(--space-1); }
 .feature-form { margin-top: var(--space-4); padding-top: var(--space-3); border-top: 1px solid var(--line); }
 .feature-form .form-row, .proposal-actions, .thread-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 textarea.field { padding: var(--space-2); min-height: 4rem; resize: vertical; }
@@ -806,45 +804,6 @@ textarea.field { padding: var(--space-2); min-height: 4rem; resize: vertical; }
 .editor-problems { margin-top: var(--space-3); }
 .editor-problems h4 { margin: 0 0 var(--space-1); }
 .editor-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
-.editor-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); align-items: start; }
-.editor-main:has(> .spec-margin:not([hidden])) { grid-template-columns: minmax(0, 1fr) minmax(15rem, 22rem); }
-@media (max-width: 900px) { .editor-main:has(> .spec-margin:not([hidden])) { grid-template-columns: minmax(0, 1fr); } }
-.editor-pane { min-width: 0; }
-/* The decisions margin beside a Markdown text. */
-.spec-margin { margin-top: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--panel); max-height: 44rem; overflow: auto; font-size: var(--text-sm); }
-.spec-margin h4 { margin: 0 0 var(--space-1); }
-.spec-margin h4:focus { outline: 2px solid var(--focus); outline-offset: 2px; }
-.spec-margin h5 { margin: var(--space-3) 0 var(--space-1); font-size: var(--text-sm); }
-.margin-section { margin: var(--space-2) 0; padding-top: var(--space-1); border-top: 1px solid var(--line); }
-.margin-section[data-level='3'], .margin-section[data-level='4'], .margin-section[data-level='5'], .margin-section[data-level='6'] { padding-left: var(--space-3); }
-.margin-goto { text-align: left; overflow-wrap: anywhere; }
-.margin-rulings, .margin-proposals { margin: var(--space-1) 0 0 var(--space-2); }
-.margin-ruling, .margin-proposal { margin: var(--space-1) 0; overflow-wrap: anywhere; }
-.margin-proposal p { margin: 0 0 var(--space-1); }
-.margin-flag { font-weight: var(--weight-bold); }
-.margin-flagged .field { display: flex; flex-direction: column; gap: var(--space-1); margin: var(--space-1) 0; }
-.margin-flagged select { min-height: var(--target-min); max-width: 100%; }
-/* The publish dialog's split preview and the resplit choice. */
-.field-check { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin: var(--space-2) 0; }
-.field-check p { flex-basis: 100%; margin: 0; }
-.publish-preview { margin: var(--space-2) 0; padding: var(--space-2) var(--space-3); border-left: 3px solid var(--line-strong); }
-.publish-preview h3 { margin: 0 0 var(--space-1); font-size: var(--text-md); }
-.publish-preview p { margin: var(--space-1) 0; }
-.preview-refused { font-weight: var(--weight-bold); color: var(--danger); }
-/* The diff of two published spec commits: + and − marks and words, never colour alone. */
-.spec-diff { margin-top: var(--space-3); padding-top: var(--space-2); border-top: 1px solid var(--line); }
-.spec-diff h3 { margin: 0 0 var(--space-1); font-size: var(--text-md); }
-.spec-diff-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.spec-diff-pick select { min-height: var(--target-min); }
-.spec-hunk { margin: var(--space-2) 0; }
-.spec-hunk h4 { margin: 0 0 var(--space-1); font-size: var(--text-sm); overflow-wrap: anywhere; }
-.diff-lines { margin: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: auto; max-height: 30rem; font-family: var(--font-mono); font-size: var(--text-xs); }
-.diff-line { display: flex; gap: var(--space-2); padding: 0 var(--space-2); white-space: pre; }
-.diff-line code { white-space: pre; }
-.diff-num { min-width: 3ch; text-align: right; color: var(--muted); }
-.diff-sign { width: 1ch; font-weight: var(--weight-bold); }
-.diff-line[data-change='added'] { background: var(--accent-soft); }
-.diff-line[data-change='removed'] { text-decoration: line-through; color: var(--muted); }
 .model-form { margin: var(--space-2) 0; }
 .model-form-body { border: 0; margin: 0; padding: 0; min-width: 0; }
 .mf-schema { margin: var(--space-3) 0; padding: var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--panel); }

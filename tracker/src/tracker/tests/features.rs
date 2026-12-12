@@ -7,7 +7,6 @@ use kbl_core::work::{FORMAT_V30, Source, ThreadKind};
 
 use super::*;
 use crate::tracker::features::{FeatureAct, NewFeature};
-use kbl_core::work_fold::{BudgetLeft, PublishPreview, preview_publish};
 
 /// A tracker on a format 30 log with one feature owned by `ana`, and its id.
 async fn featured(fake: &Fake) -> (Tracker<Fake>, ItemId) {
@@ -40,7 +39,6 @@ fn propose(title: &str) -> FeatureAct {
     FeatureAct::Propose {
         title: title.into(),
         text: format!("{title}, in full"),
-        section: None,
     }
 }
 
@@ -821,134 +819,6 @@ async fn a_publish_the_budget_cannot_split_lands_and_says_so() {
     assert_eq!(page["published"].as_array().unwrap().len(), 1);
 }
 
-/// What the page's split preview says of a publish, read off the state the publish then runs on.
-async fn preview(
-    t: &Tracker<Fake>,
-    f: &ItemId,
-    commit: &str,
-    covers: &[u32],
-    resplit: bool,
-) -> PublishPreview {
-    let core = t.0.core.lock().await;
-    preview_publish(&core.state, f, key("gab"), commit, covers, resplit)
-}
-
-/// Publishes after asking the preview, and checks the two answer alike: the
-/// same refusal, the same split (its id too, as nothing else lands between),
-/// or the same `split_refused`.
-async fn publish_as_previewed(
-    t: &Tracker<Fake>,
-    f: &ItemId,
-    commit: &str,
-    covers: Vec<u32>,
-    resplit: bool,
-) -> String {
-    let p = preview(t, f, commit, &covers, resplit).await;
-    match act(t, Role::OrgAdmin, f, publish(commit, covers, resplit)).await {
-        Ok(answer) => {
-            assert_eq!(p.refused, None, "{answer}");
-            assert_eq!(
-                answer["split"].as_str(),
-                p.split.as_ref().map(ItemId::as_str)
-            );
-            assert_eq!(answer["split_refused"].as_str(), p.split_refused);
-            if let Some(split) = &p.split {
-                let core = t.0.core.lock().await;
-                assert_eq!(Some(&core.state.items[split].title), p.title.as_ref());
-                assert_eq!(p.depth, Some(1));
-                let left = core.state.budgets.get(f).map(BudgetLeft::from);
-                assert_eq!(left, p.after);
-            }
-            p.split
-                .map(|_| "split".to_owned())
-                .or(p.split_refused.map(str::to_owned))
-                .unwrap_or_else(|| "published".into())
-        }
-        Err(e) => {
-            let why = why(e);
-            let said = serde_json::to_value(p.refused).unwrap();
-            assert_eq!(said.as_str(), Some(why.as_str()));
-            why
-        }
-    }
-}
-
-#[tokio::test]
-async fn the_split_preview_refuses_what_publish_refuses() {
-    let fake = Fake::default();
-    let (t, f) = featured(&fake).await;
-    let next = "8d2f0b5c3e4a516273849506b7c8d9e0f1a2b3c4";
-    // No spec linked yet, then a commit that is no commit and a decision that does not exist.
-    assert_eq!(
-        publish_as_previewed(&t, &f, COMMIT, vec![], false).await,
-        "missing_field"
-    );
-    act(&t, Role::OrgAdmin, &f, link()).await.unwrap();
-    assert_eq!(
-        publish_as_previewed(&t, &f, "7c1e9a4", vec![], false).await,
-        "bad_spec"
-    );
-    assert_eq!(
-        publish_as_previewed(&t, &f, COMMIT, vec![9], false).await,
-        "bad_spec"
-    );
-    assert_eq!(
-        publish_as_previewed(&t, &f, COMMIT, vec![], false).await,
-        "split"
-    );
-    assert_eq!(
-        publish_as_previewed(&t, &f, COMMIT, vec![], false).await,
-        "no_change"
-    );
-    assert_eq!(
-        publish_as_previewed(&t, &f, next, vec![], false).await,
-        "published"
-    );
-    assert_eq!(
-        publish_as_previewed(&t, &f, next, vec![], true).await,
-        "split"
-    );
-
-    // A budget with no room: the publish lands and the split is refused, first and on a resplit.
-    let new = NewFeature {
-        title: "Tiny".into(),
-        source: "github".into(),
-        repo: "o/r".into(),
-        owner: key("ana"),
-        upstream: None,
-        items: Some(1),
-        max_depth: None,
-    };
-    let made = t
-        .feature_create(key("gab"), Role::Triager, new)
-        .await
-        .unwrap();
-    let tiny = ItemId::new(made["item"].as_str().unwrap()).unwrap();
-    act(&t, Role::OrgAdmin, &tiny, link()).await.unwrap();
-    assert_eq!(
-        publish_as_previewed(&t, &tiny, COMMIT, vec![], false).await,
-        "over_budget"
-    );
-    assert_eq!(
-        publish_as_previewed(&t, &tiny, next, vec![], true).await,
-        "over_budget"
-    );
-    act(
-        &t,
-        Role::OrgAdmin,
-        &tiny,
-        FeatureAct::Close {
-            reason: "done".into(),
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        publish_as_previewed(&t, &tiny, next, vec![], true).await,
-        "feature_closed"
-    );
-}
-
 #[tokio::test]
 async fn an_oversized_publish_is_refused_before_the_fold_and_writes_nothing() {
     let fake = Fake::default();
@@ -1154,13 +1024,7 @@ async fn the_holder_proposes_as_itself_and_the_proposal_waits_for_a_decider() {
     let (t, f, t1) = held_by_w1(&fake).await;
     let before = version(&t, &f).await;
     let done = t
-        .agent_propose(
-            &agent("w1"),
-            &t1,
-            "Per segment".into(),
-            "windows".into(),
-            None,
-        )
+        .agent_propose(&agent("w1"), &t1, "Per segment".into(), "windows".into())
         .await
         .unwrap();
     assert_eq!(
@@ -1194,7 +1058,7 @@ async fn only_the_holder_of_an_item_under_a_feature_proposes() {
     let (t, _f, t1) = held_by_w1(&fake).await;
     let before = fake.kinds().len();
     let other = t
-        .agent_propose(&agent("w2"), &t1, "T".into(), "x".into(), None)
+        .agent_propose(&agent("w2"), &t1, "T".into(), "x".into())
         .await
         .unwrap_err();
     assert!(matches!(other, Error::NotHeld(_)), "{other}");
@@ -1202,7 +1066,7 @@ async fn only_the_holder_of_an_item_under_a_feature_proposes() {
     let free = claim(&t, "w3").await;
     assert_eq!(free["item"]["id"], "a1");
     let err = t
-        .agent_propose(&agent("w3"), &item("a1"), "T".into(), "x".into(), None)
+        .agent_propose(&agent("w3"), &item("a1"), "T".into(), "x".into())
         .await
         .unwrap_err();
     assert_eq!(why(err), "not_under_a_feature");
@@ -1224,7 +1088,7 @@ async fn an_agent_proposal_over_the_cap_or_the_size_writes_nothing() {
     let (t, f, t1) = held_by_w1(&fake).await;
     let w1 = agent("w1");
     for i in 1..=3 {
-        t.agent_propose(&w1, &t1, format!("P{i}"), "x".into(), None)
+        t.agent_propose(&w1, &t1, format!("P{i}"), "x".into())
             .await
             .unwrap();
     }
@@ -1235,18 +1099,18 @@ async fn an_agent_proposal_over_the_cap_or_the_size_writes_nothing() {
             .count()
     };
     let err = t
-        .agent_propose(&w1, &t1, "P4".into(), "x".into(), None)
+        .agent_propose(&w1, &t1, "P4".into(), "x".into())
         .await
         .unwrap_err();
     assert_eq!(why(err), "limit_reached");
     let long = "t".repeat(kbl_core::work::MAX_RULING_TITLE + 1);
     let err = t
-        .agent_propose(&w1, &t1, long, "x".into(), None)
+        .agent_propose(&w1, &t1, long, "x".into())
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err}");
     let err = t
-        .agent_propose(&w1, &t1, "T".into(), String::new(), None)
+        .agent_propose(&w1, &t1, "T".into(), String::new())
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err}");
@@ -1257,7 +1121,7 @@ async fn an_agent_proposal_over_the_cap_or_the_size_writes_nothing() {
         reason: "no".into(),
     };
     act(&t, Role::OrgAdmin, &f, reject).await.unwrap();
-    t.agent_propose(&w1, &t1, "P4".into(), "x".into(), None)
+    t.agent_propose(&w1, &t1, "P4".into(), "x".into())
         .await
         .unwrap();
 }
@@ -1268,7 +1132,7 @@ async fn an_agent_proposal_has_secret_shapes_redacted() {
     let (t, f, t1) = held_by_w1(&fake).await;
     let secret = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
     let text = format!("use the token {secret} for it");
-    t.agent_propose(&agent("w1"), &t1, "T".into(), text, None)
+    t.agent_propose(&agent("w1"), &t1, "T".into(), text)
         .await
         .unwrap();
     let page = t.feature_get(&f).await.unwrap();
@@ -1325,7 +1189,7 @@ async fn a_finding_is_left_by_the_holder_read_back_in_context_and_never_by_a_per
 async fn an_agent_cannot_commit_accept_or_reject_by_writing_the_records_itself() {
     let fake = Fake::default();
     let (t, f, t1) = held_by_w1(&fake).await;
-    t.agent_propose(&agent("w1"), &t1, "T".into(), "x".into(), None)
+    t.agent_propose(&agent("w1"), &t1, "T".into(), "x".into())
         .await
         .unwrap();
     let v = version(&t, &f).await;
@@ -1552,68 +1416,4 @@ fn a_proposal_with_a_section_is_bounded_like_one_without() {
         *title = "t".repeat(kbl_core::work::MAX_RULING_TITLE + 1);
     }
     assert!(super::tools::check_sizes(&long).is_err());
-}
-
-#[tokio::test]
-async fn a_person_and_an_agent_propose_at_a_section_and_the_page_places_them() {
-    let fake = Fake::default();
-    let (t, f, t1) = held_by_w1(&fake).await;
-    // A section is a format 31 field.
-    t.person_record(
-        key("gab"),
-        WorkRecord::FormatRaised {
-            to: kbl_core::work::FORMAT_V31,
-        },
-    )
-    .await
-    .unwrap();
-    let at = |title: &str, section: Option<&str>| FeatureAct::Propose {
-        title: title.into(),
-        text: "x".into(),
-        section: section.map(str::to_string),
-    };
-    act(&t, Role::Reviewer, &f, at("Windows", Some("retention")))
-        .await
-        .unwrap();
-    act(&t, Role::Reviewer, &f, at("Nowhere", None))
-        .await
-        .unwrap();
-    t.agent_propose(
-        &agent("w1"),
-        &t1,
-        "Per segment".into(),
-        "x".into(),
-        Some("segments".into()),
-    )
-    .await
-    .unwrap();
-    let page = t.feature_get(&f).await.unwrap();
-    let sections: Vec<_> = page["proposals"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["section"].clone())
-        .collect();
-    assert_eq!(
-        sections,
-        [json!("retention"), json!(null), json!("segments")]
-    );
-    // An empty or oversized section is refused and writes nothing.
-    let before = fake.kinds().len();
-    assert!(
-        act(&t, Role::Reviewer, &f, at("Empty", Some("")))
-            .await
-            .is_err()
-    );
-    let long = "a".repeat(kbl_core::work::MAX_SECTION + 1);
-    assert!(
-        act(&t, Role::Reviewer, &f, at("Long", Some(&long)))
-            .await
-            .is_err()
-    );
-    let agent_long = t
-        .agent_propose(&agent("w1"), &t1, "Long".into(), "x".into(), Some(long))
-        .await;
-    assert!(agent_long.is_err());
-    assert_eq!(fake.kinds().len(), before);
 }

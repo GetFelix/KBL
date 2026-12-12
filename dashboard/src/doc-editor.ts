@@ -3,7 +3,7 @@
 // the tracker only when the person saves; until then, and after, the draft lives in this tab's sessionStorage.
 import { HIDDEN } from './doc-markdown.ts';
 import { REASONS, SAVE_OFF, savePlan, type DocKind, type DocRow, type DocsPage } from './feature-docs.ts';
-import type { Control, ControlContext, FeaturePage } from './features.ts';
+import type { Control } from './features.ts';
 
 /** The save bound of the design: 256 KiB of UTF-8, the same as a spec copy. */
 export const EDIT_MAX_BYTES = 256 * 1024;
@@ -36,9 +36,6 @@ export interface EditorContext {
   signedIn: boolean;
   checking: boolean;
   page: DocsPage | null;
-  /** The fold's feature page and what the tracker says the viewer may do on it, for the margin of a Markdown text. */
-  feature?: FeaturePage | null;
-  decide?: ControlContext;
 }
 
 /** Whether this person may change the text, and whether the tracker would take a save from them at all. */

@@ -46,15 +46,6 @@
  "core/src/redact.rs#redact_record": [
   "pub fn redact_record(record: &mut WorkRecord) {"
  ],
- "core/src/spec_marks.rs#cover": [
-  "return Err(\"That section is no longer in the text.\".into());",
-  "if s.covers.contains(&n) {",
-  "if o.covers.len() >= MAX_COVERS && !o.covers.contains(&n) {"
- ],
- "core/src/spec_marks.rs#diff": [
-  "if old.len() > MAX_DOC_BYTES || new.len() > MAX_DOC_BYTES {",
-  "let Some(script) = script(&a, &b) else {"
- ],
  "core/src/work_fold.rs#agent_may_link": [
   "if self.item(item)?.root != self.item(to)?.root {",
   "self.agent_scope(item, &rec.by, true)"
@@ -272,9 +263,6 @@
  "core/src/work_fold/docs.rs#State::pending_save": [
   ".is_some_and(|s| s.request == request && s.state == SaveState::Pending)"
  ],
- "core/src/work_fold/docs.rs#check_section": [
-  "Some(s) if s.len() > MAX_SECTION || s.chars().any(char::is_control) => Err(Reject::TooLong),"
- ],
  "core/src/work_fold/docs.rs#plain_path": [
   ".all(|s| !s.is_empty() && s != \".\" && s != \"..\")"
  ],
@@ -345,11 +333,6 @@
  ],
  "core/src/work_fold/feature.rs#State::rulings_seen": [
   "Some(h) if h.by == rec.by && it.closed.is_none() => {}"
- ],
- "core/src/work_fold/feature.rs#preview_publish": [
-  "let mut copy = state.clone();",
-  "if let Err(why) = copy.try_apply(offset, &rec) {",
-  "match copy.publish_split(feature, offset, due) {"
  ],
  "core/src/work_fold/human_wait.rs#KEPT_WAITS": [
   "const KEPT_WAITS: usize = 20_000;"
@@ -1132,12 +1115,6 @@
  "tracker/src/tracker/features.rs#Tracker::feature_docs_get": [
   "let f = s.features.get(feature).ok_or_else(|| Error::Refused {"
  ],
- "tracker/src/tracker/features.rs#Tracker::feature_spec_copy": [
-  ".ok_or_else(|| refused(\"unknown_commit\"))?;",
-  "c.digest.clone().ok_or_else(|| refused(\"no_copy\"))?",
-  "self.0.broker.cursor_get(&super::ingest::spec_name(&digest)),",
-  "if ArtifactId::of(&bytes).as_str() != digest {"
- ],
  "tracker/src/tracker/features.rs#Tracker::finish_parked": [
   "while let Some(u) = core.unfinished.get(i).cloned() {",
   "match self.settle_accept(core, &u).await {"
@@ -1294,8 +1271,7 @@
   "bounded(\"file\", file, MAX_FINDING_FILE)?;",
   "WorkRecord::ReviewVerdict { why, .. } => bounded(\"why\", why, MAX_VERDICT_WHY),",
   "if commit.len() > kbl_core::work::MAX_COMMIT",
-  "bounded(\"title\", title, kbl_core::work::MAX_RULING_TITLE)?;",
-  "bounded(\"section\", section, kbl_core::work::MAX_SECTION)?;"
+  "bounded(\"title\", title, kbl_core::work::MAX_RULING_TITLE)?;"
  ],
  "tracker/src/tracker/tools.rs#context_add": [
   "&& it.context_agents.get(&entry) != Some(&agent_key(agent))"

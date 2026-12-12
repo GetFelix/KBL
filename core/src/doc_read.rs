@@ -563,16 +563,112 @@ fn model(path: &str, root: &Value) -> Result<DocSummary, ReadCode> {
 
 // ---- markdown ----------------------------------------------------------
 
-/// Heading slugs and the rulings the `<!-- kbl: D3 D5 -->` markers name, read
-/// by the same outline the editor's margin draws
-/// ([`crate::spec_marks::outline`]), so the two cannot disagree.
+/// Heading slugs and the rulings the `<!-- kbl: D3 D5 -->` markers name.
+/// ATX headings only, outside fenced code. A leading front matter block is
+/// skipped.
 fn markdown(text: &str) -> DocSummary {
-    let o = crate::spec_marks::outline(text);
+    let mut skip = 0;
+    if text.lines().next().is_some_and(|l| l.trim_end() == "---")
+        && let Some(end) = text
+            .lines()
+            .skip(1)
+            .position(|l| matches!(l.trim_end(), "---" | "..."))
+    {
+        skip = end + 2;
+    }
+    let mut sections: Vec<String> = Vec::new();
+    let mut covers = BTreeSet::new();
+    let mut fence: Option<(char, usize)> = None;
+    for line in text.lines().skip(skip) {
+        let t = line.trim_start_matches(' ');
+        let indent = line.len() - t.len();
+        if let Some(c) = t.chars().next().filter(|c| matches!(c, '`' | '~')) {
+            let run = t.chars().take_while(|x| *x == c).count();
+            match fence {
+                Some((open, n)) if open == c && run >= n && t[run..].trim().is_empty() => {
+                    fence = None;
+                    continue;
+                }
+                None if run >= 3 && indent < 4 => {
+                    fence = Some((c, run));
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if fence.is_some() {
+            continue;
+        }
+        if indent < 4
+            && let Some(rest) = t.strip_prefix('#')
+        {
+            let level = 1 + rest.chars().take_while(|c| *c == '#').count();
+            let title = &t[level..];
+            if level <= 6 && (title.is_empty() || title.starts_with([' ', '\t'])) {
+                let slug = slug(title);
+                if !slug.is_empty() && sections.len() < MAX_SECTIONS {
+                    let mut unique = slug.clone();
+                    let mut n = 0;
+                    while sections.contains(&unique) {
+                        n += 1;
+                        unique = format!("{slug}-{n}");
+                    }
+                    sections.push(unique);
+                }
+                continue;
+            }
+        }
+        if covers.len() < MAX_COVERS {
+            marker(line, &mut covers);
+        }
+    }
     DocSummary {
-        sections: o.sections.into_iter().map(|s| s.slug).collect(),
-        covers: o.covers,
+        sections,
+        covers: covers.into_iter().take(MAX_COVERS).collect(),
         ..DocSummary::default()
     }
+}
+
+/// The ruling numbers in a `<!-- kbl: D3 D5 -->` comment on this line.
+fn marker(line: &str, out: &mut BTreeSet<u32>) {
+    let mut rest = line;
+    while let Some(open) = rest.find("<!--") {
+        let after = &rest[open + 4..];
+        let Some(close) = after.find("-->") else {
+            break;
+        };
+        if let Some(list) = after[..close].trim().strip_prefix("kbl:") {
+            for word in list.split_whitespace() {
+                if let Some(n) = word.strip_prefix('D').and_then(|n| n.parse::<u32>().ok())
+                    && n > 0
+                {
+                    out.insert(n);
+                }
+            }
+        }
+        rest = &after[close + 3..];
+    }
+}
+
+/// A heading's anchor, as GitHub makes it: lower case, letters and digits
+/// kept, spaces and hyphens as hyphens, the rest dropped.
+fn slug(title: &str) -> String {
+    let title = title.trim().trim_end_matches('#').trim_end();
+    let mut out = String::new();
+    for c in title.chars() {
+        if c.is_alphanumeric() || c == '_' {
+            out.extend(c.to_lowercase());
+        } else if c == ' ' || c == '-' {
+            out.push('-');
+        }
+        if out.len() >= MAX_NAME {
+            break;
+        }
+    }
+    while out.len() > MAX_NAME {
+        out.pop();
+    }
+    out
 }
 
 #[cfg(test)]

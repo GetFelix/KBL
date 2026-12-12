@@ -1099,26 +1099,6 @@ async fn a_viewer_reads_the_page_and_an_agent_or_no_token_does_not() {
     }
 }
 
-/// The spec copy is read as the page is: any person of the team, no agent and no stranger.
-#[tokio::test]
-async fn a_viewer_asks_for_a_spec_copy_and_an_agent_or_no_token_does_not() {
-    let o = with_deciders().await;
-    let f = featured(&o.app).await;
-    let body = json!({"feature": f, "commit": "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3"});
-    let copy = "/v1/work/features/spec/copy";
-    // Nothing is published, so the person gets the tracker's answer about the commit.
-    let (status, got) = call(&o.app, copy, Some("tok-pat"), body.clone()).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{got}");
-    assert_eq!(why(&got), Some("unknown_commit"));
-    for token in [Some("tok-w1"), None] {
-        let (status, got) = call(&o.app, copy, token, body.clone()).await;
-        assert!(
-            matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
-            "{token:?}: {got}"
-        );
-    }
-}
-
 /// What the page's `viewer` block says for `token`.
 async fn viewer(app: &Router, token: &str, f: &str) -> Value {
     let (status, body) = call(
