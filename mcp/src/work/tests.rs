@@ -41,9 +41,9 @@ impl TrackerApi for Fake {
         let mut s = self.0.lock().unwrap();
         s.calls.push((path.to_owned(), body));
         match path {
-            "/v1/work/next" => {
-                Ok(json!({ "claimed": true, "item": { "id": "a1" }, "attempt": 1, "offset": 7 }))
-            }
+            "/v1/work/next" => Ok(
+                json!({ "claimed": true, "item": { "id": "a1", "work": "fix" }, "attempt": 1, "offset": 7 }),
+            ),
             "/v1/work/extend" => match s.extend {
                 Some("lost") => Err(CallError::Lost("lapsed".into())),
                 Some("down") => Err(CallError::Down("no tracker".into())),
@@ -252,7 +252,7 @@ async fn work_next_sends_its_filters_and_peek_claims_nothing() {
     .await
     .unwrap();
     assert_eq!(
-        fake.bodies("/v1/work/next"),
+        sent(&fake),
         [json!({ "repo": "o/r", "exclude_roots": ["x1"] })]
     );
 }
@@ -275,10 +275,7 @@ async fn a_pinned_filter_wins_over_what_the_agent_asks() {
         fake.bodies("/v1/work/peek"),
         [json!({ "repo": "o/pinned", "kinds": ["fix"], "tiers": [1] })]
     );
-    assert_eq!(
-        fake.bodies("/v1/work/next"),
-        [json!({ "repo": "o/pinned", "tiers": [1] })]
-    );
+    assert_eq!(sent(&fake), [json!({ "repo": "o/pinned", "tiers": [1] })]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -295,7 +292,19 @@ async fn a_one_item_worker_takes_no_second_item_and_the_tracker_never_sees_the_f
         1,
         "the tracker is told"
     );
-    assert_eq!(fake.bodies("/v1/work/next"), [json!({})]);
+    assert_eq!(sent(&fake), [json!({})]);
+}
+
+/// The `work_next` bodies without the procedures every one carries.
+fn sent(fake: &Fake) -> Vec<Value> {
+    fake.bodies("/v1/work/next")
+        .into_iter()
+        .map(|mut b| {
+            assert!(b["procedures"]["fix"]["revision"].is_string(), "{b}");
+            b.as_object_mut().unwrap().remove("procedures");
+            b
+        })
+        .collect()
 }
 
 #[tokio::test(start_paused = true)]
@@ -310,4 +319,51 @@ async fn a_worker_that_finishes_stops_extending_what_it_held() {
     assert_eq!(w.held_item().await, None);
     tokio::time::sleep(Duration::from_secs(120)).await;
     assert_eq!(fake.calls("/v1/work/extend"), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_claim_carries_its_kinds_procedure_and_the_first_the_skills() {
+    let fake = Fake::default();
+    let w = Work::new(fake.clone(), None, None);
+    let first: Value = serde_json::from_str(&w.next(None).await.unwrap()).unwrap();
+    assert_eq!(first["procedure"]["name"], "kbl-fix");
+    assert!(
+        first["procedure"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Required result")
+    );
+    assert_eq!(first["skills"][0]["name"], "kbl-worker");
+    assert_eq!(first["skills"][1]["name"], "kbl-escalate");
+    let item = w.held_item().await.unwrap();
+    w.complete(&item, json!({})).await.unwrap();
+    let second: Value = serde_json::from_str(&w.next(None).await.unwrap()).unwrap();
+    assert_eq!(
+        second["procedure"]["name"], "kbl-fix",
+        "every claim carries its procedure"
+    );
+    assert!(second.get("skills").is_none(), "the skills go out once");
+    // The tracker is told the name and revision for each kind, never the text.
+    let body = &fake.bodies("/v1/work/next")[0];
+    assert_eq!(
+        body["procedures"]["fix"]["revision"],
+        first["procedure"]["revision"]
+    );
+    assert!(body["procedures"]["fix"].get("text").is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_worker_whose_procedures_did_not_load_claims_nothing() {
+    let fake = Fake::default();
+    let w = Work::new(fake.clone(), None, None).procedures(Err("fix.md is empty".into()));
+    let e = w.next(None).await.unwrap_err();
+    assert!(
+        e.contains("did not load") && e.contains("fix.md is empty"),
+        "{e}"
+    );
+    assert_eq!(
+        fake.calls("/v1/work/next"),
+        0,
+        "no claim, so no try is spent"
+    );
 }

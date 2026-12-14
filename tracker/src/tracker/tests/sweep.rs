@@ -753,6 +753,7 @@ async fn foreign_write(fake: &Fake, m: &mut Model, rng: &mut Rng) {
                     deadline_ms: now_ms() + 60_000,
                     direct: false,
                     rulings_version: None,
+                    procedure: None,
                 },
             ),
             // Another tracker's person assigns an agent this one has not folded.

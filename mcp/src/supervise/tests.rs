@@ -121,6 +121,18 @@ exit "${EXIT:-0}"
 "#;
 
 fn setup(dir: &Path, extra: &str, exit: &str, sleep: &str, fake: &Fake) -> Supervisor<Fake> {
+    setup_with(dir, "", extra, exit, sleep, fake)
+}
+
+/// Like `setup`, with `top` among the config's top-level keys.
+fn setup_with(
+    dir: &Path,
+    top: &str,
+    extra: &str,
+    exit: &str,
+    sleep: &str,
+    fake: &Fake,
+) -> Supervisor<Fake> {
     let agent = dir.join("agent.sh");
     std::fs::write(&agent, AGENT).unwrap();
     let text = format!(
@@ -129,6 +141,7 @@ state_dir = "{state}"
 kbl_mcp = "/opt/kbl/kbl-mcp"
 default_profile = "fake"
 top_up_seconds = 5
+{top}
 [profiles.fake]
 kind = "command"
 vendor = "fake"
@@ -225,7 +238,13 @@ async fn a_worker_gets_its_own_token_in_a_private_file_and_none_of_the_superviso
     assert_eq!(env["KBL_AGENT"], "sup-w1");
     assert_eq!(env["KBL_TRACKER_TOKEN"], "kblw_sup-w1");
     assert_eq!(env["KBL_RUN"], "r1");
-    assert_eq!(env["KBL_WORK_FILTER"], r#"{"repo":"o/r"}"#);
+    let filter: Value = serde_json::from_str(env["KBL_WORK_FILTER"].as_str().unwrap()).unwrap();
+    assert_eq!(filter["repo"], "o/r");
+    assert_eq!(
+        filter["kinds"],
+        json!(["triage", "augment", "fix", "fix_check", "update_branch"]),
+        "a pool that names no kinds takes those it has procedures for"
+    );
 
     let proc_env = std::fs::read_to_string(work.join("env")).unwrap();
     assert!(proc_env.contains("VENDOR_KEY=vk"));
@@ -780,4 +799,81 @@ fn a_project_must_name_a_repo_on_a_known_source() {
         let err = Config::parse(&text).unwrap_err();
         assert!(format!("{err:#}").contains("project"), "{err:#}");
     }
+}
+
+#[tokio::test]
+async fn a_pool_takes_only_kinds_it_has_a_procedure_for_and_says_what_it_leaves_out() {
+    let dir = scratch();
+    let fake = Fake::default();
+    let sup = setup(&dir, "", "0", "5", &fake);
+    let err = sup
+        .start(1, json!({ "kinds": ["fix", "split"] }), None, None)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("no work procedure for split"),
+        "{err}"
+    );
+    assert!(fake.0.lock().unwrap().started.is_empty());
+    // A pool on fix alone leaves the triage out; a split has no procedure at all.
+    fake.0.lock().unwrap().ready = vec![
+        json!({ "item": "f1", "work": "fix", "tier": 1 }),
+        json!({ "item": "t1", "work": "triage", "tier": 1 }),
+        json!({ "item": "s1", "work": "split", "tier": 1 }),
+    ];
+    sup.start(1, json!({ "kinds": ["fix"] }), None, None)
+        .await
+        .unwrap();
+    let status = sup.status().await.unwrap();
+    assert_eq!(
+        status["queue"]["excluded"],
+        json!([
+            { "kind": "split", "ready": 1, "why": "there is no work procedure for split work" },
+            { "kind": "triage", "ready": 1, "why": "this pool's kinds leave it out" },
+        ]),
+        "{status}"
+    );
+    sup.stop(None, true).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_procedure_that_does_not_load_pauses_the_pool_before_any_worker_starts() {
+    let dir = scratch();
+    let procs = dir.join("procedures");
+    std::fs::create_dir_all(&procs).unwrap();
+    std::fs::write(procs.join("fix.md"), "").unwrap();
+    let fake = Fake::default();
+    fake.0.lock().unwrap().ready = ready(2);
+    let top = format!("procedures = \"{}\"", procs.display());
+    let sup = setup_with(&dir, &top, "", "0", "5", &fake);
+    let reply = sup.start(2, json!({}), None, None).await.unwrap();
+    assert_eq!(reply["started"], json!([]));
+    {
+        let pool = sup.0.pool.lock().await;
+        let paused = pool.paused.as_deref().unwrap();
+        assert!(
+            paused.contains("procedures did not load") && paused.contains("empty"),
+            "{paused}"
+        );
+        assert_eq!(
+            pool.quick_failures, 0,
+            "a broken file is not retried as a failed launch"
+        );
+    }
+    assert!(
+        fake.0.lock().unwrap().started.is_empty(),
+        "no worker token was asked for"
+    );
+    // Fixed, the next start launches, and the worker is told where they are.
+    std::fs::write(procs.join("fix.md"), "Our fix. Required result: a PR.").unwrap();
+    sup.start(1, json!({}), None, None).await.unwrap();
+    assert_eq!(fake.0.lock().unwrap().started.len(), 1);
+    sup.stop(None, true).await.unwrap();
+}
+
+#[test]
+fn a_procedures_directory_must_be_absolute() {
+    let text = "procedures = \"rel/dir\"\ndefault_profile = \"p\"\n[profiles.p]\nkind = \"command\"\nvendor = \"v\"\ncommand = [\"/bin/true\"]\n";
+    let err = Config::parse(text).unwrap_err();
+    assert!(format!("{err:#}").contains("absolute"), "{err:#}");
 }

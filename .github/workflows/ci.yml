@@ -228,6 +228,11 @@ jobs:
       # Raises the shared log to format 32, so it runs after every check that needs a lower one.
       - name: Hold workers bound to a project to it, across a restart and a stopped pool
         run: node dev/check-bound-workers.mjs
+      # Raises the shared log to format 33, so it runs after the bound workers check (32).
+      - name: Attach the work procedures to each claim, record them, and pause on one that does not load
+        run: |
+          cargo build --locked -p kbl-mcp -p kbl-tool -p kbl-tracker
+          node dev/check-procedures.mjs
       # On a stack of its own with 20 s tokens, then the stack is recreated as it was.
       - name: Outlive the first Felix token, holding a claim
         run: |

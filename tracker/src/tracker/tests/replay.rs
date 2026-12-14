@@ -273,6 +273,7 @@ async fn a_rebuild_ignores_a_claim_the_fold_refused() {
             deadline_ms: 0,
             direct: false,
             rulings_version: None,
+            procedure: None,
         },
     );
     fake.publish(WORK_EVENTS, stray.encode()).await.unwrap();

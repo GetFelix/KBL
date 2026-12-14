@@ -695,6 +695,9 @@ pub struct Path {
     /// accurate. None until someone marks it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_accurate: Option<bool>,
+    /// The work procedure the latest try was claimed under. Format 33.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub procedure: Option<crate::work::ProcedureRef>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -1052,6 +1055,8 @@ pub enum Reject {
     /// A record names a worker that is not a live worker of its supervisor, a
     /// worker wrote without its supervisor, or a supervisor is at its cap.
     BadWorker,
+    /// A claim's procedure has a bad name or revision.
+    BadProcedure,
     /// A flake entry that is malformed, over the list's cap, or not on the list.
     BadFlake,
     /// A `check_failed` for a check the item's last status does not show failing.
@@ -3077,10 +3082,14 @@ impl State {
                 attempt,
                 deadline_ms,
                 rulings_version,
+                procedure,
                 ..
             } => {
                 if rec.actor != Actor::Agent {
                     return Err(Reject::ActorNotAllowed);
+                }
+                if procedure.as_ref().is_some_and(|p| !p.is_valid()) {
+                    return Err(Reject::BadProcedure);
                 }
                 let it = self.item(item)?;
                 // A claim names the set it carried, so the set must be one the
@@ -3138,6 +3147,8 @@ impl State {
                 if retry {
                     if let Some(p) = it.paths.iter_mut().rev().find(|p| p.attempt == want) {
                         p.tries += 1;
+                        // Each try names its own: a retry may run a newer revision.
+                        p.procedure = procedure.clone();
                     }
                 } else {
                     it.paths.push(Path {
@@ -3161,6 +3172,7 @@ impl State {
                         findings: 0,
                         proven: Vec::new(),
                         summary_accurate: None,
+                        procedure: procedure.clone(),
                     });
                     // A new attempt answers the asks made on the last one's request.
                     it.review_ask = None;

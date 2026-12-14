@@ -97,6 +97,19 @@ hook_token_env = "CLOUD_HOOK_TOKEN"
   `supervise_start` fills the pool's `repo` from it and refuses a filter for another repo. On a log below format 32
   the pool pauses and says so rather than start a worker unbound. For two projects, run two supervisors, each with
   its own name, token, `state_dir` and config; one supervisor's pool never moves to another project.
+- Work procedures ([design](kbl-builds-kbl.md#deliver-skills-at-the-point-of-work)). Every worker gets `kbl-worker`
+  and `kbl-escalate` as its MCP server's instructions, and its first claim carries them too for a host that does
+  not read instructions. Each claim, fresh or resumed, carries the procedure for the item's kind: `kbl-triage`,
+  `kbl-augment`, `kbl-fix`, and `kbl-fix-check` for `fix_check` and `update_branch`. On a log at
+  [format 33](../upgrades.md#formats) the `claimed` record names the procedure and the revision of its text, so a
+  bad outcome can be rerun with the same instructions. A pool takes only those kinds: `supervise_start` with no
+  `kinds` takes all five, and one that names another kind is refused. `supervise_status` lists the ready work the
+  pool leaves out, by kind, with why (`excluded`).
+- `procedures = "/abs/dir"` replaces built-in procedures by file name (`kbl-worker.md`, `kbl-escalate.md`,
+  `triage.md`, `augment.md`, `fix.md`, `fix-check.md`); a file the directory lacks stays built in. It is read
+  before every launch: a file that is unreadable, not UTF-8, empty or over 64 KiB pauses the pool before any
+  worker starts, so no item spends a try, and `supervise_start` resumes it once the file is fixed. Whoever can
+  write the directory instructs the pool's agents, so keep it as private as the config.
 - `command` is an argv array, run without a shell. Its elements may hold `{model}`, `{worker}`, `{mcp_config_path}`
   and `{workdir}`; any other `{...}` is refused when the file is read, and the program (the first element) takes no
   placeholder. Every value is checked before it is filled in: the worker name by the tracker's name rules, the model

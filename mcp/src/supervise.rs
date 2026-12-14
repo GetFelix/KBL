@@ -262,6 +262,35 @@ impl<T: TrackerApi> Supervisor<T> {
         Ok(filter)
     }
 
+    /// `filter` held to the kinds there is a work procedure for: those it names,
+    /// each of which must have one, or all of them when it names none. A worker
+    /// is never handed work it has no procedure for.
+    fn held_to_kinds(mut filter: Value) -> Result<Value> {
+        let known = crate::procedures::kinds();
+        let Some(into) = filter.as_object_mut() else {
+            bail!("filter must be an object");
+        };
+        let named: Vec<String> = into
+            .get("kinds")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|k| k.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(k) = named.iter().find(|k| !known.contains(&k.as_str())) {
+            bail!(
+                "there is no work procedure for {k} work, so a pool cannot take it; a pool takes {}",
+                known.join(", ")
+            );
+        }
+        if named.is_empty() {
+            into.insert("kinds".into(), json!(known));
+        }
+        Ok(filter)
+    }
+
     /// `supervise_start`: the pool becomes `count` workers on `filter`.
     pub(crate) async fn start(
         &self,
@@ -279,7 +308,10 @@ impl<T: TrackerApi> Supervisor<T> {
         if let Some(m) = &model {
             check_model(m)?;
         }
-        let filter = Self::held_to_project(filter, self.0.config.project.as_ref())?;
+        let filter = Self::held_to_kinds(Self::held_to_project(
+            filter,
+            self.0.config.project.as_ref(),
+        )?)?;
         let mut pool = self.0.pool.lock().await;
         self.reap(&mut pool).await?;
         pool.target = count;
@@ -295,10 +327,10 @@ impl<T: TrackerApi> Supervisor<T> {
             "started": started,
             "live": live,
             "target": count,
-            "note": if started.is_empty() && live < count {
-                "Nothing was started: no ready work matches the filter, or the tracker's worker cap is reached. The top-up keeps looking."
-            } else {
-                "The top-up keeps the pool full while ready work matches the filter."
+            "note": match &pool.paused {
+                Some(why) => format!("The pool is paused: {why}."),
+                None if started.is_empty() && live < count => "Nothing was started: no ready work matches the filter, or the tracker's worker cap is reached. The top-up keeps looking.".into(),
+                None => "The top-up keeps the pool full while ready work matches the filter.".into(),
             },
         }))
     }
@@ -365,7 +397,15 @@ impl<T: TrackerApi> Supervisor<T> {
             .collect();
         let queue = if pool.armed {
             let peeked = self.peek(&pool.filter).await?;
-            shape(&peeked)
+            let mut q = shape(&peeked);
+            // What the pool's kinds leave out, so ready work that no worker
+            // takes says why rather than looking stuck.
+            let mut wide = pool.filter.clone();
+            if let Some(o) = wide.as_object_mut() {
+                o.remove("kinds");
+            }
+            q["excluded"] = excluded(&self.peek(&wide).await?, &pool.filter);
+            q
         } else {
             Value::Null
         };
@@ -688,6 +728,14 @@ impl<T: TrackerApi> Supervisor<T> {
                 "profile {profile_name} fills {{model}} and this launch has none"
             )));
         }
+        // The worker reads the same directory when it starts. A file that does
+        // not load would leave it unable to claim, so nothing starts and the
+        // pool pauses until a person fixes it; no item spends a try.
+        if let Err(e) = crate::procedures::Library::load(cfg.procedures.as_deref()) {
+            return Err(Launch::Config(format!(
+                "the work procedures did not load: {e:#}"
+            )));
+        }
         let Some(worker) = self.next_name(pool) else {
             return Err(Launch::Cap);
         };
@@ -807,6 +855,14 @@ impl<T: TrackerApi> Supervisor<T> {
         env.insert("KBL_AGENT".into(), worker.into());
         env.insert("KBL_TRACKER_TOKEN".into(), token.into());
         env.insert("KBL_WORK_FILTER".into(), filter.to_string());
+        if let Some(dir) = &self.0.config.procedures {
+            env.insert(
+                "KBL_PROCEDURES_DIR".into(),
+                dir.to_str()
+                    .context("the procedures path is not UTF-8")?
+                    .into(),
+            );
+        }
         let text = render::mcp_config(profile.mcp_config, &self.0.kbl_mcp, &env)?;
         render::write_private(&config_file, &text)?;
         running.config_file = Some(config_file.clone());
@@ -971,6 +1027,37 @@ fn shape(peeked: &Value) -> Value {
         *tiers.entry(it["tier"].to_string()).or_default() += 1;
     }
     json!({ "ready": next.len(), "ready_counted_up_to": PEEK, "by_kind": kinds, "by_tier": tiers })
+}
+
+/// Ready work a pool on `filter` does not take for want of a procedure, by
+/// kind, with why.
+fn excluded(peeked: &Value, filter: &Value) -> Value {
+    let taken: Vec<&str> = filter["kinds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let known = crate::procedures::kinds();
+    let mut by: BTreeMap<String, u64> = BTreeMap::new();
+    for it in peeked["next"].as_array().into_iter().flatten() {
+        let kind = it["work"].as_str().unwrap_or("?");
+        if !taken.contains(&kind) {
+            *by.entry(kind.to_owned()).or_default() += 1;
+        }
+    }
+    Value::Array(
+        by.into_iter()
+            .map(|(kind, n)| {
+                let why = if known.contains(&kind.as_str()) {
+                    "this pool's kinds leave it out".to_owned()
+                } else {
+                    format!("there is no work procedure for {kind} work")
+                };
+                json!({ "kind": kind, "ready": n, "why": why })
+            })
+            .collect(),
+    )
 }
 
 fn text(e: CallError) -> anyhow::Error {

@@ -1,0 +1,12 @@
+{"v":32,"at_ms":1000,"by":"gabriel","actor":"person","kind":"format_raised","to":32}
+{"at_ms":1010,"by":"ingest","actor":"tracker","kind":"imported","item":"k1","source":"github","upstream_id":"GetFelix/KBL#1","title":"a KBL bug"}
+{"at_ms":1020,"by":"gabriel","actor":"person","kind":"accepted","item":"k1"}
+{"v":33,"at_ms":1030,"by":"w1","actor":"agent","kind":"claimed","item":"k1","attempt":1,"deadline_ms":1800000000000,"procedure":{"name":"kbl-fix","revision":"0123456789abcdef"}}
+{"v":33,"at_ms":1040,"by":"gabriel","actor":"person","kind":"format_raised","to":33}
+{"v":33,"at_ms":1050,"by":"w1","actor":"agent","kind":"claimed","item":"k1","attempt":1,"deadline_ms":1800000000000,"procedure":{"name":"KBL Fix","revision":"0123456789abcdef"}}
+{"v":33,"at_ms":1060,"by":"w1","actor":"agent","kind":"claimed","item":"k1","attempt":1,"deadline_ms":1800000000000,"procedure":{"name":"kbl-fix","revision":"0123456789abcdef"}}
+{"at_ms":1070,"by":"w1","actor":"agent","kind":"released","item":"k1","attempt":1}
+{"v":33,"at_ms":1080,"by":"w2","actor":"agent","kind":"claimed","item":"k1","attempt":1,"deadline_ms":1800000000000,"procedure":{"name":"kbl-fix","revision":"fedcba9876543210"}}
+{"at_ms":1090,"by":"ingest","actor":"tracker","kind":"imported","item":"k2","source":"github","upstream_id":"GetFelix/KBL#2","title":"another KBL bug"}
+{"at_ms":1100,"by":"gabriel","actor":"person","kind":"accepted","item":"k2"}
+{"at_ms":1110,"by":"w3","actor":"agent","kind":"claimed","item":"k2","attempt":1,"deadline_ms":1800000000000}

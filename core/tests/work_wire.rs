@@ -85,6 +85,7 @@ fn every_record() -> Vec<WorkRecord> {
             deadline_ms: 1_800_000_090_000,
             direct: false,
             rulings_version: None,
+            procedure: None,
         },
         WorkRecord::Progress {
             item: item("r1"),
@@ -371,6 +372,7 @@ fn every_record() -> Vec<WorkRecord> {
             deadline_ms: 1_800_000_090_000,
             direct: false,
             rulings_version: None,
+            procedure: None,
         },
         WorkRecord::Decision {
             item: item("rv"),
@@ -444,6 +446,7 @@ fn every_record() -> Vec<WorkRecord> {
             deadline_ms: 1_800_000_090_000,
             direct: false,
             rulings_version: None,
+            procedure: None,
         },
         WorkRecord::Finding {
             item: item("v1"),
@@ -468,6 +471,7 @@ fn every_record() -> Vec<WorkRecord> {
             deadline_ms: 1_800_000_090_000,
             direct: false,
             rulings_version: None,
+            procedure: None,
         },
         WorkRecord::Finding {
             item: item("v2"),

@@ -1856,6 +1856,7 @@ async fn a_record_the_fold_refuses_is_not_appended() {
                 deadline_ms: 0,
                 direct: false,
                 rulings_version: None,
+                procedure: None,
             },
         )
         .await
@@ -2752,6 +2753,7 @@ mod fresh_log;
 mod metrics;
 mod needs;
 mod policy;
+mod procedures;
 mod races;
 mod recover;
 mod renewal;

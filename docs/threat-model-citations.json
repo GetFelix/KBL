@@ -83,6 +83,10 @@
   "if old.len() > MAX_DOC_BYTES || new.len() > MAX_DOC_BYTES {",
   "let Some(script) = script(&a, &b) else {"
  ],
+ "core/src/work.rs#ProcedureRef::is_valid": [
+  "&& self.name.len() <= MAX_PROCEDURE_NAME",
+  "&& self.revision.len() <= MAX_PROCEDURE_REVISION"
+ ],
  "core/src/work.rs#Target::is_project": [
   "PROJECT_SOURCES.contains(&self.source.as_str())",
   "&& self.repo.contains('/')"
@@ -714,6 +718,10 @@
  "mcp/src/person/status.rs#bound": [
   "last(thread, THREAD, \"thread\", &mut omitted),"
  ],
+ "mcp/src/procedures.rs#Library::load": [
+  "if meta.len() > MAX_TEXT {",
+  "if own.trim().is_empty() {"
+ ],
  "mcp/src/server.rs#item_or_held": [
   "Some(i) => Ok(i),"
  ],
@@ -723,6 +731,9 @@
  "mcp/src/supervise.rs#call_hook": [
   "let mut req = self.0.hook.post(url).json(&json!({"
  ],
+ "mcp/src/supervise.rs#held_to_kinds": [
+  "if let Some(k) = named.iter().find(|k| !known.contains(&k.as_str())) {"
+ ],
  "mcp/src/supervise.rs#held_to_project": [
   "Some(r) if !r.eq_ignore_ascii_case(&p.repo) => bail!("
  ],
@@ -730,7 +741,8 @@
   ".take(LOG_LINE_MAX)"
  ],
  "mcp/src/supervise.rs#launch": [
-  "Err(CallError::Refused(m)) if m.contains(\"needs log format\") => {"
+  "Err(CallError::Refused(m)) if m.contains(\"needs log format\") => {",
+  "if let Err(e) = crate::procedures::Library::load(cfg.procedures.as_deref()) {"
  ],
  "mcp/src/supervise.rs#note_end": [
   "if pool.quick_failures >= PAUSE_AFTER && pool.paused.is_none() {"
@@ -753,6 +765,9 @@
   ".min(ready.len())",
   ".min(LAUNCHES_PER_ROUND);",
   "Err(Launch::Cap) => break,"
+ ],
+ "mcp/src/supervise/config.rs#Config::check": [
+  "if self.procedures.as_ref().is_some_and(|d| !d.is_absolute()) {"
  ],
  "mcp/src/supervise/config.rs#Config::hold": [
   "let not: Vec<Value> = self.fit[..end].iter().map(FitRow::spec).collect();"
@@ -1438,6 +1453,10 @@
  ],
  "tracker/src/tracker/selection.rs#skips_for_needs": [
   "&& !core.state.can_take(id, &self.capabilities)"
+ ],
+ "tracker/src/tracker/selection.rs#with_procedures": [
+  "if procedures.len() > MAX_PROCEDURES {",
+  "if !p.is_valid() {"
  ],
  "tracker/src/tracker/snapshots.rs#restore": [
   "match read(&path).filter(|b| b.saved.valid(log)) {"
