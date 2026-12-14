@@ -91,6 +91,12 @@ url = "https://hooks.example/start"
 hook_token_env = "CLOUD_HOOK_TOKEN"
 ```
 
+- `project = { source = "github", repo = "GetFelix/KBL" }` binds every worker of this supervisor to one project
+  (log [format 32](../upgrades.md#formats)). The tracker holds each worker to it on every claim, whatever filter the
+  worker sends, so a worker with an empty queue stays idle instead of taking another project's work.
+  `supervise_start` fills the pool's `repo` from it and refuses a filter for another repo. On a log below format 32
+  the pool pauses and says so rather than start a worker unbound. For two projects, run two supervisors, each with
+  its own name, token, `state_dir` and config; one supervisor's pool never moves to another project.
 - `command` is an argv array, run without a shell. Its elements may hold `{model}`, `{worker}`, `{mcp_config_path}`
   and `{workdir}`; any other `{...}` is refused when the file is read, and the program (the first element) takes no
   placeholder. Every value is checked before it is filled in: the worker name by the tracker's name rules, the model

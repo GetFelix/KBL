@@ -702,3 +702,82 @@ async fn a_supervisor_name_too_long_for_worker_names_is_refused_at_start() {
     let long = AgentName::new("a".repeat(60)).unwrap();
     assert!(Supervisor::new(Fake::default(), long, config, base, Box::new(|_| None)).is_err());
 }
+
+const KBL_PROJECT: &str = "[project]\nsource = \"github\"\nrepo = \"GetFelix/KBL\"";
+
+#[tokio::test]
+async fn a_supervisor_bound_to_a_project_sends_it_and_keeps_its_pool_there() {
+    let dir = scratch();
+    let fake = Fake::default();
+    fake.0.lock().unwrap().ready = ready(1);
+    let sup = setup(&dir, KBL_PROJECT, "0", "5", &fake);
+    // A filter that names another repo is refused before anything starts.
+    let err = sup
+        .start(1, json!({ "repo": "GetFelix/felix" }), None, None)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("bound to github:GetFelix/KBL"),
+        "{err}"
+    );
+    assert!(fake.0.lock().unwrap().started.is_empty());
+    // An omitted repo means the project's, never every repo.
+    sup.start(1, json!({}), None, None).await.unwrap();
+    assert_eq!(sup.0.pool.lock().await.filter["repo"], "GetFelix/KBL");
+    let started = fake.0.lock().unwrap().started[0].clone();
+    assert_eq!(
+        started["project"],
+        json!({ "source": "github", "repo": "GetFelix/KBL" })
+    );
+    sup.stop(None, true).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unbound_supervisor_sends_no_project() {
+    let dir = scratch();
+    let fake = Fake::default();
+    fake.0.lock().unwrap().ready = ready(1);
+    let sup = setup(&dir, "", "0", "5", &fake);
+    sup.start(1, json!({}), None, None).await.unwrap();
+    assert!(fake.0.lock().unwrap().started[0]["project"].is_null());
+    assert!(sup.0.pool.lock().await.filter.get("repo").is_none());
+    sup.stop(None, true).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_log_too_old_for_the_binding_pauses_the_pool_at_once_and_starts_nothing_unbound() {
+    let dir = scratch();
+    let fake = Fake::default();
+    {
+        let mut s = fake.0.lock().unwrap();
+        s.ready = ready(3);
+        s.refuse_start = Some(
+            "format: worker_started needs log format 32, this log is at 31; a person raises it with format_raised (see docs/upgrades.md#formats)",
+        );
+    }
+    let sup = setup(&dir, KBL_PROJECT, "0", "0", &fake);
+    let reply = sup.start(3, json!({}), None, None).await.unwrap();
+    assert_eq!(reply["started"], json!([]));
+    let pool = sup.0.pool.lock().await;
+    let paused = pool.paused.as_deref().unwrap();
+    assert!(
+        paused.contains("bound to a project") && paused.contains("needs log format 32"),
+        "{paused}"
+    );
+    // One refusal is enough: it is not retried as an ordinary failure.
+    assert_eq!(pool.quick_failures, 0);
+}
+
+#[test]
+fn a_project_must_name_a_repo_on_a_known_source() {
+    for bad in [
+        "[project]\nsource = \"jira\"\nrepo = \"GetFelix/KBL\"",
+        "[project]\nsource = \"github\"\nrepo = \"KBL\"",
+    ] {
+        let text = format!(
+            "default_profile = \"p\"\n[profiles.p]\nkind = \"command\"\nvendor = \"v\"\ncommand = [\"/bin/true\"]\n{bad}"
+        );
+        let err = Config::parse(&text).unwrap_err();
+        assert!(format!("{err:#}").contains("project"), "{err:#}");
+    }
+}

@@ -36,6 +36,10 @@ pub(crate) struct Config {
     pub(crate) profiles: BTreeMap<String, Profile>,
     #[serde(default)]
     pub(crate) fit: Vec<FitRow>,
+    /// The project every worker of this supervisor is bound to, as
+    /// `{source, repo}`. The tracker holds each worker to it on every claim,
+    /// so run one supervisor, with its own identity and state_dir, per project.
+    pub(crate) project: Option<kbl_core::work::Target>,
 }
 
 fn default_top_up() -> u64 {
@@ -218,6 +222,11 @@ impl Config {
         }
         if self.profiles.is_empty() {
             bail!("name at least one profile");
+        }
+        if self.project.as_ref().is_some_and(|p| !p.is_project()) {
+            bail!(
+                "project is {{ source, repo }}: source github, gitlab or ado, and repo owner/name"
+            );
         }
         for (name, p) in &self.profiles {
             p.check(name).with_context(|| format!("profile {name}"))?;

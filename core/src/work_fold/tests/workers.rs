@@ -16,6 +16,7 @@ fn started(worker: &str, hash: &str) -> WorkRecord {
         vendor: Some("fake".into()),
         profile: Some("fake".into()),
         model: Some("small".into()),
+        project: None,
     }
 }
 
@@ -326,4 +327,78 @@ fn only_a_worker_writes_its_own_finish() {
     as_worker(&mut l, "sup-w1", "other", WorkRecord::WorkerFinished);
     assert_eq!(last_rejection(&l), Some(Reject::BadWorker));
     assert!(!fold(&l.0).workers[&key("sup-w1")].finished);
+}
+
+fn started_in(worker: &str, hash: &str, source: &str, repo: &str) -> WorkRecord {
+    match started(worker, hash) {
+        WorkRecord::WorkerStarted {
+            worker,
+            token_sha256,
+            supervisor_token_sha256,
+            vendor,
+            profile,
+            model,
+            ..
+        } => WorkRecord::WorkerStarted {
+            worker,
+            token_sha256,
+            supervisor_token_sha256,
+            vendor,
+            profile,
+            model,
+            project: Some(Target {
+                source: source.into(),
+                repo: repo.into(),
+            }),
+        },
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn a_worker_bound_to_a_project_needs_format_32_and_keeps_its_project() {
+    let mut l = raised();
+    l.agent(
+        "sup",
+        started_in("sup-w1", HASH_A, "github", "GetFelix/KBL"),
+    );
+    assert_eq!(last_rejection(&l), Some(Reject::Format));
+    let mut l = raised();
+    l.person(WorkRecord::FormatRaised {
+        to: crate::work::FORMAT_V32,
+    });
+    l.agent(
+        "sup",
+        started_in("sup-w1", HASH_A, "github", "GetFelix/KBL"),
+    );
+    l.agent("sup", started("sup-w2", HASH_B));
+    let s = fold(&l.0);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let project = s.workers[&key("sup-w1")].project.as_ref().unwrap();
+    assert_eq!(
+        (project.source.as_str(), project.repo.as_str()),
+        ("github", "GetFelix/KBL")
+    );
+    assert_eq!(s.workers[&key("sup-w2")].project, None);
+}
+
+#[test]
+fn a_project_that_names_no_repo_on_a_known_source_is_refused() {
+    for (source, repo) in [
+        ("jira", "GetFelix/KBL"),
+        ("github", "KBL"),
+        ("github", "GetFelix/K BL"),
+        ("github", "GetFelix/"),
+    ] {
+        let mut l = raised();
+        l.person(WorkRecord::FormatRaised {
+            to: crate::work::FORMAT_V32,
+        });
+        l.agent("sup", started_in("sup-w1", HASH_A, source, repo));
+        assert_eq!(
+            last_rejection(&l),
+            Some(Reject::BadWorker),
+            "{source} {repo}"
+        );
+    }
 }

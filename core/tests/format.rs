@@ -2146,3 +2146,42 @@ fn the_thirty_first_format_stamps_the_doc_records_and_derives_edges() {
     assert!(s.derived_edges.is_empty());
     assert!(s.features[&f1].docs.docs.is_empty());
 }
+
+/// A log at format 32: a worker bound to a project is refused before the raise;
+/// after it one worker is bound to `GetFelix/KBL`, one with a source that is no
+/// project is refused, and one starts unbound as before. Items land in their
+/// projects, a triage child in its root's. Its folded state is pinned in
+/// `wasm/golden/format_32.state.json`.
+const FORMAT_32_LOG: &str = include_str!("work_format_32.jsonl");
+
+#[test]
+fn the_thirty_second_format_binds_a_worker_to_a_project() {
+    use kbl_core::names::{ItemId, Key};
+    assert_eq!(kbl_core::work::FORMAT_V32, 32);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V32) };
+    let log = entries(FORMAT_32_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    assert_eq!(log[0].1.min_format(), 32);
+    assert_eq!(
+        log[4].1.min_format(),
+        21,
+        "an unbound worker needs no new format"
+    );
+    let s = fold(&log);
+    let why: Vec<_> = s.rejections.iter().map(|r| (r.offset, r.why)).collect();
+    assert_eq!(why, [(0, Reject::Format), (3, Reject::BadWorker)]);
+    let worker = |w: &str| s.workers.get(&Key::new(w).unwrap());
+    let bound = worker("sup-w1").unwrap().project.as_ref().unwrap();
+    assert_eq!(
+        (bound.source.as_str(), bound.repo.as_str()),
+        ("github", "GetFelix/KBL")
+    );
+    assert!(worker("sup-w2").is_none());
+    assert!(worker("sup-w3").unwrap().project.is_none());
+    let project = |i: &str| s.project_of(&ItemId::new(i).unwrap()).map(|p| p.key);
+    assert_eq!(project("k1").as_deref(), Some("github:getfelix/kbl"));
+    assert_eq!(project("k1-t").as_deref(), Some("github:getfelix/kbl"));
+    assert_eq!(project("f1").as_deref(), Some("github:getfelix/felix"));
+}

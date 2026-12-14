@@ -120,6 +120,9 @@ struct Running {
 enum Launch {
     /// The tracker's worker cap: no more this round.
     Cap,
+    /// Every launch would fail the same way until a person changes something:
+    /// the pool pauses at once and spends no item's tries.
+    Config(String),
     Failed(String),
 }
 
@@ -233,6 +236,32 @@ impl<T: TrackerApi> Supervisor<T> {
         pool.last_error = result.err().map(|e| format!("{e:#}"));
     }
 
+    /// `filter` for a supervisor bound to `project`: its `repo` is the project's,
+    /// and naming another is refused, so a pool cannot be pointed at a project its
+    /// workers are not bound to. The tracker holds each worker to it too.
+    fn held_to_project(
+        mut filter: Value,
+        project: Option<&kbl_core::work::Target>,
+    ) -> Result<Value> {
+        let Some(p) = project else {
+            return Ok(filter);
+        };
+        let Some(into) = filter.as_object_mut() else {
+            bail!("filter must be an object");
+        };
+        match into.get("repo").and_then(Value::as_str) {
+            Some(r) if !r.eq_ignore_ascii_case(&p.repo) => bail!(
+                "this supervisor is bound to {}:{}; start a supervisor for {r} to work there",
+                p.source,
+                p.repo
+            ),
+            _ => {
+                into.insert("repo".into(), json!(p.repo));
+            }
+        }
+        Ok(filter)
+    }
+
     /// `supervise_start`: the pool becomes `count` workers on `filter`.
     pub(crate) async fn start(
         &self,
@@ -250,6 +279,7 @@ impl<T: TrackerApi> Supervisor<T> {
         if let Some(m) = &model {
             check_model(m)?;
         }
+        let filter = Self::held_to_project(filter, self.0.config.project.as_ref())?;
         let mut pool = self.0.pool.lock().await;
         self.reap(&mut pool).await?;
         pool.target = count;
@@ -558,6 +588,11 @@ impl<T: TrackerApi> Supervisor<T> {
             match self.launch(pool, &Fields::of_peeked(item)).await {
                 Ok(name) => started.push(name),
                 Err(Launch::Cap) => break,
+                Err(Launch::Config(why)) => {
+                    pool.paused = Some(format!("{why}; supervise_start resumes"));
+                    pool.last_error = Some(why);
+                    break;
+                }
                 Err(Launch::Failed(why)) => {
                     pool.quick_failures += 1;
                     if pool.quick_failures >= PAUSE_AFTER {
@@ -661,11 +696,20 @@ impl<T: TrackerApi> Supervisor<T> {
             "vendor": profile.vendor,
             "profile": profile_name,
             "model": model,
+            "project": cfg.project,
             "exchange": profile.kind == Kind::Hook,
         });
         let reply = match self.0.api.call("/v1/work/workers", body).await {
             Ok(r) => r,
             Err(CallError::Refused(m)) if m.contains("worker_cap") => return Err(Launch::Cap),
+            // An older log cannot hold the binding. Starting the worker unbound
+            // would let it take any project's work, so nothing starts until a
+            // person raises the log's format.
+            Err(CallError::Refused(m)) if m.contains("needs log format") => {
+                return Err(Launch::Config(format!(
+                    "this supervisor is bound to a project, and {m}"
+                )));
+            }
             // A start whose answer was lost may have landed; the next round's
             // adopt stops it.
             Err(e) => return Err(Launch::Failed(text(e).to_string())),
