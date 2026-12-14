@@ -157,8 +157,6 @@ jobs:
         run: |
           cargo build --locked -p kbl-tool -p kbl-mcp -p kbl-tracker
           node dev/check-tracker-claims.mjs
-      - name: Hold workers bound to a project to it, across a restart and a stopped pool
-        run: node dev/check-bound-workers.mjs
       - name: Poll one issue again and again, and import it once
         run: |
           cargo build --locked -p kbl-ingest
@@ -227,6 +225,9 @@ jobs:
         run: |
           cargo build --locked -p kbl-tool -p kbl-tracker -p kbl-ingest
           node dev/check-spec-editor.mjs
+      # Raises the shared log to format 32, so it runs after every check that needs a lower one.
+      - name: Hold workers bound to a project to it, across a restart and a stopped pool
+        run: node dev/check-bound-workers.mjs
       # On a stack of its own with 20 s tokens, then the stack is recreated as it was.
       - name: Outlive the first Felix token, holding a claim
         run: |

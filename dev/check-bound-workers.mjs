@@ -9,6 +9,8 @@
 //      takes only Felix's item; a replacement KBL worker takes the KBL item;
 //   5. on the log, every claim by a KBL worker is a KBL item and every Felix claim a Felix item.
 //
+// It raises the shared log to format 32, so CI runs it after the checks that need a lower format.
+//
 //   cargo build -p kbl-tracker && node dev/check-bound-workers.mjs
 import { check, giveUpAfter, killAll, personRecord, raiseFormat, startTracker, TRACKER_URL, workLog } from "./lib/stack.mjs";
 
