@@ -306,8 +306,9 @@ has one entry per filter value and per saved view.
 
 ## Views
 
-- **Projects.** The sidebar's Projects group lists All projects, then each repository the log has work in with
-  its open items, then Unassigned for work with no target anywhere above it. An item's project is its nearest
+- **Projects.** The sidebar's Project row names the scope and opens to the list: All projects, then each
+  repository the log has work in with its open items, then Unassigned for work with no target anywhere above it.
+  Closed it is one row, however many projects there are. An item's project is its nearest
   target up the parent chain, the same rule the tracker uses, so a child without a repo of its own goes with its
   root. Picking a project scopes every view to it: the counts, the filters' values, the groups, the search, Home,
   Features and what a bulk action acts on. A Blocked row still names a blocker in another project, which is not

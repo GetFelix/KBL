@@ -130,8 +130,11 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
       return h('li', {}, button);
     }));
   const savedList = h('ul', { class: 'nav saved', 'aria-label': 'Saved views' });
-  // The projects the log has work in, each a link that keeps the view and changes only the scope.
-  const projectsList = h('ul', { class: 'nav projects' });
+  // The projects the log has work in, each a link that keeps the view and changes only the scope. Closed, it is
+  // one row naming the scope, so a team with many projects does not push the rest of the sidebar off the screen.
+  const projectsList = h('ul', { class: 'project-list', 'aria-label': 'Projects' });
+  const projectsSummary = h('summary', {}, 'Project: All projects');
+  const projectsBox = h('details', { class: 'projects-box' }, projectsSummary, projectsList);
   let projectsShown = '';
   // A link to a project the log does not have: said, and nothing else shown, rather than every project's work.
   const unavailable = h('p', { class: 'review-full project-unavailable', role: 'status' });
@@ -220,8 +223,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
     h('div', { class: 'brand' }, mark(), 'KBL'),
     h('ul', { class: 'nav' }, ...nav.map((n) => h('li', {}, n.a))),
     kindList,
-    h('h2', { class: 'nav-title', id: 'projects-title' }, 'Projects'),
-    projectsList,
+    projectsBox,
     h('h2', { class: 'nav-title', id: 'saved-title' }, 'Saved views'),
     savedList,
     h('div', { class: 'sidebar-foot' },
@@ -235,7 +237,6 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
     ),
   );
   savedList.setAttribute('aria-labelledby', 'saved-title');
-  projectsList.setAttribute('aria-labelledby', 'projects-title');
 
   const renderProjects = (s: ViewState, list: ProjectEntry[]) => {
     const key = JSON.stringify([list, s.project ?? null, location.search]);
@@ -251,6 +252,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
           if (m.metaKey || m.ctrlKey || m.shiftKey || m.button !== 0) return;
           e.preventDefault();
           setMenu(false);
+          projectsBox.open = false;
           on.project(project);
         },
       }, label, count);
@@ -258,6 +260,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
       return h('li', {}, a);
     };
     projectsList.replaceChildren(link(null, 'All projects', null), ...list.map((p) => link(p.key, p.label, p.open)));
+    projectsSummary.textContent = `Project: ${scopeLabel(list, s.project)}`;
   };
   savedList.removeAttribute('aria-label');
 
