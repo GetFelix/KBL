@@ -23,7 +23,7 @@ use kbl_core::names::ItemId;
 use kbl_core::overlap::{FILES_ENTRY, files_offset, overlaps};
 use kbl_core::story::{Kept, accepted, has_story, story};
 use kbl_core::work::{PrPhase, ReadError, WorkKind, WorkLogged, WorkRecord, read};
-use kbl_core::work_fold::{Stage, State};
+use kbl_core::work_fold::{Project, Stage, State};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
 
@@ -421,8 +421,7 @@ impl Folder {
         }
         let holds = self.state.holds_up();
         let rows = self.state.items.values().map(|i| {
-            let root = self.state.items.get(&i.root);
-            let target = i.target.as_ref().or(root.and_then(|r| r.target.as_ref()));
+            let target = self.state.target_of(&i.id);
             let source = target
                 .map(|t| t.source.as_str())
                 .or_else(|| imported.get(&i.root).copied());
@@ -462,6 +461,7 @@ impl Folder {
                 "proposed_tier": i.proposal.as_ref().map(|p| p.tier),
                 "source": source,
                 "repo": target.map(|t| &t.repo),
+                "project": target.map(|t| Project::of(t).key),
                 "needs": self.state.needs_you(&i.id),
                 "question": i.open_question,
                 "waiting_at": i.waiting_since.map(|w| w.at),
@@ -704,6 +704,14 @@ impl Folder {
             })
             .collect();
         serde_json::to_string(&blocked).expect("plain data serializes")
+    }
+
+    /// Each project's open items, as `[{project, open, stages}]`: `project` is
+    /// `{source, repo, key}`, or null for the items with no target (Unassigned, listed
+    /// last and only when it has open items), and `stages` is `[[stage, count]]`.
+    /// The same rule as each item row's `project` (`State::project_counts`).
+    pub fn projects_json(&self) -> String {
+        serde_json::to_string(&self.state.project_counts()).expect("plain data serializes")
     }
 
     /// Where the work comes from, for the header's sources chip, as `{sources, stalled}`.

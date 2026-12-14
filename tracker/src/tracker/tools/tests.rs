@@ -3839,5 +3839,5 @@ async fn a_deep_child_still_reaches_its_roots_issue_and_repo() {
     let s = t.0.core.lock().await;
     let got = super::nearest_target(&s.state, &item(&parent)).unwrap();
     assert_eq!(got.repo, "GetFelix/felix");
-    assert_eq!(super::ancestry(&s.state, &item(&parent)).len(), 26);
+    assert_eq!(s.state.ancestry(&item(&parent)).len(), 26);
 }

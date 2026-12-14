@@ -37,6 +37,7 @@ mod feature;
 mod flows;
 mod graph;
 mod human_wait;
+mod projects;
 mod snapshots;
 mod trust;
 mod waiting_since;
@@ -65,6 +66,7 @@ pub use feature::{
 pub use flows::{FlowOverlay, FlowStep, StepItem, StepStatus};
 pub use graph::{EdgeKind, FeatureGraph, GraphEdge, NotApplied};
 pub use human_wait::{HumanWaitStats, KindStats, QueueEntry, WaitKind};
+pub use projects::{MAX_ANCESTORS, Project, ProjectCount};
 pub use trust::{MIN_SAMPLE, TrustStats};
 pub use waiting_since::WaitingSince;
 
@@ -2126,14 +2128,11 @@ impl State {
             .collect()
     }
 
-    /// The repo an item's work lands in: its own target (a prerequisite's),
-    /// else its root's. A GitHub or GitLab target names a repo; an ADO target is an
+    /// The repo an item's work lands in: the nearest target in its ancestry
+    /// ([`State::target_of`]). A GitHub or GitLab target names a repo; an ADO target is an
     /// `org/project` that drives rules and spend but is not shown as a repo.
     pub fn repo_of(&self, id: &ItemId) -> Option<&Target> {
-        let it = self.items.get(id)?;
-        it.target
-            .as_ref()
-            .or_else(|| self.items.get(&it.root)?.target.as_ref())
+        self.target_of(id)
             .filter(|t| matches!(t.source.as_str(), "github" | "gitlab"))
     }
 
