@@ -1,0 +1,1 @@
+The dashboard has a Projects group in the sidebar. Picking a project scopes every view to that repository's work, Home and Features included, and keeps the scope in the address (`project=`) through refresh, Back and copied links. A link to a project the log has no work in says Project unavailable instead of showing every project.

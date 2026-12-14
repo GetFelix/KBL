@@ -7,6 +7,7 @@ import { myQueue, scopeCounts } from '../list.ts';
 import { mainLine, sourceLines, sourcesChip } from '../fold.ts';
 import { baselines, bindingStage } from '../metrics.ts';
 import { reviewFull, toAddress, type View, type ViewState } from '../state.ts';
+import { projectKnown, projectList, scopeLabel, type ProjectEntry } from '../projects.ts';
 import { boardView } from './board-view.ts';
 import { h, kbd } from './dom.ts';
 import { filterBar, type FilterHandlers } from './filter-bar.ts';
@@ -22,6 +23,8 @@ export interface ShellHandlers extends ListHandlers, FilterHandlers, WriteHandle
   query(text: string): void;
   /** Shows one kind of Needs-you item, or every kind with null. */
   kind(kind: InboxKind | null): void;
+  /** Shows one project's work, or every project's with null. */
+  project(project: string | null): void;
   /** Opens a saved view by its query string. */
   openView(search: string): void;
   editView(name: string): void;
@@ -127,6 +130,12 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
       return h('li', {}, button);
     }));
   const savedList = h('ul', { class: 'nav saved', 'aria-label': 'Saved views' });
+  // The projects the log has work in, each a link that keeps the view and changes only the scope.
+  const projectsList = h('ul', { class: 'nav projects' });
+  let projectsShown = '';
+  // A link to a project the log does not have: said, and nothing else shown, rather than every project's work.
+  const unavailable = h('p', { class: 'review-full project-unavailable', role: 'status' });
+  unavailable.hidden = true;
   // Who the writes are made as, and the way to stop: one button, so the focus stays on it either way.
   const who = h('p', { class: 'account-who muted small' });
   let signedIn = false;
@@ -195,6 +204,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
       heading,
       h('label', { class: 'search' }, search, kbd(displayChord(chordFor('search'), mac))),
       red,
+      unavailable,
       sourcesBox,
       full,
       status.el,
@@ -210,6 +220,8 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
     h('div', { class: 'brand' }, mark(), 'KBL'),
     h('ul', { class: 'nav' }, ...nav.map((n) => h('li', {}, n.a))),
     kindList,
+    h('h2', { class: 'nav-title', id: 'projects-title' }, 'Projects'),
+    projectsList,
     h('h2', { class: 'nav-title', id: 'saved-title' }, 'Saved views'),
     savedList,
     h('div', { class: 'sidebar-foot' },
@@ -223,6 +235,30 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
     ),
   );
   savedList.setAttribute('aria-labelledby', 'saved-title');
+  projectsList.setAttribute('aria-labelledby', 'projects-title');
+
+  const renderProjects = (s: ViewState, list: ProjectEntry[]) => {
+    const key = JSON.stringify([list, s.project ?? null, location.search]);
+    if (key === projectsShown) return;
+    projectsShown = key;
+    const link = (project: string | null, label: string, open: number | null) => {
+      const count = h('span', { class: 'count muted' }, open ? String(open) : '');
+      const a = h('a', {
+        'data-project': project ?? '',
+        href: toAddress(location.search, { ...s, project }) || '?',
+        onclick: (e) => {
+          const m = e as MouseEvent;
+          if (m.metaKey || m.ctrlKey || m.shiftKey || m.button !== 0) return;
+          e.preventDefault();
+          setMenu(false);
+          on.project(project);
+        },
+      }, label, count);
+      if ((s.project ?? null) === project) a.setAttribute('aria-current', 'true');
+      return h('li', {}, a);
+    };
+    projectsList.replaceChildren(link(null, 'All projects', null), ...list.map((p) => link(p.key, p.label, p.open)));
+  };
   savedList.removeAttribute('aria-label');
 
   const renderSaved = (saved: SavedView[]) => {
@@ -277,6 +313,17 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
       // Until there is work to show, or once the page has stopped, the list says why on Home too.
       const homeNow = s.view === 'home' && s.items.length > 0 && s.connection.kind !== 'stopped';
       renderSaved(s.saved);
+      const all = s.everything?.items ?? s.items;
+      const projects = projectList(all);
+      renderProjects(s, projects);
+      const known = projectKnown(all, s.project, s.synced);
+      unavailable.hidden = known;
+      if (!known) {
+        const text = `Project unavailable: ${s.project} has no work in this team's log.`;
+        if (unavailable.firstChild?.textContent !== text) {
+          unavailable.replaceChildren(h('span', {}, text), ' ', h('button', { type: 'button', class: 'button small', onclick: () => on.project(null) }, 'Show all projects'));
+        }
+      }
       signedIn = s.tracker.kind === 'signed-in';
       const whoText = s.tracker.kind === 'signed-in' ? `Signed in as ${s.tracker.person}${s.tracker.email ? ` (${s.tracker.email})` : ''}` : s.tracker.kind === 'checking' ? 'Checking the token…' : 'Viewing (read-only)';
       if (who.textContent !== whoText) who.textContent = whoText;
@@ -292,7 +339,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
           const sub = h('span', { class: 'sub-count', title: `${children} sub-task${children === 1 ? '' : 's'}, nested under their parents` }, `+${children}`);
           n.count.append(' ', sub);
         }
-        n.a.setAttribute('href', toAddress(location.search, { ...plain(n.view), open: null, feature: null }) || '?');
+        n.a.setAttribute('href', toAddress(location.search, { ...plain(n.view), open: null, feature: null, project: s.project }) || '?');
         if (!named && sameView(s, plain(n.view))) n.a.setAttribute('aria-current', 'page');
         else n.a.removeAttribute('aria-current');
       }
@@ -307,11 +354,13 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
           button.setAttribute('aria-pressed', String((k === 'all' ? null : k) === s.kind));
         }
       }
-      const title = s.view === 'features' && s.feature ? (s.featurePage?.title ?? s.feature) : (named?.name ?? VIEWS.find(([v]) => v === s.view)?.[1] ?? 'Home');
+      const viewTitle = s.view === 'features' && s.feature ? (s.featurePage?.title ?? s.feature) : (named?.name ?? VIEWS.find(([v]) => v === s.view)?.[1] ?? 'Home');
+      // The scope leads the heading, so whoever reads the page knows whose work it is.
+      const title = s.project ? `${scopeLabel(projects, s.project)} / ${viewTitle}` : viewTitle;
       if (heading.textContent !== title) heading.textContent = title;
       for (const a of Array.from(savedList.querySelectorAll<HTMLAnchorElement>('a[data-search]'))) {
         const v = decodeView(a.dataset.search ?? '');
-        a.setAttribute('href', toAddress(location.search, { ...v, open: null, feature: null }) || '?');
+        a.setAttribute('href', toAddress(location.search, { ...v, open: null, feature: null, project: s.project }) || '?');
         if (a.textContent === named?.name) a.setAttribute('aria-current', 'page');
         else a.removeAttribute('aria-current');
       }

@@ -618,6 +618,7 @@ const ui = shell(
     acceptNow: (ids, tier) => write(ids, { kind: 'accept', tier }),
     advice: (item, proposal, depends_on, split) => write([item], { kind: 'advice', depends_on, split, proposal }),
     kind: (kind) => store.dispatch({ type: 'kind', kind }),
+    project: (project) => store.dispatch({ type: 'project', project }),
     flag: flagItems,
     block: blockItem,
     liftBlock: (item) => write([item], { kind: 'lift_block' }),
@@ -797,17 +798,26 @@ const writeAddress = () => {
   const next = toAddress(location.search, s);
   const shape = pageShape(s);
   // Switching a feature's tab or the graph's form is a step Back undoes; filters and the selection are not.
-  const step = shape !== '' && lastShape !== '' && shape !== lastShape && shape.split('|')[0] === lastShape.split('|')[0];
+  // So is switching the project, so Back shows the project that was shown before.
+  const tab = shape !== '' && lastShape !== '' && shape !== lastShape && shape.split('|')[0] === lastShape.split('|')[0];
+  const step = tab || (s.project ?? null) !== lastProject;
+  lastProject = s.project ?? null;
   if (next !== location.search) history[step ? 'pushState' : 'replaceState'](null, '', `${location.pathname}${next}${location.hash}`);
   lastShape = shape;
 };
 /** Which feature, tab and form the page shows, or empty when no feature is open. */
 const pageShape = (s: ViewState): string => (s.view === 'features' && s.feature ? `${s.feature}|${s.graph.tab}|${s.graph.mode}` : '');
 let lastShape = pageShape(initial);
+let lastProject: string | null = initial.project ?? null;
 // Back and Forward between a feature's tabs restore the tab and the graph's form, filters and selection.
 addEventListener('popstate', () => {
   const a = fromAddress(location.search);
   const s = store.get();
+  // Back and Forward between projects show the project the address names.
+  if ((a.project ?? null) !== (s.project ?? null)) {
+    lastProject = a.project ?? null;
+    store.dispatch({ type: 'project', project: a.project ?? null });
+  }
   if (!a.feature || a.feature !== s.feature) return;
   const graph = a.graph ?? NO_GRAPH;
   lastShape = `${a.feature}|${graph.tab}|${graph.mode}`;

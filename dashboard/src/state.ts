@@ -16,6 +16,7 @@ import type { FeaturePage, FeatureRow } from './features.ts';
 import { decodeGraph, encodeGraph, NO_GRAPH, type FeatureGraph, type GraphView } from './feature-graph.ts';
 import type { Stories } from './story.ts';
 import { putWrite, type Write, type Writes } from './writes.ts';
+import { featureProject, projectFromAddress, projectToAddress, scopeBlocked, scopeFeatures, scopeItems } from './projects.ts';
 
 /** The viewer's sign-in to the tracker, which every write needs. The token itself is held in main.ts only. */
 export type TrackerState =
@@ -87,6 +88,13 @@ export interface ViewState {
   sources?: Sources;
   /** What happened on the open item and its children, from the same fold as `items`. */
   activity?: Activities;
+  /**
+   * The project whose work the page shows (`github:getfelix/kbl`, or `unassigned`); absent or null is every project.
+   * Part of the address, and never of a saved view, so opening one cannot widen or move the scope.
+   */
+  project?: string | null;
+  /** Every item and Blocked row before the scope, so a switch scopes again without waiting for the log. */
+  everything?: { items: ItemRow[]; blocked: BlockedRow[]; features?: FeatureRow[] };
   view: View;
   query: string;
   selected: string | null;
@@ -178,7 +186,9 @@ export type Action =
   | { type: 'expand'; id: string }
   | { type: 'saved'; saved: SavedView[] }
   /** Opens a saved view: its scope, layout, search and filters replace the current ones. */
-  | { type: 'openView'; search: string };
+  | { type: 'openView'; search: string }
+  /** Shows one project's work, or every project's with null. */
+  | { type: 'project'; project: string | null };
 
 /** The state with its selection moved off any row the groups hide. */
 const settled = (s: ViewState): ViewState => ({ ...s, selected: settleSelection(s) });
@@ -192,11 +202,13 @@ export function reduce(s: ViewState, a: Action): ViewState {
       return { ...s, connection: a.connection, synced: s.synced || a.connection.kind === 'live' };
     case 'items':
       // `open` stays even when the log has no such item: the panel says so rather than the link silently doing nothing.
-      // A mark on an item the log no longer has would act on nothing.
+      // A mark on an item the log no longer has, or that is outside the project, would act on nothing.
+      const scoped = scopeItems(a.items, s.project);
       const next: ViewState = {
         ...s,
-        items: a.items,
-        blocked: a.blocked,
+        everything: { ...s.everything, items: a.items, blocked: a.blocked },
+        items: scoped,
+        blocked: scopeBlocked(a.blocked, scoped),
         overlaps: a.overlaps,
         stories: a.stories ?? s.stories,
         handoffs: a.handoffs ?? s.handoffs,
@@ -211,7 +223,7 @@ export function reduce(s: ViewState, a: Action): ViewState {
         activity: a.activity ?? s.activity,
         head: a.head ?? s.head,
         waiting: a.waiting ?? s.waiting,
-        marked: s.marked.filter((id) => a.items.some((i) => i.id === id)),
+        marked: s.marked.filter((id) => scoped.some((i) => i.id === id)),
       };
       // A link straight to a nested child seeds the selection before the items arrive.
       const seeded = next.selected && next.selected === next.open ? { ...next, selected: selectionFor(next, next.selected) } : next;
@@ -220,7 +232,13 @@ export function reduce(s: ViewState, a: Action): ViewState {
     case 'activity':
       return { ...s, activity: a.activity };
     case 'features':
-      return { ...s, featureCount: a.count, features: a.features ?? s.features, featurePage: a.page === undefined ? s.featurePage : a.page, featureGraph: a.graph === undefined ? s.featureGraph : a.graph };
+    {
+      // Scoped like the items. Under a project the count is the scoped list's, and unknown until the list is read.
+      const allFeatures = a.features ?? s.everything?.features;
+      const features = allFeatures && scopeFeatures(allFeatures, s.project);
+      const featureCount = s.project ? features?.length : a.count;
+      return { ...s, featureCount, features: features ?? s.features, everything: { ...(s.everything ?? { items: s.items, blocked: s.blocked }), features: allFeatures }, featurePage: a.page === undefined ? s.featurePage : a.page, featureGraph: a.graph === undefined ? s.featureGraph : a.graph };
+    }
     case 'graph':
       return { ...s, graph: { ...s.graph, ...a.graph } };
     case 'feature':
@@ -284,6 +302,21 @@ export function reduce(s: ViewState, a: Action): ViewState {
       return { ...s, saved: a.saved };
     case 'openView':
       return settled({ ...s, group: undefined, ...decodeView(a.search), kind: null, feature: null });
+    case 'project': {
+      if ((a.project ?? null) === (s.project ?? null)) return s;
+      // Marks and the open item belong to the project that was shown: a bulk action or a panel
+      // must never act on another project's work. Filters, search and the view stay.
+      const all = s.everything ?? { items: s.items, blocked: s.blocked };
+      const items = scopeItems(all.items, a.project);
+      const features = all.features && scopeFeatures(all.features, a.project);
+      const featureCount = features ? features.length : a.project ? undefined : s.featureCount;
+      // A feature page from the project that was shown goes back to the list. Its unsaved editor text stays: the
+      // draft is kept under the feature's own document key, so it is there when the feature opens again.
+      const page = all.features?.find((f) => f.id === s.feature);
+      const away = !!a.project && !!page && featureProject(page) !== a.project;
+      const feature = away ? { feature: null, featurePage: undefined, featureGraph: undefined, graph: NO_GRAPH } : {};
+      return settled({ ...s, project: a.project, everything: all, items, blocked: scopeBlocked(all.blocked, items), features: features ?? s.features, featureCount, marked: [], open: null, selected: null, activity: undefined, ...feature });
+    }
   }
 }
 
@@ -306,7 +339,7 @@ export function createStore(initial: ViewState): Store {
   };
 }
 
-export type AddressState = Pick<ViewState, 'view' | 'query' | 'open' | 'feature' | 'layout' | 'filters' | 'group'> & Partial<Pick<ViewState, 'graph'>>;
+export type AddressState = Pick<ViewState, 'view' | 'query' | 'open' | 'feature' | 'layout' | 'filters' | 'group'> & Partial<Pick<ViewState, 'graph' | 'project'>>;
 
 /**
  * Reads the view (`view`, `layout`, `q`, filters) and `item` from a query string. A link to an item from before Home
@@ -318,7 +351,8 @@ export function fromAddress(search: string): AddressState {
   const spec = decodeView(search);
   // A feature link opens the Features view whatever else the address says; the page never lists items.
   const feature = q.get('feature');
-  return { ...spec, view: feature ? 'features' : open && !q.get('view') ? 'all' : spec.view, open, feature: feature || null, ...(feature ? { graph: decodeGraph(search) } : {}) };
+  const project = projectFromAddress(search);
+  return { ...spec, view: feature ? 'features' : open && !q.get('view') ? 'all' : spec.view, open, feature: feature || null, ...(feature ? { graph: decodeGraph(search) } : {}), ...(project ? { project } : {}) };
 }
 
 /** Writes the view into a query string, keeping every other parameter as it was. */
@@ -330,7 +364,8 @@ export function toAddress(search: string, s: AddressState): string {
   else q.delete('feature');
   // A bare address with an item opens All work (see `fromAddress`), so Home names itself here.
   if (s.open && s.view === 'home' && !q.has('view')) q.set('view', 'home');
-  const out = encodeGraph(q.toString(), s.graph ?? NO_GRAPH, s.view === 'features' ? s.feature : null);
+  // The scope is kept on every view, Home included, so a refresh or a copied link shows the same project.
+  const out = encodeGraph(projectToAddress(q.toString(), s.project), s.graph ?? NO_GRAPH, s.view === 'features' ? s.feature : null);
   return out ? `?${out}` : '';
 }
 
