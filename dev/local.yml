@@ -1,0 +1,56 @@
+# The durable local installation (dev/local.sh), laid over compose.yml. The
+# quick start keeps the control plane in memory and dev/up.sh deletes its
+# volumes; here the control plane keeps its metadata in a one-member Raft group
+# on a named volume, and nothing removes a volume but `dev/local.sh reset`.
+# dev/local.sh copies this file and compose.yml into the installation's own
+# directory, so a change to the checkout does not reach a running installation.
+
+services:
+  idp:
+    restart: unless-stopped
+
+  controlplane:
+    environment:
+      FELIX_CONTROLPLANE_STORAGE_BACKEND: raft
+      FELIX_RAFT_NODE_ID: "1"
+      FELIX_RAFT_PEERS: 1=controlplane:8444
+      FELIX_RAFT_BIND_ADDR: 0.0.0.0:8444
+      FELIX_RAFT_DATA_DIR: /var/lib/felix/raft
+      FELIX_RAFT_CLUSTER_ID: kbl-local
+      FELIX_RAFT_PEER_TOKEN: ${KBL_RAFT_PEER_TOKEN:?dev/local.sh init writes it to .env}
+      # Read only when the data directory is empty; a restart rejoins.
+      FELIX_RAFT_INITIAL_CLUSTER_STATE: new
+      FELIX_BOOTSTRAP_TOKEN: ${KBL_BOOTSTRAP_TOKEN:?dev/local.sh init writes it to .env}
+    volumes:
+      - controlplane-data:/var/lib/felix
+    restart: unless-stopped
+
+  seed:
+    environment:
+      KBL_FELIX_BOOTSTRAP_TOKEN: ${KBL_BOOTSTRAP_TOKEN}
+
+  broker:
+    restart: unless-stopped
+
+  gateway:
+    restart: unless-stopped
+
+  tracker:
+    environment:
+      # The replayed position dev/local.sh reports after a start.
+      KBL_TRACKER_METRICS_LISTEN: 0.0.0.0:9790
+      KBL_TRACKER_METRICS_ALLOW_REMOTE: "true"
+    ports:
+      - "127.0.0.1:9790:9790"
+    restart: unless-stopped
+
+  # ingest keeps on-failure:3: with no config it exits 0, and must stay stopped.
+
+  dashboard:
+    restart: unless-stopped
+
+  dashboard-gateway:
+    restart: unless-stopped
+
+volumes:
+  controlplane-data:
