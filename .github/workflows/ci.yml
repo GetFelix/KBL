@@ -157,6 +157,8 @@ jobs:
         run: |
           cargo build --locked -p kbl-tool -p kbl-mcp -p kbl-tracker
           node dev/check-tracker-claims.mjs
+      - name: Hold workers bound to a project to it, across a restart and a stopped pool
+        run: node dev/check-bound-workers.mjs
       - name: Poll one issue again and again, and import it once
         run: |
           cargo build --locked -p kbl-ingest
