@@ -2384,7 +2384,7 @@ take without them:
 |---|---|
 | `kinds` | Work of these kinds: `triage`, `augment`, `fix`, `split`, `question`, `test`, `resume` or `review` (a review also needs `review_tiers`) |
 | `tiers` | Work in these priority tiers, 0 the highest |
-| `repo` | Work that lands in this repo, as `owner/name`, in any letter case |
+| `repo` | Work that lands in this repo, as `owner/name`, in any letter case. An item lands where the nearest of it and its ancestors with a target says, so a triage or augment child lands in its root's repo and a prerequisite moved to another repo lands there; the dashboard's projects use the same rule |
 | `exclude_roots` | Work outside these roots, at most 64 |
 | `milestone` | Work whose root has this upstream milestone, in any letter case |
 | `labels` | Work whose root has at least one of these upstream labels, in any letter case, at most 32 |

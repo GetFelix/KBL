@@ -27,9 +27,6 @@ use crate::felix::Broker;
 
 /// Longest title, command, file name or reason an agent may write.
 const MAX_FIELD: usize = 4096;
-/// Ancestors a context read walks. A parent is set at creation and never
-/// changes, so there is no cycle; `max_depth` is a `u8`, so 256 reaches the root.
-const MAX_ANCESTORS: usize = 256;
 const MAX_OPTIONS: usize = 16;
 const MAX_EVIDENCE: usize = 32;
 /// Dependencies and split titles one triage answer may carry.
@@ -488,7 +485,7 @@ impl<B: Broker> Tracker<B> {
             };
             // Ingest writes the issue and intake entries on the root, so a
             // triage or augment child reads its ancestors' entries too.
-            let chain = ancestry(&core.state, item);
+            let chain = core.state.ancestry(item);
             let mut context: Vec<(ItemId, Key, u64)> = Vec::new();
             // Root first, so the issue text comes before the item's own notes.
             for id in chain.iter().rev() {
@@ -1746,22 +1743,8 @@ fn upstream_facts(labels: Option<&Vec<String>>, milestone: Option<&str>) -> Resu
     Ok(())
 }
 
-/// `item` and its ancestors, item first.
-fn ancestry(state: &State, item: &ItemId) -> Vec<ItemId> {
-    let mut chain = Vec::new();
-    let mut at = Some(item);
-    while let Some(i) = at.filter(|_| chain.len() < MAX_ANCESTORS) {
-        let Some(it) = state.items.get(i) else { break };
-        chain.push(i.clone());
-        at = it.parent.as_ref();
-    }
-    chain
-}
-
-/// The target of the nearest ancestor (or the item) that has one. Ingest sets
-/// it on the root only.
+/// The target of the nearest ancestor (or the item) that has one: the core's rule,
+/// which the work filter and the dashboard read too.
 pub(super) fn nearest_target(state: &State, item: &ItemId) -> Option<Target> {
-    ancestry(state, item)
-        .iter()
-        .find_map(|id| state.items[id].target.clone())
+    state.target_of(item).cloned()
 }

@@ -4051,3 +4051,109 @@ fn a_former_holders_write_does_not_touch_the_new_holders_hold() {
     let after = fold(&l.0).items[&id("r1")].hold.clone().unwrap();
     assert_eq!(before, after);
 }
+
+fn imported_from(item: &str, source: &str, upstream: &str) -> WorkRecord {
+    WorkRecord::Imported {
+        item: id(item),
+        source: source.into(),
+        upstream_id: upstream.into(),
+        title: format!("bug {item}"),
+        labels: vec![],
+        milestone: None,
+    }
+}
+
+fn project_key(s: &State, item: &str) -> Option<String> {
+    s.project_of(&id(item)).map(|p| p.key)
+}
+
+#[test]
+fn a_child_with_no_repo_of_its_own_is_in_its_roots_project() {
+    let mut l = Log::default();
+    l.tracker(imported_from("r1", "github", "GetFelix/KBL#1"));
+    l.tracker(proposed("t1", Some("r1"), "triage", WorkKind::Triage));
+    l.tracker(proposed("t2", Some("t1"), "augment", WorkKind::Augment));
+    let s = fold(&l.0);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    for item in ["r1", "t1", "t2"] {
+        assert_eq!(
+            project_key(&s, item).as_deref(),
+            Some("github:getfelix/kbl"),
+            "{item}"
+        );
+    }
+    assert_eq!(s.ancestry(&id("t2")), vec![id("t2"), id("t1"), id("r1")]);
+    assert_eq!(
+        s.repo_of(&id("t2")).map(|t| t.repo.as_str()),
+        Some("GetFelix/KBL")
+    );
+}
+
+#[test]
+fn two_names_that_differ_only_in_case_are_one_project() {
+    let mut l = Log::default();
+    l.tracker(imported_from("a", "github", "GetFelix/KBL#1"));
+    l.tracker(imported_from("b", "github", "getfelix/kbl#2"));
+    l.tracker(imported_from("c", "gitlab", "GetFelix/KBL#3"));
+    let s = fold(&l.0);
+    let counts = s.project_counts();
+    let keys: Vec<_> = counts
+        .iter()
+        .map(|c| c.project.as_ref().map(|p| p.key.as_str()))
+        .collect();
+    // The same name on another source is another project.
+    assert_eq!(
+        keys,
+        vec![Some("github:getfelix/kbl"), Some("gitlab:getfelix/kbl")]
+    );
+    assert_eq!(counts[0].open, 2);
+    assert_eq!(counts[0].project.as_ref().unwrap().repo, "GetFelix/KBL");
+}
+
+#[test]
+fn a_prerequisite_in_another_repo_is_in_that_repos_project() {
+    let mut l = Log::default();
+    l.tracker(imported_in_felix("r1"));
+    l.person(accept("r1"));
+    l.agent("w1", claimed("r1", 1));
+    l.agent("w1", needs("g1", true, DoneWhen::Merged));
+    let s = fold(&l.0);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    assert_eq!(
+        project_key(&s, "r1").as_deref(),
+        Some("github:getfelix/felix")
+    );
+    assert_eq!(
+        project_key(&s, "g1").as_deref(),
+        Some("github:getfelix/felix-gateway")
+    );
+}
+
+#[test]
+fn an_item_with_no_target_is_unassigned_and_listed_last() {
+    let mut l = Log::default();
+    l.tracker(imported("x"));
+    l.tracker(imported_from("a", "github", "GetFelix/KBL#1"));
+    l.tracker(imported_from("ado", "ado", "org/project#4410"));
+    l.person(merged("a"));
+    let s = fold(&l.0);
+    assert_eq!(project_key(&s, "x"), None);
+    let counts = s.project_counts();
+    let summary: Vec<_> = counts
+        .iter()
+        .map(|c| (c.project.as_ref().map(|p| p.key.as_str()), c.open))
+        .collect();
+    // An ADO org/project is a project, though not a repo; a project with all its work
+    // done still lists, with no open items.
+    assert_eq!(
+        summary,
+        vec![
+            (Some("ado:org/project"), 1),
+            (Some("github:getfelix/kbl"), 0),
+            (None, 1)
+        ]
+    );
+    assert_eq!(s.repo_of(&id("ado")), None);
+    let stages: u64 = counts[0].stages.iter().map(|(_, n)| n).sum();
+    assert_eq!(stages, 1);
+}

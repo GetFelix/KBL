@@ -903,6 +903,7 @@ async function main(url: string, room: string, token: () => string | null, sso: 
     stateJson: () => fold.state_json(),
     itemsJson: () => fold.items_json(),
     blockedJson: () => fold.blocked_json(),
+    projectsJson: () => fold.projects_json(),
     overlapsJson: () => fold.overlaps_json(),
     storiesJson: () => fold.stories_json(),
     activityJson: (item) => fold.activity_json(item),

@@ -12,6 +12,8 @@ export interface Fold {
   stateJson(): string;
   itemsJson(): string;
   blockedJson(): string;
+  /** Each project's open items by stage, from the rule each item row's `project` comes from. */
+  projectsJson(): string;
   overlapsJson(): string;
   /** What happened on one item, oldest first: the events its timeline and history are built from. */
   activityJson(item: string): string;
@@ -68,6 +70,9 @@ export interface ItemRow {
   source?: string | null;
   /** The repository the work lands in, such as `GetFelix/KBL`. */
   repo?: string | null;
+  /** The project the item's work belongs to, as `source:repo` in lower case, such as
+   * `github:getfelix/kbl`; null when nothing in its ancestry names a target (Unassigned). */
+  project?: string | null;
   /** Why the item waits on a person (`question`, `check_failed`, ...), or null. */
   needs?: string | null;
   /** The offset of its open question, with the options and default that question offers. */
@@ -206,6 +211,24 @@ export interface BlockedRow {
 /** The open items a link holds back, each with what holds it and where that lives. */
 export function blocked(fold: Fold): BlockedRow[] {
   return JSON.parse(fold.blockedJson()) as BlockedRow[];
+}
+
+/** A project: a source and its repository (or an ADO `org/project`), and the key it compares by. */
+export interface Project extends Repo {
+  key: string;
+}
+
+export interface ProjectCount {
+  /** Null for the open items with no target, which only the global view lists, as Unassigned. */
+  project: Project | null;
+  open: number;
+  /** Open items per stage, as `[stage, count]`. */
+  stages: [string, number][];
+}
+
+/** Each project with its open items, in key order, Unassigned last when it has any. */
+export function projects(fold: Fold): ProjectCount[] {
+  return JSON.parse(fold.projectsJson()) as ProjectCount[];
 }
 
 /** One blocker as the row it holds shows it. `where` and `release` are empty when there is nothing to say. */

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { properties } from '../src/card.ts';
-import { blocked, mainLine, mains, reviewLoad, sourceLines, sources, sourcesChip, waitsOn, type Fold, type ItemRow } from '../src/fold.ts';
+import { blocked, mainLine, mains, projects, reviewLoad, sourceLines, sources, sourcesChip, waitsOn, type Fold, type ItemRow } from '../src/fold.ts';
 import { MAX_FILES, MAX_NOTES, overlapNotes } from '../src/overlap.ts';
 import { activities, timeline } from '../src/activity.ts';
 import { attemptFlags, citedText, decisionCount, flagsFor, stories } from '../src/story.ts';
@@ -272,4 +272,27 @@ test('a conflicting request and a semantic conflict show on their cards', () => 
   assert.equal(fix.semantic_conflict, true);
   assert.ok(properties(fix).includes('Semantic conflict'));
   assert.equal(root.check_tries?.[0].semantic_conflict, true);
+});
+
+test('each item row names its project, and the project counts agree with the rows', () => {
+  const fold = new Folder();
+  fold.apply(0, rec(imp('k1', 'github', 'GetFelix/KBL#1')));
+  fold.apply(1, rec(imp('k2', 'github', 'getfelix/kbl#2')));
+  fold.apply(2, rec(imp('f1', 'github', 'GetFelix/felix#3')));
+  fold.apply(3, rec(imp('j1', 'jira', 'FEL-9')));
+  fold.apply(4, rec({ kind: 'proposed', item: 't1', parent: 'k1', key: 't', work: 'triage', title: 'triage k1' }));
+  const rows = JSON.parse(fold.items_json()) as ItemRow[];
+  const byId = Object.fromEntries(rows.map((i) => [i.id, i]));
+  assert.equal(byId.k2.project, 'github:getfelix/kbl');
+  assert.equal(byId.t1.project, 'github:getfelix/kbl', 'a child without a repo is in its root project');
+  assert.equal(byId.j1.project, null, 'an item with no target is unassigned');
+  const counts = projects({ projectsJson: () => fold.projects_json() } as Fold);
+  assert.deepEqual(
+    counts.map((c) => [c.project?.key ?? null, c.open]),
+    [['github:getfelix/felix', 1], ['github:getfelix/kbl', 3], [null, 1]],
+  );
+  for (const c of counts) {
+    const mine = rows.filter((r) => (r.project ?? null) === (c.project?.key ?? null) && r.stage !== 'done');
+    assert.equal(c.open, mine.length, `${c.project?.key ?? 'unassigned'} counts what its rows show`);
+  }
 });
