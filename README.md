@@ -165,6 +165,31 @@ Signing in keeps no token in the page's storage: the tracker sets an HttpOnly co
    To keep a person out of the routine decisions, give the tracker a triage policy (`KBL_TRIAGE_POLICY_FILE`): rules over what triage recorded, such as "tier 2 or 3, not replication, storage or safety review". The tracker accepts a finished triage that matches a rule, naming the rule on the record, and everything else stays in Needs you. A person can take any such acceptance back from the dashboard. See [accepting routine triage by policy](docs/work-tracker.md#accepting-routine-triage-by-policy).
 5. **Stop it** with `dev/down.sh`, which also deletes its data.
 
+### Keeping KBL between starts
+
+The quick start forgets everything when it stops. For everyday use, `dev/local.sh` makes a named installation that
+keeps its work log, control plane and tokens across stops, restarts of the machine and changes to the checkout:
+
+```bash
+dev/local.sh init                 # once: pinned to this checkout's release images
+dev/local.sh init --build         # or: the tracker and dashboard built from this checkout now
+dev/local.sh stop                 # keeps everything
+dev/local.sh start                # the same team and log, and how far the tracker replayed it
+dev/local.sh status
+dev/local.sh reset --name default # deletes it, after you type its name
+```
+
+`--name N` picks another installation (default `default`). Its files live in `~/.local/share/kbl/N` (or
+`$KBL_LOCAL_HOME/N`): a copy of the stack's compose files and scripts, so editing or switching branches in the checkout
+does not change a running installation, and `stack/state` with its tokens (`tracker-tokens.json`), the tracker's
+sign-in key and, with `KBL_INGEST_REPOS` set at `init`, the GitHub token. The control plane keeps its metadata in a
+one-member Raft group on the volume `kbl-N_controlplane-data` and the broker its log on `kbl-N_felix-data`; only
+`reset` removes them. An installation uses the quick start's ports, so stop one before starting the other.
+
+`node dev/check-restart.mjs --name N` is the restart drill: on an installation of its own (it needs a log with no other
+ready work) it leaves a question, a held item and a proposal, restarts the stack, and checks that each comes back
+once. Upgrades and backups of an installation are not built yet ([KBL builds KBL](docs/design/kbl-builds-kbl.md#10-implementation-steps), step 12).
+
 ### Troubleshooting
 
 - **See what is running.** `dev/ps.sh` lists the containers and their state; `dev/logs.sh [service]` prints their logs
