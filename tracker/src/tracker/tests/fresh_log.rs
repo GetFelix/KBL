@@ -27,6 +27,7 @@ async fn a_new_log_starts_at_the_current_format() {
         &agent("sup"),
         &kbl_core::org::TokenHash::of("tok-sup"),
         crate::tracker::NewWorker {
+            project: None,
             worker: agent("sup-w1"),
             vendor: None,
             profile: None,
@@ -61,6 +62,7 @@ async fn a_format_refusal_says_what_is_needed_and_how() {
             &agent("sup"),
             &kbl_core::org::TokenHash::of("tok-sup"),
             crate::tracker::NewWorker {
+                project: None,
                 worker: agent("sup-w1"),
                 vendor: None,
                 profile: None,

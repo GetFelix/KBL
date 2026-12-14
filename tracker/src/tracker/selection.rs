@@ -7,8 +7,8 @@
 //! that was claimed stays in its lane and is acked as stale when polled.
 //! See docs/work-tracker.md.
 
-use kbl_core::work::{Assignee, WorkKind};
-use kbl_core::work_fold::{Item, Stage};
+use kbl_core::work::{Assignee, Target, WorkKind};
+use kbl_core::work_fold::{Item, Project, Stage};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -34,6 +34,47 @@ pub(crate) struct Filter {
     /// A supervised worker's fit row, so the worker is handed only what its
     /// row picked it for.
     pub(crate) fit: Option<FitHold>,
+    /// The project a bound worker may take work in, set by the tracker from the
+    /// worker's `worker_started` and never from the call ([`bind_to`]).
+    pub(crate) project: Option<Target>,
+}
+
+/// `filter` held to the project a worker was bound to when it started. An omitted
+/// `repo` means the project's, never every repo; a `repo` that names another
+/// project is refused, so a bound worker cannot widen or move its own scope.
+pub(crate) fn bind_to(filter: &Filter, project: Option<&Target>) -> Result<Filter, Error> {
+    let Some(p) = project else {
+        return Ok(filter.clone());
+    };
+    if let Some(want) = &filter.repo
+        && !want.eq_ignore_ascii_case(&p.repo)
+    {
+        return Err(Error::Refused {
+            why: format!(
+                "outside_project: this worker takes work in {}:{} only",
+                p.source, p.repo
+            ),
+        });
+    }
+    let mut bound = filter.clone();
+    bound.project = Some(p.clone());
+    Ok(bound)
+}
+
+impl<B: Broker> Tracker<B> {
+    /// The project `agent` was bound to at start, if it is a bound worker.
+    pub(super) async fn project_of_worker(&self, agent: &AgentName) -> Option<Target> {
+        let core = self.0.core.lock().await;
+        core.state
+            .workers
+            .get(&agent_key(agent))
+            .and_then(|w| w.project.clone())
+    }
+
+    /// `filter` held to `agent`'s project ([`bind_to`]).
+    pub(super) async fn bind(&self, agent: &AgentName, filter: &Filter) -> Result<Filter, Error> {
+        bind_to(filter, self.project_of_worker(agent).await.as_ref())
+    }
 }
 
 /// A fit row's match on an item: every field listed must match, a list
@@ -199,6 +240,7 @@ impl Filter {
             && self.exclude_roots.is_empty()
             && self.facets.is_empty()
             && self.fit.is_none()
+            && self.project.is_none()
     }
 
     /// Holds the caller to a fit row, as a supervised worker is.
@@ -242,6 +284,7 @@ impl Filter {
             facets: Facets::default(),
             capabilities: Vec::new(),
             fit: None,
+            project: None,
         })
     }
 
@@ -264,6 +307,11 @@ impl Filter {
                 core.state
                     .repo_of(&it.id)
                     .is_some_and(|t| t.repo.eq_ignore_ascii_case(want))
+            })
+            && self.project.as_ref().is_none_or(|p| {
+                core.state
+                    .project_of(&it.id)
+                    .is_some_and(|q| q == Project::of(p))
             })
     }
 }
@@ -409,6 +457,7 @@ impl<B: Broker> Tracker<B> {
     ) -> Result<Value, Error> {
         let lanes = self.review_lanes(reviews)?;
         self.begin().await?;
+        let filter = &self.bind(agent, filter).await?;
         self.sync_ready().await;
         let core = self.0.core.lock().await;
         if core.revoked.contains(agent) {

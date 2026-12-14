@@ -1010,6 +1010,10 @@ impl<B: Broker> Tracker<B> {
         filter: &Filter,
     ) -> Result<Value, Error> {
         let lanes = self.review_lanes(reviews)?;
+        self.begin().await?;
+        // A bound worker's project holds on every path below: a resumed or
+        // recovered hold was claimed under it, and assigned and fresh claims take it.
+        let filter = &self.bind(agent, filter).await?;
         // A filter is served by claiming from the state, which only a log at
         // format 15 can carry across a restart. Polling the lane and passing
         // over non-matching items would spend ready records, so it is refused.

@@ -1197,6 +1197,9 @@ struct WorkerStartBody {
     profile: Option<String>,
     #[serde(default)]
     model: Option<String>,
+    /// The project the worker may take work in, and only there.
+    #[serde(default)]
+    project: Option<Target>,
     /// Answer a one-time code instead of the token, for a hook to pass on.
     #[serde(default)]
     exchange: bool,
@@ -1248,6 +1251,7 @@ async fn worker_start<B: Broker>(
         vendor: b.vendor,
         profile: b.profile,
         model: b.model,
+        project: b.project,
     };
     let token = call.token.clone();
     let started = call

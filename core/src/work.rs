@@ -317,8 +317,17 @@ pub const MAX_ITEM_CODE: usize = 50;
 /// Most code links one feature's items have.
 pub const MAX_FEATURE_ITEM_CODE: usize = 1000;
 
+/// The format that binds a supervised worker to a project: `project` on
+/// `worker_started` (docs/design/kbl-builds-kbl.md, step 5).
+pub const FORMAT_V32: u32 = 32;
+
+/// Sources a worker can be bound to a project on.
+pub const PROJECT_SOURCES: [&str; 3] = ["github", "gitlab", "ado"];
+/// Longest repo a worker's project names, in bytes.
+pub const MAX_PROJECT_REPO: usize = 256;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V31;
+pub const FORMAT: u32 = FORMAT_V32;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -1056,6 +1065,23 @@ pub struct Target {
     pub repo: String,
 }
 
+impl Target {
+    /// Whether a worker can be bound to this as its project: a known source and
+    /// an `owner/name` (or ADO `org/project`) with no space or control character.
+    pub fn is_project(&self) -> bool {
+        PROJECT_SOURCES.contains(&self.source.as_str())
+            && !self.repo.is_empty()
+            && self.repo.len() <= MAX_PROJECT_REPO
+            && self.repo.contains('/')
+            && !self.repo.starts_with('/')
+            && !self.repo.ends_with('/')
+            && !self
+                .repo
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+    }
+}
+
 /// What a dependent waits for before an edge stops holding it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1716,6 +1742,10 @@ pub enum WorkRecord {
         profile: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        /// The project the worker may take work in, and only there; none for a
+        /// worker that may take any. Format 32.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<Target>,
     },
     /// The worker's token stops working and its name is never reused. Format 21.
     WorkerStopped { worker: Key },
@@ -2529,6 +2559,9 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::WorkerStarted {
+                project: Some(_), ..
+            } => FORMAT_V32,
             WorkRecord::DocLinked { .. }
             | WorkRecord::DocUnlinked { .. }
             | WorkRecord::DocRelAdded { .. }

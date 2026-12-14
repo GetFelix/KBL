@@ -1144,6 +1144,9 @@ pub struct Worker {
     /// such as a hosted one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alive_ms: Option<u64>,
+    /// The project it may take work in, from its `worker_started` (format 32).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Target>,
 }
 
 /// One entry on the flake list, with how often ingest re-ran a check for it.
@@ -4424,9 +4427,13 @@ impl State {
                 vendor,
                 profile,
                 model,
+                project,
             } => {
                 if rec.actor != Actor::Agent || rec.sup.is_some() {
                     return Err(Reject::ActorNotAllowed);
+                }
+                if project.as_ref().is_some_and(|p| !p.is_project()) {
+                    return Err(Reject::BadWorker);
                 }
                 // `<supervisor>-<suffix>`, split at the first `-`: no other
                 // supervisor's worker and no agent can ever have this name.
@@ -4464,6 +4471,7 @@ impl State {
                         stopped_ms: None,
                         finished: false,
                         alive_ms: None,
+                        project: project.clone(),
                     },
                 );
             }

@@ -2,7 +2,7 @@
 //! its own token, acting with the supervisor's grants and under its caps.
 
 use kbl_core::org::TokenHash;
-use kbl_core::work::{MAX_WORKERS_PER_SUPERVISOR, SUPERVISOR_GONE};
+use kbl_core::work::{MAX_WORKERS_PER_SUPERVISOR, SUPERVISOR_GONE, Target};
 use kbl_core::work_fold::{State, Worker};
 
 use super::*;
@@ -32,6 +32,8 @@ pub(crate) struct NewWorker {
     pub(crate) vendor: Option<String>,
     pub(crate) profile: Option<String>,
     pub(crate) model: Option<String>,
+    /// The project the worker may take work in, and only there (format 32).
+    pub(crate) project: Option<Target>,
 }
 
 /// Control characters, and the format characters that hide or reorder text.
@@ -74,6 +76,12 @@ impl<B: Broker> Tracker<B> {
         label("vendor", &new.vendor)?;
         label("profile", &new.profile)?;
         label("model", &new.model)?;
+        if new.project.as_ref().is_some_and(|p| !p.is_project()) {
+            return Err(Error::Invalid(
+                "a worker's project is {source, repo}: source github, gitlab or ado, and repo owner/name"
+                    .into(),
+            ));
+        }
         self.begin().await?;
         let token = worker_token()?;
         let by = Key::new(supervisor.as_str()).expect("an agent name is a key");
@@ -104,6 +112,7 @@ impl<B: Broker> Tracker<B> {
             vendor: new.vendor,
             profile: new.profile,
             model: new.model,
+            project: new.project,
         };
         let offset = self.append(&mut core, Actor::Agent, by, record).await?;
         Ok(json!({ "kind": "worker_started", "offset": offset, "worker": worker, "token": token }))

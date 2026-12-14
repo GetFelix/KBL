@@ -651,6 +651,16 @@ impl<B: Broker> Tracker<B> {
                 field(name, v)?;
             }
         }
+        if let (Some(pr), Some(p)) = (&pr, self.project_of_worker(agent).await)
+            && !pr_in(pr, &p)
+        {
+            return Err(Error::Refused {
+                why: format!(
+                    "pr_outside_project: this worker's pull requests go to {}; name one as owner/name#number",
+                    p.repo
+                ),
+            });
+        }
         self.held_write(agent, item, "progress", |attempt| WorkRecord::Progress {
             item: item.clone(),
             attempt,
@@ -1747,4 +1757,24 @@ fn upstream_facts(labels: Option<&Vec<String>>, milestone: Option<&str>) -> Resu
 /// which the work filter and the dashboard read too.
 pub(super) fn nearest_target(state: &State, item: &ItemId) -> Option<Target> {
     state.target_of(item).cloned()
+}
+
+/// Whether `pr` names a pull or merge request in `project`'s repo: `owner/name#7`,
+/// or a GitHub `.../owner/name/pull/7` or GitLab `.../owner/name/-/merge_requests/7` address.
+pub(super) fn pr_in(pr: &str, project: &Target) -> bool {
+    let repo = if let Some((repo, n)) = pr.rsplit_once('#') {
+        (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(repo)
+    } else {
+        let path = pr
+            .strip_prefix("https://")
+            .and_then(|rest| rest.split_once('/'))
+            .map(|(_, path)| path.trim_end_matches('/'));
+        path.and_then(|p| {
+            let (repo, n) = p
+                .rsplit_once("/-/merge_requests/")
+                .or_else(|| p.rsplit_once("/pull/"))?;
+            (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(repo)
+        })
+    };
+    repo.is_some_and(|r| r.eq_ignore_ascii_case(&project.repo))
 }

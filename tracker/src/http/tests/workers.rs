@@ -96,6 +96,7 @@ async fn a_worker_name_belongs_to_its_supervisor_and_to_no_other_agent() {
 
 fn worker(name: &str) -> crate::tracker::NewWorker {
     crate::tracker::NewWorker {
+        project: None,
         worker: AgentName::agent_or_worker(name).unwrap(),
         vendor: None,
         profile: None,
