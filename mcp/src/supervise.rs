@@ -35,6 +35,11 @@ const PAUSE_AFTER: u32 = 3;
 /// How often the supervisor records that its workers' processes are running.
 /// The dashboard calls a worker silent after several of these are missed.
 const HEARTBEAT: Duration = Duration::from_secs(60);
+/// How often the supervisor tells the tracker it is online and asks for a
+/// request a person made on the dashboard.
+const POOL_POLL: Duration = Duration::from_secs(5);
+/// Longest reason the supervisor gives for refusing a request, in bytes.
+const MAX_REQUEST_REASON: usize = 500;
 /// How many ready items one look at the queue reads.
 const PEEK: u64 = 50;
 /// How long a hook may take to answer.
@@ -89,6 +94,9 @@ struct Pool {
     /// Every worker name this supervisor has had, so none is asked for twice.
     used: BTreeSet<String>,
     last_error: Option<String>,
+    /// The last dashboard request this pool applied, and its answer: one whose
+    /// answer was lost is answered again, not applied twice.
+    answered: Option<(String, Value)>,
 }
 
 struct Running {
@@ -196,6 +204,96 @@ impl<T: TrackerApi> Supervisor<T> {
                 me.beat().await;
             }
         });
+    }
+
+    /// Polls every `POOL_POLL` for a request a person made on the dashboard.
+    pub(crate) fn spawn_requests(&self) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(POOL_POLL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                me.poll_requests().await;
+            }
+        });
+    }
+
+    /// One poll: tell the tracker this supervisor is online, with its project
+    /// and pool, and apply the request it hands back. The request carries only
+    /// a count, applied with this pool's own `start` (on the pool's filter,
+    /// profile and model, or the project's when it has none) or `stop`, so a
+    /// request never retargets the pool or runs anything else. A tracker too
+    /// old for this answers with an error, which is left alone.
+    pub(crate) async fn poll_requests(&self) {
+        let (live_now, target, paused) = {
+            let pool = self.0.pool.lock().await;
+            (live(&pool), pool.target, pool.paused.clone())
+        };
+        let body = json!({
+            "project": self.0.config.project,
+            "live": live_now,
+            "target": target,
+            "paused": paused,
+        });
+        let Ok(answer) = self.0.api.call("/v1/work/pools/poll", body).await else {
+            return;
+        };
+        let Some(request) = answer["request"]["request"].as_str().map(str::to_owned) else {
+            return;
+        };
+        let count = answer["request"]["count"].as_u64().unwrap_or(0);
+        let again = {
+            let pool = self.0.pool.lock().await;
+            pool.answered
+                .as_ref()
+                .filter(|(r, _)| *r == request)
+                .map(|(_, ack)| ack.clone())
+        };
+        let ack = match again {
+            Some(ack) => ack,
+            None => {
+                let result = if count == 0 {
+                    self.stop(None, true).await
+                } else {
+                    let (filter, profile, model) = {
+                        let pool = self.0.pool.lock().await;
+                        if pool.armed {
+                            (
+                                pool.filter.clone(),
+                                pool.profile.clone(),
+                                pool.model.clone(),
+                            )
+                        } else {
+                            (json!({}), None, None)
+                        }
+                    };
+                    let count = usize::try_from(count).unwrap_or(usize::MAX);
+                    self.start(count, filter, profile, model).await
+                };
+                let mut pool = self.0.pool.lock().await;
+                let reason = result.as_ref().err().map(|e| {
+                    let mut text = format!("{e:#}");
+                    if text.len() > MAX_REQUEST_REASON {
+                        let mut cut = MAX_REQUEST_REASON;
+                        while !text.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        text.truncate(cut);
+                    }
+                    text
+                });
+                let ack = json!({
+                    "request": request,
+                    "applied": result.is_ok(),
+                    "reason": reason,
+                    "live": live(&pool),
+                });
+                pool.answered = Some((request.clone(), ack.clone()));
+                ack
+            }
+        };
+        let _ = self.0.api.call("/v1/work/pools/ack", ack).await;
     }
 
     /// One heartbeat: a `worker_alive` for the workers whose process is

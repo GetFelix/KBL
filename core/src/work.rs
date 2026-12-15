@@ -335,8 +335,16 @@ pub const MAX_PROCEDURE_NAME: usize = 64;
 /// Longest procedure revision a claim records, in bytes.
 pub const MAX_PROCEDURE_REVISION: usize = 64;
 
+/// The format that lets a person start and stop a project's agents from the
+/// dashboard: `pool_requested` and its `pool_acknowledged`
+/// (docs/design/kbl-builds-kbl.md, step 10).
+pub const FORMAT_V34: u32 = 34;
+
+/// Longest reason a supervisor gives for refusing a pool request, in bytes.
+pub const MAX_POOL_REASON: usize = 500;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V33;
+pub const FORMAT: u32 = FORMAT_V34;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -1810,6 +1818,25 @@ pub enum WorkRecord {
     /// has no process the supervisor watches, or its supervisor is down.
     /// Format 26.
     WorkerAlive { workers: Vec<Key> },
+    /// A person asks `supervisor`, the one serving `project`, for `count`
+    /// workers; 0 stops its pool. `request` names the ask once: a replay is
+    /// refused and starts nothing. Format 34.
+    PoolRequested {
+        request: Key,
+        supervisor: Key,
+        project: Target,
+        count: u32,
+    },
+    /// The named supervisor's answer to its latest request, once: applied, with
+    /// how many workers it had live then, or refused with why. Format 34.
+    PoolAcknowledged {
+        request: Key,
+        applied: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default)]
+        live: u32,
+    },
     /// A person adds or replaces an entry on the team's flake list: a failed
     /// check named `check`, whose job log contains `pattern` when one is
     /// given, is a known flake tracked by `issue`. Format 22.
@@ -2329,6 +2356,8 @@ impl WorkRecord {
             WorkRecord::WorkerStopped { .. } => "worker_stopped",
             WorkRecord::WorkerFinished => "worker_finished",
             WorkRecord::WorkerAlive { .. } => "worker_alive",
+            WorkRecord::PoolRequested { .. } => "pool_requested",
+            WorkRecord::PoolAcknowledged { .. } => "pool_acknowledged",
             WorkRecord::FeatureCreated { .. } => "feature_created",
             WorkRecord::FeatureOwnerSet { .. } => "feature_owner_set",
             WorkRecord::SpecLinked { .. } => "spec_linked",
@@ -2496,6 +2525,8 @@ impl WorkRecord {
             | WorkRecord::WorkerStopped { .. }
             | WorkRecord::WorkerFinished
             | WorkRecord::WorkerAlive { .. }
+            | WorkRecord::PoolRequested { .. }
+            | WorkRecord::PoolAcknowledged { .. }
             | WorkRecord::FlakeSet { .. }
             | WorkRecord::FlakeCleared { .. }
             | WorkRecord::MainStatus { .. }
@@ -2611,6 +2642,7 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::PoolRequested { .. } | WorkRecord::PoolAcknowledged { .. } => FORMAT_V34,
             WorkRecord::Claimed {
                 procedure: Some(_), ..
             } => FORMAT_V33,

@@ -195,6 +195,7 @@ async fn serve() -> Result<()> {
             )?;
             sup.spawn_top_up();
             sup.spawn_heartbeat();
+            sup.spawn_requests();
             Some(sup)
         }
         _ => None,

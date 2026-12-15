@@ -175,6 +175,24 @@ without reporting shows Working or Idle until someone stops it; a command worker
 supervisor, and one whose supervisor went quiet shows `no heartbeat` ([heartbeat](#heartbeat)). A signed-in person can stop one worker or every live worker
 of a supervisor; each stop is the same `POST /v1/work/workers/stop` a supervisor calls.
 
+### Start from the dashboard
+
+The Workers dialog starts with **Start agents**: the supervisors serving the shown project, each with its state and a
+count. A supervisor is listed once it polls the tracker, which `kbl-mcp` does every 5 seconds
+(`POST /v1/work/pools/poll`), sending its `[project]` binding and its pool. **Start** records a `pool_requested`
+naming the supervisor and the count; the supervisor's next poll hands it back, and it applies it with its own
+`supervise_start` on its pool's filter, profile and model, or on the project's repo when no pool runs. A count of 0 is
+`supervise_stop` for every worker. The supervisor answers once with `pool_acknowledged`, applied with its live count
+or refused with why, and keeps the answer, so one lost on the way is sent again and nothing starts twice. A request
+names only a supervisor and a count: no command, profile or path leaves the browser, and a supervisor never takes a
+request for a project other than its own.
+
+The dialog shows **Requested**, then **Acknowledged**, then the counts: `Waiting for work (0/2 live)` when a target of
+two has no ready work its project matches, since the pool starts a worker only for matching work, and
+`Running (2/2 live, 1 busy)` once it does. A supervisor that has not polled for a minute is **Supervisor offline**,
+with any request that waits for it. One supervisor and state directory per project keeps each project's pool its
+own; a request to one never touches another's.
+
 ![The Workers dialog: two supervisors, a stop-all confirm, working, finished and stopped workers](../screenshots/dashboard-workers.png)
 
 - A fake profile (`dev/fake-worker.mjs`, a scripted MCP client) runs the tests and CI without any vendor.

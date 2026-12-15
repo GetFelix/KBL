@@ -182,7 +182,7 @@ export function diagnose(x: Inputs): Diagnosis[] {
   const vouched = running.filter((w) => w.alive_ms !== null && x.now - w.alive_ms <= SUPERVISOR_SILENT_MS);
   if (ready.length && !held.length) {
     if (e?.paused) push('start', 'fail', `Claims are paused: ${e.paused}. Take them again when the upgrade is done.`);
-    else if (!running.length) push('start', 'fail', 'No worker is running. Start a pool, or check the supervisor; its cap and launch failures are not in the log, so `kbl-mcp supervise status` says which.');
+    else if (!running.length) push('start', 'fail', 'No worker is running. Start agents for the project, or check its supervisor; its cap and launch failures are not in the log, so `kbl-mcp supervise status` says which.');
     else if (!vouched.length) {
       const last = Math.max(...running.map((w) => w.alive_ms ?? w.started_ms));
       push('start', 'fail', `The supervisor is offline: it last vouched for a worker ${Math.round((x.now - last) / 60_000)} min ago.`);
