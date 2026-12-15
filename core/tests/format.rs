@@ -2223,3 +2223,51 @@ fn the_thirty_third_format_records_the_procedure_a_claim_was_made_under() {
             .is_none()
     );
 }
+
+/// The thirty-fourth format lets a person start and stop a project's agents from
+/// the dashboard. A request before the raise is refused; a replayed request id
+/// starts nothing; only a person asks, and only the named supervisor answers, once.
+/// Its folded state is pinned in `wasm/golden/format_34.state.json`.
+const FORMAT_34_LOG: &str = include_str!("work_format_34.jsonl");
+
+#[test]
+fn the_thirty_fourth_format_records_pool_requests_and_their_answers() {
+    use kbl_core::names::Key;
+    assert_eq!(kbl_core::work::FORMAT_V34, 34);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V34) };
+    let log = entries(FORMAT_34_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    let why: Vec<_> = s.rejections.iter().map(|r| (r.offset, r.why)).collect();
+    assert_eq!(
+        why,
+        [
+            (1, Reject::Format),
+            (4, Reject::Duplicate),
+            (5, Reject::ActorNotAllowed),
+            (6, Reject::BadPool),
+            (8, Reject::BadPool),
+            (10, Reject::BadPool),
+        ]
+    );
+    let kbl = &s.pools[&Key::new("kblsup").unwrap()];
+    assert_eq!(
+        (kbl.request.as_str(), kbl.count, kbl.by.as_str()),
+        ("r-1", 2, "gabriel")
+    );
+    let ack = kbl.ack.as_ref().unwrap();
+    assert_eq!((ack.applied, ack.live, ack.at_ms), (true, 2, 1070));
+    let felix = &s.pools[&Key::new("felixsup").unwrap()];
+    assert_eq!(
+        (felix.request.as_str(), felix.count),
+        ("r-3", 0),
+        "0 stops the pool"
+    );
+    assert_eq!(
+        felix.ack.as_ref().unwrap().reason.as_deref(),
+        Some("this supervisor has no pool to stop")
+    );
+    assert_eq!(s.pool_request_ids.len(), 2, "a refused request keeps no id");
+}

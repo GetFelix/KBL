@@ -1,0 +1,12 @@
+{"v":33,"at_ms":1000,"by":"gabriel","actor":"person","kind":"format_raised","to":33}
+{"v":34,"at_ms":1010,"by":"gabriel","actor":"person","kind":"pool_requested","request":"r-1","supervisor":"kblsup","project":{"source":"github","repo":"GetFelix/KBL"},"count":2}
+{"v":34,"at_ms":1020,"by":"gabriel","actor":"person","kind":"format_raised","to":34}
+{"v":34,"at_ms":1030,"by":"gabriel","actor":"person","kind":"pool_requested","request":"r-1","supervisor":"kblsup","project":{"source":"github","repo":"GetFelix/KBL"},"count":2}
+{"v":34,"at_ms":1040,"by":"ana","actor":"person","kind":"pool_requested","request":"r-1","supervisor":"kblsup","project":{"source":"github","repo":"GetFelix/KBL"},"count":2}
+{"v":34,"at_ms":1050,"by":"kblsup","actor":"agent","kind":"pool_requested","request":"r-2","supervisor":"kblsup","project":{"source":"github","repo":"GetFelix/KBL"},"count":5}
+{"v":34,"at_ms":1060,"by":"felixsup","actor":"agent","kind":"pool_acknowledged","request":"r-1","applied":true,"live":2}
+{"v":34,"at_ms":1070,"by":"kblsup","actor":"agent","kind":"pool_acknowledged","request":"r-1","applied":true,"live":2}
+{"v":34,"at_ms":1080,"by":"kblsup","actor":"agent","kind":"pool_acknowledged","request":"r-1","applied":true,"live":2}
+{"v":34,"at_ms":1090,"by":"gabriel","actor":"person","kind":"pool_requested","request":"r-3","supervisor":"felixsup","project":{"source":"github","repo":"GetFelix/felix"},"count":0}
+{"v":34,"at_ms":1100,"by":"gabriel","actor":"person","kind":"pool_requested","request":"r-4","supervisor":"felixsup","project":{"source":"github","repo":"GetFelix/felix"},"count":99}
+{"v":34,"at_ms":1110,"by":"felixsup","actor":"agent","kind":"pool_acknowledged","request":"r-3","applied":false,"reason":"this supervisor has no pool to stop"}

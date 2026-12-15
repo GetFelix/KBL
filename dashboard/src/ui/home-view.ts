@@ -611,7 +611,11 @@ export function homeView(on: HomeHandlers, announce: (text: string) => void = ()
           h('span', { class: 'moving-name' }, MOVING_NAMES[r.row]),
           h('span', { class: 'moving-text small' }, r.state === 'skipped' ? 'Not looked at until the problem above is fixed.' : r.text),
           r.counts.length ? h('span', { class: 'moving-counts small' }, ...r.counts.map((c) =>
-            go(viewHref(c.search), () => on.openView(c.search), { class: 'home-link', 'data-focus': `moving:${r.row}:${c.label}` }, `${c.n} ${c.label}`))) : null))),
+            go(viewHref(c.search), () => on.openView(c.search), { class: 'home-link', 'data-focus': `moving:${r.row}:${c.label}` }, `${c.n} ${c.label}`))) : null,
+          // Where no worker runs, the way to start one, on this page: the Workers dialog's Start agents.
+          r.row === 'start' && (r.state === 'fail' || r.state === 'unknown')
+            ? h('button', { type: 'button', class: 'home-more', 'data-focus': 'moving:start-agents', onclick: () => on.workers() }, 'Start agents →')
+            : null))),
     ] as (HTMLElement | null)[]).filter((n): n is HTMLElement => n !== null));
     if (focused) byFocus(moving, focused)?.focus({ preventScroll: true });
   };

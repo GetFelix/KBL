@@ -5,6 +5,7 @@ import { since } from '../activity.ts';
 import type { ItemRow } from '../fold.ts';
 import type { ViewState } from '../state.ts';
 import { beat } from '../card.ts';
+import { newRequestId, poolStatus, poolsFor, REFUSED_TEXT, requestCount, type PoolRow } from '../pools.ts';
 import { groups, launchText, liveCount, liveNames, STATE_TEXT, summary, type Group, type WorkerLine, type WorkerRow } from '../workers.ts';
 import { modal } from './dialog.ts';
 import { h } from './dom.ts';
@@ -19,7 +20,14 @@ export interface WorkersHandlers {
   stop(workers: string[]): Promise<string | null>;
   signIn(): void;
   now(): number;
+  /** Each supervisor's pool, or why the tracker would not say. */
+  pools(): Promise<PoolRow[] | string>;
+  /** Records a request for `count` workers from `supervisor`; null once recorded, else why not, with the tracker's code. */
+  requestPool(request: string, supervisor: string, count: number): Promise<{ why: string; reason: string } | null>;
 }
+
+/** How often the open dialog reads the pools again, so Requested turns into Acknowledged and the counts. */
+const POOLS_EVERY_MS = 3_000;
 
 function holdCell(w: WorkerLine, s: ViewState, now: number, open: (id: string) => void, close: () => void): Node {
   if (!w.hold) return h('span', { class: 'muted' }, 'Nothing held');
@@ -60,6 +68,100 @@ export function workersView(on: WorkersHandlers) {
   let last: { rows: readonly WorkerRow[]; items: readonly ItemRow[]; s: ViewState } | null = null;
   const close = h('button', { type: 'button', class: 'button ghost', onclick: () => m.close() }, 'Close');
   const status = h('p', { class: 'muted small', role: 'status' });
+  // Pools as the tracker last listed them, or why not; what the person typed per supervisor.
+  let pools: PoolRow[] | string | null = null;
+  const counts = new Map<string, string>();
+  let poolMessage = '';
+  let asking = false;
+  let timer: ReturnType<typeof setInterval> | null = null;
+
+  const loadPools = async () => {
+    if (!on.canStop()) {
+      pools = null;
+      return;
+    }
+    pools = await on.pools();
+    draw();
+  };
+  const watchPools = () => {
+    if (timer !== null) return;
+    timer = setInterval(() => {
+      if (!m.isOpen()) {
+        if (timer !== null) clearInterval(timer);
+        timer = null;
+        return;
+      }
+      void loadPools();
+    }, POOLS_EVERY_MS);
+  };
+
+  const ask = async (r: PoolRow, count: number) => {
+    if (asking) return;
+    asking = true;
+    poolMessage = count === 0 ? `Asking ${r.supervisor} to stop its pool...` : `Asking ${r.supervisor} for ${count}...`;
+    draw(true);
+    const refused = await on.requestPool(newRequestId(on.now()), r.supervisor, count);
+    asking = false;
+    poolMessage = refused ? (REFUSED_TEXT[refused.why] ?? refused.reason) : count === 0 ? `Asked ${r.supervisor} to stop.` : `Asked ${r.supervisor} for ${count}.`;
+    await loadPools();
+    draw(true);
+  };
+
+  const poolLine = (r: PoolRow, now: number) => {
+    const st = poolStatus(r, now);
+    const id = `pool-count-${r.supervisor}`;
+    const typed = counts.get(r.supervisor) ?? String(r.target || 2);
+    const count = requestCount(typed);
+    const input = h('input', {
+      id,
+      type: 'number',
+      min: '1',
+      max: '64',
+      value: typed,
+      class: 'pool-count',
+      'data-pool-count': r.supervisor,
+      oninput: (e) => counts.set(r.supervisor, (e.target as HTMLInputElement).value),
+    });
+    const live = r.live > 0 || (r.target ?? 0) > 0;
+    return h('li', { class: 'pool-line', 'data-pool': r.supervisor, 'data-pool-state': st.tone },
+      h('div', {},
+        h('strong', {}, r.supervisor),
+        h('span', { class: 'muted small' }, r.repo ? ` serves ${r.repo}` : ' has no project'),
+        h('div', {}, h('span', { class: `pool-state ${st.tone}`, 'data-pool-label': '' }, st.label), h('span', { class: 'muted small' }, ` ${st.detail}`)),
+      ),
+      r.project && on.canStop()
+        ? h('div', { class: 'pool-actions' },
+          h('label', { for: id, class: 'small' }, 'Workers '),
+          input,
+          h('button', { type: 'button', class: 'button', 'data-pool-start': r.supervisor, disabled: asking || count === null || count === 0, onclick: () => {
+            const n = requestCount(counts.get(r.supervisor) ?? typed);
+            if (n) void ask(r, n);
+          } }, 'Start'),
+          live ? h('button', { type: 'button', class: 'button ghost', 'data-pool-stop': r.supervisor, disabled: asking, onclick: () => void ask(r, 0) }, 'Stop pool') : null,
+        )
+        : null,
+    );
+  };
+
+  // What the section shows, so a poll that only moves a supervisor's last check-in redraws nothing.
+  const shownPools = (now: number) => (typeof pools === 'object' && pools !== null ? pools.map((r) => [r.supervisor, r.repo, poolStatus(r, now), r.target, r.live]) : pools);
+
+  const poolSection = (s: ViewState, now: number): Node => {
+    const head = h('h3', {}, 'Start agents');
+    if (!on.canStop()) return h('section', { class: 'pools' }, head, h('p', { class: 'muted small' }, 'Sign in to the tracker to start a project\'s agents.'));
+    if (pools === null) return h('section', { class: 'pools' }, head, h('p', { class: 'muted small', role: 'status' }, 'Reading the supervisors...'));
+    if (typeof pools === 'string') return h('section', { class: 'pools' }, head, h('p', { class: 'muted small' }, `The supervisors are not known: ${pools}`));
+    const mine = poolsFor(pools, s.project);
+    const none = s.project
+      ? 'No supervisor serves this project. Run kbl-mcp with a supervise config whose [project] names its repo; it appears here within seconds.'
+      : 'No supervisor has checked in with the tracker. Run kbl-mcp with a supervise config; it appears here within seconds.';
+    return h('section', { class: 'pools', 'aria-label': 'Start agents' },
+      head,
+      mine.length === 0 ? h('p', { class: 'muted small' }, none) : h('ul', { class: 'pool-list' }, ...mine.map((r) => poolLine(r, now))),
+      h('p', { class: 'muted small', role: 'status', 'data-pool-message': '' }, poolMessage),
+      h('p', { class: 'muted small spend-note' }, 'A request names the supervisor and a number of workers; the supervisor applies it with its own pool, on its project only, and answers. A pool starts a worker only when ready work matches.'),
+    );
+  };
 
   const run = async (names: string[], what: string) => {
     if (busy || names.length === 0) return;
@@ -119,7 +221,7 @@ export function workersView(on: WorkersHandlers) {
     const now = on.now();
     const gs = groups(rows, items);
     // A live record that changes nothing shown must not rebuild the dialog and drop the keyboard focus.
-    const key = JSON.stringify([gs, confirming, message, busy, on.canStop(), Math.floor(now / 15_000)]);
+    const key = JSON.stringify([gs, confirming, message, busy, on.canStop(), Math.floor(now / 15_000), shownPools(now), poolMessage, asking, s.project]);
     if (!force && key === drawn) return;
     drawn = key;
     status.textContent = message;
@@ -127,6 +229,7 @@ export function workersView(on: WorkersHandlers) {
     const focus = (document.activeElement as HTMLElement | null)?.dataset;
     const parts: (Node | null)[] = [
       h('header', { class: 'dialog-head' }, h('h2', {}, 'Workers'), close),
+      poolSection(s, now),
       gs.length === 0
         ? h('p', { class: 'muted' }, 'No supervisor has started a worker yet.')
         : h('p', { class: 'workers-total' }, h('strong', {}, String(liveCount(gs))), ` live of ${rows.length} started, under ${gs.length} ${gs.length === 1 ? 'supervisor' : 'supervisors'}`),
@@ -141,6 +244,11 @@ export function workersView(on: WorkersHandlers) {
     m.body.replaceChildren(...parts.filter((n): n is Node => n !== null));
     if (!wasOpen) return;
     // Keep the keyboard on the control it was on across a redraw.
+    const pool = focus?.poolCount ? `[data-pool-count="${CSS.escape(focus.poolCount)}"]` : focus?.poolStart ? `[data-pool-start="${CSS.escape(focus.poolStart)}"]` : focus?.poolStop ? `[data-pool-stop="${CSS.escape(focus.poolStop)}"]` : '';
+    if (pool) {
+      m.body.querySelector<HTMLElement>(pool)?.focus();
+      return;
+    }
     const again = focus?.stop ? `[data-stop="${CSS.escape(focus.stop)}"]` : focus?.stopAll ? `[data-stop-all="${CSS.escape(focus.stopAll)}"],[data-confirm-stop="${CSS.escape(focus.stopAll)}"]` : focus?.confirmStop ? `[data-confirm-stop="${CSS.escape(focus.confirmStop)}"],[data-stop-all="${CSS.escape(focus.confirmStop)}"]` : '';
     if (again) m.body.querySelector<HTMLElement>(again)?.focus();
   }
@@ -172,8 +280,11 @@ export function workersView(on: WorkersHandlers) {
       last = { rows, items, s };
       draw();
       if (wasOpen) return;
+      poolMessage = '';
       m.open();
       close.focus();
+      void loadPools();
+      watchPools();
     },
   };
 }

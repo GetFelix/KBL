@@ -76,6 +76,15 @@ when there are several), which asks first and then sends one `POST /v1/work/work
 goes back at once. Signed out, the dialog says so instead of showing the buttons. Only recorded fields are shown; the
 page never guesses whether a worker is healthy.
 
+The dialog opens on **Start agents**: the supervisors serving the shown project, from `GET /v1/work/pools`, read again
+every 3 seconds while the dialog is open ([supervise](../docs/design/supervise.md#start-from-the-dashboard)). Each says
+where its pool stands: **Requested** until the supervisor answers, **Acknowledged**, then `Waiting for work (0/2 live)`
+when there is no ready work its project matches or `Running (2/2 live, 1 busy)`, and **Supervisor offline**, **Refused**
+or **Paused** with why. **Start** records a request for the typed number of workers and **Stop pool** one for 0; a
+request names only the supervisor and the count, with a new id each time, so no command leaves the browser and a
+replay starts nothing. A project with no supervisor says how to run one. Home's Why nothing is moving offers
+**Start agents →** on its start row when no worker runs.
+
 Spend (sidebar button, or `Show spend` in the palette) lists what claims cost per root, reviewer tier and repo, largest
 first, and a By model table with each model's unit, usage and cost. It reads the fold's `spend_json()`
 ([Cost and spend](../docs/work-tracker.md#cost-and-spend)). Costs are derived from the usage agents reported and the
@@ -419,6 +428,8 @@ has one entry per filter value and per saved view.
 - `src/fold.ts`: the shape of the WebAssembly fold, and how a blocked row names its blockers.
 - `src/main.ts`: starts the page, runs the gateway loop and dispatches keys.
 - `src/state.ts`: the view state, its reducer and the address round-trip (`?view=`, `?layout=`, `?item=`, `?q=`, `?project=`, filters).
+- `src/pools.ts`: Start agents: the tracker's pool list read, each supervisor's state in words, and a request's id
+  and count. Pure; tested in `test/pools.test.ts`.
 - `src/moving.ts`: Why nothing is moving: the chain from source to worker diagnosed row by row, and the tracker's
   eligibility answer read. Pure; tested in `test/moving.test.ts`, one fixture per row.
 - `src/projects.ts`: the project scope: the Projects list, which items, Blocked rows and features are in scope, and

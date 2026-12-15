@@ -2755,6 +2755,7 @@ mod metrics;
 mod needs;
 mod pause;
 mod policy;
+mod pools;
 mod procedures;
 mod races;
 mod recover;

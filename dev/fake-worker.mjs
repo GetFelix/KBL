@@ -17,6 +17,9 @@
 // FAKE_WORKER_FINISH makes it call worker_finish once its queue is empty, as a
 // hosted worker reports it is done, so the tracker logs `worker_finished`.
 //
+// FAKE_WORKER_HOLD makes it hold its first item until it is stopped, as a worker busy with a
+// long change does, so a check can count busy workers and stop a pool that holds work.
+//
 // FAKE_WORKER_FOLLOW makes it act on the procedure each claim carries, as far
 // as a script can: under `kbl-fix` it reports a plan with work_progress before
 // completing, and an item whose title says "ambiguous" it parks with work_ask
@@ -109,6 +112,10 @@ try {
       skills: (reply.skills ?? []).map((s) => s.name),
     });
     remember();
+    if (process.env.FAKE_WORKER_HOLD) {
+      console.error(`fake-worker ${name}: holding ${reply.item.id}`);
+      await new Promise(() => {});
+    }
     if (follow && /ambiguous/.test(reply.item.title ?? "")) {
       await tool("work_ask", {
         item: reply.item.id,

@@ -1084,7 +1084,8 @@ pub fn redact_record(record: &mut WorkRecord) {
                 }
             }
         }
-        WorkRecord::Released { reason, .. } => redact_opt(reason),
+        WorkRecord::Released { reason, .. }
+        | WorkRecord::PoolAcknowledged { reason, .. } => redact_opt(reason),
         WorkRecord::GaveUp { reason, .. } | WorkRecord::BlockSet { reason, .. } => {
             redact_in(reason)
         }
@@ -1269,6 +1270,7 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::WorkerStopped { .. }
         | WorkRecord::WorkerFinished
         | WorkRecord::WorkerAlive { .. }
+        | WorkRecord::PoolRequested { .. }
         | WorkRecord::AdmissionUndone { .. }
         | WorkRecord::IntakeTier { .. }
         | WorkRecord::FlakeCleared { .. }

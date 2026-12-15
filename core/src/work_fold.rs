@@ -17,7 +17,7 @@ use crate::work::{
     FORMAT_V6, FORMAT_V8, FORMAT_V13, FORMAT_V14, FORMAT_V21, FORMAT_V25, FORMAT_V27, FORMAT_V30,
     FindingVerdict, MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS, MAX_BLOCK_REASON, MAX_BLOCK_RESOURCE,
     MAX_CHECK_BYTES, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_FINDINGS, MAX_MAIN_REPOS,
-    MAX_MAIN_SUSPECTS, MAX_PR_REF, MAX_RELATED, MAX_REVERT_TEST, MAX_REVIEWER,
+    MAX_MAIN_SUSPECTS, MAX_POOL_REASON, MAX_PR_REF, MAX_RELATED, MAX_REVERT_TEST, MAX_REVIEWER,
     MAX_REVIEWS_PER_ROOT, MAX_RULE_CHECKS, MAX_RULE_SCOPES, MAX_RULES_TEXT, MAX_SCENARIO,
     MAX_TITLE, MAX_USAGE_ENTRIES, MAX_VERDICT_WHY, MAX_WORKERS_PER_SUPERVISOR, MainState,
     MergeVerdict, Mergeable, NewPrerequisite, PrChecks, PrPhase, PrReview, PrSnapshot, PriceUnit,
@@ -1057,6 +1057,9 @@ pub enum Reject {
     BadWorker,
     /// A claim's procedure has a bad name or revision.
     BadProcedure,
+    /// A pool request with a bad project or count, or an answer to a request
+    /// that is not the supervisor's latest open one.
+    BadPool,
     /// A flake entry that is malformed, over the list's cap, or not on the list.
     BadFlake,
     /// A `check_failed` for a check the item's last status does not show failing.
@@ -1121,6 +1124,30 @@ pub struct Admission {
     pub tier_set: u8,
     /// Resume items the acceptance made claimable.
     pub resumed: Vec<ItemId>,
+}
+
+/// A supervisor's latest pool request, from the dashboard (format 34).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PoolRequest {
+    pub request: Key,
+    pub project: Target,
+    /// How many workers were asked for; 0 stops the pool.
+    pub count: u32,
+    /// The person who asked, and when.
+    pub by: Key,
+    pub at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ack: Option<PoolAck>,
+}
+
+/// A supervisor's answer to a pool request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PoolAck {
+    pub applied: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub live: u32,
+    pub at_ms: u64,
 }
 
 /// A delegated worker: an agent name a supervisor's token registered, which
@@ -1281,6 +1308,12 @@ pub struct State {
     /// Delegated workers by name, stopped ones included: a name is never reused.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workers: BTreeMap<Key, Worker>,
+    /// Each supervisor's latest pool request from the dashboard, and its answer. Format 34.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pools: BTreeMap<Key, PoolRequest>,
+    /// Every pool request id recorded, so a replay is refused.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub pool_request_ids: BTreeSet<Key>,
     /// The latest rules record per scope.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<RulesSet>,
@@ -4486,6 +4519,62 @@ impl State {
                         project: project.clone(),
                     },
                 );
+            }
+            WorkRecord::PoolRequested {
+                request,
+                supervisor,
+                project,
+                count,
+            } => {
+                if rec.actor != Actor::Person {
+                    return Err(Reject::ActorNotAllowed);
+                }
+                if !project.is_project() || *count as usize > MAX_WORKERS_PER_SUPERVISOR {
+                    return Err(Reject::BadPool);
+                }
+                // A request names its ask once: a replay is refused and starts nothing.
+                if !self.pool_request_ids.insert(request.clone()) {
+                    return Err(Reject::Duplicate);
+                }
+                self.pools.insert(
+                    supervisor.clone(),
+                    PoolRequest {
+                        request: request.clone(),
+                        project: project.clone(),
+                        count: *count,
+                        by: rec.by.clone(),
+                        at_ms: rec.at_ms,
+                        ack: None,
+                    },
+                );
+            }
+            WorkRecord::PoolAcknowledged {
+                request,
+                applied,
+                reason,
+                live,
+            } => {
+                // The supervisor itself, not one of its workers.
+                if rec.actor != Actor::Agent || rec.sup.is_some() {
+                    return Err(Reject::ActorNotAllowed);
+                }
+                if reason.as_ref().is_some_and(|r| r.len() > MAX_POOL_REASON) {
+                    return Err(Reject::TooLong);
+                }
+                // Only its latest request, and only once.
+                let Some(p) = self
+                    .pools
+                    .get_mut(&rec.by)
+                    .filter(|p| p.request == *request && p.ack.is_none())
+                else {
+                    return Err(Reject::BadPool);
+                };
+                p.ack = Some(PoolAck {
+                    applied: *applied,
+                    reason: reason.clone(),
+                    live: *live,
+                    at_ms: rec.at_ms,
+                });
             }
             WorkRecord::WorkerAlive { workers } => {
                 if rec.actor != Actor::Agent || rec.sup.is_some() {

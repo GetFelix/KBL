@@ -2,6 +2,7 @@
 // talks to the tracker at its own origin (`/v1/...`): it never sends the token to an
 // address taken from the link, and needs no CORS on the tracker.
 import { parseEligibility, type Eligibility } from './moving.ts';
+import { parsePools, type PoolRow } from './pools.ts';
 import { parseTrust, type Trust } from './trust.ts';
 import { featureGet, featureOutcome, parseTrackerPage, type TrackerPage } from './features.ts';
 import { outcome, route, type Outcome, type Request } from './writes.ts';
@@ -96,6 +97,15 @@ export class Tracker {
     const o = outcome(r.status, r.body, r.network);
     if (o.status !== 'ok') return o;
     return parseEligibility(r.body) ?? { status: 'failed', reason: 'The tracker answered eligibility in a shape this page does not read.' };
+  }
+
+  /** Each supervisor's project, whether it is online, its pool and its latest request (`/v1/work/pools`). */
+  async pools(): Promise<PoolRow[] | Outcome> {
+    const r = await this.send('GET', route('/v1/work/pools', this.team));
+    if (r.network === TIMED_OUT) return { status: 'failed', reason: 'No answer from the tracker.' };
+    const o = outcome(r.status, r.body, r.network);
+    if (o.status !== 'ok') return o;
+    return parsePools(r.body) ?? { status: 'failed', reason: 'The tracker answered pools in a shape this page does not read.' };
   }
 
   /** The team's agents an item can be assigned to, revoked ones left out, or why the tracker would not say. */

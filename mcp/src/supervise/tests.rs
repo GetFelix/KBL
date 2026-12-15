@@ -29,6 +29,15 @@ struct Script {
     refuse_stop: Option<&'static str>,
     /// Starts are refused with this text.
     refuse_start: Option<&'static str>,
+    /// The dashboard request the tracker hands out, until it is answered.
+    request: Option<Value>,
+    /// Every poll's body, and every answer sent.
+    polls: Vec<Value>,
+    acks: Vec<Value>,
+    /// Answers are lost on the way, so the request stays open.
+    lose_ack: bool,
+    /// The poll route is missing, as on a tracker older than it.
+    refuse_poll: bool,
 }
 
 impl TrackerApi for Fake {
@@ -54,6 +63,21 @@ impl TrackerApi for Fake {
                 } else {
                     Ok(json!({ "worker": name, "token": format!("kblw_{name}") }))
                 }
+            }
+            "/v1/work/pools/poll" => {
+                s.polls.push(body);
+                if s.refuse_poll {
+                    return Err(CallError::Down("404 Not Found".into()));
+                }
+                Ok(json!({ "request": s.request }))
+            }
+            "/v1/work/pools/ack" => {
+                s.acks.push(body);
+                if s.lose_ack {
+                    return Err(CallError::Down("the answer was lost".into()));
+                }
+                s.request = None;
+                Ok(json!({ "kind": "pool_acknowledged" }))
             }
             "/v1/work/workers/alive" => {
                 s.alive.push(body["workers"].clone());
@@ -876,4 +900,99 @@ fn a_procedures_directory_must_be_absolute() {
     let text = "procedures = \"rel/dir\"\ndefault_profile = \"p\"\n[profiles.p]\nkind = \"command\"\nvendor = \"v\"\ncommand = [\"/bin/true\"]\n";
     let err = Config::parse(text).unwrap_err();
     assert!(format!("{err:#}").contains("absolute"), "{err:#}");
+}
+
+/// A request a person made on the dashboard: applied with the pool's own start
+/// on the project's repo, answered once, and stopped by a request for 0. An
+/// answer that was lost is sent again, and the pool is not started twice.
+#[tokio::test]
+async fn a_dashboard_request_starts_the_project_pool_and_a_lost_answer_starts_nothing_more() {
+    let dir = scratch();
+    let fake = Fake::default();
+    {
+        let mut s = fake.0.lock().unwrap();
+        s.ready = ready(3);
+        s.request = Some(json!({ "request": "r-1", "count": 2 }));
+        s.lose_ack = true;
+    }
+    let sup = setup(&dir, KBL_PROJECT, "0", "5", &fake);
+    sup.poll_requests().await;
+    {
+        let s = fake.0.lock().unwrap();
+        assert_eq!(
+            s.polls[0]["project"],
+            json!({ "source": "github", "repo": "GetFelix/KBL" })
+        );
+        assert_eq!(s.started.len(), 2);
+        assert_eq!(
+            s.acks[0],
+            json!({ "request": "r-1", "applied": true, "reason": null, "live": 2 })
+        );
+    }
+    assert_eq!(sup.0.pool.lock().await.filter["repo"], "GetFelix/KBL");
+    // The answer was lost: the next poll answers again and starts nobody.
+    fake.0.lock().unwrap().lose_ack = false;
+    sup.poll_requests().await;
+    {
+        let s = fake.0.lock().unwrap();
+        assert_eq!(s.started.len(), 2, "a replay starts nothing");
+        assert_eq!(s.acks.len(), 2);
+        assert_eq!(s.acks[1], s.acks[0]);
+        assert!(s.request.is_none());
+    }
+    // Nothing open: a poll reports the pool and applies nothing.
+    sup.poll_requests().await;
+    assert_eq!(fake.0.lock().unwrap().polls[2]["live"], 2);
+    assert_eq!(fake.0.lock().unwrap().acks.len(), 2);
+    // A request for 0 stops the pool.
+    fake.0.lock().unwrap().request = Some(json!({ "request": "r-2", "count": 0 }));
+    sup.poll_requests().await;
+    let s = fake.0.lock().unwrap();
+    assert_eq!(s.stopped.len(), 2);
+    assert_eq!(s.acks[2]["applied"], true);
+    assert_eq!(s.acks[2]["live"], 0);
+}
+
+/// A request the pool cannot apply is answered as refused, with why.
+#[tokio::test]
+async fn a_request_the_pool_cannot_apply_is_answered_with_why() {
+    let dir = scratch();
+    let fake = Fake::default();
+    fake.0.lock().unwrap().request = Some(json!({ "request": "r-1", "count": 65 }));
+    let sup = setup(&dir, KBL_PROJECT, "0", "5", &fake);
+    sup.poll_requests().await;
+    let s = fake.0.lock().unwrap();
+    assert!(s.started.is_empty());
+    assert_eq!(s.acks[0]["applied"], false);
+    assert!(
+        s.acks[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("count must be 1 to 64"),
+        "{}",
+        s.acks[0]
+    );
+}
+
+/// A tracker without the pool routes refuses the poll; the supervisor applies
+/// nothing and sends no answer. An unbound supervisor polls with no project.
+#[tokio::test]
+async fn a_tracker_without_pool_requests_changes_nothing() {
+    let dir = scratch();
+    let fake = Fake::default();
+    {
+        let mut s = fake.0.lock().unwrap();
+        s.refuse_poll = true;
+        s.request = Some(json!({ "request": "r-1", "count": 1 }));
+        s.ready = ready(1);
+    }
+    let sup = setup(&dir, "", "0", "5", &fake);
+    sup.poll_requests().await;
+    {
+        let s = fake.0.lock().unwrap();
+        assert!(s.polls[0]["project"].is_null(), "unbound sends none");
+        assert!(s.started.is_empty());
+        assert!(s.acks.is_empty());
+    }
+    assert!(!sup.0.pool.lock().await.armed);
 }
