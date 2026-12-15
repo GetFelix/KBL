@@ -626,6 +626,10 @@ to 8; the backlog goes to unattended workers only after steps 5 and 8 pass.
     percentages, the operator comprehension exercise, and the start of Stage B. Depends on: 1 to 13.
     M. Proves: each criterion has a number or is marked untested.
 
+Step 14 built `kbl-tool work pilot`, which reports each criterion in section 9 from the log and a person's observations,
+raw counts beside percentages, and marks the rest untested; [pilot.md](../pilot.md) has the observations, the
+comprehension exercise and the checklist for starting Stage B.
+
 ### What step 1 built
 
 - `dev/local.sh` (`init`, `start`, `stop`, `status`, `reset`) and `dev/local.yml`, laid over `dev/compose.yml`. The

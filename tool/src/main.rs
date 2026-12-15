@@ -10,6 +10,7 @@ mod code;
 mod experiment;
 mod felix;
 mod members;
+mod pilot;
 mod prices;
 mod run;
 mod source;
@@ -142,6 +143,8 @@ enum WorkCommand {
     Digest(backup::DigestArgs),
     /// Print the Metrics tab's numbers for a window as JSON or CSV. Read-only.
     Metrics(experiment::MetricsArgs),
+    /// Print the KBL builds KBL pilot's criteria for a window: raw counts, percentages, untested ones. Read-only.
+    Pilot(pilot::PilotArgs),
 }
 
 #[derive(Subcommand)]
@@ -201,6 +204,7 @@ async fn serve() -> Result<()> {
             backup::import(backup::Log::Work, target, args).await
         }
         Command::Work(WorkCommand::Metrics(args)) => experiment::metrics(target, args).await,
+        Command::Work(WorkCommand::Pilot(args)) => pilot::pilot(target, args).await,
         Command::Work(WorkCommand::Digest(args)) => {
             backup::digest(backup::Log::Work, target, args).await
         }
