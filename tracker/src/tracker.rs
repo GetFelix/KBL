@@ -805,6 +805,10 @@ struct Inner<B> {
     holder: String,
     stamp: AtomicU64,
     next_delivery: AtomicU64,
+    /// Why a person paused new claims, while they are paused: before an
+    /// upgrade, so the work in hand can finish first. Memory only: a restarted
+    /// tracker takes claims again.
+    claims_paused: StdMutex<Option<String>>,
     /// Counts the hand-backs that have ended. See `Core::handed_back`.
     settles: AtomicU64,
     /// A round of `retry_recovering` is running.
@@ -849,6 +853,7 @@ impl<B: Broker> Tracker<B> {
             holder: holder_token()?,
             stamp: AtomicU64::new(now_micros()),
             next_delivery: AtomicU64::new(1),
+            claims_paused: StdMutex::new(None),
             settles: AtomicU64::new(0),
             retrying: AtomicBool::new(false),
             parked: AtomicBool::new(false),
@@ -1049,6 +1054,15 @@ impl<B: Broker> Tracker<B> {
                         "loop": LOOP_RETRY,
                     }));
                 }
+                // Paused, an agent keeps what it holds (above) and takes nothing new.
+                if let Some(why) = self.claims_paused() {
+                    return Ok(json!({
+                        "claimed": false,
+                        "paused": why,
+                        "note": "a person paused new claims; call again later",
+                        "loop": LOOP_WHEN_EMPTY,
+                    }));
+                }
                 self.sync_ready().await;
                 if let Some(d) = self.try_assigned(agent, filter).await? {
                     let reply = claimed(&*self.0.core.lock().await, &d, false);
@@ -1070,6 +1084,42 @@ impl<B: Broker> Tracker<B> {
             }
             tokio::time::sleep(left.min(POLL_EVERY)).await;
         }
+    }
+
+    /// Why new claims are paused, while they are.
+    pub(crate) fn claims_paused(&self) -> Option<String> {
+        self.0
+            .claims_paused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Pauses new claims with `why`, or takes them again with `None`. Answers
+    /// how many items agents hold, so an upgrade can wait for them to finish.
+    pub(crate) async fn pause_claims(&self, why: Option<String>) -> Result<Value, Error> {
+        if let Some(w) = &why
+            && (w.trim().is_empty() || w.len() > 200 || w.chars().any(char::is_control))
+        {
+            return Err(Error::Invalid(
+                "reason is 1 to 200 bytes with no control character".into(),
+            ));
+        }
+        self.begin().await?;
+        *self
+            .0
+            .claims_paused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = why.clone();
+        let core = self.0.core.lock().await;
+        let held: Vec<&ItemId> = core
+            .state
+            .items
+            .iter()
+            .filter(|(_, it)| it.hold.is_some())
+            .map(|(id, _)| id)
+            .collect();
+        Ok(json!({ "paused": why, "held": held.len(), "held_items": held }))
     }
 
     /// Keeps the agent's delivery standing for another visibility period.

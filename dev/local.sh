@@ -11,10 +11,21 @@
 #   dev/local.sh stop  [--name N]                             stop it, keeping everything
 #   dev/local.sh status [--name N]                            containers, team and log position
 #   dev/local.sh reset --name N                               delete it, after typing its name
+#   dev/local.sh upgrade [--name N] (--tag vX.Y.Z | --build) [--drain S] [--hand-off]
+#   dev/local.sh rollback [--name N]                          back to the build before the last upgrade
 #
 # init pins the published images of --tag (default: this checkout's version), or
 # with --build the tracker and dashboard built from this checkout now. It shares
 # the quick start's host ports, so only one of the two runs at a time.
+#
+# upgrade pauses new claims and waits up to --drain seconds (default 300) for
+# agents to finish what they hold; --hand-off goes on with items still held,
+# which the new tracker hands back to their agents. It records the running build
+# and log format in history.jsonl, stops the tracker, backs up work.events to
+# backups/ with kbl-tool ($KBL_TOOL, else on the PATH), then starts the new pins.
+# rollback first checks that the earlier build reads the log's format, and
+# refuses if not: going back then means restoring a backup, which discards the
+# work written since, so it is left to you (docs/upgrades.md).
 set -euo pipefail
 
 checkout="$(cd "$(dirname "$0")" && pwd)"
@@ -25,11 +36,15 @@ name=default
 named=""
 tag=""
 build=""
+drain=300
+hand_off=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --name) name="${2:?--name needs a value}"; named=1; shift 2 ;;
     --tag) tag="${2:?--tag needs a value}"; shift 2 ;;
     --build) build=1; shift ;;
+    --drain) drain="${2:?--drain needs seconds}"; shift 2 ;;
+    --hand-off) hand_off=1; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -101,6 +116,81 @@ report() {
   echo "  stop:           dev/local.sh stop --name $name"
 }
 
+# The first person's token, which the tracker's person routes take.
+person_token() {
+  node -e 'const t=require(process.argv[1]);console.log(Object.keys(t.people)[0])' "$stack/state/tracker-tokens.json"
+}
+
+# "<log format> <format this build writes>": the highest of the teams' logs.
+formats() {
+  curl -fsS -H "authorization: Bearer $(person_token)" http://127.0.0.1:8790/v1/me \
+    | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const m=JSON.parse(s);const f=Math.max(0,...(m.teams??[]).map(t=>t.log_format??0));console.log(`${f} ${m.current_format}`)})'
+}
+
+pin_of() { sed -n "s/^$1=//p" "$stack/.env"; }
+
+# Appends one line to history.jsonl: what ran, what it writes, and the backup.
+remember() {
+  local event="$1" log_format="$2" writes="$3" backup="${4:-}"
+  node -e 'const [e,t,d,l,w,b]=process.argv.slice(1);console.log(JSON.stringify({at:new Date().toISOString(),event:e,tracker:t,dashboard:d,log_format:+l,writes_format:+w,...(b?{backup:b}:{})}))' \
+    "$event" "$(pin_of KBL_TRACKER_IMAGE)" "$(pin_of KBL_DASHBOARD_IMAGE)" "$log_format" "$writes" "$backup" >>"$dir/history.jsonl"
+}
+
+# Writes work.events to backups/ and prints the file's path. The tracker is stopped.
+backup() {
+  local tool="${KBL_TOOL:-$(command -v kbl-tool || true)}" file
+  [[ -x "$tool" ]] || { echo "kbl-tool is needed for the backup: put it on the PATH or set KBL_TOOL" >&2; return 1; }
+  mkdir -p "$dir/backups"
+  file="$dir/backups/work-$(date -u +%Y%m%dT%H%M%SZ)-format$1.backup"
+  KBL_FELIX_CA_FILE="$stack/state/broker-cert.pem" "$tool" work export "$file" >&2
+  echo "$file"
+}
+
+# Pins the tracker and dashboard images and starts them.
+switch_to() {
+  local tracker_image="$1" dashboard_image="$2"
+  sed -i.bak -e "s|^KBL_TRACKER_IMAGE=.*|KBL_TRACKER_IMAGE=$tracker_image|" \
+    -e "s|^KBL_DASHBOARD_IMAGE=.*|KBL_DASHBOARD_IMAGE=$dashboard_image|" "$stack/.env"
+  rm -f "$stack/.env.bak"
+  rm -f "$stack/state/seeded" "$stack/state/finalized"
+  "${compose[@]}" up --detach --no-build
+  wait_ready
+}
+
+# Pauses new claims and waits for the held items to finish. Returns 1, with
+# claims taken again, if items are still held and --hand-off was not given.
+drain_claims() {
+  local me answer held=0 until=$((SECONDS + drain))
+  me="$(person_token)"
+  answer="$(curl -sS -w '\n%{http_code}' -X POST -H "authorization: Bearer $me" -H 'content-type: application/json' \
+    -d '{"paused": true, "reason": "upgrading the installation"}' http://127.0.0.1:8790/v1/work/claims/pause)"
+  if [[ "${answer##*$'\n'}" != 200 ]]; then
+    if [[ -n "$hand_off" ]]; then
+      echo "the running tracker cannot pause claims (an older build); going on with --hand-off"
+      return 0
+    fi
+    echo "the running tracker cannot pause claims (an older build); upgrade with --hand-off: items held now are handed back to their agents by the new tracker" >&2
+    return 1
+  fi
+  for (( ; ; )); do
+    held="$(node -e 'console.log(JSON.parse(process.argv[1]).held)' "${answer%$'\n'*}")"
+    [[ "$held" == 0 ]] && { echo "claims paused; no item is held"; return 0; }
+    (( SECONDS >= until )) && break
+    echo "claims paused; waiting for $held held item(s) to finish"
+    sleep 5
+    answer="$(curl -sS -w '\n%{http_code}' -X POST -H "authorization: Bearer $me" -H 'content-type: application/json' \
+      -d '{"paused": true, "reason": "upgrading the installation"}' http://127.0.0.1:8790/v1/work/claims/pause)"
+  done
+  if [[ -n "$hand_off" ]]; then
+    echo "$held item(s) still held after ${drain}s; handing them off to the new tracker"
+    return 0
+  fi
+  curl -fsS -o /dev/null -X POST -H "authorization: Bearer $me" -H 'content-type: application/json' \
+    -d '{"paused": false}' http://127.0.0.1:8790/v1/work/claims/pause || true
+  echo "$held item(s) still held after ${drain}s, so nothing changed and claims are taken again; wait longer (--drain) or hand them off (--hand-off)" >&2
+  return 1
+}
+
 case "$cmd" in
   init)
     if [[ -e "$dir" ]]; then
@@ -166,7 +256,9 @@ EOF
     chmod 600 "$stack/state/sign-in/signing-key.pem"
     (cd "$stack" && node ./quickstart-ingest.mjs)
     if [[ -z "$build" ]]; then
-      "${compose[@]}" pull tracker dashboard
+      for image in "$tracker_image" "$dashboard_image"; do
+        "$(engine_cmd)" image inspect "$image" >/dev/null 2>&1 || "$(engine_cmd)" pull "$image"
+      done
     fi
     echo "starting installation $name ($pinned)"
     if ! "${compose[@]}" up --detach --no-build; then
@@ -177,6 +269,8 @@ EOF
     (cd "$stack" && node ./quickstart-ingest.mjs --seed)
     printf '{"name":"%s","created":"%s","images":"%s","checkout":"%s"}\n' \
       "$name" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$pinned" "$commit" >"$dir/install.json"
+    read -r log_format writes <<<"$(formats)"
+    remember init "$log_format" "$writes"
     report
     ;;
   start)
@@ -214,6 +308,75 @@ EOF
     "${compose[@]}" ps --all
     if curl -fsS http://127.0.0.1:8790/healthz >/dev/null 2>&1; then report; fi
     ;;
+  upgrade)
+    [[ -f "$dir/install.json" ]] || { echo "no installation $name" >&2; exit 1; }
+    if [[ -n "$tag" && -n "$build" ]] || [[ -z "$tag" && -z "$build" ]]; then
+      echo "upgrade needs one of --tag vX.Y.Z or --build" >&2
+      exit 2
+    fi
+    [[ "$drain" =~ ^[0-9]+$ ]] || { echo "--drain takes whole seconds" >&2; exit 2; }
+    compose_for
+    curl -fsS http://127.0.0.1:8790/healthz >/dev/null 2>&1 \
+      || { echo "installation $name is not running; dev/local.sh start --name $name first" >&2; exit 1; }
+    # The new images first, so a failed pull or build leaves the running one alone.
+    if [[ -n "$build" ]]; then
+      commit="$(git -C "$checkout" rev-parse --short HEAD)"
+      (cd "$checkout" && KBL_QUICKSTART=1 && source ./compose.sh && "${compose[@]}" build tracker dashboard)
+      new_tracker="localhost/kbl-local-tracker:$commit"
+      new_dashboard="localhost/kbl-local-dashboard:$commit"
+      "$(engine_cmd)" tag kbl-tracker "$new_tracker"
+      "$(engine_cmd)" tag kbl-dashboard "$new_dashboard"
+    else
+      new_tracker="ghcr.io/getfelix/kbl-tracker:${tag#v}"
+      new_dashboard="ghcr.io/getfelix/kbl-dashboard:${tag#v}"
+      for image in "$new_tracker" "$new_dashboard"; do
+        "$(engine_cmd)" image inspect "$image" >/dev/null 2>&1 || "$(engine_cmd)" pull "$image"
+      done
+    fi
+    read -r log_format writes <<<"$(formats)"
+    drain_claims
+    remember running "$log_format" "$writes"
+    "${compose[@]}" stop tracker
+    if ! file="$(backup "$log_format")"; then
+      "${compose[@]}" start tracker
+      echo "the backup failed, so nothing changed" >&2
+      exit 1
+    fi
+    echo "backed up work.events to $file"
+    switch_to "$new_tracker" "$new_dashboard"
+    read -r log_format writes <<<"$(formats)"
+    remember upgraded "$log_format" "$writes" "$file"
+    echo "upgraded; the build before is kept in $dir/history.jsonl for dev/local.sh rollback"
+    report
+    ;;
+  rollback)
+    [[ -f "$dir/history.jsonl" ]] || { echo "installation $name has no upgrade to roll back" >&2; exit 1; }
+    compose_for
+    curl -fsS http://127.0.0.1:8790/healthz >/dev/null 2>&1 \
+      || { echo "installation $name is not running; dev/local.sh start --name $name first, so its log format can be read" >&2; exit 1; }
+    # The build before the last upgrade: the "running" line just above it.
+    earlier="$(node -e 'const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse);const u=l.map(e=>e.event).lastIndexOf("upgraded");const r=u>0?l.slice(0,u).reverse().find(e=>e.event==="running"):null;if(r)console.log(`${r.tracker} ${r.dashboard} ${r.writes_format}`)' "$dir/history.jsonl")"
+    [[ -n "$earlier" ]] || { echo "installation $name has no upgrade to roll back" >&2; exit 1; }
+    read -r old_tracker old_dashboard old_reads <<<"$earlier"
+    read -r log_format writes <<<"$(formats)"
+    if (( log_format > old_reads )); then
+      echo "refused: the log is at format $log_format and $old_tracker reads up to format $old_reads, so it would stop at the first newer record." >&2
+      echo "Going back now means restoring a backup from before the raise, which discards every record written since. Nothing was changed; see docs/upgrades.md." >&2
+      exit 1
+    fi
+    drain_claims
+    "${compose[@]}" stop tracker
+    if ! file="$(backup "$log_format")"; then
+      "${compose[@]}" start tracker
+      echo "the backup failed, so nothing changed" >&2
+      exit 1
+    fi
+    echo "backed up work.events to $file"
+    switch_to "$old_tracker" "$old_dashboard"
+    read -r log_format writes <<<"$(formats)"
+    remember rolled_back "$log_format" "$writes" "$file"
+    report
+    ;;
   reset)
     if [[ -z "$named" ]]; then
       echo "reset needs --name, even for the default installation" >&2
@@ -235,7 +398,7 @@ EOF
     echo "installation $name deleted"
     ;;
   *)
-    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

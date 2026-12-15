@@ -58,6 +58,13 @@ them misreads the log instead, as the warning above says.
 
 The format never goes down. To undo a raise, restore a backup taken before it.
 
+A [local installation](../README.md#keeping-kbl-between-starts) does these
+steps with `dev/local.sh upgrade`: it pauses new claims
+(`POST /v1/work/claims/pause`), waits for held items to finish or hands them
+off, records the running build and format, backs the log up, and switches the
+pins. `dev/local.sh rollback` checks the format first, and refuses after a
+raise the earlier build cannot read.
+
 ## What a format is
 
 Every record on `work.events` has a format, a whole number in its `v` field.

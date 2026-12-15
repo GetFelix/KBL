@@ -236,6 +236,7 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/release", post(release::<B>))
         .route("/v1/work/give_up", post(give_up::<B>))
         .route("/v1/work/records", post(records::<B>))
+        .route("/v1/work/claims/pause", post(pause_claims::<B>))
         .merge(ingest::routes::<B>())
         .route("/v1/work/post", post(work_post::<B>))
         .route("/v1/work/link", post(link::<B>))
@@ -2397,6 +2398,27 @@ async fn queue<B: Broker>(call: Call<B>, Query(q): Query<QueueQuery>) -> Respons
         }
         Err(d) => denied(d),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PauseBody {
+    /// True pauses new claims, false takes them again.
+    paused: bool,
+    /// Why, said to every agent that asks for work meanwhile.
+    reason: Option<String>,
+}
+
+/// A person pauses new claims before an upgrade, or takes them again. Agents
+/// keep and finish what they hold; the answer says how many items are held.
+async fn pause_claims<B: Broker>(call: Call<B>, Json(b): Json<PauseBody>) -> Response {
+    if let Err(d) = call.person() {
+        return denied(d);
+    }
+    let why = b
+        .paused
+        .then(|| b.reason.unwrap_or_else(|| "paused for maintenance".into()));
+    reply(call.tracker().pause_claims(why).await)
 }
 
 async fn items<B: Broker>(call: Call<B>, Query(q): Query<ItemsQuery>) -> Response {

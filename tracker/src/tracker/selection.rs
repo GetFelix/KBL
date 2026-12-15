@@ -458,6 +458,10 @@ impl<B: Broker> Tracker<B> {
         let lanes = self.review_lanes(reviews)?;
         self.begin().await?;
         let filter = &self.bind(agent, filter).await?;
+        // Paused, nothing would be handed out, so nothing is listed.
+        if let Some(why) = self.claims_paused() {
+            return Ok(json!({ "next": [], "paused": why }));
+        }
         self.sync_ready().await;
         let core = self.0.core.lock().await;
         if core.revoked.contains(agent) {
