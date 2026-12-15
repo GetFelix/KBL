@@ -38,6 +38,7 @@ use crate::felix::{Broker, ConditionalWrite, ExtendError, holder_token};
 
 pub(crate) mod code;
 mod doc_metrics;
+mod eligibility;
 pub(crate) mod features;
 mod ingest;
 pub(crate) use ingest::FeatureWant;
@@ -286,6 +287,11 @@ struct LeaseHeld {
 
 #[derive(Default)]
 struct Core {
+    /// What each agent last asked for work with: the filter after its
+    /// binding, its review lanes, and when. Memory only, for the eligibility
+    /// explanation (`eligibility.rs`); an agent that has not asked since this
+    /// tracker started is not in it.
+    asked: HashMap<AgentName, eligibility::Asked>,
     state: State,
     /// The offset after the last committed record read, skipped offsets
     /// included (a new shard leader's generation start). Never taken from a
@@ -1032,6 +1038,7 @@ impl<B: Broker> Tracker<B> {
                 why: "needs_format_15".into(),
             });
         }
+        self.remember_asked(agent, filter, &lanes).await;
         let deadline = Instant::now() + wait.min(MAX_WAIT);
         let mut moved = 0;
         loop {

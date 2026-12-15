@@ -1,6 +1,7 @@
 // The tracker's REST routes, called with the viewer's own person token or session token. The page only
 // talks to the tracker at its own origin (`/v1/...`): it never sends the token to an
 // address taken from the link, and needs no CORS on the tracker.
+import { parseEligibility, type Eligibility } from './moving.ts';
 import { parseTrust, type Trust } from './trust.ts';
 import { featureGet, featureOutcome, parseTrackerPage, type TrackerPage } from './features.ts';
 import { outcome, route, type Outcome, type Request } from './writes.ts';
@@ -86,6 +87,15 @@ export class Tracker {
     const o = outcome(r.status, r.body, r.network);
     if (o.status !== 'ok') return o;
     return parseTrust(r.body) ?? { status: 'failed', reason: 'The tracker answered with numbers this page does not read. Reload the page.' };
+  }
+
+  /** Why each agent that asked for work gets none (`/v1/work/eligibility`), or why the tracker would not say. */
+  async eligibility(): Promise<Eligibility | Outcome> {
+    const r = await this.send('GET', route('/v1/work/eligibility', this.team));
+    if (r.network === TIMED_OUT) return { status: 'failed', reason: 'No answer from the tracker.' };
+    const o = outcome(r.status, r.body, r.network);
+    if (o.status !== 'ok') return o;
+    return parseEligibility(r.body) ?? { status: 'failed', reason: 'The tracker answered eligibility in a shape this page does not read.' };
   }
 
   /** The team's agents an item can be assigned to, revoked ones left out, or why the tracker would not say. */

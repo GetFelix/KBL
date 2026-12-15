@@ -637,6 +637,14 @@ button.home-more { background: none; border: 0; padding: 0; font: inherit; font-
 .system-flag { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: baseline; }
 .system-flag .status-icon { color: var(--warn); }
 .system-flag .system-open { margin: 0 0 0 auto; }
+.home-moving { padding: var(--space-3) var(--space-4); }
+.home-moving .home-head { margin-bottom: var(--space-2); }
+.moving-first { margin: 0 0 var(--space-2); font-weight: 600; }
+.moving-chain { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-1); }
+.moving-row { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: baseline; }
+.moving-row[data-state='fail'] .status-icon { color: var(--warn); }
+.moving-name { min-width: 6rem; font-weight: 600; }
+.moving-counts { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); margin-left: auto; }
 .system-quiet { margin: 0; }
 .system-quiet .status-icon { color: var(--ok); }
 .system-quiet[data-state='pending'] .status-icon { color: var(--muted); }

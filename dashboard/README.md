@@ -11,7 +11,17 @@ in `src/state.ts` holds only what the view adds (selection, search, open dialogs
 
 The page opens on **Home**, the place to start a session. A flow strip shows each stage with its count and how
 old its oldest item is against that stage's p50 and p85; the slowest stage (the one the footer names on All work)
-glows, and a stage opens All work filtered to it. Signed in, "Needs you" lists the five oldest items that wait on
+glows, and a stage opens All work filtered to it. Under it, **Why nothing is moving** walks the chain from source to
+worker in order: sync (each source's last sync, or the error, never "zero issues" for a source that failed), admission
+(imported work waiting in triage or proposals), ready (queued work held by a decision, a dependency, or a time or
+resource block), match, start, and progress. The first row that fails is the explanation, said on top, and the rows
+after it read "Not looked at" until it is fixed, so nobody starts agents for an admission problem. Each count opens
+its items. Match is the tracker's own answer (`GET /v1/work/eligibility`, read every 30 seconds while Home shows):
+for each agent that asked for work, the first constraint that left it nothing, from the tests claims run, so the
+page runs no scheduler of its own. Start tells paused claims, no running worker and an offline supervisor apart; a
+pool at its cap or failing to launch is not in the log, and the row says so and names `kbl-mcp supervise status`.
+Progress flags a hold with no progress for 30 minutes while its process is alive: a heartbeat is not progress. A
+signal the page lacks (signed out, an older tracker) is named as missing, not guessed. Signed in, "Needs you" lists the five oldest items that wait on
 you with their one-click actions and a link to the rest. A question shows its recorded text and options with
 the default marked (nothing is picked for you), and a free-text field; a digit key or Enter on a focused option
 sends the answer through the same route as Needs you. If the tracker refuses it or cannot be reached, the row stays
@@ -409,6 +419,8 @@ has one entry per filter value and per saved view.
 - `src/fold.ts`: the shape of the WebAssembly fold, and how a blocked row names its blockers.
 - `src/main.ts`: starts the page, runs the gateway loop and dispatches keys.
 - `src/state.ts`: the view state, its reducer and the address round-trip (`?view=`, `?layout=`, `?item=`, `?q=`, `?project=`, filters).
+- `src/moving.ts`: Why nothing is moving: the chain from source to worker diagnosed row by row, and the tracker's
+  eligibility answer read. Pure; tested in `test/moving.test.ts`, one fixture per row.
 - `src/projects.ts`: the project scope: the Projects list, which items, Blocked rows and features are in scope, and
   the scope in the address. Tested in `test/projects.test.ts`.
 - `src/decisions.ts`: the decision inbox's facts (owner, age, overdue, what an item holds back, the recommendation), the

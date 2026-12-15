@@ -2,6 +2,7 @@
 // across the stages, the viewer's own queue with the Needs-you strip's one-click actions,
 // the agents working now, and what holds the most back. Every figure is one the board,
 // the inbox or the Workers dialog already shows; nothing ranks a person or an agent.
+import { diagnose, firstProblem, MOVING_NAMES } from '../moving.ts';
 import { ago, holdsUpText, lead } from '../card.ts';
 import type { MainRow } from '../fold.ts';
 import { featureLights, lightChanges, lightMap, tiedFor, agingPoints, agingText, capAging, countTicks, durationTicks, flowWindow, FLOW_MIN_DAYS, swarm, tickLabel, FLEET_TOP, FLOW, FLOW_BANDS, fleet, flowSegments, flowText, nextUp, queueTop, redMains, rootBlockers, stuckItems, STUCK_TOP, systemHealth, WAITS, waitSummary, type AgePoint, type FleetLine, type Segment, type SystemFlag } from '../home.ts';
@@ -190,6 +191,10 @@ export function homeView(on: HomeHandlers, announce: (text: string) => void = ()
   const system = h('section', { class: 'home-system home-card', 'aria-labelledby': 'home-system-title' });
   let systemKey = '';
 
+  // Why nothing is moving: the chain from source to worker, the first problem first.
+  const moving = h('section', { class: 'home-moving home-card', 'aria-labelledby': 'home-moving-title' });
+  let movingKey = '';
+
   // Items worth a look, each with what was recorded about it. Hidden when there are none.
   const stuck = h('section', { class: 'home-stuck home-card', 'aria-labelledby': 'home-stuck-title' });
   stuck.hidden = true;
@@ -233,7 +238,7 @@ export function homeView(on: HomeHandlers, announce: (text: string) => void = ()
     if (latest) render(latest);
   };
 
-  el.append(since, alerts, flow, lights, h('div', { class: 'home-grid' }, queue, fleetBox), stuck, system, h('div', { class: 'home-charts' }, aging, cfd));
+  el.append(since, alerts, flow, moving, lights, h('div', { class: 'home-grid' }, queue, fleetBox), stuck, system, h('div', { class: 'home-charts' }, aging, cfd));
 
   let latest!: ViewState;
 
@@ -589,6 +594,28 @@ export function homeView(on: HomeHandlers, announce: (text: string) => void = ()
     if (focused) byFocus(system, focused)?.focus({ preventScroll: true });
   };
 
+  const renderMoving = (s: ViewState, now: number) => {
+    const rows = diagnose({ items: s.items, sources: s.sources ?? { sources: [], stalled: [] }, workers: s.workers ?? [], eligibility: s.eligibility ?? null, now });
+    const first = firstProblem(rows);
+    const key = JSON.stringify([rows, location.search]);
+    if (key === movingKey) return;
+    movingKey = key;
+    const focused = moving.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
+    const ICON: Record<string, string> = { ok: '✓', fail: '▲', skipped: '·', unknown: '○' };
+    moving.replaceChildren(...([
+      h('div', { class: 'home-head' }, h('h2', { id: 'home-moving-title' }, first ? 'Why nothing is moving' : 'Source to worker')),
+      first ? h('p', { class: 'moving-first' }, first.text) : null,
+      h('ol', { class: 'moving-chain' }, ...rows.map((r) =>
+        h('li', { class: 'moving-row', 'data-row': r.row, 'data-state': r.state },
+          h('span', { class: 'status-icon', 'aria-hidden': 'true' }, ICON[r.state]),
+          h('span', { class: 'moving-name' }, MOVING_NAMES[r.row]),
+          h('span', { class: 'moving-text small' }, r.state === 'skipped' ? 'Not looked at until the problem above is fixed.' : r.text),
+          r.counts.length ? h('span', { class: 'moving-counts small' }, ...r.counts.map((c) =>
+            go(viewHref(c.search), () => on.openView(c.search), { class: 'home-link', 'data-focus': `moving:${r.row}:${c.label}` }, `${c.n} ${c.label}`))) : null))),
+    ] as (HTMLElement | null)[]).filter((n): n is HTMLElement => n !== null));
+    if (focused) byFocus(moving, focused)?.focus({ preventScroll: true });
+  };
+
   const renderStuck = (s: ViewState, now: number, base: ReturnType<typeof baselines>) => {
     const all = stuckItems(s.items, now, base);
     const lines = stuckAll ? all : all.slice(0, STUCK_TOP);
@@ -728,6 +755,7 @@ export function homeView(on: HomeHandlers, announce: (text: string) => void = ()
     renderLights(s);
     renderStuck(s, now, base);
     renderSystem(s, now);
+    renderMoving(s, now);
     renderAging(s, now);
     renderCfd(s);
     renderQueue(s, now);
