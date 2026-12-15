@@ -362,6 +362,8 @@ async function open(query, { mode = 'live', theme = 'dark', width = 1280, height
   // The tab keeps its session across navigations (session.ts), so a page opened without a
   // token starts from an empty session, as a new tab would.
   if (!query.includes('token=')) await page.eval(`(() => { try { sessionStorage.clear(); } catch {} return true; })()`);
+  // Drafts are kept across tabs, so each page starts without the drafts an earlier one kept.
+  await page.eval(`(() => { try { for (const k of Object.keys(localStorage)) if (k.startsWith('kbl-draft:')) localStorage.removeItem(k); } catch {} return true; })()`);
   await page.goto(`${server.origin}/index.html?theme=${theme}&${query}`);
   await page.eval(`document.fonts.ready.then(() => true)`);
 }
@@ -1844,7 +1846,7 @@ try {
       await page.eval(`document.querySelector('[data-focus="editor-discard"]').click(); true`);
       await page.waitFor(`document.querySelector('dialog.editor-guard[open]')`);
       await page.eval(`[...document.querySelectorAll('dialog.editor-guard[open] button')].find((b) => b.textContent === 'Discard draft').click(); true`);
-      check(await page.eval(`document.querySelector('.editor-text').value === '' && Object.keys(sessionStorage).every((k) => !k.startsWith('kbl-draft:'))`), `${tag}: Discard draft empties the text and the kept draft`);
+      check(await page.eval(`document.querySelector('.editor-text').value === '' && Object.keys(localStorage).every((k) => !k.startsWith('kbl-draft:'))`), `${tag}: Discard draft empties the text and the kept draft`);
       await page.eval(`document.querySelector('[data-focus="editor-back"]').click(); true`);
       await page.waitFor(`document.querySelector('.doc-editor').hidden`);
       await page.eval(`window.__ft.viewer = { person: 'lee', role: 'reviewer', owner: false, decide: false, comment: true, propose: true, close: false, retry: false }; true`);

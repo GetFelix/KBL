@@ -163,17 +163,17 @@ export function saveRequest(feature: string, d: DocRow, person: string, text: st
 
 /** Words for a save that failed, by the code the tracker wrote. A conflict keeps the draft. */
 export const SAVE_ERROR: Record<SaveCode, string> = {
-  conflict: 'The file or its pull request moved on GitHub since you opened it, so nothing was saved. Your draft stays in this tab: bring your changes over to the newer version on GitHub, or save again once the branch is merged or deleted.',
-  no_access: 'GitHub says your account or the KBL App cannot see this repo, so nothing was saved. Your draft stays in this tab.',
-  no_grant: 'GitHub says your account or the KBL App may not write to this repo, so nothing was saved. Your draft stays in this tab.',
-  expired: 'The save took too long or the tracker restarted, so nothing was saved. Your draft stays in this tab. Save again.',
-  refused: 'GitHub did not take the save, so nothing was saved. Your draft stays in this tab. Save again, and ask an admin if it keeps failing.',
+  conflict: 'The file or its pull request moved on GitHub since you opened it, so nothing was saved. Your draft stays in this browser: bring your changes over to the newer version on GitHub, or save again once the branch is merged or deleted.',
+  no_access: 'GitHub says your account or the KBL App cannot see this repo, so nothing was saved. Your draft stays in this browser.',
+  no_grant: 'GitHub says your account or the KBL App may not write to this repo, so nothing was saved. Your draft stays in this browser.',
+  expired: 'The save took too long or the tracker restarted, so nothing was saved. Your draft stays in this browser. Save again.',
+  refused: 'GitHub did not take the save, so nothing was saved. Your draft stays in this browser. Save again, and ask an admin if it keeps failing.',
 };
 
 /** Why Save is off, by the tracker's `save_off`. */
 export const SAVE_OFF: Record<string, string> = {
-  not_configured: 'Saving as a pull request is not set up on this tracker. Your draft stays in this tab.',
-  not_github: 'Only an artifact of a feature in a GitHub repo can be saved as a pull request. Your draft stays in this tab.',
+  not_configured: 'Saving as a pull request is not set up on this tracker. Your draft stays in this browser.',
+  not_github: 'Only an artifact of a feature in a GitHub repo can be saved as a pull request. Your draft stays in this browser.',
   triager_required: 'Only a triager or above can save as a pull request.',
   feature_closed: 'This feature is closed.',
 };

@@ -215,7 +215,8 @@ Writes go to the tracker's person routes ([the dashboard's actions](../docs/work
 person token, so the page can do exactly what that token can and nothing more. Sign in (in the sidebar, the panel, the bulk
 bar or the palette) asks for the token, checks it with `GET /v1/me`, and keeps it in memory for this tab only:
 not in the address or local storage, so a reload asks again. The sidebar names who you are signed in as, and
-Sign out there forgets the token.
+Sign out there forgets the token, and every artifact draft this browser keeps. Drafts are kept in local storage, so
+they survive closing the tab; on a shared device, sign out when you are done.
 
 The page calls only `/v1/...` at its own origin, never a tracker address from the link, so serve `dist/` behind
 the same host as the tracker. In development, `KBL_TRACKER_URL=http://127.0.0.1:8080 npm run dev` forwards `/v1`

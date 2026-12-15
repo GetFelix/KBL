@@ -293,9 +293,14 @@ silently, including when the new head arrives while a save is in flight: the tra
 told and moves a branch only unforced, so a moved head is a `conflict`, the draft stays in the tab, and the page says to
 reload and save again. The planned three-way merge in wasm, with a two-column view of the hunks, is not built.
 
-**Drafts.** An unsaved buffer is kept in the tab's `sessionStorage`, keyed by person, doc and `base`. It goes when the
-tab closes. Leaving with unsaved changes asks first, and the guard is a confirm dialog like the other destructive
-ones, opening on Cancel.
+**Drafts.** An unsaved buffer is kept in the browser's `localStorage`, keyed by tracker origin, feature, person, doc and
+`base`, so closing the tab or reloading does not lose it ([KBL builds KBL](kbl-builds-kbl.md#walkthrough-specify-project-scoped-agent-pools),
+step 13). It goes when the text matches what was opened, when the person discards it, or when anyone signs out of the
+page, which clears every draft. Leaving with unsaved changes asks first, and the guard is a confirm dialog like the
+other destructive ones, opening on Cancel. A draft kept under an older base, from before ingest read a newer commit, is
+not restored on its own: saving it would replace the file and undo what changed since. The editor offers it with that
+said, a link to GitHub's comparison of the two commits, Restore and Discard. The editor labels where the text stands:
+**Draft in this browser**, **Save pending**, **PR open** or **Published at** the commit ingest last read.
 
 **Accessibility.** Checked by the dashboard's browser check like every view:
 - Every control has a name and a visible focus ring, and targets are at least 24 px.
@@ -617,7 +622,8 @@ per agent, and no number ranks either. The series are in [metrics.md](../metrics
 5. **Drafts across tabs and devices.** `sessionStorage` loses a draft when the tab closes. *Recommendation:* keep it for
    0.5.0 and offer "Save as pull request" as the durable step. A server-side draft would put doc text in KBL's cache for
    long, which this design avoids.
-   Decided: take the recommendation.
+   Decided: take the recommendation. Revised by KBL builds KBL step 13: the draft moves to `localStorage`, so it
+   survives closing the tab on this device. It still never leaves the browser, and signing out clears it.
 6. **Where comments on a doc live.** Review comments belong on the pull request. *Recommendation:* the editor links to
    the pull request and shows its state, and builds no comment system.
    Decided: take the recommendation.
