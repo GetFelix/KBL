@@ -4,6 +4,7 @@
 // The writes are the panel's own: the same routes, the same token, the same refusals.
 import type { ItemRow } from '../fold.ts';
 import { answerRow, inboxKind } from '../inbox.ts';
+import { alreadyAnswered, decisionFacts, factsLine } from '../decisions.ts';
 import type { ViewState } from '../state.ts';
 import { adviceChanged, adviceText, canAdvise, checkAdvice, parseDeps, parseSplit } from '../advice.ts';
 import { checkTries, handoffKey } from '../handoff.ts';
@@ -42,7 +43,7 @@ interface Draft {
 const adviceBase = (i: ItemRow): string => `${i.proposal?.at}|${i.proposal?.depends_on.join(',')}|${i.proposal?.split.join('\n')}`;
 
 export function inboxActions(on: InboxHandlers) {
-  const strips = new Map<string, { sig: string; el: HTMLElement; status: HTMLElement }>();
+  const strips = new Map<string, { sig: string; el: HTMLElement; status: HTMLElement; facts: HTMLElement }>();
   const drafts = new Map<string, Draft>();
   // Handlers read the newest state, not the one the strip was built from.
   let latest!: ViewState;
@@ -105,7 +106,7 @@ export function inboxActions(on: InboxHandlers) {
     return { toggle, form };
   };
 
-  const build = (item: ItemRow, s: ViewState, signedIn: boolean): { el: HTMLElement; status: HTMLElement } => {
+  const build = (item: ItemRow, s: ViewState, signedIn: boolean): { el: HTMLElement; status: HTMLElement; facts: HTMLElement } => {
     const id = item.id;
     const kind = inboxKind(item)!;
     const busy = () => pending(latest.writes, id);
@@ -121,9 +122,12 @@ export function inboxActions(on: InboxHandlers) {
       const options = row.options.map((o) => o.value);
       const question = row.question;
       body.push(h('p', { class: 'inbox-question' }, row.text));
+      // The asking agent's recommendation is shown, and never chosen for the person: only a pressed option or typed words send.
+      const recommended = row.options.find((o) => o.default);
+      if (recommended) body.push(h('p', { class: 'muted small inbox-recommended' }, `The agent recommends: ${recommended.value}`));
       if (options.length) {
         body.push(h('div', { class: 'inbox-options', role: 'group', 'aria-label': 'Options' },
-          ...row.options.slice(0, 9).map((o, i) => keyed(i + 1, o.value + (o.default ? ' (default)' : ''), o.default ? 'primary' : '', guard(() => on.answer(id, question, '', o.value)), { 'data-focus': `option-${i}` }))));
+          ...row.options.slice(0, 9).map((o, i) => keyed(i + 1, o.value + (o.default ? ' (recommended)' : ''), '', guard(() => on.answer(id, question, '', o.value)), { 'data-focus': `option-${i}` }))));
       }
       const text = h('input', { type: 'text', class: 'field', id: `inbox-text-${id}`, 'data-focus': 'answer-text', autocomplete: 'off', 'aria-describedby': `inbox-error-${id}` });
       const form = h('form', { class: 'inbox-answer' },
@@ -175,7 +179,8 @@ export function inboxActions(on: InboxHandlers) {
     }
     const ho = s.handoffs?.get(id);
     const trust = ho ? handoffBlock(item, ho, { enabled: signedIn && canRate(item), mark: (attempt, accurate) => guard(() => on.rate(id, attempt, accurate))() }, 'inbox') : null;
-    return { el: h('div', { class: 'inbox-act', 'data-kind': kind, 'data-id': id }, trust, ...body, status), status };
+    const facts = h('p', { class: 'muted small inbox-facts' });
+    return { el: h('div', { class: 'inbox-act', 'data-kind': kind, 'data-id': id }, facts, trust, ...body, status), status, facts };
   };
 
   return {
@@ -189,8 +194,15 @@ export function inboxActions(on: InboxHandlers) {
         kept = { sig, ...build(item, s, signedIn) };
         strips.set(item.id, kept);
       }
+      // Owner, age and what it holds back change without the strip being rebuilt, so they are set on each draw.
+      const f = decisionFacts(item, Date.now());
+      const line = factsLine(f);
+      if (kept.facts.textContent !== line) kept.facts.textContent = line;
+      kept.facts.classList.toggle('overdue', f.overdue);
       // A refused or failed answer leaves the row as it was and says why, until the next one is sent.
-      const failed = inboxKind(item) === 'question' ? answerError(s.writes, item.id, item.question) : null;
+      // Refused because someone answered first, it shows the answer they recorded.
+      const error = inboxKind(item) === 'question' ? answerError(s.writes, item.id, item.question) : null;
+      const failed = error && /not_open_question/.test(error) ? (alreadyAnswered(s.answered ?? new Map(), item.id, item.question) ?? error) : error;
       // Said once per failure, so a later form check is not overwritten by it.
       if (failed !== null && kept.status.dataset.shown !== failed) {
         kept.status.textContent = failed;

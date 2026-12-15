@@ -1,6 +1,7 @@
 // The page's view state and a small store. Views read a snapshot and send actions;
 // only main.ts talks to the gateway. The view, item and search are kept in the address so
 // a link opens the same view for someone else.
+import type { Answered } from './decisions.ts';
 import type { BlockedRow, ItemRow, MainRow, ReviewLoad, Sources } from './fold.ts';
 import type { CumulativeFlow } from './home.ts';
 import type { StageTime } from './metrics.ts';
@@ -132,6 +133,8 @@ export interface ViewState {
   tracker: TrackerState;
   /** The text of each open question by its offset, read from the record as it was folded. */
   questions: ReadonlyMap<number, string>;
+  /** Each item's latest recorded answer, and the worker that picked it up since. See decisions.ts. */
+  answered?: ReadonlyMap<string, Answered>;
   /** The kind of inbox item shown in Needs you, or null for every kind. Not part of the address. */
   kind: InboxKind | null;
   /** When each item began waiting on a person, as a log offset. */
@@ -149,7 +152,7 @@ export interface WaitOnPerson {
 
 export type Action =
   | { type: 'connection'; connection: Connection }
-  | { type: 'items'; head?: number; items: ItemRow[]; blocked: BlockedRow[]; overlaps: Overlaps; stories?: Stories; handoffs?: Handoffs; reviewLoad?: ReviewLoad; mains?: MainRow[]; stageTimes?: StageTime[]; flow?: CumulativeFlow; waitOnPerson?: WaitOnPerson; workers?: WorkerRow[]; sources?: Sources; questions?: ReadonlyMap<number, string>; waiting?: ReadonlyMap<string, Waiting>; activity?: Activities }
+  | { type: 'items'; head?: number; items: ItemRow[]; blocked: BlockedRow[]; overlaps: Overlaps; stories?: Stories; handoffs?: Handoffs; reviewLoad?: ReviewLoad; mains?: MainRow[]; stageTimes?: StageTime[]; flow?: CumulativeFlow; waitOnPerson?: WaitOnPerson; workers?: WorkerRow[]; sources?: Sources; questions?: ReadonlyMap<number, string>; answered?: ReadonlyMap<string, Answered>; waiting?: ReadonlyMap<string, Waiting>; activity?: Activities }
   | { type: 'kind'; kind: InboxKind | null }
   /** The features read from the fold: how many, and the rows and the open page when they were read. */
   | { type: 'features'; count: number; features?: FeatureRow[]; page?: FeaturePage | null; graph?: FeatureGraph | null }
@@ -220,6 +223,7 @@ export function reduce(s: ViewState, a: Action): ViewState {
         workers: a.workers ?? s.workers,
         sources: a.sources ?? s.sources,
         questions: a.questions ?? s.questions,
+        answered: a.answered ?? s.answered,
         activity: a.activity ?? s.activity,
         head: a.head ?? s.head,
         waiting: a.waiting ?? s.waiting,

@@ -19,7 +19,7 @@ const rows = [
 
 test('each item waiting on a person has a kind, and the rest have none', () => {
   assert.deepEqual(rows.map((i) => inboxKind(i)), ['question', 'question', 'triage', 'review', 'decision', null, null]);
-  assert.deepEqual(kindCounts(rows), { question: 2, triage: 1, review: 1, decision: 1 });
+  assert.deepEqual(kindCounts(rows), { question: 2, triage: 1, review: 1, decision: 1, outside: 0 });
 });
 
 test('the inbox keeps what waits on the viewer and can be narrowed to one kind', () => {

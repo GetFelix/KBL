@@ -8,6 +8,7 @@ export const INBOX_KINDS = [
   ['triage', 'Triage'],
   ['review', 'Review findings'],
   ['decision', 'Decisions'],
+  ['outside', 'Waiting outside'],
 ] as const;
 
 export type InboxKind = (typeof INBOX_KINDS)[number][0];
@@ -16,11 +17,14 @@ export const kindLabel = (k: InboxKind): string => INBOX_KINDS.find(([x]) => x =
 
 /**
  * What the item waits for, or null when it waits on nobody. A question is an agent's or triage's
- * open question; triage and review are proposals to accept or reject; a decision is any other
- * reason the fold puts an item in Needs you (blocked, over budget, a failed check).
+ * open question; triage and review are proposals to accept or reject; outside is an item an
+ * agent released to wait on something outside the team (an outage, a vendor), apart from the
+ * questions because there is nothing to answer; a decision is any other reason the fold puts an
+ * item in Needs you (blocked, over budget, a failed check).
  */
 export function inboxKind(i: ItemRow): InboxKind | null {
   if (i.needs === 'question' || i.needs === 'unclear') return 'question';
+  if (i.needs === 'flagged' && i.wait?.why === 'waits_on_outside') return 'outside';
   if (i.needs) return 'decision';
   if (i.stage === 'proposed' || (i.stage === 'triage' && i.proposed_tier != null)) return i.finding != null ? 'review' : 'triage';
   return null;
@@ -37,7 +41,7 @@ export function inboxFor(items: readonly ItemRow[], viewer: string | null, kind:
 }
 
 export function kindCounts(rows: readonly ItemRow[]): Record<InboxKind, number> {
-  const counts: Record<InboxKind, number> = { question: 0, triage: 0, review: 0, decision: 0 };
+  const counts: Record<InboxKind, number> = { question: 0, triage: 0, review: 0, decision: 0, outside: 0 };
   for (const i of rows) {
     const k = inboxKind(i);
     if (k) counts[k]++;
