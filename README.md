@@ -177,6 +177,8 @@ dev/local.sh stop                 # keeps everything
 dev/local.sh start                # the same team and log, and how far the tracker replayed it
 dev/local.sh status
 dev/local.sh reset --name default # deletes it, after you type its name
+dev/local.sh upgrade --tag v0.5.0 # or --build: pause claims, drain, back up, switch the pins
+dev/local.sh rollback             # back to the build before, if it reads the log's format
 ```
 
 `--name N` picks another installation (default `default`). Its files live in `~/.local/share/kbl/N` (or
@@ -188,7 +190,17 @@ one-member Raft group on the volume `kbl-N_controlplane-data` and the broker its
 
 `node dev/check-restart.mjs --name N` is the restart drill: on an installation of its own (it needs a log with no other
 ready work) it leaves a question, a held item and a proposal, restarts the stack, and checks that each comes back
-once. Upgrades and backups of an installation are not built yet ([KBL builds KBL](docs/design/kbl-builds-kbl.md#10-implementation-steps), step 12).
+once.
+
+`upgrade` pauses new claims and waits up to `--drain` seconds (default 300) for agents to finish what they hold; with
+items still held it changes nothing unless you pass `--hand-off`, and then the new tracker hands each item back to its
+agent. It records the running build and the log's format in `history.jsonl`, stops the tracker, backs `work.events` up
+to `backups/` with `kbl-tool work export` (`kbl-tool` on the `PATH`, or `KBL_TOOL`), and starts the new pins. A build
+from before this pause cannot pause claims, so upgrading from one needs `--hand-off`. `rollback` goes back to the build
+before the last upgrade, but first compares the log's format with the one that build reads. Once a newer format has
+been raised it refuses: going back would mean restoring a backup and discarding the work written since, which is left
+to you ([upgrades.md](docs/upgrades.md#go-back)). `node dev/check-local-upgrade.mjs --name N --to vX.Y.Z` is the
+upgrade drill.
 
 ### Troubleshooting
 

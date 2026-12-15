@@ -2752,6 +2752,7 @@ mod fix_main;
 mod fresh_log;
 mod metrics;
 mod needs;
+mod pause;
 mod policy;
 mod procedures;
 mod races;

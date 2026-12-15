@@ -953,6 +953,9 @@
  "tracker/src/http.rs#observe": [
   ".map(|m| m.as_str().to_owned())"
  ],
+ "tracker/src/http.rs#pause_claims": [
+  "if let Err(d) = call.person() {"
+ ],
  "tracker/src/http.rs#person": [
   "fn person(&self) -> Result<Key, Denied> {",
   "Err((StatusCode::FORBIDDEN, \"this call is for a person's token\"))"
@@ -1216,6 +1219,9 @@
  ],
  "tracker/src/tracker.rs#lapsed_attempt": [
   ".filter(|i| i.hold.is_none())"
+ ],
+ "tracker/src/tracker.rs#pause_claims": [
+  "&& (w.trim().is_empty() || w.len() > 200 || w.chars().any(char::is_control))"
  ],
  "tracker/src/tracker.rs#release": [
   "let late = why.is_some_and(ReleaseWhy::waits);"
