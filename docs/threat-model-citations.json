@@ -920,6 +920,12 @@
  "tracker/src/felix.rs#acks_are_durable": [
   "if durable && (quorum || copies == Some(1)) {"
  ],
+ "tracker/src/http.rs#admission_backfill": [
+  ".admission_backfill(person, &b.project, b.items)"
+ ],
+ "tracker/src/http.rs#admission_preview": [
+  "Ok(_) => reply(call.tracker().admission_preview(&b.project).await),"
+ ],
  "tracker/src/http.rs#agent": [
   "fn agent(&self) -> Result<AgentName, Denied> {"
  ],
@@ -1266,6 +1272,10 @@
  "tracker/src/tracker.rs#try_claim": [
   "&& (self.lane_is_all_own(agent, tier).await",
   "if tier >= TIERS && self.is_own_work(agent, &record).await {"
+ ],
+ "tracker/src/tracker/admission.rs#not_waiting": [
+  "if !it.children.is_empty() {",
+  "if s.stage(id) != Some(Stage::Triage) {"
  ],
  "tracker/src/tracker/code.rs#Tracker::check_code_record": [
   "Some(meta) if meta == want => Ok(()),",

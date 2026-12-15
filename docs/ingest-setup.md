@@ -70,7 +70,17 @@ triage, or a [triage policy](work-tracker.md#accepting-routine-triage-by-policy)
 than the fix. The dashboard shows the root's stage (Triage, Ready to fix, Held, Needs you) and a chip for its triage
 child.
 
-With `propose`, the match waits in Triage for a person before anything is queued.
+With `propose`, the match waits in Triage for a person before anything is queued. No agent is handed anything for
+it, so a supervisor pool sits idle however many issues come in. The dashboard's rule form calls the two modes **Review
+imports myself** (`propose`) and **Let agents triage** (`admit`), and a new rule has neither until you choose.
+
+Changing a rule from `propose` to `admit` affects issues imported from then on; it re-reads nothing. For the issues
+already waiting, Home's Why nothing is moving offers **Queue triage for existing issues** for the shown project
+(`POST /v1/work/admission/preview` and `/backfill`). It lists the project's imported roots that wait in Triage with
+no children, then gives each the triage and augment items `admit` would have, with the same ids (`<root>-t`,
+`<root>-a`). Each root is checked again when written, so one a person accepted, rejected or closed since the preview
+is skipped and their decision stands, and a retry creates nothing twice. The answer lists what was created, skipped
+and failed.
 
 With `admit` and `"triage": "skip"`, a match is imported already accepted and ready to fix, with no triage or augment
 item. Use it for issues that are already well specified, such as a curated milestone or an `agent-ok` label a person

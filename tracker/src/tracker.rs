@@ -36,6 +36,7 @@ use tracing::Instrument as _;
 use self::selection::Filter;
 use crate::felix::{Broker, ConditionalWrite, ExtendError, holder_token};
 
+mod admission;
 pub(crate) mod code;
 mod doc_metrics;
 mod eligibility;

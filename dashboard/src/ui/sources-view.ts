@@ -23,7 +23,7 @@ import {
   parseSources,
   parseTemplates,
   readRulesCheck,
-  reportSummary,
+  previewVerdict, reportSummary,
   ruleOf,
   secretProblem,
   SOURCE_HINT,
@@ -76,7 +76,7 @@ type Core = Awaited<ReturnType<SourcesHandlers['core']>>;
 
 const FIELD_LABEL: Readonly<Record<keyof RuleForm, string>> = {
   name: 'Rule name',
-  mode: 'A match',
+  mode: 'Who reviews imports',
   triage: 'Triage',
   labelsAll: 'Labels, all of',
   labelsAny: 'Labels, any of',
@@ -96,6 +96,8 @@ const FIELD_LABEL: Readonly<Record<keyof RuleForm, string>> = {
 };
 
 const FIELD_HINT: Partial<Record<keyof RuleForm, string>> = {
+  mode: 'Review imports myself queues no agent work: each issue waits in Triage for you. Let agents triage gives each issue a triage and an augment item, which agents take.',
+  triage: 'Skipping triage is an advanced choice: an issue goes straight to implementation with the rule’s tier.',
   labelsAll: 'Comma separated. Tags on Azure DevOps.',
   jql: 'Combined with the project. No ORDER BY.',
   components: 'One per line: Component = owner/repo',
@@ -285,9 +287,9 @@ function rulesEditor(o: EditorOptions): Editor {
       const v = form[k];
       const el =
         k === 'mode'
-          ? select(v, [['propose', 'waits in Triage for a person'], ['admit', 'is admitted at once']])
+          ? select(v, [...(v ? [] : [['', 'Choose...'] as [string, string]]), ['propose', 'Review imports myself'], ['admit', 'Let agents triage']])
           : k === 'triage'
-            ? select(v, [['run', 'runs triage first'], ['skip', 'skips triage (admit only)']])
+            ? select(v, [['run', 'Triage first'], ['skip', 'Advanced: skip triage (with Let agents triage only)']])
             : MULTILINE.has(k)
               ? area(v, 3)
               : input(v, k === 'defaultTier' || k === 'cap' ? { inputmode: 'numeric' } : {});
@@ -357,6 +359,7 @@ function rulesEditor(o: EditorOptions): Editor {
 function reportView(source: string, r: CheckReport, now: number, check: Check): HTMLElement {
   return h('div', { class: 'src-report', role: 'region', 'aria-label': 'Dry run result' },
     h('p', { class: r.ok ? 'src-ok' : 'field-error' }, `${r.ok ? 'Dry run passed' : 'Dry run found problems'}: ${reportSummary(r)}.`),
+    ((v) => (v.text ? h('p', { class: v.kind === 'failed' ? 'field-error' : 'muted', 'data-preview': v.kind }, v.text) : null))(previewVerdict(r)),
     h('p', { class: 'muted small' }, `Read-only listing, ${ago(check.askedMs, now)}; ${check.draft ? 'unsaved rules' : 'saved rules'}.${r.trimmed ? ' Trimmed to fit.' : ''}`),
     r.findings.length ? h('ul', { class: 'src-findings' }, ...r.findings.map((f) => h('li', { class: f.level }, `${f.scope}: ${f.message}`))) : null,
     ...r.rules.map((p) =>

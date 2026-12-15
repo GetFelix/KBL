@@ -34,6 +34,8 @@ export interface ShellHandlers extends ListHandlers, FilterHandlers, WriteHandle
   help(): void;
   spend(): void;
   workers(): void;
+  /** Opens Queue triage for existing issues for the shown project. */
+  queueTriage(): void;
   metrics(): void;
   /** Settings › Sources. */
   sources(): void;

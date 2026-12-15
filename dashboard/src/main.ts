@@ -34,6 +34,9 @@ import { cumulativeFlow } from './home.ts';
 import { BASELINE_DAYS, metrics } from './metrics.ts';
 import { metricsView } from './ui/metrics-view.ts';
 import { spendView } from './ui/spend-view.ts';
+import { itemHref } from './ui/item-list.ts';
+import { backfillView } from './ui/backfill-view.ts';
+import { projectTarget } from './admission.ts';
 import { poolProject } from './pools.ts';
 import { workersView } from './ui/workers-view.ts';
 import { stopEach, workers, type WorkerRow } from './workers.ts';
@@ -631,6 +634,7 @@ const ui = shell(
     help: () => run('help'),
     spend: () => run('spend'),
     workers: () => run('workers'),
+    queueTriage: () => void backfillBox.open(),
     metrics: () => run('metrics'),
     sources: () => run('sources'),
     mark: (id) => store.dispatch({ type: 'mark', id }),
@@ -701,6 +705,28 @@ const stopWorkers = (names: string[]): Promise<string | null> =>
     }
     return o;
   }, names);
+// Queue triage for the shown project's imported issues that wait with no agent work (#596).
+const backfillBox = backfillView({
+  preview: async () => {
+    const t = tracker;
+    const project = projectTarget(store.get().project);
+    if (!t) return 'Not signed in to the tracker.';
+    if (!project) return 'Choose a project first: triage is queued for one project at a time.';
+    const r = await t.admissionPreview(project);
+    if ('waiting' in r) return r;
+    return r.status === 'refused' && r.why === '404' ? 'This tracker is older than the page; upgrade it to queue triage from here.' : r.status === 'ok' ? 'The tracker answered without a list.' : r.reason;
+  },
+  queue: async (items) => {
+    const t = tracker;
+    const project = projectTarget(store.get().project);
+    if (!t || !project) return 'Not signed in to the tracker.';
+    const r = await t.admissionBackfill(project, items);
+    if ('created' in r) return r;
+    return r.status === 'ok' ? 'The tracker answered without a result.' : r.reason;
+  },
+  href: (id) => itemHref(id, store.get()),
+  open: (id) => openItem(id),
+});
 // Rows and items come from the same fold, so a hold's title is never older than the hold.
 let readWorkers: (() => { rows: WorkerRow[]; items: ItemRow[] }) | null = null;
 const workersBox = workersView({
@@ -828,7 +854,7 @@ const redoBox = redoDialog(write);
 const signInBox = signInDialog(signIn, () =>
   ssoOffer && ssoOffer.providers.length ? { providers: ssoOffer.providers.map((p) => ({ label: p.label, href: loginUrl(p.name, back()) })), paste: ssoOffer.allowTokenPaste } : null,
 );
-document.body.append(palette.el, help.el, spendBox.el, workersBox.el, metricsBox.el, pricesBox.el, sourcesBox.el, ...sourcesBox.extra, views.el, confirm.el, blockBox.el, assignBox.el, needsBox.el, redoBox.el, signInBox.el);
+document.body.append(palette.el, help.el, spendBox.el, workersBox.el, backfillBox.el, metricsBox.el, pricesBox.el, sourcesBox.el, ...sourcesBox.extra, views.el, confirm.el, blockBox.el, assignBox.el, needsBox.el, redoBox.el, signInBox.el);
 
 // Browsers rate-limit replaceState, and typing a search would hit the limit: write the
 // address at most every 250 ms, always ending on the latest state.

@@ -31,6 +31,8 @@ export interface HomeHandlers extends InboxHandlers {
   stop(workers: string[]): Promise<string | null>;
   /** Opens the Workers dialog, which lists every worker. */
   workers(): void;
+  /** Opens Queue triage for existing issues for the shown project. */
+  queueTriage(): void;
   /** Opens the Sources dialog. */
   sources(): void;
   /** Opens the Metrics dialog. */
@@ -612,10 +614,13 @@ export function homeView(on: HomeHandlers, announce: (text: string) => void = ()
           h('span', { class: 'moving-text small' }, r.state === 'skipped' ? 'Not looked at until the problem above is fixed.' : r.text),
           r.counts.length ? h('span', { class: 'moving-counts small' }, ...r.counts.map((c) =>
             go(viewHref(c.search), () => on.openView(c.search), { class: 'home-link', 'data-focus': `moving:${r.row}:${c.label}` }, `${c.n} ${c.label}`))) : null,
-          // Where no worker runs, the way to start one, on this page: the Workers dialog's Start agents.
-          r.row === 'start' && (r.state === 'fail' || r.state === 'unknown')
-            ? h('button', { type: 'button', class: 'home-more', 'data-focus': 'moving:start-agents', onclick: () => on.workers() }, 'Start agents →')
-            : null))),
+          // The #596 way out, for one project at a time: the waiting issues get the triage `admit` would have queued.
+          r.row === 'admission' && r.state === 'fail' && s.project && s.project !== 'unassigned' && s.tracker.kind === 'signed-in'
+            ? h('button', { type: 'button', class: 'home-more', 'data-focus': 'moving:queue-triage', onclick: () => on.queueTriage() }, 'Queue triage for existing issues →')
+            // Where no worker runs, the way to start one, on this page: the Workers dialog's Start agents.
+            : r.row === 'start' && (r.state === 'fail' || r.state === 'unknown')
+              ? h('button', { type: 'button', class: 'home-more', 'data-focus': 'moving:start-agents', onclick: () => on.workers() }, 'Start agents →')
+              : null))),
     ] as (HTMLElement | null)[]).filter((n): n is HTMLElement => n !== null));
     if (focused) byFocus(moving, focused)?.focus({ preventScroll: true });
   };

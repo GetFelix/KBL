@@ -8,7 +8,9 @@ import {
   filterSources,
   formOf,
   issueLink,
+  blankRule,
   parseCheck,
+  previewVerdict,
   parseDetail,
   parsePlaces,
   parseRulesText,
@@ -180,4 +182,22 @@ test('the fold counts open and new roots by repository and Jira project', () => 
   const places = parsePlaces(fold.places_json(2000));
   assert.deepEqual(places.map((p) => [p.vendor, p.place, p.open, p.arrived]), [['github', 'GetFelix/felix', 1, 1], ['jira', 'OPS', 1, 1]]);
   assert.equal(statusOf(row('github:getfelix/FELIX'), places, []).open, 1);
+});
+
+test('a new rule makes the person choose who reviews imports, and an existing one keeps its mode', () => {
+  const f = formOf(blankRule(0));
+  assert.equal(f.mode, '');
+  assert.match(ruleOf(f).errors[0] ?? '', /Choose who reviews what this rule imports/);
+  assert.deepEqual(ruleOf({ ...f, mode: 'admit' }).errors, []);
+  assert.equal(formOf({ name: 'old' }).mode, 'propose', "a rule with no mode is core's propose");
+});
+
+test('a dry run tells a failed listing from an empty one', () => {
+  const base = { ok: true, findings: [], unmatched: 0, trimmed: false };
+  const none = { rule: 'all', repo: 'o/r', mode: 'propose', skipsTriage: false, cap: null, openNow: 0, wouldImport: [], wouldImportTotal: 0, overCap: [], overCapTotal: 0, alreadyImported: 0 };
+  const failed = previewVerdict({ ...base, ok: false, findings: [{ level: 'error', scope: 'source', message: 'listing the issues failed: 502' }], rules: [none] } as never);
+  assert.equal(failed.kind, 'failed');
+  assert.match(failed.text, /not known, not zero/);
+  assert.equal(previewVerdict({ ...base, rules: [none] } as never).kind, 'empty');
+  assert.equal(previewVerdict({ ...base, rules: [{ ...none, wouldImportTotal: 3 }] } as never).kind, 'found');
 });

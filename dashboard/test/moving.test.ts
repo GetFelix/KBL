@@ -36,7 +36,7 @@ test('a moving chain explains nothing and judges every row', () => {
 // One fixture per row of the design's table: each produces that explanation and no other.
 const cases: [ChainRow, Inputs, RegExp][] = [
   ['sync', { ...healthy, sources: { ...synced, stalled: [{ source: 'github', repo: 'GetFelix/KBL', status: 403 }] } }, /Sync failed: github cannot read GetFelix\/KBL \(HTTP 403\).*not known, not zero/],
-  ['admission', { ...healthy, items: [item({ id: 't1', stage: 'triage' }), item({ id: 'p1', stage: 'proposed' })], workers: [] }, /2 imported items wait in triage or as proposals/],
+  ['admission', { ...healthy, items: [item({ id: 't1', stage: 'triage' }), item({ id: 'p1', stage: 'proposed' })], workers: [] }, /^2 issues waiting for your review; 0 tasks ready\./],
   ['ready', { ...healthy, items: [item({ id: 'n1', stage: 'needs_you', needs: 'question' }), item({ id: 'b1', stage: 'blocked' }), item({ id: 'b2', stage: 'blocked', block: { at_ms: NOW, by: 'ana', reason: 'quota' } })] }, /Nothing is ready: 1 item waits on a person's decision, 1 on a dependency, 1 on a time or resource block/],
   ['match', { ...healthy, items: [item({ id: 'r1' })], eligibility: asking(0, 'kinds') }, /1 item ready, but no agent asking for work may take one\. kbl-1: none of the ready items is a kind it takes/],
   ['start', { ...healthy, items: [item({ id: 'r1' })], workers: [] }, /No worker is running/],
@@ -96,4 +96,12 @@ test('the tracker’s answer is read, and anything else is no answer', () => {
 test('the sync row names each source’s last sync', () => {
   const two: Sources = { sources: [{ source: 'github', open: 1, arrived: 0, sync: { last_ms: NOW - 30_000 } }, { source: 'ado', open: 1, arrived: 0, sync: { last_ms: NOW - 45 * MIN } }], stalled: [] };
   assert.equal(diagnose({ ...healthy, sources: two })[0].text, 'Last sync: github just now, ado 45 min ago.');
+});
+
+test('the #596 case: 93 issues waiting for review and none ready reads that way, not as 93 issues', () => {
+  const items = Array.from({ length: 93 }, (_, i) => item({ id: `k${i}`, stage: 'triage' }));
+  const rows = diagnose({ items, sources: synced, workers: [worker()], eligibility: asking(0, 'none_ready'), now: NOW });
+  const first = firstProblem(rows);
+  assert.equal(first?.row, 'admission');
+  assert.match(first!.text, /^93 issues waiting for your review; 0 tasks ready\./);
 });

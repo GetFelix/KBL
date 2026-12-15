@@ -13,7 +13,9 @@ The page opens on **Home**, the place to start a session. A flow strip shows eac
 old its oldest item is against that stage's p50 and p85; the slowest stage (the one the footer names on All work)
 glows, and a stage opens All work filtered to it. Under it, **Why nothing is moving** walks the chain from source to
 worker in order: sync (each source's last sync, or the error, never "zero issues" for a source that failed), admission
-(imported work waiting in triage or proposals), ready (queued work held by a decision, a dependency, or a time or
+(imported work waiting in triage or proposals; with nothing queued it reads "93 issues waiting for your review; 0 tasks
+ready", and for a chosen project offers **Queue triage for existing issues**, which previews the waiting issues and
+gives each the triage and augment items `admit` would have, then lists what was created, skipped and failed), ready (queued work held by a decision, a dependency, or a time or
 resource block), match, start, and progress. The first row that fails is the explanation, said on top, and the rows
 after it read "Not looked at" until it is fixed, so nobody starts agents for an admission problem. Each count opens
 its items. Match is the tracker's own answer (`GET /v1/work/eligibility`, read every 30 seconds while Home shows):
@@ -429,6 +431,8 @@ has one entry per filter value and per saved view.
 - `src/fold.ts`: the shape of the WebAssembly fold, and how a blocked row names its blockers.
 - `src/main.ts`: starts the page, runs the gateway loop and dispatches keys.
 - `src/state.ts`: the view state, its reducer and the address round-trip (`?view=`, `?layout=`, `?item=`, `?q=`, `?project=`, filters).
+- `src/admission.ts`: Queue triage for existing issues: the preview and the result read, and each said in a line.
+  Pure; tested in `test/admission.test.ts`.
 - `src/pools.ts`: Start agents: the tracker's pool list read, each supervisor's state in words, and a request's id
   and count. Pure; tested in `test/pools.test.ts`.
 - `src/moving.ts`: Why nothing is moving: the chain from source to worker diagnosed row by row, and the tracker's
