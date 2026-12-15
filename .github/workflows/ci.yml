@@ -239,6 +239,9 @@ jobs:
       # Needs no format of its own; its roots are in a repository of their own.
       - name: Queue triage for issues imported under propose, keeping a later decision, and retry without duplicates
         run: node dev/check-backfill.mjs
+      # Raises the shared log to format 34, so it runs after the procedures check (33).
+      - name: Start, stop and replay two projects' pools through the dashboard's requests
+        run: node dev/check-pools.mjs
       # On a stack of its own with 20 s tokens, then the stack is recreated as it was.
       - name: Outlive the first Felix token, holding a claim
         run: |

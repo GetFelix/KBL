@@ -240,6 +240,10 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/eligibility", get(eligibility::<B>))
         .route("/v1/work/admission/preview", post(admission_preview::<B>))
         .route("/v1/work/admission/backfill", post(admission_backfill::<B>))
+        .route("/v1/work/pools", get(pools::<B>))
+        .route("/v1/work/pools/request", post(pool_request::<B>))
+        .route("/v1/work/pools/poll", post(pool_poll::<B>))
+        .route("/v1/work/pools/ack", post(pool_ack::<B>))
         .merge(ingest::routes::<B>())
         .route("/v1/work/post", post(work_post::<B>))
         .route("/v1/work/link", post(link::<B>))
@@ -2469,6 +2473,85 @@ async fn admission_backfill<B: Broker>(
             .admission_backfill(person, &b.project, b.items)
             .await,
     )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PoolRequestBody {
+    /// Names this ask once: the page makes it, and a replay starts nothing.
+    request: Key,
+    supervisor: Key,
+    /// The project the person sees; refused unless it is the supervisor's binding.
+    #[serde(default)]
+    project: Option<kbl_core::work::Target>,
+    /// How many workers; 0 stops the supervisor's pool.
+    count: u32,
+}
+
+/// A person asks a project's supervisor for a number of workers. The tracker
+/// records the ask; the supervisor applies it with its own pool and answers.
+async fn pool_request<B: Broker>(call: Call<B>, Json(b): Json<PoolRequestBody>) -> Response {
+    let person = match call.person() {
+        Ok(p) => p,
+        Err(d) => return denied(d),
+    };
+    reply(
+        call.tracker()
+            .pool_request(person, b.request, b.supervisor, b.project, b.count)
+            .await,
+    )
+}
+
+/// Every supervisor's binding, whether it is online, its pool and its latest
+/// request. Names and counts only, so any member may read it.
+async fn pools<B: Broker>(call: Call<B>) -> Response {
+    match call.person() {
+        Ok(_) => reply(call.tracker().pools().await),
+        Err(d) => denied(d),
+    }
+}
+
+/// The supervisor's own token, not a worker's.
+fn supervisor_of<B: Broker>(call: &Call<B>) -> Result<AgentName, Denied> {
+    match call.agent() {
+        Ok(a) if a.supervisor().is_none() => Ok(a),
+        Ok(_) => Err((
+            StatusCode::FORBIDDEN,
+            "this call is for a supervisor's token",
+        )),
+        Err(d) => Err(d),
+    }
+}
+
+/// A supervisor says it is online with its pool, and is handed its open request.
+async fn pool_poll<B: Broker>(call: Call<B>, Json(b): Json<crate::tracker::Poll>) -> Response {
+    match supervisor_of(&call) {
+        Ok(sup) => reply(call.tracker().pool_poll(&sup, b).await),
+        Err(d) => denied(d),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PoolAckBody {
+    request: Key,
+    applied: bool,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    live: u32,
+}
+
+/// A supervisor answers its latest request, once.
+async fn pool_ack<B: Broker>(call: Call<B>, Json(b): Json<PoolAckBody>) -> Response {
+    match supervisor_of(&call) {
+        Ok(sup) => reply(
+            call.tracker()
+                .pool_ack(&sup, b.request, b.applied, b.reason, b.live)
+                .await,
+        ),
+        Err(d) => denied(d),
+    }
 }
 
 /// Why each agent that asked for work gets none: the ready set narrowed one

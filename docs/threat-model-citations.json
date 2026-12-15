@@ -254,7 +254,9 @@
   "if rec.actor != Actor::Tracker {",
   "if it.pr.as_deref() != Some(status.pr.as_str()) {",
   "if source.len() > MAX_PR_REF || repo.len() > MAX_PR_REF {",
-  "|| !workers.iter().all(mine)"
+  "|| !workers.iter().all(mine)",
+  "if !self.pool_request_ids.insert(request.clone()) {",
+  ".filter(|p| p.request == *request && p.ack.is_none())"
  ],
  "core/src/work_fold.rs#upstream_sync": [
   "if it.parent.is_some() {",
@@ -747,6 +749,10 @@
  "mcp/src/supervise.rs#note_end": [
   "if pool.quick_failures >= PAUSE_AFTER && pool.paused.is_none() {"
  ],
+ "mcp/src/supervise.rs#poll_requests": [
+  "self.stop(None, true).await",
+  ".filter(|(r, _)| *r == request)"
+ ],
  "mcp/src/supervise.rs#reap": [
   ".filter(|(_, r)| r.kind == Kind::Hook && !r.stop_pending)"
  ],
@@ -969,8 +975,17 @@
   "fn person(&self) -> Result<Key, Denied> {",
   "Err((StatusCode::FORBIDDEN, \"this call is for a person's token\"))"
  ],
+ "tracker/src/http.rs#pool_request": [
+  ".pool_request(person, b.request, b.supervisor, b.project, b.count)"
+ ],
+ "tracker/src/http.rs#pools": [
+  "Ok(_) => reply(call.tracker().pools().await),"
+ ],
  "tracker/src/http.rs#records": [
   "if feature_record(&body.record) && !org_admin {"
+ ],
+ "tracker/src/http.rs#supervisor_of": [
+  "Ok(a) if a.supervisor().is_none() => Ok(a),"
  ],
  "tracker/src/http.rs#team_agents": [
   "if let Err(d) = call.person() {",
@@ -1431,6 +1446,13 @@
  ],
  "tracker/src/tracker/logins.rs#Tracker::logins_list": [
   ".filter(|c| c.person == *me)"
+ ],
+ "tracker/src/tracker/pools.rs#pool_poll": [
+  ".filter(|p| p.ack.is_none())"
+ ],
+ "tracker/src/tracker/pools.rs#pool_request": [
+  "why: \"wrong_project\".into(),",
+  "why: \"supervisor_not_bound\".into(),"
  ],
  "tracker/src/tracker/reads.rs#HISTORY_PAGE": [
   "pub(crate) const HISTORY_PAGE: usize = 500;"

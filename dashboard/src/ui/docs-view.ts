@@ -101,7 +101,7 @@ export function docsView(on: DocsHandlers) {
     openDoc: (a) => {
       const d = page?.docs.find((x) => x.a === a);
       if (!d) return on.say('That artifact is no longer linked.');
-      // The guard asks first when the open text has changes; the draft stays in the tab either way.
+      // The guard asks first when the open text has changes; the draft stays in this browser either way.
       editor.confirmLeave(() => {
         editor.close();
         editor.open(d, person, feature, context());
@@ -112,7 +112,7 @@ export function docsView(on: DocsHandlers) {
     accept: (p, b) => on.accept(p, b),
     reject: (p, b) => on.reject(p, b),
     flowPreview: (a, text) => on.flowPreview?.(feature, a, text) ?? null,
-  }, mac, window.sessionStorage);
+  }, mac, window.localStorage);
   const saved = takeSaved();
   const savedNote = h('p', { class: saved.failed ? 'field-error docs-saved' : 'small docs-saved', role: saved.failed ? 'alert' : 'status', hidden: !saved.message }, saved.message ?? '');
   let savedSaid = false;
@@ -536,7 +536,7 @@ export function docsView(on: DocsHandlers) {
   function render(s: ViewState, viewer?: ControlContext): void {
     const open = s.view === 'features' && !!s.feature && s.graph.tab === 'artifacts';
     el.hidden = !open;
-    // Out of the tab the editor is not open: the palette, F8 and Link must not reach it. The draft stays in the tab.
+    // Out of the tab the editor is not open: the palette, F8 and Link must not reach it. The draft stays in this browser.
     if (!open) return editor.close();
     const who = s.tracker.kind === 'signed-in' ? s.tracker.person : '';
     const f = s.feature!;
@@ -555,7 +555,7 @@ export function docsView(on: DocsHandlers) {
     // An agent proposed, or someone decided, since the tab was read: read it again. A read under way says when it ends.
     if (f === feature && signedIn && !!who && page && !checking && linksStamp(featurePage?.links) !== linksSeen) void refresh();
     if (f === feature && !!who === signedIn && (page || problem || checking)) return;
-    // The guard ran before this (main.ts), so a change here only closes the editor. The draft stays in the tab.
+    // The guard ran before this (main.ts), so a change here only closes the editor. The draft stays in this browser.
     editor.close();
     feature = f;
     signedIn = !!who;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { authorizeUrl, clearDrafts, decodeFile, draftKey, EDIT_MAX_BYTES, editorControls, findProblems, holdDraft, keepDraft, lineOf, loadDraft, nextProblem, offsetOfLine, saveControl, saveRefusal, type DraftStore } from '../src/doc-editor.ts';
+import { authorizeUrl, clearDrafts, compareUrl, otherDrafts, saveLabel, decodeFile, draftKey, EDIT_MAX_BYTES, editorControls, findProblems, holdDraft, keepDraft, lineOf, loadDraft, nextProblem, offsetOfLine, saveControl, saveRefusal, type DraftStore } from '../src/doc-editor.ts';
 import type { DocRow } from '../src/feature-docs.ts';
 import { parseDocs } from '../src/feature-docs.ts';
 
@@ -135,4 +135,31 @@ test('sign-out clears every kept draft and nothing else', () => {
   const s = { get length() { return m.size; }, key: (i: number) => [...m.keys()][i] ?? null, getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
   clearDrafts(s);
   assert.deepEqual([...m.keys()], ['other']);
+});
+
+test('four save labels a person can tell apart: draft, pending, pull request, published', () => {
+  assert.equal(saveLabel(docRow(), true).text, 'Draft in this browser');
+  assert.equal(saveLabel(docRow({ save: { request: 1, by: 'tri', mode: 'new_pr', base: READ, state: 'pending' } }), true).text, 'Save pending');
+  const head = 'c'.repeat(40);
+  const pr = saveLabel(docRow({ pr: { request: 1, by: 'tri', pr: 'https://github.com/o/r/pull/9', head } }), false);
+  assert.equal(pr.text, 'PR open');
+  assert.match(pr.detail, /default branch keeps the published text until it merges/);
+  assert.equal(saveLabel(docRow(), false).text, `Published at ${READ.slice(0, 7)}`);
+  assert.equal(saveLabel(docRow({ read: null }), false).kind, 'none');
+});
+
+test('a draft kept under another base is found, not restored on its own, and compared on GitHub', () => {
+  const m = new Map<string, string>();
+  const s = { get length() { return m.size; }, key: (i: number) => [...m.keys()][i] ?? null, getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
+  const old = 'a'.repeat(40);
+  const now = 'b'.repeat(40);
+  keepDraft(s, draftKey('https://kbl', 'ft-1', 'tri', 1, old), 'old text', '');
+  keepDraft(s, draftKey('https://kbl', 'ft-1', 'ann', 1, old), 'ann text', '');
+  keepDraft(s, draftKey('https://kbl', 'ft-1', 'tri', 2, old), 'other doc', '');
+  keepDraft(s, draftKey('https://kbl', 'ft-1', 'tri', 1, now), 'current', '');
+  const found = otherDrafts(s, 'https://kbl', 'ft-1', 'tri', 1, now);
+  assert.deepEqual(found.map((d) => [d.base, d.text]), [[old, 'old text']]);
+  assert.equal(compareUrl('o/r', old, now), `https://github.com/o/r/compare/${old}...${now}`);
+  assert.equal(compareUrl('o/r', 'none', now), null);
+  assert.equal(compareUrl('o/r', now, now), null);
 });

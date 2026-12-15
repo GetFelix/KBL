@@ -37,6 +37,7 @@ import { spendView } from './ui/spend-view.ts';
 import { itemHref } from './ui/item-list.ts';
 import { backfillView } from './ui/backfill-view.ts';
 import { projectTarget } from './admission.ts';
+import { poolProject } from './pools.ts';
 import { workersView } from './ui/workers-view.ts';
 import { stopEach, workers, type WorkerRow } from './workers.ts';
 import { pricesView } from './ui/prices-view.ts';
@@ -289,6 +290,8 @@ const signInSso = async (s: Signed) => {
 const signOut = () => ui.features.confirmLeave(doSignOut);
 const doSignOut = () => {
   // Only an explicit sign-out drops drafts; a 401 or an expired session keeps them for the same person.
+  // Drafts are kept across tabs in localStorage; one an older build kept in the tab goes too.
+  clearDrafts(localStorage);
   clearDrafts(sessionStorage);
   tracker = null;
   trackerTeam = null;
@@ -732,6 +735,26 @@ const workersBox = workersView({
   stop: stopWorkers,
   signIn: () => signInBox.open(),
   now: () => Date.now(),
+  pools: async () => {
+    const t = tracker;
+    if (!t) return 'Not signed in to the tracker.';
+    const r = await t.pools();
+    if (Array.isArray(r)) return r;
+    if (r.status === 'refused' && r.why === '404') return 'this tracker is older than the page; upgrade it to start agents from here.';
+    return r.status === 'ok' ? 'the tracker answered without a list.' : r.reason;
+  },
+  requestPool: async (request, supervisor, count) => {
+    const t = tracker;
+    if (!t) return { why: 'signed_out', reason: 'Not signed in to the tracker.' };
+    const project = poolProject(store.get().project);
+    const o = await t.write({ path: '/v1/work/pools/request', body: { request, supervisor, count, ...(project ? { project } : {}) } });
+    if (o.status === 'ok') return null;
+    if (o.status === 'refused' && o.signedOut) {
+      tracker = null;
+      store.dispatch({ type: 'tracker', tracker: { kind: 'refused', reason: o.reason } });
+    }
+    return o.status === 'refused' ? { why: o.why, reason: o.reason } : { why: 'failed', reason: o.reason };
+  },
 });
 // Workers of a log still being read would be a partial list, so the dialog waits for live and fills in then.
 const showWorkers = () => {

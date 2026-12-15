@@ -211,6 +211,14 @@ const fakeGateway = (log, mode, pageSize = 20) => `(() => {
     const res = (status, json) => ({ status, json: async () => json });
     if (init.headers.authorization !== 'Bearer ' + t.token) return res(401, { error: 'the tracker does not know this token' });
     if (url === '/v1/me') return res(200, { person: 'maintainer', org_admin: true, teams: [{ team: 'default', role: 'admin' }] });
+    // Supervisors and their pools: a request is recorded on the first row it names and waits there for an answer.
+    if (url === '/v1/work/pools') return res(200, window.__pools ?? { supervisors: [] });
+    if (url === '/v1/work/pools/request') {
+      const row = (window.__pools?.supervisors ?? []).find((r) => r.supervisor === body.supervisor);
+      if (!row) return res(409, { error: 'refused: unknown_supervisor', why: 'unknown_supervisor' });
+      row.request = { request: body.request, count: body.count, by: 'maintainer', at_ms: Date.now(), ack: null };
+      return res(200, { kind: 'pool_requested', request: body.request, offset: 1 });
+    }
     if (url.startsWith('/v1/teams/default/')) return sources(url.slice('/v1/teams/default/'.length), init.method, body, res);
     // Feature spaces: the tracker's page read says what this person may do; writes append the record they name.
     if (url === '/v1/work/features/mine') return res(200, { features: window.__ft.mine ?? [], truncated: false, role: window.__ft.viewer.role, create: window.__ft.create !== false });
@@ -362,6 +370,8 @@ async function open(query, { mode = 'live', theme = 'dark', width = 1280, height
   // The tab keeps its session across navigations (session.ts), so a page opened without a
   // token starts from an empty session, as a new tab would.
   if (!query.includes('token=')) await page.eval(`(() => { try { sessionStorage.clear(); } catch {} return true; })()`);
+  // Drafts are kept across tabs, so each page starts without the drafts an earlier one kept.
+  await page.eval(`(() => { try { for (const k of Object.keys(localStorage)) if (k.startsWith('kbl-draft:')) localStorage.removeItem(k); } catch {} return true; })()`);
   await page.goto(`${server.origin}/index.html?theme=${theme}&${query}`);
   await page.eval(`document.fonts.ready.then(() => true)`);
 }
@@ -1337,8 +1347,18 @@ try {
     await w({ v: 26, by: 'sup', kind: 'worker_alive', workers: ['sup-a'] });
     await w({ v: 26, by: 'sup', kind: 'worker_alive', workers: ['sup-b'], at_ms: Date.now() - 10 * 60_000 });
     await page.eval(`window.__push({ v: 24, kind: 'worker_stopped', worker: 'sup-d', actor: 'person', by: 'maintainer', at_ms: Date.now() }); true`);
+    await page.eval(`window.__pools = { supervisors: [{ supervisor: 'sup', project: { source: 'github', repo: 'GetFelix/felix' }, online: true, seen_ms: Date.now(), live: 2, target: 2, paused: null, busy: 1, request: null }, { supervisor: 'old', project: { source: 'github', repo: 'GetFelix/felix' }, online: false, seen_ms: null, live: 0, target: null, paused: null, busy: 0, request: null }] }; true`);
     await page.eval(`[...document.querySelectorAll('.sidebar-foot button')].find((b) => b.textContent === 'Workers').click(); true`);
     await page.waitFor(`!!document.querySelector('dialog.workers section[data-supervisor=sup] tr[data-worker=sup-d]')`);
+    // Start agents: each supervisor's state from the tracker, and a request that names only a supervisor and a count.
+    await page.waitFor(`!!document.querySelector('dialog.workers [data-pool=sup] [data-pool-label]')`);
+    const poolLabels = await page.eval(`[...document.querySelectorAll('dialog.workers [data-pool]')].map((r) => r.dataset.pool + ':' + r.querySelector('[data-pool-label]').textContent).join('|')`);
+    check(poolLabels === 'sup:Running (2/2 live, 1 busy)|old:Supervisor offline', `start agents: a running pool shows its counts and an absent supervisor reads offline (${poolLabels})`);
+    await page.eval(`(() => { const i = document.querySelector('dialog.workers [data-pool-count=sup]'); i.value = '3'; i.dispatchEvent(new Event('input')); document.querySelector('dialog.workers [data-pool-start=sup]').click(); return true; })()`);
+    await page.waitFor(`document.querySelector('dialog.workers [data-pool=sup] [data-pool-label]')?.textContent === 'Requested'`);
+    const asked = await page.eval(`JSON.stringify(window.__tracker.calls.filter((c) => c.url === '/v1/work/pools/request').at(-1))`);
+    check(/^\{"url":"\/v1\/work\/pools\/request","auth":"Bearer person-token","body":\{"request":"pool-[a-z0-9]+-[a-z0-9]{8}","supervisor":"sup","count":3\}\}$/.test(asked), `start agents: Start records a request for the supervisor and the count, nothing else (${asked})`);
+    await axe('workers-pools');
     const rows = await page.eval(`[...document.querySelectorAll('dialog.workers tr[data-worker]')].map((r) => r.dataset.worker + ':' + r.dataset.state).join(' ')`);
     check(rows === 'sup-a:working sup-b:idle sup-c:finished sup-d:stopped', `workers: one group, live workers first, finished and stopped kept (${rows})`);
     check(await page.eval(`(() => { const b = (n) => document.querySelector('dialog.workers tr[data-worker=' + n + '] [data-beat]'); return b('sup-a')?.dataset.beat === 'running' && b('sup-a').textContent === 'process running' && b('sup-b')?.dataset.beat === 'silent' && /^no heartbeat for 1\\d min$/.test(b('sup-b').textContent) && !b('sup-c') && !b('sup-d'); })()`), 'workers: a recent heartbeat reads as running, an old one as silent, and a worker with none says nothing');
@@ -1354,7 +1374,7 @@ try {
     await shoot('workers-releasing-dark');
     await page.eval(`window.__push({ kind: 'released', item: 'wk-1', attempt: 1, reason: 'supervisor_gone', actor: 'tracker', by: 'ingest', at_ms: Date.now() }); true`);
     await page.waitFor(`document.querySelector('dialog.workers tr[data-worker=sup-a]')?.dataset.state === 'stopped'`);
-    check(await page.eval(`JSON.stringify(window.__tracker.calls.at(-1)) === '{"url":"/v1/work/workers/stop","auth":"Bearer person-token","body":{"worker":"sup-a"}}'`), 'workers: Stop sends that worker to the stop route with the viewer token');
+    check(await page.eval(`JSON.stringify(window.__tracker.calls.filter((c) => c.url !== '/v1/work/pools').at(-1)) === '{"url":"/v1/work/workers/stop","auth":"Bearer person-token","body":{"worker":"sup-a"}}'`), 'workers: Stop sends that worker to the stop route with the viewer token');
     await page.eval(`document.querySelector('dialog.workers [data-stop-all=sup]').click(); true`);
     check(await page.eval(`!!document.querySelector('dialog.workers [data-confirm-stop=sup]') && !document.querySelector('dialog.workers tr[data-worker=sup-b][data-state=stopped]')`), 'workers: Stop all asks first and stops nothing yet');
     await page.eval(`document.querySelector('dialog.workers [data-confirm-stop=sup]').click(); true`);
@@ -1844,7 +1864,7 @@ try {
       await page.eval(`document.querySelector('[data-focus="editor-discard"]').click(); true`);
       await page.waitFor(`document.querySelector('dialog.editor-guard[open]')`);
       await page.eval(`[...document.querySelectorAll('dialog.editor-guard[open] button')].find((b) => b.textContent === 'Discard draft').click(); true`);
-      check(await page.eval(`document.querySelector('.editor-text').value === '' && Object.keys(sessionStorage).every((k) => !k.startsWith('kbl-draft:'))`), `${tag}: Discard draft empties the text and the kept draft`);
+      check(await page.eval(`document.querySelector('.editor-text').value === '' && Object.keys(localStorage).every((k) => !k.startsWith('kbl-draft:'))`), `${tag}: Discard draft empties the text and the kept draft`);
       await page.eval(`document.querySelector('[data-focus="editor-back"]').click(); true`);
       await page.waitFor(`document.querySelector('.doc-editor').hidden`);
       await page.eval(`window.__ft.viewer = { person: 'lee', role: 'reviewer', owner: false, decide: false, comment: true, propose: true, close: false, retry: false }; true`);

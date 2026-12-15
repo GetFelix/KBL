@@ -331,6 +331,8 @@ fn every_free_text_field_of_every_kind_is_cut() {
         "rules_set/target/source",
         "rules_set/target/repo",
         "refused/op",
+        "pool_requested/project/source",
+        "pool_requested/project/repo",
     ]
     .into();
     let mut survived = BTreeSet::new();

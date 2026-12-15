@@ -617,7 +617,10 @@ export function homeView(on: HomeHandlers, announce: (text: string) => void = ()
           // The #596 way out, for one project at a time: the waiting issues get the triage `admit` would have queued.
           r.row === 'admission' && r.state === 'fail' && s.project && s.project !== 'unassigned' && s.tracker.kind === 'signed-in'
             ? h('button', { type: 'button', class: 'home-more', 'data-focus': 'moving:queue-triage', onclick: () => on.queueTriage() }, 'Queue triage for existing issues →')
-            : null))),
+            // Where no worker runs, the way to start one, on this page: the Workers dialog's Start agents.
+            : r.row === 'start' && (r.state === 'fail' || r.state === 'unknown')
+              ? h('button', { type: 'button', class: 'home-more', 'data-focus': 'moving:start-agents', onclick: () => on.workers() }, 'Start agents →')
+              : null))),
     ] as (HTMLElement | null)[]).filter((n): n is HTMLElement => n !== null));
     if (focused) byFocus(moving, focused)?.focus({ preventScroll: true });
   };

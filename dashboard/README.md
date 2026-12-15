@@ -78,6 +78,15 @@ when there are several), which asks first and then sends one `POST /v1/work/work
 goes back at once. Signed out, the dialog says so instead of showing the buttons. Only recorded fields are shown; the
 page never guesses whether a worker is healthy.
 
+The dialog opens on **Start agents**: the supervisors serving the shown project, from `GET /v1/work/pools`, read again
+every 3 seconds while the dialog is open ([supervise](../docs/design/supervise.md#start-from-the-dashboard)). Each says
+where its pool stands: **Requested** until the supervisor answers, **Acknowledged**, then `Waiting for work (0/2 live)`
+when there is no ready work its project matches or `Running (2/2 live, 1 busy)`, and **Supervisor offline**, **Refused**
+or **Paused** with why. **Start** records a request for the typed number of workers and **Stop pool** one for 0; a
+request names only the supervisor and the count, with a new id each time, so no command leaves the browser and a
+replay starts nothing. A project with no supervisor says how to run one. Home's Why nothing is moving offers
+**Start agents →** on its start row when no worker runs.
+
 Spend (sidebar button, or `Show spend` in the palette) lists what claims cost per root, reviewer tier and repo, largest
 first, and a By model table with each model's unit, usage and cost. It reads the fold's `spend_json()`
 ([Cost and spend](../docs/work-tracker.md#cost-and-spend)). Costs are derived from the usage agents reported and the
@@ -217,7 +226,8 @@ Writes go to the tracker's person routes ([the dashboard's actions](../docs/work
 person token, so the page can do exactly what that token can and nothing more. Sign in (in the sidebar, the panel, the bulk
 bar or the palette) asks for the token, checks it with `GET /v1/me`, and keeps it in memory for this tab only:
 not in the address or local storage, so a reload asks again. The sidebar names who you are signed in as, and
-Sign out there forgets the token.
+Sign out there forgets the token, and every artifact draft this browser keeps. Drafts are kept in local storage, so
+they survive closing the tab; on a shared device, sign out when you are done.
 
 The page calls only `/v1/...` at its own origin, never a tracker address from the link, so serve `dist/` behind
 the same host as the tracker. In development, `KBL_TRACKER_URL=http://127.0.0.1:8080 npm run dev` forwards `/v1`
@@ -423,6 +433,8 @@ has one entry per filter value and per saved view.
 - `src/state.ts`: the view state, its reducer and the address round-trip (`?view=`, `?layout=`, `?item=`, `?q=`, `?project=`, filters).
 - `src/admission.ts`: Queue triage for existing issues: the preview and the result read, and each said in a line.
   Pure; tested in `test/admission.test.ts`.
+- `src/pools.ts`: Start agents: the tracker's pool list read, each supervisor's state in words, and a request's id
+  and count. Pure; tested in `test/pools.test.ts`.
 - `src/moving.ts`: Why nothing is moving: the chain from source to worker diagnosed row by row, and the tracker's
   eligibility answer read. Pure; tested in `test/moving.test.ts`, one fixture per row.
 - `src/projects.ts`: the project scope: the Projects list, which items, Blocked rows and features are in scope, and

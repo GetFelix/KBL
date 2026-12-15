@@ -40,6 +40,8 @@ mod admission;
 pub(crate) mod code;
 mod doc_metrics;
 mod eligibility;
+mod pools;
+pub(crate) use pools::Poll;
 pub(crate) mod features;
 mod ingest;
 pub(crate) use ingest::FeatureWant;
@@ -293,6 +295,9 @@ struct Core {
     /// explanation (`eligibility.rs`); an agent that has not asked since this
     /// tracker started is not in it.
     asked: HashMap<AgentName, eligibility::Asked>,
+    /// Each supervisor's last poll for dashboard pool requests (`pools.rs`).
+    /// Memory only.
+    supervisors: HashMap<Key, pools::Seen>,
     state: State,
     /// The offset after the last committed record read, skipped offsets
     /// included (a new shard leader's generation start). Never taken from a

@@ -1,9 +1,9 @@
 // The artifact editor (docs/design/spec-editor.md#the-editor): one text buffer in a native textarea, so undo, redo, input
 // methods and selection are the browser's own and there is a single history. Text and Preview modes, a Form mode for
-// models and APIs, a problems list that offers to link a file the text names, the keys from the registry, a draft kept in this tab, and a guard before leaving with changes.
+// models and APIs, a problems list that offers to link a file the text names, the keys from the registry, a draft kept in this browser, and a guard before leaving with changes.
 // A form change is applied to the textarea as typed text (execCommand insertText), so it joins that single history.
-// The text leaves the tab only when the person saves: it goes to the tracker, the browser goes to GitHub to approve the
-// save, and the draft stays in the tab for when it comes back.
+// The text leaves the browser only when the person saves: it goes to the tracker, the browser goes to GitHub to approve the
+// save, and the draft stays in this browser for when it comes back.
 import {
   authorizeUrl,
   baseOf,
@@ -29,7 +29,10 @@ import {
   openedAt,
   problemCount,
   saveControl,
+  saveLabel,
   saveRefusal,
+  compareUrl,
+  otherDrafts,
   type DraftStore,
   type EditorContext,
   type Problem,
@@ -84,7 +87,7 @@ const marked = (kind: DocKind | undefined): boolean => !!kind && MARKDOWN_KINDS.
 
 let ids = 0;
 
-export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
+export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore & { length: number; key(i: number): string | null }) {
   const n = ++ids;
   const titleId = `ed-title-${n}`;
   const el = h('section', { class: 'doc-editor', 'aria-labelledby': titleId, hidden: true });
@@ -92,6 +95,11 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   const back = h('button', { type: 'button', class: 'button small', 'data-focus': 'editor-back' }, 'Back to artifacts');
   const opened = h('p', { class: 'muted small' });
   const source = h('p', { class: 'muted small', role: 'status' });
+  // Where the text stands: Draft in this browser, Save pending, PR open or Published at a commit.
+  const label = h('p', { class: 'small editor-save-label' });
+  // A draft this browser kept under an older base commit, offered with what saving it would do.
+  const older = h('div', { class: 'editor-older', role: 'region', 'aria-label': 'An older draft' });
+  older.hidden = true;
   const reason = h('p', { class: 'muted small control-reason', id: `ed-reason-${n}` });
   const textMode = h('button', { type: 'button', class: 'button small', 'data-focus': 'editor-text', 'aria-pressed': 'true' }, 'Text');
   const formMode = h('button', { type: 'button', class: 'button small', 'data-focus': 'editor-form', 'aria-pressed': 'false' }, 'Form');
@@ -137,7 +145,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
 
   el.append(
     h('div', { class: 'editor-head' }, title, back),
-    opened, source, reason,
+    opened, label, source, older, reason,
     h('div', { class: 'editor-bar', role: 'group', 'aria-label': 'Editor modes and actions' }, textMode, formMode, previewMode, openFile, h('label', { class: 'editor-tab', for: tabId }, tabIndent, ' Tab indents'), fileInput),
     fileErr,
     h('div', { class: 'editor-main' },
@@ -154,6 +162,8 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   let doc: DocRow | null = null;
   let ctx: EditorContext = { signedIn: false, checking: false, page: null };
   let key = '';
+  /** The commit the open text is based on, for the comparison after a conflicting save. */
+  let openedBase = '';
   let original = '';
   let mode: EditorMode = 'text';
   // The core's form functions, loaded on the first model or API opened. The page has usually loaded them already.
@@ -397,7 +407,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
 
   function remember(): void {
     kept = keepDraft(store, key, text.value, original);
-    const said = kept ? 'Changes kept as a draft in this tab. They go when the tab closes.' : 'This text is too large or the tab will not keep it, so there is no draft.';
+    const said = kept ? 'Changes kept as a draft in this browser, for you, until you save, discard or sign out. They are not in the repo.' : 'This text is too large or the browser will not keep it, so there is no draft.';
     // Only when it changes, so a screen reader does not read it again on every key.
     if (dirty() && source.textContent !== said) source.textContent = said;
     discard.hidden = !dirty();
@@ -426,8 +436,18 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     saveNote.textContent = saving ? 'Sending the text to the tracker.' : refusal || (s.enabled ? 'Saving opens GitHub to approve it, then comes back here.' : s.reason);
     const said = doc ? saveState(doc) : '';
     const pr = doc?.pr?.pr ?? null;
-    lastSave.replaceChildren(...(said ? [said] : []), ...(pr ? [' ', h('a', { href: pr, rel: 'noopener noreferrer', target: '_blank' }, 'Open the pull request')] : []));
+    // A save that ran into a newer version: what changed on GitHub between the text's base and that version.
+    const moved = doc?.save?.state === 'failed' && doc.save.code === 'conflict' ? compareUrl(doc.repo, openedBase, doc.pr?.head ?? doc.read?.commit ?? '') : null;
+    lastSave.replaceChildren(
+      ...(said ? [said] : []),
+      ...(pr ? [' ', h('a', { href: pr, rel: 'noopener noreferrer', target: '_blank' }, 'Open the pull request')] : []),
+      ...(moved ? [' ', h('a', { href: moved, rel: 'noopener noreferrer', target: '_blank', 'data-compare': '' }, 'See what changed since your text’s base')] : []),
+    );
     lastSave.hidden = !said && !pr;
+    if (doc) {
+      const l = saveLabel(doc, dirty());
+      label.replaceChildren(h('strong', { 'data-save-label': l.kind }, l.text), h('span', { class: 'muted' }, ` · ${l.detail}`));
+    }
   }
 
   async function startSave(): Promise<void> {
@@ -448,12 +468,12 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
       }
       const url = authorizeUrl(r.body);
       if (!url) {
-        refusal = 'The tracker did not say where to approve the save. Your draft stays in this tab.';
+        refusal = 'The tracker did not say where to approve the save. Your draft stays in this browser.';
         on.say(refusal);
         return;
       }
       leaving = true;
-      on.say('Opening GitHub to approve the save. Your draft stays in this tab.');
+      on.say('Opening GitHub to approve the save. Your draft stays in this browser.');
       on.go(url);
     } finally {
       saving = false;
@@ -579,7 +599,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   function confirmLeave(go: () => void): void {
     if (!dirty()) return go();
     const why = kept
-      ? 'Your changes are kept as a draft in this tab until it closes. Leaving does not save them to the repo.'
+      ? 'Your changes are kept as a draft in this browser, and come back when you open this artifact again. Leaving does not save them to the repo.'
       : 'These changes are too large to keep as a draft, so leaving loses them. Any earlier draft of this artifact stays.';
     dialogActions(guard, 'Leave the editor?', why, 'Keep editing', 'Leave', !kept, go);
   }
@@ -604,6 +624,41 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     });
   }
 
+  /**
+   * Offers a draft kept under an older base, newest offer first. It is not restored on its own: saving it would replace
+   * the file with text written against an older commit and undo what changed since, so the offer says so and links
+   * GitHub's comparison of the two commits.
+   */
+  function paintOlder(found: { key: string; base: string; text: string }[]): void {
+    const o = found[0];
+    older.hidden = !o || !doc;
+    if (!o || !doc) return older.replaceChildren();
+    const now = baseOf(doc);
+    const diff = compareUrl(doc.repo, o.base, now);
+    const restore = h('button', { type: 'button', class: 'button small', 'data-focus': 'older-restore', onclick: () => {
+      text.value = o.text;
+      // Kept under the current base from now on; the old key goes, so it is offered only once.
+      keepDraft(store, key, o.text, original);
+      dropDraft(store, o.key);
+      paintOlder([]);
+      source.textContent = 'The older draft is restored. Bring over what changed on GitHub since its base before you save.';
+      on.say('Older draft restored.');
+      changed();
+      text.focus();
+    } }, 'Restore it here');
+    const drop = h('button', { type: 'button', class: 'button small ghost', 'data-focus': 'older-discard', onclick: () => {
+      dropDraft(store, o.key);
+      paintOlder(found.slice(1));
+      on.say('Older draft discarded.');
+    } }, 'Discard it');
+    older.replaceChildren(
+      h('p', { class: 'small' }, `A draft of this artifact based on ${o.base.slice(0, 7)} is kept in this browser. The file has moved on since${now !== 'none' ? ` (now ${now.slice(0, 7)})` : ''}: saving that draft would replace the file and undo what changed. Compare first, then bring your changes over.`),
+      h('div', { class: 'editor-actions' },
+        diff ? h('a', { href: diff, rel: 'noopener noreferrer', target: '_blank', class: 'button small', 'data-compare': '' }, 'See what changed on GitHub') : null,
+        restore, drop),
+    );
+  }
+
   function close(): void {
     window.clearTimeout(timer);
     isOpen = false;
@@ -614,7 +669,7 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
   let docsKey = '';
   const keyOfDocs = (docs: readonly DocRow[]) => JSON.stringify(docs.map((x) => [x.a, x.kind, x.repo, x.path]));
 
-  /** Opens a doc. A draft kept in this tab for the same person, doc and base comes back. */
+  /** Opens a doc. A draft kept in this browser for the same person, doc and base comes back. */
   function open(d: DocRow, person: string, f: string, c: EditorContext): void {
     doc = d;
     ctx = c;
@@ -624,15 +679,17 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     feature = f;
     refusal = '';
     leaving = false;
-    key = draftKey(location.origin, feature, who, d.a, baseOf(d));
+    openedBase = baseOf(d);
+    key = draftKey(location.origin, feature, who, d.a, openedBase);
     original = '';
     const draft = loadDraft(store, key);
+    paintOlder(draft === null ? otherDrafts(store, location.origin, feature, who, d.a, openedBase) : []);
     text.value = draft ?? '';
     title.textContent = `Editing ${d.path}`;
     textLabel.textContent = `Text of ${d.path}`;
     preview.setAttribute('aria-label', `Preview of ${d.path}`);
     opened.textContent = openedAt(d);
-    source.textContent = draft !== null ? 'Draft restored from this tab. It was not saved to the repo.' : 'Empty. Open a copy of the file from your computer to start from the repo’s text.';
+    source.textContent = draft !== null ? 'Draft restored from this browser. It was not saved to the repo.' : 'Empty. Open a copy of the file from your computer to start from the repo’s text.';
     fileErr.textContent = '';
     previewMode.hidden = !hasPreview(d.kind);
     formMode.hidden = !hasForm(d.kind);
@@ -657,8 +714,8 @@ export function docEditor(on: EditorHandlers, mac: boolean, store: DraftStore) {
     // A failed re-read is not an unlink: keep the editor and let the controls say why they are off.
     if (!c.page) return paintControls();
     const d = c.page.docs.find((x) => x.a === doc?.a);
-    // The artifact was unlinked under the editor: the draft stays in the tab, the editor closes.
-    if (!d) return (close(), on.say('This artifact was unlinked, so the editor closed. Your draft stays in this tab.'), on.leave());
+    // The artifact was unlinked under the editor: the draft stays in this browser, the editor closes.
+    if (!d) return (close(), on.say('This artifact was unlinked, so the editor closed. Your draft stays in this browser.'), on.leave());
     const docsBefore = docsKey;
     doc = d;
     paintControls();
