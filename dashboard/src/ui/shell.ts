@@ -1,5 +1,6 @@
 // The page layout: skip link, sidebar, top bar with search and status, the list
 // and the side panel. Landmarks (nav, main, aside) let a screen reader jump between them.
+import { inboxExtras } from './inbox-extras.ts';
 import { chordFor, displayChord } from '../keys.ts';
 import { decodeView, encodeView, sameView, summary, type SavedView, type ViewSpec } from '../views.ts';
 import { INBOX_KINDS, inboxFor, kindCounts, type InboxKind } from '../inbox.ts';
@@ -76,6 +77,7 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
   };
   const board = boardView(on, announce);
   const list = itemList(on, board, announce);
+  const extras = inboxExtras(on);
   const filters = filterBar(on, mac);
   const panel = itemPanel(on);
   const writes = bulkBar(on);
@@ -191,14 +193,14 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
     if (menu.getAttribute('aria-expanded') === 'true' && !sidebar.contains(e.target as Node) && e.target !== menu) setMenu(false);
   });
   const workTitle = h('h2', { id: 'work-title', class: 'sr-only' }, 'Work list');
-  const main = h('main', { id: 'work', tabindex: '-1', 'aria-labelledby': 'work-title' }, workTitle, filters.el, writes.el, list.el, announcer);
+  const main = h('main', { id: 'work', tabindex: '-1', 'aria-labelledby': 'work-title' }, workTitle, filters.el, writes.el, list.el, extras.el, announcer);
   // Home, the Features view and the list take turns in the main region; only one is in the page, so their ids never clash.
   let mode: 'home' | 'features' | 'list' | null = null;
   const showMode = (next: 'home' | 'features' | 'list') => {
     if (next === mode) return;
     mode = next;
     workTitle.textContent = next === 'home' ? 'Home' : next === 'features' ? 'Features' : 'Work list';
-    main.replaceChildren(workTitle, ...(next === 'home' ? [home.el, writes.el] : next === 'features' ? [features.el] : [filters.el, writes.el, list.el]), announcer);
+    main.replaceChildren(workTitle, ...(next === 'home' ? [home.el, writes.el] : next === 'features' ? [features.el] : [filters.el, writes.el, list.el, extras.el]), announcer);
   };
   let savedShown = '';
   page.append(
@@ -399,7 +401,10 @@ export function shell(root: HTMLElement, on: ShellHandlers, mac: boolean) {
       showMode(s.view === 'features' ? 'features' : homeNow ? 'home' : 'list');
       if (s.view === 'features') features.render(s);
       else if (homeNow) home.render(s);
-      else list.render(s);
+      else {
+        list.render(s);
+        extras.render(s);
+      }
       panel.render(s);
     },
   };

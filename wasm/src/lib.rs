@@ -382,7 +382,8 @@ impl Folder {
     /// `repo` are null unless recorded: `tier` by acceptance or a tier change,
     /// `proposed_tier` by triage, `source` and `repo` by the item's target, or its
     /// root's target or import. `needs` says why the item waits on a person;
-    /// `waiting_at` is the offset where it began waiting for that reason, or null.
+    /// `waiting_at` is the offset where it began waiting for that reason, or null;
+    /// `waiting_ms` when it began waiting on a person, in the records' clock, or null.
     /// `question` is the offset of its open question, with that question's `options`
     /// and `default`, and `unclear` (`scope`, `repo` or `acceptance`) when it is
     /// triage's. `root` is true for an item with no parent. `merge_ready` is true
@@ -465,6 +466,7 @@ impl Folder {
                 "needs": self.state.needs_you(&i.id),
                 "question": i.open_question,
                 "waiting_at": i.waiting_since.map(|w| w.at),
+                "waiting_ms": self.state.waiting_since_ms(&i.id),
                 "options": i.open_question.and(i.ask.as_ref()).map(|a| &a.options),
                 "default": i.open_question.and(i.ask.as_ref()).and_then(|a| a.default.as_ref()),
                 "unclear": i.open_question.and(i.ask.as_ref()).and_then(|a| a.unclear),

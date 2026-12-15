@@ -167,6 +167,12 @@ impl State {
 
     /// My queue for `viewer`: an item assigned to a person is only in that
     /// person's queue; any other waiting item is in everyone's.
+    /// When `item` began waiting on a person, in the records' clock (ms), while
+    /// it waits; None when it waits on nobody or began before a restored snapshot.
+    pub fn waiting_since_ms(&self, item: &ItemId) -> Option<u64> {
+        self.human_waits.open.get(item).map(|o| o.since_ms)
+    }
+
     pub fn queue_for(&self, now_ms: u64, viewer: Option<&Key>) -> Vec<QueueEntry> {
         self.queue_matching(now_ms, |it| match &it.assignee {
             Some(Assignee::Person(p)) => Some(p) == viewer,

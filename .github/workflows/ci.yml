@@ -233,6 +233,9 @@ jobs:
         run: |
           cargo build --locked -p kbl-mcp -p kbl-tool -p kbl-tracker
           node dev/check-procedures.mjs
+      # Needs format 14, which the steps above passed.
+      - name: Answer a dead worker's question from two tabs, and one answer reaches the next worker
+        run: node dev/check-decisions.mjs
       # On a stack of its own with 20 s tokens, then the stack is recreated as it was.
       - name: Outlive the first Felix token, holding a claim
         run: |
