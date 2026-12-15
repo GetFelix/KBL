@@ -776,3 +776,23 @@ fn row_by_row_json_is_what_one_value_serializes_to() {
         }
     }
 }
+
+#[test]
+fn an_item_says_when_it_began_waiting_on_a_person_in_the_records_clock() {
+    let mut f = Folder::new();
+    let waiting_ms = |f: &Folder| {
+        let items: serde_json::Value = serde_json::from_str(&f.items_json()).unwrap();
+        items[0]["waiting_ms"].as_u64()
+    };
+    let lines: Vec<&str> = include_str!("../golden/format_14.jsonl").lines().collect();
+    // Up to the question: it waits from the question's own time.
+    for (i, l) in lines[..5].iter().enumerate() {
+        assert!(f.apply(i as f64, l.as_bytes()), "{l}");
+    }
+    assert_eq!(waiting_ms(&f), Some(1050));
+    // Answered, it waits on nobody; released to wait outside, it waits again from then.
+    for (i, l) in lines[5..9].iter().enumerate() {
+        assert!(f.apply((i + 5) as f64, l.as_bytes()), "{l}");
+    }
+    assert_eq!(waiting_ms(&f), Some(1090));
+}

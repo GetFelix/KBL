@@ -127,6 +127,9 @@ export interface ItemRow {
   related?: string[];
   /** The log offset where the item began waiting on a person for its present reason, or null. */
   waiting_at?: number | null;
+  /** When it began waiting on a person, in the records' clock (ms); null when it waits on nobody,
+   * or when the wait began before a restored snapshot. Absent from an older build's rows. */
+  waiting_ms?: number | null;
   /** The agent that holds it and when it last wrote, in the tracker's clock (ms). */
   holder?: string | null;
   active_ms?: number | null;
@@ -170,12 +173,22 @@ export interface ItemRow {
 
 /** The inline text of a `question` record, so the panel can show what was asked. An artifact's text is not in the record. */
 export function questionText(payload: Uint8Array): string | null {
+  return questionTextOf(parseRecord(payload));
+}
+
+/** A record's payload as JSON, or null when it is not. Parsed once per record by the page. */
+export function parseRecord(payload: Uint8Array): unknown {
   try {
-    const r = JSON.parse(new TextDecoder().decode(payload)) as { kind?: unknown; text?: { text?: unknown } };
-    return r.kind === 'question' && typeof r.text?.text === 'string' ? r.text.text : null;
+    return JSON.parse(new TextDecoder().decode(payload));
   } catch {
     return null;
   }
+}
+
+/** A parsed record's question text, when it is a question. */
+export function questionTextOf(record: unknown): string | null {
+  const r = record as { kind?: unknown; text?: { text?: unknown } } | null;
+  return r?.kind === 'question' && typeof r.text?.text === 'string' ? r.text.text : null;
 }
 
 export function items(fold: Fold): ItemRow[] {

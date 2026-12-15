@@ -246,11 +246,24 @@ it, so an item someone else changed meanwhile is refused unsent, with the reason
 (`?view=inbox`) is an inbox: one list of everything that waits on a person, oldest first. It holds agent and triage
 questions, triage proposals and review findings to accept, and items stuck for another reason (a dropped dependency,
 a failed check, no budget left). Each row opens a strip under it so the common answer is one action from the list:
-a question shows its text and numbered options (the agent's default is named), and a digit key sends that option while the
-row has focus, or type an answer and press Enter; a proposal shows triage's reasons, what it waits on and how it would
+a question shows its text and numbered options, with the asking agent's recommendation (its question's default) named
+and marked but never chosen for you: only a pressed option or typed words send, and an empty form sends nothing. A digit
+key sends that option while the row has focus, or type an answer and press Enter; a proposal shows triage's reasons, what it waits on and how it would
 split, with a tier field and Accept (`1`) and Reject (`2`, which asks first); a stuck item offers Unflag and Close.
-An item an agent released as a wait also shows the release's reason, and one waiting on something outside offers Block
-until first.
+An item an agent released as a wait also shows the release's reason. One waiting on something outside (a release with
+`waits_on_outside`) is its own kind, **Waiting outside**, apart from the questions since there is nothing to answer,
+and offers Block until first.
+Above each strip a line says who owns the decision (the person it is assigned to, else "No owner: anyone in the team
+may answer"), how long it has waited (`waiting_ms` on the item row, the records' own clock, so a reload says the same),
+and how many open items it holds back. A wait with no owner that is older than a day is marked **overdue**, in words
+and bold; nothing is chosen for it. With a project chosen, Needs you is that project's, and a line under the list
+counts what waits on you in the others, with **Show all projects**.
+An answered question leaves the list for **Answered** below it: who answered and what, then "Answered, waiting for a
+worker" until an agent claims the item, then "Picked up by agent3, attempt 2" while that agent holds it. It goes when
+the item finishes, asks again or is let go. A second tab answering the same question sends nothing once it has the
+first answer, and shows "Already answered by …" with the recorded answer; if both send before either sees the other,
+the tracker takes one (`not_open_question` for the other) and the row shows the recorded answer the same way. A
+refused or failed answer keeps the row and what was typed in it.
 The sidebar lists the kinds under Needs you with a count each, and picking one narrows the list. Accept from the list
 sends the tier shown with no confirm. On a log at format 17 a proposal also has Adjust advice (`3`): two fields, what
 it waits on (item ids) and the titles to split it into (one per line), saved with Enter or Cmd/Ctrl+Enter and closed
@@ -338,7 +351,7 @@ has one entry per filter value and per saved view.
 - **Filters.** Source, tier, repo and stage, each offering only values the log recorded. A value's count is what picking
   it would show under the other filters. A facet no item recorded is not shown. The bar says how many items the
   search and filters leave, with Clear filters. A select is updated in place and left alone while it has focus.
-- **Group by.** The list groups by stage (the default), tier, repo, kind, milestone, label, type, area, size or assignee, or not at all. A card shows the milestone, type, area, size and what the work needs. An item with several labels is listed under its first label alphabetically. Each group has a
+- **Group by.** The list groups by stage (the default), tier, repo, kind, milestone, label, type, area, size or assignee, or not at all. A card shows the milestone, type, area, size and what the work needs. Its pull request line says open, merged or closed, so a finished item whose request is still open never reads as merged, and a failed check stays on it with the fix opened for it (`PR #9, open, checks fail, fix r1-fc1`). An item with several labels is listed under its first label alphabetically. Each group has a
   header button with its name and count; Enter or Space folds it, and `J` and `K` skip folded groups. Folds are kept per
   view and per grouping while the page is open. The palette has a `Group by: …` entry per key and Collapse or Expand
   all groups. On the board the columns stay stages and a grouping makes swimlanes, one folding row per group; `J` and `K` walk a column through the open lanes, `H` and `L` move along a lane, and the grouping is kept in saved views. Needs you stays one list, oldest
@@ -410,6 +423,9 @@ has one entry per filter value and per saved view.
   eligibility answer read. Pure; tested in `test/moving.test.ts`, one fixture per row.
 - `src/projects.ts`: the project scope: the Projects list, which items, Blocked rows and features are in scope, and
   the scope in the address. Tested in `test/projects.test.ts`.
+- `src/decisions.ts`: the decision inbox's facts (owner, age, overdue, what an item holds back, the recommendation), the
+  answers on their way to a worker, a duplicate answer's recorded one, and what waits in other projects. Pure.
+- `src/ui/inbox-extras.ts`: Answered and the other-projects line under Needs you.
 - `src/writes.ts`: what each item allows, the request for each write, how the tracker's answer reads, undo,
   and the write list. `src/tracker.ts`: the REST client. Both pure, tested in `test/writes.test.ts`.
 - `src/views.ts`: filters, the view in the address, and saved views. `src/group-by.ts`: the table of Group by keys.

@@ -8,7 +8,8 @@ import './ui/tokens.css';
 import './ui/app.css';
 import init, { Folder, check_source_rules, check_template_rules, source_id_problem } from './wasm/kbl_wasm.js';
 import { trackWaiting } from './inbox.ts';
-import { blocked, items, mains, questionText, reviewLoad, sources, type Fold, type ItemRow } from './fold.ts';
+import { blocked, items, mains, parseRecord, questionTextOf, reviewLoad, sources, type Fold, type ItemRow } from './fold.ts';
+import { alreadyAnswered, noteRecord, type Answered } from './decisions.ts';
 import { overlapNotes } from './overlap.ts';
 import { activities, type Activities } from './activity.ts';
 import { handoffs } from './handoff.ts';
@@ -201,6 +202,11 @@ const write = (ids: string[], args: WriteArgs) => {
     // The dialog may have been open while the item changed. Refuse here, before the note is written.
     const why = redoStale(s.items.find((i) => i.id === ids[0]), s.stories.get(ids[0]), args);
     if (why) return void send('redo', [{ item: ids[0], req: why }]);
+  }
+  if (args.kind === 'answer') {
+    // Another tab or person answered first: show what they recorded rather than send a second answer.
+    const recorded = alreadyAnswered(s.answered ?? new Map(), ids[0], args.question);
+    if (recorded) return void send('answer', [{ item: ids[0], question: args.question, req: `${recorded}. Nothing was sent.` }]);
   }
   // Checked against the log as it is now: a confirm dialog may have been open while someone else acted.
   const jobs = jobsFor(ids, args, s.items, s.writes);
@@ -911,6 +917,7 @@ async function main(url: string, room: string, token: () => string | null, sso: 
   await init();
   const fold = new Folder();
   const questions = new Map<number, string>();
+  let answered: ReadonlyMap<string, Answered> = new Map();
   // Time spent in the fold, read by the browser check's performance budget (check/browser.mjs).
   let foldMs = 0;
   const sink: Fold = {
@@ -918,8 +925,12 @@ async function main(url: string, room: string, token: () => string | null, sso: 
       const t0 = performance.now();
       const ok = fold.apply(o, p);
       foldMs += performance.now() - t0;
-      const text = ok ? questionText(p) : null;
-      if (text !== null) questions.set(o, text);
+      if (ok) {
+        const r = parseRecord(p);
+        const text = questionTextOf(r);
+        if (text !== null) questions.set(o, text);
+        answered = noteRecord(answered, o, r);
+      }
       return ok;
     },
     newer: () => fold.newer(),
@@ -964,7 +975,7 @@ async function main(url: string, room: string, token: () => string | null, sso: 
   const snapshot = () => {
     const rows = items(sink);
     const m = metrics(sink, Date.now(), BASELINE_DAYS);
-    return { type: 'items' as const, head: sink.at(), items: rows, blocked: blocked(sink), overlaps: overlapNotes(sink), stories: stories(sink), handoffs: handoffs(sink), reviewLoad: reviewLoad(sink), mains: mains(sink), flow: readFlow(), stageTimes: m?.stages, waitOnPerson: m?.supervision.wait_on_person, workers: workers(sink), sources: sources(sink, Date.now()), questions: new Map(questions), waiting: trackWaiting(store.get().waiting, rows, sink.at()), activity: openActivity(sink) };
+    return { type: 'items' as const, head: sink.at(), items: rows, blocked: blocked(sink), overlaps: overlapNotes(sink), stories: stories(sink), handoffs: handoffs(sink), reviewLoad: reviewLoad(sink), mains: mains(sink), flow: readFlow(), stageTimes: m?.stages, waitOnPerson: m?.supervision.wait_on_person, workers: workers(sink), sources: sources(sink, Date.now()), questions: new Map(questions), answered, waiting: trackWaiting(store.get().waiting, rows, sink.at()), activity: openActivity(sink) };
   };
   // Rows are parsed only for the Features view and the palette, the open page only on its page.
   readFeatures = featureReader(

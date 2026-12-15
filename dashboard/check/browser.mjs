@@ -1477,8 +1477,8 @@ try {
     const inboxQuestion = await page.eval(`[document.querySelector('.inbox-act[data-kind=question] .inbox-question')?.textContent, [...document.querySelectorAll('.inbox-act[data-kind=question] .inbox-options button')].map((b) => b.textContent).join('|')].join(' / ')`);
     // The shared fixture already has one question waiting (gh-2204), oldest of all.
     check(inboxRows === 'gh-2204,inb-1,inb-2', `the inbox lists the questions and the triage proposal, oldest first (${inboxRows}; kinds ${inboxKinds}; question ${inboxQuestion})`);
-    check(await page.eval(`document.querySelector('.inbox-item:has(.row[data-id=inb-1]) .inbox-act[data-kind=question] .inbox-question').textContent === 'Retry forever or give up after five?' && [...document.querySelectorAll('.inbox-item:has(.row[data-id=inb-1]) .inbox-act[data-kind=question] .inbox-options button')].map((b) => b.textContent).join('|') === '1 Forever|2 Five tries (default)'`), 'a question shows what was asked and its numbered options, the default named');
-    check(await page.eval(`[...document.querySelectorAll('.kinds .kind')].map((b) => b.textContent).join('|') === 'Everything3|Questions2|Triage1|Review findings|Decisions'`), 'the sidebar counts each kind');
+    check(await page.eval(`document.querySelector('.inbox-item:has(.row[data-id=inb-1]) .inbox-act[data-kind=question] .inbox-question').textContent === 'Retry forever or give up after five?' && [...document.querySelectorAll('.inbox-item:has(.row[data-id=inb-1]) .inbox-act[data-kind=question] .inbox-options button')].map((b) => b.textContent).join('|') === '1 Forever|2 Five tries (recommended)'`), 'a question shows what was asked and its numbered options, the recommendation named');
+    check(await page.eval(`[...document.querySelectorAll('.kinds .kind')].map((b) => b.textContent).join('|') === 'Everything3|Questions2|Triage1|Review findings|Decisions|Waiting outside'`), 'the sidebar counts each kind');
     await axe('inbox actions');
     await shoot('inbox-actions-dark');
     await page.eval(`[...document.querySelectorAll('.kinds .kind')].find((b) => b.textContent.startsWith('Triage')).click(); true`);
