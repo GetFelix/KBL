@@ -40,6 +40,10 @@ pub(crate) struct Config {
     /// `{source, repo}`. The tracker holds each worker to it on every claim,
     /// so run one supervisor, with its own identity and state_dir, per project.
     pub(crate) project: Option<kbl_core::work::Target>,
+    /// A directory whose files replace the built-in work procedures by name
+    /// (`fix.md`, `kbl-worker.md` and so on). Read before every launch, so a
+    /// broken file pauses the pool before a worker claims anything.
+    pub(crate) procedures: Option<PathBuf>,
 }
 
 fn default_top_up() -> u64 {
@@ -227,6 +231,9 @@ impl Config {
             bail!(
                 "project is {{ source, repo }}: source github, gitlab or ado, and repo owner/name"
             );
+        }
+        if self.procedures.as_ref().is_some_and(|d| !d.is_absolute()) {
+            bail!("procedures must be an absolute path");
         }
         for (name, p) in &self.profiles {
             p.check(name).with_context(|| format!("profile {name}"))?;

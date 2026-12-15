@@ -13,6 +13,7 @@ mod felix;
 mod keepalive;
 mod metrics;
 mod person;
+mod procedures;
 mod server;
 mod supervise;
 mod tasks;
@@ -160,6 +161,16 @@ async fn serve() -> Result<()> {
         _ => None,
     };
 
+    // A supervisor sets the filter on every worker it starts, so its presence marks one.
+    let supervised = std::env::var_os("KBL_WORK_FILTER").is_some();
+    // Read once, at the start: a worker runs the procedures its supervisor checked.
+    let procedures = procedures::Library::load(
+        std::env::var_os("KBL_PROCEDURES_DIR")
+            .filter(|d| !d.is_empty())
+            .as_deref()
+            .map(std::path::Path::new),
+    )
+    .map_err(|e| format!("{e:#}"));
     let pinned = match std::env::var("KBL_WORK_FILTER") {
         Ok(f) if !f.is_empty() => {
             let v: serde_json::Value = serde_json::from_str(&f).context("KBL_WORK_FILTER")?;
@@ -194,6 +205,7 @@ async fn serve() -> Result<()> {
         extend_every: cli.extend_every_ms.map(Duration::from_millis),
     };
     let service = Server::new(run, agent, felix, tracker, timing, pinned, supervise)
+        .with_procedures(procedures, supervised)
         .serve(stdio())
         .await
         .context("start the MCP server")?;

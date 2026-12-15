@@ -909,6 +909,7 @@ async fn reported(
             deadline_ms: 90_000,
             direct: false,
             rulings_version: None,
+            procedure: None,
         },
     );
     let branch = branch.map_or_else(|| pr_branch(&item), str::to_owned);
@@ -1027,6 +1028,7 @@ async fn a_request_in_another_project_is_not_read_for_the_item() {
             deadline_ms: 90_000,
             direct: false,
             rulings_version: None,
+            procedure: None,
         },
     );
     tracker.agent(

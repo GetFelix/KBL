@@ -7,7 +7,7 @@
 //! Every handler gets its team and caller from [`Call`], so no handler can
 //! reach a tracker the token was not given.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,8 +23,8 @@ use kbl_core::names::{AgentName, ItemId, Key};
 use kbl_core::org::TokenHash;
 use kbl_core::work::{
     Actor, Assignee, CloseWhy, DoneWhen, Evidence, FindingVerdict, HumanKind, MergeVerdict, Phase,
-    PriceUnit, ReleaseWhy, RequestKey, RevertCheck, Severity, Target, Unclear, Usage, WorkKind,
-    WorkRecord,
+    PriceUnit, ProcedureRef, ReleaseWhy, RequestKey, RevertCheck, Severity, Target, Unclear, Usage,
+    WorkKind, WorkRecord,
 };
 use kbl_core::work_fold::Stage;
 use serde::Deserialize;
@@ -720,6 +720,9 @@ struct FilterBody {
     /// The fit row a supervised worker is held to.
     #[serde(default)]
     fit_hold: Option<FitHold>,
+    /// The work procedure the client attaches to each kind, recorded on the claim.
+    #[serde(default)]
+    procedures: BTreeMap<String, ProcedureRef>,
     #[serde(flatten)]
     facets: Facets,
 }
@@ -733,7 +736,8 @@ impl FilterBody {
             &self.exclude_roots,
         )?
         .with_facets(self.facets.clone())?
-        .with_capabilities(self.capabilities.clone())
+        .with_capabilities(self.capabilities.clone())?
+        .with_procedures(&self.procedures)
         .map(|f| f.with_fit(self.fit_hold.clone()))
     }
 }

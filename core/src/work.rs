@@ -326,8 +326,17 @@ pub const PROJECT_SOURCES: [&str; 3] = ["github", "gitlab", "ado"];
 /// Longest repo a worker's project names, in bytes.
 pub const MAX_PROJECT_REPO: usize = 256;
 
+/// The format that records the work procedure a claim was made under:
+/// `procedure` on `claimed` (docs/design/kbl-builds-kbl.md, step 6).
+pub const FORMAT_V33: u32 = 33;
+
+/// Longest procedure name a claim records, in bytes.
+pub const MAX_PROCEDURE_NAME: usize = 64;
+/// Longest procedure revision a claim records, in bytes.
+pub const MAX_PROCEDURE_REVISION: usize = 64;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V32;
+pub const FORMAT: u32 = FORMAT_V33;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -1082,6 +1091,45 @@ impl Target {
     }
 }
 
+/// The work procedure a claim was made under: its name, such as `kbl-fix`, and
+/// the revision of its text, so a bad outcome can be reproduced with the same
+/// instructions. Format 33.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcedureRef {
+    pub name: String,
+    pub revision: String,
+}
+
+impl ProcedureRef {
+    /// A name of lowercase letters, digits and `-`, and a revision of
+    /// lowercase hex, each non-empty and bounded.
+    pub fn is_valid(&self) -> bool {
+        !self.name.is_empty()
+            && self.name.len() <= MAX_PROCEDURE_NAME
+            && self
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !self.revision.is_empty()
+            && self.revision.len() <= MAX_PROCEDURE_REVISION
+            && self
+                .revision
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+}
+
+/// The revision of a procedure's text: the first 16 hex digits of its SHA-256,
+/// so the same text always has the same revision and any change has another.
+pub fn procedure_revision(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// What a dependent waits for before an edge stops holding it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1385,6 +1433,10 @@ pub enum WorkRecord {
         /// a feature: what the item is built on. Format 30.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rulings_version: Option<u64>,
+        /// The work procedure the claimer's client attached for the item's
+        /// kind. Format 33.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        procedure: Option<ProcedureRef>,
     },
     Progress {
         item: ItemId,
@@ -2559,6 +2611,9 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::Claimed {
+                procedure: Some(_), ..
+            } => FORMAT_V33,
             WorkRecord::WorkerStarted {
                 project: Some(_), ..
             } => FORMAT_V32,

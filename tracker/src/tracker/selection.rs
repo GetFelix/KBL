@@ -7,7 +7,9 @@
 //! that was claimed stays in its lane and is acked as stale when polled.
 //! See docs/work-tracker.md.
 
-use kbl_core::work::{Assignee, Target, WorkKind};
+use std::collections::BTreeMap;
+
+use kbl_core::work::{Assignee, FORMAT_V33, ProcedureRef, Target, WorkKind};
 use kbl_core::work_fold::{Item, Project, Stage};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -37,7 +39,13 @@ pub(crate) struct Filter {
     /// The project a bound worker may take work in, set by the tracker from the
     /// worker's `worker_started` and never from the call ([`bind_to`]).
     pub(crate) project: Option<Target>,
+    /// The work procedure the caller's client attaches to each kind it claims,
+    /// so a claim records the one it was made under. Not a narrowing.
+    pub(crate) procedures: BTreeMap<WorkKind, ProcedureRef>,
 }
+
+/// Most kinds a caller names procedures for.
+const MAX_PROCEDURES: usize = 16;
 
 /// `filter` held to the project a worker was bound to when it started. An omitted
 /// `repo` means the project's, never every repo; a `repo` that names another
@@ -243,6 +251,42 @@ impl Filter {
             && self.project.is_none()
     }
 
+    /// Sets the procedures the caller's client attaches, by kind. A kind that
+    /// is not one, or a name or revision out of shape, is refused.
+    pub(crate) fn with_procedures(
+        mut self,
+        procedures: &BTreeMap<String, ProcedureRef>,
+    ) -> Result<Self, Error> {
+        if procedures.len() > MAX_PROCEDURES {
+            return Err(Error::Invalid(format!(
+                "name procedures for at most {MAX_PROCEDURES} kinds"
+            )));
+        }
+        let mut parsed = BTreeMap::new();
+        for (k, p) in procedures {
+            let kind: WorkKind = serde_json::from_value(json!(k))
+                .map_err(|_| Error::Invalid(format!("procedure for {k:?}: not a kind of work")))?;
+            if !p.is_valid() {
+                return Err(Error::Invalid(format!(
+                    "procedure for {k}: a name of a-z, 0-9 and - and a hex revision, each at most 64 bytes"
+                )));
+            }
+            parsed.insert(kind, p.clone());
+        }
+        self.procedures = parsed;
+        Ok(self)
+    }
+
+    /// The procedure a claim of `item` records: the caller's for the item's
+    /// kind, on a log that can hold it.
+    pub(super) fn procedure_for(&self, core: &Core, item: &ItemId) -> Option<ProcedureRef> {
+        if core.state.format() < FORMAT_V33 {
+            return None;
+        }
+        let kind = core.state.items.get(item)?.work;
+        self.procedures.get(&kind).cloned()
+    }
+
     /// Holds the caller to a fit row, as a supervised worker is.
     pub(crate) fn with_fit(mut self, fit: Option<FitHold>) -> Self {
         self.fit = fit;
@@ -285,6 +329,7 @@ impl Filter {
             capabilities: Vec::new(),
             fit: None,
             project: None,
+            procedures: BTreeMap::new(),
         })
     }
 

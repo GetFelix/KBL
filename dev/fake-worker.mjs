@@ -16,6 +16,12 @@
 //
 // FAKE_WORKER_FINISH makes it call worker_finish once its queue is empty, as a
 // hosted worker reports it is done, so the tracker logs `worker_finished`.
+//
+// FAKE_WORKER_FOLLOW makes it act on the procedure each claim carries, as far
+// as a script can: under `kbl-fix` it reports a plan with work_progress before
+// completing, and an item whose title says "ambiguous" it parks with work_ask
+// as kbl-escalate says. It writes what it was given (the server's instructions
+// and each claim's procedure) to FAKE_WORKER_SEEN_DIR/<name>.json.
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -79,8 +85,15 @@ if (process.env.FAKE_WORKER_SEEN_DIR) {
   );
 }
 
+const follow = !!process.env.FAKE_WORKER_FOLLOW;
+const given = { instructions: null, claims: [] };
+const remember = () =>
+  follow && process.env.FAKE_WORKER_SEEN_DIR && writeFileSync(`${process.env.FAKE_WORKER_SEEN_DIR}/${name}.json`, JSON.stringify(given));
+
 try {
-  await call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-worker", version: "0" } });
+  const init = await call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-worker", version: "0" } });
+  given.instructions = init.instructions ?? null;
+  remember();
   send({ method: "notifications/initialized" });
   let empty = 0;
   while (empty < 2) {
@@ -90,6 +103,24 @@ try {
       continue;
     }
     empty = 0;
+    given.claims.push({
+      item: reply.item.id,
+      procedure: reply.procedure && { name: reply.procedure.name, revision: reply.procedure.revision, text: reply.procedure.text },
+      skills: (reply.skills ?? []).map((s) => s.name),
+    });
+    remember();
+    if (follow && /ambiguous/.test(reply.item.title ?? "")) {
+      await tool("work_ask", {
+        item: reply.item.id,
+        question: "Should the limit apply per team or per worker?",
+        options: ["per team", "per worker"],
+      });
+      console.error(`fake-worker ${name}: asked about ${reply.item.id}`);
+      continue;
+    }
+    if (follow && reply.procedure?.name === "kbl-fix") {
+      await tool("work_progress", { item: reply.item.id, note: "Plan: the smallest change that meets the item, with a test." });
+    }
     await tool("work_complete", { item: reply.item.id });
     console.error(`fake-worker ${name}: completed ${reply.item.id}`);
     if (process.env.FAKE_WORKER_EXIT) process.exit(Number(process.env.FAKE_WORKER_EXIT));

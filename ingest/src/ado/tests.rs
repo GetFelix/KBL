@@ -789,6 +789,7 @@ async fn re_polling_never_imports_an_item_twice_and_a_pull_request_is_announced_
             deadline_ms: 90_000,
             direct: false,
             rulings_version: None,
+            procedure: None,
         },
     );
     tracker.agent(
@@ -832,6 +833,7 @@ async fn a_pull_request_outside_the_mapped_repositories_is_not_announced() {
             deadline_ms: 90_000,
             direct: false,
             rulings_version: None,
+            procedure: None,
         },
     );
     tracker.agent(

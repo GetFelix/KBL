@@ -2185,3 +2185,41 @@ fn the_thirty_second_format_binds_a_worker_to_a_project() {
     assert_eq!(project("k1-t").as_deref(), Some("github:getfelix/kbl"));
     assert_eq!(project("f1").as_deref(), Some("github:getfelix/felix"));
 }
+
+/// The thirty-third format records the work procedure a claim was made under.
+/// A claim naming one before the raise is refused, so is one with a bad name;
+/// a retry names its own revision, and a claim with none still needs no new
+/// format. Its folded state is pinned in `wasm/golden/format_33.state.json`.
+const FORMAT_33_LOG: &str = include_str!("work_format_33.jsonl");
+
+#[test]
+fn the_thirty_third_format_records_the_procedure_a_claim_was_made_under() {
+    use kbl_core::names::ItemId;
+    assert_eq!(kbl_core::work::FORMAT_V33, 33);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V33) };
+    let log = entries(FORMAT_33_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    assert_eq!(log[3].1.min_format(), 33);
+    assert!(
+        log[11].1.min_format() < 33,
+        "a claim with no procedure needs no new format"
+    );
+    let s = fold(&log);
+    let why: Vec<_> = s.rejections.iter().map(|r| (r.offset, r.why)).collect();
+    assert_eq!(why, [(3, Reject::Format), (5, Reject::BadProcedure)]);
+    let path = &s.items[&ItemId::new("k1").unwrap()].paths[0];
+    assert_eq!(path.tries, 2);
+    let p = path.procedure.as_ref().unwrap();
+    assert_eq!(
+        (p.name.as_str(), p.revision.as_str()),
+        ("kbl-fix", "fedcba9876543210"),
+        "the retry's own revision"
+    );
+    assert!(
+        s.items[&ItemId::new("k2").unwrap()].paths[0]
+            .procedure
+            .is_none()
+    );
+}

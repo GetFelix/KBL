@@ -730,6 +730,7 @@ fn claimed_at(item: &str, attempt: u32, rulings_version: Option<u64>) -> WorkRec
         deadline_ms: 90_000,
         direct: false,
         rulings_version,
+        procedure: None,
     }
 }
 

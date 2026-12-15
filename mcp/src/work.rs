@@ -18,6 +18,7 @@ use kbl_core::record::ClaimLostCause;
 
 use crate::felix::ExtendError;
 use crate::keepalive::{self, Claim, Health, at_risk};
+use crate::procedures::Library;
 
 /// How long a claim stands without an extension, when the tracker does not say.
 const VISIBILITY: Duration = Duration::from_secs(90);
@@ -101,6 +102,23 @@ impl TrackerApi for Http {
     }
 }
 
+/// Puts the procedure for the claimed item's kind on a claim reply, fresh or
+/// resumed, and the skills on the first claim this process makes, so a worker
+/// whose host does not read the server's instructions still has them.
+fn attach(reply: &mut Value, library: &Library, skills_sent: &std::sync::atomic::AtomicBool) {
+    let kind = reply["item"]["work"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    reply["procedure"] = match library.for_kind(&kind) {
+        Some(p) => p.json(),
+        None => Value::Null,
+    };
+    if !skills_sent.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        reply["skills"] = library.skills_json();
+    }
+}
+
 async fn answer(sent: Result<reqwest::Response, reqwest::Error>) -> Result<Value, CallError> {
     let response =
         sent.map_err(|e| CallError::Down(format!("could not reach the tracker: {e}")))?;
@@ -142,6 +160,11 @@ struct Inner<T> {
     pinned: Value,
     /// An item was claimed; a `one_item` worker takes no second.
     claimed_once: std::sync::atomic::AtomicBool,
+    /// The procedures attached to each claim, or why they did not load. A
+    /// worker whose procedures did not load claims nothing.
+    procedures: Result<Arc<Library>, String>,
+    /// The skills went out with a claim reply already.
+    skills_sent: std::sync::atomic::AtomicBool,
 }
 
 pub(crate) struct Work<T>(Arc<Inner<T>>);
@@ -165,7 +188,17 @@ impl<T: TrackerApi> Work<T> {
             extend_every: extend_every.unwrap_or(EXTEND_EVERY),
             pinned: json!({}),
             claimed_once: std::sync::atomic::AtomicBool::new(false),
+            procedures: Ok(Arc::new(Library::built_in())),
+            skills_sent: std::sync::atomic::AtomicBool::new(false),
         }))
+    }
+
+    /// The procedures to attach to claims, or why they did not load.
+    pub(crate) fn procedures(mut self, procedures: Result<Library, String>) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("procedures set before the work tools are shared")
+            .procedures = procedures.map(Arc::new);
+        self
     }
 
     /// Lays `filter` over the narrowing of every `work_next` and `work_peek`,
@@ -224,6 +257,16 @@ impl<T: TrackerApi> Work<T> {
             }
             return Err(msg);
         }
+        // Without its procedures a worker would take work it has no way to do
+        // well, so it takes none and spends no try.
+        let library = match &self.0.procedures {
+            Ok(l) => l.clone(),
+            Err(why) => {
+                return Err(format!(
+                    "the work procedures did not load, so nothing was claimed: {why}"
+                ));
+            }
+        };
         let mut body = match wait {
             Some(w) => json!({ "wait_seconds": w.as_secs() }),
             None => json!({}),
@@ -238,13 +281,17 @@ impl<T: TrackerApi> Work<T> {
         }
         if let Some(o) = body.as_object_mut() {
             o.remove("one_item");
+            o.insert("procedures".into(), library.wire());
         }
-        let reply = self
+        let mut reply = self
             .0
             .api
             .call("/v1/work/next", body)
             .await
             .map_err(message)?;
+        if reply["claimed"] == true {
+            attach(&mut reply, &library, &self.0.skills_sent);
+        }
         if let Some(item) = reply["claimed"]
             .as_bool()
             .filter(|c| *c)
@@ -275,6 +322,7 @@ impl<T: TrackerApi> Work<T> {
     }
 
     /// The next items `work_next` would hand out, in order. Nothing is claimed.
+    /// (The procedures are a claim's, so a peek neither sends nor gets one.)
     pub(crate) async fn peek(
         &self,
         limit: Option<u64>,

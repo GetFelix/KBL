@@ -27,6 +27,8 @@ pub(crate) struct Server {
     work: Option<Work<Http>>,
     /// None unless `KBL_SUPERVISE_CONFIG` is set.
     supervise: Option<Supervisor<Http>>,
+    /// `kbl-worker` and `kbl-escalate`, for a supervised worker.
+    instructions: Option<String>,
 }
 
 /// Claim timing, when the defaults (90 s claim, extended every 30 s) are overridden.
@@ -61,7 +63,22 @@ impl Server {
             tasks,
             work,
             supervise,
+            instructions: None,
         }
+    }
+
+    /// Attaches `procedures` to every claim, and gives a supervised worker the
+    /// skills as the server's instructions.
+    pub(crate) fn with_procedures(
+        mut self,
+        procedures: Result<crate::procedures::Library, String>,
+        supervised: bool,
+    ) -> Self {
+        if supervised && let Ok(l) = &procedures {
+            self.instructions = Some(l.instructions());
+        }
+        self.work = self.work.map(|w| w.procedures(procedures));
+        self
     }
 }
 
@@ -1379,8 +1396,12 @@ impl ServerHandler for Server {
     }
 
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("kbl-mcp", env!("CARGO_PKG_VERSION")))
+        let info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("kbl-mcp", env!("CARGO_PKG_VERSION")));
+        match &self.instructions {
+            Some(text) => info.with_instructions(text.clone()),
+            None => info,
+        }
     }
 }
 

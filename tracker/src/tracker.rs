@@ -942,6 +942,7 @@ impl<B: Broker> Tracker<B> {
             deadline_ms: now_ms() + 600_000,
             direct: false,
             rulings_version: core.state.rulings_version_of(item),
+            procedure: None,
         };
         self.append(&mut core, Actor::Agent, agent_key(agent), claim)
             .await
@@ -1952,7 +1953,8 @@ impl<B: Broker> Tracker<B> {
         let Some((tier, item)) = mine.into_iter().next() else {
             return Ok(None);
         };
-        self.direct_claim(&mut core, agent, tier, item).await
+        self.direct_claim(&mut core, agent, tier, item, filter)
+            .await
     }
 
     /// Claims `item` for `agent` from the state, if it is still Ready, no agent
@@ -1989,7 +1991,7 @@ impl<B: Broker> Tracker<B> {
         {
             return Ok(None);
         }
-        self.direct_claim(&mut core, agent, tier, item.clone())
+        self.direct_claim(&mut core, agent, tier, item.clone(), filter)
             .await
     }
 
@@ -2004,6 +2006,7 @@ impl<B: Broker> Tracker<B> {
         agent: &AgentName,
         tier: u8,
         item: ItemId,
+        filter: &Filter,
     ) -> Result<Option<Delivery>, Error> {
         // The one place every claim from the state passes, so a blocked item
         // is skipped here whoever asked, with no record written or spent.
@@ -2019,6 +2022,7 @@ impl<B: Broker> Tracker<B> {
             // Below 15 the fold refuses the flag; the assignee rule covers it.
             direct: core.state.format() >= FORMAT_V15,
             rulings_version: core.state.rulings_version_of(&item),
+            procedure: filter.procedure_for(core, &item),
         };
         match self.append(core, Actor::Agent, key, claim).await {
             Ok(_) => {
@@ -2391,6 +2395,7 @@ impl<B: Broker> Tracker<B> {
             deadline_ms: now_ms() + self.0.settings.visibility.as_millis() as u64,
             direct: false,
             rulings_version: core.state.rulings_version_of(&item),
+            procedure: filter.procedure_for(core, &item),
         };
         match self
             .append(core, Actor::Agent, agent_key(agent), claim)
