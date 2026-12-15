@@ -287,6 +287,8 @@ const signInSso = async (s: Signed) => {
 const signOut = () => ui.features.confirmLeave(doSignOut);
 const doSignOut = () => {
   // Only an explicit sign-out drops drafts; a 401 or an expired session keeps them for the same person.
+  // Drafts are kept across tabs in localStorage; one an older build kept in the tab goes too.
+  clearDrafts(localStorage);
   clearDrafts(sessionStorage);
   tracker = null;
   trackerTeam = null;

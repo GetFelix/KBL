@@ -1,6 +1,7 @@
 // What the artifact editor decides without a page (docs/design/spec-editor.md#the-editor): who may edit and save, the
-// bounds on the text, the problems list, and the draft kept in the tab. No DOM, so it is tested alone. The text goes to
-// the tracker only when the person saves; until then, and after, the draft lives in this tab's sessionStorage.
+// bounds on the text, the problems list, and the draft kept in this browser. No DOM, so it is tested alone. The text goes
+// to the tracker only when the person saves; until then, and after, the draft lives in this browser's localStorage, so
+// closing the tab does not lose it. Signing out removes every draft.
 import { HIDDEN } from './doc-markdown.ts';
 import { REASONS, SAVE_OFF, savePlan, type DocKind, type DocRow, type DocsPage } from './feature-docs.ts';
 import type { Control, ControlContext, FeaturePage } from './features.ts';
@@ -26,7 +27,7 @@ export function nextMode(now: EditorMode, kind: DocKind): EditorMode {
 
 export const EDITOR_REASONS = {
   readOnly: 'Only a triager or above can edit and save an artifact.',
-  noBase: 'Ingest has not read this artifact yet, so there is no commit to base a pull request on. Your draft stays in this tab.',
+  noBase: 'Ingest has not read this artifact yet, so there is no commit to base a pull request on. Your draft stays in this browser.',
   empty: 'The text is empty. Open a copy of the file first: saving an empty text would empty the file.',
   tooLarge: 'The text is over 256 KiB, the most a save holds.',
   pending: 'A save of this artifact is under way. Wait for it to end, then save again.',
@@ -182,7 +183,7 @@ export function loadDraft(store: DraftStore, key: string): string | null {
   }
 }
 
-/** Keeps the draft, or removes it when the text is back to what it was. False when the tab would not keep it. */
+/** Keeps the draft, or removes it when the text is back to what it was. False when the browser would not keep it. */
 export function keepDraft(store: DraftStore, key: string, text: string, original: string): boolean {
   try {
     if (text === original) return void store.removeItem(key), true;
@@ -221,16 +222,16 @@ export function authorizeUrl(body: unknown): string | null {
 /** Words for a save the tracker refused before the browser left, by its `why`; '' for one with no words of its own. */
 export function saveRefusal(why: string): string {
   const words: Record<string, string> = {
-    rate_limited: 'You saved this a moment ago, or many times this hour. Wait a little and save again. Your draft stays in this tab.',
-    save_busy: 'Too many saves are waiting on GitHub. Save again in a few minutes. Your draft stays in this tab.',
+    rate_limited: 'You saved this a moment ago, or many times this hour. Wait a little and save again. Your draft stays in this browser.',
+    save_busy: 'Too many saves are waiting on GitHub. Save again in a few minutes. Your draft stays in this browser.',
     save_off: SAVE_OFF.not_configured!,
     not_github: SAVE_OFF.not_github!,
     triager_required: SAVE_OFF.triager_required!,
     feature_closed: SAVE_OFF.feature_closed!,
-    conflict: 'The pull request moved since this page read it. Reload the page and save again. Your draft stays in this tab.',
-    not_your_pull_request: 'This artifact was last saved to someone else’s pull request. Reload the page and save again as a new one. Your draft stays in this tab.',
-    no_pull_request: 'There is no pull request to add to yet. Reload the page and save again. Your draft stays in this tab.',
-    unknown_doc: 'That artifact is no longer linked. Your draft stays in this tab.',
+    conflict: 'The pull request moved since this page read it. Reload the page and save again. Your draft stays in this browser.',
+    not_your_pull_request: 'This artifact was last saved to someone else’s pull request. Reload the page and save again as a new one. Your draft stays in this browser.',
+    no_pull_request: 'There is no pull request to add to yet. Reload the page and save again. Your draft stays in this browser.',
+    unknown_doc: 'That artifact is no longer linked. Your draft stays in this browser.',
   };
   return words[why] ?? '';
 }
@@ -245,3 +246,53 @@ export function dropDraft(store: DraftStore, key: string): void {
 
 /** Indent for the Tab key when a person turns that on: two spaces, or the selected lines. */
 export const INDENT = '  ';
+
+/**
+ * Where the text stands, in one of four labels a person can tell apart (docs/design/kbl-builds-kbl.md, walkthrough step
+ * 2): changes only in this browser, a save under way, a pull request that holds the text, and the commit of the default
+ * branch ingest last read. A pull request is not the default branch: until it merges, the published commit is unchanged.
+ */
+export function saveLabel(d: DocRow, dirty: boolean): { kind: 'draft' | 'pending' | 'pr' | 'published' | 'none'; text: string; detail: string } {
+  if (d.save?.state === 'pending') return { kind: 'pending', text: 'Save pending', detail: `${d.save.by} is saving this as a pull request; it is not on GitHub until the save ends.` };
+  if (dirty) return { kind: 'draft', text: 'Draft in this browser', detail: 'Your changes are only here: not in the tracker, not on GitHub.' };
+  if (d.pr && (!d.read || d.pr.head !== d.read.commit)) return { kind: 'pr', text: 'PR open', detail: `Saved to a pull request by ${d.pr.by}. The default branch keeps the published text until it merges.` };
+  if (d.read) return { kind: 'published', text: `Published at ${d.read.commit.slice(0, 7)}`, detail: 'The default branch as ingest last read it.' };
+  return { kind: 'none', text: 'Not read yet', detail: 'Ingest has not read this artifact, so nothing is published.' };
+}
+
+const FULL_COMMIT = /^[0-9a-f]{40}$/;
+
+/** GitHub's comparison of the file's repo between two commits, or null when either is not a full commit or the repo is not owner/name. */
+export function compareUrl(repo: string, from: string, to: string): string | null {
+  if (!FULL_COMMIT.test(from) || !FULL_COMMIT.test(to) || from === to || !/^[\w.-]+\/[\w.-]+$/.test(repo)) return null;
+  return `https://github.com/${repo}/compare/${from}...${to}`;
+}
+
+/**
+ * Drafts this browser keeps for the same tracker, feature, person and artifact but another base commit: kept before the
+ * file moved on. They are not restored on their own, since saving one would replace the file with text based on an older
+ * commit and undo what changed since; the editor offers them with that said.
+ */
+export function otherDrafts(store: DraftStore & { length: number; key(i: number): string | null }, origin: string, feature: string, person: string, doc: number, base: string): { key: string; base: string; text: string }[] {
+  const out: { key: string; base: string; text: string }[] = [];
+  try {
+    for (let i = 0; i < store.length; i++) {
+      const k = store.key(i);
+      if (!k?.startsWith(DRAFT_PREFIX)) continue;
+      let parts: unknown;
+      try {
+        parts = JSON.parse(k.slice(DRAFT_PREFIX.length));
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(parts) || parts.length !== 5) continue;
+      const [o, f, p, a, b] = parts as unknown[];
+      if (o !== origin || f !== feature || p !== person || a !== doc || typeof b !== 'string' || b === base) continue;
+      const text = loadDraft(store, k);
+      if (text !== null) out.push({ key: k, base: b, text });
+    }
+  } catch {
+    // Nothing was kept.
+  }
+  return out;
+}
