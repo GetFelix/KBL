@@ -306,6 +306,17 @@ has one entry per filter value and per saved view.
 
 ## Views
 
+- **Projects.** The sidebar's Project row names the scope and opens to the list: All projects, then each
+  repository the log has work in with its open items, then Unassigned for work with no target anywhere above it.
+  Closed it is one row, however many projects there are. An item's project is its nearest
+  target up the parent chain, the same rule the tracker uses, so a child without a repo of its own goes with its
+  root. Picking a project scopes every view to it: the counts, the filters' values, the groups, the search, Home,
+  Features and what a bulk action acts on. A Blocked row still names a blocker in another project, which is not
+  counted as this project's work. Switching projects clears the marked rows and closes the open item, and a
+  feature page from the old project goes back to the list; an unsaved draft stays under its document's key. The
+  scope is `project=` in the address (`project=github%3Agetfelix%2Fkbl`), kept on Home, on refresh, through Back
+  and Forward and in a copied link. Saved views do not store it, so opening one keeps the scope. A link to a
+  project the log has no work in says **Project unavailable** and shows nothing, rather than every project's work.
 - **Board.** One column per stage, in the list's order. Each column is one `Tab` stop; the arrows or `H` `J` `K`
   `L` move inside the board. Below 720 px the columns stack. When a record moves the focused card to another
   column the focus goes with it; when one takes it out of the view, the next card in its column (else the nearest
@@ -323,7 +334,7 @@ has one entry per filter value and per saved view.
   all groups. On the board the columns stay stages and a grouping makes swimlanes, one folding row per group; `J` and `K` walk a column through the open lanes, `H` and `L` move along a lane, and the grouping is kept in saved views. Needs you stays one list, oldest
   first, until a grouping is picked.
 - **The address.** `view=all`, `view=blocked`, `view=inbox`, `layout=board`, `group=`, `q=`, `source=`, `tier=`, `repo=`,
-  `stage=` and `item=` are in the address, so a link opens the same view. A bare address opens Home; an older link
+  `stage=`, `project=` and `item=` are in the address, so a link opens the same view. A bare address opens Home; an older link
   with no `view=` but a search, filter, grouping, layout or item still opens All work, and All work alone is
   written `view=all`. An older `view=board` link still opens the board and is rewritten to `layout=board`.
 - **Saved views.** Save view names the current view, layout, search, filters and grouping and puts it in the sidebar; Edit
@@ -384,7 +395,9 @@ has one entry per filter value and per saved view.
 - `src/gateway.ts`: the WebSocket transport and the `join` handshake.
 - `src/fold.ts`: the shape of the WebAssembly fold, and how a blocked row names its blockers.
 - `src/main.ts`: starts the page, runs the gateway loop and dispatches keys.
-- `src/state.ts`: the view state, its reducer and the address round-trip (`?view=`, `?layout=`, `?item=`, `?q=`, filters).
+- `src/state.ts`: the view state, its reducer and the address round-trip (`?view=`, `?layout=`, `?item=`, `?q=`, `?project=`, filters).
+- `src/projects.ts`: the project scope: the Projects list, which items, Blocked rows and features are in scope, and
+  the scope in the address. Tested in `test/projects.test.ts`.
 - `src/writes.ts`: what each item allows, the request for each write, how the tracker's answer reads, undo,
   and the write list. `src/tracker.ts`: the REST client. Both pure, tested in `test/writes.test.ts`.
 - `src/views.ts`: filters, the view in the address, and saved views. `src/group-by.ts`: the table of Group by keys.
