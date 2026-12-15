@@ -363,7 +363,8 @@ export function secretProblem(secret: string): string {
 /** The fields of a rule the form edits, as text. Others in the rule are kept as they are. */
 export interface RuleForm {
   name: string;
-  mode: 'admit' | 'propose';
+  /** Empty on a new rule until a person chooses: who reviews imports is not a default (#596). */
+  mode: 'admit' | 'propose' | '';
   triage: 'run' | 'skip';
   labelsAll: string;
   labelsAny: string;
@@ -409,7 +410,8 @@ const mapText = (v: unknown) =>
 export function formOf(rule: Record<string, unknown>): RuleForm {
   const f = {
     name: str(rule.name),
-    mode: rule.mode === 'admit' ? 'admit' : 'propose',
+    // Core's default for a rule that names no mode is propose; only a new rule's empty mode is unchosen.
+    mode: rule.mode === 'admit' ? 'admit' : rule.mode === '' ? '' : 'propose',
     triage: rule.triage === 'skip' ? 'skip' : 'run',
     defaultTier: rule.default_tier === undefined ? '' : String(rule.default_tier),
     cap: rule.cap === undefined || rule.cap === null ? '' : String(rule.cap),
@@ -454,6 +456,7 @@ export function ruleOf(form: RuleForm, base: Record<string, unknown> = {}): { ru
   };
   set('name', form.name.trim(), !form.name.trim());
   rule.mode = form.mode;
+  if (!form.mode) errors.push('Choose who reviews what this rule imports: Review imports myself, or Let agents triage.');
   set('triage', form.triage, form.triage === 'run');
   for (const [k, j] of Object.entries(LISTS)) {
     const list = form[k as keyof typeof LISTS].split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
@@ -488,9 +491,12 @@ export function ruleOf(form: RuleForm, base: Record<string, unknown> = {}): { ru
   return { rule, errors };
 }
 
-/** A new rule a person starts from: proposals wait in Triage, which is the safe default. */
+/**
+ * A new rule a person starts from, with its mode unchosen: whether agents triage what it imports
+ * is the person's choice, said in the form, not a default they may not see (#596).
+ */
 export function blankRule(n: number): Record<string, unknown> {
-  return { name: n ? `rule-${n + 1}` : 'issues', mode: 'propose' };
+  return { name: n ? `rule-${n + 1}` : 'issues', mode: '' };
 }
 
 // --- Checks in core ---
@@ -570,6 +576,18 @@ export function issueLink(source: string, issue: string): string | null {
     default:
       return null;
   }
+}
+
+/**
+ * What a dry run's count rests on: a listing that failed says the count is not known, never zero;
+ * a listing that worked and matched nothing says so.
+ */
+export function previewVerdict(r: CheckReport): { kind: 'failed' | 'empty' | 'found'; text: string } {
+  const listing = r.findings.find((f) => f.level === 'error' && /listing/.test(f.message));
+  if (listing) return { kind: 'failed', text: `The listing failed, so how many issues match is not known, not zero: ${listing.message}` };
+  const total = r.rules.reduce((n, p) => n + p.wouldImportTotal + p.overCapTotal + p.alreadyImported, 0);
+  if (total === 0) return { kind: 'empty', text: 'The listing worked and no open issue matches these rules.' };
+  return { kind: 'found', text: '' };
 }
 
 /** One line for a dry run: `12 would come in, 3 held by the cap, 4 already in`. */

@@ -2,6 +2,7 @@
 // talks to the tracker at its own origin (`/v1/...`): it never sends the token to an
 // address taken from the link, and needs no CORS on the tracker.
 import { parseEligibility, type Eligibility } from './moving.ts';
+import { parseBackfill, parseWaiting, type Backfill, type Waiting } from './admission.ts';
 import { parseTrust, type Trust } from './trust.ts';
 import { featureGet, featureOutcome, parseTrackerPage, type TrackerPage } from './features.ts';
 import { outcome, route, type Outcome, type Request } from './writes.ts';
@@ -96,6 +97,25 @@ export class Tracker {
     const o = outcome(r.status, r.body, r.network);
     if (o.status !== 'ok') return o;
     return parseEligibility(r.body) ?? { status: 'failed', reason: 'The tracker answered eligibility in a shape this page does not read.' };
+  }
+
+  /** The project's imported issues that wait for a person with no agent work (`/v1/work/admission/preview`). */
+  async admissionPreview(project: { source: string; repo: string }): Promise<Waiting | Outcome> {
+    const r = await this.send('POST', route('/v1/work/admission/preview', this.team), { project });
+    if (r.network === TIMED_OUT) return { status: 'failed', reason: 'No answer from the tracker.' };
+    const o = outcome(r.status, r.body, r.network);
+    if (o.status !== 'ok') return o;
+    return parseWaiting(r.body) ?? { status: 'failed', reason: 'The tracker answered the preview in a shape this page does not read.' };
+  }
+
+  /** Queues triage for the named issues of the project (`/v1/work/admission/backfill`). */
+  async admissionBackfill(project: { source: string; repo: string }, items: string[]): Promise<Backfill | Outcome> {
+    const r = await this.send('POST', route('/v1/work/admission/backfill', this.team), { project, items });
+    // The tracker may have queued some before the page stopped waiting; a retry creates nothing twice.
+    if (r.network === TIMED_OUT) return { status: 'failed', reason: 'No answer from the tracker; some may have been queued. Run it again: nothing is queued twice.' };
+    const o = outcome(r.status, r.body, r.network);
+    if (o.status !== 'ok') return o;
+    return parseBackfill(r.body) ?? { status: 'failed', reason: 'The tracker answered in a shape this page does not read.' };
   }
 
   /** The team's agents an item can be assigned to, revoked ones left out, or why the tracker would not say. */

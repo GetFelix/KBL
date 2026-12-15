@@ -143,7 +143,8 @@ export function diagnose(x: Inputs): Diagnosis[] {
   const waiting = [...of('triage'), ...of('proposed')];
   const queued = open.filter((i) => i.stage !== 'triage' && i.stage !== 'proposed');
   const admission: Count[] = [{ label: 'waiting for admission', n: waiting.length, search: NEEDS_YOU }];
-  if (waiting.length && !queued.length) push('admission', 'fail', `${plural(waiting.length, 'imported item')} wait in triage or as proposals, and nothing is queued. Accept or reject them in Needs you.`, admission);
+  // The #596 case: imported issues that wait for a person, with nothing for an agent to take.
+  if (waiting.length && !queued.length) push('admission', 'fail', `${plural(waiting.length, 'issue')} waiting for your review; ${plural(of('ready').length, 'task')} ready. Accept or reject them in Needs you, or queue triage for them so agents triage them.`, admission);
   else push('admission', 'ok', `${plural(queued.length, 'item')} queued.`, admission);
 
   // 3. Ready: queued work that nothing can start, by what holds it.

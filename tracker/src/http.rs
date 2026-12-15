@@ -238,6 +238,8 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/records", post(records::<B>))
         .route("/v1/work/claims/pause", post(pause_claims::<B>))
         .route("/v1/work/eligibility", get(eligibility::<B>))
+        .route("/v1/work/admission/preview", post(admission_preview::<B>))
+        .route("/v1/work/admission/backfill", post(admission_backfill::<B>))
         .merge(ingest::routes::<B>())
         .route("/v1/work/post", post(work_post::<B>))
         .route("/v1/work/link", post(link::<B>))
@@ -2424,6 +2426,49 @@ async fn pause_claims<B: Broker>(call: Call<B>, Json(b): Json<PauseBody>) -> Res
         .paused
         .then(|| b.reason.unwrap_or_else(|| "paused for maintenance".into()));
     reply(call.tracker().pause_claims(why).await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdmissionPreviewBody {
+    project: kbl_core::work::Target,
+}
+
+/// A project's imported issues that wait for a person with no agent work
+/// queued: what Queue triage for existing issues would queue.
+async fn admission_preview<B: Broker>(
+    call: Call<B>,
+    Json(b): Json<AdmissionPreviewBody>,
+) -> Response {
+    match call.person() {
+        Ok(_) => reply(call.tracker().admission_preview(&b.project).await),
+        Err(d) => denied(d),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdmissionBackfillBody {
+    project: kbl_core::work::Target,
+    /// The roots from the preview; each is rechecked when written.
+    items: Vec<ItemId>,
+}
+
+/// Gives the named roots the triage and augment items `admit` writes, with the
+/// same ids, if each still waits: created, skipped and failed, each with why.
+async fn admission_backfill<B: Broker>(
+    call: Call<B>,
+    Json(b): Json<AdmissionBackfillBody>,
+) -> Response {
+    let person = match call.person() {
+        Ok(p) => p,
+        Err(d) => return denied(d),
+    };
+    reply(
+        call.tracker()
+            .admission_backfill(person, &b.project, b.items)
+            .await,
+    )
 }
 
 /// Why each agent that asked for work gets none: the ready set narrowed one
