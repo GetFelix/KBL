@@ -26,7 +26,7 @@ correct each line here.
 - **Missing.**
   - The editor opens empty. To start from the repository's text, the person opens a copy of the file from their computer.
   - The tracker keeps a stored copy only of a feature's spec at its published commits (`/v1/work/features/spec/copy`), not
-    of every linked artifact. Loading the published text needs a read of an artifact's text at the commit ingest last read.
+    of every linked artifact. Loading the published text needs a read of an artifact's text at the commit ingest last read ([#659](https://github.com/GetFelix/KBL/issues/659)).
 
 ## 2. Save to a pull request, edit again, update it
 
@@ -39,7 +39,7 @@ correct each line here.
   - **PR open**, which says the default branch keeps the published text until it merges;
   - **Published at** the commit ingest last read.
 - **Missing.** Whether the pull request merged or was closed comes from ingest reading a new commit. The page doesn't read
-  the pull request's own state, so a closed-unmerged PR still reads **PR open** until the artifact is saved again.
+  the pull request's own state, so a closed-unmerged PR still reads **PR open** until the artifact is saved again ([#660](https://github.com/GetFelix/KBL/issues/660)).
 
 ## 3. A stale tab, no write grant, a failed save
 
@@ -54,7 +54,7 @@ correct each line here.
   - After a conflicting save, the editor links GitHub's comparison from the text's base to the newer version.
 - **Missing.** The comparison is GitHub's view of the two commits, not the person's draft against the newer text. An
   in-page comparison needs the same artifact text read as in step 1. `spec_diff` in the wasm already renders a line diff
-  for published spec copies.
+  for published spec copies ([#659](https://github.com/GetFelix/KBL/issues/659)).
 
 ## 4. The requirement changes while a worker holds the item
 
@@ -65,7 +65,7 @@ correct each line here.
     mark stale, which opens rework items. Nothing changes the holder's work on its own, and no unapproved draft reaches it.
   - The spec diff view compares published commits.
 - **Missing.** The holder is not told mid-attempt that the rulings moved. It learns at its next `work_context` read, or
-  when its item is marked stale.
+  when its item is marked stale ([#661](https://github.com/GetFelix/KBL/issues/661)).
 
 ## 5. Trace from requirement to delivery and back
 
@@ -77,4 +77,4 @@ correct each line here.
   - From the published requirement, the page lists linked items, but not the regression evidence: the check run that
     proves the requirement.
   - From a pull request, the page finds the item, but the decision that justified the behavior is a ruling on the
-    feature, linked from the item's context and not from the pull request.
+    feature, linked from the item's context and not from the pull request ([#662](https://github.com/GetFelix/KBL/issues/662)).
