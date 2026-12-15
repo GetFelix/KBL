@@ -328,7 +328,7 @@ has one entry per filter value and per saved view.
 - **Filters.** Source, tier, repo and stage, each offering only values the log recorded. A value's count is what picking
   it would show under the other filters. A facet no item recorded is not shown. The bar says how many items the
   search and filters leave, with Clear filters. A select is updated in place and left alone while it has focus.
-- **Group by.** The list groups by stage (the default), tier, repo, kind, milestone, label, type, area, size or assignee, or not at all. A card shows the milestone, type, area, size and what the work needs. An item with several labels is listed under its first label alphabetically. Each group has a
+- **Group by.** The list groups by stage (the default), tier, repo, kind, milestone, label, type, area, size or assignee, or not at all. A card shows the milestone, type, area, size and what the work needs. Its pull request line says open, merged or closed, so a finished item whose request is still open never reads as merged, and a failed check stays on it with the fix opened for it (`PR #9, open, checks fail, fix r1-fc1`). An item with several labels is listed under its first label alphabetically. Each group has a
   header button with its name and count; Enter or Space folds it, and `J` and `K` skip folded groups. Folds are kept per
   view and per grouping while the page is open. The palette has a `Group by: …` entry per key and Collapse or Expand
   all groups. On the board the columns stay stages and a grouping makes swimlanes, one folding row per group; `J` and `K` walk a column through the open lanes, `H` and `L` move along a lane, and the grouping is kept in saved views. Needs you stays one list, oldest

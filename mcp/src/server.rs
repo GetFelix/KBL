@@ -962,7 +962,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Finish the item you hold and report what each model used. It is refused while the item has open children."
+        description = "Finish the item you hold and report what each model used. It is refused while the item has open children. A fix by a worker bound to a project needs its pull request recorded first with work_progress; if no change is needed, ask with work_ask instead."
     )]
     async fn work_complete(
         &self,

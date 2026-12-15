@@ -265,7 +265,7 @@ test('a conflicting request and a semantic conflict show on their cards', () => 
   const rows: ItemRow[] = JSON.parse(fold.items_json());
   const root = rows.find((r) => r.id === 'r1')!;
   assert.equal(root.pr_mergeable, 'conflicting');
-  assert.ok(properties(root).includes('PR #9, checks fail, conflicts'));
+  assert.ok(properties(root).some((p) => p.startsWith('PR #9, open, checks fail') && p.endsWith('conflicts')), JSON.stringify(properties(root)));
   const update = rows.find((r) => r.work === 'update_branch')!;
   assert.equal(update.parent, 'r1');
   const fix = rows.find((r) => r.work === 'fix_check')!;
