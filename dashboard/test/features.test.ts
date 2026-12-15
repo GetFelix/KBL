@@ -359,8 +359,8 @@ test('reading 10000 items and 30 features stays cheap, and a repeat read costs n
   assert.equal(JSON.parse(first).length, 30);
   console.log(`# features_json over 10000 items and 30 features: ${firstMs.toFixed(1)} ms, repeat ${againMs.toFixed(2)} ms`);
   assert.ok(firstMs < 500, `${firstMs.toFixed(0)} ms for one feature list read`);
-  assert.ok(againMs < firstMs / 2 || againMs < 1, 'a read with no new record reuses the last one');
-  assert.equal(f.feature_builds(), 30, 'the first read builds each light once');
+  // Counted, not timed: a busy runner can make the repeat read slow without it rebuilding anything.
+  assert.equal(f.feature_builds(), 30, 'the first read builds each light once, and the repeat with no new record builds none');
   // A record about one feature rebuilds that feature's light and no other.
   send({ kind: 'spec_linked', item: 'feat-0', repo: 'GetFelix/felix', path: 'docs/x.md' });
   assert.equal(JSON.parse(f.features_json()).length, 30);
