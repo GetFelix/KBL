@@ -237,6 +237,7 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/give_up", post(give_up::<B>))
         .route("/v1/work/records", post(records::<B>))
         .route("/v1/work/claims/pause", post(pause_claims::<B>))
+        .route("/v1/work/eligibility", get(eligibility::<B>))
         .merge(ingest::routes::<B>())
         .route("/v1/work/post", post(work_post::<B>))
         .route("/v1/work/link", post(link::<B>))
@@ -2423,6 +2424,15 @@ async fn pause_claims<B: Broker>(call: Call<B>, Json(b): Json<PauseBody>) -> Res
         .paused
         .then(|| b.reason.unwrap_or_else(|| "paused for maintenance".into()));
     reply(call.tracker().pause_claims(why).await)
+}
+
+/// Why each agent that asked for work gets none: the ready set narrowed one
+/// constraint at a time. Counts and constraint names only, so any member may read it.
+async fn eligibility<B: Broker>(call: Call<B>) -> Response {
+    match call.person() {
+        Ok(_) => reply(call.tracker().eligibility().await),
+        Err(d) => denied(d),
+    }
 }
 
 async fn items<B: Broker>(call: Call<B>, Query(q): Query<ItemsQuery>) -> Response {

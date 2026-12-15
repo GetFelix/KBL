@@ -1,6 +1,7 @@
 // The page's view state and a small store. Views read a snapshot and send actions;
 // only main.ts talks to the gateway. The view, item and search are kept in the address so
 // a link opens the same view for someone else.
+import type { Eligibility } from './moving.ts';
 import type { BlockedRow, ItemRow, MainRow, ReviewLoad, Sources } from './fold.ts';
 import type { CumulativeFlow } from './home.ts';
 import type { StageTime } from './metrics.ts';
@@ -132,6 +133,8 @@ export interface ViewState {
   tracker: TrackerState;
   /** The text of each open question by its offset, read from the record as it was folded. */
   questions: ReadonlyMap<number, string>;
+  /** Why each agent that asked for work gets none, from the tracker; null until it answers. See moving.ts. */
+  eligibility?: Eligibility | null;
   /** The kind of inbox item shown in Needs you, or null for every kind. Not part of the address. */
   kind: InboxKind | null;
   /** When each item began waiting on a person, as a log offset. */
@@ -188,7 +191,8 @@ export type Action =
   /** Opens a saved view: its scope, layout, search and filters replace the current ones. */
   | { type: 'openView'; search: string }
   /** Shows one project's work, or every project's with null. */
-  | { type: 'project'; project: string | null };
+  | { type: 'project'; project: string | null }
+  | { type: 'eligibility'; eligibility: Eligibility | null };
 
 /** The state with its selection moved off any row the groups hide. */
 const settled = (s: ViewState): ViewState => ({ ...s, selected: settleSelection(s) });
@@ -302,6 +306,8 @@ export function reduce(s: ViewState, a: Action): ViewState {
       return { ...s, saved: a.saved };
     case 'openView':
       return settled({ ...s, group: undefined, ...decodeView(a.search), kind: null, feature: null });
+    case 'eligibility':
+      return { ...s, eligibility: a.eligibility };
     case 'project': {
       if ((a.project ?? null) === (s.project ?? null)) return s;
       // Marks and the open item belong to the project that was shown: a bulk action or a panel

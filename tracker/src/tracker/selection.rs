@@ -334,30 +334,57 @@ impl Filter {
     }
 
     pub(super) fn matches(&self, core: &Core, it: &Item) -> bool {
-        (self.kinds.is_empty() || self.kinds.contains(&it.work))
-            && (self.tiers.is_empty()
-                || self
-                    .tiers
-                    .contains(&it.tier.unwrap_or(DEFAULT_TIER).min(TIERS - 1)))
-            && !self.exclude_roots.contains(&it.root)
-            && core.state.can_take(&it.id, &self.capabilities)
-            && self.fit.as_ref().is_none_or(|f| f.allows(core, it))
-            && (self.facets.is_empty()
-                || core
-                    .state
-                    .items
-                    .get(&it.root)
-                    .is_some_and(|r| self.facets.matches(r)))
-            && self.repo.as_ref().is_none_or(|want| {
-                core.state
-                    .repo_of(&it.id)
-                    .is_some_and(|t| t.repo.eq_ignore_ascii_case(want))
-            })
-            && self.project.as_ref().is_none_or(|p| {
-                core.state
-                    .project_of(&it.id)
-                    .is_some_and(|q| q == Project::of(p))
-            })
+        self.first_miss(core, it).is_none()
+    }
+
+    /// The first of the filter's constraints `it` does not meet, in the order a
+    /// person reads them: the worker's project, then the repo, kinds, tiers,
+    /// capabilities, fit, facets and excluded roots. None when it meets them all.
+    /// The one test claims run, so an explanation is never a second scheduler.
+    pub(super) fn first_miss(&self, core: &Core, it: &Item) -> Option<&'static str> {
+        if !self.project.as_ref().is_none_or(|p| {
+            core.state
+                .project_of(&it.id)
+                .is_some_and(|q| q == Project::of(p))
+        }) {
+            return Some("project");
+        }
+        if !self.repo.as_ref().is_none_or(|want| {
+            core.state
+                .repo_of(&it.id)
+                .is_some_and(|t| t.repo.eq_ignore_ascii_case(want))
+        }) {
+            return Some("repo");
+        }
+        if !(self.kinds.is_empty() || self.kinds.contains(&it.work)) {
+            return Some("kinds");
+        }
+        if !(self.tiers.is_empty()
+            || self
+                .tiers
+                .contains(&it.tier.unwrap_or(DEFAULT_TIER).min(TIERS - 1)))
+        {
+            return Some("tiers");
+        }
+        if !core.state.can_take(&it.id, &self.capabilities) {
+            return Some("capabilities");
+        }
+        if !self.fit.as_ref().is_none_or(|f| f.allows(core, it)) {
+            return Some("fit");
+        }
+        if !(self.facets.is_empty()
+            || core
+                .state
+                .items
+                .get(&it.root)
+                .is_some_and(|r| self.facets.matches(r)))
+        {
+            return Some("facets");
+        }
+        if self.exclude_roots.contains(&it.root) {
+            return Some("excluded");
+        }
+        None
     }
 }
 

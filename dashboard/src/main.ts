@@ -182,6 +182,19 @@ async function send(kind: WriteKind, jobs: Job[]) {
   }
 }
 
+/**
+ * Asks the tracker why each agent gets no work, for Home's chain. Only while Home shows: the
+ * answer is a snapshot of the tracker's memory and costs a lock on it. A refusal or an older
+ * tracker leaves null, which the chain names as a missing signal.
+ */
+async function refreshEligibility() {
+  const t = tracker;
+  if (!t || store.get().view !== 'home') return;
+  const r = await t.eligibility();
+  if (tracker !== t) return;
+  store.dispatch({ type: 'eligibility', eligibility: 'agents' in r ? r : null });
+}
+
 const write = (ids: string[], args: WriteArgs) => {
   const s = store.get();
   if (args.kind === 'redo') {
@@ -225,6 +238,7 @@ const signIn = async (personToken: string): Promise<string | null> => {
     }
     tracker = t;
     trackerTeam = pickTeam(team, me.teams);
+    void refreshEligibility();
     orgAdmin = me.orgAdmin;
     savePerson(personToken);
     store.dispatch({ type: 'tracker', tracker: { kind: 'signed-in', person: me.person, reviewLimit: me.limits[team ?? me.teams[0] ?? ''] ?? 0 } });
@@ -255,6 +269,7 @@ const signInSso = async (s: Signed) => {
   tracker = t;
   trackerTeam = pickTeam(team, me.teams);
   orgAdmin = me.orgAdmin;
+  void refreshEligibility();
   forgetPerson();
   store.dispatch({ type: 'tracker', tracker: { kind: 'signed-in', person: me.person, reviewLimit: me.limits[team ?? me.teams[0] ?? ''] ?? 0, email: s.email } });
 };
@@ -853,7 +868,7 @@ store.subscribe((s) => {
   readFeatures?.();
 });
 // "Last active 3 min ago" ages without a record; redraw in place so it keeps up.
-setInterval(() => (ui.render(store.get()), workersBox.tick()), 30_000);
+setInterval(() => (ui.render(store.get()), workersBox.tick(), void refreshEligibility()), 30_000);
 paint(initial);
 
 let gAt = -Infinity;
