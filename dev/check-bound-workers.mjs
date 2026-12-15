@@ -8,6 +8,8 @@
 //   4. the KBL pool stops: the item it held goes back, to KBL's queue, and the Felix worker
 //      takes only Felix's item; a replacement KBL worker takes the KBL item;
 //   5. on the log, every claim by a KBL worker is a KBL item and every Felix claim a Felix item.
+// Each fix completes only with its pull request in the worker's project (step 7): the first try
+// without one is refused with a reason and the refusal is on the log, once.
 //
 // It raises the shared log to format 32, so CI runs it after the checks that need a lower format.
 //
@@ -21,6 +23,8 @@ const tokens = {
 // Checks share the stack's log, so this run's items have names of their own.
 const run = `b${Date.now().toString(36)}`;
 const KBL = { source: "github", repo: "GetFelix/KBL" };
+// A pull request belongs to one item, so each run names its own numbers.
+const prBase = Date.now() % 1_000_000_000;
 const FELIX = { source: "github", repo: "GetFelix/felix" };
 
 giveUpAfter(180, "the bound workers check");
@@ -74,7 +78,14 @@ try {
   await seed(kbl1, "getfelix/kbl", 3);
   const first = await next(k.token);
   check(first.claimed && first.item.id === kbl1, `the KBL worker took ${kbl1}, not the tier 0 Felix item`);
+  const noEvidence = await refusal(() => call(k.token, "/v1/work/complete", { item: kbl1 }));
+  check(noEvidence?.includes("no_evidence"), `a fix with no pull request is not completed: ${noEvidence}`);
+  await refusal(() => call(k.token, "/v1/work/complete", { item: kbl1 }));
+  const logged = workLog().filter((r) => r.kind === "refused" && r.item === kbl1 && r.op === "complete");
+  check(logged.length === 1 && logged[0].actor === "tracker", `the refusal is on the log, once: ${logged.length}`);
+  await call(k.token, "/v1/work/progress", { item: kbl1, note: { text: "opened the fix" }, pr: `${KBL.repo}#${prBase}` });
   await call(k.token, "/v1/work/complete", { item: kbl1 });
+  check(workLog().some((r) => r.kind === "done" && r.item === kbl1), "with its pull request recorded it completes");
   const empty = await next(k.token);
   check(!empty.claimed, "with KBL's queue drained the KBL worker is handed nothing");
 
@@ -99,6 +110,7 @@ try {
   await call("tok-supkbl", "/v1/work/workers/stop", { worker: kblWorker });
   const felixTook = await next(f.token);
   check(felixTook.claimed && felixTook.item.id === felix1, `the Felix worker took ${felix1}`);
+  await call(f.token, "/v1/work/progress", { item: felix1, note: { text: "opened the fix" }, pr: `${FELIX.repo}#${prBase + 1}` });
   await call(f.token, "/v1/work/complete", { item: felix1 });
   const felixAgain = await next(f.token);
   check(!felixAgain.claimed, `the Felix worker is not handed ${kbl2}, which went back to KBL's queue`);
@@ -109,6 +121,7 @@ try {
   const r = await call("tok-supkbl", "/v1/work/workers", { worker: replacement, project: KBL });
   const picked = await next(r.token);
   check(picked.claimed && picked.item.id === kbl2, `a replacement KBL worker took ${kbl2}`);
+  await call(r.token, "/v1/work/progress", { item: kbl2, note: { text: "opened the fix" }, pr: `${KBL.repo}#${prBase + 2}` });
   await call(r.token, "/v1/work/complete", { item: kbl2 });
 
   // 5. The log agrees.

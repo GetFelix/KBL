@@ -142,10 +142,15 @@ export function prText(i: ItemRow): string | null {
   const n = parsePr(i.pr).label;
   // The badge says these two, so the line does not say them again.
   if (prWaitsText(i)) return `PR ${n}`;
-  const state = i.pr_phase === 'merged' ? 'merged' : i.pr_phase === 'closed' ? 'closed' : i.pr_checks === 'green' ? 'checks pass' : i.pr_checks === 'red' ? 'checks fail' : i.pr_checks === 'pending' ? 'checks running' : '';
+  // Open is said, so a finished item whose request is still open never reads as merged.
+  const phase = i.pr_phase === 'merged' ? 'merged' : i.pr_phase === 'closed' ? 'closed' : i.pr_phase === 'open' ? 'open' : '';
+  const open = phase === 'open' || phase === '';
+  // A failed check stays on the line with the fix opened for it, whatever stage the item is in.
+  const fix = i.check_tries?.at(-1)?.fix;
+  const checks = !open ? '' : i.pr_checks === 'green' ? 'checks pass' : i.pr_checks === 'red' ? (fix ? `checks fail, fix ${fix}` : 'checks fail') : i.pr_checks === 'pending' ? 'checks running' : '';
   const who = i.pr_review === 'requested' ? 'waiting on the reviewer' : i.pr_review === 'changes_requested' ? 'changes requested, waiting on the author' : '';
   const conflicts = i.pr_phase === 'open' && i.pr_mergeable === 'conflicting' ? 'conflicts' : '';
-  return [`PR ${n}`, state, conflicts, who].filter(Boolean).join(', ');
+  return [`PR ${n}`, phase, checks, conflicts, who].filter(Boolean).join(', ');
 }
 
 /** The two open-request states the board badges, from core's `pr_waits`. Null for any other. */

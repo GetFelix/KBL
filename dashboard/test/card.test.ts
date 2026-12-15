@@ -50,11 +50,11 @@ test('a card says what it waits on: an edge, a failed check, or a person', () =>
 });
 
 test('properties list tier, source and the pull request with its checks', () => {
-  assert.deepEqual(properties({ ...root, tier: 2, pr: 'GetFelix/felix#2300', pr_phase: 'open', pr_checks: 'red' }), ['Tier 2', 'github', 'PR #2300, checks fail']);
-  assert.deepEqual(properties({ ...root, pr: 'GetFelix/felix#2300', pr_phase: 'open', pr_checks: 'green', merge_ready: true }), ['github', 'PR #2300, checks pass', 'KBL review and checks clear']);
-  assert.deepEqual(properties({ ...root, pr: 'GetFelix/felix#2300', pr_phase: 'open', pr_checks: 'green', merge_ready: false }), ['github', 'PR #2300, checks pass']);
+  assert.deepEqual(properties({ ...root, tier: 2, pr: 'GetFelix/felix#2300', pr_phase: 'open', pr_checks: 'red' }), ['Tier 2', 'github', 'PR #2300, open, checks fail']);
+  assert.deepEqual(properties({ ...root, pr: 'GetFelix/felix#2300', pr_phase: 'open', pr_checks: 'green', merge_ready: true }), ['github', 'PR #2300, open, checks pass', 'KBL review and checks clear']);
+  assert.deepEqual(properties({ ...root, pr: 'GetFelix/felix#2300', pr_phase: 'open', pr_checks: 'green', merge_ready: false }), ['github', 'PR #2300, open, checks pass']);
   assert.deepEqual(properties({ id: 'a', title: 'a', stage: 'ready' }), []);
-  assert.deepEqual(properties({ ...root, pr: 'GetFelix/felix#2300', pr_phase: 'open', pr_checks: 'green', pr_mergeable: 'conflicting' }), ['github', 'PR #2300, checks pass, conflicts']);
+  assert.deepEqual(properties({ ...root, pr: 'GetFelix/felix#2300', pr_phase: 'open', pr_checks: 'green', pr_mergeable: 'conflicting' }), ['github', 'PR #2300, open, checks pass, conflicts']);
   assert.deepEqual(properties({ ...root, pr: 'GetFelix/felix#2300', pr_phase: 'merged', pr_mergeable: 'conflicting' }), ['github', 'PR #2300, merged']);
   assert.deepEqual(properties({ id: 'f', title: 'f', stage: 'ready', work: 'fix_check', semantic_conflict: true }), ['Semantic conflict']);
   assert.deepEqual(properties({ id: 'a', title: 'a', stage: 'ready', tier: 1, milestone: '0.8', class: { item_type: { value: 'bug', by: 'triage' }, size: { value: 'M', by: 'person' } } }), ['Tier 1', '0.8', 'bug', 'M']);
@@ -105,9 +105,18 @@ test('an open request names its badge state once, and otherwise who it waits on'
   assert.equal(prWaitsText(pr), 'CI green, no reviewer');
   assert.equal(prText(pr), 'PR #9', 'the badge carries the state, so the line does not repeat it');
   assert.equal(prWaitsText({ pr_waits: 'approved_not_merged' }), 'Approved, not merged');
-  assert.equal(prText({ ...pr, pr_waits: null, pr_review: 'requested', pr_checks: 'pending' }), 'PR #9, checks running, waiting on the reviewer');
-  assert.equal(prText({ ...pr, pr_waits: null, pr_review: 'changes_requested' }), 'PR #9, checks pass, changes requested, waiting on the author');
+  assert.equal(prText({ ...pr, pr_waits: null, pr_review: 'requested', pr_checks: 'pending' }), 'PR #9, open, checks running, waiting on the reviewer');
+  assert.equal(prText({ ...pr, pr_waits: null, pr_review: 'changes_requested' }), 'PR #9, open, checks pass, changes requested, waiting on the author');
   assert.equal(prWaitsText({}), null);
+});
+
+test('a finished item says PR open apart from merged, and keeps a failed check with its fix', () => {
+  const done: ItemRow = { id: 'r1', title: 't', stage: 'done', pr: 'GetFelix/KBL#9', pr_phase: 'open', pr_checks: 'red' };
+  assert.equal(prText(done), 'PR #9, open, checks fail');
+  const tries = [{ offset: 4, check: 'lint', head: 'a'.repeat(40), url: 'https://ci/1', fix: 'r1-fc1' }];
+  assert.equal(prText({ ...done, check_tries: tries }), 'PR #9, open, checks fail, fix r1-fc1');
+  assert.equal(prText({ ...done, pr_phase: 'merged', pr_checks: 'green' }), 'PR #9, merged');
+  assert.equal(prText({ ...done, pr_phase: null, pr_checks: null }), 'PR #9', 'before upstream says anything');
 });
 
 test('a blocker says how many items it holds up, and a root blocker says it is one', () => {

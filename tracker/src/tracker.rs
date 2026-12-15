@@ -324,6 +324,10 @@ struct Core {
     /// `work_next` that passed the token check before the revoke cannot claim
     /// after the revoke has released the agent's holds.
     revoked: HashSet<AgentName>,
+    /// Attempts whose completion was refused for want of evidence and the
+    /// refusal logged, so a looping agent logs it once. Memory only: after a
+    /// restart one more may be logged.
+    completion_refused: HashSet<(ItemId, u32)>,
     /// Agents whose delivery a takeover could not look for because Felix failed,
     /// with when the sweep may free their hold anyway: one visibility after the
     /// first failure, when Felix has let the delivery lapse too.
@@ -1264,6 +1268,53 @@ impl<B: Broker> Tracker<B> {
             json!({ "item": item, "status": "done" }),
         )
         .await
+    }
+
+    /// Why `agent` may not complete `item` yet, if it may not: a `fix` held by
+    /// a worker bound to a project completes only with a pull request in that
+    /// project on the item or one of its ancestors, since a fix a review asked
+    /// for pushes to the reviewed request. Triage, augment and the rest need
+    /// none. No change needed is a person's call: the worker asks, and a person
+    /// closes the item with the reason. The first refusal of an attempt is
+    /// logged.
+    async fn missing_evidence(
+        &self,
+        core: &mut Core,
+        agent: &AgentName,
+        item: &ItemId,
+        attempt: u32,
+    ) -> Option<String> {
+        let project = core
+            .state
+            .workers
+            .get(&agent_key(agent))
+            .and_then(|w| w.project.clone())?;
+        if core.state.items.get(item)?.work != WorkKind::Fix {
+            return None;
+        }
+        let linked = core
+            .state
+            .ancestry(item)
+            .iter()
+            .filter_map(|id| core.state.items.get(id)?.pr.as_deref())
+            .any(|pr| tools::pr_in(pr, &project));
+        if linked {
+            return None;
+        }
+        if core.completion_refused.insert((item.clone(), attempt)) {
+            let refusal = WorkRecord::Refused {
+                item: Some(item.clone()),
+                op: "complete".into(),
+                reason: RefusalReason::Invalid,
+            };
+            let _ = self
+                .append(core, Actor::Tracker, self.0.me.clone(), refusal)
+                .await;
+        }
+        Some(format!(
+            "no_evidence: a fix completes with its pull request recorded; name it with work_progress pr (owner/name#number in {}). If no change is needed, ask with work_ask so a person can close the item with the reason",
+            project.repo
+        ))
     }
 
     /// Writes `released`, then hands the delivery back so another agent can take it.
@@ -2588,6 +2639,12 @@ impl<B: Broker> Tracker<B> {
                     };
                 }
             };
+            // Checked under the same lock as the write, so nothing lands between.
+            if kind == "done"
+                && let Some(why) = self.missing_evidence(&mut core, agent, item, held).await
+            {
+                return Err(Error::Refused { why });
+            }
             core.published.remove(item);
             offset = match self
                 .append(&mut core, Actor::Agent, agent_key(agent), record(held))

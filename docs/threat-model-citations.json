@@ -1220,6 +1220,10 @@
  "tracker/src/tracker.rs#lapsed_attempt": [
   ".filter(|i| i.hold.is_none())"
  ],
+ "tracker/src/tracker.rs#missing_evidence": [
+  "if core.state.items.get(item)?.work != WorkKind::Fix {",
+  "if core.completion_refused.insert((item.clone(), attempt)) {"
+ ],
  "tracker/src/tracker.rs#pause_claims": [
   "&& (w.trim().is_empty() || w.len() > 200 || w.chars().any(char::is_control))"
  ],
