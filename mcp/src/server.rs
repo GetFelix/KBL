@@ -419,6 +419,31 @@ struct WorkRulesArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct WorkScenariosArgs {
+    /// Defaults to the verify item you hold.
+    item: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct WorkScenarioResultArgs {
+    /// Defaults to the verify item you hold.
+    item: Option<String>,
+    /// The head commit you ran the scenario on: the verify item's own. A result
+    /// on any other head is refused.
+    head: String,
+    /// The scenario's name, as work_scenarios lists it.
+    scenario: String,
+    /// `passed`, `failed` or `unknown` (you could not run it).
+    result: String,
+    /// One short line on what you saw. Never the scenario's text.
+    note: Option<String>,
+    /// A link to the run or log, if there is one.
+    url: Option<String>,
+    /// Your own key for this write, 1 to 64 characters of A-Z, a-z, 0-9, - and _. If a call may have landed and you did not see the answer, send it again with the same key and the same arguments: the tracker answers with the first write (`replayed: true`) instead of writing twice. The same key with other arguments is refused. Left out, a retry writes again.
+    request_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct WorkRulingsArgs {
     /// Defaults to the item you hold.
     item: Option<String>,
@@ -870,6 +895,50 @@ impl Server {
         let reply = self
             .work()?
             .tool("/v1/work/rules/read", json!({ "item": item }))
+            .await?;
+        Ok(reply.to_string())
+    }
+
+    #[tool(
+        description = "Read the holdout scenarios of the verify item you hold: each one's name, its text and any result recorded, with the head and the scenarios version to run them on. Only the holder of a verify item reads them, and never an agent that worked on the change. Keep the text to yourself: never copy it into a note, a finding, a commit or a pull request."
+    )]
+    async fn work_scenarios(
+        &self,
+        Parameters(a): Parameters<WorkScenariosArgs>,
+    ) -> Result<String, String> {
+        let item = self.item_or_held(a.item).await?;
+        let reply = self
+            .work()?
+            .tool("/v1/work/scenarios/read", json!({ "item": item }))
+            .await?;
+        Ok(reply.to_string())
+    }
+
+    #[tool(
+        description = "Record the result of one holdout scenario on the verify item you hold: `passed`, `failed` or `unknown`, on the item's head, with an optional short note and link. One result per scenario. A failure opens a fix that names the scenario only. Complete the item once every scenario has a result."
+    )]
+    async fn work_scenario_result(
+        &self,
+        Parameters(a): Parameters<WorkScenarioResultArgs>,
+    ) -> Result<String, String> {
+        check_one_of("result", &a.result, &["passed", "failed", "unknown"])?;
+        let item = self.item_or_held(a.item).await?;
+        let reply = self
+            .work()?
+            .tool(
+                "/v1/work/scenarios/result",
+                with_key(
+                    json!({
+                        "item": item,
+                        "head": a.head,
+                        "scenario": a.scenario,
+                        "result": a.result,
+                        "note": a.note.unwrap_or_default(),
+                        "url": a.url.unwrap_or_default(),
+                    }),
+                    a.request_key.clone(),
+                ),
+            )
             .await?;
         Ok(reply.to_string())
     }

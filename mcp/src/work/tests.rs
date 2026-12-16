@@ -367,3 +367,22 @@ async fn a_worker_whose_procedures_did_not_load_claims_nothing() {
         "no claim, so no try is spent"
     );
 }
+
+#[test]
+fn a_verify_review_carries_the_verify_procedure_and_other_reviews_none() {
+    let lib = Library::built_in();
+    let sent = std::sync::atomic::AtomicBool::new(true);
+    let mut verify = json!({ "claimed": true, "item": {
+        "id": "v1", "work": "review",
+        "review": { "pass": "verify", "tier": "r1", "pr": "o/r#1" },
+        "verify": { "head": "abc", "scenarios": 1 },
+    }});
+    attach(&mut verify, &lib, &sent);
+    assert_eq!(verify["procedure"]["name"], "kbl-verify");
+    let mut review = json!({ "claimed": true, "item": {
+        "id": "r1", "work": "review",
+        "review": { "pass": "final", "tier": "r1", "pr": "o/r#1" },
+    }});
+    attach(&mut review, &lib, &sent);
+    assert!(review["procedure"].is_null());
+}

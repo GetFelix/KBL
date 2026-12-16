@@ -1330,6 +1330,47 @@ async fn rules_can_name_the_ci_check_that_runs_each_command() {
 }
 
 #[tokio::test]
+async fn a_person_sets_holdout_scenarios_and_only_a_verify_holder_reads_them() {
+    let app = app().await;
+    raise_to(&app, 37).await;
+    let (status, _) = call(&app, "/v1/work/records", Some("tok-gab"), imported("r1")).await;
+    assert_eq!(status, StatusCode::OK);
+    let body = json!({
+        "item": "r1",
+        "scenarios": [{ "name": "restart", "text": "restart mid-claim; the claim survives" }]
+    });
+    let (status, reply) = call(&app, "/v1/work/scenarios", Some("tok-gab"), body.clone()).await;
+    assert_eq!(
+        (status, reply["kind"].as_str()),
+        (StatusCode::OK, Some("scenarios_set")),
+        "{reply}"
+    );
+    // An agent cannot set them, nor write the record by the records route.
+    let (status, _) = call(&app, "/v1/work/scenarios", Some("tok-w1"), body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let record = json!({ "record": { "kind": "scenarios_set", "item": "r1", "scenarios": [] } });
+    let (status, _) = call(&app, "/v1/work/records", Some("tok-gab"), record).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "the scenarios route only");
+    // Reading and recording are a verify holder's: w1 holds none.
+    let read = json!({ "item": "r1" });
+    let (status, reply) = call(
+        &app,
+        "/v1/work/scenarios/read",
+        Some("tok-w1"),
+        read.clone(),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "{reply}");
+    assert!(!reply.to_string().contains("mid-claim"));
+    let (status, _) = call(&app, "/v1/work/scenarios/read", Some("tok-gab"), read).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let result =
+        json!({ "item": "r1", "head": "abc123", "scenario": "restart", "result": "passed" });
+    let (status, _) = call(&app, "/v1/work/scenarios/result", Some("tok-w1"), result).await;
+    assert_ne!(status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn a_token_acts_only_in_its_own_team() {
     let two = two(64).await;
     let app = &two.app;

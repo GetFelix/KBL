@@ -121,7 +121,8 @@
  ],
  "core/src/work_fold.rs#check_new_review": [
   "if rec.actor != Actor::Tracker {",
-  "if reviews >= MAX_REVIEWS_PER_ROOT {"
+  "if reviews >= MAX_REVIEWS_PER_ROOT {",
+  "if spec.pass == ReviewPass::Verify {"
  ],
  "core/src/work_fold.rs#check_then": [
   "if par.depth.saturating_add(1) > max {",
@@ -141,7 +142,8 @@
   "self.agent_holder(review, attempt, rec)?;",
   "if file.len() > MAX_FINDING_FILE",
   "self.check_review_current(&root, &spec)?;",
-  "if findings >= MAX_FINDINGS {"
+  "if findings >= MAX_FINDINGS {",
+  "if spec.pass == ReviewPass::Verify {"
  ],
  "core/src/work_fold.rs#format_gate": [
   "if to <= log || rec.v != to {",
@@ -163,7 +165,8 @@
  ],
  "core/src/work_fold.rs#merge_ready": [
   "e.pr == v.pr && v.head.as_deref() == Some(e.head.as_str()) && e.green()",
-  "&& self.rules_pass_in_ci(root)"
+  "&& self.rules_pass_in_ci(root)",
+  "&& self.holdouts_pass(root)"
  ],
  "core/src/work_fold.rs#needs_you": [
   "if it.flagged && it.hold.is_none() {",
@@ -274,7 +277,8 @@
   "if !self.pool_request_ids.insert(request.clone()) {",
   ".filter(|p| p.request == *request && p.ack.is_none())",
   "return Err(Reject::StaleHead);",
-  "return Err(Reject::BadCheck);"
+  "return Err(Reject::BadCheck);",
+  "if it.verify.is_some() && !self.verify_complete(item) {"
  ],
  "core/src/work_fold.rs#upstream_sync": [
   "if it.parent.is_some() {",
@@ -462,6 +466,28 @@
  "core/src/work_fold/flows.rs#StepStatus::of": [
   "let open: Vec<Stage> = stages.into_iter().filter(|s| *s != Stage::Closed).collect();",
   ".any(|s| matches!(s, Stage::Blocked | Stage::NeedsYou))"
+ ],
+ "core/src/work_fold/holdouts.rs#State::holdout_fix": [
+  "let title: String = format!(\"Fix: holdout scenario \\\"{scenario}\\\" failed\")"
+ ],
+ "core/src/work_fold/holdouts.rs#State::holdouts_pass": [
+  ".is_some_and(|o| o.result == ScenarioResult::Passed)"
+ ],
+ "core/src/work_fold/holdouts.rs#State::scenario_result": [
+  "self.agent_holder(item, attempt, rec)?;",
+  "return Err(Reject::StaleHead);",
+  "return Err(Reject::BadScenario);",
+  "return Err(Reject::Duplicate);"
+ ],
+ "core/src/work_fold/holdouts.rs#State::scenarios_set": [
+  "if rec.actor != Actor::Person {",
+  "if scenarios.len() > MAX_HOLDOUTS {",
+  "return Err(Reject::BadScenario);"
+ ],
+ "core/src/work_fold/holdouts.rs#State::verify_new_head": [
+  "self.close(&id, super::Closure::Cancelled);",
+  "if verifies >= MAX_VERIFIES_PER_ROOT {",
+  "&& spec.is_some_and(|v| v.head == *head && v.scenarios == *at)"
  ],
  "core/src/work_fold/human_wait.rs#KEPT_WAITS": [
   "const KEPT_WAITS: usize = 20_000;"
@@ -963,7 +989,8 @@
  ],
  "tracker/src/http.rs#feature_record": [
   "| WorkRecord::LoginMapped { .. }",
-  "| WorkRecord::DecideHandled { .. }"
+  "| WorkRecord::DecideHandled { .. }",
+  "| WorkRecord::ScenariosSet { .. }"
  ],
  "tracker/src/http.rs#flakes": [
   "Ok(_) => reply(Ok(call.tracker().flakes().await)),"
@@ -1390,7 +1417,8 @@
   "(role >= Role::Reviewer, \"reviewer_required\")",
   "role >= Role::Admin || f.owner == *person,",
   "} => (false, \"agents_write_findings\"),",
-  "| FeatureAct::AnalysisReject { .. } => (role >= Role::Triager, \"triager_required\"),"
+  "| FeatureAct::AnalysisReject { .. } => (role >= Role::Triager, \"triager_required\"),",
+  "| FeatureAct::Scenarios { .. } => ("
  ],
  "tracker/src/tracker/features.rs#count_act": [
   "\"team\" => team.to_string(),"
@@ -1420,6 +1448,15 @@
  ],
  "tracker/src/tracker/features.rs#under": [
   ".is_some_and(|it| it.root == *feature && it.id != *feature)"
+ ],
+ "tracker/src/tracker/holdouts.rs#Tracker::scenario_result": [
+  "bounded(\"scenario\", &r.scenario, MAX_HOLDOUT_NAME)?;",
+  "optional(\"note\", &r.note, MAX_HOLDOUT_NOTE)?;"
+ ],
+ "tracker/src/tracker/holdouts.rs#Tracker::scenarios_read": [
+  ".filter(|i| holds(i, agent) && i.closed.is_none())",
+  "if state.worked_on(root, &agent_key(agent)) {",
+  ".filter(|h| h.at == v.scenarios)"
  ],
  "tracker/src/tracker/ingest.rs#allowed": [
   "fn allowed(record: &WorkRecord) -> bool {"
@@ -1547,13 +1584,15 @@
   "if commit.len() > kbl_core::work::MAX_COMMIT",
   "bounded(\"title\", title, kbl_core::work::MAX_RULING_TITLE)?;",
   "bounded(\"section\", section, kbl_core::work::MAX_SECTION)?;",
-  "bounded(\"why\", why, MAX_VERDICT_WHY)"
+  "bounded(\"why\", why, MAX_VERDICT_WHY)",
+  "if scenarios.len() > MAX_HOLDOUTS {"
  ],
  "tracker/src/tracker/tools.rs#context_add": [
   "&& it.context_agents.get(&entry) != Some(&agent_key(agent))"
  ],
  "tracker/src/tracker/tools.rs#context_read": [
-  "if !holds(it, agent) && !parent_held {"
+  "if !holds(it, agent) && !parent_held {",
+  "if it.verify.is_some() && !holds(it, agent) {"
  ],
  "tracker/src/tracker/tools.rs#decide": [
   "if d.options.len() > MAX_OPTIONS {"

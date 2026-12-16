@@ -54,6 +54,7 @@ operations as MCP tools in `kbl-mcp` for agents:
 | `decide`, `record_step`, `edit` | Record a decision, a command it ran, or a code change, on the item ([decision-replay.md](decision-replay.md#what-gets-recorded)). A fix's decision can carry a revert check |
 | `work_triage` | Answers the triage item the agent holds with a proposal for the item under triage: `tier` and `why`, a `size` (the tool's rubric: S one file, M a few files in one crate, L several crates, a format, concurrency, durability or a security boundary, XL needs design or a split; the sizes a team accepts are its vocabulary's, S, M and L by default), an optional `duplicate_of`, `depends_on`, `related` and `split`, or `unclear`. Work the item needs from another repo is posted first, with `work_post`. See [Kinds of work](#kinds-of-work) |
 | `work_finding`, `work_verdict` | Record a finding of the review the agent holds, and end a final review with a recommendation. See [Review as work](#review-as-work) |
+| `work_scenarios`, `work_scenario_result` | For the holder of a verify review: read the root's holdout scenarios with their text, and record `passed`, `failed` or `unknown` for one on the verify item's head. See [Holdout scenarios](#holdout-scenarios) |
 | `supervise_start`, `supervise_stop`, `supervise_status` | Run a pool of worker agents from launch profiles, top it up on a timer, and show it. Only with `KBL_SUPERVISE_CONFIG`; see [supervise](design/supervise.md) |
 
 Every `kbl-mcp` work tool, claiming included, calls the tracker over REST
@@ -456,6 +457,8 @@ does not parse, an unknown kind of work or text over the inline limit is a
 | `POST /v1/work/post` `{item, key, work: "prerequisite", ...}` | Work another repo must do first. From a held triage item it is for the item under triage. See [Prerequisites in another repo](#prerequisites-in-another-repo) |
 | `POST /v1/work/link` `{item, to}` | `item` waits on `to`. The agent must hold `item`, a child of it, or its parent, and both must be in one tree. The edge is refused with `cycle` if `to` already waits on `item`, directly or through other items |
 | `POST /v1/work/rules/read` `{item}` | Reads the rules in effect for the held item |
+| `POST /v1/work/scenarios/read` `{item}` | Agent only, for the holder of a verify review who never worked on its root. Answers `{item, root, pr, head, version, scenarios}`, each scenario with its name, text and any result. `409` with `why: not_verify` for any other item, `scenarios_changed` once a person has set new ones, `403` for an author of the tree. See [Holdout scenarios](#holdout-scenarios) |
+| `POST /v1/work/scenarios/result` `{item, head, scenario, result, note?, url?}` | Agent only, for the holder of a verify review. Writes `scenario_result`: `passed`, `failed` or `unknown` for one scenario on the item's head. `409` with `stale_head`, `bad_scenario` or `duplicate` writes nothing. Format 37 |
 | `POST /v1/work/rulings` `{item, ack?}` | Agent only. Reads the ruling set of the feature the held item is under, as `{item, feature, built_on}`. With `ack` it writes `rulings_seen` for the version it read and answers `seen: {version, offset}`. `409` with `why: not_under_a_feature` for an item under no feature |
 | `POST /v1/work/rulings/propose` `{item, title, text}` | Agent only. Writes `ruling_proposed` on the feature the held item is under, as the token's agent, and answers `{proposal, feature, offset}`. `409` with `why: not_under_a_feature`, `feature_closed` or `limit_reached` (3 open from this agent, 30 open from agents, 20 ever from this agent, or 500 proposals on the feature). A person's token is refused |
 | `POST /v1/work/rulings/finding` `{item, text}` | Agent only. Writes a `finding` thread entry, never a reply, and answers `{n, feature, offset}`. At most 5 an attempt and 100 on a feature (`limit_reached`) |
@@ -545,6 +548,7 @@ record if the fold accepts it:
 | `GET /v1/work/workers` (agent or person token) | Your workers, or every worker for a person: supervisor, vendor, profile, model, what each holds, when it stopped, and whether it finished on its own |
 | `POST /v1/work/prices` `{model, unit, price_micros, effective_from_ms?, expected_price?}` | `price_set`: the price of one unit of a model from now, or from a later time. See [Cost and spend](#cost-and-spend) |
 | `POST /v1/work/rules` `{source, repo, root?, text?, checks?, ci?}` (`text` is a string, `ci` maps a check to its CI check) | `rules_set`, the [standing rules](#standing-rules) for a repo or one root |
+| `POST /v1/work/scenarios` `{item, scenarios}` (person token) | `scenarios_set`: the [holdout scenarios](#holdout-scenarios) of a root or a feature, each `{name, text}`. An empty list removes them. On a feature only its deciders may set them. Format 37 |
 | `POST /v1/work/flag` `{item}` | `flagged` with `flagged: true`: the item moves to Needs you and is not handed out. See [Flagging an item for a person](#flagging-an-item-for-a-person) |
 | `POST /v1/work/unflag` `{item}` | `flagged` with `flagged: false`: the item leaves Needs you, unless it waits there for another reason |
 | `POST /v1/work/retry` `{item}` | `retried`: an item that used its tries gets a fresh set. See [Card actions on My queue](#card-actions-on-my-queue) |
@@ -2286,6 +2290,9 @@ flowchart LR
   whether it failed with the fix reverted, and whether it passed with it
   restored. The attempt lists the decisions where both held, so the
   dashboard shows which fixes a test guards.
+- **Verify.** A root with [holdout scenarios](#holdout-scenarios) also gets
+  a verify review once CI settles green, which runs them. It has a cap of
+  its own and does not count toward the 8.
 - **The verdict.** A final review ends with `work_verdict`, `merge` or `block`
   and a reason, and cannot complete without one. A merge is refused while a
   fix a review asked for is open. The verdict sits on the root with the
@@ -2303,6 +2310,49 @@ flowchart LR
   fresh final review of the same tier, one however often CI settles again,
   within the 8 review items. Its verdict on the new head makes the request
   ready again. A red head waits for its fix to go green first.
+
+### Holdout scenarios
+
+From format 37 a person can set holdout acceptance scenarios on a root or a
+feature: up to 20, each a name of at most 120 bytes and a text of at most
+2048 that says what to check. The agents that build the change never see the
+text, so they cannot write to it; an agent that did not work on the tree runs
+them and records what happened.
+
+- **Set by a person.** `POST /v1/work/scenarios {item, scenarios}` writes
+  `scenarios_set`. An agent's is refused. A root's own scenarios apply to it;
+  a root with none takes its feature's. Names are plain and unique. An empty
+  list removes them. Setting new ones makes every result on the old ones
+  stale.
+- **Where the text lives.** Only in the `scenarios_set` record, which the
+  tracker and person viewers read. The fold keeps the names and the record's
+  offset. No claim reply, context read, purpose or fix carries the text, and
+  it never goes to the artifacts cache, which any agent of a run can read.
+- **One verify item per head.** When check evidence on a request's head is
+  green and the request has had a final review, the fold opens a `review`
+  child of pass `verify` with that review's tier, for that root, request,
+  head and scenario version. At most one is open at a time and at most 8 a
+  root. A red head opens none, and a new head or new scenarios cancel the
+  open one and open a fresh one.
+- **Never an author.** The same exclusion as a review: an agent that worked
+  on the tree is never given the item, its claim is refused, and the read is
+  `403`. The claim reply names the head and version; the holder reads the
+  text with `work_scenarios`, and only while it holds the item. The
+  `kbl-verify` procedure comes with the claim.
+- **Results.** `work_scenario_result` records `passed`, `failed` or `unknown`
+  for one scenario, with a note of at most 500 bytes and a link. A result on
+  another head is `stale_head`, a second one for the same scenario
+  `duplicate`. The item completes once every scenario has one. A finding is
+  refused on a verify item, since its text would reach the fix.
+- **A failure becomes fix work.** A `failed` result opens a fix under the
+  root that names the scenario only, draws one item from the root's budget,
+  and lands in the request like a review's fix.
+- **What it holds.** `merge_ready` needs every scenario `passed` on the
+  verdict's head and the current version. A push to a new head makes the
+  results stale until a fresh verify item passes them.
+
+A feature's scenarios take effect only for a root under it that reports a
+request, which no root does yet.
 
 ### Check evidence on the head commit
 
@@ -2348,7 +2398,7 @@ the operator's job.
 | `question` | Any agent | An answer record that cites stream and offset |
 | `resume` | Any agent | Whatever the asker was doing, carried on from the answer. Only an answer creates it |
 | `test` | Any agent | Test follow-up for an item, as progress records |
-| `review` | An agent that names the reviewer tier, and did not work on the request | Findings, and for a final review a verdict. Only the tracker creates it. See [Review as work](#review-as-work) |
+| `review` | An agent that names the reviewer tier, and did not work on the request | Findings, and for a final review a verdict. A verify review gives one result per holdout scenario. Only the tracker creates it. See [Review as work](#review-as-work) and [Holdout scenarios](#holdout-scenarios) |
 | `fix_check` | A coding agent | A push to the root's pull request that makes the failed check pass. Only the tracker creates it, from a failed check. See [Failed checks become fix work](#failed-checks-become-fix-work) |
 | `fix_main` | A coding agent | A pull request that makes the repo's default branch green. Only the tracker creates it, from a red `main_status`. See [A red default branch becomes fix work](#a-red-default-branch-becomes-fix-work) |
 | `update_branch` | A coding agent | A push to the root's pull request that merges the default branch in and resolves the conflicts. Only the tracker creates it, from a `pr_status` that shows the request conflicting. See [A stalled pull request becomes update work](#a-stalled-pull-request-becomes-update-work) |
