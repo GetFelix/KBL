@@ -819,3 +819,14 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .control-reason { margin: 6px 0 0; white-space: normal; }
 .feature-foot { display: grid; gap: 8px; justify-items: start; }
 .feature-foot .note { margin: 0; }
+
+/* Feature forms (9c): New feature on the list; Link spec, Change owner and Raise budget. */
+.section-head { justify-content: flex-start; }
+.section-head .title { margin-right: auto; }
+.field .hint.field-hint { white-space: normal; margin: 0; }
+.field-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0 12px; }
+.feature-edits { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.create-notice { margin: 0; max-width: 46ch; }
+.create-notice .btn { margin-left: 4px; }
+.feature-name:focus { outline: none; }
+.feature-name:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-sm); }

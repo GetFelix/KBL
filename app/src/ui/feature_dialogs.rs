@@ -7,7 +7,7 @@
 use dioxus::prelude::*;
 
 use super::features::Counter;
-use crate::app::{self, FeatureDialog, Store, ViewerRead};
+use crate::app::{self, EditKind, FeatureDialog, Store, ViewerRead};
 use crate::logic::features::{
     BuiltItem, FeaturePage, LIMIT_REASON, LIMIT_RULING, LIMIT_TITLE, Moved, PanelMode, ReasonKind,
     close_request, commit_from, field_problem, marker_covers, moved_rulings, panel_copy,
@@ -40,11 +40,15 @@ pub(super) fn opener_id(d: &FeatureDialog) -> String {
             proposal,
         } => format!("reject-{}", proposal.unwrap_or_default()),
         FeatureDialog::Reason { .. } => "feature-close".into(),
+        FeatureDialog::Create { .. } => "feature-new".into(),
+        FeatureDialog::Edit(EditKind::LinkSpec) => "feature-link-spec".into(),
+        FeatureDialog::Edit(EditKind::Owner) => "feature-owner".into(),
+        FeatureDialog::Edit(EditKind::Budget) => "feature-budget".into(),
         FeatureDialog::None => String::new(),
     }
 }
 
-fn focus(id: &str) {
+pub(super) fn focus(id: &str) {
     let id = serde_json::to_string(id).unwrap_or_default();
     document::eval(&format!(
         "setTimeout(() => document.getElementById({id})?.focus(), 0)"
@@ -52,7 +56,7 @@ fn focus(id: &str) {
 }
 
 /// Closes the dialog and gives the focus back to the button that opened it.
-fn close(mut store: Store) {
+pub(super) fn close(mut store: Store) {
     let back = opener_id(&store.feature_dialog.peek());
     store.feature_dialog.set(FeatureDialog::None);
     if !back.is_empty() {
@@ -97,12 +101,17 @@ pub(super) fn FeatureDialogs(page: FeaturePage) -> Element {
         FeatureDialog::Reason { kind, proposal } => {
             rsx! { Reason { key: "{kind:?}-{proposal:?}", page, kind, proposal } }
         }
+        FeatureDialog::Edit(kind) => {
+            rsx! { super::feature_forms::Edit { key: "{kind:?}", page, kind } }
+        }
+        // New feature opens from the list.
+        FeatureDialog::Create { .. } => rsx! {},
     }
 }
 
 /// The scrim and the box. Escape and a press outside close it.
 #[component]
-fn Shell(
+pub(super) fn Shell(
     title: String,
     labelled: String,
     described: Option<String>,
@@ -132,7 +141,7 @@ fn Shell(
 
 /// The submit button: held while the write is out, so a second press cannot send twice.
 #[component]
-fn Go(label: String, busy: bool, danger: bool) -> Element {
+pub(super) fn Go(label: String, busy: bool, danger: bool) -> Element {
     rsx! {
         button {
             r#type: "submit",
@@ -143,7 +152,7 @@ fn Go(label: String, busy: bool, danger: bool) -> Element {
     }
 }
 
-fn typing(store: Store, on: bool) {
+pub(super) fn typing(store: Store, on: bool) {
     super::palette::typing(store, on);
 }
 
