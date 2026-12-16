@@ -102,6 +102,45 @@ circle.seg { stroke: var(--c); }
 .empty { color: var(--muted); font-size: var(--text-sm); margin: var(--space-2) 0; }
 .alert { box-shadow: var(--card-shadow), inset 3px 0 0 var(--danger); }
 
+/* Source to worker: the chain checked in order, the first problem said on top. */
+.first { margin: var(--space-2) 0 var(--space-3); padding: 10px 12px; border-radius: var(--radius-lg); background: var(--danger-soft); color: var(--text); font-size: var(--text-sm); }
+.chain { list-style: none; margin: 0; padding: 0; display: grid; }
+.step { display: grid; grid-template-columns: 20px 92px minmax(0, 1fr); column-gap: var(--space-3); row-gap: 4px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: var(--text-sm); }
+.step:last-child { border-bottom: 0; }
+.step .name { font-weight: var(--weight-medium); }
+.step .text { color: var(--muted); }
+.step .counts, .step .hint { grid-column: 3; display: flex; flex-wrap: wrap; gap: var(--space-3); font-size: var(--text-xs); color: var(--subtle); }
+.step .counts a { color: var(--accent-ink); text-decoration: none; font-variant-numeric: tabular-nums; }
+.step .counts a:hover { text-decoration: underline; }
+.mark { display: inline-block; width: 1.2em; text-align: center; }
+.step[data-state=ok] .mark, .quiet[data-state=ok] .mark { color: var(--ok); }
+.step[data-state=fail] .mark { color: var(--danger); }
+.step[data-state=fail] .text { color: var(--text); }
+.step[data-state=skipped] { opacity: .62; }
+.step[data-state=unknown] .mark, .quiet[data-state=pending] .mark { color: var(--subtle); }
+.quiet { color: var(--muted); font-size: var(--text-sm); margin: var(--space-3) 0 0; }
+.flag { font-size: var(--text-sm); }
+.flag .mark { color: var(--warn); margin-right: 6px; }
+
+/* Aging work and cumulative flow: grid lines, dashed p50 and p85, tone by shape and colour. */
+.chart-scroll { overflow-x: auto; margin-top: var(--space-2); }
+.chart-scroll svg { min-width: 560px; display: block; }
+.flow-chart { display: block; margin-top: var(--space-2); }
+.grid-line { stroke: var(--grid); }
+svg .axis-label { fill: var(--text); font-weight: var(--weight-medium); }
+.age-line { stroke-width: 1.5; stroke-dasharray: 4 4; }
+.age-line.p50 { stroke: var(--subtle); }
+.age-line.p85 { stroke: var(--danger); }
+svg .age-line-label { font-size: 10px; fill: var(--subtle); }
+.pt[data-tone=ok] { fill: var(--series-1); }
+.pt[data-tone=p50] { fill: var(--warn); }
+.pt[data-tone=p85] { fill: var(--danger); }
+.pt[data-tone=none] { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+.legend .key[data-tone=ok] { color: var(--series-1); }
+.legend .key[data-tone=p50] { color: var(--warn); }
+.legend .key[data-tone=p85] { color: var(--danger); }
+.band { fill: var(--c); }
+
 .btns { display: flex; gap: var(--space-2); margin-top: 14px; flex-wrap: wrap; }
 .btn { display: inline-flex; align-items: center; min-height: var(--control-md); padding: 0 14px; border-radius: var(--radius-md); border: 1px solid var(--line-strong); background: var(--raised); color: var(--text); font: inherit; font-size: var(--text-sm); text-decoration: none; cursor: pointer; }
 .btn:hover { background: var(--hover); }
@@ -124,6 +163,8 @@ circle.seg { stroke: var(--c); }
   .span-3, .span-6 { grid-column: span 12; }
   .age { grid-template-columns: 80px 24px minmax(0, 1fr); }
   .age .what { grid-column: 1 / -1; text-align: left; }
+  .step { grid-template-columns: 20px minmax(0, 1fr); }
+  .step .text, .step .counts, .step .hint { grid-column: 2; }
 }
 .g0 { stop-color: var(--series-1); } .g1 { stop-color: var(--accent); }
 svg.defs { position: absolute; }

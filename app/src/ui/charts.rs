@@ -3,6 +3,14 @@
 
 use dioxus::prelude::*;
 
+use crate::logic::charts::{
+    AgingStage, aging_text, count, count_ticks, duration_ticks, flow_text, swarm, tick_label,
+};
+use crate::logic::metrics::{AgeTone, dur};
+use crate::logic::plain::plain;
+use crate::logic::plural;
+use crate::model::{CumulativeFlow, FlowDay};
+
 /// One slice of the donut: a series number (1 to 6), its name and its count.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Slice {
@@ -150,6 +158,231 @@ pub fn BarGradient() -> Element {
     }
 }
 
+/// The colour series each stage takes on Home, the same as the donut's: proposed and blocked
+/// share "Other", so one colour means one thing across the page.
+pub fn stage_series(stage: &str) -> u8 {
+    match stage {
+        "triage" => 1,
+        "ready" => 2,
+        "held" => 3,
+        "in_review" => 4,
+        "needs_you" => 5,
+        _ => 6,
+    }
+}
+
+const AGE_W: f64 = 720.0;
+const AGE_H: f64 = 260.0;
+const AGE_LEFT: f64 = 44.0;
+const AGE_TOP: f64 = 12.0;
+const AGE_BOTTOM: f64 = 44.0;
+/// Dot diameter.
+const AGE_DOT: f64 = 9.0;
+
+/// The mark for one item: a circle within the stage's usual time, a triangle past its p50, a
+/// diamond past its p85, a hollow circle when the stage has no history. Shape carries the
+/// meaning, so it does not rest on colour.
+fn dot_path(x: f64, y: f64, tone: Option<AgeTone>) -> Option<String> {
+    match tone {
+        Some(AgeTone::P85) => Some(format!(
+            "M{x:.1} {:.1} L{:.1} {y:.1} L{x:.1} {:.1} L{:.1} {y:.1} Z",
+            y - 5.5,
+            x + 5.5,
+            y + 5.5,
+            x - 5.5
+        )),
+        Some(AgeTone::P50) => Some(format!(
+            "M{x:.1} {:.1} L{:.1} {:.1} L{:.1} {:.1} Z",
+            y - 5.5,
+            x + 5.0,
+            y + 4.0,
+            x - 5.0,
+            y + 4.0
+        )),
+        None => None,
+    }
+}
+
+/// Aging work in progress: each open item by stage, higher is older, with the stage's own p50
+/// and p85 drawn once it has history. Heights are linear in age; nothing is smoothed.
+#[component]
+pub fn AgingChart(stages: Vec<AgingStage>, hidden: usize) -> Element {
+    let label = aging_text(&stages, hidden);
+    let top_age = stages
+        .iter()
+        .flat_map(|g| g.points.iter().map(|p| p.age).chain(g.base.map(|b| b.p85)))
+        .fold(0.0, f64::max);
+    let ticks = duration_ticks(top_age);
+    let top = *ticks.last().unwrap_or(&1.0);
+    let plot_h = AGE_H - AGE_TOP - AGE_BOTTOM;
+    let y = move |age: f64| (AGE_TOP + plot_h - (age.min(top) / top) * plot_h).round();
+    let cw = (AGE_W - AGE_LEFT) / stages.len().max(1) as f64;
+    let slots = ((cw / 2.0 - 8.0) / AGE_DOT).floor().max(0.0) as i64;
+    rsx! {
+        div { class: "chart-scroll",
+            svg { view_box: "0 0 {AGE_W} {AGE_H}", width: "100%", role: "img", "aria-label": "{label}", class: "age-chart",
+                for t in ticks.iter().copied() {
+                    g { key: "t{t}",
+                        line { class: "grid-line", x1: "{AGE_LEFT}", x2: "{AGE_W}", y1: "{y(t)}", y2: "{y(t)}" }
+                        text { x: "{AGE_LEFT - 6.0}", y: "{y(t) + 4.0}", text_anchor: "end", "{tick_label(t)}" }
+                    }
+                }
+                for (col , g) in stages.iter().enumerate() {
+                    {
+                        let x0 = AGE_LEFT + col as f64 * cw;
+                        let cx = (x0 + cw / 2.0).round();
+                        let ys: Vec<f64> = g.points.iter().map(|p| y(p.age)).collect();
+                        let offsets = swarm(&ys, AGE_DOT, slots);
+                        let known = g.base.is_some();
+                        rsx! {
+                            g { key: "{g.stage}", class: "s{stage_series(g.stage)}",
+                                text { x: "{cx}", y: "{AGE_H - AGE_BOTTOM + 18.0}", text_anchor: "middle", class: "axis-label", "{g.label}" }
+                                text { x: "{cx}", y: "{AGE_H - AGE_BOTTOM + 34.0}", text_anchor: "middle", "{plural(g.points.len(), \"item\", \"items\")}" }
+                                if let Some(b) = g.base {
+                                    for (name , v , labelled) in [
+                                        // Two lines closer than a line of text keep only the p85's label.
+                                        ("p50", b.p50, (y(b.p50) - y(b.p85)).abs() >= 12.0),
+                                        ("p85", b.p85, true),
+                                    ]
+                                    {
+                                        g { key: "{name}",
+                                            line { class: "age-line {name}", x1: "{(x0 + 4.0).round()}", x2: "{(x0 + cw - 4.0).round()}", y1: "{y(v)}", y2: "{y(v)}" }
+                                            if labelled {
+                                                text { x: "{(x0 + cw - 5.0).round()}", y: "{y(v) - 3.0}", text_anchor: "end", class: "age-line-label", "{name} {dur(v)}" }
+                                            }
+                                        }
+                                    }
+                                }
+                                for (p , dx) in g.points.iter().zip(offsets) {
+                                    {
+                                        let px = cx + dx as f64 * AGE_DOT;
+                                        let py = y(p.age);
+                                        let tone = match (p.tone, known) {
+                                            (Some(t), _) => t.name(),
+                                            (None, true) => "ok",
+                                            (None, false) => "none",
+                                        };
+                                        let what = format!(
+                                            "{} {}, {} in {}{}{}",
+                                            plain(&p.lead),
+                                            plain(&p.title),
+                                            dur(p.age),
+                                            g.label,
+                                            p.tone.map(|t| format!(", past {}", t.name())).unwrap_or_default(),
+                                            if known { "" } else { ", no history for this stage yet" }
+                                        );
+                                        rsx! {
+                                            g { key: "{p.id}", class: "pt", "data-tone": tone,
+                                                title { "{what}" }
+                                                if let Some(d) = dot_path(px, py, p.tone) {
+                                                    path { d }
+                                                } else {
+                                                    circle { cx: "{px}", cy: "{py}", r: "4" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The stacked bands of the cumulative flow, bottom first: furthest along at the bottom, with
+/// proposed and blocked together as "Other" on top, as the donut groups them.
+pub const FLOW_STACK: [(&str, &[&str]); 6] = [
+    ("In review", &["in_review"]),
+    ("Working", &["held"]),
+    ("Ready", &["ready"]),
+    ("Needs you", &["needs_you"]),
+    ("Triage", &["triage"]),
+    ("Other", &["proposed", "blocked"]),
+];
+
+fn band_count(d: &FlowDay, stages: &[&str]) -> u32 {
+    stages.iter().map(|s| count(d, s)).sum()
+}
+
+const FLOW_W: f64 = 460.0;
+const FLOW_H: f64 = 200.0;
+const FLOW_LEFT: f64 = 34.0;
+const FLOW_TOP: f64 = 8.0;
+const FLOW_BOTTOM: f64 = 24.0;
+
+/// Open items per stage at the end of each day, stacked; the right bar is now. Counts are what
+/// the log says, with no smoothing.
+#[component]
+pub fn FlowChart(flow: CumulativeFlow) -> Element {
+    let label = flow_text(Some(&flow));
+    let n = flow.days.len().max(1);
+    let max = flow.days.iter().map(|d| d.total).max().unwrap_or(0).max(1);
+    let ticks = count_ticks(max as f64);
+    let axis_top = *ticks.last().unwrap_or(&1.0);
+    let plot_h = FLOW_H - FLOW_BOTTOM - FLOW_TOP;
+    let base_y = FLOW_H - FLOW_BOTTOM;
+    let y_at = move |v: f64| (base_y - (v / axis_top) * plot_h).round();
+    let slot = (FLOW_W - FLOW_LEFT - 4.0) / n as f64;
+    let bar = (slot * 0.62).clamp(4.0, 28.0);
+    rsx! {
+        svg { view_box: "0 0 {FLOW_W} {FLOW_H}", width: "100%", role: "img", "aria-label": "{label}", class: "flow-chart",
+            for t in ticks.iter().copied() {
+                g { key: "t{t}",
+                    line { class: "grid-line", x1: "{FLOW_LEFT}", x2: "{FLOW_W}", y1: "{y_at(t)}", y2: "{y_at(t)}" }
+                    text { x: "{FLOW_LEFT - 6.0}", y: "{y_at(t) + 4.0}", text_anchor: "end", "{t}" }
+                }
+            }
+            for (i , d) in flow.days.iter().enumerate() {
+                {
+                    let x = FLOW_LEFT + i as f64 * slot + (slot - bar) / 2.0;
+                    let when = if i == n - 1 { "now".to_string() } else { format!("{} h before now", (n - 1 - i) * 24) };
+                    let mut at = 0.0;
+                    let segs: Vec<(usize, &str, u32, f64, f64)> = FLOW_STACK
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(k, (name, stages))| {
+                            let c = band_count(d, stages);
+                            if c == 0 {
+                                return None;
+                            }
+                            let h = c as f64 / axis_top * plot_h;
+                            let top = base_y - at - h;
+                            at += h;
+                            Some((k, *name, c, top, h))
+                        })
+                        .collect();
+                    rsx! {
+                        g { key: "{i}",
+                            for (k , name , c , top , h) in segs {
+                                rect {
+                                    key: "{k}",
+                                    class: "band s{band_series(k)}",
+                                    x: "{x:.1}",
+                                    y: "{top + 0.5:.1}",
+                                    width: "{bar:.1}",
+                                    height: "{(h - 1.0).max(1.0):.1}",
+                                    rx: "2",
+                                    title { "{name}: {c} open {when}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            text { x: "{FLOW_LEFT}", y: "{FLOW_H - 6.0}", "{n - 1} days before" }
+            text { x: "{FLOW_W - 4.0}", y: "{FLOW_H - 6.0}", text_anchor: "end", "now" }
+        }
+    }
+}
+
+/// The series of each band in `FLOW_STACK`, the same as the donut's for that stage.
+pub fn band_series(k: usize) -> u8 {
+    stage_series(FLOW_STACK[k].1[0])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +401,21 @@ mod tests {
         assert!((arcs[2].0 - ring / 4.0).abs() < 1e-9);
         // A lone slice closes the ring.
         assert!((donut_arcs(&[s(1, 5)])[0].1 - ring).abs() < 1e-9);
+    }
+
+    #[test]
+    fn every_stage_in_the_flow_stack_takes_the_donuts_colour() {
+        let stacked: Vec<&str> = FLOW_STACK
+            .iter()
+            .flat_map(|(_, s)| s.iter().copied())
+            .collect();
+        let mut sorted = stacked.clone();
+        sorted.sort();
+        let mut bands = crate::logic::charts::FLOW_BANDS.to_vec();
+        bands.sort();
+        assert_eq!(sorted, bands, "every band is stacked once");
+        assert_eq!(band_series(0), 4);
+        assert_eq!(band_series(5), 6);
     }
 
     #[test]

@@ -274,6 +274,13 @@ pub fn open_view(mut store: Store, v: View) {
     net::set_address(&crate::logic::views::encode_view(&search, v), true);
 }
 
+/// Opens the view an address search names, such as a count's `stage=ready`, and keeps it in
+/// the address so the link can be shared.
+pub fn open_search(mut store: Store, search: &str) {
+    store.view.set(crate::logic::views::decode_view(search));
+    net::set_address(search, true);
+}
+
 /// Back and forward in the browser move between views.
 pub fn follow_history(mut store: Store) {
     let mut rx = net::on_history();
