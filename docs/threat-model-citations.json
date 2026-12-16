@@ -734,7 +734,8 @@
   "let mut req = self.0.hook.post(url).json(&json!({"
  ],
  "mcp/src/supervise.rs#held_to_kinds": [
-  "if let Some(k) = named.iter().find(|k| !known.contains(&k.as_str())) {"
+  "if let Some(k) = named.iter().find(|k| !known.contains(&k.as_str())) {",
+  "if tiers == 0 && named.iter().any(|k| k == \"review\") {"
  ],
  "mcp/src/supervise.rs#held_to_project": [
   "Some(r) if !r.eq_ignore_ascii_case(&p.repo) => bail!("

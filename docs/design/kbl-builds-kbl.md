@@ -253,6 +253,13 @@ the following dispatch table, not ten independent launch profiles:
 | `augment` | Gather reproducible evidence and add it through `work_context`. Distinguish observations from hypotheses. |
 | `fix` | Read the active rules and decisions, report a plan and branch, implement, run applicable checks and link the PR. |
 | `fix_check` or `update_branch` | Identify the existing PR and current head. Repair that branch and report the new evidence rather than opening a second PR. |
+| `review` | Check out the request's head away from the author's tree, read it against the item, rules and rulings, run the checks, and record each problem with `work_finding`. A final review ends with `work_verdict`. Never push. |
+| `fix_main` | Reproduce the red default branch, find the cause among the suspects, and open one PR that turns the check green. |
+| `spec_update` | Write the committed ruling into the spec as a PR, without reopening it. |
+| `rework` | Bring the stale item in line with the current rulings, keeping what still holds. |
+| `analysis` | Read the feature through `work_docs` and propose links with `work_propose_link`. |
+| `split` | Post live children with `work_post` and their order with `work_link`. No branch. |
+| `question`, `test`, `resume` | Answer with `work_answer`; add tests that fail without the change; carry on from an answer and `so_far`. |
 
 Limit the pilot pool to supported kinds. Show excluded work in the project overview with the missing
 procedure or capability. If a required procedure cannot load, report the configuration failure and
