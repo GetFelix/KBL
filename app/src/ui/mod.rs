@@ -10,7 +10,9 @@ mod inbox;
 mod metrics;
 mod palette;
 pub mod panel;
+mod prices;
 mod signin;
+mod spend;
 mod work;
 
 use dioxus::prelude::*;
@@ -66,6 +68,8 @@ pub fn App() -> Element {
                     View::Home => rsx! { home::Home {} },
                     View::All | View::Blocked | View::Inbox => rsx! { work::Work {} },
                     View::Metrics => rsx! { metrics::Metrics {} },
+                    View::Spend => rsx! { spend::SpendPage {} },
+                    View::Prices => rsx! { prices::Prices {} },
                     v => rsx! { Later { view: v } },
                 }
             }
@@ -101,7 +105,7 @@ fn nav_count(store: Store, v: View) -> Option<(usize, usize)> {
             0,
         )),
         View::Features => Some((s.feature_count as usize, 0)),
-        View::Metrics => None,
+        View::Metrics | View::Spend | View::Prices => None,
     }
 }
 
@@ -119,6 +123,8 @@ fn Nav() -> Element {
             NavLink { view: View::Features }
             div { class: "nav-sec", "Team" }
             NavLink { view: View::Metrics }
+            NavLink { view: View::Spend }
+            NavLink { view: View::Prices }
             palette::SavedNav {}
         }
     }

@@ -165,6 +165,11 @@ impl Board {
         crate::logic::numbers::parse_report(&self.folder.metrics_json(now_ms, days))
     }
 
+    /// What claims cost and every price set, from the fold.
+    pub fn spend(&self) -> Option<crate::logic::spend::Spend> {
+        crate::logic::spend::parse_spend(&self.folder.spend_json())
+    }
+
     /// What happened on one item, oldest first, refused records included and marked.
     pub fn activity(&self, item: &str) -> Vec<ActivityEvent> {
         parse(&self.folder.activity_json(item))

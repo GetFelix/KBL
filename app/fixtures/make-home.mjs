@@ -16,7 +16,9 @@ const agent = (ago, by, r) => rec(ago, { actor: 'agent', by, ...r });
 const hash = (c) => c.repeat(64);
 
 // From format 8 an agent reports what it used, and the cost comes from the price table.
-const usage = (input) => [{ unit: 'tokens', model: 'claude-sonnet-5-5', input: Math.round(input), output: Math.round(input / 6) }];
+const usage = (input, model = 'claude-sonnet-5-5') => [{ unit: 'tokens', model, input: Math.round(input), output: Math.round(input / 6) }];
+// Workers on Opus report Opus usage; Haiku has no price yet, so Spend shows a unit waiting for one.
+const modelOf = (by) => ({ 'sup-b': 'claude-opus-5-5', 'sup-f': 'claude-haiku-5-5' })[by];
 
 // A small pseudo-random source, so the log is the same on every run.
 let seed = 7;
@@ -55,6 +57,10 @@ const TITLES = [
 rec(15 * D, { kind: 'format_raised', to: 28 });
 rec(15 * D, { kind: 'price_set', model: 'claude-sonnet-5-5', unit: 'input', price_micros: 3_000_000 });
 rec(15 * D, { kind: 'price_set', model: 'claude-sonnet-5-5', unit: 'output', price_micros: 15_000_000 });
+// Opus was priced from an import long ago, so Spend says to check it; Sonnet's input price falls next week.
+rec(15 * D, { kind: 'price_set', model: 'claude-opus-5-5', unit: 'input', price_micros: 15_000_000, as_of: '2025-07-01' });
+rec(15 * D, { kind: 'price_set', model: 'claude-opus-5-5', unit: 'output', price_micros: 75_000_000, as_of: '2025-07-01' });
+rec(1 * D, { kind: 'price_set', model: 'claude-sonnet-5-5', unit: 'input', price_micros: 2_500_000, effective_from_ms: NOW + 7 * D });
 
 // Finished work: imported, triaged, accepted, claimed, done with a pull request, merged. Each
 // stay is drawn around a typical time, so each stage's p50 and p85 come from real spread.
@@ -73,7 +79,7 @@ const finished = (start, repo, title) => {
   t -= spread(1 * H, 8 * H);
   const pr = `${repo}#${n + 500}`;
   agent(t, by, { sup: 'sup', kind: 'progress', item, attempt: 1, note: { text: 'opened the fix' }, pr });
-  agent(t - 60_000, by, { sup: 'sup', kind: 'done', item, attempt: 1, usage: usage(spread(20_000, 400_000)) });
+  agent(t - 60_000, by, { sup: 'sup', kind: 'done', item, attempt: 1, usage: usage(spread(20_000, 400_000), modelOf(by)) });
   t -= spread(3 * H, 20 * H);
   rec(t, { kind: 'closed', item, why: 'merged' });
 };
@@ -112,7 +118,7 @@ const review = (ago, item, repo, title, by, status) => {
   held(ago + 3 * H, item, repo, title, by);
   const pr = `${repo}#${item.replace(/\D/g, '')}1`;
   agent(ago + 60_000, by, { sup: 'sup', kind: 'progress', item, attempt: 1, note: { text: 'opened the fix' }, pr });
-  agent(ago, by, { sup: 'sup', kind: 'done', item, attempt: 1, usage: usage(180_000) });
+  agent(ago, by, { sup: 'sup', kind: 'done', item, attempt: 1, usage: usage(180_000, modelOf(by)) });
   ingest(ago - 30 * 60_000, { kind: 'pr_status', item, status: { pr, phase: 'open', ...status } });
 };
 review(6 * H, 'gh-2210', REPOS[0], 'Consumer group rebalance drops the last ack', 'sup-e', { review: 'unreviewed', checks: 'green' });
