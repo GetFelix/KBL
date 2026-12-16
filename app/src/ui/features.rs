@@ -176,6 +176,17 @@ fn FeatureList() -> Element {
     }
 }
 
+/// What the signed-in person may do on `page`, as the feature page itself reads it: for the
+/// editor's margin, which shows the page's own Accept and Reject.
+pub(super) fn page_context(store: Store, page: &FeaturePage) -> ControlContext {
+    let person = match &*store.auth.read() {
+        Auth::SignedIn { person, .. } if store.tracker.read().is_some() => Some(person.clone()),
+        _ => None,
+    };
+    let key = person.map(|p| app::viewer_key(&p, page));
+    context(store, key.as_deref())
+}
+
 /// What the tracker said the signed-in person may do on this page, for `controls`.
 fn context(store: Store, key: Option<&str>) -> ControlContext {
     let signed_in = key.is_some();
@@ -1101,6 +1112,9 @@ fn Spec(page: FeaturePage, ctx: ControlContext) -> Element {
                         }
                     }
                 }
+            }
+            if !page.published.is_empty() {
+                super::spec_diff::SpecCompare { page: page.clone(), signed_in: ctx.signed_in }
             }
         }
     }

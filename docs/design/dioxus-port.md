@@ -388,8 +388,24 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   its own. Decision: the draft is kept on every change and the editor has no leave guard, because leaving loses
   nothing; Discard asks first, in place. Decision: the built-in log opens two linked files from `docs.json`
   ("texts") as if opened from the computer, and the fixture link takes `doc=A` and `mode=preview` to open the
-  editor without a click. Decision: the decisions margin beside a spec moves to 10d and the model and API forms
+  editor without a click. Decision: the decisions margin beside a spec moved to 10d and the model and API forms
   to 11, so this part stays one reviewable piece.
+- **Decisions margin and compare (10d)** sit beside a Markdown text in the editor and in the Overview's spec
+  column. The margin lists each section with the decisions its `<!-- kbl: D3 D5 -->` marker names and their
+  supersede chains (a replaced decision is struck through and says "(replaced)"), the current decisions the
+  text names nowhere with a Cover button each, and, in the feature's own spec file, the open proposals at the
+  section they name with the page's own Accept and Reject. Sections, markers, Cover's edit and the diff all
+  come from the core's walk (`spec_outline`, `spec_cover`, `spec_diff`), so the margin's coverage is what
+  ingest would record. Cover writes through the text box's own insert, so Undo takes it out and the draft
+  keeps it. Compare published commits reads the tracker's stored copy of two commits with the viewer's own
+  token and shows the line diff by hunk, with the decisions each hunk's markers bring in or drop and what the
+  two publishes said they cover. Decision: the section picker starts on the first section and keeps the
+  person's pick; it does not follow the caret as the TypeScript one does, because reading the caret needs a
+  round trip to the page on every move and the pick is one change away. Decision: a line that is only an HTML
+  comment, such as a marker, does not show in the Markdown preview, because a rendered file hides it and the
+  margin says so. Decision: a hunk names its section by the newer text's heading title, not its slug.
+  Decision: the built-in log holds two published commits with stored copies (`docs.json` "copies"), and the
+  fixture link takes `compare=1` to compare them without a click.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts

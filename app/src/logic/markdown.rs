@@ -590,13 +590,44 @@ fn without_front_matter<'a>(lines: &'a [&'a str]) -> &'a [&'a str] {
 }
 
 /// Parses a Markdown file. Never panics, and stops adding nodes at the cap.
+/// The lines with each one that is only an HTML comment, such as a `<!-- kbl: D3 -->` marker,
+/// made blank, since a rendered file does not show it. Lines inside a code fence stay.
+fn without_comments(lines: Vec<&str>) -> Vec<&str> {
+    let mut fence: Option<char> = None;
+    lines
+        .into_iter()
+        .map(|l| {
+            let t = l.trim_start();
+            let indent = l.len() - t.len();
+            let mark = t.chars().next().filter(|c| *c == '`' || *c == '~');
+            if indent <= 3
+                && let Some(c) = mark
+                && t.starts_with(&c.to_string().repeat(3))
+            {
+                fence = match fence {
+                    None => Some(c),
+                    Some(f) if f == c => None,
+                    f => f,
+                };
+                return l;
+            }
+            let t = t.trim_end();
+            if fence.is_none() && t.starts_with("<!--") && t.ends_with("-->") && t.len() >= 7 {
+                ""
+            } else {
+                l
+            }
+        })
+        .collect()
+}
+
 pub fn parse_markdown(text: &str) -> Parsed {
     let mut b = Budget {
         n: 0,
         truncated: false,
     };
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let all: Vec<&str> = text.split('\n').collect();
+    let all: Vec<&str> = without_comments(text.split('\n').collect());
     let lines = without_front_matter(&all);
     Parsed {
         blocks: blocks(lines, &mut b, 0),
@@ -644,6 +675,13 @@ mod tests {
                 path: "docs/api.yaml".into()
             })
         );
+    }
+
+    #[test]
+    fn a_marker_does_not_show() {
+        let p = parse_markdown("## View\n<!-- kbl: D1 -->\n\nText.\n\n```\n<!-- kept -->\n```");
+        assert_eq!(p.blocks.len(), 3);
+        assert!(matches!(&p.blocks[2], Block::Code { s, .. } if s == "<!-- kept -->"));
     }
 
     #[test]

@@ -22,6 +22,8 @@ pub mod panel;
 mod prices;
 mod signin;
 mod sources;
+mod spec_diff;
+mod spec_margin;
 mod spend;
 mod triage;
 mod work;

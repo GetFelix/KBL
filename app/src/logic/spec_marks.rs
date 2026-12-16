@@ -1,0 +1,510 @@
+//! The modeler views (docs/design/spec-editor.md#modeler-views), a port of `spec-marks.ts`:
+//! the margin of a Markdown text with the decisions each section's `<!-- kbl: D3 D5 -->` marker
+//! names, the current decisions no section names, the open proposals at the section they name,
+//! and the diff of two published spec commits. Sections, markers and the diff come from the
+//! core's own walk (kbl-wasm), the one ingest's summary is built from, so the margin's coverage
+//! is what publishing would record. Nothing here writes.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::features::{
+    Control, ControlContext, FeaturePage, Request, Ruling, proposal_rows, replaced_by, short_commit,
+};
+use super::plain::plain;
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct OutlineSection {
+    pub slug: String,
+    pub title: String,
+    pub level: u8,
+    /// The heading's line, from 1.
+    pub line: usize,
+    /// The decisions named by markers from this heading to the next one.
+    pub covers: Vec<u32>,
+    /// Whether a marker line sits right under the heading.
+    pub marker: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Outline {
+    pub sections: Vec<OutlineSection>,
+    /// The decisions named by markers above the first heading.
+    pub before: Vec<u32>,
+    /// Every decision the markers name: what ingest's summary will say the text covers.
+    pub covers: Vec<u32>,
+}
+
+/// The core's outline of `text`, with every title made plain; empty for an answer this build
+/// does not read.
+pub fn read_outline(json: &str) -> Outline {
+    let mut o: Outline = serde_json::from_str(json).unwrap_or_default();
+    for s in &mut o.sections {
+        s.title = plain(&s.title);
+        s.slug = plain(&s.slug);
+    }
+    o
+}
+
+/// The replacement that names decision `n` under the heading `section`, in UTF-16 offsets as a
+/// text box counts them, or why it cannot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoverEdit {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
+pub fn read_cover(json: &str) -> Result<CoverEdit, String> {
+    let fallback =
+        || "The marker could not be added. Type it under the heading instead.".to_string();
+    let v: Value = serde_json::from_str(json).map_err(|_| fallback())?;
+    if let Some(e) = v.get("error").and_then(Value::as_str) {
+        return Err(plain(e));
+    }
+    match (
+        v.get("start").and_then(Value::as_u64),
+        v.get("end").and_then(Value::as_u64),
+        v.get("text").and_then(Value::as_str),
+    ) {
+        (Some(s), Some(e), Some(t)) => Ok(CoverEdit {
+            start: s as usize,
+            end: e as usize,
+            text: t.to_string(),
+        }),
+        _ => Err(fallback()),
+    }
+}
+
+/// The section the caret is in: the last heading at or above `line`, or None above the first.
+pub fn section_at(o: &Outline, line: usize) -> Option<&OutlineSection> {
+    o.sections.iter().take_while(|s| s.line <= line).last()
+}
+
+/// A decision a marker names, as the margin words it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarginRuling {
+    pub n: u32,
+    /// The decision's title, or None for a number this feature has no decision for.
+    pub title: Option<String>,
+    pub current: bool,
+    /// Its place in the supersede chain, in words.
+    pub chain: String,
+}
+
+/// An open proposal as the margin shows it, with the feature page's own Accept and Reject.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarginProposal {
+    pub p: u32,
+    pub title: String,
+    pub section: Option<String>,
+    pub source: String,
+    pub flag: &'static str,
+    pub accept: Control,
+    pub reject: Control,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarginSection {
+    pub section: OutlineSection,
+    pub rulings: Vec<MarginRuling>,
+    pub proposals: Vec<MarginProposal>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Margin {
+    pub sections: Vec<MarginSection>,
+    pub before: Vec<MarginRuling>,
+    /// Current decisions no marker in the text names: publishing this text would not cover them.
+    pub flagged: Vec<MarginRuling>,
+    /// Open proposals with no section, or one this text does not have.
+    pub unplaced: Vec<MarginProposal>,
+    /// Whether proposals are placed here: only in the feature's own spec file.
+    pub proposals: bool,
+}
+
+/// The decisions `n` replaced, newest first, following `supersedes`.
+fn older(rulings: &[Ruling], n: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut at = rulings.iter().find(|r| r.n == n);
+    while let Some(r) = at {
+        let Some(prev) = r.supersedes.filter(|p| !out.contains(p) && *p != n) else {
+            break;
+        };
+        out.push(prev);
+        at = rulings.iter().find(|x| x.n == prev);
+    }
+    out
+}
+
+/// What replaced a decision and what it replaced, from the fold's own `supersedes` and
+/// `superseded_by`.
+pub fn chain_text(rulings: &[Ruling], n: u32) -> String {
+    let Some(r) = rulings.iter().find(|x| x.n == n) else {
+        return "No decision of this feature has this number. Publish refuses it.".into();
+    };
+    let mut parts = Vec::new();
+    let old = older(rulings, n);
+    if !old.is_empty() {
+        let names: Vec<String> = old.iter().map(|x| format!("D{x}")).collect();
+        parts.push(format!("replaces {}", names.join(", then ")));
+    }
+    if let Some(newer) = replaced_by(rulings, r) {
+        parts.push(format!("replaced by D{}, which is current", newer.n));
+    }
+    parts.join("; ")
+}
+
+fn margin_ruling(page: Option<&FeaturePage>, n: u32) -> MarginRuling {
+    let rulings = page.map(|p| p.rulings.as_slice()).unwrap_or_default();
+    let r = rulings.iter().find(|x| x.n == n);
+    MarginRuling {
+        n,
+        title: r.map(|r| plain(&r.title)),
+        current: r.is_some_and(|r| r.superseded_by.is_none()),
+        chain: if page.is_some() {
+            chain_text(rulings, n)
+        } else {
+            String::new()
+        },
+    }
+}
+
+/// The margin of a Markdown text. `page` is the fold's feature page; without it the margin
+/// lists the markers alone. Proposals are placed only in the feature's own spec file.
+pub fn margin(
+    o: &Outline,
+    page: Option<&FeaturePage>,
+    ctx: &ControlContext,
+    is_spec: bool,
+) -> Margin {
+    let rows: Vec<MarginProposal> = match page.filter(|_| is_spec) {
+        Some(p) => proposal_rows(p, ctx)
+            .into_iter()
+            .filter(|r| r.open)
+            .map(|r| MarginProposal {
+                p: r.proposal.p,
+                title: plain(&r.proposal.title),
+                section: r.proposal.section.as_deref().map(plain),
+                source: r.source,
+                flag: r.flag,
+                accept: r.accept,
+                reject: r.reject,
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let has = |slug: &str| o.sections.iter().any(|s| s.slug == slug);
+    Margin {
+        sections: o
+            .sections
+            .iter()
+            .map(|s| MarginSection {
+                section: s.clone(),
+                rulings: s.covers.iter().map(|&n| margin_ruling(page, n)).collect(),
+                proposals: rows
+                    .iter()
+                    .filter(|r| r.section.as_deref() == Some(s.slug.as_str()))
+                    .cloned()
+                    .collect(),
+            })
+            .collect(),
+        before: o.before.iter().map(|&n| margin_ruling(page, n)).collect(),
+        flagged: page
+            .map(|p| p.current.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .filter(|n| !o.covers.contains(n))
+            .map(|&n| margin_ruling(page, n))
+            .collect(),
+        unplaced: rows
+            .iter()
+            .filter(|r| r.section.as_deref().is_none_or(|s| !has(s)))
+            .cloned()
+            .collect(),
+        proposals: is_spec && page.is_some(),
+    }
+}
+
+/// Whether a linked doc is the file the feature's spec link names: only its margin places
+/// proposals.
+pub fn is_spec_file(page: Option<&FeaturePage>, repo: &str, path: &str) -> bool {
+    page.and_then(|p| p.spec.as_ref())
+        .is_some_and(|s| s.repo == repo && s.path == path)
+}
+
+/// The decisions a marker names, as a short list: `D3, D5`.
+pub fn decision_list(ns: &[u32]) -> String {
+    ns.iter()
+        .map(|n| format!("D{n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What the margin says about the flagged decisions, for the polite announcement.
+pub fn margin_summary(m: &Margin) -> String {
+    let n: Vec<u32> = m.flagged.iter().map(|r| r.n).collect();
+    match n.len() {
+        0 => "Every current decision is named.".into(),
+        1 => format!(
+            "1 current decision is named nowhere: {}.",
+            decision_list(&n)
+        ),
+        k => format!(
+            "{k} current decisions are named nowhere: {}.",
+            decision_list(&n)
+        ),
+    }
+}
+
+// The diff of two published commits ---------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    #[default]
+    Same,
+    Added,
+    Removed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DiffLine {
+    pub change: Change,
+    pub old: Option<usize>,
+    pub new: Option<usize>,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Hunk {
+    pub section: Option<String>,
+    pub brought: Vec<u32>,
+    pub dropped: Vec<u32>,
+    pub lines: Vec<DiffLine>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SpecDiff {
+    pub hunks: Vec<Hunk>,
+    pub brought: Vec<u32>,
+    pub dropped: Vec<u32>,
+    pub added: usize,
+    pub removed: usize,
+    pub omitted: usize,
+    pub too_large: bool,
+}
+
+/// The line diff of two texts with the decisions each change brings in or drops, or None for
+/// an answer this build does not read. Every line is made plain.
+pub fn read_diff(json: &str) -> Option<SpecDiff> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    v.get("hunks")?.as_array()?;
+    v.get("brought")?.as_array()?;
+    let mut d: SpecDiff = serde_json::from_value(v).ok()?;
+    for h in &mut d.hunks {
+        h.section = h.section.as_deref().map(plain);
+        for l in &mut h.lines {
+            l.text = plain(&l.text);
+        }
+    }
+    Some(d)
+}
+
+/// The tracker's stored copy of a published commit.
+pub fn spec_copy_request(feature: &str, commit: &str) -> Request {
+    Request {
+        path: "/v1/work/features/spec/copy".into(),
+        body: json!({ "feature": feature, "commit": commit }),
+    }
+}
+
+/// The text of a copy the tracker answered with, or None for a body this build does not read.
+pub fn parse_copy(body: &Value, commit: &str) -> Option<String> {
+    (body.get("commit")?.as_str()? == commit)
+        .then(|| body.get("text")?.as_str().map(str::to_string))
+        .flatten()
+}
+
+/// The published commits a diff can compare: those ingest stored a copy of, newest first, once
+/// each, with what each publish said it covers.
+pub fn comparable(page: &FeaturePage) -> Vec<(String, Vec<u32>)> {
+    let mut out: Vec<(String, Vec<u32>)> = Vec::new();
+    for p in page.published.iter().rev() {
+        if p.digest.is_none() || out.iter().any(|(c, _)| *c == p.commit) {
+            continue;
+        }
+        out.push((p.commit.clone(), p.covers.clone()));
+    }
+    out
+}
+
+/// What the published `covers` of two commits differ by: brought in, then dropped.
+pub fn covers_change(old: &[u32], next: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    (
+        next.iter().filter(|n| !old.contains(n)).copied().collect(),
+        old.iter().filter(|n| !next.contains(n)).copied().collect(),
+    )
+}
+
+/// The sentence on what the two publishes said they cover.
+pub fn covers_line(brought: &[u32], dropped: &[u32]) -> String {
+    let mut parts = Vec::new();
+    if !brought.is_empty() {
+        parts.push(format!("the newer publish adds {}", decision_list(brought)));
+    }
+    if !dropped.is_empty() {
+        parts.push(format!("it no longer names {}", decision_list(dropped)));
+    }
+    if parts.is_empty() {
+        "Published covers: the same decisions at both commits.".into()
+    } else {
+        format!("Published covers: {}.", parts.join("; "))
+    }
+}
+
+/// One line summary of a diff, for the announcement and the heading.
+pub fn diff_summary(d: &SpecDiff) -> String {
+    if d.too_large {
+        return "The two copies differ too much to show line by line.".into();
+    }
+    if d.added == 0 && d.removed == 0 {
+        return "The two copies have the same text.".into();
+    }
+    let lines = |n: usize| format!("{n} {}", if n == 1 { "line" } else { "lines" });
+    let mut marks = Vec::new();
+    if !d.brought.is_empty() {
+        marks.push(format!("markers bring in {}", decision_list(&d.brought)));
+    }
+    if !d.dropped.is_empty() {
+        marks.push(format!("markers drop {}", decision_list(&d.dropped)));
+    }
+    format!(
+        "{} added, {} removed{}.",
+        lines(d.added),
+        lines(d.removed),
+        if marks.is_empty() {
+            String::new()
+        } else {
+            format!("; {}", marks.join(", "))
+        }
+    )
+}
+
+/// Where a hunk is and what its markers change, as its heading reads.
+/// `titles` names each heading slug of the newer text by its title.
+pub fn hunk_heading(h: &Hunk, titles: &Outline) -> (String, String) {
+    let at = match &h.section {
+        Some(s) => {
+            let t = titles
+                .sections
+                .iter()
+                .find(|x| x.slug == *s)
+                .map_or(s.as_str(), |x| x.title.as_str());
+            format!("In section {t}")
+        }
+        None => "Above the first heading".into(),
+    };
+    let mut marks = Vec::new();
+    if !h.brought.is_empty() {
+        marks.push(format!("bring in {}", decision_list(&h.brought)));
+    }
+    if !h.dropped.is_empty() {
+        marks.push(format!("drop {}", decision_list(&h.dropped)));
+    }
+    let marks = if marks.is_empty() {
+        String::new()
+    } else {
+        format!(" · markers {}", marks.join(", "))
+    };
+    (at, marks)
+}
+
+/// Both commits shortened for a summary line.
+pub fn pair(from: &str, to: &str) -> String {
+    format!("{} to {}", short_commit(from), short_commit(to))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SPEC: &str =
+        "# Saved views\n\n## View\n<!-- kbl: D1 -->\n\nText.\n\n## Sharing\n\nMore.\n";
+
+    fn ruling(n: u32, sup: Option<u32>, by: Option<u32>) -> Ruling {
+        Ruling {
+            n,
+            title: format!("Ruling {n}"),
+            text: String::new(),
+            by: "gabriel".into(),
+            at: 0.0,
+            spec_commit: None,
+            supersedes: sup,
+            superseded_by: by,
+            from_proposal: None,
+        }
+    }
+
+    #[test]
+    fn the_outline_names_the_markers_by_section() {
+        let o = read_outline(&kbl_wasm::spec_outline(SPEC));
+        let slugs: Vec<&str> = o.sections.iter().map(|s| s.slug.as_str()).collect();
+        assert_eq!(slugs, ["saved-views", "view", "sharing"]);
+        assert_eq!(o.covers, [1]);
+        assert_eq!(o.sections[1].covers, [1]);
+        assert_eq!(section_at(&o, 9).map(|s| s.slug.as_str()), Some("sharing"));
+        assert_eq!(section_at(&o, 0), None);
+    }
+
+    #[test]
+    fn cover_is_an_edit_under_the_heading() {
+        let e = read_cover(&kbl_wasm::spec_cover(SPEC, "sharing", 2)).expect("edit");
+        let mut s: Vec<u16> = SPEC.encode_utf16().collect();
+        s.splice(e.start..e.end, e.text.encode_utf16());
+        let after = String::from_utf16(&s).expect("text");
+        assert!(
+            read_outline(&kbl_wasm::spec_outline(&after))
+                .covers
+                .contains(&2)
+        );
+        assert!(read_cover(&kbl_wasm::spec_cover(SPEC, "gone", 2)).is_err());
+    }
+
+    #[test]
+    fn chains_read_both_ways() {
+        let rs = vec![
+            ruling(1, None, Some(3)),
+            ruling(2, None, None),
+            ruling(3, Some(1), None),
+        ];
+        assert_eq!(chain_text(&rs, 3), "replaces D1");
+        assert_eq!(chain_text(&rs, 1), "replaced by D3, which is current");
+        assert_eq!(chain_text(&rs, 2), "");
+        assert!(chain_text(&rs, 9).starts_with("No decision"));
+    }
+
+    #[test]
+    fn the_diff_says_what_markers_change() {
+        let next = SPEC.replace("## Sharing\n", "## Sharing\n<!-- kbl: D2 -->\n");
+        let d = read_diff(&kbl_wasm::spec_diff(SPEC, &next)).expect("diff");
+        assert_eq!(d.brought, [2]);
+        assert_eq!(
+            diff_summary(&d),
+            "1 line added, 0 lines removed; markers bring in D2."
+        );
+        assert_eq!(covers_change(&[1], &[1, 2]), (vec![2], vec![]));
+        assert_eq!(
+            covers_line(&[2], &[]),
+            "Published covers: the newer publish adds D2."
+        );
+        let body = json!({"commit": "abc", "text": "x"});
+        assert_eq!(parse_copy(&body, "abc").as_deref(), Some("x"));
+        assert_eq!(parse_copy(&body, "def"), None);
+    }
+}
