@@ -271,6 +271,14 @@ async fn a_worker_gets_its_own_token_in_a_private_file_and_none_of_the_superviso
         json!(crate::procedures::kinds()),
         "a pool that names no kinds takes those it has procedures for"
     );
+    assert!(
+        filter["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k == "retro"),
+        "a pool staffs the retro station too"
+    );
 
     let proc_env = std::fs::read_to_string(work.join("env")).unwrap();
     assert!(proc_env.contains("VENDOR_KEY=vk"));

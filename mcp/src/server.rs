@@ -491,6 +491,20 @@ struct WorkProposeLinkArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct WorkRetroProposeArgs {
+    /// Defaults to the item you hold. It must be a `retro` item.
+    item: Option<String>,
+    /// The one change, as an object whose `kind` says which: `{"kind": "rules", "text"}` (new text for the repo's rules, in place of the text in effect, at most 8 KiB), `{"kind": "check", "command", "ci"?}` (a new rules check, at most 500 bytes, and the CI check name that runs it) or `{"kind": "procedure", "procedure", "text"}` (an edit to a work procedure such as `kbl-fix`, as text a person applies, at most 8 KiB).
+    change: Value,
+    /// Why, in plain text, at most 2 KiB: the cause the cited signals share.
+    why: String,
+    /// The offsets of the retro's signals the proposal rests on, as `retro.signals[].at` lists them.
+    signals: Vec<u64>,
+    /// Your own key for this write, as for work_propose_ruling.
+    request_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct WorkFeatureFindingArgs {
     /// Defaults to the item you hold. It must be under a feature.
     item: Option<String>,
@@ -1010,6 +1024,25 @@ impl Server {
         let reply = self
             .work()?
             .tool("/v1/work/docs/propose", with_key(body, a.request_key))
+            .await?;
+        Ok(reply.to_string())
+    }
+
+    #[tool(
+        description = "Propose the one change the `retro` item you hold arrives at: new text for the repo's rules, a new rules check (with the CI check that runs it, if any), or an edit to a work procedure. Cite the signals it rests on by their offsets. It changes nothing: a person accepts or rejects it in KBL, and you cannot do either. One proposal per retro; complete the item without one if the signals share no cause."
+    )]
+    async fn work_retro_propose(
+        &self,
+        Parameters(a): Parameters<WorkRetroProposeArgs>,
+    ) -> Result<String, String> {
+        let item = self.item_or_held(a.item).await?;
+        if !a.change.is_object() {
+            return Err("change is an object with `kind` and the fields of that kind".into());
+        }
+        let body = json!({ "item": item, "change": a.change, "why": a.why, "signals": a.signals });
+        let reply = self
+            .work()?
+            .tool("/v1/work/retro/propose", with_key(body, a.request_key))
             .await?;
         Ok(reply.to_string())
     }

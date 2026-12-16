@@ -1,0 +1,21 @@
+{"v":39,"at_ms":1000,"by":"gabriel","actor":"person","kind":"format_raised","to":39}
+{"v":40,"at_ms":1010,"by":"gabriel","actor":"person","kind":"retro_set","target":{"source":"github","repo":"GetFelix/kbl"},"threshold":2}
+{"v":40,"at_ms":1020,"by":"gabriel","actor":"person","kind":"format_raised","to":40}
+{"at_ms":1030,"by":"gabriel","actor":"person","kind":"rules_set","target":{"source":"github","repo":"GetFelix/kbl"},"text":"Run cargo test before pushing."}
+{"v":40,"at_ms":1040,"by":"gabriel","actor":"person","kind":"retro_set","target":{"source":"github","repo":"GetFelix/kbl"},"threshold":2}
+{"at_ms":1050,"by":"ingest","actor":"tracker","kind":"imported","item":"r1","source":"github","upstream_id":"GetFelix/kbl#1","title":"the editor drops a save"}
+{"at_ms":1060,"by":"gabriel","actor":"person","kind":"accepted","item":"r1"}
+{"at_ms":1070,"by":"w1","actor":"agent","kind":"claimed","item":"r1","attempt":1,"deadline_ms":1800000090000}
+{"at_ms":1080,"by":"w1","actor":"agent","kind":"released","item":"r1","attempt":1,"reason":"clippy fails in CI"}
+{"at_ms":1090,"by":"ingest","actor":"tracker","kind":"imported","item":"r2","source":"github","upstream_id":"GetFelix/kbl#2","title":"the tree view loses its place"}
+{"at_ms":1100,"by":"gabriel","actor":"person","kind":"accepted","item":"r2"}
+{"at_ms":1110,"by":"w1","actor":"agent","kind":"claimed","item":"r2","attempt":1,"deadline_ms":1800000090000}
+{"at_ms":1120,"by":"w1","actor":"agent","kind":"gave_up","item":"r2","attempt":1,"reason":"clippy warnings I did not run locally"}
+{"at_ms":1130,"by":"w2","actor":"agent","kind":"claimed","item":"w6RGm7dzXbc7nSKgEzCnW","attempt":1,"deadline_ms":1800000090000}
+{"v":40,"at_ms":1140,"by":"w3","actor":"agent","kind":"retro_proposed","item":"w6RGm7dzXbc7nSKgEzCnW","attempt":1,"change":{"kind":"rules","text":"x"},"why":"x","signals":[8]}
+{"v":40,"at_ms":1150,"by":"w2","actor":"agent","kind":"retro_proposed","item":"w6RGm7dzXbc7nSKgEzCnW","attempt":1,"change":{"kind":"rules","text":"Run cargo test and cargo clippy -- -D warnings before pushing."},"why":"Both attempts failed on clippy, which the rules never asked for.","signals":[8,12]}
+{"at_ms":1160,"by":"w2","actor":"agent","kind":"done","item":"w6RGm7dzXbc7nSKgEzCnW","attempt":1}
+{"v":40,"at_ms":1170,"by":"w2","actor":"agent","kind":"retro_accepted","item":"w6RGm7dzXbc7nSKgEzCnW"}
+{"v":40,"at_ms":1180,"by":"gabriel","actor":"person","kind":"retro_accepted","item":"w6RGm7dzXbc7nSKgEzCnW"}
+{"at_ms":1190,"by":"ingest","actor":"tracker","kind":"imported","item":"r3","source":"github","upstream_id":"GetFelix/kbl#3","title":"a long title wraps badly"}
+{"at_ms":1200,"by":"gabriel","actor":"person","kind":"accepted","item":"r3"}

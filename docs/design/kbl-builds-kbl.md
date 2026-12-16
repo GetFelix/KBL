@@ -258,6 +258,7 @@ the following dispatch table, not ten independent launch profiles:
 | `spec_update` | Write the committed ruling into the spec as a PR, without reopening it. |
 | `rework` | Bring the stale item in line with the current rulings, keeping what still holds. |
 | `analysis` | Read the feature through `work_docs` and propose links with `work_propose_link`. |
+| `retro` | Read the repo's failure signals through `work_context` and its rules through `work_rules`, find the one cause they share, and propose the smallest rules, check or procedure change with `work_retro_propose`, citing the signals. Propose nothing when they share no cause. Never change the repo. |
 | `split` | Post live children with `work_post` and their order with `work_link`. No branch. |
 | `question`, `test`, `resume` | Answer with `work_answer`; add tests that fail without the change; carry on from an answer and `so_far`. |
 

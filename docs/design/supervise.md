@@ -101,7 +101,8 @@ hook_token_env = "CLOUD_HOOK_TOKEN"
   and `kbl-escalate` as its MCP server's instructions, and its first claim carries them too for a host that does
   not read instructions. Each claim, fresh or resumed, carries the procedure for the item's kind: `kbl-triage`,
   `kbl-augment`, `kbl-fix`, `kbl-fix-check` for `fix_check` and `update_branch`, `kbl-review`, `kbl-fix-main`,
-  `kbl-spec-update`, `kbl-rework`, `kbl-analysis`, `kbl-split`, `kbl-question`, `kbl-test` and `kbl-resume`, so
+  `kbl-spec-update`, `kbl-rework`, `kbl-analysis`, `kbl-retro` for `retro` (format 40), `kbl-split`, `kbl-question`,
+  `kbl-test` and `kbl-resume`, so
   every kind the tracker or the fold creates has one. Only `feature`, which is never handed out, has none. On a log at
   [format 33](../upgrades.md#formats) the `claimed` record names the procedure and the revision of its text, so a
   bad outcome can be rerun with the same instructions. A pool takes only those kinds: `supervise_start` with no
@@ -111,7 +112,7 @@ hook_token_env = "CLOUD_HOOK_TOKEN"
   pool leaves out, by kind, with why (`excluded`).
 - `procedures = "/abs/dir"` replaces built-in procedures by file name (`kbl-worker.md`, `kbl-escalate.md`,
   `triage.md`, `augment.md`, `fix.md`, `fix-check.md`, `review.md`, `fix-main.md`, `spec-update.md`, `rework.md`,
-  `analysis.md`, `split.md`, `question.md`, `test.md`, `resume.md`); a file the directory lacks stays built in. It is read
+  `analysis.md`, `retro.md`, `split.md`, `question.md`, `test.md`, `resume.md`); a file the directory lacks stays built in. It is read
   before every launch: a file that is unreadable, not UTF-8, empty or over 64 KiB pauses the pool before any
   worker starts, so no item spends a try, and `supervise_start` resumes it once the file is fixed. Whoever can
   write the directory instructs the pool's agents, so keep it as private as the config.

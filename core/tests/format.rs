@@ -2550,3 +2550,72 @@ fn the_thirty_ninth_format_records_a_workers_environment() {
     );
     assert_eq!(w4.alive_ms, Some(1070));
 }
+
+/// The fortieth format opens a retro for a repo whose failures reach its
+/// threshold. A retro setting before the raise is refused; after it, a failed
+/// release and a give-up reach a threshold of two and open one retro whose
+/// context points at both; only its holder proposes and only a person
+/// accepts; and the accepted rules text is the repo's rules from the accept
+/// on, so a root imported after it is built under that version. Its folded
+/// state is pinned in `wasm/golden/format_40.state.json`.
+const FORMAT_40_LOG: &str = include_str!("work_format_40.jsonl");
+
+#[test]
+fn the_fortieth_format_opens_a_retro_from_repeated_failures() {
+    use kbl_core::names::ItemId;
+    use kbl_core::work::RetroChange;
+    use kbl_core::work_fold::SignalKind;
+    assert_eq!(kbl_core::work::FORMAT_V40, 40);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V40) };
+    let log = entries(FORMAT_40_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let retro = ItemId::new("w6RGm7dzXbc7nSKgEzCnW").unwrap();
+    // One signal is below the threshold of two.
+    let s = fold(&log[..12]);
+    assert!(s.open_retros().next().is_none());
+    // The give-up reaches it.
+    let s = fold(&log[..13]);
+    let r = &s.items[&retro];
+    assert_eq!(s.stage(&retro), Some(Stage::Ready));
+    let note = r.retro.as_ref().unwrap();
+    assert_eq!(
+        note.signals
+            .iter()
+            .map(|x| (x.kind, x.at))
+            .collect::<Vec<_>>(),
+        [
+            (SignalKind::FailedAttempt, 8),
+            (SignalKind::FailedAttempt, 12)
+        ]
+    );
+    assert_eq!(r.context.values().copied().collect::<Vec<_>>(), [8, 12]);
+    // Done with a proposal waits for the person.
+    let s = fold(&log[..17]);
+    assert_eq!(s.stage(&retro), Some(Stage::InReview));
+    assert_eq!(s.rules_for(&ItemId::new("r1").unwrap()).unwrap().version, 3);
+    let s = fold(&log);
+    let why: Vec<_> = s.rejections.iter().map(|r| (r.offset, r.why)).collect();
+    assert_eq!(
+        why,
+        [
+            (1, Reject::Format),
+            (14, Reject::NotHolder),
+            (17, Reject::ActorNotAllowed)
+        ]
+    );
+    let p = s.items[&retro]
+        .retro
+        .as_ref()
+        .and_then(|n| n.proposal.as_ref())
+        .unwrap();
+    assert!(matches!(p.change, RetroChange::Rules { .. }));
+    assert_eq!(p.base, Some(3));
+    assert!(p.decided.as_ref().unwrap().accepted);
+    assert!(s.items[&retro].closed.is_some());
+    let rules = s.rules_for(&ItemId::new("r3").unwrap()).unwrap();
+    assert_eq!(rules.version, 18);
+    assert!(rules.text.unwrap().contains("clippy"));
+    assert!(s.open_retros().next().is_none());
+}

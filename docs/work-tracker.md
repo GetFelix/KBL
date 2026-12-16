@@ -55,6 +55,7 @@ operations as MCP tools in `kbl-mcp` for agents:
 | `work_triage` | Answers the triage item the agent holds with a proposal for the item under triage: `tier` and `why`, a `size` (the tool's rubric: S one file, M a few files in one crate, L several crates, a format, concurrency, durability or a security boundary, XL needs design or a split; the sizes a team accepts are its vocabulary's, S, M and L by default), an optional `duplicate_of`, `depends_on`, `related` and `split`, or `unclear`. Work the item needs from another repo is posted first, with `work_post`. See [Kinds of work](#kinds-of-work) |
 | `work_finding`, `work_verdict` | Record a finding of the review the agent holds, and end a final review with a recommendation. See [Review as work](#review-as-work) |
 | `work_scenarios`, `work_scenario_result` | For the holder of a verify review: read the root's holdout scenarios with their text, and record `passed`, `failed` or `unknown` for one on the verify item's head. See [Holdout scenarios](#holdout-scenarios) |
+| `work_retro_propose` | For the holder of a `retro` item: propose one change, `rules` text, a new `check` with an optional CI check, or a `procedure` edit, with `why` and the offsets of the signals it rests on. A person accepts or rejects it. See [Retro](#retro) |
 | `supervise_start`, `supervise_stop`, `supervise_status` | Run a pool of worker agents from launch profiles, top it up on a timer, and show it. Only with `KBL_SUPERVISE_CONFIG`; see [supervise](design/supervise.md) |
 
 Every `kbl-mcp` work tool, claiming included, calls the tracker over REST
@@ -459,6 +460,7 @@ does not parse, an unknown kind of work or text over the inline limit is a
 | `POST /v1/work/rules/read` `{item}` | Reads the rules in effect for the held item |
 | `POST /v1/work/scenarios/read` `{item}` | Agent only, for the holder of a verify review who never worked on its root. Answers `{item, root, pr, head, version, scenarios}`, each scenario with its name, text and any result. `409` with `why: not_verify` for any other item, `scenarios_changed` once a person has set new ones, `403` for an author of the tree. See [Holdout scenarios](#holdout-scenarios) |
 | `POST /v1/work/scenarios/result` `{item, head, scenario, result, note?, url?}` | Agent only, for the holder of a verify review. Writes `scenario_result`: `passed`, `failed` or `unknown` for one scenario on the item's head. `409` with `stale_head`, `bad_scenario` or `duplicate` writes nothing. Format 37 |
+| `POST /v1/work/retro/propose` `{item, change, why, signals}` | Agent only, for the holder of a `retro` item. Writes `retro_proposed`: `change` is `{kind: "rules", text}`, `{kind: "check", command, ci?}` or `{kind: "procedure", procedure, text}`, `signals` the offsets of the item's signals it rests on. `409` with `why: not_retro` for any other item, `duplicate` for a second proposal or a check the repo already runs, `bad_retro` for a signal the item does not list. Format 40. See [Retro](#retro) |
 | `POST /v1/work/rulings` `{item, ack?}` | Agent only. Reads the ruling set of the feature the held item is under, as `{item, feature, built_on}`. With `ack` it writes `rulings_seen` for the version it read and answers `seen: {version, offset}`. `409` with `why: not_under_a_feature` for an item under no feature |
 | `POST /v1/work/rulings/propose` `{item, title, text}` | Agent only. Writes `ruling_proposed` on the feature the held item is under, as the token's agent, and answers `{proposal, feature, offset}`. `409` with `why: not_under_a_feature`, `feature_closed` or `limit_reached` (3 open from this agent, 30 open from agents, 20 ever from this agent, or 500 proposals on the feature). A person's token is refused |
 | `POST /v1/work/rulings/finding` `{item, text}` | Agent only. Writes a `finding` thread entry, never a reply, and answers `{n, feature, offset}`. At most 5 an attempt and 100 on a feature (`limit_reached`) |
@@ -550,6 +552,9 @@ record if the fold accepts it:
 | `POST /v1/work/rules` `{source, repo, root?, text?, checks?, ci?}` (`text` is a string, `ci` maps a check to its CI check) | `rules_set`, the [standing rules](#standing-rules) for a repo or one root |
 | `POST /v1/work/scenarios` `{item, scenarios}` (person token) | `scenarios_set`: the [holdout scenarios](#holdout-scenarios) of a root or a feature, each `{name, text}`. An empty list removes them. On a feature only its deciders may set them. Format 37 |
 | `POST /v1/work/lanes` `{source, repo, rules, default?}` (person token) | `lanes_set`: the [risk lanes](#risk-lanes) of a repo, each rule `{paths?, labels?, lane}`, and the lane of an unmatched path. An empty list removes them. Shadow only. Format 38 |
+| `POST /v1/work/retro` `{source, repo, threshold?, off?}` (person token) | `retro_set`: the signals a repo collects before a [retro](#retro) opens, 1 to 50, the default 5 when left out, or `off: true` to open none. Format 40 |
+| `POST /v1/work/retro/accept` `{item}` (person token) | `retro_accepted`: accepts the proposal of a finished retro. A rules or check proposal becomes the repo's rules at this record; a procedure edit is recorded. `409` with `not_ready` while an agent holds it, `stale_proposal` when the repo's rules text moved since the proposal. Format 40 |
+| `POST /v1/work/retro/reject` `{item, reason?}` (person token) | `retro_rejected`: turns a retro's proposal down and closes the retro. Format 40 |
 | `POST /v1/work/flag` `{item}` | `flagged` with `flagged: true`: the item moves to Needs you and is not handed out. See [Flagging an item for a person](#flagging-an-item-for-a-person) |
 | `POST /v1/work/unflag` `{item}` | `flagged` with `flagged: false`: the item leaves Needs you, unless it waits there for another reason |
 | `POST /v1/work/retry` `{item}` | `retried`: an item that used its tries gets a fresh set. See [Card actions on My queue](#card-actions-on-my-queue) |
@@ -2442,6 +2447,66 @@ exactly as without lanes.
 | `lanes_set` | A person | A repo's rules and default lane. Format 38 |
 | `pr_changes` | The tracker, for ingest | One request's head, its paths and labels, and `truncated`. Format 38 |
 
+### Retro
+
+From format 40 the fold watches each repo's failures and, once enough of
+them pile up, opens a `retro` item whose agent looks for the shared cause and
+proposes one change to the repo's rules or procedures. A person decides; no
+agent changes rules.
+
+- **Signals.** Each of these, on an item whose root targets the repo, counts
+  once: an attempt an agent released as `failed` or gave up, an attempt a
+  person closed or sent back with changes requested; a `rework` item; a
+  summary a person marked not accurate; a review finding that asks for a fix
+  or defers work, counted on the reviewed root; check evidence where a CI
+  check that the repo's [standing rules](#standing-rules) map from a command
+  failed; and an operation the tracker refused and logged. Findings count by
+  kind: only the largest group of findings of one severity adds to the
+  count, so a review of many small notes does not open a retro alone.
+  Failures of a retro item, or of a verify review, are never signals.
+- **The threshold.** A repo opens a retro when its count reaches 5, or the
+  threshold a person set with `POST /v1/work/retro {source, repo, threshold?,
+  off?}` (`retro_set`, 1 to 50; `bad_retro` otherwise). `off: true` drops the
+  repo's signals and opens nothing until it is turned on again. A lower
+  threshold the count already meets opens the retro at once. Settings match
+  the repo exactly, like rules.
+- **One at a time.** A repo has at most one open retro, and the team at most
+  20. While a repo's retro is open its new signals are not counted; once it
+  closes, the count starts again from the record after the close, so the next
+  retro sees only later failures. A repo keeps its last 100 signals, and at
+  most 500 repos keep settings or signals.
+- **The item.** The retro is an accepted root at the lowest tier with its own
+  budget, ready at once. Its claim reply carries `retro`: the repo, the
+  signals (kind, item, attempt, offset), the count and the threshold. Its
+  context has one entry per signal, `signal_001` and on, each pointing at the
+  signal's record, so `work_context` reads back what was said: a release or
+  give-up reason, a finding's title and scenario, the failed checks, a
+  refusal's reason. Nothing else is widened: the retro's holder reads no
+  other root's context, no holdout scenario, and no item it does not hold.
+- **The proposal.** The holder calls `work_retro_propose` once, with one
+  change, `why` (at most 2 KiB) and the offsets of the signals it rests on,
+  each one the item lists: `{kind: "rules", text}` replaces the repo's rules
+  text (at most 8 KiB), `{kind: "check", command, ci?}` adds a rules check
+  and, with `ci`, the CI check that runs it, and `{kind: "procedure",
+  procedure, text}` names a `kbl-` procedure and the edit to it. A retro
+  whose signals share no cause finishes with no proposal and closes.
+- **A person decides.** A retro finished with a proposal waits in review.
+  `POST /v1/work/retro/accept {item}` (`retro_accepted`) makes a rules or
+  check change the repo's rules at that record, keeping the other parts, so
+  every claim after it carries the new version; a rules text proposal whose
+  repo text moved since it was made is refused as `stale_proposal`. An
+  accepted procedure edit is recorded, and the person makes the change in the
+  repo. `POST /v1/work/retro/reject {item, reason?}` (`retro_rejected`)
+  turns it down. Either closes the retro. Only a person decides, and not while
+  an agent holds the item (`not_ready`).
+
+| Record | Written by | Holds |
+| --- | --- | --- |
+| `retro_set` | A person | A repo's threshold, or `off`. Format 40 |
+| `retro_proposed` | The retro's holder | The change, why and the signals it rests on. Format 40 |
+| `retro_accepted` | A person | The retro whose proposal becomes the repo's rules, or is recorded. Format 40 |
+| `retro_rejected` | A person | The retro and an optional reason. Format 40 |
+
 ### Kinds of work
 
 | Kind | Claimed by | The answer comes back as |
@@ -2456,6 +2521,7 @@ exactly as without lanes.
 | `review` | An agent that names the reviewer tier, and did not work on the request | Findings, and for a final review a verdict. A verify review gives one result per holdout scenario. Only the tracker creates it. See [Review as work](#review-as-work) and [Holdout scenarios](#holdout-scenarios) |
 | `fix_check` | A coding agent | A push to the root's pull request that makes the failed check pass. Only the tracker creates it, from a failed check. See [Failed checks become fix work](#failed-checks-become-fix-work) |
 | `fix_main` | A coding agent | A pull request that makes the repo's default branch green. Only the tracker creates it, from a red `main_status`. See [A red default branch becomes fix work](#a-red-default-branch-becomes-fix-work) |
+| `retro` | Any agent | One proposal, a rules text, a check or a procedure edit, that a person accepts or rejects, or none when the signals share no cause. Only the fold creates it, when a repo's failure signals reach its threshold (format 40). See [Retro](#retro) |
 | `update_branch` | A coding agent | A push to the root's pull request that merges the default branch in and resolves the conflicts. Only the tracker creates it, from a `pr_status` that shows the request conflicting. See [A stalled pull request becomes update work](#a-stalled-pull-request-becomes-update-work) |
 | `spec_update` | A coding agent | A pull request that writes a committed ruling into the feature's spec. Only the fold creates it, under the feature, when a ruling is committed with a spec linked (format 30). See [Feature spaces](design/feature-spaces.md#updating-the-spec-after-a-decision) |
 | `rework` | A coding agent | Redo an item a ruling or a person made stale, so it matches the current rulings. Only the fold creates it, beside the stale item. See [Stale work](#stale-work) |

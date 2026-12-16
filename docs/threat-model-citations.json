@@ -198,7 +198,7 @@
   "(Actor::Agent, Some(p)) if work.is_live_child() => {",
   "if self.path_mut(p, attempt)?.posts >= MAX_POSTS {",
   "let refused = if depth > b.max_depth {",
-  "WorkKind::Feature | WorkKind::SpecUpdate | WorkKind::Rework | WorkKind::Analysis",
+  "| WorkKind::Retro",
   "if self.format() >= FORMAT_V30 && id.as_str().starts_with(feature::DERIVED_ID_PREFIX) {"
  ],
  "core/src/work_fold.rs#reprice": [
@@ -521,6 +521,36 @@
  "core/src/work_fold/lanes.rs#State::pr_changes": [
   "if rec.actor != Actor::Tracker {",
   "if paths.len() > MAX_CHANGED_PATHS || labels.len() > MAX_LABELS {"
+ ],
+ "core/src/work_fold/retro.rs#State::accepted_rules": [
+  "if own.map(|r| r.version) != p.base {",
+  "return Err(Reject::StaleProposal);"
+ ],
+ "core/src/work_fold/retro.rs#State::maybe_open_retro": [
+  "if scope.off || scope.open.is_some() || count < threshold {",
+  "if open >= MAX_OPEN_RETROS {",
+  "r.tier = Some(TIERS - 1);"
+ ],
+ "core/src/work_fold/retro.rs#State::retro_decided": [
+  "if rec.actor != Actor::Person {",
+  "if it.hold.is_some() {",
+  "return Err(Reject::ProposalClosed);"
+ ],
+ "core/src/work_fold/retro.rs#State::retro_proposed": [
+  "self.agent_holder(item, attempt, rec)?;",
+  "if !cited.insert(*s) || !note.signals.iter().any(|x| x.at == *s) {",
+  "if checks.contains(command) {"
+ ],
+ "core/src/work_fold/retro.rs#State::retro_set": [
+  "if rec.actor != Actor::Person {",
+  "if threshold.is_some_and(|t| t == 0 || t > MAX_RETRO_THRESHOLD) {"
+ ],
+ "core/src/work_fold/retro.rs#State::retro_signal": [
+  "if it.work == WorkKind::Retro || root_kind == Some(WorkKind::Retro) || it.verify.is_some() {"
+ ],
+ "core/src/work_fold/retro.rs#State::track_retro": [
+  "if self.format() < FORMAT_V40 {",
+  "} if agent && why.is_none_or(|w| w == ReleaseWhy::Failed) => Some(("
  ],
  "core/src/work_fold/trust.rs#summary_trust": [
   "for p in it.paths.iter().filter(|p| p.done) {"
@@ -1089,6 +1119,16 @@
  "tracker/src/http.rs#records": [
   "if feature_record(&body.record) && !org_admin {"
  ],
+ "tracker/src/http.rs#retro_accept": [
+  "as_person(&call, rk, WorkRecord::RetroAccepted { item: b.item }).await"
+ ],
+ "tracker/src/http.rs#retro_reject": [
+  "kbl_core::redact::redact_record(&mut record);",
+  "as_person(&call, rk, record).await"
+ ],
+ "tracker/src/http.rs#retro_set": [
+  "as_person(&call, rk, record).await"
+ ],
  "tracker/src/http.rs#supervisor_of": [
   "Ok(a) if a.supervisor().is_none() => Ok(a),"
  ],
@@ -1585,6 +1625,11 @@
  "tracker/src/tracker/request_keys.rs#take": [
   "if !set.lock().expect(\"running lock\").insert(id.clone()) {"
  ],
+ "tracker/src/tracker/retro.rs#Tracker::retro_propose": [
+  "bounded(\"why\", &why, MAX_RETRO_WHY)?;",
+  "if core.state.items.get(item).map(|i| i.work) != Some(WorkKind::Retro) {",
+  "redact_record(&mut record);"
+ ],
  "tracker/src/tracker/saves.rs#Tracker::doc_save_begin": [
   "self.expire(&mut core, ask.feature, request).await?;",
   "self.append(&mut core, Actor::Person, ask.person.clone(), record)"
@@ -1627,6 +1672,9 @@
  ],
  "tracker/src/tracker/snapshots.rs#write": [
   ".and_then(|tmp| commit(&tmp, &self.dir.join(&name), &self.dir));"
+ ],
+ "tracker/src/tracker/texts.rs#signal_text": [
+  "pub(super) fn signal_text(record: &WorkRecord) -> Option<Content> {"
  ],
  "tracker/src/tracker/tools.rs#check_options": [
   "if options.len() > MAX_ASK_OPTIONS {"
