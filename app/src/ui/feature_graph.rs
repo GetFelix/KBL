@@ -38,7 +38,11 @@ pub(super) fn FeatureTabs(id: String, items: usize) -> Element {
                 tab: FeatureTab::Graph,
                 ..v.clone()
             },
-            _ => GraphView::default(),
+            FeatureTab::Artifacts => GraphView {
+                tab: FeatureTab::Artifacts,
+                ..GraphView::default()
+            },
+            FeatureTab::Overview => GraphView::default(),
         };
         let search = crate::logic::feature_graph::encode_graph(
             &encode_feature(&net::current_search(), Some(&id)),
@@ -68,6 +72,7 @@ pub(super) fn FeatureTabs(id: String, items: usize) -> Element {
         nav { class: "feature-tabs", aria_label: "Feature sections",
             {tab(FeatureTab::Overview, "Overview".into())}
             {tab(FeatureTab::Graph, graph_tab_label(items))}
+            {tab(FeatureTab::Artifacts, "Artifacts".into())}
         }
     }
 }

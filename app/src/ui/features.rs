@@ -248,7 +248,9 @@ fn FeatureView(id: String) -> Element {
         _ => None,
     };
     let name = page.name();
-    let graph_tab = store.graph.read().tab == crate::logic::feature_graph::FeatureTab::Graph;
+    let tab = store.graph.read().tab;
+    let graph_tab = tab == crate::logic::feature_graph::FeatureTab::Graph;
+    let docs_tab = tab == crate::logic::feature_graph::FeatureTab::Artifacts;
     rsx! {
         Top { title: "Features".to_string(), sub: "One feature: what holds its light, its decisions, proposals and thread.".to_string() }
         div { class: "feature-page",
@@ -307,6 +309,8 @@ fn FeatureView(id: String) -> Element {
             super::feature_graph::FeatureTabs { id: page.id.clone(), items: page.items.len() }
             if graph_tab {
                 super::feature_graph::GraphTab { id: page.id.clone() }
+            } else if docs_tab {
+                super::feature_docs::ArtifactsTab { id: page.id.clone() }
             } else {
             div { class: "feature-cols",
                 div { class: "feature-main",

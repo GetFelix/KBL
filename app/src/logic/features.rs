@@ -300,6 +300,17 @@ pub struct FeaturePage {
     pub analysis: Option<String>,
     /// The spec commit ingest last read and the decisions its markers name.
     pub spec_read: Option<SpecRead>,
+    /// The link queue as the page's own fold holds it, so the Artifacts tab reads the tracker
+    /// again when an agent proposes or someone decides.
+    #[serde(deserialize_with = "link_rows")]
+    pub links: Vec<crate::logic::feature_docs::LinkRow>,
+}
+
+fn link_rows<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<crate::logic::feature_docs::LinkRow>, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(crate::logic::feature_docs::parse_links(Some(&v)))
 }
 
 /// What ingest read of the spec file: the commit, and the decisions its `kbl:` markers name.
@@ -790,13 +801,13 @@ pub struct Control {
 }
 
 impl Control {
-    fn on() -> Self {
+    pub(crate) fn on() -> Self {
         Control {
             enabled: true,
             reason: String::new(),
         }
     }
-    fn no(reason: &str) -> Self {
+    pub(crate) fn no(reason: &str) -> Self {
         Control {
             enabled: false,
             reason: reason.into(),

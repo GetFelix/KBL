@@ -335,11 +335,23 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   finish first; plus, minus and zero zoom. Past 80 boxes each run of finished work folds into one box, and
   Enter on it shows the run. Decision: a box cuts an id past 14 characters, because a split's generated ids run
   past the box and hid the status; the tooltip and the screen-reader label still name it whole. Decision: the
-  Artifacts tab comes with the docs work in part 10, because a tab with nothing behind it is a dead end; an
-  address with `tab=artifacts` shows the overview until then. A new tab or form makes a history entry, and a
+  Artifacts tab comes with the docs work in part 10, because a tab with nothing behind it is a dead end. A new tab or form makes a history entry, and a
   filter or a selection replaces the current one, as on the web page. Opening another feature starts on its
   overview. `app/fixtures/home-tail.jsonl` holds the records written by hand for the later pages, so
   `make-home.mjs` writes the whole fixture again.
+- **Artifacts tab (10a)** is the third tab on a feature's page (`tab=artifacts`). It reads the tracker's
+  `features/docs/get` when it opens and again after each write it sends, and again when the page's own fold
+  shows a new proposal or a decided one, keeping the last answer up while the new one comes. It lists the linked
+  files by kind with what ingest read of each, the proposed links with Accept and Reject (Reject asks for its
+  reason in place, Escape cancels), how the artifacts relate, which items change or read which artifact, and the
+  dependencies, with the four forms that link a file, relate two files, link an item to a file and add a
+  dependency by hand. Every button stays on the page when it cannot act and says who can. Decision: the built-in
+  log answers the tab from `app/fixtures/docs.json`, a page written by hand, because ingest reads never reach the
+  log, so the fixture has no other way to show reads, failures and saves; the feature's owner may do everything
+  there and anyone else may only look. Decision: the tab label carries no count, because the count is only known
+  after the tracker answers and a label that changes on its own reads as a new tab. The flowcharts and the code
+  section come in 10b and the editor in 10c, so a doc row has Unlink but no Open yet. The palette's "Show
+  proposed links" opens the tab and puts the keyboard on the queue once it is drawn.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts

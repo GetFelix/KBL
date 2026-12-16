@@ -132,6 +132,8 @@ pub struct Store {
     pub feature: Signal<Option<String>>,
     /// What the tracker says the signed-in person may do on that page.
     pub viewer_read: Signal<ViewerRead>,
+    /// The tracker's read of that feature's artifacts, for the Artifacts tab.
+    pub docs_read: Signal<DocsRead>,
     /// The features the tracker says the signed-in person may decide, for Home's lights.
     pub mine: Signal<MineRead>,
     /// The feature dialog over the page, if any.
@@ -187,6 +189,17 @@ pub enum ViewerRead {
     Checking(String),
     Read(String, crate::logic::features::TrackerPage),
     Failed(String, String),
+}
+
+/// The Artifacts tab's read, under the key it was asked for (`person|feature`) and the page's
+/// own view of the link queue when it was asked, so a new proposal reads it again.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DocsRead {
+    pub key: String,
+    pub stamp: String,
+    pub checking: bool,
+    pub page: Option<crate::logic::feature_docs::DocsPage>,
+    pub problem: Option<String>,
 }
 
 impl ViewerRead {
@@ -313,6 +326,7 @@ impl Store {
             open: Signal::new(decode_item(&search)),
             feature: Signal::new(crate::logic::views::decode_feature(&search)),
             viewer_read: Signal::new(ViewerRead::None),
+            docs_read: Signal::new(DocsRead::default()),
             mine: Signal::new(MineRead::default()),
             feature_dialog: Signal::new(FeatureDialog::None),
             create_right: Signal::new(None),
@@ -2032,6 +2046,119 @@ pub fn feature_page(store: Store, id: &str) -> Option<crate::logic::features::Fe
 /// depend on in the log.
 pub fn viewer_key(person: &str, page: &crate::logic::features::FeaturePage) -> String {
     format!("{person}|{}", crate::logic::features::viewer_stamp(page))
+}
+
+/// Reads the feature's artifacts under `key`, unless it was read, or is being read, under the
+/// same key and link-queue stamp. A new stamp under the same key reads again with the last
+/// answer kept up until the new one lands.
+pub fn read_docs(store: Store, key: String, feature: String, stamp: String) {
+    let r = store.docs_read.peek().clone();
+    if r.key == key && r.stamp == stamp {
+        return;
+    }
+    let fresh = r.key != key;
+    ask_docs(store, key, feature, stamp, fresh);
+}
+
+/// Reads the artifacts again after a write landed, keeping what shows until the answer.
+pub fn reread_docs(store: Store) {
+    let r = store.docs_read.peek().clone();
+    let Some(feature) = r.key.split_once('|').map(|(_, f)| f.to_string()) else {
+        return;
+    };
+    ask_docs(store, r.key, feature, r.stamp, false);
+}
+
+fn ask_docs(mut store: Store, key: String, feature: String, stamp: String, fresh: bool) {
+    let Some(t) = store.tracker.peek().clone() else {
+        return;
+    };
+    let kept = store.docs_read.peek().clone();
+    store.docs_read.set(DocsRead {
+        key: key.clone(),
+        stamp: stamp.clone(),
+        checking: true,
+        page: if kept.key == key && !fresh {
+            kept.page
+        } else {
+            None
+        },
+        problem: None,
+    });
+    dioxus::dioxus_core::spawn_forever(async move {
+        let answer = docs_answer(store, &t, &feature).await;
+        let now = store.docs_read.peek().clone();
+        if now.key != key || now.stamp != stamp {
+            return;
+        }
+        store.docs_read.set(match answer {
+            Ok(page) => DocsRead {
+                key,
+                stamp,
+                checking: false,
+                page: Some(page),
+                problem: None,
+            },
+            Err(why) => DocsRead {
+                key,
+                stamp,
+                checking: false,
+                page: None,
+                problem: Some(why),
+            },
+        });
+    });
+}
+
+async fn docs_answer(
+    store: Store,
+    t: &Tracker,
+    feature: &str,
+) -> Result<crate::logic::feature_docs::DocsPage, String> {
+    use crate::logic::feature_docs::{docs_get, parse_docs};
+    use crate::logic::features::{feature_outcome, refusal_text};
+    #[cfg(feature = "fixture")]
+    if t.is_fixture() {
+        return fixture_docs(store, feature);
+    }
+    let r = docs_get(feature);
+    let (o, b) = t
+        .post_with(
+            &r.path,
+            r.body,
+            "No answer from the tracker.",
+            feature_outcome,
+        )
+        .await;
+    signed_out_by(store, t, &o);
+    match o {
+        Outcome::Ok { .. } => parse_docs(&b).ok_or_else(|| {
+            "The tracker answered with a page this build does not read. Reload the page.".into()
+        }),
+        o => Err(refusal_text(&o)),
+    }
+}
+
+/// The built-in log's artifacts: a page written by hand in fixtures/docs.json, since the log
+/// holds no ingest reads. The feature's owner may do everything; anyone else may only look.
+#[cfg(feature = "fixture")]
+fn fixture_docs(
+    store: Store,
+    feature: &str,
+) -> Result<crate::logic::feature_docs::DocsPage, String> {
+    const PAGES: &str = include_str!("../fixtures/docs.json");
+    let all: serde_json::Value = serde_json::from_str(PAGES).map_err(|e| e.to_string())?;
+    let person = signed_in(store).unwrap_or_default();
+    let owner = feature_page(store, feature).is_some_and(|f| f.owner == person);
+    let empty = serde_json::json!({
+        "feature": feature, "docs": [], "viewer": {}
+    });
+    let mut b = all.get(feature).cloned().unwrap_or(empty);
+    for k in ["link", "wire", "decide_links", "analysis"] {
+        b["viewer"][k] = serde_json::json!(owner);
+    }
+    crate::logic::feature_docs::parse_docs(&b)
+        .ok_or_else(|| "The fixture page does not read.".into())
 }
 
 /// Asks the tracker what `person` may do on the page, unless it was asked under `key` already.

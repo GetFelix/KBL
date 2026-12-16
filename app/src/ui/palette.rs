@@ -66,10 +66,11 @@ pub const HANDLED: &[&str] = &[
     "markAll",
     "clearMarks",
     "featureGraph",
+    "linkProposals",
 ];
 
 /// Commands only a feature's page offers.
-const FEATURE_PAGE: [&str; 1] = ["featureGraph"];
+const FEATURE_PAGE: [&str; 2] = ["featureGraph", "linkProposals"];
 
 /// True when a feature's page is open.
 fn on_feature_page(store: Store) -> bool {
@@ -189,6 +190,25 @@ pub fn run(mut store: Store, id: &str) {
                     }
                 },
             );
+        }
+        "linkProposals" if on_feature_page(store) => {
+            use crate::logic::feature_graph::{FeatureTab, GraphView};
+            if store.graph.peek().tab != FeatureTab::Artifacts {
+                app::set_graph(
+                    store,
+                    GraphView {
+                        tab: FeatureTab::Artifacts,
+                        ..GraphView::default()
+                    },
+                );
+            }
+            // The queue shows once the tracker's read is in: the keyboard lands on it then.
+            spawn(async {
+                let _ = document::eval(
+                    "for (let i = 0; i < 50; i++) { const t = document.getElementById('docs-links-title'); if (t) { t.focus(); break; } await new Promise((r) => setTimeout(r, 100)); }",
+                )
+                .await;
+            });
         }
         "layout" if on_graph(store) => {
             use crate::logic::feature_graph::GraphMode;

@@ -1,0 +1,52 @@
+{
+  "f-views": {
+    "feature": "f-views",
+    "closed": false,
+    "docs": [
+      {"a": 1, "kind": "spec", "repo": "GetFelix/KBL", "path": "docs/design/saved-views.md", "title": "Saved views", "by": "gabriel",
+       "read": {"commit": "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3", "digest": "d1", "bytes": 8120, "found": {"ops": 0, "defs": 0, "refs": 2, "sections": 7, "covers": [1, 2], "nodes": 0}},
+       "error": null, "failing": false,
+       "save": {"request": 12, "by": "gabriel", "mode": "new_pr", "base": "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3", "state": "saved", "pr": "https://github.com/GetFelix/KBL/pull/2201", "head": "9a8b7c6d5e4f30211203948576a5b4c3d2e1f0a9"},
+       "pr": {"request": 12, "by": "gabriel", "pr": "https://github.com/GetFelix/KBL/pull/2201", "head": "9a8b7c6d5e4f30211203948576a5b4c3d2e1f0a9"}},
+      {"a": 2, "kind": "api", "repo": "GetFelix/KBL", "path": "api/views.yaml", "title": "Views API", "by": "gabriel",
+       "read": {"commit": "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3", "digest": "d2", "bytes": 3404, "found": {"ops": 4, "defs": 0, "refs": 1, "sections": 0, "covers": [], "nodes": 0}},
+       "error": null, "failing": false},
+      {"a": 3, "kind": "model", "repo": "GetFelix/KBL", "path": "models/view.schema.json", "title": "Saved view", "by": "gabriel",
+       "read": {"commit": "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3", "digest": "d3", "bytes": 1210, "found": {"ops": 0, "defs": 3, "refs": 0, "sections": 0, "covers": [], "nodes": 0}},
+       "error": {"code": "bad_syntax", "at": 1765899990000}, "failing": true},
+      {"a": 4, "kind": "flow", "repo": "GetFelix/KBL", "path": "docs/flows/share-view.mmd", "title": "Sharing a view", "by": "maintainer",
+       "read": null, "error": null, "failing": false}
+    ],
+    "rels": [{"l": 1, "from": 1, "to": 2, "rel": "references", "by": "gabriel"}],
+    "derived_rels": [{"from": 2, "to": 3, "rel": "returns"}, {"from": 2, "to": 3, "rel": "accepts"}],
+    "unlinked_refs": [{"doc": 1, "path": "docs/design/marks.md"}],
+    "item_links": [
+      {"item": "fv-1", "title": "Store saved views on the log", "a": 3, "role": "changes", "section": "View", "by": "gabriel"},
+      {"item": "fv-3", "title": "List saved views in the sidebar", "a": 2, "role": "reads", "section": null, "by": "gabriel"},
+      {"item": "fv-4", "title": "Share a link to a saved view", "a": 2, "role": "changes", "section": "GET /views/{id}", "by": "gabriel"},
+      {"item": "fv-2", "title": "Test that a saved view survives a reload", "a": 2, "role": "changes", "section": "GET /views/{id}", "by": "maintainer"}
+    ],
+    "items": [
+      {"id": "fv-1", "title": "Store saved views on the log"},
+      {"id": "fv-2", "title": "Test that a saved view survives a reload"},
+      {"id": "fv-3", "title": "List saved views in the sidebar"},
+      {"id": "fv-4", "title": "Share a link to a saved view"},
+      {"id": "fv-5", "title": "Move views saved in the browser onto the log"},
+      {"id": "fv-6", "title": "Document saved views"}
+    ],
+    "edges": [
+      {"kind": "hard", "item": "fv-4", "on": "fv-3", "by": "gabriel", "why": "the link opens the sidebar entry"},
+      {"kind": "derived", "item": "fv-3", "on": "fv-1", "reason": "fv-3 reads models/view.schema.json, which fv-1 changes"}
+    ],
+    "not_applied": [{"item": "fv-1", "on": "fv-4", "cycle": true, "reason": "cycle"}],
+    "dismissed": [{"item": "fv-6", "on": "fv-5"}],
+    "overlaps": [{"doc": 2, "a": "fv-2", "b": "fv-4"}],
+    "proposals": [
+      {"q": 1, "link": {"what": "item_doc", "item": "fv-6", "a": 1, "role": "changes", "section": "Sharing"}, "reason": "The docs task rewrites the Sharing section of the spec.", "docs": [1], "by": "analyst", "item": "fv-7", "attempt": 1, "state": {"state": "open"}},
+      {"q": 2, "link": {"what": "edge", "item": "fv-1", "on": "fv-4"}, "reason": "Storing views needs the share link's format.", "docs": [2], "by": "analyst", "item": "fv-7", "attempt": 1, "state": {"state": "open"}, "refused": "cycle"},
+      {"q": 3, "link": {"what": "doc_rel", "from": 4, "to": 2, "rel": "uses"}, "reason": "The flow calls GET /views/{id}.", "docs": [4, 2], "by": "analyst", "item": "fv-7", "attempt": 1, "state": {"state": "accepted", "by": "gabriel", "at": 1765899995000}}
+    ],
+    "analysis": null,
+    "viewer": {"role": "admin", "link": true, "wire": true, "save": true, "save_off": null, "decide_links": true, "analysis": true}
+  }
+}

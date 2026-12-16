@@ -885,3 +885,38 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
   .graph-canvas .edge { stroke: CanvasText; }
   .graph-canvas .arrowhead { fill: CanvasText; }
 }
+
+/* 10a: the Artifacts tab. A failing read is said in words and marked by colour and a bar; the
+   proposed links and the forms sit in their own panels so the list stays readable. */
+.docs > h3 { margin: 0 0 var(--space-1); }
+.docs-summary { margin: var(--space-2) 0 var(--space-3); }
+.docs-groups { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); }
+.doc-group-title, .docs-sec h4, .docs-form h4 { margin: 0 0 var(--space-2); font-size: var(--text-sm); font-weight: var(--weight-bold); }
+.doc-rows { gap: var(--space-2); }
+.doc-row { padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); }
+.doc-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); }
+.doc-head code { overflow-wrap: anywhere; }
+.doc-state, .doc-save { margin: var(--space-1) 0 0; font-size: var(--text-xs); }
+.doc-failing { color: var(--danger); border-left: 2px solid var(--danger); padding-left: var(--space-2); }
+.doc-actions { margin-top: var(--space-2); }
+.docs-sec { margin-top: var(--space-5); padding-top: var(--space-3); border-top: 1px solid var(--line); }
+.docs-sub { margin: var(--space-3) 0 var(--space-1); font-size: var(--text-xs); color: var(--muted); font-weight: var(--weight-medium); }
+.mini { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); }
+.mini .control-reason { margin: 0; font-size: var(--text-xs); }
+.link-rows { gap: var(--space-3); }
+.link-row { padding: var(--space-2) var(--space-3); border-left: 2px solid var(--accent); background: var(--accent-soft); border-radius: 0 var(--radius-md) var(--radius-md) 0; }
+.link-row[data-state=accepted], .link-row[data-state=rejected], .link-row[data-state=confirmed] { border-left-color: var(--line-strong); background: none; }
+.link-q { font-variant-numeric: tabular-nums; }
+.link-reason { margin: var(--space-1) 0 0; }
+.link-actions { margin-top: var(--space-2); }
+.link-reject { margin-top: var(--space-2); display: grid; gap: var(--space-2); max-width: 40rem; }
+.rel-row, .item-link-row, .edge-row { line-height: 1.6; }
+.docs-overlaps li { color: var(--warn); }
+.docs-forms { margin-top: var(--space-5); display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr)); }
+.docs-form { display: grid; gap: var(--space-2); align-content: start; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--inset); }
+.docs-form .field-select, .docs-form input[type=text] { width: 100%; }
+@media (forced-colors: active) {
+  .doc-failing, .link-row { border-left-color: CanvasText; }
+}
+.docs-links .btns + .link-rows, .docs-links .note + .link-rows { margin-top: var(--space-3); }
+.docs-form .field-error:empty { display: none; }
