@@ -2645,6 +2645,7 @@ fn felix_rules(root: Option<&str>, text: Option<&str>, checks: Option<&[&str]>) 
         text: text.map(str::to_owned),
         checks: checks.map(|c| c.iter().map(|s| s.to_string()).collect()),
         vocabulary: None,
+        ci: None,
     }
 }
 
@@ -2752,6 +2753,7 @@ mod fit_hold;
 mod fix_check;
 mod fix_main;
 mod fresh_log;
+mod holdouts;
 mod metrics;
 mod needs;
 mod pause;
@@ -2848,6 +2850,7 @@ async fn no_route_writes_an_oversized_string() {
             text: None,
             checks: None,
             vocabulary: None,
+            ci: None,
         },
     ] {
         let err = t.person_record(key("gab"), r).await.unwrap_err();

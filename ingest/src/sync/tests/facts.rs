@@ -33,6 +33,7 @@ fn vocabulary(rig: &Rig) {
             sizes: vec![],
             needs: vec![],
         }),
+        ci: None,
     });
 }
 
@@ -50,6 +51,7 @@ fn needs_vocabulary(rig: &Rig) {
             needs: vec!["azure".into(), "gpu".into()],
             ..Default::default()
         }),
+        ci: None,
     });
 }
 
@@ -318,6 +320,7 @@ async fn a_rule_maps_at_most_the_most_needs_an_item_carries() {
             needs: (0..12).map(|i| format!("need{i}")).collect(),
             ..Default::default()
         }),
+        ci: None,
     });
     let mut rule = admit_rule();
     let map: serde_json::Map<String, Value> = (0..12)

@@ -253,6 +253,9 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/decide", post(decide::<B>))
         .route("/v1/work/finding", post(finding::<B>))
         .route("/v1/work/verdict", post(review_verdict::<B>))
+        .route("/v1/work/scenarios", post(scenarios::<B>))
+        .route("/v1/work/scenarios/read", post(scenarios_read::<B>))
+        .route("/v1/work/scenarios/result", post(scenario_result::<B>))
         .route("/v1/work/triage", post(triage::<B>))
         .route("/v1/work/step", post(step::<B>))
         .route("/v1/work/edit", post(edit::<B>))
@@ -1032,6 +1035,32 @@ struct VerdictBody {
     item: ItemId,
     verdict: MergeVerdict,
     why: String,
+    /// The head commit the review read. Left out, the one CI last settled on.
+    #[serde(default)]
+    head: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScenariosBody {
+    /// A root, or a feature.
+    item: ItemId,
+    /// Each with a short `name` and its `text`. Empty clears them.
+    scenarios: Vec<kbl_core::work::Holdout>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScenarioResultBody {
+    item: ItemId,
+    /// The head commit the scenario ran on: the verify item's own.
+    head: String,
+    scenario: String,
+    result: kbl_core::work::ScenarioResult,
+    #[serde(default)]
+    note: String,
+    #[serde(default)]
+    url: String,
 }
 
 #[derive(Deserialize)]
@@ -1146,6 +1175,9 @@ struct RulesBody {
     /// The values triage may classify with, for this repo or root.
     #[serde(default)]
     vocabulary: Option<kbl_core::work::Vocabulary>,
+    /// The CI check that runs each of `checks`, by command. The fold checks the names.
+    #[serde(default)]
+    ci: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -1533,6 +1565,7 @@ fn feature_record(record: &WorkRecord) -> bool {
             | WorkRecord::AnalysisAccepted { .. }
             | WorkRecord::AnalysisRejected { .. }
             | WorkRecord::DocRead { .. }
+            | WorkRecord::ScenariosSet { .. }
             | WorkRecord::DocSaveRequested { .. }
             | WorkRecord::DocSaved { .. }
             | WorkRecord::DocSaveFailed { .. }
@@ -1677,7 +1710,8 @@ async fn review_verdict<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<VerdictBod
         Ok(a) => reply(
             call.keyed(
                 rk,
-                call.tracker().review_verdict(&a, &b.item, b.verdict, b.why),
+                call.tracker()
+                    .review_verdict(&a, &b.item, b.verdict, b.why, b.head),
             )
             .await,
         ),
@@ -2039,6 +2073,7 @@ async fn rules<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<RulesBody>) -> Resp
         text: b.text,
         checks: b.checks,
         vocabulary: b.vocabulary,
+        ci: b.ci,
     };
     as_person(&call, rk, record).await
 }
@@ -2081,6 +2116,56 @@ async fn rules_read<B: Broker>(call: Call<B>, Json(b): Json<ItemBody>) -> Respon
         Ok(a) => reply(call.tracker().rules_read(&a, &b.item).await),
         Err(d) => denied(d),
     }
+}
+
+/// A person sets the holdout scenarios of a root, or of a feature, where
+/// the feature routes' decider check applies.
+async fn scenarios<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<ScenariosBody>,
+) -> Response {
+    if let Err(d) = call.person() {
+        return denied(d);
+    }
+    if call.tracker().is_feature(&b.item).await {
+        return features::scenarios(&call, &headers, rk, b.item, b.scenarios).await;
+    }
+    let record = WorkRecord::ScenariosSet {
+        item: b.item,
+        scenarios: b.scenarios,
+    };
+    as_person(&call, rk, record).await
+}
+
+/// The verify holder reads the holdout scenarios its item runs.
+async fn scenarios_read<B: Broker>(call: Call<B>, Json(b): Json<ItemBody>) -> Response {
+    match call.agent() {
+        Ok(a) => reply(call.tracker().scenarios_read(&a, &b.item).await),
+        Err(d) => denied(d),
+    }
+}
+
+/// The verify holder records one scenario's result.
+async fn scenario_result<B: Broker>(
+    call: Call<B>,
+    Keyed(b, rk): Keyed<ScenarioResultBody>,
+) -> Response {
+    let a = match call.agent() {
+        Ok(a) => a,
+        Err(d) => return denied(d),
+    };
+    let r = crate::tracker::NewResult {
+        head: b.head,
+        scenario: b.scenario,
+        result: b.result,
+        note: b.note,
+        url: b.url,
+    };
+    reply(
+        call.keyed(rk, call.tracker().scenario_result(&a, &b.item, r))
+            .await,
+    )
 }
 
 #[derive(Deserialize)]

@@ -455,6 +455,58 @@ fn a_required_context_can_be_a_commit_status() {
 }
 
 #[test]
+fn evidence_is_each_counted_check_once_all_have_a_result() {
+    use kbl_core::work::CheckResult;
+    let r = req(&["unit", "lint", "docs"]);
+    // One still running: no evidence yet.
+    let running = runs(&[("unit", "success"), ("lint", "failure")]);
+    assert_eq!(
+        check_evidence(Some(&running), Some(&nostatus()), &[], Some(&r)),
+        None
+    );
+    // All settled: sorted by name, a skipped check is not run, never a pass,
+    // and a check outside the required list is left out.
+    let settled = runs(&[
+        ("unit", "success"),
+        ("lint", "failure"),
+        ("docs", "skipped"),
+        ("nightly", "failure"),
+    ]);
+    let got = check_evidence(Some(&settled), Some(&nostatus()), &[], Some(&r)).unwrap();
+    let seen: Vec<_> = got.iter().map(|c| (c.name.as_str(), c.result)).collect();
+    assert_eq!(
+        seen,
+        [
+            ("docs", CheckResult::NotRun),
+            ("lint", CheckResult::Failed),
+            ("unit", CheckResult::Passed),
+        ]
+    );
+    assert_eq!(got[2].url, "u/unit");
+    // Our own App's run says nothing about the code and is left out.
+    let mut own = runs(&[("unit", "success")]);
+    own["check_runs"][0]["app"] = json!({ "slug": "kbl" });
+    assert_eq!(
+        check_evidence(Some(&own), Some(&nostatus()), &["kbl[bot]".into()], None),
+        None
+    );
+    // A listing longer than what was read cannot be the whole evidence.
+    let mut cut = runs(&[("unit", "success")]);
+    cut["total_count"] = json!(2);
+    assert_eq!(
+        check_evidence(Some(&cut), Some(&nostatus()), &[], None),
+        None
+    );
+    // A commit status counts like a check run.
+    let st = json!({ "statuses": [{ "context": "ci/legacy", "state": "success", "target_url": "u/legacy" }] });
+    let got = check_evidence(Some(&runs(&[])), Some(&st), &[], None).unwrap();
+    assert_eq!(
+        (got[0].name.as_str(), got[0].result),
+        ("ci/legacy", CheckResult::Passed)
+    );
+}
+
+#[test]
 fn github_times_parse_to_epoch_milliseconds() {
     assert_eq!(parse_utc_ms("1970-01-01T00:00:00Z"), Some(0));
     assert_eq!(

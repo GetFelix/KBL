@@ -18,8 +18,8 @@ use anyhow::Context;
 use kbl_core::content::Content;
 use kbl_core::names::{ItemId, Key};
 use kbl_core::work::{
-    Actor, CloseWhy, MAX_CHECK_LOG, MAX_HEAD, MainState, PrChecks, PrPhase, PrSnapshot, WorkKind,
-    WorkRecord,
+    Actor, CheckRun, CloseWhy, MAX_CHECK_LOG, MAX_HEAD, MainState, PrChecks, PrPhase, PrSnapshot,
+    WorkKind, WorkRecord,
 };
 use sha2::{Digest, Sha256};
 use tracing::Instrument as _;
@@ -111,6 +111,9 @@ struct Poll {
     /// The log refused a status with `mergeable` (below format 29), so the
     /// rest of the poll leaves it out.
     no_mergeable: bool,
+    /// The log refused check evidence (below format 35), so the rest of the
+    /// poll does not offer it again.
+    no_evidence: bool,
 }
 
 impl<S: Source, T: Tracker> Ingest<S, T> {
@@ -190,6 +193,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             flakes: listed.flakes,
             version,
             no_mergeable: false,
+            no_evidence: false,
         };
         let done = self.run(&mut poll, reconcile).await;
         // Saved on failure too, so imports already made are remembered. The
@@ -1116,6 +1120,10 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         // Compared with what the fold holds, which a change of `pr` clears.
         let held = p.roots.get(key).and_then(|r| r.pr_status.clone());
         let status = mergeable_as_before(p, held.as_ref(), status);
+        // Before the status: a green status for a new head written first
+        // would leave the old head's evidence standing beside it for a moment.
+        self.report_evidence(p, key, &item, &status, &failure)
+            .await?;
         let status = match self.write_status(p, &item, held.as_ref(), status).await? {
             Ok(status) => status,
             Err(why) => {
@@ -1147,6 +1155,62 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             })
             .await?;
             set_closed(p, key, true);
+        }
+        Ok(())
+    }
+
+    /// Records each check's result on the head commit as `check_evidence`,
+    /// once every counted check has one and the flake re-run has settled, so
+    /// a review verdict and `merge_ready` stand on results the author did not
+    /// write. Written once per request, head and set of results.
+    async fn report_evidence(
+        &self,
+        p: &mut Poll,
+        key: &str,
+        item: &ItemId,
+        status: &PrSnapshot,
+        failure: &Failure,
+    ) -> Result<(), SourceError> {
+        let Some((head, checks)) = failure.evidence.as_ref() else {
+            return Ok(());
+        };
+        if p.no_evidence
+            || status.phase != PrPhase::Open
+            || !matches!(status.checks, PrChecks::Green | PrChecks::Red)
+            || head.is_empty()
+            || head.len() > MAX_HEAD
+            // Evidence names the request the root reports.
+            || p.roots.get(key).is_none_or(|r| r.closed || r.pr.as_deref() != Some(&status.pr))
+        {
+            return Ok(());
+        }
+        let seen = (status.pr.clone(), head.clone(), evidence_digest(checks));
+        let Some(t) = p.state.items.get(key) else {
+            return Ok(());
+        };
+        if t.evidence_reported.as_ref() == Some(&seen) {
+            return Ok(());
+        }
+        let record = WorkRecord::CheckEvidence {
+            item: item.clone(),
+            pr: status.pr.clone(),
+            head: head.clone(),
+            checks: checks.clone(),
+        };
+        match self.tracker.append(&record).await? {
+            Appended::Written => {}
+            Appended::Refused(why) if why == "duplicate" => {}
+            Appended::Refused(why) if why == "format" => {
+                p.no_evidence = true;
+                return Ok(());
+            }
+            Appended::Refused(why) => {
+                eprintln!("kbl-ingest: the check evidence for {key} was refused: {why}");
+                return Ok(());
+            }
+        }
+        if let Some(t) = p.state.items.get_mut(key) {
+            t.evidence_reported = Some(seen);
         }
         Ok(())
     }
@@ -2158,6 +2222,7 @@ fn tracked_as(item: &ItemId, rule: &str, issue: &Issue) -> Tracked {
         prerequisite: false,
         check_reported: None,
         green_on: None,
+        evidence_reported: None,
     }
 }
 
@@ -2365,6 +2430,16 @@ fn next_slice(open: &[String], after: Option<&str>, polls: usize) -> (Vec<String
         .map(|i| open[(start + i) % open.len()].clone())
         .collect();
     (keys, start + take >= open.len())
+}
+
+/// A short digest of a check list, so ingest state need not keep it whole.
+fn evidence_digest(checks: &[CheckRun]) -> String {
+    let json = serde_json::to_string(checks).unwrap_or_default();
+    Sha256::digest(json.as_bytes())
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// `status` with the `mergeable` the log already holds for the same open

@@ -42,6 +42,13 @@ fn every_supported_kind_has_a_procedure_and_the_skills_name_both_tools() {
         lib.for_kind("feature").is_none(),
         "a feature is never handed out"
     );
+    let verify = lib.for_pass("verify").expect("verify");
+    assert_eq!(verify.name, "kbl-verify");
+    assert!(verify.text.contains("Required result"));
+    assert!(verify.text.contains("work_scenarios") && verify.text.contains("work_scenario_result"));
+    assert!(lib.for_pass("final").is_none());
+    assert!(!kinds().contains(&"verify"), "a pool takes no verify kind");
+    assert!(Library::built_in().wire().get("verify").is_none());
     assert_eq!(lib.for_kind("fix_check"), lib.for_kind("update_branch"));
     // Each kind the tracker or the fold creates names the tools its result needs.
     for (kind, tool) in [

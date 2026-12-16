@@ -1176,6 +1176,28 @@ pub fn redact_record(record: &mut WorkRecord) {
             redact_in(url);
             redact_in(log);
         }
+        WorkRecord::ScenariosSet { scenarios, .. } => {
+            for s in scenarios {
+                redact_in(&mut s.name);
+                redact_in(&mut s.text);
+            }
+        }
+        WorkRecord::ScenarioResult {
+            scenario,
+            note,
+            url,
+            ..
+        } => {
+            redact_in(scenario);
+            redact_in(note);
+            redact_in(url);
+        }
+        WorkRecord::CheckEvidence { checks, .. } => {
+            for c in checks {
+                redact_in(&mut c.name);
+                redact_in(&mut c.url);
+            }
+        }
         WorkRecord::MainStatus {
             check, url, log, ..
         } => {
@@ -1227,10 +1249,24 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::ProposalSourceChanged { .. } => {}
         // GitHub's own words: a token can show up in an echo of a request.
         WorkRecord::DocSaveFailed { why, .. } => redact_in(why),
-        WorkRecord::RulesSet { text, checks, .. } => {
+        WorkRecord::RulesSet {
+            text, checks, ci, ..
+        } => {
             redact_opt(text);
             if let Some(c) = checks {
                 redact_all(c);
+            }
+            // A mapping's key is a check's command, so it is cut the same way
+            // and still names that check.
+            if let Some(map) = ci {
+                *map = std::mem::take(map)
+                    .into_iter()
+                    .map(|(mut command, mut name)| {
+                        redact_in(&mut command);
+                        redact_in(&mut name);
+                        (command, name)
+                    })
+                    .collect();
             }
         }
         WorkRecord::Accepted { .. }

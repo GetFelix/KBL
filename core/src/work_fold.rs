@@ -25,9 +25,10 @@ use crate::work::{
     Unclear, WORK_EVENTS, WorkKind, WorkLogged, WorkRecord, valid_review_tier,
 };
 use crate::work::{
-    ClassDim, DEFAULT_SIZES, MAX_BRANCH_UPDATES, MAX_CHECK_LOG, MAX_CHECK_NAME, MAX_CHECK_URL,
-    MAX_FLAKE_ISSUE, MAX_FLAKE_PATTERN, MAX_FLAKES, MAX_HEAD, MAX_LABEL_LEN, MAX_LABELS,
-    MAX_MILESTONE_LEN, MAX_NEEDS, Vocabulary, plain_class_value,
+    CheckResult, CheckRun, ClassDim, DEFAULT_SIZES, MAX_BRANCH_UPDATES, MAX_CHECK_LOG,
+    MAX_CHECK_NAME, MAX_CHECK_URL, MAX_EVIDENCE_CHECKS, MAX_FLAKE_ISSUE, MAX_FLAKE_PATTERN,
+    MAX_FLAKES, MAX_HEAD, MAX_LABEL_LEN, MAX_LABELS, MAX_MILESTONE_LEN, MAX_NEEDS, Vocabulary,
+    plain_class_value,
 };
 
 mod code;
@@ -36,6 +37,7 @@ mod docs;
 mod feature;
 mod flows;
 mod graph;
+mod holdouts;
 mod human_wait;
 mod projects;
 mod snapshots;
@@ -65,6 +67,7 @@ pub use feature::{
 };
 pub use flows::{FlowOverlay, FlowStep, StepItem, StepStatus};
 pub use graph::{EdgeKind, FeatureGraph, GraphEdge, NotApplied};
+pub use holdouts::{HoldoutOutcome, HoldoutResults, Holdouts, VerifySpec};
 pub use human_wait::{HumanWaitStats, KindStats, QueueEntry, WaitKind};
 pub use projects::{MAX_ANCESTORS, Project, ProjectCount};
 pub use trust::{MIN_SAMPLE, TrustStats};
@@ -269,8 +272,22 @@ pub struct RulesSet {
     pub checks: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vocabulary: Option<Vocabulary>,
+    /// The CI check that verifies each of `checks`, by command. Format 36.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci: Option<BTreeMap<String, String>>,
     /// The offset of the record, which is the version.
     pub version: u64,
+}
+
+/// One rules check in effect, the CI check that verifies it, and that
+/// check's result on the current head.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleCheck {
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<CheckResult>,
 }
 
 /// The rules an item works under: the root's keys over the repo's.
@@ -278,6 +295,10 @@ pub struct RulesSet {
 pub struct RulesInEffect {
     pub text: Option<String>,
     pub checks: Vec<String>,
+    /// The CI check that verifies a rules check, from the same layer as
+    /// `checks`, so a root's own checks never borrow the repo's mapping.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ci: BTreeMap<String, String>,
     /// What triage may classify with; the root's over the repo's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vocabulary: Option<Vocabulary>,
@@ -765,6 +786,32 @@ pub struct VerdictNote {
     pub pr: String,
     /// The offset of the `review_verdict` record, which holds the reason.
     pub at: u64,
+    /// The head commit it is about: the one the reviewer named, or else the
+    /// head of the root's evidence when it was given. None below format 35, or
+    /// when no evidence had come in. `merge_ready` needs it to be the
+    /// evidence's head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+}
+
+/// CI's results on the latest head of a root's pull request that ingest saw
+/// settle: evidence the author did not produce.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceNote {
+    pub pr: String,
+    pub head: String,
+    pub checks: Vec<CheckRun>,
+    /// The offset of the `check_evidence` record.
+    pub at: u64,
+}
+
+impl EvidenceNote {
+    /// No check failed and at least one ran and passed. A check that did not
+    /// run is not a pass.
+    pub fn green(&self) -> bool {
+        self.checks.iter().any(|c| c.result == CheckResult::Passed)
+            && !self.checks.iter().any(|c| c.result == CheckResult::Failed)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -957,6 +1004,17 @@ pub struct Item {
     /// The latest final review's recommendation, on a root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_verdict: Option<VerdictNote>,
+    /// CI's results per check on the latest settled head of the root's pull
+    /// request. Format 35.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<EvidenceNote>,
+    /// On a verify item: the head and scenarios version it runs. Format 37.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<VerifySpec>,
+    /// On a root: its latest verify item's results per holdout scenario.
+    /// Format 37.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holdout_results: Option<HoldoutResults>,
     /// Agents that claimed the item, so none of them reviews the work.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<Key>,
@@ -1064,6 +1122,15 @@ pub enum Reject {
     BadFlake,
     /// A `check_failed` for a check the item's last status does not show failing.
     NotFailing,
+    /// A verdict on a head commit other than the one CI last settled on for
+    /// the request.
+    StaleHead,
+    /// A rules `ci` mapping for a command the record does not list among its
+    /// checks, or with a CI check name empty or too long.
+    BadCheck,
+    /// Holdout scenarios with a repeated name or a name that is not one
+    /// plain line, or a result for a scenario the verify item does not run.
+    BadScenario,
     /// A policy `accepted` or `admission_undone` that the item's state does
     /// not allow: a triage answer that asks a person something, was edited
     /// or went stale, or an item a person already decided on or that work
@@ -1326,6 +1393,10 @@ pub struct State {
     /// Feature roots by item. Format 30.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<ItemId, Feature>,
+    /// Holdout scenarios by the root or feature they are set on, names only.
+    /// Format 37.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub holdouts: BTreeMap<ItemId, Holdouts>,
     /// Each repo's call graph as ingest last read it, for the repos whose code
     /// a feature links. Format 31.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1651,16 +1722,17 @@ impl State {
             .find(|r| r.root.as_ref() == Some(&root.id));
         let layers = [own, repo];
         let text = layers.iter().flatten().find_map(|r| r.text.clone());
-        let checks = layers
-            .iter()
-            .flatten()
-            .find_map(|r| r.checks.clone())
+        let with_checks = layers.iter().flatten().find(|r| r.checks.is_some());
+        let checks = with_checks
+            .and_then(|r| r.checks.clone())
             .unwrap_or_default();
+        let ci = with_checks.and_then(|r| r.ci.clone()).unwrap_or_default();
         let vocabulary = layers.iter().flatten().find_map(|r| r.vocabulary.clone());
         let version = layers.iter().flatten().map(|r| r.version).max()?;
         Some(RulesInEffect {
             text,
             checks,
+            ci,
             vocabulary,
             version,
             repo_version: repo.map(|r| r.version),
@@ -2039,10 +2111,80 @@ impl State {
                     })
                 })
                 && r.review_verdict.as_ref().is_some_and(|v| {
-                    v.verdict == MergeVerdict::Merge && r.pr.as_deref() == Some(v.pr.as_str())
+                    v.verdict == MergeVerdict::Merge
+                        && r.pr.as_deref() == Some(v.pr.as_str())
+                        && r.evidence.as_ref().is_some_and(|e| {
+                            e.pr == v.pr && v.head.as_deref() == Some(e.head.as_str()) && e.green()
+                        })
                 })
                 && !self.open_fixes(root)
+                && self.rules_pass_in_ci(root)
+                && self.holdouts_pass(root)
         })
+    }
+
+    /// Whether CI passed every rules check the rules map to a CI check, in
+    /// the root's current evidence. A mapped check CI skipped, or did not
+    /// report, has not passed. Rules with no mapping pass.
+    pub fn rules_pass_in_ci(&self, root: &ItemId) -> bool {
+        self.rule_checks(root)
+            .iter()
+            .all(|c| c.ci.is_none() || c.result == Some(CheckResult::Passed))
+    }
+
+    /// Each rules check in effect for `root`, with the CI check that verifies
+    /// it and that check's result in the current evidence: `not_run` when the
+    /// evidence has no such check, none without a mapping or evidence.
+    pub fn rule_checks(&self, root: &ItemId) -> Vec<RuleCheck> {
+        let Some(rules) = self.rules_for(root) else {
+            return Vec::new();
+        };
+        let evidence = self.current_evidence(root);
+        rules
+            .checks
+            .iter()
+            .map(|command| {
+                let ci = rules.ci.get(command).cloned();
+                let result = ci.as_ref().and_then(|name| {
+                    let e = evidence?;
+                    Some(
+                        e.checks
+                            .iter()
+                            .find(|c| c.name == *name)
+                            .map_or(CheckResult::NotRun, |c| c.result),
+                    )
+                });
+                RuleCheck {
+                    command: command.clone(),
+                    ci,
+                    result,
+                }
+            })
+            .collect()
+    }
+
+    /// The root's evidence when it is about the request the root reports.
+    pub fn current_evidence(&self, root: &ItemId) -> Option<&EvidenceNote> {
+        let r = self.items.get(root)?;
+        r.evidence
+            .as_ref()
+            .filter(|e| r.pr.as_deref() == Some(e.pr.as_str()))
+    }
+
+    /// Whether the root's merge verdict is on another head than its current
+    /// evidence, so a fresh final review should read the new head.
+    pub fn verdict_behind_head(&self, root: &ItemId) -> bool {
+        let Some(e) = self.current_evidence(root) else {
+            return false;
+        };
+        self.items
+            .get(root)
+            .and_then(|r| r.review_verdict.as_ref())
+            .is_some_and(|v| {
+                v.verdict == MergeVerdict::Merge
+                    && v.pr == e.pr
+                    && v.head.as_deref() != Some(e.head.as_str())
+            })
     }
 
     /// Repositories a source cannot read, with the HTTP status it got.
@@ -2465,6 +2607,9 @@ impl State {
             findings: Vec::new(),
             finding: None,
             review_verdict: None,
+            evidence: None,
+            verify: None,
+            holdout_results: None,
             workers: Vec::new(),
         }
     }
@@ -2772,15 +2917,24 @@ impl State {
                 work,
                 title,
                 review,
-            } => self.propose(
-                rec,
-                item,
-                parent.as_ref(),
-                key,
-                *work,
-                title,
-                review.as_ref(),
-            )?,
+            } => {
+                self.propose(
+                    rec,
+                    item,
+                    parent.as_ref(),
+                    key,
+                    *work,
+                    title,
+                    review.as_ref(),
+                )?;
+                // CI may settle before the request's final review is opened;
+                // the verify item takes its tier, so it opens with it.
+                if let (Some(root), Some(spec)) = (parent, review)
+                    && spec.pass == ReviewPass::Final
+                {
+                    self.verify_new_head(offset, root);
+                }
+            }
             WorkRecord::Triaged {
                 item,
                 tier,
@@ -3295,6 +3449,10 @@ impl State {
                 {
                     return Err(Reject::MissingField);
                 }
+                // A verify item ends once every scenario it runs has a result.
+                if it.verify.is_some() && !self.verify_complete(item) {
+                    return Err(Reject::MissingField);
+                }
                 // Check the attempt before changing anything, so a refusal leaves no trace.
                 let idx = it
                     .paths
@@ -3508,6 +3666,7 @@ impl State {
                 attempt,
                 verdict,
                 why,
+                head,
             } => {
                 self.agent_holder(item, *attempt, rec)?;
                 let (spec, root) = self.final_review(item)?;
@@ -3521,11 +3680,26 @@ impl State {
                 if *verdict == MergeVerdict::Merge && self.open_fixes(&root) {
                     return Err(Reject::OpenChildren);
                 }
+                if head
+                    .as_ref()
+                    .is_some_and(|h| h.is_empty() || h.len() > MAX_HEAD)
+                {
+                    return Err(Reject::MissingField);
+                }
+                // A reviewer that read an older head than CI has settled on
+                // speaks for code that is no longer the request's.
+                let seen = self.current_evidence(&root).map(|e| e.head.clone());
+                if let (Some(read), Some(seen)) = (head, &seen)
+                    && read != seen
+                {
+                    return Err(Reject::StaleHead);
+                }
                 self.item_mut(&root)?.review_verdict = Some(VerdictNote {
                     verdict: *verdict,
                     review: item.clone(),
                     pr: spec.pr,
                     at: offset,
+                    head: head.clone().or(seen),
                 });
             }
             WorkRecord::Step { item, attempt, .. } => {
@@ -4143,12 +4317,26 @@ impl State {
                 text,
                 checks,
                 vocabulary,
+                ci,
             } => {
                 if rec.actor != Actor::Person {
                     return Err(Reject::ActorNotAllowed);
                 }
                 if vocabulary.as_ref().is_some_and(|v| !v.fits()) {
                     return Err(Reject::BadClass);
+                }
+                // Each mapping names one of the record's own checks and a CI
+                // check name, so the two always travel together.
+                if let Some(map) = ci {
+                    let own = checks.as_deref().unwrap_or_default();
+                    if map.len() > MAX_RULE_CHECKS {
+                        return Err(Reject::LimitReached);
+                    }
+                    if map.iter().any(|(command, name)| {
+                        !own.contains(command) || name.is_empty() || name.len() > MAX_CHECK_NAME
+                    }) {
+                        return Err(Reject::BadCheck);
+                    }
                 }
                 if (text.is_none() && checks.is_none() && vocabulary.is_none())
                     || target.source.is_empty()
@@ -4180,6 +4368,7 @@ impl State {
                     text: text.clone(),
                     checks: checks.clone(),
                     vocabulary: vocabulary.clone().filter(|v| !v.is_empty()),
+                    ci: ci.clone().filter(|m| !m.is_empty()),
                     version: offset,
                 };
                 let (scope_root, scope_target) = (set.root.clone(), set.target.clone());
@@ -4193,6 +4382,7 @@ impl State {
                     if set.text.is_none() && set.checks.is_none() && vocabulary.is_some() {
                         set.text.clone_from(&old.text);
                         set.checks.clone_from(&old.checks);
+                        set.ci.clone_from(&old.ci);
                     }
                     if vocabulary.is_none() {
                         set.vocabulary.clone_from(&old.vocabulary);
@@ -4422,6 +4612,26 @@ impl State {
                 item,
                 [pr, check, url, head, log],
                 [*fix, *semantic_conflict],
+            )?,
+            WorkRecord::CheckEvidence {
+                item,
+                pr,
+                head,
+                checks,
+            } => self.ci_evidence(offset, rec, item, pr, head, checks)?,
+            WorkRecord::ScenariosSet { item, scenarios } => {
+                self.scenarios_set(offset, rec, item, scenarios)?;
+            }
+            WorkRecord::ScenarioResult {
+                item,
+                attempt,
+                head,
+                scenario,
+                result,
+                note,
+                url,
+            } => self.scenario_result(
+                offset, rec, item, *attempt, head, scenario, *result, note, url,
             )?,
             WorkRecord::MainStatus {
                 source,
@@ -4857,6 +5067,113 @@ impl State {
         }
     }
 
+    /// Keeps CI's results on the latest settled head of a root's request. The
+    /// same request, head and results again is a duplicate; new results for
+    /// the same head, as after a re-run, replace the old.
+    fn ci_evidence(
+        &mut self,
+        offset: u64,
+        rec: &WorkLogged,
+        item: &ItemId,
+        pr: &str,
+        head: &str,
+        checks: &[CheckRun],
+    ) -> Result<(), Reject> {
+        if rec.actor != Actor::Tracker {
+            return Err(Reject::ActorNotAllowed);
+        }
+        if pr.is_empty() || head.is_empty() || checks.is_empty() {
+            return Err(Reject::MissingField);
+        }
+        if checks.len() > MAX_EVIDENCE_CHECKS {
+            return Err(Reject::LimitReached);
+        }
+        if pr.len() > MAX_PR_REF
+            || head.len() > MAX_HEAD
+            || checks
+                .iter()
+                .any(|c| c.name.len() > MAX_CHECK_NAME || c.url.len() > MAX_CHECK_URL)
+        {
+            return Err(Reject::TooLong);
+        }
+        if checks.iter().any(|c| c.name.is_empty()) {
+            return Err(Reject::MissingField);
+        }
+        let it = self.upstream_sync(item, rec)?;
+        if it.pr.as_deref() != Some(pr) {
+            return Err(Reject::WrongPr);
+        }
+        if it
+            .evidence
+            .as_ref()
+            .is_some_and(|e| e.pr == pr && e.head == head && e.checks == checks)
+        {
+            return Err(Reject::Duplicate);
+        }
+        it.evidence = Some(EvidenceNote {
+            pr: pr.to_owned(),
+            head: head.to_owned(),
+            checks: checks.to_vec(),
+            at: offset,
+        });
+        self.review_new_head(offset, item, pr);
+        self.verify_new_head(offset, item);
+        Ok(())
+    }
+
+    /// After a push that went green, a merge verdict on an older head no
+    /// longer covers the code, so the root gets a fresh final review of the
+    /// same tier, a single one, within `MAX_REVIEWS_PER_ROOT`. A red head
+    /// waits for its fix to go green first.
+    fn review_new_head(&mut self, offset: u64, root: &ItemId, pr: &str) {
+        if !self
+            .items
+            .get(root)
+            .and_then(|r| r.evidence.as_ref())
+            .is_some_and(EvidenceNote::green)
+            || !self.verdict_behind_head(root)
+            || self.open_final_review(root, pr).is_some()
+        {
+            return;
+        }
+        let Some(r) = self.items.get(root) else {
+            return;
+        };
+        let reviews: Vec<&ReviewSpec> = r
+            .children
+            .iter()
+            .filter_map(|c| self.items.get(c)?.review.as_ref())
+            .filter(|s| s.pass != ReviewPass::Verify)
+            .collect();
+        let Some(spec) = reviews
+            .iter()
+            .rev()
+            .find(|s| s.pass == ReviewPass::Final && s.pr == pr)
+            .map(|s| (*s).clone())
+        else {
+            return;
+        };
+        if reviews.len() >= MAX_REVIEWS_PER_ROOT {
+            return;
+        }
+        let depth = r.depth.saturating_add(1);
+        let last = derived_id("final", root, offset);
+        let mut again = Self::blank(
+            &last,
+            WorkKind::Review,
+            &format!("Final review: {pr}")
+                .chars()
+                .take(200)
+                .collect::<String>(),
+        );
+        again.review = Some(spec);
+        again.parent = Some(root.clone());
+        again.root = root.clone();
+        again.depth = depth;
+        again.accepted = true;
+        self.new_item(again);
+    }
+
     /// Records a failed check on a root, and with `fix` opens the `fix_check`
     /// item for it. One per root, request, check and head commit.
     fn check_failed(
@@ -5273,6 +5590,10 @@ impl State {
         if !valid_review_tier(&spec.tier) || spec.pr.is_empty() {
             return Err(Reject::MissingField);
         }
+        // Only the fold opens a verify item, on green evidence.
+        if spec.pass == ReviewPass::Verify {
+            return Err(Reject::NotReview);
+        }
         if spec.pr.len() > MAX_PR_REF {
             return Err(Reject::TooLong);
         }
@@ -5282,7 +5603,11 @@ impl State {
         let reviews = root
             .children
             .iter()
-            .filter(|c| self.items.get(*c).is_some_and(|c| c.review.is_some()))
+            .filter(|c| {
+                self.items
+                    .get(*c)
+                    .is_some_and(|c| c.review.is_some() && c.verify.is_none())
+            })
             .count();
         if reviews >= MAX_REVIEWS_PER_ROOT {
             return Err(Reject::LimitReached);
@@ -5334,6 +5659,11 @@ impl State {
     ) -> Result<(), Reject> {
         self.agent_holder(review, attempt, rec)?;
         let (spec, root) = self.review_of(review)?;
+        // A verify item reports results, never findings: a finding's text
+        // reaches the fix it opens, and so the author.
+        if spec.pass == ReviewPass::Verify {
+            return Err(Reject::NotReview);
+        }
         if file.is_empty() || title.is_empty() || scenario.is_empty() || line == 0 {
             return Err(Reject::MissingField);
         }
@@ -5361,7 +5691,11 @@ impl State {
                     .item(&root)?
                     .children
                     .iter()
-                    .filter(|c| self.items.get(*c).is_some_and(|c| c.review.is_some()))
+                    .filter(|c| {
+                        self.items
+                            .get(*c)
+                            .is_some_and(|c| c.review.is_some() && c.verify.is_none())
+                    })
                     .count();
                 if spec.pass == ReviewPass::Final
                     && self.open_final_review(&root, &spec.pr).is_none()
