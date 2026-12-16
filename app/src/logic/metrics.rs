@@ -22,6 +22,11 @@ const STAGE_NAMES: [(&str, &str); 7] = [
     ("in_review", "In review"),
 ];
 
+/// A stage's name as the Metrics tables write it, for the stages a stay is measured in.
+pub fn stage_label_for(stage: &str) -> Option<&'static str> {
+    stage_name(stage)
+}
+
 fn stage_name(stage: &str) -> Option<&'static str> {
     STAGE_NAMES
         .iter()

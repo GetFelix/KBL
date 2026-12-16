@@ -364,6 +364,36 @@ impl Tracker {
     }
 }
 
+impl Tracker {
+    /// Trust in summaries over `days` (`/v1/work/metrics/summary-trust`), or why the tracker
+    /// would not say.
+    pub async fn summary_trust(&self, days: u32) -> Result<crate::logic::numbers::Trust, Outcome> {
+        // The built-in fixture's tracker answers with a sample, so the page can be seen whole.
+        #[cfg(feature = "fixture")]
+        if self.base == crate::fixture::TRACKER {
+            return Ok(crate::fixture::trust(days));
+        }
+        let path = format!("/v1/work/metrics/summary-trust?days={days}");
+        let r = self
+            .send("GET", &route(&path, self.team.as_deref()), None)
+            .await;
+        if r.network == TIMED_OUT {
+            return Err(Outcome::Failed {
+                reason: "No answer from the tracker.".into(),
+            });
+        }
+        match outcome(r.status, &r.body, &r.network) {
+            Outcome::Ok { .. } => crate::logic::numbers::parse_trust(&r.body)
+                .ok_or(Outcome::Failed {
+                reason:
+                    "The tracker answered with numbers this page does not read. Reload the page."
+                        .into(),
+            }),
+            o => Err(o),
+        }
+    }
+}
+
 /// Marks a call as the page's own, which the tracker asks of refresh and sign-out (CSRF).
 const AUTH_MARK: bool = true;
 

@@ -160,6 +160,11 @@ impl Board {
         }
     }
 
+    /// The team numbers over the last `days`, or None when the fold's answer does not read.
+    pub fn metrics(&self, now_ms: f64, days: u32) -> Option<crate::logic::numbers::MetricsReport> {
+        crate::logic::numbers::parse_report(&self.folder.metrics_json(now_ms, days))
+    }
+
     /// What happened on one item, oldest first, refused records included and marked.
     pub fn activity(&self, item: &str) -> Vec<ActivityEvent> {
         parse(&self.folder.activity_json(item))

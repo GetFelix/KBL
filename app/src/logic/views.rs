@@ -22,15 +22,17 @@ pub enum View {
     Blocked,
     Inbox,
     Features,
+    Metrics,
 }
 
 impl View {
-    pub const NAV: [View; 5] = [
+    pub const NAV: [View; 6] = [
         View::Home,
         View::All,
         View::Inbox,
         View::Blocked,
         View::Features,
+        View::Metrics,
     ];
 
     pub fn key(self) -> &'static str {
@@ -40,6 +42,7 @@ impl View {
             View::Blocked => "blocked",
             View::Inbox => "inbox",
             View::Features => "features",
+            View::Metrics => "metrics",
         }
     }
 
@@ -50,6 +53,7 @@ impl View {
             View::Blocked => "Blocked",
             View::Inbox => "Needs you",
             View::Features => "Features",
+            View::Metrics => "Metrics",
         }
     }
 }
@@ -138,6 +142,7 @@ pub fn decode_view(search: &str) -> View {
         Some("blocked") => View::Blocked,
         Some("inbox") => View::Inbox,
         Some("features") => View::Features,
+        Some("metrics") => View::Metrics,
         Some(_) => View::All,
         // A link to an item from before Home was the bare address opens it over All work.
         None if LIST_PARAMS.iter().any(|k| get(&q, k).is_some()) || get(&q, "item").is_some() => {
@@ -148,14 +153,15 @@ pub fn decode_view(search: &str) -> View {
 }
 
 /// Writes `view` into `search`, keeping every parameter the list does not read. Home is the
-/// bare address and Features names itself alone; the others keep the list's parameters.
+/// bare address, and Features and Metrics name themselves alone; the others keep the list's
+/// parameters.
 pub fn encode_view(search: &str, view: View) -> String {
     let mut q = parse_query(search);
     match view {
-        View::Home | View::Features => {
+        View::Home | View::Features | View::Metrics => {
             q.retain(|(k, _)| !LIST_PARAMS.contains(&k.as_str()));
-            if view == View::Features {
-                q.push(("view".into(), "features".into()));
+            if view != View::Home {
+                q.push(("view".into(), view.key().into()));
             }
         }
         _ => {
@@ -523,6 +529,10 @@ mod tests {
         let home = encode_item("?room=kbl", View::Home, Some("r1"));
         assert_eq!(home, "room=kbl&item=r1&view=home");
         assert_eq!(decode_view(&home), View::Home);
+        assert_eq!(
+            decode_view(&encode_view("?room=kbl", View::Metrics)),
+            View::Metrics
+        );
         assert_eq!(encode_item(&home, View::Home, None), "room=kbl");
         assert_eq!(
             encode_item("?view=blocked", View::Blocked, Some("a b")),

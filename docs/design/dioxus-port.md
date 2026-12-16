@@ -198,6 +198,16 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   TypeScript page did; anywhere else it starts from the newest decision of the marked or selected item. A
   decision takes the focus when clicked or reached through a reference.
 - **The built-in log** also takes `since=N`: the viewer was last here when the log held its first N records.
+- **Metrics, Spend, Prices and Workers are pages (7)** in a new Team section of the nav, not the TypeScript page's
+  modals. The specimen is a dashboard of cards, so a modal over it hid the numbers it sat beside; as pages they
+  take the same grid, chips and cards as Home, open from the palette and from a link (`view=metrics`), and keep
+  the window the reader picked while they stay on the page.
+- **Metrics (7a)** folds its report from the same log as every other view (`metrics_json` in kbl-wasm) for the
+  last 7, 30 or 90 days, 30 by default: done items with a per-day bar chart and weekly counts, time in each
+  stage, rework, cost per done item and by model, and how much a person stepped in. Trust in summaries is read
+  from the tracker's `summary-trust` route, counts first so a small sample is never hidden behind a percentage;
+  signed out, the card offers sign-in. No figure names a person or an agent, as in the TypeScript page.
+- **The built-in log's tracker** answers the trust read with a small sample, so the page can be seen whole.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts
@@ -209,7 +219,7 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
 5. The item panel (5a, read only) and its actions and write dialogs (5b).
 6. Needs you, marks and the bulk bar (6); on Home, the signed-in queue (answer from Home), since you were last
    here and the story focus (6b).
-7. Metrics, Spend, Prices, Workers and pools.
+7. Metrics (7a), Spend and Prices (7b), Workers and pools (7c), as pages in a Team section.
 8. Sources, backfill and the triage queue.
 9. Features: list, page, dialogs, graph; on Home, the feature lights.
 10. Docs and the spec editor.
