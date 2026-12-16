@@ -184,6 +184,19 @@ impl Board {
             .flatten()
     }
 
+    /// The dependency graph of feature `id`, laid out by the fold, or None for an id that is no
+    /// feature.
+    pub fn feature_graph(&self, id: &str) -> Option<crate::logic::feature_graph::FeatureGraph> {
+        crate::logic::feature_graph::parse_graph(&self.folder.feature_graph_json(id))
+    }
+
+    /// How many times the fold has laid a graph out, so a test can see a status change lays out
+    /// nothing.
+    #[cfg(test)]
+    pub fn graph_layout_builds(&self) -> u32 {
+        self.folder.graph_layout_builds()
+    }
+
     /// What publishing `commit` would do on this fold, or None for an answer it cannot read.
     pub fn publish_preview(
         &self,
@@ -359,5 +372,67 @@ mod tests {
         );
         assert_eq!(f.days.last().unwrap().end_ms, 30.0 * D);
         assert!(!f.partial);
+    }
+
+    fn graph_log() -> Board {
+        let mut b = Board::new();
+        let mut at = 0;
+        let mut send = |b: &mut Board, v: serde_json::Value| {
+            let mut v = v;
+            v["v"] = 30.into();
+            v["at_ms"] = (1000 + at).into();
+            v["by"] = "ana".into();
+            v["actor"] = "person".into();
+            assert_eq!(b.apply(at as u64, &rec(v.clone())), Ok(true), "{v}");
+            at += 1;
+        };
+        send(&mut b, serde_json::json!({"kind":"format_raised","to":30}));
+        send(
+            &mut b,
+            serde_json::json!({"kind":"feature_created","item":"f1","title":"Retention","owner":"ana","source":"github","repo":"GetFelix/felix","items":60,"max_depth":4}),
+        );
+        for t in ["t1", "t2", "t3", "t4", "t5", "t6"] {
+            send(
+                &mut b,
+                serde_json::json!({"kind":"proposed","item":t,"parent":"f1","key":t,"work":"test","title":format!("Item {t}")}),
+            );
+        }
+        for (a, z) in [("t2", "t1"), ("t3", "t2"), ("t4", "t2"), ("t5", "t1")] {
+            send(&mut b, serde_json::json!({"kind":"linked","item":a,"to":z}));
+        }
+        b
+    }
+
+    #[test]
+    fn the_fold_lays_a_feature_graph_out_and_only_a_feature_has_one() {
+        use crate::logic::feature_graph::{GraphStatus, status_of};
+        let b = graph_log();
+        assert!(b.feature_graph("t1").is_none());
+        assert!(b.feature_graph("nope").is_none());
+        let g = b.feature_graph("f1").unwrap();
+        let cols: Vec<(&str, u32)> = g.nodes.iter().map(|n| (n.id.as_str(), n.col)).collect();
+        assert_eq!(
+            cols,
+            [
+                ("t1", 0),
+                ("t2", 1),
+                ("t3", 2),
+                ("t4", 2),
+                ("t5", 1),
+                ("t6", 0)
+            ]
+        );
+        assert_eq!(g.critical, ["t1", "t2", "t3"]);
+        assert_eq!(g.ready, ["t1", "t6"]);
+        let t1 = &g.nodes[0];
+        assert_eq!(t1.holds, 4);
+        assert_eq!(
+            g.nodes[3].chain.as_deref(),
+            Some(&["t1".to_string(), "t2".to_string()][..])
+        );
+        let st: Vec<GraphStatus> = g.nodes.iter().map(status_of).collect();
+        assert_eq!(st[0], GraphStatus::Ready);
+        assert_eq!(st[1], GraphStatus::Blocked);
+        assert_eq!(b.graph_layout_builds(), 1);
     }
 }

@@ -207,8 +207,12 @@ mod tests {
         assert_eq!(views.proposals.len(), 1);
         assert_eq!(views.thread.len(), 2);
         assert_eq!(views.writebacks.len(), 2);
-        // Publishing split the spec and queued its analysis and the spec updates.
-        assert_eq!(views.items.len(), 6);
+        // Publishing split the spec and queued its analysis and the spec updates; four more
+        // items wait on one another for the dependency graph.
+        assert_eq!(views.items.len(), 10);
+        let graph = b.feature_graph("f-views").expect("f-views has a graph");
+        assert_eq!(graph.nodes.len(), 10);
+        assert!(!graph.critical.is_empty());
         assert_eq!(views.light.uncovered, [2]);
         let rows = &s.features;
         assert_eq!(rows.len(), 3);

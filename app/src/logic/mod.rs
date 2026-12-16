@@ -8,6 +8,7 @@ pub mod card;
 pub mod charts;
 pub mod decisions;
 pub mod feature_forms;
+pub mod feature_graph;
 pub mod features;
 pub mod group_by;
 pub mod handoff;

@@ -5,6 +5,8 @@
 // The clock is pinned: `now_ms` is what the app's fixture source reads as now.
 //
 //   node app/fixtures/make-home.mjs > app/fixtures/home.json
+import { readFileSync } from 'node:fs';
+
 const NOW = 1_765_900_000_000; // 2025-12-16, a fixed day so screenshots repeat
 const H = 3_600_000;
 const D = 24 * H;
@@ -155,6 +157,9 @@ ingest(5 * H, { kind: 'main_status', source: 'github', repo: REPOS[0], head: 'a1
 ingest(3 * H, { kind: 'main_status', source: 'github', repo: REPOS[1], head: '4e5f6a7', state: 'red', check: 'lint', url: `https://github.com/${REPOS[1]}/actions/runs/912/job/9120`, log: 'error: unused import `Frame`' });
 
 records.sort((a, b) => a.at_ms - b.at_ms);
+// Records written by hand for later pages (triage, features and their dependency graph) follow
+// the story in the order they were written, after every generated record.
+const tail = readFileSync(new URL('./home-tail.jsonl', import.meta.url), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 // Each record's offset is its place in the sorted log; resolve the story's citations.
 const ids = new Map(records.flatMap((r, i) => (r._id ? [[r._id, i]] : [])));
 for (const r of records) {
@@ -162,4 +167,5 @@ for (const r of records) {
   if (r._decision) { r.decision = ids.get(r._decision); delete r._decision; }
   delete r._id;
 }
+records.push(...tail);
 process.stdout.write(`${JSON.stringify({ now_ms: NOW, records }, null, 0).replace(/},{"v"/g, '},\n{"v"')}\n`);

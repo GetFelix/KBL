@@ -141,6 +141,9 @@ pub struct Store {
     /// What the last feature write did, for the page it lands on: a create opens the new
     /// feature's page, which says so.
     pub feature_said: Signal<String>,
+    /// The feature page's tab, and the graph tab's form, filters and selection, as the address
+    /// has them.
+    pub graph: Signal<crate::logic::feature_graph::GraphView>,
 }
 
 /// A feature page's dialog: the commit panel, publishing a spec commit, or a reason for
@@ -314,6 +317,7 @@ impl Store {
             feature_dialog: Signal::new(FeatureDialog::None),
             create_right: Signal::new(None),
             feature_said: Signal::new(String::new()),
+            graph: Signal::new(crate::logic::feature_graph::decode_graph(&search)),
             activity: Signal::new(Rc::new(Activities::new())),
             fold: Signal::new(None),
             writes: Signal::new(Writes::default()),
@@ -1334,6 +1338,10 @@ pub fn follow_history(mut store: Store) {
                 store.feature.set(feature);
                 store.feature_dialog.set(FeatureDialog::None);
             }
+            let graph = crate::logic::feature_graph::decode_graph(&search);
+            if *store.graph.peek() != graph {
+                store.graph.set(graph);
+            }
             let open = decode_item(&search);
             if *store.open.peek() != open {
                 if open.is_some() {
@@ -1984,7 +1992,33 @@ pub fn open_feature(mut store: Store, id: Option<String>) {
     }
     store.feature.set(id);
     store.feature_dialog.set(FeatureDialog::None);
+    store
+        .graph
+        .set(crate::logic::feature_graph::GraphView::default());
     net::set_address(&search, true);
+}
+
+/// Changes the feature page's tab, or the graph tab's form, filters or selection, and keeps it
+/// in the address. A new tab or form makes a history entry; a filter or a selection does not.
+pub fn set_graph(mut store: Store, v: crate::logic::feature_graph::GraphView) {
+    let was = store.graph.peek().clone();
+    if was == v {
+        return;
+    }
+    let feature = store.feature.peek().clone();
+    let search =
+        crate::logic::feature_graph::encode_graph(&net::current_search(), &v, feature.as_deref());
+    let push = was.tab != v.tab || was.mode != v.mode;
+    store.graph.set(v);
+    net::set_address(&search, push);
+}
+
+/// Feature `id`'s dependency graph as the log lays it out now. Reading the snapshot ties the
+/// tab to new records; the fold lays the graph out again only when a link changes.
+pub fn feature_graph(store: Store, id: &str) -> Option<crate::logic::feature_graph::FeatureGraph> {
+    let _ = store.snap.read();
+    let fold = store.fold.peek().clone()?;
+    fold.borrow().feature_graph(id)
 }
 
 /// Feature `id` as the log holds it now. Reading the snapshot ties the page to new records.
