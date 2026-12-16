@@ -89,6 +89,7 @@
       {"symbol": "scip-rust cargo kbl-core 0.1.0 views/SavedView#append().", "file": "core/src/views.rs", "line": 64},
       {"symbol": "scip-rust cargo kbl-core 0.1.0 views/SavedView#rename().", "file": "core/src/views.rs", "line": 151}
     ]},
+    "texts": {"docs/design/saved-views.md": "# Saved views\n\nA saved view keeps a filter, a sort and a grouping under a name, so a person can come back to the same slice of work.\n\n## View\n\nA view is **one record** on the log: `view_saved`, with the filter as the address holds it. Views are per person; sharing comes after.\n\n- The name is at most 80 characters.\n- Saving a view under a name that exists *replaces* it.\n- A view keeps no item ids, only the filter.\n\n## Sharing\n\nA share link opens the view for anyone who can see the work. See [the API](api/views.yaml) and the [design notes](https://github.com/GetFelix/KBL/issues/2190).\n\n> A link never carries a token: the reader signs in as themselves.\n\n```text\nGET /views/{id}\n```\n", "docs/flows/share-view.mmd": "flowchart LR\n  Open[Open the share link] --> Save[Save it as my view]\n  Save --> Explain[Read what the view keeps]\n  Explain --> Tell[Tell the owner]\n  %% kbl Open -> api/views.yaml#GET /views/{id}\n  %% kbl Save -> models/view.schema.json#View\n  %% kbl Explain -> docs/design/saved-views.md\n  %% kbl Tell -> docs/notify.md\n"},
     "viewer": {"role": "admin", "link": true, "wire": true, "save": true, "save_off": null, "decide_links": true, "analysis": true, "code_link": true, "code_search": true}
   }
 }

@@ -17,6 +17,7 @@ use crate::logic::feature_docs::{
     title_problem, unlink_request,
 };
 use crate::logic::features::{Control, Request};
+use crate::net;
 
 use super::feature_dialogs::{Said, typing};
 use super::panel::ItemLink;
@@ -50,6 +51,43 @@ pub(super) fn ArtifactsTab(id: String) -> Element {
     let here = person
         .as_ref()
         .is_some_and(|p| read.key == format!("{p}|{id}"));
+    let gone = here
+        && store.editing.read().as_ref().is_some_and(|(f, a)| {
+            *f == id
+                && read
+                    .page
+                    .as_ref()
+                    .is_some_and(|p| !p.docs.iter().any(|d| d.a == *a))
+        });
+    use_effect(use_reactive!(|gone| {
+        if gone {
+            store.editing.set(None);
+            if let Some(Said(mut s)) = try_consume_context::<Said>() {
+                s.set("This artifact was unlinked, so the editor closed. Your draft stays in this browser.".into());
+            }
+        }
+    }));
+    // `doc=A` opens the editor on the built-in log's artifact A, for screenshots.
+    #[cfg(feature = "fixture")]
+    {
+        let id = id.clone();
+        use_hook(move || {
+            if let Some(a) = app::fixture_param("doc").and_then(|a| a.parse::<u32>().ok()) {
+                store.editing.set(Some((id, a)));
+            }
+        });
+    }
+    // GitHub sends the browser back with the save's result on the address: said once, then
+    // taken off so a reload does not say it again.
+    let mut back = use_signal(|| None::<(String, bool)>);
+    use_hook(move || {
+        if let Some((msg, failed, rest)) =
+            crate::logic::doc_editor::take_save_result(&net::opened_with())
+        {
+            back.set(Some((msg, failed)));
+            net::set_address(&rest, false);
+        }
+    });
     let body = if person.is_none() {
         rsx! {
             p { class: "note", "Sign in to the tracker to see this feature's artifacts. Sign in to act." }
@@ -63,8 +101,14 @@ pub(super) fn ArtifactsTab(id: String) -> Element {
             }
         }
     } else if let Some(page) = read.page.clone().filter(|_| here) {
-        rsx! {
-            Page { id: id.clone(), page, checking: read.checking }
+        let editing = store.editing.read().clone().filter(|(f, _)| *f == id);
+        match editing.and_then(|(_, a)| page.docs.iter().find(|d| d.a == a).cloned()) {
+            Some(doc) => rsx! {
+                {rsx! { super::doc_editor::Editor { key: "{id}-{doc.a}", feature: id.clone(), doc, page, checking: read.checking } }}
+            },
+            None => rsx! {
+                Page { id: id.clone(), page, checking: read.checking }
+            },
         }
     } else if let Some(why) = read.problem.clone().filter(|_| here) {
         rsx! {
@@ -80,6 +124,9 @@ pub(super) fn ArtifactsTab(id: String) -> Element {
             h3 { id: "docs-title", tabindex: "-1", "Artifacts" }
             p { class: "note",
                 "The files this feature is built from. Ingest reads each one from its repo's default branch and the tracker keeps a short summary, never the file itself."
+            }
+            if let Some((msg, failed)) = back() {
+                p { class: if failed { "field-error" } else { "note" }, role: if failed { "alert" } else { "status" }, "{msg}" }
             }
             {body}
         }
@@ -257,6 +304,9 @@ pub(super) fn Act(
 
 #[component]
 fn DocItem(feature: String, doc: DocRow, control: Control) -> Element {
+    let mut store: Store = use_context();
+    let feature2 = feature.clone();
+    let a = doc.a;
     let saved = save_state(&doc);
     let failed_save = doc
         .save
@@ -294,6 +344,14 @@ fn DocItem(feature: String, doc: DocRow, control: Control) -> Element {
                 }
             }
             div { class: "btns doc-actions",
+                button {
+                    class: "btn small",
+                    r#type: "button",
+                    id: "open-doc-{doc.a}",
+                    aria_label: "Open {doc.path} in the editor",
+                    onclick: move |_| store.editing.set(Some((feature2.clone(), a))),
+                    "Open"
+                }
                 Act {
                     label: "Unlink",
                     aria: "Unlink {doc.path}",

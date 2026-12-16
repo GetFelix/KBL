@@ -959,3 +959,52 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
   .code-graph .gnode.code-linked .gbox { stroke: Highlight; }
 }
 .docs-code > .docs-overlaps { margin-top: var(--space-2); }
+
+/* 10c: the artifact editor. The text box is a plain monospace field that keeps its own undo;
+   the preview draws Markdown as elements with text in them, links show where they go, and the
+   save label names where the text stands in one of four words. */
+.editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); margin-top: var(--space-3); }
+.editor > p { margin: 0; }
+.editor-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.editor-head h3 { margin: 0; overflow-wrap: anywhere; }
+.editor-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); }
+.save-label { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: .06em; padding: 2px 8px; border-radius: var(--radius-sm); border: 1px solid var(--line-strong); }
+.save-label.save-draft { color: var(--warn); border-color: var(--warn); }
+.save-label.save-pending { color: var(--accent); border-color: var(--accent); }
+.save-label.save-pr { color: var(--accent-ink); background: var(--accent-soft); border-color: var(--accent); }
+.save-label.save-published { color: var(--ok); border-color: var(--ok); }
+.editor-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.editor-tab { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--text-sm); color: var(--muted); }
+.editor-text { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
+.editor-text[hidden] { display: none; }
+.editor-box { width: 100%; min-width: 0; box-sizing: border-box; min-height: 24rem; resize: vertical; padding: var(--space-3); border-radius: var(--radius-md); border: 1px solid var(--line-strong); background: var(--inset); color: var(--text); font-size: var(--text-sm); line-height: 1.55; tab-size: 2; white-space: pre; overflow: auto; }
+.editor-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.editor-box[readonly] { color: var(--muted); }
+.editor-preview { padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); overflow-wrap: anywhere; }
+.editor-older, .editor-confirm { padding: var(--space-2) var(--space-3); border: 1px solid var(--warn); border-radius: var(--radius-md); background: var(--raised); }
+.editor-older p, .editor-confirm p { margin: 0 0 var(--space-2); }
+.editor-problems h4 { margin: var(--space-2) 0 var(--space-1); }
+.editor-problems ul { gap: var(--space-1); }
+.btn.link-like { border-color: transparent; background: transparent; color: var(--accent-ink); text-align: left; height: auto; min-height: var(--control-sm); white-space: normal; }
+.btn.link-like:hover { text-decoration: underline; }
+.editor-save { display: grid; gap: var(--space-1); }
+.editor-save p { margin: 0; }
+.md { display: grid; gap: var(--space-2); line-height: 1.6; }
+.md > *, .md blockquote > * { margin: 0; }
+.md-heading { margin: var(--space-2) 0 0; }
+.md ul, .md ol { margin: 0; padding-left: var(--space-5); }
+.md blockquote { margin: 0; padding-left: var(--space-3); border-left: 2px solid var(--line-strong); color: var(--muted); display: grid; gap: var(--space-1); }
+.md hr { border: 0; border-top: 1px solid var(--line); width: 100%; }
+.md-code, .flow-source { margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--inset); border: 1px solid var(--line); overflow: auto; font-size: var(--text-xs); line-height: 1.5; }
+.md-link { color: var(--accent-ink); }
+.md-image { color: var(--muted); font-style: italic; }
+.flow-preview { display: grid; gap: var(--space-2); }
+.flow-preview > * { margin: 0; }
+.flow-preview h4 { margin-top: var(--space-2); }
+.flow-nodes, .flow-edges { gap: 2px; font-size: var(--text-sm); }
+@media (forced-colors: active) {
+  .save-label, .editor-older, .editor-confirm { border-color: CanvasText; }
+}
+.md li > p { margin: 0; }
+.md li + li { margin-top: 2px; }
+.editor-text .hint { margin: 0; white-space: normal; overflow-wrap: anywhere; }

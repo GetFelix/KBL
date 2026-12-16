@@ -5,6 +5,7 @@
 mod actions;
 mod charts;
 mod dialogs;
+mod doc_editor;
 mod feature_code;
 mod feature_dialogs;
 mod feature_docs;
@@ -14,6 +15,7 @@ mod feature_graph;
 mod features;
 mod home;
 mod inbox;
+mod markdown_view;
 mod metrics;
 mod palette;
 pub mod panel;

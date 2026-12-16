@@ -68,6 +68,22 @@ pub const HANDLED: &[&str] = &[
     "featureGraph",
     "linkProposals",
     "flowcharts",
+    "docSave",
+    "docMode",
+    "docProblem",
+    "docProblems",
+    "docDiscard",
+    "docLeave",
+];
+
+/// Commands only the open editor offers; it carries them out itself.
+const EDITOR: [&str; 6] = [
+    "docSave",
+    "docMode",
+    "docProblem",
+    "docProblems",
+    "docDiscard",
+    "docLeave",
 ];
 
 /// Commands only a feature's page offers.
@@ -148,6 +164,17 @@ pub fn on_key(mut store: Store, e: KeyboardEvent) {
 pub fn run(mut store: Store, id: &str) {
     let view = *store.view.peek();
     let in_list = matches!(view, View::All | View::Blocked | View::Inbox);
+    if EDITOR.contains(&id) {
+        // The editor's own keys reach it in its text box; the palette sends them here.
+        if let Some(c) = EDITOR
+            .iter()
+            .find(|c| **c == id)
+            .filter(|_| store.editing.peek().is_some())
+        {
+            store.editor_command.set(Some(c));
+        }
+        return;
+    }
     match id {
         "palette" => store.overlay.set(Overlay::Palette),
         "help" => store.overlay.set(Overlay::Help),
@@ -191,6 +218,10 @@ pub fn run(mut store: Store, id: &str) {
                     }
                 },
             );
+        }
+        // The editor says why the section is not there.
+        "flowcharts" if on_feature_page(store) && store.editing.peek().is_some() => {
+            store.editor_command.set(Some("flowcharts"));
         }
         "linkProposals" | "flowcharts" if on_feature_page(store) => {
             use crate::logic::feature_graph::{FeatureTab, GraphView};
@@ -441,6 +472,7 @@ fn entries(store: Store) -> Vec<Entry> {
         .iter()
         .filter(|c| c.id != "palette" && HANDLED.contains(&c.id))
         .filter(|c| !FEATURE_PAGE.contains(&c.id) || on_feature_page(store))
+        .filter(|c| !EDITOR.contains(&c.id) || store.editing.peek().is_some())
         .map(|c| Entry {
             key: format!("cmd:{}", c.id),
             label: c.label.to_string(),

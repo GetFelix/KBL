@@ -349,8 +349,7 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   log answers the tab from `app/fixtures/docs.json`, a page written by hand, because ingest reads never reach the
   log, so the fixture has no other way to show reads, failures and saves; the feature's owner may do everything
   there and anyone else may only look. Decision: the tab label carries no count, because the count is only known
-  after the tracker answers and a label that changes on its own reads as a new tab. The editor comes in 10c, so a doc row
-  has Unlink but no Open yet. The palette's "Show
+  after the tracker answers and a label that changes on its own reads as a new tab. A doc row has Open (from 10c) and Unlink. The palette's "Show
   proposed links" opens the tab and puts the keyboard on the queue once it is drawn.
 - **Flowcharts and code (10b)** fill the rest of the Artifacts tab. Flowcharts sit above the proposed links:
   each linked flowchart with what ingest read, and each step it binds with the items that change the file the
@@ -359,8 +358,8 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   stored slice and draws it, the symbols two items both change, and a form that searches the index and links an
   item to a symbol. Decision: steps come from the page's own fold (`flows` on the feature), not from the tracker's
   docs answer, because the fold moves with every record and the docs answer is only read when the tab opens, so a
-  step's status stays live. Decision: no Open button on a flowchart or a step until the editor lands in 10c,
-  because a button that opens nothing reads as broken. Decision: the built-in log gets real doc records
+  step's status stays live. A bound step has Open, which opens the file it binds in the
+  editor (10c). Decision: the built-in log gets real doc records
   (`app/fixtures/home-tail.jsonl`) for four artifacts on f-views and one ingest read of the flowchart, so the
   fold computes the steps the same way the server does; fv-3's read of the API file is left out because it made
   fv-2 wait on fv-1 and moved Home's first blocker. Decision: code reads (symbol search, slice) go through one
@@ -371,6 +370,26 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   listed as text under "Every call drawn". Decision: the link form says "The feature names no repo yet." when
   no repo is indexed or failing, because the repo list is the feature's own repos and nothing else can fill it.
   The palette's "Show flowcharts" opens the tab and puts the keyboard on the section heading.
+- **Artifact editor (10c)** opens from Open on a doc row or a bound step and takes the tab's place until Back.
+  It is a plain monospace text box with Text and Preview (Preview for Markdown and flowcharts), Open a copy
+  from your computer, a Tab indents box, the problems with the text (size, hidden characters by line, invalid
+  JSON for an API or model in `.json`) as buttons that move the caret to their line, a label that says where the
+  text stands (draft here, save pending, PR open, published at a commit), and Save as pull request with Discard
+  draft. Keys work in the text box: Ctrl or ⌘ S saves, Ctrl or ⌘ Alt M switches modes, F8 goes to the next
+  problem, Escape leaves the box; the palette offers the same commands while the editor is open. The Markdown
+  preview draws elements with text in them, never markup: links go only to http, https and mailto and show their
+  host, a repo path shows as code and is not followed, and an image shows its description, not the image. The
+  flow preview reads the text with the page's own fold, so each bound step shows its items at their recorded
+  status as the text changes, and lists the diagram, the binding problems and the source. Decision: saving is
+  off in an app window, with the reason on the button, because the save goes to GitHub and comes back to the web
+  page, which an app window cannot follow yet; it comes with the `kbl://` return in part 12. Decision: drafts
+  use the TypeScript page's storage key (origin, feature, person, artifact, base commit), so a draft started in
+  one opens in the other, and a draft under an older base is offered with a compare link but never restored on
+  its own. Decision: the draft is kept on every change and the editor has no leave guard, because leaving loses
+  nothing; Discard asks first, in place. Decision: the built-in log opens two linked files from `docs.json`
+  ("texts") as if opened from the computer, and the fixture link takes `doc=A` and `mode=preview` to open the
+  editor without a click. Decision: the decisions margin beside a spec moves to 10d and the model and API forms
+  to 11, so this part stays one reviewable piece.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts

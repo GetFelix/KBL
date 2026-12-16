@@ -1,7 +1,6 @@
 //! A feature's flowcharts as lists (docs/design/spec-editor.md#flowcharts): each bound step of a
 //! linked `.mmd` file, the file and section it names, and the items that change that file with
-//! their status. A port of the web page's flow.ts minus the editor's preview, which comes with
-//! the editor. The steps come from the page's own fold (`feature_json`'s `flows`), so a step's
+//! their status, and the editor's preview of a flow text. A port of the web page's flow.ts. The steps come from the page's own fold (`feature_json`'s `flows`), so a step's
 //! status moves as soon as a record lands.
 
 use serde::{Deserialize, Deserializer};
@@ -222,6 +221,229 @@ pub fn step_words(s: &FlowStep) -> (&'static str, &'static str) {
     (s.status.glyph(), s.status.label())
 }
 
+/// A node, or a participant of a sequence diagram.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DiagramNode {
+    pub id: String,
+    pub label: String,
+    pub line: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DiagramEdge {
+    pub from: String,
+    pub to: String,
+    pub label: String,
+    pub line: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DiagramNote {
+    pub over: Vec<String>,
+    pub text: String,
+    pub line: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct UnsupportedUse {
+    pub feature: String,
+    pub line: usize,
+}
+
+/// The core's `flow::Diagram`: the diagram in list form.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Diagram {
+    /// `flowchart`, `sequence`, `other` or `empty`.
+    pub kind: String,
+    pub direction: Option<String>,
+    pub nodes: Vec<DiagramNode>,
+    pub edges: Vec<DiagramEdge>,
+    pub notes: Vec<DiagramNote>,
+    pub unsupported: Vec<UnsupportedUse>,
+    pub unread: Vec<usize>,
+    pub too_large: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Binding {
+    pub id: String,
+    pub doc: String,
+    pub section: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LineProblem {
+    pub line: usize,
+    pub message: String,
+}
+
+/// The core's `flow::read`: the diagram, the bindings and the problems with them.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct FlowRead {
+    pub diagram: Diagram,
+    pub bindings: Vec<Binding>,
+    pub problems: Vec<LineProblem>,
+}
+
+/// What the editor's preview reads: the text's read, and its steps against the page's fold,
+/// or None when the fold does not know the doc.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FlowPreview {
+    pub read: FlowRead,
+    pub steps: Option<Vec<FlowStep>>,
+}
+
+fn plain_read(r: &mut FlowRead) {
+    let p = |s: &mut String| *s = plain(s);
+    let d = &mut r.diagram;
+    for n in &mut d.nodes {
+        p(&mut n.id);
+        p(&mut n.label);
+    }
+    for e in &mut d.edges {
+        p(&mut e.from);
+        p(&mut e.to);
+        p(&mut e.label);
+    }
+    for n in &mut d.notes {
+        n.over.iter_mut().for_each(p);
+        p(&mut n.text);
+    }
+    if let Some(x) = &mut d.direction {
+        p(x);
+    }
+    for b in &mut r.bindings {
+        p(&mut b.id);
+        p(&mut b.doc);
+        if let Some(x) = &mut b.section {
+            p(x);
+        }
+    }
+    for x in &mut r.problems {
+        p(&mut x.message);
+    }
+}
+
+/// Parses `flow_read`'s answer with every string made plain; None for what this build does
+/// not read.
+pub fn parse_flow_read(json: &str) -> Option<FlowRead> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    if v.get("diagram").is_none() || v.get("bindings").is_none() {
+        return None;
+    }
+    let mut r: FlowRead = serde_json::from_value(v).ok()?;
+    plain_read(&mut r);
+    Some(r)
+}
+
+/// Parses `Folder.flow_preview`'s answer; None for `null` or what this build does not read.
+pub fn parse_flow_preview(json: &str) -> Option<FlowPreview> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let read = parse_flow_read(&v.get("read")?.to_string())?;
+    let steps = v.get("steps")?;
+    let wrapped =
+        serde_json::json!([{ "a": 0, "repo": "", "path": "", "title": "", "steps": steps }]);
+    let steps = parse_flows(Some(&wrapped)).pop()?.steps;
+    Some(FlowPreview {
+        read,
+        steps: Some(steps),
+    })
+}
+
+/// The bindings alone, before the fold knows the doc: each step without its items.
+pub fn bound_only(r: &FlowRead) -> Vec<FlowStep> {
+    r.bindings
+        .iter()
+        .map(|b| FlowStep {
+            id: b.id.clone(),
+            doc: b.doc.clone(),
+            section: b.section.clone(),
+            a: None,
+            items: Vec::new(),
+            status: StepStatus::NoItems,
+        })
+        .collect()
+}
+
+/// What each feature KBL does not draw is called, for the line that sends the reader to
+/// GitHub. None for one this build does not know.
+pub fn unsupported_words(feature: &str) -> Option<&'static str> {
+    Some(match feature {
+        "click" => "a click handler",
+        "init" => "an init directive",
+        "config" => "front-matter configuration",
+        "html" => "HTML in a label",
+        "link" => "participant links or properties",
+        "diagram_type" => "a diagram type other than a flowchart or a sequence diagram",
+        _ => return None,
+    })
+}
+
+/// What the list form says about the diagram before listing it.
+pub fn diagram_note(d: &Diagram) -> String {
+    if d.too_large {
+        return "The file is over 256 KiB, the most the list form reads.".into();
+    }
+    match d.kind.as_str() {
+        "flowchart" | "sequence" => {}
+        "empty" => return "The text has no diagram yet.".into(),
+        _ => return "KBL reads flowcharts and sequence diagrams only.".into(),
+    }
+    let flow = d.kind == "flowchart";
+    let count =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let what = if flow {
+        match &d.direction {
+            Some(dir) => format!("A flowchart, {dir}"),
+            None => "A flowchart".into(),
+        }
+    } else {
+        "A sequence diagram".into()
+    };
+    let n = if flow {
+        count(d.nodes.len(), "node", "nodes")
+    } else {
+        count(d.nodes.len(), "participant", "participants")
+    };
+    let e = if flow {
+        count(d.edges.len(), "edge", "edges")
+    } else {
+        count(d.edges.len(), "message", "messages")
+    };
+    let unread = if d.unread.is_empty() {
+        String::new()
+    } else {
+        let lines: Vec<String> = d.unread.iter().take(5).map(usize::to_string).collect();
+        format!(
+            " {} not read: line {}{}.",
+            if d.unread.len() == 1 {
+                "1 line was".to_string()
+            } else {
+                format!("{} lines were", d.unread.len())
+            },
+            lines.join(", "),
+            if d.unread.len() > 5 { " and more" } else { "" }
+        )
+    };
+    format!("{what}: {n}, {e}.{unread}")
+}
+
+/// The label of a node by id, for an edge's ends; the id itself when the diagram gives none.
+pub fn label_of(d: &Diagram, id: &str) -> String {
+    match d.nodes.iter().find(|n| n.id == id) {
+        Some(n) if !n.label.is_empty() && n.label != id => format!("{} ({id})", n.label),
+        _ => id.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,5 +512,26 @@ mod tests {
             read_text(&f),
             "Ingest has not read this file yet, so no step shows."
         );
+    }
+
+    #[test]
+    fn the_editor_preview_reads_the_core_and_the_fold() {
+        let read = kbl_wasm::flow_read(
+            "flowchart LR\n  Open[Open a view] --> Save\n  %% kbl Open -> api/views.yaml#GET /views/{id}\n",
+        );
+        let r = parse_flow_read(&read).unwrap();
+        assert_eq!(
+            diagram_note(&r.diagram),
+            "A flowchart, LR: 2 nodes, 1 edge."
+        );
+        assert_eq!(label_of(&r.diagram, "Open"), "Open a view (Open)");
+        assert_eq!(bound_only(&r)[0].doc, "api/views.yaml");
+        let p = parse_flow_preview(&format!(
+            r#"{{"read": {read}, "steps": [{{"id": "Open", "doc": "api/views.yaml", "a": 2, "status": "done", "items": []}}]}}"#
+        ))
+        .unwrap();
+        assert_eq!(p.steps.unwrap()[0].status, StepStatus::Done);
+        assert_eq!(parse_flow_preview("null"), None);
+        assert_eq!(unsupported_words("click"), Some("a click handler"));
     }
 }

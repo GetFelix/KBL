@@ -197,6 +197,17 @@ impl Board {
         self.folder.graph_layout_builds()
     }
 
+    /// The editor's flow preview of an unsaved text of doc `a`, or None for a doc the fold does
+    /// not know.
+    pub fn flow_preview(
+        &self,
+        feature: &str,
+        a: u32,
+        text: &str,
+    ) -> Option<crate::logic::flow::FlowPreview> {
+        crate::logic::flow::parse_flow_preview(&self.folder.flow_preview(feature, a, text))
+    }
+
     /// What publishing `commit` would do on this fold, or None for an answer it cannot read.
     pub fn publish_preview(
         &self,

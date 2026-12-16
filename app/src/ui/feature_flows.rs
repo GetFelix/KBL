@@ -1,8 +1,8 @@
 //! The Artifacts tab's Flowcharts section (docs/design/spec-editor.md#flowcharts): every linked
 //! flow doc with the steps ingest read and the items that change each step's file, at the status
 //! the log records. It reads the page's own fold, so a step moves as soon as a record lands, and
-//! every label is text. The drawn diagram is not built; the editor's preview comes with the
-//! editor.
+//! every label is text. The drawn diagram is not built. A step whose file is linked opens it in
+//! the editor, and the editor's preview lists a text's steps with the same rows.
 
 use dioxus::prelude::*;
 
@@ -17,7 +17,9 @@ use super::panel::ItemLink;
 
 #[component]
 pub(super) fn Flows(feature: String) -> Element {
-    let store: Store = use_context();
+    let mut store: Store = use_context();
+    let f2 = feature.clone();
+    let open = use_callback(move |a: u32| store.editing.set(Some((f2.clone(), a))));
     let page = app::feature_page(store, &feature);
     let source = page.as_ref().and_then(|p| p.source.clone());
     let flows = page.map(|p| p.flows).unwrap_or_default();
@@ -36,7 +38,7 @@ pub(super) fn Flows(feature: String) -> Element {
             } else {
                 ul { class: "plain-list flow-docs",
                     for f in flows {
-                        FlowDoc { key: "{f.a}", href: flow_href(source.as_deref(), &f), flow: f }
+                        FlowDoc { key: "{f.a}", href: flow_href(source.as_deref(), &f), flow: f, open }
                     }
                 }
             }
@@ -45,7 +47,7 @@ pub(super) fn Flows(feature: String) -> Element {
 }
 
 #[component]
-fn FlowDoc(flow: FlowOverlay, href: Option<String>) -> Element {
+fn FlowDoc(flow: FlowOverlay, href: Option<String>, open: EventHandler<u32>) -> Element {
     let f = flow;
     let failed = f.error.is_some();
     rsx! {
@@ -67,25 +69,50 @@ fn FlowDoc(flow: FlowOverlay, href: Option<String>) -> Element {
             }
             p { class: if failed { "doc-state doc-failing" } else { "doc-state note" }, "{read_text(&f)}" }
             if f.commit.is_some() {
-                if f.steps.is_empty() {
-                    p { class: "empty",
-                        "No step is bound. A line such as %% kbl A -> docs/api.yaml#GET /orders binds step A to a file."
-                    }
-                } else {
-                    ul { class: "plain-list flow-steps", "aria-label": "Steps of {f.path}",
-                        for s in f.steps.clone() {
-                            Step { key: "{s.id}", step: s }
-                        }
-                    }
-                }
+                StepList { steps: f.steps.clone(), label: "Steps of {f.path}", open: Some(open) }
+            }
+        }
+    }
+}
+
+/// The steps of one flow, or what to do when it binds none. `open` is None before the page's
+/// fold knows the doc: each step shows its binding alone.
+#[component]
+pub(super) fn StepList(
+    steps: Vec<FlowStep>,
+    label: String,
+    open: Option<EventHandler<u32>>,
+) -> Element {
+    if steps.is_empty() {
+        return rsx! {
+            p { class: "empty",
+                "No step is bound. A line such as %% kbl A -> docs/api.yaml#GET /orders binds step A to a file."
+            }
+        };
+    }
+    rsx! {
+        ul { class: "plain-list flow-steps", "aria-label": "{label}",
+            for s in steps {
+                Step { key: "{s.id}", step: s, open }
             }
         }
     }
 }
 
 #[component]
-fn Step(step: FlowStep) -> Element {
+fn Step(step: FlowStep, open: Option<EventHandler<u32>>) -> Element {
     let s = step;
+    if open.is_none() {
+        return rsx! {
+            li { class: "flow-step", "data-step": "{s.id}",
+                div { class: "flow-step-head",
+                    strong { class: "flow-step-id", "{s.id}" }
+                    span { class: "note", "binds" }
+                    code { "{binding_text(&s)}" }
+                }
+            }
+        };
+    }
     let (glyph, label) = step_words(&s);
     let target = binding_text(&s);
     let note = if s.a.is_none() {
@@ -106,6 +133,16 @@ fn Step(step: FlowStep) -> Element {
                 strong { class: "flow-step-id", "{s.id}" }
                 span { class: "note", "binds" }
                 code { "{target}" }
+                if let (Some(a), Some(open)) = (s.a, open) {
+                    button {
+                        class: "btn small",
+                        r#type: "button",
+                        id: "flow-open-{super::feature_docs::dom_id(&s.id)}-{a}",
+                        aria_label: "Open {s.doc} in the editor",
+                        onclick: move |_| open.call(a),
+                        "Open"
+                    }
+                }
             }
             p { class: "note flow-step-note", "{note}" }
             if !s.items.is_empty() {

@@ -236,6 +236,62 @@ pub fn local_set(key: &str, value: &str) {
     LOCAL.with(|l| l.borrow_mut().insert(key.to_string(), value.to_string()));
 }
 
+pub fn local_remove(key: &str) {
+    #[cfg(feature = "web")]
+    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = s.remove_item(key);
+    }
+    #[cfg(not(feature = "web"))]
+    LOCAL.with(|l| l.borrow_mut().remove(key));
+}
+
+/// Every key kept, for the drafts that start with their prefix.
+pub fn local_keys() -> Vec<String> {
+    #[cfg(feature = "web")]
+    {
+        let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) else {
+            return Vec::new();
+        };
+        let n = s.length().unwrap_or(0);
+        (0..n).filter_map(|i| s.key(i).ok().flatten()).collect()
+    }
+    #[cfg(not(feature = "web"))]
+    LOCAL.with(|l| l.borrow().keys().cloned().collect())
+}
+
+/// A set that reports whether the value was kept: storage can be full or blocked.
+pub fn local_try_set(key: &str, value: &str) -> bool {
+    #[cfg(feature = "web")]
+    return web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .is_some_and(|s| s.set_item(key, value).is_ok());
+    #[cfg(not(feature = "web"))]
+    {
+        local_set(key, value);
+        true
+    }
+}
+
+/// The page's origin, which a draft is kept under so it matches the TypeScript page's. An app
+/// window has none, so it uses the tracker it was opened with.
+pub fn origin() -> String {
+    #[cfg(feature = "web")]
+    return web_sys::window()
+        .and_then(|w| w.location().origin().ok())
+        .unwrap_or_default();
+    #[cfg(not(feature = "web"))]
+    tracker_base().unwrap_or_else(|| "app".into())
+}
+
+/// Sends the browser to `url`, such as GitHub to approve a save. An app window does not go.
+pub fn go(url: &str) {
+    #[cfg(feature = "web")]
+    if let Some(w) = web_sys::window() {
+        let _ = w.location().set_href(url);
+    }
+    let _ = url;
+}
+
 /// A number in [0, 1) for keys that must differ between requests, such as a pool request's
 /// id. Not for secrets.
 pub fn random() -> f64 {

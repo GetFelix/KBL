@@ -134,6 +134,10 @@ pub struct Store {
     pub viewer_read: Signal<ViewerRead>,
     /// The tracker's read of that feature's artifacts, for the Artifacts tab.
     pub docs_read: Signal<DocsRead>,
+    /// The feature and artifact open in the editor on the Artifacts tab, if any.
+    pub editing: Signal<Option<(String, u32)>>,
+    /// An editor command from the palette, which the open editor runs and clears.
+    pub editor_command: Signal<Option<&'static str>>,
     /// The features the tracker says the signed-in person may decide, for Home's lights.
     pub mine: Signal<MineRead>,
     /// The feature dialog over the page, if any.
@@ -327,6 +331,8 @@ impl Store {
             feature: Signal::new(crate::logic::views::decode_feature(&search)),
             viewer_read: Signal::new(ViewerRead::None),
             docs_read: Signal::new(DocsRead::default()),
+            editing: Signal::new(None),
+            editor_command: Signal::new(None),
             mine: Signal::new(MineRead::default()),
             feature_dialog: Signal::new(FeatureDialog::None),
             create_right: Signal::new(None),
@@ -1530,6 +1536,8 @@ async fn sign_in_with(
 /// connection made with it.
 pub fn sign_out(mut store: Store) {
     session::forget_person();
+    crate::logic::doc_editor::clear_drafts(&mut Drafts);
+    store.editing.set(None);
     store.tracker.set(None);
     store.teams.set(Vec::new());
     store.org_admin.set(false);
@@ -2493,6 +2501,55 @@ pub async fn feature_send(
         Outcome::Ok { .. } => Ok(body),
         o => Err((refusal_text(&o), body)),
     }
+}
+
+/// The drafts the editor keeps, in this browser's storage (for the run in an app window).
+pub struct Drafts;
+
+impl crate::logic::doc_editor::DraftStore for Drafts {
+    fn get(&self, key: &str) -> Option<String> {
+        net::local_get(key)
+    }
+    fn set(&mut self, key: &str, value: &str) -> bool {
+        net::local_try_set(key, value)
+    }
+    fn remove(&mut self, key: &str) {
+        net::local_remove(key);
+    }
+    fn keys(&self) -> Vec<String> {
+        net::local_keys()
+    }
+}
+
+/// The editor's flow preview of an unsaved text, by the page's own fold: its read and its
+/// steps at the items' recorded status. None before the fold loads or for a doc it does not
+/// know.
+pub fn flow_preview(
+    store: Store,
+    feature: &str,
+    a: u32,
+    text: &str,
+) -> Option<crate::logic::flow::FlowPreview> {
+    let fold = store.fold.peek().clone()?;
+    let b = fold.borrow();
+    b.flow_preview(feature, a, text)
+}
+
+/// The built-in log's copy of a linked file, as if opened from the computer: the tracker
+/// never holds a file, so the fixture keeps a few by hand.
+#[cfg(feature = "fixture")]
+pub fn fixture_text(store: Store, feature: &str, path: &str) -> Option<String> {
+    if !store
+        .tracker
+        .peek()
+        .as_ref()
+        .is_some_and(|t| t.is_fixture())
+    {
+        return None;
+    }
+    const PAGES: &str = include_str!("../fixtures/docs.json");
+    let all: serde_json::Value = serde_json::from_str(PAGES).ok()?;
+    all[feature]["texts"][path].as_str().map(str::to_string)
 }
 
 /// What publishing would do, by the tracker's publish run on the page's own fold.

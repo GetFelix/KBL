@@ -1,0 +1,753 @@
+//! The artifact editor: a feature's linked file as text, with a preview for Markdown and
+//! flowcharts, its problems, a draft kept in this browser, and Save as a pull request.
+//!
+//! The tracker never holds a file, so the editor starts from a draft or from a copy the person
+//! opens from their computer. A save goes to the tracker, which sends the browser to GitHub to
+//! approve the pull request and back to the page; logic/doc_editor.rs decides what a save
+//! sends and what each refusal means.
+
+use dioxus::prelude::*;
+
+use crate::app::{self, Drafts, Store};
+use crate::logic::doc_editor::{
+    DraftStore, EDIT_MAX_BYTES, Mode, Problem, authorize_url, base_of, compare_url, decode_file,
+    draft_key, editor_controls, find_problems, has_preview, hold_draft, keep_draft, line_of,
+    load_draft, next_mode, next_problem, offset_of_line, opened_at, other_drafts, problem_count,
+    save_control, save_label, save_refusal, save_request, utf16_at,
+};
+use crate::logic::feature_docs::{DocKind, DocRow, DocsContext, DocsPage, save_state};
+use crate::logic::flow::{
+    FlowPreview, bound_only, diagram_note, label_of, parse_flow_read, unsupported_words,
+};
+use crate::logic::keys::{KeyPress, editor_command_for};
+use crate::net;
+
+use super::feature_dialogs::{Said, typing};
+use super::feature_flows::StepList;
+use super::markdown_view::Markdown;
+
+/// Whether this build saves: an app window cannot come back from GitHub yet.
+const WEB: bool = cfg!(feature = "web");
+
+/// The byte offset of UTF-16 offset `u`, which a browser's text box counts in.
+fn byte_at_utf16(text: &str, u: usize) -> usize {
+    let mut n = 0;
+    for (i, c) in text.char_indices() {
+        if n >= u {
+            return i;
+        }
+        n += c.len_utf16();
+    }
+    text.len()
+}
+
+fn eval_focus(id: &str) {
+    document::eval(&format!(
+        "setTimeout(() => document.getElementById('{id}')?.focus(), 0)"
+    ));
+}
+
+/// Puts the caret at the start of a 1-based line and scrolls it into view.
+fn go_to_line(text: &str, line: usize) {
+    let at = utf16_at(text, offset_of_line(text, line));
+    document::eval(&format!(
+        "const t = document.getElementById('editor-text'); if (t) {{ t.focus(); t.setSelectionRange({at}, {at}); \
+         const h = parseFloat(getComputedStyle(t).lineHeight) || 20; t.scrollTop = Math.max(0, ({line} - 3) * h); }}"
+    ));
+}
+
+#[component]
+pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: bool) -> Element {
+    let mut store: Store = use_context();
+    let Said(mut said) = use_context();
+    let person = app::signed_in(store).unwrap_or_default();
+    let base = base_of(&doc);
+    let key = draft_key(&net::origin(), &feature, &person, doc.a, &base);
+
+    // What the editor opened from: empty, or the copy opened from the computer. The built-in
+    // log keeps a few files by hand and opens them as such a copy.
+    let path = doc.path.clone();
+    let f2 = feature.clone();
+    let mut original = use_signal(move || {
+        #[cfg(feature = "fixture")]
+        if let Some(t) = app::fixture_text(store, &f2, &path) {
+            return t;
+        }
+        let _ = (&f2, &path);
+        String::new()
+    });
+    let k2 = key.clone();
+    let draft_found = use_hook(move || load_draft(&Drafts, &k2));
+    let had_draft = draft_found.is_some();
+    let mut text = use_signal(|| {
+        draft_found
+            .clone()
+            .unwrap_or_else(|| original.peek().clone())
+    });
+    let mut source = use_signal(move || {
+        if had_draft {
+            "Draft restored from this browser. It was not saved to the repo.".to_string()
+        } else if !original.peek().is_empty() {
+            "Opened from the built-in log's copy of the file.".to_string()
+        } else {
+            "Empty. Open a copy of the file from your computer to start from the repo’s text."
+                .to_string()
+        }
+    });
+    let (f3, p3, b3) = (feature.clone(), person.clone(), base.clone());
+    let a = doc.a;
+    let older = use_signal(move || {
+        if had_draft {
+            Vec::new()
+        } else {
+            other_drafts(&Drafts, &net::origin(), &f3, &p3, a, &b3)
+        }
+    });
+    #[cfg(feature = "fixture")]
+    let doc_kind = doc.kind;
+    let mut kept = use_signal(|| true);
+    let mut mode = use_signal(move || {
+        // `mode=preview` opens the preview, for screenshots.
+        #[cfg(feature = "fixture")]
+        if app::fixture_param("mode").as_deref() == Some("preview") && has_preview(doc_kind) {
+            return Mode::Preview;
+        }
+        Mode::Text
+    });
+    let mut tab_indents = use_signal(|| false);
+    let mut file_err = use_signal(String::new);
+    let mut save_msg = use_signal(String::new);
+    let mut save_failed = use_signal(|| false);
+    let mut busy = use_signal(|| false);
+    let mut asking_discard = use_signal(|| false);
+    let mut announced = use_signal(|| None::<usize>);
+
+    let ctx = DocsContext {
+        signed_in: true,
+        checking,
+        page: Some(&page),
+    };
+    let (edit, _) = editor_controls(ctx, WEB);
+    let now = text.read().clone();
+    let dirty = now != *original.read();
+    let save = save_control(ctx, WEB, &doc, &person, &now);
+    let (label_kind, label, label_detail) = save_label(&doc, dirty);
+    let problems = find_problems(&now, doc.kind, &doc.path);
+    let count = problems.len();
+
+    // A change in the count is said once, not on every key.
+    use_effect(use_reactive!(|count| {
+        let before = *announced.peek();
+        if before.is_some_and(|b| b != count) {
+            said.set(format!("{}.", problem_count(count)));
+        }
+        announced.set(Some(count));
+    }));
+
+    let k = key.clone();
+    let changed = use_callback(move |v: String| {
+        text.set(v.clone());
+        let ok = keep_draft(&mut Drafts, &k, &v, &original.peek());
+        kept.set(ok);
+        if v != *original.peek() {
+            let line = if ok {
+                "Changes kept as a draft in this browser, for you, until you save, discard or sign out. They are not in the repo."
+            } else {
+                "This text is too large or the browser will not keep it, so there is no draft."
+            };
+            if *source.peek() != line {
+                source.set(line.into());
+            }
+        }
+    });
+
+    let leave = use_callback(move |()| {
+        typing(store, false);
+        store.editing.set(None);
+        eval_focus(&format!("open-doc-{a}"));
+    });
+
+    let kind = doc.kind;
+    let dpath = doc.path.clone();
+    let next = use_callback(move |()| {
+        let dpath = dpath.clone();
+        spawn(async move {
+            let at: usize = document::eval(
+                "return document.getElementById('editor-text')?.selectionStart ?? 0",
+            )
+            .join()
+            .await
+            .unwrap_or(0);
+            let t = text.peek().clone();
+            let line = line_of(&t, byte_at_utf16(&t, at));
+            let probs = find_problems(&t, kind, &dpath);
+            match next_problem(&probs, line) {
+                Some(p) => {
+                    mode.set(Mode::Text);
+                    said.set(format!("Line {}: {}", p.line, p.message));
+                    go_to_line(&t, p.line);
+                }
+                None => said.set("No problems on a line.".into()),
+            }
+        });
+    });
+
+    let (feat, row, who) = (feature.clone(), doc.clone(), person.clone());
+    let k = key.clone();
+    let save_ctl = save.clone();
+    let do_save = use_callback(move |()| {
+        if !save_ctl.enabled {
+            said.set(save_ctl.reason.clone());
+            return;
+        }
+        if busy() {
+            return;
+        }
+        let t = text.peek().clone();
+        let back = net::here();
+        let Some(req) = save_request(&feat, &row, &who, &t, &back) else {
+            return;
+        };
+        hold_draft(&mut Drafts, &k, &t);
+        busy.set(true);
+        save_failed.set(false);
+        save_msg.set("Sending the text to the tracker.".into());
+        spawn(async move {
+            match app::feature_send(store, req).await {
+                Ok(body) => match authorize_url(&body) {
+                    Some(url) => {
+                        save_msg.set(
+                            "Opening GitHub to approve the save. Your draft stays in this browser."
+                                .into(),
+                        );
+                        net::go(&url);
+                    }
+                    None => {
+                        save_failed.set(true);
+                        save_msg.set("The tracker answered without a GitHub address, so nothing was saved. Your draft stays in this browser.".into());
+                    }
+                },
+                Err((why, body)) => {
+                    save_failed.set(true);
+                    let words = body
+                        .get("why")
+                        .and_then(|w| w.as_str())
+                        .and_then(save_refusal)
+                        .map(str::to_string)
+                        .unwrap_or(why);
+                    save_msg.set(words);
+                }
+            }
+            busy.set(false);
+        });
+    });
+
+    let k = key.clone();
+    let discard = use_callback(move |()| {
+        let o = original.peek().clone();
+        Drafts.remove(&k);
+        text.set(o);
+        kept.set(true);
+        asking_discard.set(false);
+        source.set("Draft discarded.".into());
+        said.set("Draft discarded.".into());
+        eval_focus("editor-text");
+    });
+
+    let run = use_callback(move |id: &'static str| match id {
+        "docSave" => do_save.call(()),
+        "docMode" => {
+            let m = next_mode(*mode.peek(), kind);
+            mode.set(m);
+            said.set(match m {
+                Mode::Text => "Text.".into(),
+                Mode::Preview => "Preview.".into(),
+            });
+        }
+        "docProblem" => next.call(()),
+        "docProblems" => eval_focus("editor-problems-title"),
+        "docDiscard" => {
+            if *text.peek() == *original.peek() {
+                said.set("There is no draft to discard.".into());
+            } else {
+                asking_discard.set(true);
+                eval_focus("discard-keep");
+            }
+        }
+        "docLeave" => eval_focus("editor-title"),
+        "flowcharts" => said.set("Leave the editor to see the flowcharts.".into()),
+        _ => {}
+    });
+
+    // The palette sends its editor commands here.
+    use_effect(move || {
+        let cmd = *store.editor_command.read();
+        if let Some(id) = cmd {
+            store.editor_command.set(None);
+            run.call(id);
+        }
+    });
+
+    let on_keys = move |e: KeyboardEvent| {
+        let key = match e.key() {
+            Key::Character(c) => c,
+            k => k.to_string(),
+        };
+        let m = e.modifiers();
+        if key == "Tab" && *tab_indents.peek() && !m.ctrl() && !m.meta() && !m.alt() && !m.shift() {
+            e.prevent_default();
+            e.stop_propagation();
+            document::eval("document.execCommand('insertText', false, '  ')");
+            return;
+        }
+        let press = KeyPress {
+            key,
+            meta: m.meta(),
+            ctrl: m.ctrl(),
+            alt: m.alt(),
+            in_text: true,
+        };
+        if let Some(id) = editor_command_for(&press, net::on_mac()) {
+            e.prevent_default();
+            e.stop_propagation();
+            run.call(id);
+        }
+    };
+
+    let kf = key.clone();
+    let open_file = move |e: FormEvent| {
+        let Some(f) = e.files().into_iter().next() else {
+            return;
+        };
+        file_err.set(String::new());
+        // Checked before it is read, so a huge file is never pulled into memory.
+        if f.size() > EDIT_MAX_BYTES as u64 {
+            file_err.set(format!(
+                "That file is over {} KiB, the most an artifact holds here.",
+                EDIT_MAX_BYTES / 1024
+            ));
+            return;
+        }
+        let k = kf.clone();
+        spawn(async move {
+            let bytes = match f.read_bytes().await {
+                Ok(b) => b,
+                Err(_) => {
+                    file_err.set("That file could not be read.".into());
+                    return;
+                }
+            };
+            match decode_file(&bytes) {
+                Err(why) => file_err.set(why.into()),
+                Ok(t) => {
+                    let name: String = f.name().chars().take(80).collect();
+                    original.set(t.clone());
+                    text.set(t);
+                    Drafts.remove(&k);
+                    kept.set(true);
+                    source.set(format!("Opened from {name} on your computer."));
+                    eval_focus("editor-text");
+                }
+            }
+            let _ = document::eval(
+                "const i = document.getElementById('editor-file'); if (i) i.value = '';",
+            );
+        });
+    };
+
+    let pr = doc.pr.clone();
+    let save_line = save_state(&doc);
+    let conflict = doc.save.as_ref().is_some_and(|s| {
+        s.state == crate::logic::feature_docs::SaveState::Failed
+            && s.code.as_deref() == Some("conflict")
+    });
+    let compare = doc
+        .read
+        .as_ref()
+        .zip(pr.as_ref())
+        .and_then(|(r, p)| compare_url(&doc.repo, &r.commit, &p.head));
+    let preview_on = has_preview(kind);
+    let hint = format!(
+        "Esc leaves the text box. {} Undo and redo work as in any text box{}",
+        if tab_indents() {
+            "Tab inserts two spaces; Esc then Tab moves on."
+        } else {
+            "Tab moves on; tick “Tab indents” to indent with it."
+        },
+        if preview_on {
+            ". Ctrl or ⌘ with Alt and M switches between the text and the preview."
+        } else {
+            "."
+        }
+    );
+    let older_now = older.read().first().cloned();
+    let read_only = (!edit.enabled).then(|| edit.reason.clone());
+
+    rsx! {
+        section { class: "editor", "aria-labelledby": "editor-title",
+            div { class: "editor-head",
+                h3 { id: "editor-title", tabindex: "-1", "Editing {doc.path}" }
+                button {
+                    class: "btn small",
+                    r#type: "button",
+                    id: "editor-back",
+                    onclick: move |_| leave.call(()),
+                    "Back to artifacts"
+                }
+            }
+            p { class: "note", "{opened_at(&doc)}" }
+            p { class: "editor-label",
+                strong { class: "save-label save-{label_kind.key()}", "data-save-label": "{label_kind.key()}", "{label}" }
+                " "
+                span { class: "note", "{label_detail}" }
+            }
+            p { class: "note", role: "status", "{source}" }
+            if let Some(o) = older_now {
+                {rsx! { Older { key: "{o.key}", doc: doc.clone(), base: base.clone(), draft: o, text, older, source, draft_key: key.clone(), original } }}
+            }
+            if let Some(why) = read_only {
+                p { class: "note control-reason", "{why}" }
+            }
+            div { class: "editor-bar", role: "group", aria_label: "Editor modes and actions",
+                button {
+                    class: "btn small",
+                    r#type: "button",
+                    "aria-pressed": if mode() == Mode::Text { "true" } else { "false" },
+                    onclick: move |_| mode.set(Mode::Text),
+                    "Text"
+                }
+                if preview_on {
+                    button {
+                        class: "btn small",
+                        r#type: "button",
+                        id: "editor-preview-mode",
+                        "aria-pressed": if mode() == Mode::Preview { "true" } else { "false" },
+                        onclick: move |_| mode.set(Mode::Preview),
+                        "Preview"
+                    }
+                }
+                button {
+                    class: "btn small",
+                    r#type: "button",
+                    "aria-disabled": (!edit.enabled).then_some("true"),
+                    onclick: {
+                        let edit = edit.clone();
+                        move |_| {
+                            if !edit.enabled {
+                                said.set(edit.reason.clone());
+                                return;
+                            }
+                            document::eval("document.getElementById('editor-file')?.click()");
+                        }
+                    },
+                    "Open a copy from your computer"
+                }
+                label { class: "editor-tab", r#for: "editor-tab",
+                    input {
+                        id: "editor-tab",
+                        r#type: "checkbox",
+                        checked: tab_indents(),
+                        onchange: move |e| tab_indents.set(e.checked()),
+                    }
+                    " Tab indents"
+                }
+                input {
+                    id: "editor-file",
+                    class: "sr-only",
+                    r#type: "file",
+                    tabindex: "-1",
+                    "aria-hidden": "true",
+                    onchange: open_file,
+                }
+            }
+            if !file_err.read().is_empty() {
+                p { class: "field-error", role: "alert", "{file_err}" }
+            }
+            div { class: "editor-text", hidden: mode() != Mode::Text,
+                label { class: "field-label", r#for: "editor-text", "Text of {doc.path}" }
+                textarea {
+                    id: "editor-text",
+                    class: "editor-box mono",
+                    spellcheck: "false",
+                    wrap: "off",
+                    autocomplete: "off",
+                    readonly: !edit.enabled,
+                    "aria-describedby": "editor-hint",
+                    value: "{now}",
+                    onfocus: move |_| typing(store, true),
+                    onblur: move |_| typing(store, false),
+                    oninput: move |e| changed.call(e.value()),
+                    onkeydown: on_keys,
+                }
+                p { class: "hint", id: "editor-hint", "{hint}" }
+            }
+            if mode() == Mode::Preview {
+                div { class: "editor-preview", role: "region", aria_label: "Preview of {doc.path}",
+                    if kind == DocKind::Flow {
+                        FlowPreviewView { feature: feature.clone(), doc: doc.clone(), text: now.clone() }
+                    } else {
+                        Markdown { text: now.clone() }
+                    }
+                }
+            }
+            Problems { problems, text: now.clone(), mode }
+            div { class: "editor-save",
+                div { class: "btns",
+                    button {
+                        class: "btn small primary",
+                        r#type: "button",
+                        id: "editor-save",
+                        "aria-disabled": (!save.enabled || busy()).then_some("true"),
+                        "aria-describedby": (!save.enabled).then_some("editor-save-why"),
+                        onclick: move |_| do_save.call(()),
+                        "Save as pull request"
+                    }
+                    if dirty {
+                        button {
+                            class: "btn small",
+                            r#type: "button",
+                            id: "editor-discard",
+                            onclick: move |_| run.call("docDiscard"),
+                            "Discard draft"
+                        }
+                    }
+                }
+                if !save.enabled {
+                    p { class: "note control-reason", id: "editor-save-why", "{save.reason}" }
+                }
+                if asking_discard() {
+                    div { class: "editor-confirm", role: "alertdialog", aria_label: "Discard the draft?",
+                        p { strong { "Discard the draft? " } "The text goes back to the version you opened. This cannot be undone." }
+                        div { class: "btns",
+                            button {
+                                class: "btn small",
+                                r#type: "button",
+                                id: "discard-keep",
+                                onclick: move |_| {
+                                    asking_discard.set(false);
+                                    eval_focus("editor-discard");
+                                },
+                                "Keep the draft"
+                            }
+                            button {
+                                class: "btn small danger",
+                                r#type: "button",
+                                onclick: move |_| discard.call(()),
+                                "Discard draft"
+                            }
+                        }
+                    }
+                }
+                if !save_msg.read().is_empty() {
+                    p {
+                        class: if save_failed() { "field-error" } else { "note" },
+                        role: if save_failed() { "alert" } else { "status" },
+                        "{save_msg}"
+                    }
+                }
+                if !save_line.is_empty() || pr.is_some() {
+                    p { class: "note",
+                        "{save_line}"
+                        if let Some(p) = &pr {
+                            " "
+                            a { href: "{p.pr}", rel: "noopener noreferrer", target: "_blank", "Open the pull request" }
+                        }
+                        if conflict {
+                            if let Some(c) = &compare {
+                                " "
+                                a { href: "{c}", rel: "noopener noreferrer", target: "_blank", "See what changed on GitHub" }
+                            }
+                        }
+                    }
+                }
+                if !kept() {
+                    p { class: "field-error", role: "alert",
+                        "This text is too large or the browser will not keep it, so there is no draft."
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A draft kept under an older base. It is not restored on its own: saving it would replace
+/// the file with text written against an older commit and undo what changed since.
+#[component]
+fn Older(
+    doc: DocRow,
+    base: String,
+    draft: crate::logic::doc_editor::OlderDraft,
+    text: Signal<String>,
+    older: Signal<Vec<crate::logic::doc_editor::OlderDraft>>,
+    source: Signal<String>,
+    draft_key: String,
+    original: Signal<String>,
+) -> Element {
+    let Said(mut said) = use_context();
+    let (mut text, mut older, mut source) = (text, older, source);
+    let short = |s: &str| s.chars().take(7).collect::<String>();
+    let diff = compare_url(&doc.repo, &draft.base, &base);
+    let now = if base == "none" {
+        String::new()
+    } else {
+        format!(" (now {})", short(&base))
+    };
+    let (d1, d2) = (draft.clone(), draft.clone());
+    rsx! {
+        div { class: "editor-older",
+            p { class: "note",
+                "A draft of this artifact based on {short(&draft.base)} is kept in this browser. The file has moved on since{now}: saving that draft would replace the file and undo what changed. Compare first, then bring your changes over."
+            }
+            div { class: "btns",
+                if let Some(d) = diff {
+                    a { class: "btn small", href: "{d}", rel: "noopener noreferrer", target: "_blank", "See what changed on GitHub" }
+                }
+                button {
+                    class: "btn small",
+                    r#type: "button",
+                    onclick: move |_| {
+                        text.set(d1.text.clone());
+                        keep_draft(&mut Drafts, &draft_key, &d1.text, &original.peek());
+                        Drafts.remove(&d1.key);
+                        older.set(Vec::new());
+                        source.set("The older draft is restored. Bring over what changed on GitHub since its base before you save.".into());
+                        said.set("Older draft restored.".into());
+                        eval_focus("editor-text");
+                    },
+                    "Restore it here"
+                }
+                button {
+                    class: "btn small",
+                    r#type: "button",
+                    onclick: move |_| {
+                        Drafts.remove(&d2.key);
+                        older.with_mut(|o| o.retain(|x| x.key != d2.key));
+                        said.set("Older draft discarded.".into());
+                    },
+                    "Discard it"
+                }
+            }
+        }
+    }
+}
+
+/// The problems with the text, each a button that puts the caret on its line.
+#[component]
+fn Problems(problems: Vec<Problem>, text: String, mode: Signal<Mode>) -> Element {
+    let mut mode = mode;
+    let n = problems.len();
+    rsx! {
+        section { class: "editor-problems", "aria-labelledby": "editor-problems-title",
+            h4 { id: "editor-problems-title", tabindex: "-1", "{problem_count(n)}" }
+            if n > 0 {
+                ul { class: "plain-list",
+                    for (i, p) in problems.into_iter().enumerate() {
+                        li { key: "{i}",
+                            if p.line > 0 {
+                                button {
+                                    class: "btn small link-like",
+                                    r#type: "button",
+                                    onclick: {
+                                        let t = text.clone();
+                                        move |_| {
+                                            mode.set(Mode::Text);
+                                            go_to_line(&t, p.line);
+                                        }
+                                    },
+                                    "Line {p.line}: {p.message}"
+                                }
+                            } else {
+                                span { "{p.message}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The list form of a flow text: the page's fold reads it and joins its steps to the items'
+/// recorded status. Before the fold knows the doc, the core's read shows the bindings alone.
+#[component]
+fn FlowPreviewView(feature: String, doc: DocRow, text: String) -> Element {
+    let mut store: Store = use_context();
+    let live = app::flow_preview(store, &feature, doc.a, &text);
+    let preview = live.or_else(|| {
+        parse_flow_read(&kbl_wasm::flow_read(&text)).map(|read| FlowPreview { read, steps: None })
+    });
+    let Some(FlowPreview { read, steps }) = preview else {
+        return rsx! { p { "Loading the preview." } };
+    };
+    let f = feature.clone();
+    let open = EventHandler::new(move |a: u32| store.editing.set(Some((f.clone(), a))));
+    let d = &read.diagram;
+    let unsupported: Vec<String> = d
+        .unsupported
+        .iter()
+        .filter_map(|u| unsupported_words(&u.feature).map(|w| format!("Line {}: {w}", u.line)))
+        .collect();
+    let have_items = steps.is_some();
+    let steps = steps.unwrap_or_else(|| bound_only(&read));
+    let edges: Vec<String> = d
+        .edges
+        .iter()
+        .map(|e| {
+            let l = format!("{} → {}", label_of(d, &e.from), label_of(d, &e.to));
+            if e.label.is_empty() {
+                l
+            } else {
+                format!("{l}: {}", e.label)
+            }
+        })
+        .collect();
+    rsx! {
+        div { class: "flow-preview",
+            p { class: "note", "{crate::logic::flow::NOT_DRAWN_LINE}" }
+            if !unsupported.is_empty() {
+                p { class: "note",
+                    "KBL does not draw these parts of the diagram, so GitHub shows them: "
+                    "{unsupported.join(\"; \")}."
+                }
+            }
+            h4 { "Bound steps" }
+            if !have_items {
+                p { class: "note", "The items of each step show once the page has read the log." }
+            }
+            StepList { steps, label: format!("Bound steps of {}", doc.path), open: Some(open) }
+            if !read.problems.is_empty() {
+                h4 { "Problems with the bindings" }
+                ul { class: "plain-list",
+                    for (i, p) in read.problems.iter().enumerate() {
+                        li { key: "{i}", "Line {p.line}: {p.message}" }
+                    }
+                }
+            }
+            h4 { "The diagram as a list" }
+            p { class: "note", "{diagram_note(d)}" }
+            if !d.nodes.is_empty() {
+                ul { class: "plain-list flow-nodes", aria_label: "Nodes",
+                    for (i, n) in d.nodes.iter().enumerate() {
+                        li { key: "{i}", "{label_of(d, &n.id)}" }
+                    }
+                }
+            }
+            if !edges.is_empty() {
+                ul { class: "plain-list flow-edges", aria_label: "Edges",
+                    for (i, e) in edges.iter().enumerate() {
+                        li { key: "{i}", "{e}" }
+                    }
+                }
+            }
+            if !d.notes.is_empty() {
+                ul { class: "plain-list", aria_label: "Notes",
+                    for (i, n) in d.notes.iter().enumerate() {
+                        li { key: "{i}", "Note over {n.over.join(\", \")}: {n.text}" }
+                    }
+                }
+            }
+            h4 { "Source" }
+            pre { class: "flow-source", tabindex: "0", aria_label: "Source of {doc.path}", "{text}" }
+        }
+    }
+}
