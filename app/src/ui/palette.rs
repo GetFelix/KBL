@@ -189,9 +189,36 @@ pub fn run(mut store: Store, id: &str) {
         "clearMarks" => app::mark_all(store, false),
         "undo" => app::undo_last(store),
         "signIn" => store.sign_in_open.set(true),
-        // The writes act on the marked rows, else the open item or the selected row. Assign,
-        // needs and redo take one item.
-        "accept" | "closeItems" | "flag" | "unflag" | "assign" | "needs" | "redo" => {
+        // The writes act on the marked rows, else the open item or the selected row. Assign
+        // and needs take one item.
+        // A focused decision in the story belongs to the open item, whatever is marked.
+        "redo" => {
+            spawn(async move {
+                let at: Option<f64> = document::eval(
+                    "const a = document.activeElement?.closest('.decision')?.dataset.at; \
+                     return a === undefined ? null : Number(a);",
+                )
+                .join()
+                .await
+                .ok()
+                .flatten();
+                let open = store.open.peek().clone();
+                let ids = match (at, open) {
+                    (Some(_), Some(o)) => vec![o],
+                    _ => app::targets(store),
+                };
+                if let [item] = ids.as_slice() {
+                    app::open_dialog(
+                        store,
+                        WriteDialog::Redo {
+                            item: item.clone(),
+                            pick: at,
+                        },
+                    );
+                }
+            });
+        }
+        "accept" | "closeItems" | "flag" | "unflag" | "assign" | "needs" => {
             let ids = app::targets(store);
             if ids.is_empty() {
                 return;
@@ -228,11 +255,7 @@ pub fn run(mut store: Store, id: &str) {
                         app::needs(store, &item);
                     }
                 }
-                _ => {
-                    if let Some(item) = one {
-                        app::open_dialog(store, WriteDialog::Redo { item, pick: None });
-                    }
-                }
+                _ => {}
             }
         }
         _ => {}

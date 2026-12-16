@@ -16,6 +16,7 @@ pub mod moving;
 pub mod overlap;
 pub mod palette;
 pub mod plain;
+pub mod seen;
 pub mod signin;
 pub mod stages;
 pub mod story;

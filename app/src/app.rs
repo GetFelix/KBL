@@ -64,6 +64,10 @@ pub struct Store {
     pub view: Signal<View>,
     /// The gateway's host, shown beside the connection state.
     pub host: Signal<String>,
+    /// The room whose log the page follows, for keys kept per room.
+    pub room: Signal<String>,
+    /// The viewer's "since you were last here" mark, under the key it was read for.
+    pub seen: Signal<Option<(String, crate::logic::seen::Mark)>>,
     pub waiting: Signal<BTreeMap<String, Waiting>>,
     /// Who is signed in to the tracker. The token itself is never in a signal.
     pub auth: Signal<Auth>,
@@ -191,6 +195,8 @@ impl Store {
             now: Signal::new(net::now_ms()),
             view: Signal::new(decode_view(&search)),
             host: Signal::new(String::new()),
+            room: Signal::new(String::new()),
+            seen: Signal::new(None),
             waiting: Signal::new(BTreeMap::new()),
             auth: Signal::new(Auth::SignedOut),
             tracker: Signal::new(None),
@@ -379,7 +385,7 @@ async fn fixture(mut store: Store) {
     store.host.set("built-in log".into());
     store.conn.set(Conn::Fixture);
     store.publish(&board.borrow(), f.now_ms);
-    fixture_demo(store);
+    fixture_demo(store, &f);
 }
 
 /// The built-in log can show a signed-in page and a write dialog, for screenshots and for a
@@ -387,7 +393,7 @@ async fn fixture(mut store: Store) {
 /// answers nothing, so every write ends "Not sent", and `dialog=accept|close|block|assign|needs|redo`
 /// opens that dialog on the open item. Only a build with the `fixture` feature reads these.
 #[cfg(feature = "fixture")]
-fn fixture_demo(mut store: Store) {
+fn fixture_demo(mut store: Store, f: &crate::fixture::Fixture) {
     let link = net::opened_with();
     let param = |k: &str| {
         link.trim_start_matches('?')
@@ -413,6 +419,19 @@ fn fixture_demo(mut store: Store) {
         store
             .kind
             .set(InboxKind::ALL.into_iter().find(|x| x.key() == k));
+    }
+    // `since=N` marks the viewer as last here when the log held its first N records.
+    if let (Some(n), Some(key)) = (
+        param("since").and_then(|v| v.parse::<usize>().ok()),
+        seen_key_now(store),
+    ) {
+        let mut b = Board::new();
+        for (offset, r) in f.records.iter().take(n).enumerate() {
+            let _ = b.apply(offset as u64, r);
+        }
+        let items = b.snapshot(f.now_ms).items;
+        let mark = crate::logic::seen::mark_of(&items, n as f64 - 1.0, f.now_ms);
+        store.seen.set(Some((key, mark)));
     }
     let (Some(d), Some(item)) = (param("dialog"), store.open.peek().clone()) else {
         return;
@@ -461,6 +480,7 @@ async fn follow_live(
     mut store: Store,
 ) {
     store.host.set(gateway_host(&url).to_string());
+    store.room.set(room.clone());
     let board = Rc::new(RefCell::new(Board::new()));
     store.hold(&board);
     let mut cursor = 0;
@@ -1324,4 +1344,62 @@ async fn send_one(t: &Tracker, mut req: crate::logic::writes::Request) -> Outcom
         }
     }
     t.write_then(&req).await
+}
+
+/// The key of the signed-in viewer's "since you were last here" mark, or None signed out.
+fn seen_key_now(store: Store) -> Option<String> {
+    let person = signed_in(store)?;
+    Some(crate::logic::seen::seen_key(
+        &store.host.peek(),
+        &store.room.peek(),
+        &person,
+    ))
+}
+
+/// Reads the viewer's mark once the log has caught up: the saved one, or on a first visit the
+/// head now, saved so the next visit has something to compare with. Nothing while signed out or
+/// still reading the log.
+pub fn resolve_seen(mut store: Store) {
+    use crate::logic::seen::{STORE_KEY, mark_of, read_marks, with_mark};
+    let synced = matches!(*store.conn.peek(), Conn::Live | Conn::Fixture);
+    let Some(key) = seen_key_now(store).filter(|_| synced) else {
+        if store.seen.peek().is_some() {
+            store.seen.set(None);
+        }
+        return;
+    };
+    if store.seen.peek().as_ref().is_some_and(|(k, _)| *k == key) {
+        return;
+    }
+    let Some(snap) = store.snap.peek().clone() else {
+        return;
+    };
+    let Some(head) = snap.head else {
+        return;
+    };
+    let marks = read_marks(net::local_get(STORE_KEY).as_deref());
+    let mark = match marks.get(&key) {
+        Some(m) => m.clone(),
+        None => {
+            let m = mark_of(&snap.items, head as f64, net::now_ms());
+            net::local_set(STORE_KEY, &with_mark(marks, &key, m.clone()));
+            m
+        }
+    };
+    store.seen.set(Some((key, mark)));
+}
+
+/// Moves the viewer's mark to the log as it is now: what Dismiss does.
+pub fn dismiss_seen(mut store: Store) {
+    use crate::logic::seen::{STORE_KEY, mark_of, read_marks, with_mark};
+    let (Some(key), Some(snap)) = (seen_key_now(store), store.snap.peek().clone()) else {
+        return;
+    };
+    let Some(head) = snap.head else {
+        return;
+    };
+    let mark = mark_of(&snap.items, head as f64, net::now_ms());
+    let marks = read_marks(net::local_get(STORE_KEY).as_deref());
+    net::local_set(STORE_KEY, &with_mark(marks, &key, mark.clone()));
+    store.seen.set(Some((key, mark)));
 }

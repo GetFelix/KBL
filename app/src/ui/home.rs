@@ -11,13 +11,14 @@ use crate::app::{self, Auth, Conn, Store};
 use crate::logic::card::lead;
 use crate::logic::charts::{AGING_DOTS, FLOW_MIN_DAYS, aging_points, cap_aging, flow_window};
 use crate::logic::home::{
-    FLEET_TOP, QUEUE_TOP, STUCK_TOP, fleet, flow_segments, queue_top, red_mains, root_blockers,
-    stuck_items, wait_summary,
+    FLEET_TOP, QUEUE_TOP, STUCK_TOP, fleet, flow_segments, next_up, queue_top, red_mains,
+    root_blockers, stuck_items, wait_summary,
 };
 use crate::logic::metrics::{AgeTone, baselines, binding_stage, dur, slowest_stage};
 use crate::logic::moving::{ChainRow, Inputs, RowState, diagnose, first_problem};
 use crate::logic::plain::plain;
 use crate::logic::plural;
+use crate::logic::seen::{SinceEntry, since_last, since_text};
 use crate::logic::stages::stage_label;
 use crate::logic::system::{FlagTo, system_health};
 use crate::logic::views::View;
@@ -75,6 +76,12 @@ struct Line {
 #[component]
 pub fn Home() -> Element {
     let store: Store = use_context();
+    // The viewer's last-seen mark, read once the log has caught up and kept until the key moves.
+    use_effect(move || {
+        let _ = (store.conn.read(), store.snap.read(), store.auth.read());
+        let _ = (store.tracker.read(), store.host.read(), store.room.read());
+        app::resolve_seen(store);
+    });
     let conn = store.conn.read().clone();
     let Some(s) = store.snap.read().clone() else {
         let waiting = matches!(
@@ -218,6 +225,28 @@ pub fn Home() -> Element {
     let binding = binding_stage(items, now, &base, false);
 
     let p85_wait = s.wait_on_person.as_ref().and_then(|w| w.p85_ms);
+    let viewer = {
+        let _ = (store.auth.read(), store.tracker.read());
+        app::signed_in(store)
+    };
+    let since: Vec<SinceEntry> = match (&viewer, &*store.seen.read()) {
+        (Some(_), Some((_, mark))) => since_last(items, mark),
+        _ => Vec::new(),
+    };
+    let mine = viewer
+        .as_deref()
+        .map(|v| queue_top(items, Some(v), &waiting, QUEUE_TOP));
+    let next = match (&mine, viewer.as_deref()) {
+        (Some(q), Some(v)) if q.total == 0 => next_up(items, Some(v), now)
+            .map(|(i, why)| (i.id.clone(), lead(i), plain(&i.title), why)),
+        _ => None,
+    };
+    let mine_ids: Vec<String> = mine
+        .as_ref()
+        .map(|q| q.top.iter().map(|i| i.id.clone()).collect())
+        .unwrap_or_default();
+    let mine_more = mine.as_ref().map_or(0, |q| q.more);
+    let mine_total = mine.as_ref().map_or(0, |q| q.total);
     let queue = queue_top(items, None, &waiting, QUEUE_TOP);
     let queue_lines: Vec<Line> = queue
         .top
@@ -362,6 +391,9 @@ pub fn Home() -> Element {
     rsx! {
         BarGradient {}
         Top { title: "Home", sub }
+        if !since.is_empty() {
+            Since { entries: since }
+        }
         div { class: "grid",
             section { class: "surface hero span-3", "data-hero": "primary",
                 div { class: "label", "{slow_label}" }
@@ -532,6 +564,9 @@ pub fn Home() -> Element {
                 }
             }
 
+            if viewer.is_some() {
+                Queue { ids: mine_ids, more: mine_more, total: mine_total, next }
+            } else {
             section { class: "surface span-7",
                 div { class: "row head",
                     div {
@@ -553,6 +588,7 @@ pub fn Home() -> Element {
                         if queue.more > 0 { "Open Needs you, {queue.more} more" } else { "Open Needs you" }
                     }
                 }
+            }
             }
             section { class: "surface span-5",
                 div { class: "row head",
@@ -628,6 +664,142 @@ pub fn Home() -> Element {
                 }
                 if flow.as_ref().is_some_and(|f| f.partial) {
                     p { class: "note", "The log kept too few stage times to cover every day, so the earliest may undercount." }
+                }
+            }
+        }
+    }
+}
+
+/// What moved since the viewer last dismissed: new questions, red checks, merges and done
+/// items, each a link to the item.
+#[component]
+fn Since(entries: Vec<SinceEntry>) -> Element {
+    let store: Store = use_context();
+    let n = entries.len();
+    rsx! {
+        section { class: "surface since", aria_labelledby: "home-since-title",
+            div { class: "row head",
+                div {
+                    p { class: "title", id: "home-since-title", "Since you were last here "
+                        span { class: "count", "{n}" }
+                    }
+                    p { class: "note", "Kept on this device only. Dismiss moves it forward." }
+                }
+                button {
+                    class: "btn small",
+                    r#type: "button",
+                    onclick: move |_| app::dismiss_seen(store),
+                    "Dismiss"
+                }
+            }
+            ul { class: "since-list",
+                for e in entries {
+                    li { key: "{e.item}:{e.kind.key()}",
+                        button {
+                            class: "since-link",
+                            r#type: "button",
+                            "data-kind": e.kind.key(),
+                            onclick: {
+                                let id = e.item.clone();
+                                move |_| app::open_item(store, Some(id.clone()))
+                            },
+                            "{plain(&since_text(&e))}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The signed-in viewer's own queue, oldest first, each item answerable where it stands; or,
+/// with nothing waiting, what is likely to need them next.
+#[component]
+fn Queue(
+    ids: Vec<String>,
+    more: usize,
+    total: usize,
+    next: Option<(String, String, String, String)>,
+) -> Element {
+    let store: Store = use_context();
+    let snap = store.snap.read().clone();
+    let rows: Vec<crate::model::ItemRow> = snap
+        .map(|s| {
+            ids.iter()
+                .filter_map(|id| s.items.iter().find(|i| &i.id == id).cloned())
+                .collect()
+        })
+        .unwrap_or_default();
+    rsx! {
+        section { class: "surface span-7 home-queue", aria_labelledby: "home-queue-title",
+            div { class: "row head",
+                div {
+                    p { class: "title", id: "home-queue-title", "Needs you" }
+                    if total > 0 {
+                        p { class: "note", "Oldest first. Number keys press a row's buttons." }
+                    }
+                }
+                if total > 0 {
+                    span { class: "chip", "{total} waiting" }
+                }
+            }
+            if total == 0 {
+                div { class: "clear",
+                    span { class: "clear-mark", aria_hidden: "true", "✓" }
+                    div {
+                        p { class: "clear-title", "You're clear." }
+                        match next {
+                            Some((id, reference, title, why)) => rsx! {
+                                p { class: "note",
+                                    "Next likely to need you: "
+                                    button {
+                                        class: "link",
+                                        r#type: "button",
+                                        onclick: move |_| app::open_item(store, Some(id.clone())),
+                                        "{reference} {title}"
+                                    }
+                                    ". {why}."
+                                }
+                            },
+                            None => rsx! { p { class: "note", "Nothing is heading your way yet." } },
+                        }
+                    }
+                }
+            } else {
+                ul { class: "home-queue-list",
+                    for i in rows {
+                        li {
+                            key: "{i.id}",
+                            class: "inbox-item home-queue-item",
+                            "data-id": "{i.id}",
+                            onkeydown: {
+                                let id = i.id.clone();
+                                move |e: KeyboardEvent| super::inbox::digit(store, &id, e)
+                            },
+                            button {
+                                class: "queue-row",
+                                r#type: "button",
+                                onclick: {
+                                    let id = i.id.clone();
+                                    move |_| app::open_item(store, Some(id.clone()))
+                                },
+                                code { class: "ref", "{lead(&i)}" }
+                                span { class: "queue-title", "{plain(&i.title)}" }
+                                if let Some(k) = crate::logic::inbox::inbox_kind(&i) {
+                                    span { class: "why", "{k.label().trim_end_matches('s')}" }
+                                }
+                            }
+                            super::inbox::Strip { item: i.clone() }
+                        }
+                    }
+                }
+                div { class: "btns",
+                    button {
+                        class: "btn",
+                        r#type: "button",
+                        onclick: move |_| app::open_view(store, View::Inbox),
+                        if more > 0 { "{more} more in Needs you" } else { "Open Needs you" }
+                    }
                 }
             }
         }

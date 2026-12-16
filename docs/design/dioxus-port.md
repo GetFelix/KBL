@@ -148,8 +148,7 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   with marks. Until then the keys and palette commands for writes act on the open item, or else the selected
   row.
 - **Redo from a key** (R) starts from the newest decision; a decision's own Redo from here button picks it. The
-  TypeScript page also used the decision the keyboard was on; that waits until the story section takes the
-  focus in part 6.
+  TypeScript page also used the decision the keyboard was on, which part 6b adds.
 - **A block's date** is the start of that day where the viewer is on the web. A native build has no time zone
   database, so it uses the start of the day in UTC.
 - **The built-in log** (`fixture` builds only) takes `as=NAME` to show the page signed in, against an address
@@ -184,6 +183,21 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   is not ported, since no other view scopes by project yet. Home's signed-in queue (answering from Home),
   "since you were last here" and the story focus for R are part 6b.
 - **The built-in log** also takes `marks=ID,ID` and `kind=KIND`, for screenshots of the bulk bar and a kind.
+- **Home's queue (6b)**, for a signed-in viewer, is their own Needs you, oldest first and five at most, each row
+  with the same strip as Needs you, so a question can be answered and a proposal accepted from Home; digits work
+  there too. With nothing waiting it says "You're clear." and names the item likely to need them next. Signed out,
+  Home keeps the team's "Waiting on people" card.
+- **Since you were last here (6b)** is ported from `seen.ts`: new questions, red checks, merges and done items on
+  root items since the viewer's mark, each a link to the item, with Dismiss to move the mark on. It shows only to
+  a signed-in viewer once the log has caught up, and never on a first visit. The marks are one map in local
+  storage under `kbl.app.seen`, keyed by gateway host, room and person, rather than one key each, so pruning marks
+  older than 90 days needs no way to list keys and works the same on every build. Desktop and phones keep it for
+  the run until part 12 gives them a file; the TypeScript page's update from another tab's Dismiss waits for that
+  too, and the next load reads it.
+- **Redo from a key (6b):** R inside a decision of the story redoes the open item from that decision, as the
+  TypeScript page did; anywhere else it starts from the newest decision of the marked or selected item. A
+  decision takes the focus when clicked or reached through a reference.
+- **The built-in log** also takes `since=N`: the viewer was last here when the log held its first N records.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts
