@@ -440,6 +440,24 @@ pub(super) struct ReasonBody {
     reason: String,
 }
 
+/// Sets a feature's holdout scenarios: only someone who may decide it.
+pub(super) async fn scenarios<B: Broker>(
+    call: &Call<B>,
+    headers: &HeaderMap,
+    rk: Option<RequestKey>,
+    feature: ItemId,
+    scenarios: Vec<kbl_core::work::Holdout>,
+) -> Response {
+    act(
+        call,
+        headers,
+        rk,
+        feature,
+        FeatureAct::Scenarios { scenarios },
+    )
+    .await
+}
+
 pub(super) async fn close<B: Broker>(
     call: Call<B>,
     headers: HeaderMap,

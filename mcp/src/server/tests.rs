@@ -37,6 +37,8 @@ fn lists_the_run_info_tool_with_a_description() {
             "work_release",
             "work_rules",
             "work_rulings",
+            "work_scenario_result",
+            "work_scenarios",
             "work_triage",
             "work_verdict",
             "worker_finish"
@@ -123,6 +125,7 @@ fn every_write_tool_takes_a_request_key_and_sends_it_on() {
         "work_link",
         "work_post",
         "work_progress",
+        "work_scenario_result",
         "work_triage",
         "work_verdict",
     ];

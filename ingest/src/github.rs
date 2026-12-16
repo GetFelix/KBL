@@ -14,8 +14,8 @@ use anyhow::{Context, anyhow};
 use serde_json::{Value, json};
 
 use kbl_core::work::{
-    FailedCheck, MAX_CHECK_NAME, MAX_CHECK_URL, MAX_HEAD, Mergeable, PrChecks, PrPhase, PrReview,
-    PrSnapshot,
+    CheckResult, CheckRun, FailedCheck, MAX_CHECK_NAME, MAX_CHECK_URL, MAX_EVIDENCE_CHECKS,
+    MAX_HEAD, Mergeable, PrChecks, PrPhase, PrReview, PrSnapshot,
 };
 
 use crate::source::{
@@ -798,6 +798,9 @@ impl<T: Transport> Source for Github<T> {
             let runs = (runs.status == 200).then_some(&runs.body);
             (status.checks, status.failing) =
                 check_state(runs, statuses.as_ref(), &self.own, required.as_ref());
+            failure.evidence =
+                check_evidence(runs, statuses.as_ref(), &self.own, required.as_ref())
+                    .map(|checks| (sha.to_owned(), checks));
             failure.head = sha.to_owned();
             if let Some(f) = &status.failing {
                 failure.output = failing_output(runs, statuses.as_ref(), f);
@@ -1491,23 +1494,32 @@ enum Outcome {
     Pending,
 }
 
-/// Green, pending or red from the check runs and commit statuses on the head
-/// commit. Only the `required` names count when they are known, and one with
-/// no result yet keeps the request pending. A listing longer than what was
-/// read is pending too, since green cannot be shown.
-fn check_state(
+/// One check on a head commit: its name, outcome, link, and whether it ran
+/// the code (a skipped or neutral run did not).
+struct Counted {
+    name: String,
+    outcome: Outcome,
+    url: String,
+    ran: bool,
+}
+
+/// The check runs and commit statuses on the head commit that count, and
+/// whether the listing alone keeps it pending. Only the `required` names count
+/// when they are known; a required check not seen keeps it pending, and so
+/// does a listing longer than what was read.
+fn counted_checks(
     runs: Option<&Value>,
     statuses: Option<&Value>,
     own: &[String],
     required: Option<&Vec<String>>,
-) -> (PrChecks, Option<FailedCheck>) {
+) -> (Vec<Counted>, bool) {
     // An empty list means the protection could not tell us, not "nothing needed".
     let required = required.filter(|r| !r.is_empty());
     let list = runs
         .and_then(|r| r["check_runs"].as_array())
         .cloned()
         .unwrap_or_default();
-    let mut results: Vec<(String, Outcome, String)> = Vec::new();
+    let mut results: Vec<Counted> = Vec::new();
     for r in &list {
         // Only an App writes check runs. One run by our own App (`<slug>[bot]` in
         // `own_logins`) is skipped like our own status below.
@@ -1519,17 +1531,19 @@ fn check_state(
         {
             continue;
         }
-        let outcome = match r["conclusion"].as_str() {
+        let conclusion = r["conclusion"].as_str();
+        let outcome = match conclusion {
             Some("failure" | "timed_out" | "action_required" | "startup_failure") => Outcome::Fail,
             Some("success" | "neutral" | "skipped") => Outcome::Pass,
             // Queued, running or cancelled: not green yet.
             _ => Outcome::Pending,
         };
-        results.push((
-            r["name"].as_str().unwrap_or_default().to_owned(),
+        results.push(Counted {
+            name: r["name"].as_str().unwrap_or_default().to_owned(),
             outcome,
-            r["html_url"].as_str().unwrap_or_default().to_owned(),
-        ));
+            url: r["html_url"].as_str().unwrap_or_default().to_owned(),
+            ran: !matches!(conclusion, Some("neutral" | "skipped")),
+        });
     }
     for st in statuses
         .and_then(|s| s["statuses"].as_array())
@@ -1547,27 +1561,84 @@ fn check_state(
             Some("failure" | "error") => Outcome::Fail,
             _ => Outcome::Pending,
         };
-        results.push((
-            st["context"].as_str().unwrap_or_default().to_owned(),
+        results.push(Counted {
+            name: st["context"].as_str().unwrap_or_default().to_owned(),
             outcome,
-            st["target_url"].as_str().unwrap_or_default().to_owned(),
-        ));
+            url: st["target_url"].as_str().unwrap_or_default().to_owned(),
+            ran: true,
+        });
     }
-    let counted: Vec<&(String, Outcome, String)> = results
-        .iter()
-        .filter(|(name, _, _)| required.is_none_or(|req| req.iter().any(|n| n == name)))
-        .collect();
+    results.retain(|c| required.is_none_or(|req| req.contains(&c.name)));
     // A listing that failed, or is longer than what was read, cannot show green.
     let mut pending = runs
         .is_none_or(|r| r["total_count"].as_u64().unwrap_or(0) > list.len() as u64)
         || statuses.is_none_or(|s| s["incomplete"].as_bool().unwrap_or(false));
     if let Some(req) = required {
-        pending |= req
-            .iter()
-            .any(|n| !counted.iter().any(|(name, _, _)| name == n));
+        pending |= req.iter().any(|n| !results.iter().any(|c| c.name == *n));
     }
+    (results, pending)
+}
+
+/// Each counted check's result on the head commit, once every one of them has
+/// one: evidence KBL keeps that the author did not produce. None while any is
+/// pending, when none counts, or past the record's bound. A skipped or
+/// neutral check is `not_run`, never a pass. Sorted by name, so the same
+/// results read the same each poll.
+fn check_evidence(
+    runs: Option<&Value>,
+    statuses: Option<&Value>,
+    own: &[String],
+    required: Option<&Vec<String>>,
+) -> Option<Vec<CheckRun>> {
+    let (counted, pending) = counted_checks(runs, statuses, own, required);
+    if pending
+        || counted.is_empty()
+        || counted.len() > MAX_EVIDENCE_CHECKS
+        || counted
+            .iter()
+            .any(|c| matches!(c.outcome, Outcome::Pending))
+    {
+        return None;
+    }
+    let mut checks: Vec<CheckRun> = counted
+        .into_iter()
+        .filter(|c| !c.name.is_empty())
+        .map(|c| CheckRun {
+            name: cut_bytes(&c.name, MAX_CHECK_NAME),
+            result: match (c.outcome, c.ran) {
+                (Outcome::Fail, _) => CheckResult::Failed,
+                (_, false) => CheckResult::NotRun,
+                _ => CheckResult::Passed,
+            },
+            // A link cut short leads nowhere, so a long one is left out.
+            url: if c.url.len() <= MAX_CHECK_URL {
+                c.url
+            } else {
+                String::new()
+            },
+        })
+        .collect();
+    checks.sort_by(|a, b| a.name.cmp(&b.name).then(a.url.cmp(&b.url)));
+    checks.dedup();
+    (!checks.is_empty()).then_some(checks)
+}
+
+/// Green, pending or red from the check runs and commit statuses on the head
+/// commit. Only the `required` names count when they are known, and one with
+/// no result yet keeps the request pending. A listing longer than what was
+/// read is pending too, since green cannot be shown.
+fn check_state(
+    runs: Option<&Value>,
+    statuses: Option<&Value>,
+    own: &[String],
+    required: Option<&Vec<String>>,
+) -> (PrChecks, Option<FailedCheck>) {
+    let (counted, mut pending) = counted_checks(runs, statuses, own, required);
     let mut failing: Option<FailedCheck> = None;
-    for (name, outcome, url) in &counted {
+    for Counted {
+        name, outcome, url, ..
+    } in &counted
+    {
         match outcome {
             Outcome::Fail => {
                 let name = cut_bytes(name, MAX_CHECK_NAME);

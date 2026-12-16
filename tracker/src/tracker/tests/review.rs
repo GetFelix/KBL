@@ -3,8 +3,8 @@
 
 use kbl_core::content::Content;
 use kbl_core::work::{
-    FindingVerdict, MAX_FINDING_FILE, MAX_REVERT_TEST, MergeVerdict, Phase, PrChecks, PrPhase,
-    PrReview, PrSnapshot, RevertCheck, Severity,
+    CheckResult, CheckRun, FindingVerdict, MAX_FINDING_FILE, MAX_REVERT_TEST, MergeVerdict, Phase,
+    PrChecks, PrPhase, PrReview, PrSnapshot, RevertCheck, Severity,
 };
 use kbl_core::work_fold::Stage;
 
@@ -411,9 +411,44 @@ async fn findings_become_children_and_proposals_and_a_verdict_ends_the_final_rev
         .await
         .unwrap();
     let last = item(fin["item"]["id"].as_str().unwrap());
-    t.review_verdict(&agent("w3"), &last, MergeVerdict::Merge, "good".into())
+    // CI settled on the head; ingest records each check's result.
+    let evidence = |head: &str| WorkRecord::CheckEvidence {
+        item: item("a1"),
+        pr: PR.into(),
+        head: head.into(),
+        checks: vec![CheckRun {
+            name: "test".into(),
+            result: CheckResult::Passed,
+            url: String::new(),
+        }],
+    };
+    t.person_record(key("gab"), WorkRecord::FormatRaised { to: 35 })
         .await
         .unwrap();
+    t.ingest_record(key("ingest-gh"), evidence("abc123"))
+        .await
+        .unwrap();
+    // A verdict on a head CI has moved past is refused.
+    assert!(
+        t.review_verdict(
+            &agent("w3"),
+            &last,
+            MergeVerdict::Merge,
+            "good".into(),
+            Some("0ld999".into())
+        )
+        .await
+        .is_err()
+    );
+    t.review_verdict(
+        &agent("w3"),
+        &last,
+        MergeVerdict::Merge,
+        "good".into(),
+        None,
+    )
+    .await
+    .unwrap();
     t.complete(&agent("w3"), &last, None, Vec::new())
         .await
         .unwrap();
@@ -504,7 +539,7 @@ async fn findings_and_verdicts_are_bounded_before_they_reach_the_log() {
     );
     // A first pass gives no verdict.
     let err = t
-        .review_verdict(&agent("w2"), &first, MergeVerdict::Merge, "x".into())
+        .review_verdict(&agent("w2"), &first, MergeVerdict::Merge, "x".into(), None)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Refused { why } if why == "not_review"));

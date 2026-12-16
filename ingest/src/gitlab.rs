@@ -16,15 +16,16 @@ use anyhow::{Context, anyhow, bail, ensure};
 use serde_json::{Value, json};
 
 use kbl_core::work::{
-    FailedCheck, MAX_CHECK_NAME, MAX_CHECK_URL, PrChecks, PrPhase, PrReview, PrSnapshot,
+    CheckResult, CheckRun, FailedCheck, MAX_CHECK_NAME, MAX_CHECK_URL, MAX_EVIDENCE_CHECKS,
+    MAX_HEAD, PrChecks, PrPhase, PrReview, PrSnapshot,
 };
 
 use crate::config::Rule;
 use crate::github::{cut_bytes, parse_utc_ms, plain_ref};
 use crate::rules::RuleExt as _;
 use crate::source::{
-    Changes, Closed, Comment, Cursor, Fetched, Issue, IssueRef, Links, PullRequest, Release,
-    Releases, Source, SourceError, WriteBack,
+    Changes, Closed, Comment, Cursor, Failure, Fetched, Issue, IssueRef, Links, PullRequest,
+    Release, Releases, Source, SourceError, WriteBack,
 };
 
 pub(crate) mod transport;
@@ -584,6 +585,72 @@ impl<T: Transport> Gitlab<T> {
         }
     }
 
+    /// Each job's result in a finished head pipeline, as check evidence on the
+    /// commit it ran: a job that failed and may fail, was skipped, or waits
+    /// for a hand is `not_run`. None while the pipeline runs, when the jobs
+    /// cannot be read in one page, or when none ran.
+    async fn evidence(
+        &self,
+        project: &str,
+        pipeline: &Value,
+    ) -> Result<Option<(String, Vec<CheckRun>)>, SourceError> {
+        let (Some("success" | "failed"), Some(pid), Some(head)) = (
+            pipeline["status"].as_str(),
+            pipeline["id"].as_u64(),
+            pipeline["sha"].as_str(),
+        ) else {
+            return Ok(None);
+        };
+        if head.is_empty() || head.len() > MAX_HEAD {
+            return Ok(None);
+        }
+        let pid = pid.to_string();
+        let url = self.in_project(
+            project,
+            &["pipelines", &pid, "jobs"],
+            &[("per_page", PER_PAGE)],
+        )?;
+        let res = self.call(Req::get(url)).await?;
+        let Some(jobs) = res.body.as_array().filter(|_| res.status == 200) else {
+            return Ok(None);
+        };
+        // A second page would leave jobs unseen; a partial list is no evidence.
+        let more = res
+            .headers
+            .get("x-next-page")
+            .is_some_and(|n| !n.trim().is_empty());
+        if more || jobs.is_empty() || jobs.len() > MAX_EVIDENCE_CHECKS {
+            return Ok(None);
+        }
+        let mut checks: Vec<CheckRun> = Vec::new();
+        for job in jobs {
+            let name = cut_bytes(job["name"].as_str().unwrap_or_default(), MAX_CHECK_NAME);
+            if name.is_empty() {
+                continue;
+            }
+            let result = match job["status"].as_str() {
+                Some("success") => CheckResult::Passed,
+                Some("failed") if job["allow_failure"] != true => CheckResult::Failed,
+                Some("failed" | "skipped" | "manual" | "canceled") => CheckResult::NotRun,
+                // Still running in a pipeline GitLab calls finished: not settled.
+                _ => return Ok(None),
+            };
+            let url = job["web_url"].as_str().unwrap_or_default();
+            checks.push(CheckRun {
+                name,
+                result,
+                url: if url.len() <= MAX_CHECK_URL {
+                    url.to_owned()
+                } else {
+                    String::new()
+                },
+            });
+        }
+        checks.sort_by(|a, b| a.name.cmp(&b.name).then(a.url.cmp(&b.url)));
+        checks.dedup();
+        Ok((!checks.is_empty()).then(|| (head.to_owned(), checks)))
+    }
+
     /// Approvals and requested changes on an open merge request, from people
     /// other than its author. GitLab lets only eligible users approve.
     async fn review(
@@ -872,8 +939,10 @@ impl<T: Transport> Source for Gitlab<T> {
         }
         let asked = mr["reviewers"].as_array().is_some_and(|a| !a.is_empty());
         status.review = self.review(&project, &n, &author, asked).await?;
+        let mut failure = Failure::default();
         if mr["head_pipeline"].is_object() {
             (status.checks, status.failing) = self.checks(&project, &mr["head_pipeline"]).await?;
+            failure.evidence = self.evidence(&project, &mr["head_pipeline"]).await?;
         }
         Ok(Some(PullRequest {
             author,
@@ -882,7 +951,7 @@ impl<T: Transport> Source for Gitlab<T> {
             created_ms,
             status: Some(status),
             merge: None,
-            failure: Default::default(),
+            failure,
         }))
     }
 

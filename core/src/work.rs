@@ -5,6 +5,7 @@
 //! agent editing one item cannot overwrite each other. No record here is
 //! written by a model call, and the fold makes none.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -343,8 +344,35 @@ pub const FORMAT_V34: u32 = 34;
 /// Longest reason a supervisor gives for refusing a pool request, in bytes.
 pub const MAX_POOL_REASON: usize = 500;
 
+/// The format that records CI results per check on the exact head of a pull
+/// request (`check_evidence`), and the head a final review's verdict is on.
+pub const FORMAT_V35: u32 = 35;
+
+/// Most checks one `check_evidence` record carries.
+pub const MAX_EVIDENCE_CHECKS: usize = 50;
+
+/// The format whose standing rules can name the CI check that verifies a
+/// rules check (`ci` on `rules_set`), so a merge waits for CI to pass it.
+pub const FORMAT_V36: u32 = 36;
+
+/// The format of holdout acceptance scenarios: a person's `scenarios_set` on
+/// a root or a feature, and the verify holder's `scenario_result` per
+/// scenario on the head CI passed on.
+pub const FORMAT_V37: u32 = 37;
+
+/// Most holdout scenarios one root or feature has.
+pub const MAX_HOLDOUTS: usize = 20;
+
+/// Longest holdout scenario name and text, and the note on a result, in bytes.
+pub const MAX_HOLDOUT_NAME: usize = 120;
+pub const MAX_HOLDOUT_TEXT: usize = 2048;
+pub const MAX_HOLDOUT_NOTE: usize = 500;
+
+/// Most verify items one root may have, across its pull requests and heads.
+pub const MAX_VERIFIES_PER_ROOT: usize = 8;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V34;
+pub const FORMAT: u32 = FORMAT_V37;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -702,6 +730,27 @@ pub enum ReviewPass {
     First,
     /// The last review. It ends with a [`MergeVerdict`].
     Final,
+    /// Runs a root's holdout scenarios on one head and records a result for
+    /// each. Only the fold opens it, so no record carries it. Format 37.
+    Verify,
+}
+
+/// One holdout acceptance scenario: a short name and what to check. Agents
+/// that worked on the tree never read the text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holdout {
+    pub name: String,
+    pub text: String,
+}
+
+/// What a verifier found when it ran one holdout scenario.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScenarioResult {
+    Passed,
+    Failed,
+    /// It could not tell, for instance because the scenario could not be run.
+    Unknown,
 }
 
 /// What a review item is: which pass, for which tier of reviewer, of which
@@ -1227,6 +1276,25 @@ pub struct FailedCheck {
     pub url: String,
 }
 
+/// What one check concluded on a head commit. Skipped and neutral checks did
+/// not run the code, so they are `not_run`, never a pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckResult {
+    Passed,
+    Failed,
+    NotRun,
+}
+
+/// One check's result on a head commit, as upstream names the check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckRun {
+    pub name: String,
+    pub result: CheckResult,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+}
+
 /// Longest pull request reference, check name, check URL, source name and
 /// repository name kept in a record, in bytes.
 pub const MAX_PR_REF: usize = 200;
@@ -1563,12 +1631,16 @@ pub enum WorkRecord {
         scenario: String,
         verdict: FindingVerdict,
     },
-    /// How a final review ends. A recommendation: a person merges.
+    /// How a final review ends. A recommendation: a person merges. `head` is
+    /// the commit the reviewer read; the fold refuses it when the root's
+    /// evidence is already on another head (format 35).
     ReviewVerdict {
         item: ItemId,
         attempt: u32,
         verdict: MergeVerdict,
         why: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
     },
     Step {
         item: ItemId,
@@ -1783,6 +1855,12 @@ pub enum WorkRecord {
         /// The values triage may classify with. Format 19.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vocabulary: Option<Vocabulary>,
+        /// The CI check that verifies a rules check, by the check's command:
+        /// each key is one of this record's `checks`, each value a check name
+        /// as CI reports it. A merge waits for CI to pass every one on the
+        /// reviewed head. Format 36.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ci: Option<BTreeMap<String, String>>,
     },
     /// Raises the log's format: records of formats up to `to` may follow.
     /// Only a person may, once every reader of the log is a build that reads
@@ -1874,6 +1952,37 @@ pub enum WorkRecord {
         fix: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         semantic_conflict: bool,
+    },
+    /// Ingest saw every counted check on the head commit `head` of the item's
+    /// pull request `pr` settle, and records each one's result. Written once
+    /// per request, head and results. KBL holds it as evidence the author did
+    /// not produce. Format 35.
+    CheckEvidence {
+        item: ItemId,
+        pr: String,
+        head: String,
+        checks: Vec<CheckRun>,
+    },
+    /// A person sets the holdout acceptance scenarios of a root or a
+    /// feature; an empty list clears them. The fold keeps the names and this
+    /// record's offset, never the text, and no agent read serves the text
+    /// except to the holder of a verify item. Format 37.
+    ScenariosSet {
+        item: ItemId,
+        scenarios: Vec<Holdout>,
+    },
+    /// The holder of a verify item ran one holdout scenario on `head`, the
+    /// head the item was opened for. Format 37.
+    ScenarioResult {
+        item: ItemId,
+        attempt: u32,
+        head: String,
+        scenario: String,
+        result: ScenarioResult,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        note: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        url: String,
     },
     /// Ingest saw the checks on the head commit `head` of `repo`'s default
     /// branch settle `state`. A red one names the first failing `check`, its
@@ -2352,6 +2461,9 @@ impl WorkRecord {
             WorkRecord::FlakeCleared { .. } => "flake_cleared",
             WorkRecord::FlakeRetried { .. } => "flake_retried",
             WorkRecord::CheckFailed { .. } => "check_failed",
+            WorkRecord::CheckEvidence { .. } => "check_evidence",
+            WorkRecord::ScenariosSet { .. } => "scenarios_set",
+            WorkRecord::ScenarioResult { .. } => "scenario_result",
             WorkRecord::MainStatus { .. } => "main_status",
             WorkRecord::WorkerStopped { .. } => "worker_stopped",
             WorkRecord::WorkerFinished => "worker_finished",
@@ -2468,6 +2580,9 @@ impl WorkRecord {
             | WorkRecord::PrStatus { item, .. }
             | WorkRecord::FlakeRetried { item, .. }
             | WorkRecord::CheckFailed { item, .. }
+            | WorkRecord::CheckEvidence { item, .. }
+            | WorkRecord::ScenariosSet { item, .. }
+            | WorkRecord::ScenarioResult { item, .. }
             | WorkRecord::FeatureCreated { item, .. }
             | WorkRecord::FeatureOwnerSet { item, .. }
             | WorkRecord::SpecLinked { item, .. }
@@ -2642,6 +2757,20 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::ScenariosSet { .. }
+            | WorkRecord::ScenarioResult { .. }
+            | WorkRecord::Proposed {
+                review:
+                    Some(ReviewSpec {
+                        pass: ReviewPass::Verify,
+                        ..
+                    }),
+                ..
+            } => FORMAT_V37,
+            WorkRecord::RulesSet { ci: Some(_), .. } => FORMAT_V36,
+            WorkRecord::CheckEvidence { .. } | WorkRecord::ReviewVerdict { head: Some(_), .. } => {
+                FORMAT_V35
+            }
             WorkRecord::PoolRequested { .. } | WorkRecord::PoolAcknowledged { .. } => FORMAT_V34,
             WorkRecord::Claimed {
                 procedure: Some(_), ..

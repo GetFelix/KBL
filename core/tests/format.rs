@@ -2271,3 +2271,167 @@ fn the_thirty_fourth_format_records_pool_requests_and_their_answers() {
     );
     assert_eq!(s.pool_request_ids.len(), 2, "a refused request keeps no id");
 }
+
+/// The thirty-fifth format records CI's result per check on the exact head of
+/// a request, and the head a final review's verdict is on. Evidence before the
+/// raise is refused; only the tracker writes it; the same results twice are a
+/// duplicate; a verdict on an older head than CI settled on is refused; and a
+/// later head takes `merge_ready` away. Its folded state is pinned in
+/// `wasm/golden/format_35.state.json`.
+const FORMAT_35_LOG: &str = include_str!("work_format_35.jsonl");
+
+#[test]
+fn the_thirty_fifth_format_records_check_evidence_on_the_head() {
+    use kbl_core::names::ItemId;
+    use kbl_core::work::CheckResult;
+    assert_eq!(kbl_core::work::FORMAT_V35, 35);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V35) };
+    let log = entries(FORMAT_35_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let r1 = ItemId::new("r1").unwrap();
+    let upto = |n: usize| fold(&log[..n]);
+    let s = upto(16);
+    let why: Vec<_> = s.rejections.iter().map(|r| (r.offset, r.why)).collect();
+    assert_eq!(
+        why,
+        [
+            (6, Reject::Format),
+            (10, Reject::ActorNotAllowed),
+            (11, Reject::Duplicate),
+            (14, Reject::StaleHead),
+        ]
+    );
+    let e = s.current_evidence(&r1).unwrap();
+    assert_eq!(e.head, "abc123");
+    assert_eq!(e.checks[0].result, CheckResult::NotRun);
+    assert!(e.green(), "a skipped check is no pass, but blocks nothing");
+    let v = s.items[&r1].review_verdict.clone().unwrap();
+    assert_eq!(v.head.as_deref(), Some("abc123"));
+    assert!(s.merge_ready(&r1));
+    // A push after the verdict, green on a new head.
+    let s = fold(&log);
+    assert_eq!(s.current_evidence(&r1).unwrap().head, "def456");
+    assert!(!s.merge_ready(&r1));
+    assert!(s.verdict_behind_head(&r1));
+    // The new head gets a fresh final review, unclaimed.
+    let fresh: Vec<_> = s.items[&r1]
+        .children
+        .iter()
+        .filter(|c| s.items[*c].review.is_some() && s.items[*c].hold.is_none())
+        .filter(|c| s.items[*c].closed.is_none())
+        .collect();
+    assert_eq!(fresh.len(), 1, "{fresh:?}");
+}
+
+const FORMAT_36_LOG: &str = include_str!("work_format_36.jsonl");
+
+#[test]
+fn the_thirty_sixth_format_maps_rules_checks_to_ci_checks() {
+    use kbl_core::names::ItemId;
+    use kbl_core::work::CheckResult;
+    assert_eq!(kbl_core::work::FORMAT_V36, 36);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V36) };
+    let log = entries(FORMAT_36_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let r1 = ItemId::new("r1").unwrap();
+    let upto = |n: usize| fold(&log[..n]);
+    // A mapping before the raise is refused, and the verdict stays ready.
+    let s = upto(18);
+    assert_eq!(
+        s.rejections.last().map(|r| (r.offset, r.why)),
+        Some((16, Reject::Format))
+    );
+    assert!(s.merge_ready(&r1));
+    // CI skipped the docs check the rules map: not ready.
+    let s = upto(19);
+    assert!(!s.merge_ready(&r1));
+    let checks = s.rule_checks(&r1);
+    let seen: Vec<_> = checks
+        .iter()
+        .map(|c| (c.command.as_str(), c.result))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("cargo test", Some(CheckResult::Passed)),
+            ("task docs", Some(CheckResult::NotRun)),
+            ("task lint", None),
+        ]
+    );
+    // A mapping for a command the record does not list is refused.
+    let s = upto(20);
+    assert_eq!(
+        s.rejections.last().map(|r| (r.offset, r.why)),
+        Some((19, Reject::BadCheck))
+    );
+    // Only the test check mapped, and CI passed it: ready again.
+    let s = fold(&log);
+    assert!(s.merge_ready(&r1));
+}
+
+const FORMAT_37_LOG: &str = include_str!("work_format_37.jsonl");
+
+#[test]
+fn the_thirty_seventh_format_holds_merges_for_holdout_scenarios() {
+    use kbl_core::names::ItemId;
+    use kbl_core::work::{ScenarioResult, WorkKind};
+    assert_eq!(kbl_core::work::FORMAT_V37, 37);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V37) };
+    let log = entries(FORMAT_37_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let r1 = ItemId::new("r1").unwrap();
+    let verify = ItemId::new("w5OaN0jxlp-NB0KCrV_s_").unwrap();
+    let upto = |n: usize| fold(&log[..n]);
+    // Scenarios before the raise are refused, and the verdict stays ready.
+    let s = upto(13);
+    assert_eq!(
+        s.rejections
+            .iter()
+            .map(|r| (r.offset, r.why))
+            .collect::<Vec<_>>(),
+        [(6, Reject::Format)]
+    );
+    assert!(s.holdouts.is_empty());
+    assert!(s.merge_ready(&r1));
+    // The scenarios open a verify item on the green head, and hold the merge.
+    let s = upto(14);
+    assert!(!s.merge_ready(&r1));
+    let v = s.open_verify(&r1).expect("verify item");
+    assert_eq!(v.id, verify);
+    assert_eq!(v.verify.as_ref().unwrap().head, "abc123");
+    // The author may not claim it; a result on another head is refused.
+    let s = upto(18);
+    let why: Vec<_> = s.rejections.iter().map(|r| (r.offset, r.why)).collect();
+    assert_eq!(
+        why,
+        [
+            (6, Reject::Format),
+            (14, Reject::SelfReview),
+            (16, Reject::StaleHead),
+        ]
+    );
+    assert!(!s.merge_ready(&r1), "restart has no result yet");
+    // A failed scenario opens a fix that names it, and nothing more.
+    let s = upto(19);
+    let results = s.items[&r1].holdout_results.as_ref().unwrap();
+    assert_eq!(results.results["login"].result, ScenarioResult::Passed);
+    assert_eq!(results.results["restart"].result, ScenarioResult::Failed);
+    let fix = &s.items[&ItemId::new("w9c0yU_f9Q7tf_KrAD8Xp").unwrap()];
+    assert_eq!(fix.work, WorkKind::Fix);
+    assert_eq!(fix.title, "Fix: holdout scenario \"restart\" failed");
+    assert!(fix.context.is_empty());
+    // A push that goes green: a fresh verify item for the new head.
+    let s = fold(&log);
+    assert_eq!(s.rejections.len(), 3);
+    let fresh = s.open_verify(&r1).expect("fresh verify item");
+    assert_eq!(fresh.id.as_str(), "wjPsbES28a3wWzOGfGz3Z");
+    assert_eq!(fresh.verify.as_ref().unwrap().head, "def456");
+    assert!(s.items[&verify].closed.is_some());
+    assert!(!s.merge_ready(&r1));
+}
