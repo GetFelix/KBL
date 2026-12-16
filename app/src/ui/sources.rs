@@ -15,12 +15,16 @@ use crate::app::{self, Store};
 use crate::logic::activity::since;
 use crate::logic::signin::encode_component;
 use crate::logic::sources::{
-    Access, Bulk, Check, CheckReport, Connection, Level, SourceDetail, SourceRow, State, Status,
-    Template, Vendor, Verdict, access_message, bulk_confirm, bulk_result, filter_sources,
-    issue_link, key_problem, parse_connections, parse_detail, parse_sources, parse_templates,
-    preview_verdict, refusal_message, report_summary, rules_text, secret_problem, status_of,
+    Access, Bulk, Check, CheckReport, Connection, Level, RuleChoice, SourceDetail, SourceRow,
+    State, Status, Template, Vendor, Verdict, access_message, bulk_confirm, bulk_result,
+    filter_sources, issue_link, key_problem, parse_connections, parse_detail, parse_sources,
+    parse_templates, preview_verdict, refusal_message, report_summary, rules_text, secret_problem,
+    status_of,
 };
 use crate::tracker::Outcome;
+
+mod edit;
+use edit::{AddSources, RulesPane, TemplatePane};
 
 /// The confirm shows this many sources and counts the rest.
 const CONFIRM_SHOWN: usize = 12;
@@ -88,6 +92,11 @@ struct Page {
     confirm: Signal<Option<(Bulk, Vec<String>)>>,
     status: Signal<String>,
     busy: Signal<bool>,
+    tab: Signal<Tab>,
+    /// The open source's rules are being edited.
+    editing: Signal<bool>,
+    /// Add sources is open above the table.
+    adding: Signal<bool>,
 }
 
 impl Page {
@@ -147,6 +156,7 @@ impl Page {
     fn open(mut self, store: Store, source: String) {
         *self.opened.write() += 1;
         self.dry.set(Dry::Idle);
+        self.editing.set(false);
         self.spawn(async move {
             let (o, b) = app::sources_call(
                 store,
@@ -173,15 +183,25 @@ impl Page {
         *self.opened.write() += 1;
         self.detail.set(None);
         self.dry.set(Dry::Idle);
+        self.editing.set(false);
     }
 
-    fn dry_run(mut self, store: Store, source: String) {
+    /// Turns the open source's rules editor on or off. A dry run of the other side is dropped:
+    /// it read other rules.
+    fn edit(mut self, on: bool) {
+        *self.opened.write() += 1;
+        self.dry.set(Dry::Idle);
+        self.editing.set(on);
+    }
+
+    /// A dry run of the open source: of its saved rules, or of `draft` when it is given.
+    fn dry_run(mut self, store: Store, source: String, draft: Option<RuleChoice>) {
         let at = *self.opened.peek();
         self.dry.set(Dry::Asking);
         let opened = self.opened;
         self.spawn(async move {
             let alive = move || *opened.peek() == at;
-            let Some(r) = app::dry_run(store, source, None, alive).await else {
+            let Some(r) = app::dry_run(store, source, draft, alive).await else {
                 return;
             };
             if *opened.peek() == at {
@@ -231,15 +251,18 @@ pub fn Sources() -> Element {
         confirm: use_signal(|| None),
         status: use_signal(String::new),
         busy: use_signal(|| false),
+        tab: use_signal(|| {
+            fixture("tab")
+                .and_then(|k| Tab::ALL.into_iter().find(|t| t.key() == k))
+                .unwrap_or(Tab::Sources)
+        }),
+        editing: use_signal(|| false),
+        adding: use_signal(|| fixture("add").is_some()),
     };
-    let mut tab = use_signal(|| {
-        fixture("tab")
-            .and_then(|k| Tab::ALL.into_iter().find(|t| t.key() == k))
-            .unwrap_or(Tab::Sources)
-    });
+    let mut tab = page.tab;
     let mut shown_once = use_signal(|| false);
-    // The built-in log's `source=ID` opens that source, `dry=1` runs its dry run and
-    // `confirm=VERB` asks that bulk action for every source, for screenshots.
+    // The built-in log's `source=ID` opens that source, `edit=1` its rules editor, `dry=1` runs
+    // its dry run and `confirm=VERB` asks that bulk action for every source, for screenshots.
     use_effect(move || {
         if !page.lists.read().loaded || *shown_once.peek() {
             return;
@@ -247,12 +270,20 @@ pub fn Sources() -> Element {
         shown_once.set(true);
         let mut page = page;
         if let Some(s) = fixture("source") {
-            page.open(store, s.replace("%3A", ":").replace("%2F", "/"));
-            if fixture("dry").is_some() {
-                let s = s.replace("%3A", ":").replace("%2F", "/");
+            let s = s.replace("%3A", ":").replace("%2F", "/");
+            page.open(store, s.clone());
+            let edit = fixture("edit").is_some();
+            let dry = fixture("dry").is_some();
+            if edit || dry {
                 spawn(async move {
                     crate::net::sleep(200).await;
-                    page.dry_run(store, s);
+                    if edit {
+                        page.edit(true);
+                    }
+                    if dry {
+                        crate::net::sleep(100).await;
+                        page.dry_run(store, s, None);
+                    }
                 });
             }
         }
@@ -400,6 +431,8 @@ fn SourcesTab(page: Page, now: f64) -> Element {
     let busy = *page.busy.read();
     let current = page.detail.read().as_ref().map(|d| d.row.source.clone());
     let split = current.is_some();
+    let adding = *page.adding.read();
+    let (mut add_open, mut tab, mut status_line) = (page.adding, page.tab, page.status);
     let bulk_button = |verb: Bulk| {
         let picked = picked.clone();
         let n = picked.len();
@@ -470,11 +503,29 @@ fn SourcesTab(page: Page, now: f64) -> Element {
                         }
                     }
                     span { class: "src-spacer" }
+                    button {
+                        class: "btn small primary",
+                        r#type: "button",
+                        "data-add-sources": "",
+                        aria_expanded: if adding { "true" } else { "false" },
+                        onclick: move |_| {
+                            if page.lists.peek().connections.is_empty() {
+                                status_line.set("Add a connection first: sources are read through one.".into());
+                                tab.set(Tab::Connections);
+                            } else {
+                                add_open.set(!adding);
+                            }
+                        },
+                        "Add sources"
+                    }
                     {bulk_button(Bulk::Pause)}
                     {bulk_button(Bulk::Resume)}
                     {bulk_button(Bulk::Remove)}
                 }
                 BulkConfirm { page }
+                if adding {
+                    AddSources { page }
+                }
                 if !lists.loaded {
                     p { class: "note", role: "status", "Reading the team's sources." }
                 } else if let Some(why) = &lists.error {
@@ -574,7 +625,13 @@ fn SourcesTab(page: Page, now: f64) -> Element {
                 }
             }
             if split {
-                Detail { page, now }
+                if *page.editing.read() {
+                    if let Some(d) = page.detail.read().clone() {
+                        RulesPane { key: "{d.row.source}", page, detail: d, now }
+                    }
+                } else {
+                    Detail { page, now }
+                }
             }
         }
         p { class: "note spend-foot",
@@ -695,9 +752,17 @@ fn Detail(page: Page, now: f64) -> Element {
                 button {
                     class: "btn small primary",
                     r#type: "button",
+                    "data-edit-rules": "",
+                    disabled: busy,
+                    onclick: move |_| page.edit(true),
+                    "Edit rules"
+                }
+                button {
+                    class: "btn small",
+                    r#type: "button",
                     "data-dry-run": "",
                     disabled: busy,
-                    onclick: move |_| page.dry_run(store, dry.clone()),
+                    onclick: move |_| page.dry_run(store, dry.clone(), None),
                     "Dry run"
                 }
                 button {
@@ -715,15 +780,7 @@ fn Detail(page: Page, now: f64) -> Element {
                     "Remove"
                 }
             }
-            match &*page.dry.read() {
-                Dry::Idle => rsx! {},
-                Dry::Asking => rsx! { p { class: "note src-dry", role: "status", "Asking a worker for a read-only listing..." } },
-                Dry::Failed(why) => rsx! { p { class: "field-error src-dry", role: "alert", "{why}" } },
-                Dry::Done(c) => match &c.report {
-                    Some(r) => rsx! { Report { source: source.clone(), report: r.clone(), check: c.clone(), now } },
-                    None => rsx! {},
-                },
-            }
+            DryResult { page, source: source.clone(), now }
             match effective {
                 Some(json) => rsx! {
                     details { class: "src-effective",
@@ -732,10 +789,26 @@ fn Detail(page: Page, now: f64) -> Element {
                     }
                 },
                 None => rsx! {
-                    p { class: "field-error", "These rules no longer resolve: its template may have changed." }
+                    p { class: "field-error", "These rules no longer resolve: its template may have changed. Edit them." }
                 },
             }
         }
+    }
+}
+
+/// The open source's dry run as it stands.
+#[component]
+fn DryResult(page: Page, source: String, now: f64) -> Element {
+    match &*page.dry.read() {
+        Dry::Idle => rsx! {},
+        Dry::Asking => {
+            rsx! { p { class: "note src-dry", role: "status", "Asking a worker for a read-only listing..." } }
+        }
+        Dry::Failed(why) => rsx! { p { class: "field-error src-dry", role: "alert", "{why}" } },
+        Dry::Done(c) => match &c.report {
+            Some(r) => rsx! { Report { source, report: r.clone(), check: c.clone(), now } },
+            None => rsx! {},
+        },
     }
 }
 
@@ -985,10 +1058,46 @@ fn ConnectionsTab(page: Page) -> Element {
 #[component]
 fn TemplatesTab(page: Page) -> Element {
     let lists = page.lists.read().clone();
+    // The template being edited, and whether it is new. The built-in log's `template=NAME` opens
+    // one, and `template=new` a new one.
+    let mut editing = use_signal(|| {
+        fixture("template").filter(|n| n == "new").map(|_| {
+            let blank = Template {
+                name: String::new(),
+                rules: Vec::new(),
+            };
+            (blank, true)
+        })
+    });
+    let mut shown_once = use_signal(|| false);
+    // The built-in log lists the templates after the tab opens.
+    use_effect(move || {
+        let l = page.lists.read();
+        if !l.loaded || *shown_once.peek() {
+            return;
+        }
+        shown_once.set(true);
+        let named =
+            fixture("template").and_then(|n| l.templates.iter().find(|t| t.name == n).cloned());
+        if let Some(t) = named {
+            editing.set(Some((t, false)));
+        }
+    });
+    let open = editing.read().clone();
+    let current = open.as_ref().map(|(t, _)| t.name.clone());
     rsx! {
         div { class: "grid sources",
-            section { class: "surface span-12", aria_labelledby: "src-tpl-title",
-                p { class: "title", id: "src-tpl-title", "Rule templates" }
+            section { class: if open.is_some() { "surface span-7 src-list" } else { "surface span-12 src-list" }, aria_labelledby: "src-tpl-title",
+                div { class: "row head",
+                    p { class: "title", id: "src-tpl-title", "Rule templates" }
+                    button {
+                        class: "btn small primary",
+                        r#type: "button",
+                        "data-new-template": "",
+                        onclick: move |_| editing.set(Some((Template { name: String::new(), rules: Vec::new() }, true))),
+                        "New template"
+                    }
+                }
                 p { class: "note", "Rules many sources share. A source names one and sets overrides on its rules; a template names no repository." }
                 if lists.templates.is_empty() {
                     p { class: "note", "No templates yet." }
@@ -998,20 +1107,31 @@ fn TemplatesTab(page: Page) -> Element {
                             {
                                 let using = lists.rows.iter().filter(|r| r.template.as_deref() == Some(t.name.as_str())).count();
                                 let json = serde_json::to_string_pretty(&t.rules).unwrap_or_default();
+                                let edit = t.clone();
+                                let on = current.as_deref() == Some(t.name.as_str());
                                 rsx! {
-                                    li { key: "{t.name}", "data-template": "{t.name}",
-                                        details {
-                                            summary {
-                                                span { class: "mono", "{t.name}" }
-                                                span { class: "note",
-                                                    " {t.rules.len()} "
-                                                    if t.rules.len() == 1 { "rule" } else { "rules" }
-                                                    ", used by {using} "
-                                                    if using == 1 { "source" } else { "sources" }
-                                                    if lists.next.is_some() { " loaded so far" }
+                                    li { key: "{t.name}", "data-template": "{t.name}", "data-current": if on { Some("") } else { None },
+                                        div { class: "src-tpl-row",
+                                            details {
+                                                summary {
+                                                    span { class: "mono", "{t.name}" }
+                                                    span { class: "note",
+                                                        " {t.rules.len()} "
+                                                        if t.rules.len() == 1 { "rule" } else { "rules" }
+                                                        ", used by {using} "
+                                                        if using == 1 { "source" } else { "sources" }
+                                                        if lists.next.is_some() { " loaded so far" }
+                                                    }
                                                 }
+                                                pre { class: "src-pre", "{json}" }
                                             }
-                                            pre { class: "src-pre", "{json}" }
+                                            button {
+                                                class: "btn small",
+                                                r#type: "button",
+                                                aria_label: "Edit the template {t.name}",
+                                                onclick: move |_| editing.set(Some((edit.clone(), false))),
+                                                "Edit"
+                                            }
                                         }
                                     }
                                 }
@@ -1019,6 +1139,9 @@ fn TemplatesTab(page: Page) -> Element {
                         }
                     }
                 }
+            }
+            if let Some((t, new)) = open.clone() {
+                TemplatePane { key: "{t.name}-{new}", page, template: t, new, editing }
             }
         }
     }

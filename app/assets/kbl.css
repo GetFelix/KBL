@@ -613,6 +613,51 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .src-templates summary .note { margin: 0; }
 .src-status:empty { display: none; }
 .src-status { margin-top: var(--surface-gap); }
+/* The rules editor and Add sources (8b) */
+.src-add .btn:disabled, .src-editor .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.src-editor { margin: 8px 0 4px; }
+.src-choice { margin: 0 0 10px; padding: 0; border: 0; display: flex; flex-wrap: wrap; gap: 4px var(--space-4); }
+.src-choice legend { padding: 0; margin-bottom: 6px; width: 100%; }
+.src-radio { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-sm); cursor: pointer; }
+.src-radio input { accent-color: var(--accent); margin: 0; }
+.src-editor .src-tabs { margin: 0 0 4px; }
+.src-panel .field { margin: 8px 0; }
+.field textarea.src-area { font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.5; }
+.field textarea.src-json { min-height: 260px; }
+.src-panel > .src-json { width: 100%; box-sizing: border-box; min-height: 260px; margin: 8px 0; padding: 8px 12px; border-radius: var(--radius-md); border: 1px solid var(--line-strong); background: var(--inset); color: var(--text); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.5; resize: vertical; }
+.src-panel > .src-json:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.src-panel > .src-json[aria-invalid=true] { border-color: var(--danger); }
+.src-rule-pick { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); }
+.src-rule-pick .field { margin: 8px 0 0; flex: 1 1 160px; }
+.src-rule-pick .btn { margin-bottom: 1px; }
+.src-editor .src-form { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+.src-editor .src-form .hint { white-space: normal; }
+.src-editor .src-verdict { display: block; margin: 10px 0 8px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--inset); border: 1px solid var(--line); }
+.src-editor .src-verdict[data-rules-ok=true] { box-shadow: inset 3px 0 0 var(--ok); }
+.src-editor .src-verdict[data-rules-ok=false] { box-shadow: inset 3px 0 0 var(--danger); }
+.src-verdict p { margin: 0; }
+.src-ok { color: var(--ok); }
+.src-editor .src-findings { margin: 6px 0 0; }
+.src-editor .src-findings li[data-level=warn] { color: var(--warn); }
+.src-editor .src-findings li[data-level=error] { color: var(--danger); }
+.src-add { margin: 0 0 var(--space-3); padding: 14px 16px; border-radius: var(--radius-lg); background: var(--inset); border: 1px solid var(--line-strong); box-shadow: inset 3px 0 0 var(--accent); }
+.src-add > .note { margin: 2px 0 4px; }
+.src-add .field select, .src-add .field textarea { background: var(--surface); }
+.src-add-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 0 var(--space-4); }
+.src-add-grid .field-select { width: 100%; }
+.src-add-list input, .src-add-pick input, .src-add > .src-radio input { accent-color: var(--accent); }
+.src-add-problems { margin: 0 0 8px; padding-left: 18px; }
+.src-add-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin: 6px 0; }
+.src-add-filter { min-height: var(--control-sm); padding: 0 10px; border-radius: var(--radius-md); border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); font: inherit; font-size: var(--text-sm); }
+.src-add-list { list-style: none; margin: 0 0 10px; padding: 0; max-height: 240px; overflow: auto; font-size: var(--text-sm); }
+.src-add-list li { padding: 4px 0; border-bottom: 1px solid var(--line); }
+.src-add-list li:last-child { border-bottom: 0; }
+.src-add-list label { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px; cursor: pointer; }
+.src-add-list .note { margin: 0; }
+.src-add > .src-radio { margin: 4px 0 8px; }
+.src-tpl-row { display: flex; align-items: flex-start; gap: var(--space-3); }
+.src-tpl-row details { flex: 1 1 auto; min-width: 0; }
+.src-templates li[data-current] summary .mono { color: var(--accent-ink); }
 @media (max-width: 640px) {
   table.src-table thead { display: none; }
   table.src-table, table.src-table tbody { display: block; }
