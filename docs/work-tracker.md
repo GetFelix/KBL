@@ -361,7 +361,7 @@ Each session needs a token of its own; `kbl-tool agent add` makes one
 | `POST /v1/work/records` `{record}` | person | Appends a record a person may write, if the fold accepts it |
 | `POST /v1/work/claims/pause` `{paused, reason?}` | person | Pauses new claims before an upgrade (`paused: true`), or takes them again. While paused, `work_next` answers `claimed: false` with `paused` and the reason, and `work_peek` lists nothing; an agent still gets back the item it holds. Answers `{paused, held, held_items}`, so an upgrade can wait for `held` to reach 0. Kept in memory: a restarted tracker takes claims again |
 | `POST /v1/ingest/records` `{record}` | ingest | Appends an upstream sync record (`imported`, `accepted`, `context`, `linked`, `unlinked` of an edge ingest made, `updated`, `left_scope`, `returned_to_scope`, `reopened`, a `triage` or `augment` `proposed`, a `closed` as completed or upstream, and for a feature an upstream `ruling_proposed`, a `spec_fetched`, a `proposal_source_changed`, a `doc_read`, a `code_index_read` and a `code_analysis_read`, and the outcome of a ruling's comment as `writeback_posted` or `writeback_failed`, never a ruling, an accept, a reject or a publish) as the tracker's role under ingest's name, if the fold accepts it. A `context` with the same text as the entry already holds, on an entry no agent wrote, logs nothing and answers `unchanged: true` with the entry's offset, so an ingest that lost its saved state and writes every open root's entries again does not grow the log |
-| `GET /v1/ingest/roots` | ingest | Every imported root: item, source, upstream id, stage, whether it is closed, whether upstream sync (not a person) closed it (and whether that close was a merge) or last reopened it, whether upstream sync took it out of scope (`left_scope_by_sync`), whether it has children, whether an agent holds it, its pull request, when it was first claimed, its pull request status, and whether its current open request has a merge recommendation, green checks, and no open review fixes (`merge_ready`) |
+| `GET /v1/ingest/roots` | ingest | Every imported root: item, source, upstream id, stage, whether it is closed, whether upstream sync (not a person) closed it (and whether that close was a merge) or last reopened it, whether upstream sync took it out of scope (`left_scope_by_sync`), whether it has children, whether an agent holds it, its pull request, when it was first claimed, its pull request status, and whether its current open request has a merge recommendation, green checks, no open review fixes, and green check evidence on the reviewed head (`merge_ready`) |
 | `GET /v1/ingest/features` | ingest | The open [features](design/feature-spaces.md#upstream) of the worker's source (every source for a token tied to none): item, repo, upstream issue, the spec link, the published commits that still have no stored copy (at most 3, newest first) and the proposals already made from upstream comments with the digest of each comment as first read, and the committed rulings whose comment on the issue is still queued (at most 5, with the committed title and text, the committer and the ruling it supersedes), and `code`: per repo the feature's code is in, its code links with the links version, the call graph in force, the last failed read and whether the analysis in force is current. A feature whose repo, or whose spec's repo, the team closed is left out, and so is a closed feature. At most 100 |
 | `POST /v1/ingest/specs` `{text}` | ingest | Stores a spec copy, at most 256 KiB, under the hash of its bytes and answers `{digest}`. The same bytes store once. It stores only while an open feature has a published commit still waiting for a copy; otherwise it answers `not_wanted`. A `spec_fetched` record may name only a digest stored here |
 | `POST /v1/ingest/callgraphs?repo=&commit=` with the file as the body | ingest | Checks a [call-graph file](design/spec-editor.md#call-graph) again with the core's `callgraph::parse` (at most 16 MiB, `413` past it; a refusal names the code, such as `bad_syntax` or `wrong_commit`), stores it in the team cache under the hash of its bytes, and answers `{digest, symbols, edges}`. Only for a repo an open feature of the worker's source names as its own or links code in (`not_wanted`). A `code_index_read` must name a file stored here with its commit and counts (`no_such_index`) |
@@ -2280,10 +2280,45 @@ flowchart LR
 - **The verdict.** A final review ends with `work_verdict`, `merge` or `block`
   and a reason, and cannot complete without one. A merge is refused while a
   fix a review asked for is open. The verdict sits on the root with the
-  request it was about, and goes stale if the root reports another. The
-  dashboard shows it; `merge_ready` is true only while that same request is
-  open with green checks and no review fix open. Merging stays a person's
-  action, and nothing in this flow closes the root.
+  request it was about, and goes stale if the root reports another. From
+  format 35 it also names the head commit the review read: the `head` the
+  reviewer passes, or else the one CI last settled on (see
+  [Check evidence](#check-evidence-on-the-head-commit)). A `head` other
+  than the one CI last settled on is refused (`stale_head`). The dashboard
+  shows the verdict; `merge_ready` is true only while that same request is
+  open with green checks, no review fix open, and check evidence on the
+  verdict's own head that has at least one pass and no failure. Merging
+  stays a person's action, and nothing in this flow closes the root.
+- **A push after the verdict.** When CI settles green on a head other than
+  the one a merge verdict read, `merge_ready` goes false and the root gets a
+  fresh final review of the same tier, one however often CI settles again,
+  within the 8 review items. Its verdict on the new head makes the request
+  ready again. A red head waits for its fix to go green first.
+
+### Check evidence on the head commit
+
+The author of a change should not be the one who says its checks passed.
+From format 35, ingest records each check's result on a pull request's head
+commit as `check_evidence`, written by the tracker on its behalf: an agent's
+or a person's is refused. It names the request the root reports, the head
+commit, and up to 50 checks, each `passed`, `failed` or `not_run` with its
+link. A skipped or neutral check is `not_run`, never a pass. GitHub and
+GitLab report it.
+
+- **When.** Once every counted check on the head has a result and any flake
+  re-run has settled. The same checks count as for `pr_status`: the branch's
+  required checks when they are known, and never a check run or status
+  written by KBL's own credential. Ingest writes it before the status, so a
+  green status for a new head never stands beside the old head's evidence.
+- **Once per result.** The same request, head and results again is a
+  duplicate. New results on the same head (a re-run) replace the old.
+- **What reads it.** The review verdict binds to its head, `merge_ready`
+  needs it green on that head, and a push after the verdict opens a fresh
+  final review.
+- **GitLab.** A finished head pipeline (`success` or `failed`) is evidence on
+  the commit it ran, one check per job. A job that failed but may fail, was
+  skipped, waits for a hand or was cancelled is `not_run`. Jobs past one page
+  are no evidence, and neither is a pipeline still running.
 
 Threat model: a reviewer is an agent, so everything it writes is bounded and
 attributed to its token. It can fail to find a bug or recommend a merge it

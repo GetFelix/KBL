@@ -14,9 +14,10 @@ use kbl_core::names::{AgentName, ItemId, Key};
 use kbl_core::redact::redact;
 use kbl_core::work::{
     Actor, DoneWhen, Evidence, FORMAT_V5, FORMAT_V6, FORMAT_V14, FORMAT_V18, FindingVerdict,
-    MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_REVERT_TEST,
-    MAX_SCENARIO, MAX_VERDICT_WHY, MergeVerdict, NewPrerequisite, Phase, RefusalReason,
-    RevertCheck, Severity, Target, Then, ThreadKind, Unclear, Usage, WorkKind, WorkRecord,
+    MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_HEAD,
+    MAX_REVERT_TEST, MAX_SCENARIO, MAX_VERDICT_WHY, MergeVerdict, NewPrerequisite, Phase,
+    RefusalReason, RevertCheck, Severity, Target, Then, ThreadKind, Unclear, Usage, WorkKind,
+    WorkRecord,
 };
 use kbl_core::work_fold::State;
 use serde_json::{Value, json};
@@ -762,21 +763,27 @@ impl<B: Broker> Tracker<B> {
         Ok(reply)
     }
 
-    /// Records how the final review ends. A person merges.
+    /// Records how the final review ends, on the head commit it read: the
+    /// one given, or the one CI last settled on. A person merges.
     pub(crate) async fn review_verdict(
         &self,
         agent: &AgentName,
         item: &ItemId,
         verdict: MergeVerdict,
         why: String,
+        head: Option<String>,
     ) -> Result<Value, Error> {
         bounded("why", &why, MAX_VERDICT_WHY)?;
+        if let Some(h) = &head {
+            bounded("head", h, MAX_HEAD)?;
+        }
         self.held_write(agent, item, "review_verdict", |attempt| {
             WorkRecord::ReviewVerdict {
                 item: item.clone(),
                 attempt,
                 verdict,
                 why,
+                head,
             }
         })
         .await
@@ -1710,7 +1717,12 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
             bounded("title", title, MAX_FINDING_TITLE)?;
             bounded("scenario", scenario, MAX_SCENARIO)
         }
-        WorkRecord::ReviewVerdict { why, .. } => bounded("why", why, MAX_VERDICT_WHY),
+        WorkRecord::ReviewVerdict { why, head, .. } => {
+            if let Some(h) = head {
+                bounded("head", h, MAX_HEAD)?;
+            }
+            bounded("why", why, MAX_VERDICT_WHY)
+        }
         _ => Ok(()),
     }
 }

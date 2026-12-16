@@ -800,6 +800,68 @@ async fn an_open_request_reads_reviews_and_the_pipeline() {
 }
 
 #[tokio::test]
+async fn a_finished_pipeline_is_check_evidence_on_its_commit() {
+    use kbl_core::work::CheckResult;
+    let lab = |pipeline: &'static str, jobs: Value, next: &'static str| {
+        Lab::new(move |req| {
+            let p = path(req);
+            if p == format!("{PROJECT}/merge_requests/7") {
+                return res(
+                    200,
+                    mr(|v| {
+                        v["head_pipeline"] =
+                            json!({ "id": 55, "status": pipeline, "sha": "abc123" });
+                    }),
+                );
+            }
+            if p.ends_with("/pipelines/55/jobs") && param(req, "scope[]").is_none() {
+                let mut r = res(200, jobs.clone());
+                r.headers.insert("x-next-page".into(), next.into());
+                return r;
+            }
+            if p.ends_with("/pipelines/55/jobs") {
+                return res(200, json!([]));
+            }
+            res(404, Value::Null)
+        })
+    };
+    let jobs = json!([
+        { "name": "test", "status": "success", "web_url": "https://gl/j/1" },
+        { "name": "flaky", "status": "failed", "allow_failure": true, "web_url": "https://gl/j/2" },
+        { "name": "deploy", "status": "manual", "web_url": "https://gl/j/3" },
+        { "name": "lint", "status": "failed", "allow_failure": false, "web_url": "https://gl/j/4" },
+    ]);
+    let (head, checks) = read(&lab("failed", jobs.clone(), ""))
+        .await
+        .failure
+        .evidence
+        .unwrap();
+    assert_eq!(head, "abc123");
+    let seen: Vec<_> = checks.iter().map(|c| (c.name.as_str(), c.result)).collect();
+    assert_eq!(
+        seen,
+        [
+            ("deploy", CheckResult::NotRun),
+            ("flaky", CheckResult::NotRun),
+            ("lint", CheckResult::Failed),
+            ("test", CheckResult::Passed),
+        ]
+    );
+    // A running pipeline, or more jobs than one page, is no evidence.
+    assert_eq!(
+        read(&lab("running", jobs.clone(), ""))
+            .await
+            .failure
+            .evidence,
+        None
+    );
+    assert_eq!(
+        read(&lab("success", jobs, "2")).await.failure.evidence,
+        None
+    );
+}
+
+#[tokio::test]
 async fn pipelines_map_to_checks() {
     let checks = |status: Option<&str>| {
         let status = status.map(str::to_owned);

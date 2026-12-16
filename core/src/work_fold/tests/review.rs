@@ -3,11 +3,34 @@
 
 use super::*;
 use crate::work::{
-    FindingVerdict, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_SCENARIO, MAX_VERDICT_WHY,
-    MergeVerdict, PrSnapshot, RevertCheck, ReviewPass, ReviewSpec, Severity,
+    CheckResult, CheckRun, FindingVerdict, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_SCENARIO,
+    MAX_VERDICT_WHY, MergeVerdict, PrSnapshot, RevertCheck, ReviewPass, ReviewSpec, Severity,
 };
 
 const PR: &str = "GetFelix/felix#9";
+const HEAD: &str = "a1b2c3d";
+
+/// CI's results on `head` of `PR`: a test check with `result` and a docs
+/// check that was skipped.
+fn evidence(head: &str, result: CheckResult) -> WorkRecord {
+    WorkRecord::CheckEvidence {
+        item: id("r1"),
+        pr: PR.into(),
+        head: head.into(),
+        checks: vec![
+            CheckRun {
+                name: "test".into(),
+                result,
+                url: "https://github.com/GetFelix/felix/runs/1".into(),
+            },
+            CheckRun {
+                name: "docs".into(),
+                result: CheckResult::NotRun,
+                url: String::new(),
+            },
+        ],
+    }
+}
 
 fn spec(pass: ReviewPass, tier: &str) -> ReviewSpec {
     ReviewSpec {
@@ -31,7 +54,18 @@ fn review_rec(item: &str, pass: ReviewPass, tier: &str) -> WorkRecord {
 /// A root that w1 fixed and opened `PR` for; the tracker then opened a
 /// first-pass review `v1` and a final review `v2` that waits for it.
 fn reviewed() -> Log {
+    reviewed_with(true)
+}
+
+/// As [`reviewed`], with the log at format 35 and CI's evidence on `HEAD`,
+/// or at the first format with no evidence.
+fn reviewed_with(evidence_in: bool) -> Log {
     let mut l = Log::default();
+    if evidence_in {
+        l.person(WorkRecord::FormatRaised {
+            to: crate::work::FORMAT_V35,
+        });
+    }
     l.tracker(WorkRecord::Imported {
         item: id("r1"),
         source: "github".into(),
@@ -69,6 +103,9 @@ fn reviewed() -> Log {
             mergeable: None,
         },
     });
+    if evidence_in {
+        l.tracker(evidence(HEAD, CheckResult::Passed));
+    }
     l.tracker(review_rec("v1", ReviewPass::First, "fast"));
     l.tracker(review_rec("v2", ReviewPass::Final, "deep"));
     l.tracker(WorkRecord::Linked {
@@ -97,6 +134,7 @@ fn verdict(item: &str, v: MergeVerdict) -> WorkRecord {
         attempt: 1,
         verdict: v,
         why: "reads fine".into(),
+        head: None,
     }
 }
 
@@ -515,6 +553,7 @@ fn a_verdict_is_bounded_and_goes_stale_with_the_request() {
             attempt: 1,
             verdict: MergeVerdict::Merge,
             why: "x".repeat(MAX_VERDICT_WHY + 1),
+            head: None,
         },
     );
     assert_eq!(last(&l), Some(Reject::TooLong));
@@ -525,6 +564,7 @@ fn a_verdict_is_bounded_and_goes_stale_with_the_request() {
             attempt: 1,
             verdict: MergeVerdict::Merge,
             why: String::new(),
+            head: None,
         },
     );
     assert_eq!(last(&l), Some(Reject::MissingField));
@@ -539,6 +579,173 @@ fn a_verdict_is_bounded_and_goes_stale_with_the_request() {
     let mut s = state(&l);
     s.items.get_mut(&id("r1")).unwrap().pr = Some("GetFelix/felix#10".into());
     assert!(!s.merge_ready(&id("r1")));
+}
+
+fn verdict_on(item: &str, head: &str) -> WorkRecord {
+    WorkRecord::ReviewVerdict {
+        item: id(item),
+        attempt: 1,
+        verdict: MergeVerdict::Merge,
+        why: "reads fine".into(),
+        head: Some(head.into()),
+    }
+}
+
+#[test]
+fn evidence_is_the_trackers_and_names_the_request_the_root_reports() {
+    let mut l = reviewed();
+    let s = state(&l);
+    let e = s.current_evidence(&id("r1")).expect("evidence kept");
+    assert_eq!((e.head.as_str(), e.checks.len()), (HEAD, 2));
+    assert!(e.green());
+
+    // Only the tracker writes it, on ingest's behalf.
+    for (actor, who) in [(Actor::Agent, "w1"), (Actor::Person, "gabriel")] {
+        let mut l = reviewed();
+        l.push(who, actor, evidence("e9", CheckResult::Passed));
+        assert_eq!(last(&l), Some(Reject::ActorNotAllowed));
+    }
+    // The same results on the same head again change nothing.
+    l.tracker(evidence(HEAD, CheckResult::Passed));
+    assert_eq!(last(&l), Some(Reject::Duplicate));
+    // Another request than the root reports.
+    let mut other = evidence("e9", CheckResult::Passed);
+    if let WorkRecord::CheckEvidence { pr, .. } = &mut other {
+        *pr = "GetFelix/felix#10".into();
+    }
+    l.tracker(other);
+    assert_eq!(last(&l), Some(Reject::WrongPr));
+    // Bounded: no checks, an empty name, too many, too long.
+    let mut none = evidence("e9", CheckResult::Passed);
+    if let WorkRecord::CheckEvidence { checks, .. } = &mut none {
+        checks.clear();
+    }
+    l.tracker(none);
+    assert_eq!(last(&l), Some(Reject::MissingField));
+    let mut many = evidence("e9", CheckResult::Passed);
+    if let WorkRecord::CheckEvidence { checks, .. } = &mut many {
+        let one = checks[0].clone();
+        checks.extend(std::iter::repeat_n(one, MAX_EVIDENCE_CHECKS));
+    }
+    l.tracker(many);
+    assert_eq!(last(&l), Some(Reject::LimitReached));
+    let mut long = evidence("e9", CheckResult::Passed);
+    if let WorkRecord::CheckEvidence { head, .. } = &mut long {
+        *head = "a".repeat(MAX_HEAD + 1);
+    }
+    l.tracker(long);
+    assert_eq!(last(&l), Some(Reject::TooLong));
+    // A re-run's new results on the same head replace the old.
+    let before = state(&l).rejections.len();
+    l.tracker(evidence(HEAD, CheckResult::Failed));
+    assert_eq!(state(&l).rejections.len(), before);
+    assert!(!state(&l).current_evidence(&id("r1")).unwrap().green());
+}
+
+#[test]
+fn a_skipped_check_is_not_a_pass() {
+    let mut l = at_final();
+    let mut skipped = evidence("e2", CheckResult::NotRun);
+    if let WorkRecord::CheckEvidence { checks, .. } = &mut skipped {
+        checks.truncate(1);
+    }
+    l.tracker(skipped);
+    l.agent("w3", verdict_on("v2", "e2"));
+    let s = state(&l);
+    assert!(!s.current_evidence(&id("r1")).unwrap().green());
+    assert!(!s.merge_ready(&id("r1")), "nothing ran, so nothing passed");
+}
+
+#[test]
+fn a_verdict_is_on_the_head_ci_settled_on() {
+    // Without a head named, the verdict takes the evidence's.
+    let mut l = at_final();
+    l.agent("w3", verdict("v2", MergeVerdict::Merge));
+    let s = state(&l);
+    let v = s.items[&id("r1")].review_verdict.clone().unwrap();
+    assert_eq!(v.head.as_deref(), Some(HEAD));
+    assert!(s.merge_ready(&id("r1")));
+    assert!(!s.verdict_behind_head(&id("r1")));
+
+    // A reviewer that read an older head than CI settled on is refused.
+    let mut l = at_final();
+    l.tracker(evidence("e2", CheckResult::Passed));
+    l.agent("w3", verdict_on("v2", HEAD));
+    assert_eq!(last(&l), Some(Reject::StaleHead));
+    l.agent("w3", verdict_on("v2", "e2"));
+    assert_eq!(state(&l).rejections.len(), 1);
+    assert!(state(&l).merge_ready(&id("r1")));
+
+    // A head named before CI settled waits for that head's evidence.
+    let mut l = reviewed_with(false);
+    l.person(WorkRecord::FormatRaised {
+        to: crate::work::FORMAT_V35,
+    });
+    l.agent("w2", claimed("v1", 1));
+    l.agent("w2", done("v1", 1, 0));
+    l.agent("w3", claimed("v2", 1));
+    l.agent("w3", verdict_on("v2", "e3"));
+    assert_eq!(state(&l).rejections.len(), 0);
+    assert!(!state(&l).merge_ready(&id("r1")), "no evidence yet");
+    l.tracker(evidence("e3", CheckResult::Passed));
+    assert!(state(&l).merge_ready(&id("r1")));
+}
+
+#[test]
+fn a_push_after_the_verdict_takes_merge_ready_away() {
+    let mut l = at_final();
+    l.agent("w3", verdict("v2", MergeVerdict::Merge));
+    assert!(state(&l).merge_ready(&id("r1")));
+    // The author pushed again and CI settled green on the new head.
+    l.tracker(evidence("e2", CheckResult::Passed));
+    let s = state(&l);
+    assert!(!s.merge_ready(&id("r1")), "the review read {HEAD}, not e2");
+    assert!(s.verdict_behind_head(&id("r1")));
+    // The new head gets a fresh final review of the same tier, one however
+    // often CI settles on it again.
+    let fresh = |s: &State| -> Vec<ItemId> {
+        s.items[&id("r1")]
+            .children
+            .iter()
+            .filter(|c| {
+                let i = &s.items[*c];
+                i.review
+                    .as_ref()
+                    .is_some_and(|r| r.pass == ReviewPass::Final)
+                    && i.closed.is_none()
+                    && i.hold.is_none()
+            })
+            .cloned()
+            .collect()
+    };
+    let opened = fresh(&s);
+    assert_eq!(opened.len(), 1);
+    assert_eq!(s.items[&opened[0]].review.as_ref().unwrap().tier, "deep");
+    l.tracker(evidence("e3", CheckResult::Passed));
+    assert_eq!(fresh(&state(&l)), opened);
+    // Its verdict on the new head makes the request ready again.
+    l.agent("w4", claimed(opened[0].as_str(), 1));
+    l.agent("w4", verdict_on(opened[0].as_str(), "e3"));
+    assert!(
+        state(&l).merge_ready(&id("r1")),
+        "{:?}",
+        state(&l).rejections
+    );
+    // A verdict given before format 35 names no head and never counts.
+    let mut s = state(&l);
+    s.items
+        .get_mut(&id("r1"))
+        .unwrap()
+        .review_verdict
+        .as_mut()
+        .unwrap()
+        .head = None;
+    assert!(!s.merge_ready(&id("r1")));
+    // Red evidence on the reviewed head is not ready either.
+    let mut l = at_final();
+    l.agent("w3", verdict("v2", MergeVerdict::Merge));
+    l.tracker(evidence(HEAD, CheckResult::Failed));
+    assert!(!state(&l).merge_ready(&id("r1")));
 }
 
 #[test]
@@ -595,7 +802,8 @@ fn a_revert_check_is_evidence_on_a_decision() {
 
 #[test]
 fn spend_sums_claim_costs_per_root_reviewer_tier_and_repo() {
-    let mut l = reviewed();
+    // Below format 8, so a report carries a cost with no usage.
+    let mut l = reviewed_with(false);
     l.agent("w2", claimed("v1", 1));
     l.agent("w2", done("v1", 1, 100));
     l.agent("w3", claimed("v2", 1));
@@ -628,7 +836,7 @@ fn spend_sums_claim_costs_per_root_reviewer_tier_and_repo() {
     l.agent("w1", claimed("r2", 1));
     l.agent("w1", done("r2", 1, 1_000));
     let s = state(&l);
-    assert_eq!(s.rejections.len(), 0);
+    assert_eq!(s.rejections, vec![]);
 
     let spend = s.spend();
     assert_eq!(spend.total_micros, 1_400);
@@ -681,7 +889,6 @@ fn spend_of_a_root_without_a_repo_counts_in_totals_but_not_by_repo() {
 #[test]
 fn a_review_is_not_assigned_to_an_agent_that_worked_its_tree() {
     let mut l = reviewed();
-    l.person(WorkRecord::FormatRaised { to: 13 });
     let to = |a: &str| WorkRecord::Reassigned {
         item: id("v1"),
         to: Some(crate::work::Assignee::Agent(key(a))),
