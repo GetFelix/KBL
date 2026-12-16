@@ -57,7 +57,16 @@ pub enum Conn {
 /// Everything the page draws from. All fields are signals, so the struct is `Copy`.
 #[derive(Clone, Copy)]
 pub struct Store {
+    /// What the views read: the log's snapshot, with its items and Blocked rows scoped to the
+    /// project the page shows.
     pub snap: Signal<Option<Rc<Snapshot>>>,
+    /// The same snapshot before the scope, so a switch scopes again without waiting for the log
+    /// and the project list names every project.
+    pub everything: Signal<Option<Rc<Snapshot>>>,
+    /// The project whose work the page shows (`github:getfelix/kbl`, or `unassigned`); None is
+    /// every project. Part of the address, and never of a saved view, so opening one cannot
+    /// widen or move the scope.
+    pub project: Signal<Option<String>>,
     pub conn: Signal<Conn>,
     /// The page's clock, moved on every 30 s so ages stay true without a new record.
     pub now: Signal<f64>,
@@ -73,6 +82,10 @@ pub struct Store {
     pub auth: Signal<Auth>,
     /// The tracker as the signed-in person, for its /v1 routes.
     pub tracker: Signal<Option<Tracker>>,
+    /// The signed-in person's teams and whether they are an org admin, from `/v1/me`, for the
+    /// Sources page's calls. Empty while signed out.
+    pub teams: Signal<Vec<String>>,
+    pub org_admin: Signal<bool>,
     /// What the tracker offers for single sign-on: the web build only, None without it.
     pub offer: Signal<Option<Offer>>,
     /// A failed sign-in's sentence, from the address the tracker sent the person back to.
@@ -115,6 +128,81 @@ pub struct Store {
     pub marked: Signal<Vec<String>>,
     /// The kind Needs you shows, or None for every kind. Not part of the address.
     pub kind: Signal<Option<InboxKind>>,
+    /// The feature whose page the Features view shows, as the address has it.
+    pub feature: Signal<Option<String>>,
+    /// What the tracker says the signed-in person may do on that page.
+    pub viewer_read: Signal<ViewerRead>,
+    /// The features the tracker says the signed-in person may decide, for Home's lights.
+    pub mine: Signal<MineRead>,
+    /// The feature dialog over the page, if any.
+    pub feature_dialog: Signal<FeatureDialog>,
+    /// Whether the signed-in person may create a feature, as last read from `features/mine`.
+    pub create_right: Signal<Option<crate::logic::feature_forms::RightState>>,
+    /// What the last feature write did, for the page it lands on: a create opens the new
+    /// feature's page, which says so.
+    pub feature_said: Signal<String>,
+}
+
+/// A feature page's dialog: the commit panel, publishing a spec commit, or a reason for
+/// reject, close and reopen. Numbers name the decision or proposal it is about.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FeatureDialog {
+    None,
+    Panel {
+        mode: crate::logic::features::PanelMode,
+        ruling: Option<u32>,
+        proposal: Option<u32>,
+    },
+    Publish,
+    Reason {
+        kind: crate::logic::features::ReasonKind,
+        proposal: Option<u32>,
+    },
+    /// New feature, from the list. `key` names this opening's request across retries.
+    Create {
+        key: String,
+    },
+    /// Link spec, Change owner or Raise budget.
+    Edit(EditKind),
+}
+
+/// The three small forms on a feature page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditKind {
+    LinkSpec,
+    Owner,
+    Budget,
+}
+
+/// The tracker's page read for one feature, under the key it was asked for: the person and
+/// what the permissions depend on in the log (`viewer_stamp`). A record that changes the owner
+/// or closes the feature changes the key, and the page asks again.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum ViewerRead {
+    #[default]
+    None,
+    Checking(String),
+    Read(String, crate::logic::features::TrackerPage),
+    Failed(String, String),
+}
+
+impl ViewerRead {
+    pub fn key(&self) -> Option<&str> {
+        match self {
+            ViewerRead::None => None,
+            ViewerRead::Checking(k) | ViewerRead::Read(k, _) | ViewerRead::Failed(k, _) => Some(k),
+        }
+    }
+}
+
+/// The tracker's `features/mine` answer, under the key it was asked for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MineRead {
+    pub key: String,
+    pub ids: Vec<String>,
+    pub truncated: bool,
+    pub problem: Option<String>,
+    pub answered: bool,
 }
 
 /// A write that asks before it is sent, or needs more than one press.
@@ -166,6 +254,8 @@ pub enum Overlay {
     Help,
     /// Naming a new view (None) or editing a saved one.
     SaveView(Option<String>),
+    /// Queue triage for existing issues, for the shown project.
+    QueueTriage,
 }
 
 /// Where this browser keeps saved views and the child-cards choice: the same keys as the
@@ -191,6 +281,8 @@ impl Store {
         let search = net::opened_with();
         Store {
             snap: Signal::new(None),
+            everything: Signal::new(None),
+            project: Signal::new(crate::logic::projects::project_from_search(&search)),
             conn: Signal::new(Conn::Setup),
             now: Signal::new(net::now_ms()),
             view: Signal::new(decode_view(&search)),
@@ -200,6 +292,8 @@ impl Store {
             waiting: Signal::new(BTreeMap::new()),
             auth: Signal::new(Auth::SignedOut),
             tracker: Signal::new(None),
+            teams: Signal::new(Vec::new()),
+            org_admin: Signal::new(false),
             offer: Signal::new(None),
             sign_in_error: Signal::new(None),
             sign_in_open: Signal::new(false),
@@ -214,6 +308,12 @@ impl Store {
             typing: Signal::new(false),
             focus_rows: Signal::new(false),
             open: Signal::new(decode_item(&search)),
+            feature: Signal::new(crate::logic::views::decode_feature(&search)),
+            viewer_read: Signal::new(ViewerRead::None),
+            mine: Signal::new(MineRead::default()),
+            feature_dialog: Signal::new(FeatureDialog::None),
+            create_right: Signal::new(None),
+            feature_said: Signal::new(String::new()),
             activity: Signal::new(Rc::new(Activities::new())),
             fold: Signal::new(None),
             writes: Signal::new(Writes::default()),
@@ -226,11 +326,14 @@ impl Store {
     }
 
     fn publish(mut self, board: &Board, now: f64) {
-        let snap = board.snapshot(now);
-        let at = snap.head.map_or(0.0, |h| h as f64);
-        let next = track_waiting(&self.waiting.peek(), &snap.items, at);
+        let all = Rc::new(board.snapshot(now));
+        let at = all.head.map_or(0.0, |h| h as f64);
+        // Waits are tracked on every project's items, so a switch of scope keeps them.
+        let next = track_waiting(&self.waiting.peek(), &all.items, at);
         self.waiting.set(next);
-        // A mark on an item the log no longer has would act on nothing.
+        let snap = scope_snapshot(&all, self.project.peek().as_deref());
+        // A mark on an item the log no longer has, or that is outside the project, would act on
+        // nothing.
         let kept: Vec<String> = self
             .marked
             .peek()
@@ -241,7 +344,8 @@ impl Store {
         if kept.len() != self.marked.peek().len() {
             self.marked.set(kept);
         }
-        self.snap.set(Some(Rc::new(snap)));
+        self.everything.set(Some(all));
+        self.snap.set(Some(snap));
         read_activity(self, board);
         settle(self);
     }
@@ -250,6 +354,64 @@ impl Store {
     fn hold(mut self, board: &Rc<RefCell<Board>>) {
         self.fold.set(Some(board.clone()));
     }
+}
+
+/// The snapshot with its items and Blocked rows in `project`, or the same one for every project.
+fn scope_snapshot(all: &Rc<Snapshot>, project: Option<&str>) -> Rc<Snapshot> {
+    use crate::logic::projects::{scope_blocked, scope_items};
+    let Some(p) = project else {
+        return all.clone();
+    };
+    let items = scope_items(&all.items, Some(p));
+    let blocked = scope_blocked(&all.blocked, &items);
+    let features = crate::logic::projects::scope_features(&all.features, Some(p));
+    Rc::new(Snapshot {
+        items,
+        blocked,
+        feature_count: features.len() as u32,
+        features,
+        ..(**all).clone()
+    })
+}
+
+/// Shows one project's work, or every project's with None. Marks and the open item belong to
+/// the project that was shown, so a bulk action or the panel can never act on another
+/// project's work; filters, search and the view stay. The switch makes a history entry, so
+/// Back shows the project that was shown before.
+pub fn show_project(store: Store, project: Option<String>) {
+    if *store.project.peek() == project {
+        return;
+    }
+    let search = encode_item(&net::current_search(), *store.view.peek(), None);
+    let search = crate::logic::projects::project_to_search(&search, project.as_deref());
+    scope_to(store, project);
+    net::set_address(&search, true);
+}
+
+fn scope_to(mut store: Store, project: Option<String>) {
+    store.project.set(project.clone());
+    let all = store.everything.peek().clone();
+    if let Some(all) = all {
+        store
+            .snap
+            .set(Some(scope_snapshot(&all, project.as_deref())));
+    }
+    store.marked.set(Vec::new());
+    store.selected.set(None);
+    if store.open.peek().is_some() {
+        store.open.set(None);
+        refresh_activity(store);
+    }
+}
+
+/// The projects the log has work in, and whether the page can show the one it is scoped to.
+pub fn projects(store: Store) -> (Vec<crate::logic::projects::ProjectEntry>, bool) {
+    use crate::logic::projects::{project_known, project_list};
+    let all = store.everything.read();
+    let items = all.as_ref().map_or(&[][..], |s| &s.items[..]);
+    let synced = all.is_some() && !matches!(*store.conn.read(), Conn::Loading { .. });
+    let known = project_known(items, store.project.read().as_deref(), synced);
+    (project_list(items), known)
 }
 
 /// Reads what happened on the open item and its children, which the panel's sections show.
@@ -368,6 +530,280 @@ pub async fn set_price(
     }
 }
 
+/// The tracker refused a write because the token no longer works: drop it, so the page asks the
+/// person to sign in again. Only when the tracker that answered is still the one in use.
+fn signed_out_by(mut store: Store, t: &Tracker, o: &Outcome) {
+    if let Outcome::Refused {
+        signed_out: true,
+        reason,
+        ..
+    } = o
+        && store.tracker.peek().as_ref() == Some(t)
+    {
+        session::forget_person();
+        store.tracker.set(None);
+        store.auth.set(Auth::Refused(reason.clone()));
+    }
+}
+
+/// Stops each named worker in turn. A worker the tracker says is already stopped (`bad_worker`)
+/// is where the person wanted it, so it is not a failure. Resolves to why the first other
+/// refusal happened, or None once all stopped.
+pub async fn stop_workers(store: Store, names: Vec<String>) -> Option<String> {
+    for name in names {
+        let Some(t) = store.tracker.peek().clone() else {
+            return Some(format!("{name}: Not signed in to the tracker."));
+        };
+        let o = t.write(&crate::logic::workers::stop_request(&name)).await;
+        signed_out_by(store, &t, &o);
+        match o {
+            Outcome::Ok { .. } => {}
+            Outcome::Refused { ref why, .. } if why == "bad_worker" => {}
+            o => return Some(format!("{name}: {}", o.reason())),
+        }
+    }
+    None
+}
+
+/// Records a request for `count` workers from `supervisor`. Resolves to None once recorded, or
+/// to the tracker's code and why not.
+pub async fn request_pool(
+    store: Store,
+    supervisor: String,
+    count: u32,
+) -> Option<(String, String)> {
+    let Some(t) = store.tracker.peek().clone() else {
+        return Some(("signed_out".into(), "Not signed in to the tracker.".into()));
+    };
+    let id = crate::logic::pools::new_request_id(net::now_ms(), net::random());
+    // With no project shown, a request names none and the supervisor uses its own binding.
+    let project = store.project.peek().clone();
+    let req = crate::logic::pools::pool_request(&id, &supervisor, count, project.as_deref());
+    let o = t.write(&req).await;
+    signed_out_by(store, &t, &o);
+    match o {
+        Outcome::Ok { .. } => None,
+        Outcome::Refused { why, reason, .. } => Some((why, reason)),
+        o => Some(("failed".into(), o.reason())),
+    }
+}
+
+/// The issues of the shown project that wait for a person with no agent work, for Queue
+/// triage, or why the page cannot say.
+pub async fn admission_preview(store: Store) -> Result<crate::logic::admission::Waiting, String> {
+    use crate::logic::admission::{admission_body, admission_refusal, parse_waiting};
+    let Some(t) = store.tracker.peek().clone() else {
+        return Err("Not signed in to the tracker.".into());
+    };
+    let project = store.project.peek().clone();
+    let Some(body) = admission_body(project.as_deref(), None) else {
+        return Err("Choose a project first: triage is queued for one project at a time.".into());
+    };
+    #[cfg(feature = "fixture")]
+    if t.is_fixture() {
+        return Ok(fixture_waiting(
+            store,
+            project.as_deref().unwrap_or_default(),
+        ));
+    }
+    let (o, b) = t
+        .post_read(
+            "/v1/work/admission/preview",
+            body,
+            "No answer from the tracker.",
+        )
+        .await;
+    signed_out_by(store, &t, &o);
+    match o {
+        Outcome::Ok { .. } => {
+            parse_waiting(&b).ok_or_else(|| "The tracker answered without a list.".into())
+        }
+        Outcome::Refused { why, reason, .. } => Err(admission_refusal(why == "404", &reason)),
+        o => Err(o.reason()),
+    }
+}
+
+/// Queues triage for `items` of the shown project: what was created, skipped and failed, or
+/// why nothing was sent.
+pub async fn admission_backfill(
+    store: Store,
+    items: Vec<String>,
+) -> Result<crate::logic::admission::Backfill, String> {
+    use crate::logic::admission::{admission_body, admission_refusal, parse_backfill};
+    let Some(t) = store.tracker.peek().clone() else {
+        return Err("Not signed in to the tracker.".into());
+    };
+    let project = store.project.peek().clone();
+    let Some(body) = admission_body(project.as_deref(), Some(&items)) else {
+        return Err("Not signed in to the tracker.".into());
+    };
+    #[cfg(feature = "fixture")]
+    if t.is_fixture() {
+        return Err("The built-in log has no tracker, so nothing was sent.".into());
+    }
+    // The tracker may have queued some before the page stopped waiting; a retry creates
+    // nothing twice.
+    let (o, b) = t
+        .post_read(
+            "/v1/work/admission/backfill",
+            body,
+            "No answer from the tracker; some may have been queued. Run it again: nothing is queued twice.",
+        )
+        .await;
+    signed_out_by(store, &t, &o);
+    match o {
+        Outcome::Ok { .. } => {
+            parse_backfill(&b).ok_or_else(|| "The tracker answered without a result.".into())
+        }
+        Outcome::Refused { why, reason, .. } => Err(admission_refusal(why == "404", &reason)),
+        o => Err(o.reason()),
+    }
+}
+
+/// The built-in log's answer to a preview: the project's roots in Triage that nobody accepted
+/// and that have no triage work of their own, as the tracker would count them.
+#[cfg(feature = "fixture")]
+fn fixture_waiting(store: Store, project: &str) -> crate::logic::admission::Waiting {
+    let all = store.everything.peek().clone();
+    let items = all.as_ref().map_or(&[][..], |s| &s.items[..]);
+    let listed: Vec<(String, String)> = items
+        .iter()
+        .filter(|i| {
+            i.project.as_deref() == Some(project)
+                && i.stage == "triage"
+                && i.parent.is_none()
+                && !i.accepted
+                && !items
+                    .iter()
+                    .any(|c| c.parent.as_deref() == Some(i.id.as_str()))
+        })
+        .map(|i| (i.id.clone(), i.title.clone()))
+        .collect();
+    crate::logic::admission::Waiting {
+        project: project.to_string(),
+        waiting: listed.len() as u64,
+        items: listed,
+        more: false,
+    }
+}
+
+/// Whether the Sources page can call the tracker: a sign-in, and a team to ask.
+pub fn sources_access(store: Store) -> crate::logic::sources::Access {
+    use crate::logic::sources::Access;
+    match &*store.auth.read() {
+        Auth::Checking => Access::Checking,
+        Auth::Refused(r) => Access::Refused(r.clone()),
+        Auth::SignedOut => Access::SignedOut,
+        Auth::SignedIn { person, .. } => match &*store.tracker.read() {
+            None => Access::SignedOut,
+            Some(t) => {
+                if crate::logic::sources::pick_team(t.team(), &store.teams.read()).is_some() {
+                    Access::Ready
+                } else {
+                    Access::NoTeam(person.clone())
+                }
+            }
+        },
+    }
+}
+
+/// A call under the viewer's team for the Sources page, or a failed outcome naming why no one
+/// can call. A 401 signs the page out, as any write does.
+pub async fn sources_call(
+    store: Store,
+    method: &'static str,
+    path: String,
+    body: Option<serde_json::Value>,
+) -> (Outcome, serde_json::Value) {
+    let t = store.tracker.peek().clone();
+    let team = t
+        .as_ref()
+        .and_then(|t| crate::logic::sources::pick_team(t.team(), &store.teams.peek()));
+    let (Some(t), Some(team)) = (t, team) else {
+        let why = crate::logic::sources::access_message(&sources_access(store));
+        return (Outcome::Failed { reason: why }, serde_json::Value::Null);
+    };
+    let (o, b) = t.team_call(method, &team, &path, body).await;
+    signed_out_by(store, &t, &o);
+    (o, b)
+}
+
+/// Asks a worker for a read-only listing of `source` and waits for it: the check, or why there
+/// is none. `draft` tries rules that are not saved yet. `alive` is read before each wait, so a
+/// page that moved on stops asking.
+pub async fn dry_run(
+    store: Store,
+    source: String,
+    draft: Option<crate::logic::sources::RuleChoice>,
+    alive: impl Fn() -> bool,
+) -> Option<Result<crate::logic::sources::Check, String>> {
+    use crate::logic::signin::encode_component;
+    use crate::logic::sources::{
+        CHECK_READS, check_delay_ms, choice_body, parse_check, refusal_message,
+    };
+    let body = match &draft {
+        Some(d) => serde_json::json!({ "draft": choice_body(d) }),
+        None => serde_json::json!({}),
+    };
+    let path = format!("sources/{}/check", encode_component(&source));
+    let (o, b) = sources_call(store, "POST", path.clone(), Some(body)).await;
+    if !matches!(o, Outcome::Ok { .. }) {
+        return Some(Err(refusal_message(&o)));
+    }
+    let mut c = parse_check(&b);
+    let mut attempt = 0;
+    while let Some(check) = c.as_ref().filter(|c| !c.done && attempt < CHECK_READS) {
+        net::sleep(check_delay_ms(attempt)).await;
+        attempt += 1;
+        if !alive() {
+            return None;
+        }
+        let (o, b) = sources_call(
+            store,
+            "GET",
+            format!("{path}/{}", encode_component(&check.id)),
+            None,
+        )
+        .await;
+        if !matches!(o, Outcome::Ok { .. }) {
+            return Some(Err(refusal_message(&o)));
+        }
+        c = parse_check(&b).or(c);
+    }
+    Some(match c {
+        Some(c) if c.done && c.report.is_some() => Ok(c),
+        _ => Err(
+            "No worker answered. A source's worker must hold its group's lease: is ingest running?"
+                .into(),
+        ),
+    })
+}
+
+/// Pauses, resumes or removes the sources, at most a hundred to a call. Resolves to how many
+/// went and the refusal that stopped the rest.
+pub async fn bulk_sources(
+    store: Store,
+    verb: crate::logic::sources::Bulk,
+    sources: Vec<String>,
+) -> (usize, Option<String>) {
+    use crate::logic::sources::{MAX_CONNECT, refusal_message};
+    let mut done = 0;
+    for chunk in sources.chunks(MAX_CONNECT) {
+        let (o, _) = sources_call(
+            store,
+            "POST",
+            format!("sources/{}", verb.key()),
+            Some(serde_json::json!({ "sources": chunk })),
+        )
+        .await;
+        if !matches!(o, Outcome::Ok { .. }) {
+            return (done, Some(refusal_message(&o)));
+        }
+        done += chunk.len();
+    }
+    (done, None)
+}
+
 /// Reads the open item's activity again from the fold the source holds.
 fn refresh_activity(store: Store) {
     let fold = store.fold.peek().clone();
@@ -473,6 +909,9 @@ fn fixture_demo(mut store: Store, f: &crate::fixture::Fixture) {
             person,
             email: String::new(),
         });
+        store.teams.set(vec!["core".into()]);
+        // `admin=0` shows the page as a team member who is not an org admin.
+        store.org_admin.set(param("admin").as_deref() != Some("0"));
     }
     // `marks=a,b` marks rows, and `kind=` picks a kind of Needs you.
     if let Some(m) = param("marks") {
@@ -495,6 +934,48 @@ fn fixture_demo(mut store: Store, f: &crate::fixture::Fixture) {
         let items = b.snapshot(f.now_ms).items;
         let mark = crate::logic::seen::mark_of(&items, n as f64 - 1.0, f.now_ms);
         store.seen.set(Some((key, mark)));
+    }
+    // `triage=1` opens Queue triage for the shown project, and `triage=result` shows a result.
+    if param("triage").is_some() {
+        store.overlay.set(Overlay::QueueTriage);
+    }
+    // `fdialog=commit|finish|publish|close|reopen|supersede:N|accept:N|reject:N` opens a feature
+    // page's dialog, and `new|link|owner|budget` one of its forms.
+    if let Some(d) = param("fdialog") {
+        use crate::logic::features::{PanelMode, ReasonKind};
+        let (what, n) = d.split_once(':').unwrap_or((d.as_str(), ""));
+        let n = n.parse::<u32>().ok();
+        let panel = |mode| FeatureDialog::Panel {
+            mode,
+            ruling: n.filter(|_| mode == PanelMode::Supersede),
+            proposal: n.filter(|_| mode == PanelMode::Accept),
+        };
+        let open = match what {
+            "commit" => panel(PanelMode::Commit),
+            "supersede" => panel(PanelMode::Supersede),
+            "accept" => panel(PanelMode::Accept),
+            "publish" => FeatureDialog::Publish,
+            "reject" => FeatureDialog::Reason {
+                kind: ReasonKind::Reject,
+                proposal: n,
+            },
+            "close" => FeatureDialog::Reason {
+                kind: ReasonKind::Close,
+                proposal: None,
+            },
+            "reopen" => FeatureDialog::Reason {
+                kind: ReasonKind::Reopen,
+                proposal: None,
+            },
+            "new" => FeatureDialog::Create {
+                key: crate::logic::feature_forms::request_key(1, 1),
+            },
+            "link" => FeatureDialog::Edit(EditKind::LinkSpec),
+            "owner" => FeatureDialog::Edit(EditKind::Owner),
+            "budget" => FeatureDialog::Edit(EditKind::Budget),
+            _ => FeatureDialog::None,
+        };
+        store.feature_dialog.set(open);
     }
     let (Some(d), Some(item)) = (param("dialog"), store.open.peek().clone()) else {
         return;
@@ -690,7 +1171,7 @@ async fn connect(
 
 /// Opens a view: draws it and puts it in the address, so a reload or a shared link opens it too.
 pub fn open_view(store: Store, v: View) {
-    if *store.view.peek() == v {
+    if *store.view.peek() == v && store.feature.peek().is_none() {
         return;
     }
     // A sidebar link opens the view plain: a list with no search or filters.
@@ -714,6 +1195,10 @@ pub fn open_search(store: Store, search: &str) {
 /// a search or a filter replaces the current one.
 pub fn show_spec(mut store: Store, spec: ViewSpec, push: bool) {
     let was = *store.view.peek();
+    if store.feature.peek().is_some() {
+        store.feature.set(None);
+        store.feature_dialog.set(FeatureDialog::None);
+    }
     let search = encode_spec(&net::current_search(), &spec);
     store.view.set(spec.view);
     store.spec.set(spec);
@@ -839,6 +1324,16 @@ pub fn follow_history(mut store: Store) {
             let spec = decode_spec(&search);
             store.view.set(spec.view);
             store.spec.set(spec);
+            // Back and Forward between projects show the project the address names.
+            let project = crate::logic::projects::project_from_search(&search);
+            if *store.project.peek() != project {
+                scope_to(store, project);
+            }
+            let feature = crate::logic::views::decode_feature(&search);
+            if *store.feature.peek() != feature {
+                store.feature.set(feature);
+                store.feature_dialog.set(FeatureDialog::None);
+            }
             let open = decode_item(&search);
             if *store.open.peek() != open {
                 if open.is_some() {
@@ -990,6 +1485,8 @@ async fn sign_in_with(
                 None => session::forget_person(),
             }
             store.tracker.set(Some(t));
+            store.teams.set(me.teams);
+            store.org_admin.set(me.org_admin);
             store.auth.set(Auth::SignedIn {
                 person: me.person,
                 email,
@@ -1012,6 +1509,8 @@ async fn sign_in_with(
 pub fn sign_out(mut store: Store) {
     session::forget_person();
     store.tracker.set(None);
+    store.teams.set(Vec::new());
+    store.org_admin.set(false);
     store.eligibility.set(None);
     store.auth.set(Auth::SignedOut);
     if keeper_session().is_some() {
@@ -1465,4 +1964,392 @@ pub fn dismiss_seen(mut store: Store) {
     let marks = read_marks(net::local_get(STORE_KEY).as_deref());
     net::local_set(STORE_KEY, &with_mark(marks, &key, mark.clone()));
     store.seen.set(Some((key, mark)));
+}
+
+/// Opens feature `id`'s page, or the Features list for None, and keeps it in the address. Opening
+/// a page makes a history entry, so Back shows the list again.
+pub fn open_feature(mut store: Store, id: Option<String>) {
+    if *store.view.peek() == View::Features && *store.feature.peek() == id {
+        return;
+    }
+    let search = crate::logic::views::encode_feature(&net::current_search(), id.as_deref());
+    store.view.set(View::Features);
+    store.spec.set(ViewSpec {
+        view: View::Features,
+        ..ViewSpec::default()
+    });
+    if store.open.peek().is_some() {
+        store.open.set(None);
+        refresh_activity(store);
+    }
+    store.feature.set(id);
+    store.feature_dialog.set(FeatureDialog::None);
+    net::set_address(&search, true);
+}
+
+/// Feature `id` as the log holds it now. Reading the snapshot ties the page to new records.
+pub fn feature_page(store: Store, id: &str) -> Option<crate::logic::features::FeaturePage> {
+    let _ = store.snap.read();
+    let fold = store.fold.peek().clone()?;
+    fold.borrow().feature_page(id)
+}
+
+/// The key the tracker's page read is asked under: who is asking and what their permissions
+/// depend on in the log.
+pub fn viewer_key(person: &str, page: &crate::logic::features::FeaturePage) -> String {
+    format!("{person}|{}", crate::logic::features::viewer_stamp(page))
+}
+
+/// Asks the tracker what `person` may do on the page, unless it was asked under `key` already.
+pub fn read_viewer(store: Store, key: String, feature: String) {
+    if store.viewer_read.peek().key() == Some(key.as_str()) {
+        return;
+    }
+    ask_viewer(store, key, feature, true);
+}
+
+/// Asks again under the same key, keeping the last answer up until the new one lands, so the
+/// commit panel's built list is the tracker's list as it is now.
+pub fn reread_viewer(store: Store, key: String, feature: String) {
+    let has = matches!(&*store.viewer_read.peek(), ViewerRead::Read(k, _) if *k == key);
+    ask_viewer(store, key, feature, !has);
+}
+
+fn ask_viewer(mut store: Store, key: String, feature: String, checking: bool) {
+    let Some(t) = store.tracker.peek().clone() else {
+        return;
+    };
+    if checking {
+        store.viewer_read.set(ViewerRead::Checking(key.clone()));
+    }
+    dioxus::dioxus_core::spawn_forever(async move {
+        let answer = viewer_answer(store, &t, &feature).await;
+        // Only the answer for the key still wanted lands.
+        if store.viewer_read.peek().key() != Some(key.as_str()) {
+            return;
+        }
+        store.viewer_read.set(match answer {
+            Ok(page) => ViewerRead::Read(key, page),
+            Err(why) => ViewerRead::Failed(key, why),
+        });
+    });
+}
+
+async fn viewer_answer(
+    store: Store,
+    t: &Tracker,
+    feature: &str,
+) -> Result<crate::logic::features::TrackerPage, String> {
+    use crate::logic::features::{feature_get, feature_outcome, parse_tracker_page, refusal_text};
+    #[cfg(feature = "fixture")]
+    if t.is_fixture() {
+        return fixture_viewer(store, feature);
+    }
+    let r = feature_get(feature);
+    let (o, b) = t
+        .post_with(
+            &r.path,
+            r.body,
+            "No answer from the tracker.",
+            feature_outcome,
+        )
+        .await;
+    signed_out_by(store, t, &o);
+    match o {
+        Outcome::Ok { .. } => {
+            parse_tracker_page(&b).ok_or_else(|| "The tracker answered without a viewer.".into())
+        }
+        o => Err(refusal_text(&o)),
+    }
+}
+
+/// Asks the tracker which features `person` may decide, for Home's lights, unless it was asked
+/// under `key` already.
+pub fn read_mine(mut store: Store, key: String) {
+    if store.mine.peek().key == key {
+        return;
+    }
+    let Some(t) = store.tracker.peek().clone() else {
+        return;
+    };
+    store.mine.set(MineRead {
+        key: key.clone(),
+        ..MineRead::default()
+    });
+    dioxus::dioxus_core::spawn_forever(async move {
+        let answer = mine_answer(store, &t).await;
+        if store.mine.peek().key != key {
+            return;
+        }
+        store.mine.set(match answer {
+            Ok((ids, truncated)) => MineRead {
+                key,
+                ids,
+                truncated,
+                problem: None,
+                answered: true,
+            },
+            Err(why) => MineRead {
+                key,
+                problem: Some(why),
+                answered: true,
+                ..MineRead::default()
+            },
+        });
+    });
+}
+
+async fn mine_answer(store: Store, t: &Tracker) -> Result<(Vec<String>, bool), String> {
+    use crate::logic::features::{feature_mine, feature_outcome, parse_mine, refusal_text};
+    #[cfg(feature = "fixture")]
+    if t.is_fixture() {
+        let _ = store;
+        return Ok((Vec::new(), false));
+    }
+    let r = feature_mine();
+    let (o, b) = t
+        .post_with(
+            &r.path,
+            r.body,
+            "No answer from the tracker.",
+            feature_outcome,
+        )
+        .await;
+    signed_out_by(store, t, &o);
+    match o {
+        Outcome::Ok { .. } => {
+            parse_mine(&b).ok_or_else(|| "The tracker answered without a list.".into())
+        }
+        o => Err(refusal_text(&o)),
+    }
+}
+
+/// Asks the tracker whether the signed-in person may create a feature, unless the last answer
+/// is still fresh. An error is asked again after its backoff while the list is showing.
+pub fn read_create_right(mut store: Store) {
+    use crate::logic::feature_forms::{
+        RightGot, RightState, right_after, right_backoff, right_needs_read,
+    };
+    let Some(person) = signed_in(store) else {
+        store.create_right.set(None);
+        return;
+    };
+    let now = net::now_ms();
+    if !right_needs_read(store.create_right.peek().as_ref(), &person, now) {
+        return;
+    }
+    let prev = store
+        .create_right
+        .peek()
+        .clone()
+        .filter(|s| s.person == person);
+    store.create_right.set(Some(RightState {
+        person: person.clone(),
+        got: RightGot::Asking,
+        at: now,
+        fails: prev.as_ref().map_or(0, |p| p.fails),
+    }));
+    dioxus::dioxus_core::spawn_forever(async move {
+        let got = match create_right_answer(store).await {
+            Ok(r) => RightGot::Got(r),
+            Err(why) => RightGot::Failed(why),
+        };
+        if store.create_right.peek().as_ref().map(|s| &s.person) != Some(&person) {
+            return;
+        }
+        let next = right_after(prev.as_ref(), &person, got, net::now_ms());
+        let retry = matches!(next.got, RightGot::Failed(_)).then(|| right_backoff(next.fails));
+        store.create_right.set(Some(next));
+        if let Some(ms) = retry {
+            net::sleep(ms as u32 + 50).await;
+            if store.feature.peek().is_none() {
+                read_create_right(store);
+            }
+        }
+    });
+}
+
+async fn create_right_answer(
+    store: Store,
+) -> Result<crate::logic::feature_forms::CreateRight, String> {
+    use crate::logic::feature_forms::parse_create_right;
+    use crate::logic::features::{feature_mine, feature_outcome, refusal_text};
+    let Some(t) = store.tracker.peek().clone() else {
+        return Err(crate::logic::features::SIGNED_OUT.into());
+    };
+    #[cfg(feature = "fixture")]
+    if t.is_fixture() {
+        // `create=0` shows the list to someone below triager.
+        let create = fixture_param("create").as_deref() != Some("0");
+        return Ok(crate::logic::feature_forms::CreateRight {
+            create,
+            role: Some(if create { "triager" } else { "reviewer" }.into()),
+        });
+    }
+    let r = feature_mine();
+    let (o, b) = t
+        .post_with(
+            &r.path,
+            r.body,
+            "No answer from the tracker.",
+            feature_outcome,
+        )
+        .await;
+    signed_out_by(store, &t, &o);
+    match o {
+        Outcome::Ok { .. } => {
+            parse_create_right(&b).ok_or_else(|| "The tracker did not say. Reload the page.".into())
+        }
+        o => Err(refusal_text(&o)),
+    }
+}
+
+/// The team's connected sources, a page at a time, for the New feature form; or why they could
+/// not be read.
+pub async fn feature_sources(
+    store: Store,
+) -> Result<crate::logic::feature_forms::SourceChoices, String> {
+    use crate::logic::signin::encode_component;
+    use crate::logic::sources::{parse_sources, refusal_message};
+    let mut rows: Vec<(String, String)> = Vec::new();
+    let mut after: Option<String> = None;
+    for _ in 0..10 {
+        let path = match &after {
+            Some(a) => format!("sources?limit=100&after={}", encode_component(a)),
+            None => "sources?limit=100".to_string(),
+        };
+        let (o, b) = sources_call(store, "GET", path, None).await;
+        if !matches!(o, Outcome::Ok { .. }) {
+            return Err(refusal_message(&o));
+        }
+        let page = parse_sources(&b);
+        rows.extend(
+            page.rows
+                .into_iter()
+                .map(|r| (r.source, r.vendor.key().to_string())),
+        );
+        match page.next {
+            Some(n) => after = Some(n),
+            None => break,
+        }
+    }
+    Ok(crate::logic::feature_forms::source_choices(&rows))
+}
+
+/// The people the owner fields suggest: the viewer, then everyone the log names.
+pub fn known_people(store: Store) -> Vec<String> {
+    let viewer = signed_in(store);
+    let snap = store.snap.peek().clone();
+    let Some(snap) = snap else {
+        return viewer.into_iter().collect();
+    };
+    crate::logic::feature_forms::known_people(
+        viewer.as_deref(),
+        snap.features.iter().map(|f| f.owner.as_str()),
+        snap.items.iter().filter_map(|i| i.assignee_person()),
+    )
+}
+
+/// Sends a feature write. The page shows what it did once the record is on the log, so only a
+/// refusal or a failure comes back.
+pub async fn feature_write(store: Store, r: crate::logic::features::Request) -> Result<(), String> {
+    feature_send(store, r)
+        .await
+        .map(|_| ())
+        .map_err(|(why, _)| why)
+}
+
+/// Sends a feature write and keeps the tracker's answer: the body on success, and the refusal in
+/// words with its body otherwise, for a dialog that reads either (a publish's split, the
+/// decisions `rulings_moved` carries back).
+pub async fn feature_send(
+    store: Store,
+    r: crate::logic::features::Request,
+) -> Result<serde_json::Value, (String, serde_json::Value)> {
+    use crate::logic::features::{feature_outcome, refusal_text};
+    let Some(t) = store.tracker.peek().clone() else {
+        return Err((
+            crate::logic::features::SIGNED_OUT.into(),
+            serde_json::Value::Null,
+        ));
+    };
+    #[cfg(feature = "fixture")]
+    if t.is_fixture() {
+        return Err((
+            "The built-in log has no tracker, so nothing was sent.".into(),
+            serde_json::Value::Null,
+        ));
+    }
+    let (o, body) = t
+        .post_with(
+            &r.path,
+            r.body,
+            "No answer from the tracker; it may have been written. The page shows what the log holds.",
+            feature_outcome,
+        )
+        .await;
+    signed_out_by(store, &t, &o);
+    match o {
+        Outcome::Ok { .. } => Ok(body),
+        o => Err((refusal_text(&o), body)),
+    }
+}
+
+/// What publishing would do, by the tracker's publish run on the page's own fold.
+pub fn publish_preview(
+    store: Store,
+    feature: &str,
+    commit: &str,
+    covers: &[u32],
+    resplit: bool,
+) -> Option<crate::logic::features::PublishPreview> {
+    // The person who would publish: the fold checks nothing of them, the tracker's role check
+    // is the button's.
+    let by = signed_in(store).unwrap_or_else(|| "viewer".into());
+    let fold = store.fold.peek().clone()?;
+    let b = fold.borrow();
+    b.publish_preview(feature, &by, commit, covers, resplit)
+}
+
+/// The built-in log's page read: the owner may do everything, anyone else may comment and propose.
+#[cfg(feature = "fixture")]
+fn fixture_viewer(
+    store: Store,
+    feature: &str,
+) -> Result<crate::logic::features::TrackerPage, String> {
+    use crate::logic::features::{TrackerPage, Viewer};
+    let person = signed_in(store).unwrap_or_default();
+    let page = store
+        .fold
+        .peek()
+        .clone()
+        .and_then(|f| f.borrow().feature_page(feature))
+        .ok_or_else(|| "That is not a feature.".to_string())?;
+    let owner = page.owner == person;
+    Ok(TrackerPage {
+        viewer: Viewer {
+            role: if owner { "admin" } else { "reviewer" }.into(),
+            owner,
+            decide: owner,
+            comment: true,
+            propose: true,
+            close: owner,
+            retry: owner,
+            person,
+        },
+        // The items built on an older decision set, as the tracker's list names them.
+        built: page
+            .items
+            .iter()
+            .filter(|i| i.built_on.is_some())
+            .map(|i| crate::logic::features::BuiltItem {
+                id: i.id.clone(),
+                title: i.title.clone(),
+                work: i.work.clone(),
+                stage: i.stage.clone(),
+                built_on: i.built_on,
+            })
+            .collect(),
+        version: page.version,
+    })
 }

@@ -1,0 +1,1 @@
+The Dioxus app's Sources page edits rules: a source's rules from a template with overrides or of its own, as a form or as JSON, checked by core on each edit, with a dry run of the unsaved rules and Save rules. Add sources reads typed ids and links through a connection, saves them paused, and can resume each one once its dry run passes. Rule templates can be made and edited.

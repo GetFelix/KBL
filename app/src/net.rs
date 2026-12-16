@@ -133,6 +133,20 @@ pub async fn sleep(ms: u32) {
     tokio::time::sleep(std::time::Duration::from_millis(ms.into())).await;
 }
 
+/// A random word, for a key that names one request across retries.
+pub fn random_u64() -> u64 {
+    #[cfg(feature = "web")]
+    return ((js_sys::Math::random() * 4_294_967_296.0) as u64) << 32
+        | (js_sys::Math::random() * 4_294_967_296.0) as u64;
+    #[cfg(not(feature = "web"))]
+    {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(now_ms().to_bits());
+        h.finish()
+    }
+}
+
 /// Milliseconds since the epoch.
 pub fn now_ms() -> f64 {
     #[cfg(feature = "web")]
@@ -220,6 +234,24 @@ pub fn local_set(key: &str, value: &str) {
     }
     #[cfg(not(feature = "web"))]
     LOCAL.with(|l| l.borrow_mut().insert(key.to_string(), value.to_string()));
+}
+
+/// A number in [0, 1) for keys that must differ between requests, such as a pool request's
+/// id. Not for secrets.
+pub fn random() -> f64 {
+    #[cfg(feature = "web")]
+    {
+        js_sys::Math::random()
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        use std::hash::{BuildHasher, RandomState};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        // RandomState is seeded afresh per process; the counter keeps calls apart within one.
+        let h = RandomState::new().hash_one(CALLS.fetch_add(1, Ordering::Relaxed));
+        (h >> 11) as f64 / (1u64 << 53) as f64
+    }
 }
 
 /// Whether the viewer is on a Mac, where Mod is ⌘.

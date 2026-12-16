@@ -28,6 +28,7 @@ pub enum WriteKind {
     Steer,
     Redo,
     Needs,
+    Advice,
     Unadmit,
     Undo,
 }
@@ -457,6 +458,13 @@ pub enum WriteArgs {
     Needs {
         needs: Vec<String>,
     },
+    /// Adjusts triage's advice: what the proposal waits on and how to split it. `proposal` is
+    /// the offset of the answer the person read, so the edit cannot land on a newer one.
+    Advice {
+        depends_on: Vec<String>,
+        split: Vec<String>,
+        proposal: u64,
+    },
 }
 
 impl WriteArgs {
@@ -478,6 +486,7 @@ impl WriteArgs {
             WriteArgs::Steer { .. } => WriteKind::Steer,
             WriteArgs::Redo { .. } => WriteKind::Redo,
             WriteArgs::Needs { .. } => WriteKind::Needs,
+            WriteArgs::Advice { .. } => WriteKind::Advice,
         }
     }
 }
@@ -557,6 +566,14 @@ pub fn request(item: &str, a: &WriteArgs) -> Request {
         WriteArgs::Needs { needs } => {
             Request::new("/v1/work/classify", json!({ "item": item, "needs": needs }))
         }
+        WriteArgs::Advice {
+            depends_on,
+            split,
+            proposal,
+        } => Request::new(
+            "/v1/work/proposals/edit",
+            json!({ "item": item, "depends_on": depends_on, "split": split, "proposal": proposal }),
+        ),
         WriteArgs::Answer {
             question,
             text,
@@ -879,6 +896,10 @@ fn stale(kind: WriteKind, id: &str, items: &[ItemRow], now_ms: f64) -> Option<St
             can_set_needs(now),
             format!("{id} cannot take needs now, so nothing was sent."),
         ),
+        WriteKind::Advice => fine(
+            crate::logic::advice::can_advise(now),
+            format!("{id} is not a proposal that can be adjusted now, so nothing was sent."),
+        ),
         WriteKind::Redo | WriteKind::Undo => None,
         WriteKind::Rate => fine(
             can_rate(now),
@@ -942,6 +963,17 @@ pub fn jobs_for(
                 return Job::refused(id, question, why);
             }
             let before = items.iter().find(|i| &i.id == id).expect("stale checks it");
+            // Triage answering again replaces what the person read; the tracker refuses it, and
+            // so does the page before sending.
+            if let WriteArgs::Advice { proposal, .. } = args
+                && before.proposal.as_ref().and_then(|p| p.at) != Some(*proposal as f64)
+            {
+                return Job::refused(
+                    id,
+                    question,
+                    format!("Triage answered {id} again since you opened it, so nothing was sent. Read its new answer and adjust that."),
+                );
+            }
             let undo = match args {
                 WriteArgs::Tier { tier } => Some(undo_for(before, *tier)),
                 _ => None,
@@ -1010,6 +1042,7 @@ pub fn pending_text(kind: WriteKind) -> &'static str {
         WriteKind::Steer => "Sending the note\u{2026}",
         WriteKind::Redo => "Starting the redo\u{2026}",
         WriteKind::Needs => "Setting the needs\u{2026}",
+        WriteKind::Advice => "Adjusting the advice\u{2026}",
         WriteKind::Undo => "Undoing\u{2026}",
     }
 }
@@ -1028,6 +1061,7 @@ fn done_text(kind: WriteKind) -> (&'static str, &'static str) {
         WriteKind::Steer => ("Sending the note on", "Sent the note on"),
         WriteKind::Redo => ("Starting a redo of", "Started a redo of"),
         WriteKind::Needs => ("Setting the needs of", "Set the needs of"),
+        WriteKind::Advice => ("Adjusting the advice on", "Adjusted the advice on"),
         WriteKind::Unflag => ("Unflagging", "Unflagged"),
         WriteKind::Block => ("Blocking", "Blocked"),
         WriteKind::LiftBlock => ("Lifting the block on", "Lifted the block on"),
@@ -1088,6 +1122,10 @@ fn format_fix(kind: WriteKind) -> String {
             format!("{ASSIGN_FORMAT} to assign and steer")
         }
         WriteKind::Needs => format!("{NEEDS_FORMAT} to set needs"),
+        WriteKind::Advice => format!(
+            "{} to adjust triage\u{2019}s advice",
+            crate::logic::advice::ADVICE_FORMAT
+        ),
         WriteKind::Block | WriteKind::LiftBlock => format!("{BLOCK_FORMAT} to block items"),
         _ => format!("{FLAG_FORMAT} to use Needs-you flags"),
     }
@@ -2056,5 +2094,71 @@ mod tests {
             Some("Already answered by bo: rust: yes".into())
         );
         assert_eq!(already_answered(Some(&a), Some(8)), None);
+    }
+
+    #[test]
+    fn advice_names_the_answer_it_read_and_is_refused_once_triage_answers_again() {
+        let p = |at: f64| {
+            Some(crate::model::Proposal {
+                at: Some(at),
+                ..Default::default()
+            })
+        };
+        let a = with("a", "triage", |i| {
+            i.format = crate::logic::advice::ADVICE_FORMAT;
+            i.proposal = p(40.0);
+        });
+        let args = WriteArgs::Advice {
+            depends_on: vec!["b".into()],
+            split: vec!["One".into()],
+            proposal: 40,
+        };
+        assert_eq!(
+            request("a", &args),
+            Request::new(
+                "/v1/work/proposals/edit",
+                json!({"item": "a", "depends_on": ["b"], "split": ["One"], "proposal": 40})
+            )
+        );
+        let ok = jobs_for(
+            &["a".to_string()],
+            &args,
+            std::slice::from_ref(&a),
+            &Writes::default(),
+            0.0,
+        );
+        assert!(ok[0].req.is_ok());
+        let again = with("a", "triage", |i| {
+            i.format = crate::logic::advice::ADVICE_FORMAT;
+            i.proposal = p(52.0);
+        });
+        let refused = jobs_for(&["a".to_string()], &args, &[again], &Writes::default(), 0.0);
+        assert!(
+            refused[0]
+                .req
+                .as_ref()
+                .unwrap_err()
+                .starts_with("Triage answered a again")
+        );
+        let accepted = with("a", "triage", |i| {
+            i.format = crate::logic::advice::ADVICE_FORMAT;
+            i.proposal = p(40.0);
+            i.accepted = true;
+        });
+        let stale = jobs_for(
+            &["a".to_string()],
+            &args,
+            &[accepted],
+            &Writes::default(),
+            0.0,
+        );
+        assert_eq!(
+            stale[0].req.as_ref().unwrap_err(),
+            "a is not a proposal that can be adjusted now, so nothing was sent."
+        );
+        assert_eq!(
+            pending_text(WriteKind::Advice),
+            "Adjusting the advice\u{2026}"
+        );
     }
 }

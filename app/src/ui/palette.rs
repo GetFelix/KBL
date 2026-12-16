@@ -43,6 +43,8 @@ pub const HANDLED: &[&str] = &[
     "metrics",
     "spend",
     "prices",
+    "workers",
+    "sources",
     "layout",
     "filter",
     "groupBy",
@@ -155,6 +157,8 @@ pub fn run(mut store: Store, id: &str) {
         "metrics" => app::open_view(store, View::Metrics),
         "spend" => app::open_view(store, View::Spend),
         "prices" => app::open_view(store, View::Prices),
+        "workers" => app::open_view(store, View::Workers),
+        "sources" => app::open_view(store, View::Sources),
         "next" | "previous" | "first" | "last" | "left" | "right" if in_list => step(store, id),
         "search" | "filter" | "groupBy" | "layout" | "collapseGroups" | "expandGroups"
         | "clearFilters" | "saveView" | "children" => {
@@ -470,6 +474,7 @@ pub fn Overlays() -> Element {
         Overlay::Palette => rsx! { Palette {} },
         Overlay::Help => rsx! { Help {} },
         Overlay::SaveView(editing) => rsx! { SaveView { editing } },
+        Overlay::QueueTriage => rsx! { super::triage::QueueTriage {} },
     }
 }
 

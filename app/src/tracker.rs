@@ -394,6 +394,84 @@ impl Tracker {
     }
 }
 
+impl Tracker {
+    /// Each supervisor's project, whether it is online, its pool and its latest request
+    /// (`/v1/work/pools`), or why the tracker would not say.
+    pub async fn pools(&self) -> Result<Vec<crate::logic::pools::PoolRow>, Outcome> {
+        // The built-in fixture's tracker answers with a sample, so the page can be seen whole.
+        #[cfg(feature = "fixture")]
+        if self.base == crate::fixture::TRACKER {
+            return Ok(crate::fixture::pools());
+        }
+        let r = self
+            .send("GET", &route("/v1/work/pools", self.team.as_deref()), None)
+            .await;
+        if r.network == TIMED_OUT {
+            return Err(Outcome::Failed {
+                reason: "No answer from the tracker.".into(),
+            });
+        }
+        match outcome(r.status, &r.body, &r.network) {
+            Outcome::Ok { .. } => {
+                crate::logic::pools::parse_pools(&r.body).ok_or(Outcome::Failed {
+                    reason: "The tracker answered pools in a shape this page does not read.".into(),
+                })
+            }
+            o => Err(o),
+        }
+    }
+}
+
+impl Tracker {
+    /// A call under `/v1/teams/{team}/`, such as the Sources page's `sources` and `connections`
+    /// routes: the outcome and the answer's body. A 403 there is the person's role
+    /// (`org_admin_required`), not a bad token, so only a 401 signs out.
+    pub async fn team_call(
+        &self,
+        method: &str,
+        team: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (Outcome, Value) {
+        #[cfg(feature = "fixture")]
+        if self.base == crate::fixture::TRACKER {
+            return crate::fixture::sources_call(method, path, body.as_ref());
+        }
+        let r = self
+            .send(
+                method,
+                &format!(
+                    "/v1/teams/{}/{path}",
+                    crate::logic::signin::encode_component(team)
+                ),
+                body,
+            )
+            .await;
+        if r.network == TIMED_OUT {
+            return (
+                Outcome::Failed {
+                    reason: "No answer from the tracker.".into(),
+                },
+                Value::Null,
+            );
+        }
+        let o = match outcome(r.status, &r.body, &r.network) {
+            Outcome::Refused { reason, .. } if r.status == Some(403) => Outcome::Refused {
+                why: r
+                    .body
+                    .get("why")
+                    .and_then(Value::as_str)
+                    .unwrap_or("forbidden")
+                    .to_string(),
+                reason,
+                signed_out: false,
+            },
+            o => o,
+        };
+        (o, r.body)
+    }
+}
+
 /// Marks a call as the page's own, which the tracker asks of refresh and sign-out (CSRF).
 const AUTH_MARK: bool = true;
 
@@ -438,6 +516,44 @@ pub async fn refresh() -> Refresh {
 
 pub async fn logout() -> bool {
     matches!(auth_call("POST", "/v1/auth/logout").await, Ok((200, _)))
+}
+
+impl Tracker {
+    /// A POST under the link's team that answers with a body to read, such as Queue triage's
+    /// `admission/preview` and `admission/backfill`: the outcome and the body. `timed_out` is
+    /// what to say when the tracker stops answering, which differs for a write.
+    pub async fn post_read(&self, path: &str, body: Value, timed_out: &str) -> (Outcome, Value) {
+        self.post_with(path, body, timed_out, outcome).await
+    }
+
+    /// `post_read` with the answer read by `read`, for routes whose 403 says a role rather than
+    /// a refused token, such as the feature routes.
+    pub async fn post_with(
+        &self,
+        path: &str,
+        body: Value,
+        timed_out: &str,
+        read: fn(Option<u16>, &Value, &str) -> Outcome,
+    ) -> (Outcome, Value) {
+        let r = self
+            .send("POST", &route(path, self.team.as_deref()), Some(body))
+            .await;
+        if r.network == TIMED_OUT {
+            return (
+                Outcome::Failed {
+                    reason: timed_out.to_string(),
+                },
+                Value::Null,
+            );
+        }
+        (read(r.status, &r.body, &r.network), r.body)
+    }
+
+    /// Whether this is the built-in log's tracker, which answers nothing.
+    #[cfg(feature = "fixture")]
+    pub fn is_fixture(&self) -> bool {
+        self.base == crate::fixture::TRACKER
+    }
 }
 
 #[cfg(test)]

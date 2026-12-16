@@ -5,6 +5,9 @@
 mod actions;
 mod charts;
 mod dialogs;
+mod feature_dialogs;
+mod feature_forms;
+mod features;
 mod home;
 mod inbox;
 mod metrics;
@@ -12,8 +15,11 @@ mod palette;
 pub mod panel;
 mod prices;
 mod signin;
+mod sources;
 mod spend;
+mod triage;
 mod work;
+mod workers;
 
 use dioxus::prelude::*;
 
@@ -64,13 +70,16 @@ pub fn App() -> Element {
                         actions::WriteLine {}
                     }
                 }
+                ProjectUnavailable {}
                 match view {
                     View::Home => rsx! { home::Home {} },
                     View::All | View::Blocked | View::Inbox => rsx! { work::Work {} },
                     View::Metrics => rsx! { metrics::Metrics {} },
                     View::Spend => rsx! { spend::SpendPage {} },
                     View::Prices => rsx! { prices::Prices {} },
-                    v => rsx! { Later { view: v } },
+                    View::Workers => rsx! { workers::Workers {} },
+                    View::Sources => rsx! { sources::Sources {} },
+                    View::Features => rsx! { features::Features {} },
                 }
             }
             panel::Panel {}
@@ -105,7 +114,7 @@ fn nav_count(store: Store, v: View) -> Option<(usize, usize)> {
             0,
         )),
         View::Features => Some((s.feature_count as usize, 0)),
-        View::Metrics | View::Spend | View::Prices => None,
+        View::Metrics | View::Spend | View::Prices | View::Workers | View::Sources => None,
     }
 }
 
@@ -114,6 +123,7 @@ fn Nav() -> Element {
     rsx! {
         nav { class: "nav", aria_label: "Main",
             div { class: "brand", i { aria_hidden: "true" } "KBL" }
+            Projects {}
             div { class: "nav-sec", "Work" }
             NavLink { view: View::Home }
             NavLink { view: View::All }
@@ -125,6 +135,9 @@ fn Nav() -> Element {
             NavLink { view: View::Metrics }
             NavLink { view: View::Spend }
             NavLink { view: View::Prices }
+            NavLink { view: View::Workers }
+            div { class: "nav-sec", "Settings" }
+            NavLink { view: View::Sources }
             palette::SavedNav {}
         }
     }
@@ -180,9 +193,119 @@ fn NavLink(view: View) -> Element {
     }
 }
 
-/// The page's title, a sentence under it, and the connection on the right.
+/// The projects the log has work in, each a link that keeps the view and changes only the
+/// scope. Closed, it is one row naming the scope, so a team with many projects does not push
+/// the views off the screen.
+#[component]
+fn Projects() -> Element {
+    let store: Store = use_context();
+    let mut open = use_signal(|| false);
+    let (list, _) = app::projects(store);
+    let current = store.project.read().clone();
+    if list.is_empty() && current.is_none() {
+        return rsx! {};
+    }
+    let label = crate::logic::projects::scope_label(&list, current.as_deref());
+    let entries: Vec<(Option<String>, String, usize)> =
+        std::iter::once((None, "All projects".to_string(), 0))
+            .chain(list.into_iter().map(|e| (Some(e.key), e.label, e.open)))
+            .collect();
+    rsx! {
+        details { class: "projects", open: *open.read(),
+            summary {
+                onclick: move |e: MouseEvent| {
+                    e.prevent_default();
+                    let was = *open.peek();
+                    open.set(!was);
+                },
+                span { class: "projects-k", "Project" }
+                span { class: "projects-v", "{label}" }
+            }
+            ul { class: "project-list", aria_label: "Projects",
+                for (key , name , n) in entries {
+                    ProjectLink { key: "{key.clone().unwrap_or_default()}", project: key.clone(), label: name, open: n, current: key == current, shut: open }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ProjectLink(
+    project: Option<String>,
+    label: String,
+    open: usize,
+    current: bool,
+    shut: Signal<bool>,
+) -> Element {
+    let store: Store = use_context();
+    let search = crate::logic::projects::project_to_search(
+        &crate::logic::views::encode_item(&net::current_search(), *store.view.read(), None),
+        project.as_deref(),
+    );
+    let href = if search.is_empty() {
+        "./".to_string()
+    } else {
+        format!("?{search}")
+    };
+    rsx! {
+        li {
+            a {
+                href,
+                "data-project": "{project.clone().unwrap_or_default()}",
+                "aria-current": current.then_some("true"),
+                onclick: move |e: MouseEvent| {
+                    let m = e.modifiers();
+                    if m.ctrl() || m.meta() || m.shift() {
+                        return;
+                    }
+                    e.prevent_default();
+                    shut.set(false);
+                    app::show_project(store, project.clone());
+                },
+                span { "{label}" }
+                if open > 0 {
+                    span { class: "count", "{open}" }
+                }
+            }
+        }
+    }
+}
+
+/// A link to a project the log does not have: said, and nothing else shown, rather than every
+/// project's work.
+#[component]
+fn ProjectUnavailable() -> Element {
+    let store: Store = use_context();
+    let (_, known) = app::projects(store);
+    if known {
+        return rsx! {};
+    }
+    let p = store.project.read().clone().unwrap_or_default();
+    rsx! {
+        p { class: "project-unavailable", role: "status",
+            span { "Project unavailable: {p} has no work in this team's log." }
+            button { class: "btn small", r#type: "button", onclick: move |_| app::show_project(store, None), "Show all projects" }
+        }
+    }
+}
+
+/// The page's title, a sentence under it, and the connection on the right. Under a project the
+/// scope leads the title, so whoever reads the page knows whose work it is.
 #[component]
 pub fn Top(title: String, sub: String) -> Element {
+    let store: Store = use_context();
+    let scoped = store.project.read().clone();
+    let title = match scoped {
+        None => title,
+        Some(p) => {
+            let (list, _) = app::projects(store);
+            format!(
+                "{} / {title}",
+                crate::logic::projects::scope_label(&list, Some(&p))
+            )
+        }
+    };
     rsx! {
         div { class: "top",
             div {

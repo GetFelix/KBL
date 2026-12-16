@@ -1,0 +1,999 @@
+//! The Sources page's logic, kept free of the DOM: reading the tracker's sources, connections,
+//! templates and dry runs, each source's status from the fold, filtering, and the words of a bulk
+//! confirm or a refusal. A port of `dashboard/src/sources.ts` and `sources-access.ts`; the rules
+//! form lives in `sources_form.rs`. Rule checks run in core (`kbl_wasm::check_source_rules`), so
+//! the page refuses what the tracker refuses, in the same words.
+
+use serde_json::{Map, Value, json};
+
+use crate::tracker::Outcome;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Vendor {
+    Github,
+    Gitlab,
+    Jira,
+    Ado,
+}
+
+impl Vendor {
+    pub const ALL: [Vendor; 4] = [Vendor::Github, Vendor::Gitlab, Vendor::Jira, Vendor::Ado];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Vendor::Github => "github",
+            Vendor::Gitlab => "gitlab",
+            Vendor::Jira => "jira",
+            Vendor::Ado => "ado",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Vendor::Github => "GitHub",
+            Vendor::Gitlab => "GitLab",
+            Vendor::Jira => "Jira",
+            Vendor::Ado => "Azure DevOps",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Vendor> {
+        Vendor::ALL.into_iter().find(|v| v.key() == s)
+    }
+
+    /// What a person types for a source of this vendor.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Vendor::Github => "owner/name, or a link to the repository",
+            Vendor::Gitlab => "group/project or group/subgroup/project, or a link",
+            Vendor::Jira => "site/PROJECT, such as example.atlassian.net/PROJ, or a link",
+            Vendor::Ado => "organization/project, or a dev.azure.com link",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Connection {
+    pub name: String,
+    pub vendor: Vendor,
+    pub group: String,
+    pub pool: String,
+    /// `none` or `file:<name>`: a name, never a secret.
+    pub secret: String,
+    pub sources: u32,
+    pub active_sources: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourceRow {
+    pub source: String,
+    pub connection: String,
+    pub vendor: Vendor,
+    pub write: bool,
+    pub paused: bool,
+    pub template: Option<String>,
+    /// How many rules of its own the source has.
+    pub rules: usize,
+    pub changed_ms: f64,
+}
+
+/// A source's rules as saved: a template with overrides, or a list of its own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RuleChoice {
+    pub template: Option<String>,
+    pub overrides: Map<String, Value>,
+    pub rules: Vec<Map<String, Value>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourceDetail {
+    pub row: SourceRow,
+    pub choice: RuleChoice,
+    /// The rules as the worker reads them, or None when they no longer resolve.
+    pub effective: Option<Vec<Map<String, Value>>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Template {
+    pub name: String,
+    pub rules: Vec<Map<String, Value>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Page<T> {
+    pub rows: Vec<T>,
+    pub next: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Ok,
+    Warn,
+    Error,
+}
+
+impl Level {
+    pub fn key(self) -> &'static str {
+        match self {
+            Level::Ok => "ok",
+            Level::Warn => "warn",
+            Level::Error => "error",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Finding {
+    pub level: Level,
+    pub scope: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick {
+    pub issue: String,
+    pub title: String,
+    pub tier: u32,
+    pub target: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RulePreview {
+    pub rule: String,
+    pub repo: String,
+    pub mode: String,
+    pub skips_triage: bool,
+    pub cap: Option<u32>,
+    pub open_now: u32,
+    pub would_import: Vec<Pick>,
+    pub would_import_total: u32,
+    pub over_cap: Vec<Pick>,
+    pub over_cap_total: u32,
+    pub already_imported: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheckReport {
+    pub ok: bool,
+    pub findings: Vec<Finding>,
+    pub rules: Vec<RulePreview>,
+    pub unmatched: u32,
+    pub trimmed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Check {
+    pub id: String,
+    pub done: bool,
+    pub draft: bool,
+    pub asked_ms: f64,
+    pub report: Option<CheckReport>,
+}
+
+fn str_of(v: Option<&Value>) -> String {
+    v.and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+fn num_of(v: Option<&Value>) -> f64 {
+    v.and_then(Value::as_f64)
+        .filter(|n| n.is_finite())
+        .unwrap_or(0.0)
+}
+
+fn count_of(v: Option<&Value>) -> u32 {
+    num_of(v).max(0.0) as u32
+}
+
+fn objs(v: Option<&Value>) -> Vec<Map<String, Value>> {
+    v.and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|x| x.as_object().cloned()).collect())
+        .unwrap_or_default()
+}
+
+fn next_of(b: &Value) -> Option<String> {
+    b.get("next")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+pub fn parse_connections(body: &Value) -> Page<Connection> {
+    let rows = objs(body.get("connections"))
+        .into_iter()
+        .filter_map(|c| {
+            Some(Connection {
+                name: c.get("name")?.as_str()?.to_string(),
+                vendor: Vendor::parse(c.get("vendor")?.as_str()?)?,
+                group: str_of(c.get("group")),
+                pool: str_of(c.get("pool")),
+                secret: c
+                    .get("secret")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none")
+                    .to_string(),
+                sources: count_of(c.get("sources")),
+                active_sources: count_of(c.get("active_sources")),
+            })
+        })
+        .collect();
+    Page {
+        rows,
+        next: next_of(body),
+    }
+}
+
+fn source_row(s: &Map<String, Value>) -> Option<SourceRow> {
+    let source = s.get("source")?.as_str()?.to_string();
+    let vendor = s
+        .get("vendor")
+        .and_then(Value::as_str)
+        .and_then(Vendor::parse)
+        .or_else(|| Vendor::parse(source.split(':').next().unwrap_or_default()))?;
+    Some(SourceRow {
+        connection: str_of(s.get("connection")),
+        vendor,
+        write: s.get("level").and_then(Value::as_str) == Some("write"),
+        paused: s.get("paused") == Some(&Value::Bool(true)),
+        template: s
+            .get("template")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        rules: count_of(s.get("rules")) as usize,
+        changed_ms: num_of(s.get("changed_ms")),
+        source,
+    })
+}
+
+pub fn parse_sources(body: &Value) -> Page<SourceRow> {
+    Page {
+        rows: objs(body.get("sources"))
+            .iter()
+            .filter_map(source_row)
+            .collect(),
+        next: next_of(body),
+    }
+}
+
+pub fn parse_detail(body: &Value) -> Option<SourceDetail> {
+    let b = body.as_object()?;
+    let mut row = source_row(b)?;
+    let r = b.get("rules").and_then(Value::as_object);
+    let choice = RuleChoice {
+        template: r
+            .and_then(|r| r.get("template"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        overrides: r
+            .and_then(|r| r.get("overrides"))
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default(),
+        rules: objs(r.and_then(|r| r.get("rules"))),
+    };
+    row.rules = choice.rules.len();
+    let effective = b
+        .get("effective")
+        .filter(|v| v.is_array())
+        .map(|v| objs(Some(v)));
+    Some(SourceDetail {
+        row,
+        choice,
+        effective,
+    })
+}
+
+pub fn parse_templates(body: &Value) -> Page<Template> {
+    let rows = objs(body.get("templates"))
+        .into_iter()
+        .filter_map(|t| {
+            Some(Template {
+                name: t.get("name")?.as_str()?.to_string(),
+                rules: objs(t.get("rules")),
+            })
+        })
+        .collect();
+    Page {
+        rows,
+        next: next_of(body),
+    }
+}
+
+fn picks(v: Option<&Value>) -> Vec<Pick> {
+    objs(v)
+        .iter()
+        .map(|p| Pick {
+            issue: str_of(p.get("issue")),
+            title: str_of(p.get("title")),
+            tier: count_of(p.get("tier")),
+            target: p.get("target").and_then(Value::as_str).map(str::to_string),
+        })
+        .collect()
+}
+
+fn findings(v: Option<&Value>) -> Vec<Finding> {
+    objs(v)
+        .iter()
+        .map(|f| Finding {
+            level: match f.get("level").and_then(Value::as_str) {
+                Some("error") => Level::Error,
+                Some("warn") => Level::Warn,
+                _ => Level::Ok,
+            },
+            scope: str_of(f.get("scope")),
+            message: str_of(f.get("message")),
+        })
+        .collect()
+}
+
+pub fn parse_report(body: &Value) -> Option<CheckReport> {
+    let b = body.as_object()?;
+    let rules = objs(b.get("rules"))
+        .iter()
+        .map(|r| {
+            let would_import = picks(r.get("would_import"));
+            let over_cap = picks(r.get("over_cap"));
+            let total = |k: &str, or: usize| {
+                r.get(k)
+                    .and_then(Value::as_f64)
+                    .map_or(or as u32, |n| n.max(0.0) as u32)
+            };
+            RulePreview {
+                rule: str_of(r.get("rule")),
+                repo: str_of(r.get("repo")),
+                mode: str_of(r.get("mode")),
+                skips_triage: r.get("skips_triage") == Some(&Value::Bool(true)),
+                cap: r.get("cap").and_then(Value::as_f64).map(|n| n as u32),
+                open_now: count_of(r.get("open_now")),
+                would_import_total: total("would_import_total", would_import.len()),
+                over_cap_total: total("over_cap_total", over_cap.len()),
+                would_import,
+                over_cap,
+                already_imported: count_of(r.get("already_imported")),
+            }
+        })
+        .collect();
+    Some(CheckReport {
+        ok: b.get("ok") == Some(&Value::Bool(true)),
+        findings: findings(b.get("findings")),
+        rules,
+        unmatched: count_of(b.get("unmatched")),
+        trimmed: b.get("trimmed") == Some(&Value::Bool(true)),
+    })
+}
+
+pub fn parse_check(body: &Value) -> Option<Check> {
+    Some(Check {
+        id: body.get("id")?.as_str()?.to_string(),
+        done: body.get("state").and_then(Value::as_str) == Some("done"),
+        draft: body.get("draft") == Some(&Value::Bool(true)),
+        asked_ms: num_of(body.get("asked_ms")),
+        report: body.get("report").and_then(parse_report),
+    })
+}
+
+// --- Status ---
+
+/// Open and newly arrived roots by upstream place, from the fold's `places_json`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub struct Place {
+    pub vendor: String,
+    pub place: String,
+    pub open: u32,
+    pub arrived: u32,
+    pub last_ms: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Running,
+    Paused,
+    Failing,
+}
+
+impl State {
+    pub const ALL: [State; 3] = [State::Running, State::Paused, State::Failing];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            State::Running => "running",
+            State::Paused => "paused",
+            State::Failing => "failing",
+        }
+    }
+
+    pub fn text(self) -> &'static str {
+        match self {
+            State::Running => "Running",
+            State::Paused => "Paused",
+            State::Failing => "Failing",
+        }
+    }
+
+    /// The chip tone the page draws it in.
+    pub fn tone(self) -> &'static str {
+        match self {
+            State::Running => "ok",
+            State::Paused => "watch",
+            State::Failing => "bad",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Status {
+    pub state: State,
+    /// The HTTP status the worker last got reading it, when it is failing.
+    pub failing: Option<u32>,
+    pub open: u32,
+    pub arrived: u32,
+    /// When the source's latest root arrived, 0 for never.
+    pub last_ms: f64,
+}
+
+/// `owner/name`, `group/project`, `site/PROJ` or `org/Project`: the source id after its vendor.
+pub fn repo_of(source: &str) -> &str {
+    source.split_once(':').map_or(source, |(_, r)| r)
+}
+
+/// The key the work log files a source's roots under: the repository, or for Jira the project,
+/// whose issue keys (`PROJ-12`) carry no site. Upstream names compare without case.
+fn place_key(vendor: &str, repo: &str) -> String {
+    let r = if vendor == "jira" {
+        repo.rsplit('/').next().unwrap_or(repo)
+    } else {
+        repo
+    };
+    format!("{vendor}:{}", r.to_lowercase())
+}
+
+pub fn status_of(row: &SourceRow, places: &[Place], stalled: &[crate::model::Stalled]) -> Status {
+    let v = row.vendor.key();
+    let repo = repo_of(&row.source);
+    let key = place_key(v, repo);
+    let (mut open, mut arrived, mut last_ms) = (0, 0, 0.0f64);
+    for p in places
+        .iter()
+        .filter(|p| place_key(&p.vendor, &p.place) == key)
+    {
+        open += p.open;
+        arrived += p.arrived;
+        last_ms = last_ms.max(p.last_ms);
+    }
+    let stall = stalled.iter().find(|s| {
+        s.source == v && (place_key(&s.source, &s.repo) == key || s.repo.eq_ignore_ascii_case(repo))
+    });
+    let state = if row.paused {
+        State::Paused
+    } else if stall.is_some() {
+        State::Failing
+    } else {
+        State::Running
+    };
+    Status {
+        state,
+        failing: stall.map(|s| s.status),
+        open,
+        arrived,
+        last_ms,
+    }
+}
+
+/// Rows whose id, connection or template holds `query`, and in `state` when one is given.
+pub fn filter_sources<'a>(
+    rows: &'a [SourceRow],
+    query: &str,
+    state: Option<State>,
+    status: impl Fn(&SourceRow) -> Status,
+) -> Vec<&'a SourceRow> {
+    let q = query.trim().to_lowercase();
+    rows.iter()
+        .filter(|r| {
+            let hit = q.is_empty()
+                || [
+                    r.source.as_str(),
+                    r.connection.as_str(),
+                    r.template.as_deref().unwrap_or_default(),
+                ]
+                .iter()
+                .any(|s| s.to_lowercase().contains(&q));
+            hit && state.is_none_or(|s| status(r).state == s)
+        })
+        .collect()
+}
+
+// --- Access ---
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Access {
+    SignedOut,
+    Checking,
+    Refused(String),
+    NoTeam(String),
+    Ready,
+}
+
+/// The team a sign-in works in: the one the link named, else the person's first.
+pub fn pick_team(named: Option<&str>, teams: &[String]) -> Option<String> {
+    named.map(str::to_string).or_else(|| teams.first().cloned())
+}
+
+pub fn access_message(a: &Access) -> String {
+    match a {
+        Access::Checking => "Checking sign-in...".into(),
+        Access::Refused(r) => r.clone(),
+        Access::SignedOut => "Sign in to the tracker to manage sources.".into(),
+        Access::NoTeam(person) => format!(
+            "You're signed in as {person} but not a member of any team. Ask an org admin to add you to one."
+        ),
+        Access::Ready => String::new(),
+    }
+}
+
+/// Why the tracker refused a Sources call, in words that say what to change.
+pub fn refusal_message(o: &Outcome) -> String {
+    match o {
+        Outcome::Refused { why, .. } => match why.as_str() {
+            "org_admin_required" => "Only an org admin can do this.".into(),
+            "team_admin_required" => {
+                "Managing sources needs team admin. Ask an org admin for the role.".into()
+            }
+            "not_a_team_person" => {
+                "You're signed in but not a member of this team. Ask an org admin to add you."
+                    .into()
+            }
+            "config_conflict" => "This team's sources are managed by an ingest.json file. Take the rules out of it, or run the worker with a group and no rules.".into(),
+            "teams_off" => "This tracker runs without teams, so it has no sources. The operator turns them on with KBL_ORG_NAMESPACE.".into(),
+            "too_many_checks" => "Too many dry runs are waiting; try again in a minute.".into(),
+            _ => o.reason(),
+        },
+        Outcome::Failed { reason } => reason.clone(),
+        Outcome::Ok { .. } => String::new(),
+    }
+}
+
+// --- Names ---
+
+/// Sources one `sources_connected` may carry, and so one bulk call.
+pub const MAX_CONNECT: usize = 100;
+
+/// Why `name` cannot be a connection or template name, or an empty string.
+pub fn key_problem(name: &str) -> &'static str {
+    if name.is_empty() {
+        "Give it a name."
+    } else if name.chars().count() > 64 {
+        "At most 64 characters."
+    } else if name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        ""
+    } else {
+        "Letters, digits, - and _ only."
+    }
+}
+
+/// Why `secret` cannot be a connection's secret reference, or an empty string.
+pub fn secret_problem(secret: &str) -> String {
+    if secret == "none" {
+        return String::new();
+    }
+    let Some(file) = secret.strip_prefix("file:") else {
+        return "Use none, or file: and the name of a file in the worker's secrets folder.".into();
+    };
+    match key_problem(file) {
+        "" => String::new(),
+        why => format!("The file name: {why}"),
+    }
+}
+
+/// The body of `PUT .../rules`, of a dry run's `draft`, or of a source in `POST .../sources`.
+pub fn choice_body(c: &RuleChoice) -> Value {
+    match &c.template {
+        Some(t) if c.overrides.is_empty() => json!({ "template": t }),
+        Some(t) => json!({ "template": t, "overrides": c.overrides }),
+        None => json!({ "rules": c.rules }),
+    }
+}
+
+// --- Dry runs ---
+
+/// Reads of a pending check before the page gives up.
+pub const CHECK_READS: u32 = 12;
+
+/// Milliseconds before the next read of a pending check: soon at first, since the worker gets
+/// it at once, then slower.
+pub fn check_delay_ms(attempt: u32) -> u32 {
+    (1000u32 << attempt.min(3)).min(8000)
+}
+
+/// A link to an upstream issue the check listed (`owner/name#12`), on the vendor's public host;
+/// None when it cannot say.
+pub fn issue_link(source: &str, issue: &str) -> Option<String> {
+    let v = source.split(':').next()?;
+    let (repo, n) = issue.rsplit_once('#')?;
+    if repo.is_empty() || n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let path = |r: &str| {
+        r.split('/')
+            .map(crate::logic::signin::encode_component)
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    match v {
+        "github" => Some(format!("https://github.com/{}/issues/{n}", path(repo))),
+        "gitlab" => Some(format!("https://gitlab.com/{}/-/issues/{n}", path(repo))),
+        "jira" => {
+            let (site, project) = repo.split_once('/')?;
+            let ok = !site.is_empty()
+                && site
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+            (ok && !project.is_empty()).then(|| {
+                format!(
+                    "https://{site}/browse/{}-{n}",
+                    crate::logic::signin::encode_component(project)
+                )
+            })
+        }
+        "ado" => Some(format!(
+            "https://dev.azure.com/{}/_workitems/edit/{n}",
+            path(repo)
+        )),
+        _ => None,
+    }
+}
+
+/// What a dry run's count rests on: a listing that failed says the count is not known, never
+/// zero; a listing that worked and matched nothing says so.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Verdict {
+    Failed(String),
+    Empty,
+    Found,
+}
+
+pub fn preview_verdict(r: &CheckReport) -> Verdict {
+    if let Some(f) = r
+        .findings
+        .iter()
+        .find(|f| f.level == Level::Error && f.message.contains("listing"))
+    {
+        return Verdict::Failed(format!(
+            "The listing failed, so how many issues match is not known, not zero: {}",
+            f.message
+        ));
+    }
+    let total: u32 = r
+        .rules
+        .iter()
+        .map(|p| p.would_import_total + p.over_cap_total + p.already_imported)
+        .sum();
+    if total == 0 {
+        Verdict::Empty
+    } else {
+        Verdict::Found
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// One line for a dry run: `12 would come in, 3 held by a cap, 4 already in`.
+pub fn report_summary(r: &CheckReport) -> String {
+    let sum = |f: fn(&RulePreview) -> u32| r.rules.iter().map(f).sum::<u32>();
+    let mut parts = vec![format!("{} would come in", sum(|p| p.would_import_total))];
+    let capped = sum(|p| p.over_cap_total);
+    if capped > 0 {
+        parts.push(format!("{capped} held by a cap"));
+    }
+    let already = sum(|p| p.already_imported);
+    if already > 0 {
+        parts.push(format!("{already} already in"));
+    }
+    if r.unmatched > 0 {
+        parts.push(format!("{} no rule takes", r.unmatched));
+    }
+    let count = |l: Level| r.findings.iter().filter(|f| f.level == l).count();
+    if count(Level::Error) > 0 {
+        parts.push(plural(count(Level::Error), "error", "errors"));
+    }
+    if count(Level::Warn) > 0 {
+        parts.push(plural(count(Level::Warn), "warning", "warnings"));
+    }
+    parts.join(", ")
+}
+
+// --- Bulk ---
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bulk {
+    Pause,
+    Resume,
+    Remove,
+}
+
+impl Bulk {
+    pub fn key(self) -> &'static str {
+        match self {
+            Bulk::Pause => "pause",
+            Bulk::Resume => "resume",
+            Bulk::Remove => "remove",
+        }
+    }
+
+    pub fn verb(self) -> &'static str {
+        match self {
+            Bulk::Pause => "Pause",
+            Bulk::Resume => "Resume",
+            Bulk::Remove => "Remove",
+        }
+    }
+
+    pub fn done(self) -> &'static str {
+        match self {
+            Bulk::Pause => "Paused",
+            Bulk::Resume => "Resumed",
+            Bulk::Remove => "Removed",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Confirm {
+    pub title: String,
+    pub lines: Vec<String>,
+    pub note: String,
+    pub action: String,
+}
+
+/// The confirm for a bulk action, naming each source and the open items it holds.
+pub fn bulk_confirm(verb: Bulk, rows: &[(String, u32)]) -> Confirm {
+    let what = plural(rows.len(), "source", "sources");
+    let open: u32 = rows.iter().map(|r| r.1).sum();
+    let lines = rows
+        .iter()
+        .map(|(s, n)| format!("{s}: {}", plural(*n as usize, "open item", "open items")))
+        .collect();
+    let held = plural(open as usize, "open item", "open items");
+    let note = match verb {
+        Bulk::Pause => format!(
+            "Workers stop reading them before the next repository. The {held} stay as they are."
+        ),
+        Bulk::Resume => {
+            "Workers read them again from the next config poll, with their saved rules.".into()
+        }
+        Bulk::Remove => format!(
+            "No worker reads them again, and the tracker refuses imports from them. The {held} stay in the tracker; close them there if they should go. Adding one again starts paused."
+        ),
+    };
+    Confirm {
+        title: format!("{} {what}?", verb.verb()),
+        lines,
+        note,
+        action: format!("{} {what}", verb.verb()),
+    }
+}
+
+/// What a finished bulk run says: how many went, and the refusal that stopped it.
+pub fn bulk_result(verb: Bulk, done: usize, why: Option<&str>) -> String {
+    match why {
+        Some(w) => format!("{done} done; then the tracker refused: {w}"),
+        None => format!("{} {}.", verb.done(), plural(done, "source", "sources")),
+    }
+}
+
+/// How the rules of a source read in the list and the detail.
+pub fn rules_text(row: &SourceRow) -> String {
+    match &row.template {
+        Some(t) => format!("Template {t}"),
+        None => plural(row.rules, "rule", "rules"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Stalled;
+
+    fn row(source: &str, paused: bool) -> SourceRow {
+        parse_sources(&json!({ "sources": [{ "source": source, "connection": "gh", "paused": paused, "rules": 2 }] }))
+            .rows
+            .remove(0)
+    }
+
+    #[test]
+    fn rows_read_their_vendor_from_the_id_and_leave_out_what_they_cannot_read() {
+        let p = parse_sources(&json!({
+            "sources": [
+                { "source": "github:GetFelix/KBL", "connection": "gh", "level": "write", "template": "std" },
+                { "source": "nope:x" },
+                { "connection": "gh" }
+            ],
+            "next": "github:GetFelix/KBL"
+        }));
+        assert_eq!(p.rows.len(), 1);
+        assert_eq!(p.rows[0].vendor, Vendor::Github);
+        assert!(p.rows[0].write);
+        assert_eq!(rules_text(&p.rows[0]), "Template std");
+        assert_eq!(p.next.as_deref(), Some("github:GetFelix/KBL"));
+        let c = parse_connections(
+            &json!({ "connections": [{ "name": "gh", "vendor": "github", "sources": 3, "active_sources": 2 }, { "name": "x", "vendor": "svn" }] }),
+        );
+        assert_eq!(c.rows.len(), 1);
+        assert_eq!(c.rows[0].secret, "none");
+        let d = parse_detail(&json!({ "source": "jira:acme.atlassian.net/OPS", "rules": { "template": "t", "overrides": { "cap": 5 } }, "effective": [{ "name": "a" }] })).unwrap();
+        assert_eq!(d.row.vendor, Vendor::Jira);
+        assert_eq!(
+            choice_body(&d.choice),
+            json!({ "template": "t", "overrides": { "cap": 5 } })
+        );
+        assert_eq!(d.effective.map(|e| e.len()), Some(1));
+        let d = parse_detail(
+            &json!({ "source": "github:a/b", "rules": { "rules": [{ "name": "x" }] } }),
+        )
+        .unwrap();
+        assert!(d.effective.is_none());
+        assert_eq!(d.row.rules, 1);
+    }
+
+    #[test]
+    fn status_counts_the_places_of_the_source_and_marks_a_stalled_repository() {
+        let places = vec![
+            Place {
+                vendor: "github".into(),
+                place: "getfelix/kbl".into(),
+                open: 4,
+                arrived: 1,
+                last_ms: 9.0,
+            },
+            Place {
+                vendor: "github".into(),
+                place: "GetFelix/KBL".into(),
+                open: 1,
+                arrived: 0,
+                last_ms: 3.0,
+            },
+            Place {
+                vendor: "github".into(),
+                place: "other/x".into(),
+                open: 7,
+                arrived: 7,
+                last_ms: 99.0,
+            },
+        ];
+        let r = row("github:GetFelix/KBL", false);
+        let s = status_of(&r, &places, &[]);
+        assert_eq!(
+            (s.state, s.open, s.arrived, s.last_ms),
+            (State::Running, 5, 1, 9.0)
+        );
+        let stalled = [Stalled {
+            source: "github".into(),
+            repo: "getfelix/kbl".into(),
+            status: 403,
+        }];
+        let s = status_of(&r, &places, &stalled);
+        assert_eq!((s.state, s.failing), (State::Failing, Some(403)));
+        assert_eq!(
+            status_of(&row("github:GetFelix/KBL", true), &places, &stalled).state,
+            State::Paused
+        );
+        // A Jira project's roots are filed under the project alone.
+        let j = row("jira:acme.atlassian.net/OPS", false);
+        let p = [Place {
+            vendor: "jira".into(),
+            place: "OPS".into(),
+            open: 2,
+            arrived: 0,
+            last_ms: 1.0,
+        }];
+        assert_eq!(status_of(&j, &p, &[]).open, 2);
+        let rows = vec![r.clone(), row("github:other/x", true)];
+        let st = |x: &SourceRow| status_of(x, &places, &[]);
+        assert_eq!(filter_sources(&rows, "KBL", None, st).len(), 1);
+        assert_eq!(
+            filter_sources(&rows, "", Some(State::Paused), st)[0].source,
+            "github:other/x"
+        );
+        assert_eq!(filter_sources(&rows, "gh", None, st).len(), 2);
+    }
+
+    #[test]
+    fn a_dry_run_reads_its_counts_and_never_calls_a_failed_listing_zero() {
+        let c = parse_check(&json!({
+            "id": "c1", "state": "done", "draft": true, "asked_ms": 5,
+            "report": {
+                "ok": false, "unmatched": 2,
+                "findings": [{ "level": "warn", "scope": "issues", "message": "no cap" }],
+                "rules": [{ "rule": "issues", "repo": "a/b", "mode": "propose", "would_import": [{ "issue": "a/b#3", "title": "t", "tier": 1 }], "would_import_total": 12, "over_cap_total": 3, "already_imported": 4 }]
+            }
+        }))
+        .unwrap();
+        assert!(c.done && c.draft);
+        let r = c.report.unwrap();
+        assert_eq!(
+            report_summary(&r),
+            "12 would come in, 3 held by a cap, 4 already in, 2 no rule takes, 1 warning"
+        );
+        assert_eq!(preview_verdict(&r), Verdict::Found);
+        let failed = parse_report(&json!({ "findings": [{ "level": "error", "scope": "a/b", "message": "the listing got HTTP 401" }] })).unwrap();
+        assert!(matches!(preview_verdict(&failed), Verdict::Failed(t) if t.contains("not zero")));
+        assert_eq!(
+            preview_verdict(&parse_report(&json!({ "ok": true })).unwrap()),
+            Verdict::Empty
+        );
+        assert!(parse_check(&json!({ "state": "done" })).is_none());
+        assert_eq!(check_delay_ms(0), 1000);
+        assert_eq!(check_delay_ms(2), 4000);
+        assert_eq!(check_delay_ms(9), 8000);
+    }
+
+    #[test]
+    fn issue_links_go_to_each_vendors_public_host() {
+        assert_eq!(
+            issue_link("github:a/b", "a/b#12").as_deref(),
+            Some("https://github.com/a/b/issues/12")
+        );
+        assert_eq!(
+            issue_link("gitlab:g/s/p", "g/s/p#3").as_deref(),
+            Some("https://gitlab.com/g/s/p/-/issues/3")
+        );
+        assert_eq!(
+            issue_link("jira:acme.atlassian.net/OPS", "acme.atlassian.net/OPS#7").as_deref(),
+            Some("https://acme.atlassian.net/browse/OPS-7")
+        );
+        assert_eq!(
+            issue_link("ado:org/Proj", "org/Proj#9").as_deref(),
+            Some("https://dev.azure.com/org/Proj/_workitems/edit/9")
+        );
+        assert_eq!(issue_link("jira:x", "bad site!/P#1"), None);
+        assert_eq!(issue_link("github:a/b", "a/b#x"), None);
+        assert_eq!(issue_link("github:a/b", "#1"), None);
+    }
+
+    #[test]
+    fn names_secrets_refusals_and_confirms_read_as_the_typescript_page() {
+        assert_eq!(key_problem(""), "Give it a name.");
+        assert_eq!(key_problem("gh-main_2"), "");
+        assert_eq!(key_problem("a b"), "Letters, digits, - and _ only.");
+        assert_eq!(secret_problem("none"), "");
+        assert_eq!(secret_problem("file:gh-token"), "");
+        assert!(secret_problem("ghp_abc").starts_with("Use none"));
+        assert!(secret_problem("file:a/b").starts_with("The file name"));
+        let r = |why: &str| Outcome::Refused {
+            why: why.into(),
+            reason: "no".into(),
+            signed_out: false,
+        };
+        assert_eq!(
+            refusal_message(&r("org_admin_required")),
+            "Only an org admin can do this."
+        );
+        assert_eq!(refusal_message(&r("other")), "no (other)");
+        assert_eq!(
+            pick_team(None, &["a".into(), "b".into()]).as_deref(),
+            Some("a")
+        );
+        assert_eq!(pick_team(Some("b"), &[]).as_deref(), Some("b"));
+        assert!(access_message(&Access::NoTeam("ana".into())).contains("ana"));
+        let c = bulk_confirm(
+            Bulk::Remove,
+            &[("github:a/b".into(), 3), ("github:c/d".into(), 1)],
+        );
+        assert_eq!(c.title, "Remove 2 sources?");
+        assert_eq!(c.lines[0], "github:a/b: 3 open items");
+        assert!(c.note.contains("The 4 open items stay in the tracker"));
+        assert_eq!(
+            bulk_confirm(Bulk::Pause, &[("x".into(), 1)]).action,
+            "Pause 1 source"
+        );
+        assert_eq!(bulk_result(Bulk::Resume, 2, None), "Resumed 2 sources.");
+        assert_eq!(
+            bulk_result(Bulk::Pause, 100, Some("Only an org admin can do this.")),
+            "100 done; then the tracker refused: Only an org admin can do this."
+        );
+    }
+}

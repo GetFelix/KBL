@@ -466,6 +466,7 @@ mod tests {
             title: Some(format!("title {id}")),
             closed,
             spec,
+            ..Default::default()
         };
         let spec = |published: f64, copied: bool, fetched: Option<f64>| {
             Some(FeatureSpec {
@@ -473,6 +474,7 @@ mod tests {
                 published_ms: Some(published),
                 copied: Some(copied),
                 fetched_ms: fetched,
+                ..Default::default()
             })
         };
         let fresh = feature(

@@ -67,7 +67,7 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
 - **The donut** groups Proposed and Blocked as Other, as the specimen does; its counts are the flow strip's, so
   children nested under a root in the same stage are counted once.
 - **Nav** shows only views that exist: Home, All work, Needs you, Blocked, Features. Metrics, Workers, Sources
-  and Spend join it when their parts land, rather than as links to nothing.
+  and Spend join it when their parts land (Sources under Settings in 8a), rather than as links to nothing.
 - **No style attributes.** Sizes go in SVG attributes and colours in classes, so the page's `style-src` can stay
   `'self'`. Fonts load from `assets/fonts/fonts.css` beside the files.
 - **Links keep working.** A TypeScript page's link opens the same view here (`?view=inbox` is Needs you; a list
@@ -218,9 +218,114 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   the form in the card. A change to a price in effect shows old to new and needs the confirm box ticked, and the
   request carries the price it replaces, so the tracker refuses it if someone changed the price meanwhile; the
   form also checks again at Save against the newest fold, as the TypeScript page does.
+- **Workers (7c)**, the TypeScript page's Workers dialog, is a page: live, holding and ended counts on three
+  cards, the pools under Start agents, then one card per supervisor with a table of its workers (state, the
+  heartbeat for a live one, what it was launched with, what it holds and since when) and a Stop for each live
+  worker. Stop all, for a group or for every group, asks twice, as the dialog did. On a phone each worker's row
+  stacks, with its Stop at the right. The pools are read on open, on sign-in or sign-out, and every 3 seconds
+  while the page is open, so a request reads Requested, then Acknowledged, then its counts. Signed out, Start
+  agents offers sign-in, which also lets a person stop a worker. The app has no project picker yet (part 8), so
+  the page lists every supervisor and a request names no project, which the TypeScript page also does with no
+  project chosen; the tracker then holds the request to the supervisor's own binding.
+- **Sources (8a)**, the TypeScript page's "Settings: Sources" dialog, is a page in a new Settings section of the
+  nav. Its three tabs (Sources, Connections, Templates) are chips, as the Metrics window is. The Sources tab has
+  four cards (sources and how many are paused, arrivals in the last day, open items, failing repositories), then
+  the table with search, a status filter and Pause, Resume and Remove for the marked rows. A bulk action asks a
+  second time in a panel above the table that names each source with its open items, as the dialog's confirm
+  did. A source's name opens its detail beside the table on a wide window and under it on a narrow one: its
+  fields, Dry run, Pause or Resume, Remove, the dry run's report and the rules as its worker reads them. On a
+  phone each row stacks, with its counts on one line. Connections lists each connection with a Remove that
+  stays off while it has sources, and a form for a new one checked with the same name and secret rules the
+  tracker uses. Templates lists each template with its rules. Status comes from the work log as the dialog's
+  did: open items and arrivals per repository, and Failing for a repository the fold records as stalled.
+- **The rules editor (8b)** is the dialog's: rules from a template with overrides, or rules of the source's own,
+  shown as a form one rule at a time or as JSON, with core's check under it after each edit (`check_source_rules`
+  for a source, `check_template_rules` for a template, the same kbl-wasm calls the dialog makes). Edit rules
+  swaps the source's detail for the editor in the same column; Dry run tries the rules as they stand without
+  saving them, and Save rules is off until core passes them. The form keeps a field as typed until the person
+  moves to another rule, so `bug, ` reads back as typed while the rule holds `["bug"]`.
+- **Add sources (8b)** is a panel above the table, like the bulk confirm, not a modal. Its Rules choice for a
+  source's own rules saves one rule that proposes (every import waits for a person), so what it adds matches its
+  label; the dialog saved a rule with an empty mode, which its own form would not accept. Newly typed sources start
+  ticked; one already added says its rules are replaced. With "Resume after a dry run passes", each is resumed
+  only once a worker's read-only listing of it passes. With no connection yet, Add sources opens Connections.
+- **Templates (8b)** open beside the list: New template asks for a name first (the same key rule as a
+  connection's); an existing template's name stays as it is.
+- **The page's requests run in the page's own scope**, not the part that started them, so a bulk action or an
+  add goes on after its panel closes.
+- **Signed out, or with no team**, the page says why in one card and offers sign-in, as the dialog did.
+- **A pool request's id** takes its random part from the browser's `Math.random` on the web and from a hasher the
+  standard library seeds per process on desktop and phone, so no new dependency comes in for it.
 - **The built-in log** now has an Opus price imported long ago, a Sonnet price set for next week and Haiku usage
   with no price, so both pages show every state. `edit=MODEL:UNIT&to=DOLLARS` opens a price form, for screenshots.
-- **The built-in log's tracker** answers the trust read with a small sample, so the page can be seen whole.
+- **The built-in log's tracker** answers the trust read with a small sample, and the pools read with a running
+  pool and a supervisor gone offline, so both pages can be seen whole. It also answers the Sources page with
+  two connections, five sources (one paused), a template and a passing dry run; `tab=connections|templates`,
+  `source=ID`, `edit=1`, `dry=1`, `confirm=pause|resume|remove`, `add=1` with `typed=` and
+  `template=NAME|new` open those states, for screenshots. Four imported KBL issues and a person's triage answer
+  on one of them show the waiting list and the advice editor; `project=KEY` scopes the page, `triage=1` opens
+  Queue triage (`triage=result` shows a sample result, since the built-in log sends nothing) and `advise=ID`
+  opens the advice editor on that item.
+- **The project scope (8c)** is the shell's picker, the first thing under the brand: All projects, then each
+  project with its open count, Unassigned last and only when it has open work. `?project=KEY` carries it, so a
+  link or a reload keeps it, and each switch is a history entry. Decision: a switch clears the marks and closes
+  the open item, because both were chosen from the other project's list. Under a project the title reads
+  `GetFelix/KBL / Home`, and a key the log has no work for says so above the page with Show all projects.
+  Waits on a person are tracked over every project, so a switch does not reset them.
+- **Queue triage for existing issues (8c)** is the backfill dialog: on Home, the Admission row offers it when it
+  fails, a project is chosen, and the page is signed in. It reads the waiting issues first and lists them,
+  then queues triage for them and lists what was queued, skipped and why, and what failed. The request runs in
+  the dialog's scope, as the TypeScript dialog's did, since it names the issues the preview showed.
+- **Adjusting triage's advice (8c)** is on Needs you, key 3 on a proposal: what the item waits on and what it
+  splits into, saved with the answer it was read against, so a newer triage answer refuses it. Decision: the
+  dependency check reads every project's items, because a dependency can live in another project.
+- **Features (9a)** is a list and a page, both under `?view=features`; `&feature=ID` opens one, so a link or a
+  reload keeps it and Back returns to the list. The list sorts red first, then by title, each row with its light,
+  why, owner and counts. The page puts the light and its reason at the top, then two columns: Conditions,
+  Decisions, Proposals and Thread on the left, Work and Spec on the right, one column at 960px and under. Each
+  condition names the record that holds the light (an open proposal, an open question, a ruling not in the spec,
+  undone work) and jumps to it. Decision: a feature belongs to the project of its target's source and repo, the
+  same key as its items, and one with no target is Unassigned; so the project picker now scopes the Features
+  count and list too. The page reads what the viewer may do from the tracker once per feature and viewer, and
+  each control says why it is off (signed out, still checking, or the tracker's reason). This part wires the
+  writes that are a text box and a button: propose, comment or ask a question, reply, resolve, and retry a failed
+  write-back. Decision: the controls that open a dialog are left out of 9a rather than shown disabled, and come
+  with 9b and 9c. A 403 that
+  carries the tracker's reason keeps the person signed in and shows the reason; any other 401 or 403 signs them
+  out, as elsewhere. Home gains Feature lights above Looks stuck: the viewer's red features with each reason,
+  and a count of their others. System's spec-freshness flag now links to the feature. The fixture carries three
+  features (one red with an open proposal, an open question, a ruling not yet in the spec, one posted and one
+  failed write-back; one gray; one closed); `feature=ID` opens one.
+- **Feature dialogs (9b)** are the commit panel, publishing a spec commit, and the reason box. The panel commits
+  a decision, supersedes one, accepts a proposal (its title fixed, its text editable, sent only when changed), or
+  writes the decision for an accepted proposal whose number is reserved, which the Commit button names when one
+  is. It sends the log version the page showed when it opened; when the tracker answers `rulings_moved`, the
+  panel keeps what was typed, lists the current decisions above it, and sends against the new version on the
+  next press. Decision: opening the panel reads the tracker's page again, keeping the last answer up meanwhile,
+  so its built-on-an-older-set list is the tracker's list as it is now and the buttons do not flicker to
+  "checking". Publish takes a commit id or a link, ticks the decisions no published commit covers, or the ones
+  the spec's `kbl:` markers name when ingest read that very commit, and shows what publishing would do by the
+  fold's own publish run (`Folder.publish_preview`): the split it opens, at what depth, and the budget before
+  and after, or why it would be refused. Decision: the preview runs on each change rather than after a pause,
+  because the fold answers in well under a frame. Reject, close and reopen take a reason of up to 1 KiB.
+  Every dialog holds its button while the write is out, shows the tracker's refusal in place, and on success
+  closes, says what it did in the page's status line and puts the focus back on the button that opened it.
+  Publish is off until a spec file is linked, and says so. The built-in log opens one with
+  `fdialog=commit|finish|publish|close|reopen|supersede:N|accept:N|reject:N`, and `fcommit=SHA` fills the
+  publish box.
+- **Feature forms (9c)** are New feature on the list, and Link spec, Change owner and Raise budget on a page.
+  Each checks its fields against the tracker's limits before sending, puts the problem next to the field it is
+  about (or the field the tracker's refusal names), and keeps what was typed. New feature shows for a person the
+  tracker says may create one (`create` on `features/mine`), read when the list opens and again once a minute
+  old; an error is asked again after a backoff that doubles to a minute. Anyone else sees who can create one.
+  Its source list is the team's connected vendors with their repos suggested, or GitHub, the tracker's default,
+  when none is connected or they cannot be read. Decision: the dialog opens at once and fills in the sources when
+  the tracker answers, because the press should answer at once and the title comes first anyway. Each opening
+  carries one `request_key`, so a create whose answer was lost is the same request when sent again; a create
+  opens the new feature's page, which says it was created and takes the focus. Linking a spec is the deciders',
+  raising the budget the owner's or an admin's, changing the owner an admin's; a closed feature takes none, and
+  each button says why when it is off. The built-in log opens one with `fdialog=new|link|owner|budget`, and
+  `create=0` shows the list to someone below triager.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts
@@ -234,7 +339,8 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
    here and the story focus (6b).
 7. Metrics (7a), Spend and Prices (7b), Workers and pools (7c), as pages in a Team section.
 8. Sources, backfill and the triage queue.
-9. Features: list, page, dialogs, graph; on Home, the feature lights.
+9. Features: list, page and Home's feature lights (9a), the decision and publish dialogs (9b), the feature
+   forms (9c), the graph (9d).
 10. Docs and the spec editor.
 11. The model and API forms, the code view.
 12. Desktop and phone packages, CI jobs, browser checks (axe, screenshots), light theme, CSP, and retiring the

@@ -150,9 +150,14 @@ impl<'a> Shown<'a> {
 /// The items the view covers, before filters and search.
 pub fn in_scope(s: &Shown) -> Vec<ItemRow> {
     match s.view {
-        View::All | View::Home | View::Features | View::Metrics | View::Spend | View::Prices => {
-            s.items.to_vec()
-        }
+        View::All
+        | View::Home
+        | View::Features
+        | View::Metrics
+        | View::Spend
+        | View::Prices
+        | View::Workers
+        | View::Sources => s.items.to_vec(),
         View::Inbox => inbox_for(s.items, s.viewer, s.kind)
             .into_iter()
             .cloned()
@@ -211,7 +216,13 @@ fn placed(s: &Shown) -> (Vec<ItemRow>, String, bool) {
 pub fn visible(s: &Shown) -> Vec<Group> {
     if matches!(
         s.view,
-        View::Home | View::Features | View::Metrics | View::Spend | View::Prices
+        View::Home
+            | View::Features
+            | View::Metrics
+            | View::Spend
+            | View::Prices
+            | View::Workers
+            | View::Sources
     ) {
         return Vec::new();
     }
@@ -265,7 +276,13 @@ pub fn visible(s: &Shown) -> Vec<Group> {
 pub fn swimlanes(s: &Shown) -> Option<Vec<Lane>> {
     if matches!(
         s.view,
-        View::Home | View::Features | View::Metrics | View::Spend | View::Prices
+        View::Home
+            | View::Features
+            | View::Metrics
+            | View::Spend
+            | View::Prices
+            | View::Workers
+            | View::Sources
     ) {
         return None;
     }

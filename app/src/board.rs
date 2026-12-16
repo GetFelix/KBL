@@ -53,8 +53,10 @@ pub struct Snapshot {
     pub wait_on_person: Option<WaitOnPerson>,
     pub review_load: ReviewLoad,
     pub sources: Sources,
+    /// Open and newly arrived roots by upstream place, for the Sources page's status.
+    pub places: Vec<crate::logic::sources::Place>,
     pub feature_count: u32,
-    /// The features' spec rows, for System's spec freshness.
+    /// The features' rows: the Features list, Home's lights and System's spec freshness.
     pub features: Vec<FeatureSpecRow>,
     /// Open items per stage at the end of each of the last `FLOW_DAYS` days, or None when the
     /// fold cannot say.
@@ -175,6 +177,30 @@ impl Board {
         parse(&self.folder.activity_json(item))
     }
 
+    /// Feature `id` as the log holds it, or None for an id that is no feature.
+    pub fn feature_page(&self, id: &str) -> Option<crate::logic::features::FeaturePage> {
+        serde_json::from_str(&self.folder.feature_json(id))
+            .ok()
+            .flatten()
+    }
+
+    /// What publishing `commit` would do on this fold, or None for an answer it cannot read.
+    pub fn publish_preview(
+        &self,
+        feature: &str,
+        by: &str,
+        commit: &str,
+        covers: &[u32],
+        resplit: bool,
+    ) -> Option<crate::logic::features::PublishPreview> {
+        let covers = serde_json::to_string(covers).ok()?;
+        crate::logic::features::parse_preview(
+            &self
+                .folder
+                .publish_preview(feature, by, commit, &covers, resplit),
+        )
+    }
+
     pub fn snapshot(&self, now_ms: f64) -> Snapshot {
         let format = self.folder.format();
         let mut items: Vec<ItemRow> = parse(&self.folder.items_json());
@@ -201,6 +227,7 @@ impl Board {
             wait_on_person: metrics.map(|m| m.supervision.wait_on_person),
             review_load: serde_json::from_str(&self.folder.review_load_json()).unwrap_or_default(),
             sources: serde_json::from_str(&self.folder.sources_json(now_ms)).unwrap_or_default(),
+            places: parse(&self.folder.places_json(now_ms)),
             feature_count: self.folder.feature_count(),
             features: if self.folder.feature_count() > 0 {
                 parse(&self.folder.features_json())
