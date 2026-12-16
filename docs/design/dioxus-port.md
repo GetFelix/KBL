@@ -289,13 +289,30 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   count and list too. The page reads what the viewer may do from the tracker once per feature and viewer, and
   each control says why it is off (signed out, still checking, or the tracker's reason). This part wires the
   writes that are a text box and a button: propose, comment or ask a question, reply, resolve, and retry a failed
-  write-back. Decision: the controls that open a dialog (commit, supersede, accept, reject, publish, close or
-  reopen, owner, budget, link spec) are left out of 9a rather than shown disabled, and come with 9b. A 403 that
+  write-back. Decision: the controls that open a dialog are left out of 9a rather than shown disabled, and come
+  with 9b and 9c. A 403 that
   carries the tracker's reason keeps the person signed in and shows the reason; any other 401 or 403 signs them
   out, as elsewhere. Home gains Feature lights above Looks stuck: the viewer's red features with each reason,
   and a count of their others. System's spec-freshness flag now links to the feature. The fixture carries three
   features (one red with an open proposal, an open question, a ruling not yet in the spec, one posted and one
   failed write-back; one gray; one closed); `feature=ID` opens one.
+- **Feature dialogs (9b)** are the commit panel, publishing a spec commit, and the reason box. The panel commits
+  a decision, supersedes one, accepts a proposal (its title fixed, its text editable, sent only when changed), or
+  writes the decision for an accepted proposal whose number is reserved, which the Commit button names when one
+  is. It sends the log version the page showed when it opened; when the tracker answers `rulings_moved`, the
+  panel keeps what was typed, lists the current decisions above it, and sends against the new version on the
+  next press. Decision: opening the panel reads the tracker's page again, keeping the last answer up meanwhile,
+  so its built-on-an-older-set list is the tracker's list as it is now and the buttons do not flicker to
+  "checking". Publish takes a commit id or a link, ticks the decisions no published commit covers, or the ones
+  the spec's `kbl:` markers name when ingest read that very commit, and shows what publishing would do by the
+  fold's own publish run (`Folder.publish_preview`): the split it opens, at what depth, and the budget before
+  and after, or why it would be refused. Decision: the preview runs on each change rather than after a pause,
+  because the fold answers in well under a frame. Reject, close and reopen take a reason of up to 1 KiB.
+  Every dialog holds its button while the write is out, shows the tracker's refusal in place, and on success
+  closes, says what it did in the page's status line and puts the focus back on the button that opened it.
+  Publish is off until a spec file is linked, and says so. The built-in log opens one with
+  `fdialog=commit|finish|publish|close|reopen|supersede:N|accept:N|reject:N`, and `fcommit=SHA` fills the
+  publish box.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts
@@ -309,7 +326,8 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
    here and the story focus (6b).
 7. Metrics (7a), Spend and Prices (7b), Workers and pools (7c), as pages in a Team section.
 8. Sources, backfill and the triage queue.
-9. Features: list, page, dialogs, graph; on Home, the feature lights.
+9. Features: list, page and Home's feature lights (9a), the decision and publish dialogs (9b), the feature
+   forms (9c), the graph (9d).
 10. Docs and the spec editor.
 11. The model and API forms, the code view.
 12. Desktop and phone packages, CI jobs, browser checks (axe, screenshots), light theme, CSP, and retiring the

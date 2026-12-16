@@ -298,6 +298,16 @@ pub struct FeaturePage {
     pub items: Vec<FeatureItem>,
     /// The open analysis item under the feature, if any.
     pub analysis: Option<String>,
+    /// The spec commit ingest last read and the decisions its markers name.
+    pub spec_read: Option<SpecRead>,
+}
+
+/// What ingest read of the spec file: the commit, and the decisions its `kbl:` markers name.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SpecRead {
+    pub commit: String,
+    pub covers: Vec<u32>,
 }
 
 impl FeaturePage {
@@ -1365,6 +1375,403 @@ pub fn feature_lights(
     (red, calm)
 }
 
+// The dialogs (9b) ---------------------------------------------------------------------------
+
+/// What the commit panel is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelMode {
+    Commit,
+    Supersede,
+    Accept,
+    /// Writing the decision for an accepted proposal whose number is reserved.
+    Finish,
+}
+
+pub fn commit_request(
+    feature: &str,
+    title: &str,
+    text: &str,
+    version: u64,
+    affects: &[String],
+    from_proposal: Option<u32>,
+) -> Request {
+    let mut body = json!({ "feature": feature, "title": title.trim(), "text": text.trim(), "expected_version": version });
+    if !affects.is_empty() {
+        body["affects"] = json!(affects);
+    }
+    if let Some(p) = from_proposal {
+        body["from_proposal"] = json!(p);
+    }
+    req("/rulings/commit", body)
+}
+
+pub fn supersede_request(
+    feature: &str,
+    supersedes: u32,
+    title: &str,
+    text: &str,
+    version: u64,
+    affects: &[String],
+) -> Request {
+    let mut body = json!({ "feature": feature, "supersedes": supersedes, "title": title.trim(), "text": text.trim(), "expected_version": version });
+    if !affects.is_empty() {
+        body["affects"] = json!(affects);
+    }
+    req("/rulings/supersede", body)
+}
+
+/// Accepting a proposal. `text` is sent only when the person changed the proposal's wording.
+pub fn accept_request(
+    feature: &str,
+    proposal: u32,
+    version: u64,
+    text: Option<&str>,
+    affects: &[String],
+) -> Request {
+    let mut body = json!({ "feature": feature, "proposal": proposal, "expected_version": version });
+    if let Some(t) = text {
+        body["text"] = json!(t.trim());
+    }
+    if !affects.is_empty() {
+        body["affects"] = json!(affects);
+    }
+    req("/proposals/accept", body)
+}
+
+pub fn reject_request(feature: &str, proposal: u32, reason: &str) -> Request {
+    req(
+        "/proposals/reject",
+        json!({ "feature": feature, "proposal": proposal, "reason": reason.trim() }),
+    )
+}
+
+pub fn close_request(feature: &str, reopen: bool, reason: &str) -> Request {
+    req(
+        if reopen { "/reopen" } else { "/close" },
+        json!({ "feature": feature, "reason": reason.trim() }),
+    )
+}
+
+pub const PUBLISH_PROBLEM: &str = "Enter a 40-character commit id, or a link to a commit.";
+
+/// The publish request, or what is wrong with the commit typed.
+pub fn publish_request(
+    feature: &str,
+    input: &str,
+    covers: &[u32],
+    resplit: bool,
+) -> Result<Request, String> {
+    let commit = commit_from(input).ok_or_else(|| PUBLISH_PROBLEM.to_string())?;
+    let mut covers = covers.to_vec();
+    covers.sort_unstable();
+    let mut body = json!({ "feature": feature, "commit": commit, "covers": covers });
+    if resplit {
+        body["resplit"] = json!(true);
+    }
+    Ok(req("/spec/publish", body))
+}
+
+/// Publishing needs a linked spec: when the button would be on but nothing is linked, it says
+/// to link one.
+pub fn publish_control(c: &Control, page: &FeaturePage) -> Control {
+    if c.enabled && page.spec.is_none() {
+        Control::no("Link the spec file first. Publish needs one.")
+    } else {
+        c.clone()
+    }
+}
+
+/// The decisions `rulings_moved` carries back: the version, every decision and the current ones.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Moved {
+    pub version: u64,
+    pub rulings: Vec<Ruling>,
+    pub current: Vec<u32>,
+}
+
+pub fn moved_rulings(body: &Value) -> Option<Moved> {
+    if body.get("why").and_then(Value::as_str) != Some("rulings_moved") {
+        return None;
+    }
+    let version = body.get("version")?.as_u64()?;
+    let rulings: Vec<Ruling> = serde_json::from_value(body.get("rulings")?.clone()).ok()?;
+    let current: Vec<u32> = serde_json::from_value(body.get("current")?.clone()).ok()?;
+    Some(Moved {
+        version,
+        rulings,
+        current,
+    })
+}
+
+/// `D1, D3`.
+pub fn decision_list(ns: &[u32]) -> String {
+    ns.iter()
+        .map(|n| format!("D{n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The decisions to tick for a publish of `commit`: the ones the spec file's markers name at
+/// that commit, as ingest read them, or None when ingest has not read that commit. The person
+/// still confirms them.
+pub fn marker_covers(page: &FeaturePage, commit: Option<&str>) -> Option<Vec<u32>> {
+    let read = page.spec_read.as_ref()?;
+    if commit? != read.commit {
+        return None;
+    }
+    Some(
+        read.covers
+            .iter()
+            .copied()
+            .filter(|n| page.rulings.iter().any(|r| r.n == *n))
+            .collect(),
+    )
+}
+
+/// Where the publish dialog's ticks came from, in words, for the commit typed.
+pub fn ticks_from(page: &FeaturePage, commit: Option<&str>) -> String {
+    match (marker_covers(page, commit), commit) {
+        (Some(m), Some(c)) => format!(
+            "Ticked from the kbl markers in the spec at {}: {}. Check them before you publish; they are your statement.",
+            short_commit(c),
+            if m.is_empty() { "none".into() } else { decision_list(&m) }
+        ),
+        (None, Some(c)) if page.spec_read.is_some() => format!(
+            "Ingest has not read {}, so the ticks are the decisions no published commit covers yet.",
+            short_commit(c)
+        ),
+        (None, Some(_)) => "Ingest has not read the spec file yet, so the ticks are the decisions no published commit covers yet.".into(),
+        _ => String::new(),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct BudgetLeft {
+    pub items_left: u64,
+    pub max_depth: u64,
+    pub cost_left_micros: u64,
+}
+
+/// What publishing would do, by the tracker's publish run on the page's own fold
+/// (`Folder.publish_preview`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PublishPreview {
+    pub refused: Option<String>,
+    pub split_due: bool,
+    pub split: Option<String>,
+    pub title: Option<String>,
+    pub depth: Option<u32>,
+    pub split_refused: Option<String>,
+    pub analysis: Option<String>,
+    pub budget: Option<BudgetLeft>,
+    pub after: Option<BudgetLeft>,
+}
+
+pub fn parse_preview(json: &str) -> Option<PublishPreview> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    v.get("split_due")?.as_bool()?;
+    serde_json::from_value(v).ok()
+}
+
+fn dollars(micros: u64) -> String {
+    format!("${:.2}", micros as f64 / 1e6)
+}
+
+/// What the preview says, in sentences: the refusal, or the split, its depth and what it costs
+/// of the budget. The first line is the one that matters.
+pub fn preview_lines(p: &PublishPreview) -> Vec<String> {
+    if let Some(why) = &p.refused {
+        let o = Outcome::Refused {
+            why: why.clone(),
+            reason: why.clone(),
+            signed_out: false,
+        };
+        return vec![format!("Publish would be refused: {}", refusal_text(&o))];
+    }
+    if !p.split_due {
+        return vec!["Publishing opens no split: the work is split already. Tick \u{201c}Split the work again\u{201d} to open one.".into()];
+    }
+    if p.split_refused.is_some() {
+        let mut v = vec!["Publishing lands, but the split is refused as over_budget: the feature\u{2019}s budget cannot pay for it.".to_string()];
+        if let Some(b) = &p.budget {
+            v.push(format!(
+                "Left now: {} items, depth {}, {}. The owner or an admin can raise it.",
+                b.items_left,
+                b.max_depth,
+                dollars(b.cost_left_micros)
+            ));
+        }
+        return v;
+    }
+    let mut v = vec![format!(
+        "Publishing opens the split item {}{}, at depth {}.",
+        p.split.as_deref().unwrap_or(""),
+        p.title
+            .as_ref()
+            .map(|t| format!(", \u{201c}{}\u{201d}", plain(t)))
+            .unwrap_or_default(),
+        p.depth.unwrap_or(1)
+    )];
+    if let Some(a) = &p.analysis {
+        v.push(format!("It also opens the analysis item {a}: an agent maps the artifacts and proposes links for you to accept."));
+    }
+    if let (Some(b), Some(a)) = (&p.budget, &p.after) {
+        v.push(format!(
+            "Budget: {} items left before, {} after; {} of cost left.",
+            b.items_left,
+            a.items_left,
+            dollars(b.cost_left_micros)
+        ));
+    }
+    v.push("The id is the one it would get now. If another record lands first, the item gets the next one.".into());
+    v
+}
+
+/// What a landed publish says: the commit, and the split it opened or why not.
+pub fn published_said(body: &Value, commit: &str) -> String {
+    let split = match (
+        body.get("split").and_then(Value::as_str),
+        body.get("split_refused").and_then(Value::as_str),
+    ) {
+        (Some(s), _) => format!(" It opened {}.", plain(s)),
+        (None, Some("over_budget")) => " The split was refused as over_budget.".into(),
+        _ => String::new(),
+    };
+    format!("Published {}.{split}", short_commit(commit))
+}
+
+/// What reject, close and reopen ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReasonKind {
+    Reject,
+    Close,
+    Reopen,
+}
+
+pub struct ReasonCopy {
+    pub title: String,
+    pub label: &'static str,
+    pub send: &'static str,
+    pub danger: bool,
+    pub does: &'static str,
+    pub said: String,
+}
+
+pub fn reason_copy(kind: ReasonKind, feature: &str, proposal: Option<u32>) -> ReasonCopy {
+    let p = proposal.unwrap_or_default();
+    match kind {
+        ReasonKind::Reject => ReasonCopy {
+            title: format!("Reject P{p}"),
+            label: "Why is it rejected?",
+            send: "Reject",
+            danger: true,
+            does: "The proposal is closed and commits nothing. It cannot be accepted afterwards.",
+            said: format!("Rejected P{p}."),
+        },
+        ReasonKind::Close => ReasonCopy {
+            title: format!("Close {feature}"),
+            label: "Why is the feature closed?",
+            send: "Close feature",
+            danger: true,
+            does: "A closed feature takes no more decisions, proposals or thread entries until it is reopened.",
+            said: "Closed the feature.".into(),
+        },
+        ReasonKind::Reopen => ReasonCopy {
+            title: format!("Reopen {feature}"),
+            label: "Why is it reopened?",
+            send: "Reopen",
+            danger: false,
+            does: "What was refused while it was closed stays refused.",
+            said: "Reopened the feature.".into(),
+        },
+    }
+}
+
+/// The commit panel's heading and button for `mode`.
+pub fn panel_copy(
+    mode: PanelMode,
+    ruling: Option<&Ruling>,
+    proposal: Option<&Proposal>,
+) -> (String, &'static str) {
+    let rn = ruling.map(|r| r.n).unwrap_or_default();
+    let rt = ruling.map(|r| plain(&r.title)).unwrap_or_default();
+    let pn = proposal.map(|p| p.p).unwrap_or_default();
+    let pt = proposal.map(|p| plain(&p.title)).unwrap_or_default();
+    match mode {
+        PanelMode::Commit => ("Commit a decision".into(), "Commit"),
+        PanelMode::Supersede => (format!("Supersede D{rn}: {rt}"), "Supersede"),
+        PanelMode::Accept => (format!("Accept P{pn}: {pt}"), "Accept and commit"),
+        PanelMode::Finish => (format!("Write the decision for P{pn}"), "Commit"),
+    }
+}
+
+/// What a landed panel write says.
+pub fn panel_said(mode: PanelMode, ruling: Option<u32>, proposal: Option<u32>) -> String {
+    match mode {
+        PanelMode::Supersede => format!("Superseded D{}.", ruling.unwrap_or_default()),
+        PanelMode::Accept => format!("Accepted P{}.", proposal.unwrap_or_default()),
+        _ => "Committed the decision.".into(),
+    }
+}
+
+/// The panel's request, or the first problem with what was typed. `rework` is None for
+/// "wording only"; Some holds the built items ticked to rework.
+#[allow(clippy::too_many_arguments)]
+pub fn panel_request(
+    mode: PanelMode,
+    feature: &str,
+    version: u64,
+    title: &str,
+    text: &str,
+    rework: Option<&[String]>,
+    ruling: Option<u32>,
+    proposal: Option<&Proposal>,
+) -> Result<Request, String> {
+    if let Some(p) = ruling_problem(title, text) {
+        return Err(p);
+    }
+    let affects: Vec<String> = rework.map(<[String]>::to_vec).unwrap_or_default();
+    if rework.is_some() && affects.is_empty() {
+        return Err(
+            "Tick the built items to rework, or choose \u{201c}Wording only, no rework\u{201d}."
+                .into(),
+        );
+    }
+    Ok(match mode {
+        PanelMode::Supersede => supersede_request(
+            feature,
+            ruling.unwrap_or_default(),
+            title,
+            text,
+            version,
+            &affects,
+        ),
+        PanelMode::Accept => {
+            let p = proposal.ok_or("That proposal is no longer there.")?;
+            let changed = (text.trim() != p.text.trim()).then_some(text);
+            accept_request(feature, p.p, version, changed, &affects)
+        }
+        PanelMode::Commit | PanelMode::Finish => commit_request(
+            feature,
+            title,
+            text,
+            version,
+            &affects,
+            (mode == PanelMode::Finish)
+                .then(|| proposal.map(|p| p.p))
+                .flatten(),
+        ),
+    })
+}
+
+/// The proposal whose decision waits to be written, when one is reserved.
+pub fn reserved_proposal(page: &FeaturePage) -> Option<&Proposal> {
+    page.reserved
+        .and_then(|n| page.proposals.iter().find(|p| p.p == n))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1870,5 +2277,160 @@ mod tests {
         let (red, calm) = feature_lights(&rows, "ana", &["f2".into()]);
         assert_eq!((red.len(), calm), (1, 1));
         assert_eq!(feature_lights(&rows, "zed", &[]).0.len(), 0);
+    }
+
+    #[test]
+    fn a_publish_takes_a_bare_commit_or_a_link_and_sorts_what_it_covers() {
+        let link = format!("https://github.com/o/r/commit/{}", COMMIT.to_uppercase());
+        let r = publish_request("f1", &link, &[3, 1], true).unwrap();
+        assert_eq!(r.path, "/v1/work/features/spec/publish");
+        assert_eq!(r.body["commit"], COMMIT);
+        assert_eq!(r.body["covers"], json!([1, 3]));
+        assert_eq!(r.body["resplit"], true);
+        assert!(publish_request("f1", &COMMIT[..20], &[], false).is_err());
+        let r = publish_request("f1", COMMIT, &[], false).unwrap();
+        assert!(r.body.get("resplit").is_none());
+    }
+
+    #[test]
+    fn the_panel_sends_the_accepts_text_only_when_it_was_changed() {
+        let p = page(&full());
+        let prop = &p.proposals[0];
+        let same = panel_request(
+            PanelMode::Accept,
+            "f1",
+            9,
+            &prop.title,
+            &format!(" {} ", prop.text),
+            None,
+            None,
+            Some(prop),
+        )
+        .unwrap();
+        assert_eq!(same.path, "/v1/work/features/proposals/accept");
+        assert!(same.body.get("text").is_none());
+        assert_eq!(same.body["expected_version"], 9);
+        let changed = panel_request(
+            PanelMode::Accept,
+            "f1",
+            9,
+            &prop.title,
+            "Per stream, capped.",
+            None,
+            None,
+            Some(prop),
+        )
+        .unwrap();
+        assert_eq!(changed.body["text"], "Per stream, capped.");
+    }
+
+    #[test]
+    fn rework_needs_an_item_ticked_and_wording_only_sends_none() {
+        let err = panel_request(
+            PanelMode::Commit,
+            "f1",
+            1,
+            "T",
+            "Text",
+            Some(&[]),
+            None,
+            None,
+        );
+        assert!(err.unwrap_err().starts_with("Tick the built items"));
+        let r = panel_request(PanelMode::Commit, "f1", 1, "T", "Text", None, None, None).unwrap();
+        assert_eq!(r.path, "/v1/work/features/rulings/commit");
+        assert!(r.body.get("affects").is_none());
+        let picks = vec!["i1".to_string()];
+        let r = panel_request(
+            PanelMode::Supersede,
+            "f1",
+            1,
+            "T",
+            "Text",
+            Some(&picks),
+            Some(2),
+            None,
+        )
+        .unwrap();
+        assert_eq!(r.body["supersedes"], 2);
+        assert_eq!(r.body["affects"], json!(["i1"]));
+        assert!(panel_request(PanelMode::Commit, "f1", 1, "", "Text", None, None, None).is_err());
+    }
+
+    #[test]
+    fn a_moved_refusal_carries_the_new_set() {
+        let body = json!({"why": "rulings_moved", "version": 12, "rulings": [{"n": 1, "title": "A", "text": "a"}], "current": [1]});
+        let m = moved_rulings(&body).unwrap();
+        assert_eq!(
+            (m.version, m.current.clone(), m.rulings[0].title.as_str()),
+            (12, vec![1], "A")
+        );
+        assert!(moved_rulings(&json!({"why": "not_current"})).is_none());
+    }
+
+    #[test]
+    fn markers_tick_only_at_the_commit_ingest_read() {
+        let mut p = page(&full());
+        p.spec_read = Some(SpecRead {
+            commit: COMMIT.into(),
+            covers: vec![2, 9],
+        });
+        assert_eq!(marker_covers(&p, Some(COMMIT)), Some(vec![2]));
+        assert_eq!(marker_covers(&p, Some(&"b".repeat(40))), None);
+        assert!(ticks_from(&p, Some(COMMIT)).contains(": D2."));
+        assert!(ticks_from(&p, Some(&"b".repeat(40))).starts_with("Ingest has not read bbbbbbb"));
+    }
+
+    #[test]
+    fn the_preview_says_the_refusal_or_the_split() {
+        let refused = PublishPreview {
+            refused: Some("bad_spec".into()),
+            ..Default::default()
+        };
+        assert!(
+            preview_lines(&refused)[0]
+                .starts_with("Publish would be refused: The tracker would not take")
+        );
+        let split = PublishPreview {
+            split_due: true,
+            split: Some("gh-9".into()),
+            depth: Some(2),
+            budget: Some(BudgetLeft {
+                items_left: 10,
+                max_depth: 4,
+                cost_left_micros: 1_500_000,
+            }),
+            after: Some(BudgetLeft {
+                items_left: 9,
+                max_depth: 4,
+                cost_left_micros: 1_500_000,
+            }),
+            ..Default::default()
+        };
+        let l = preview_lines(&split);
+        assert_eq!(l[0], "Publishing opens the split item gh-9, at depth 2.");
+        assert_eq!(
+            l[1],
+            "Budget: 10 items left before, 9 after; $1.50 of cost left."
+        );
+        assert!(parse_preview(r#"{"split_due": false}"#).is_some());
+        assert!(parse_preview("{}").is_none());
+        assert_eq!(
+            published_said(&json!({"split": "gh-9"}), COMMIT),
+            format!("Published {}. It opened gh-9.", short_commit(COMMIT))
+        );
+    }
+
+    #[test]
+    fn publish_waits_for_a_linked_spec() {
+        let mut p = page(&full());
+        p.spec = None;
+        assert!(!publish_control(&Control::on(), &p).enabled);
+        assert!(
+            close_request("f1", true, " back ")
+                .path
+                .ends_with("/reopen")
+        );
+        assert_eq!(reject_request("f1", 2, " no ").body["reason"], "no");
     }
 }

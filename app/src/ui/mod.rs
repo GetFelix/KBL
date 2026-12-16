@@ -5,6 +5,7 @@
 mod actions;
 mod charts;
 mod dialogs;
+mod feature_dialogs;
 mod features;
 mod home;
 mod inbox;

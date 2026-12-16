@@ -184,6 +184,23 @@ impl Board {
             .flatten()
     }
 
+    /// What publishing `commit` would do on this fold, or None for an answer it cannot read.
+    pub fn publish_preview(
+        &self,
+        feature: &str,
+        by: &str,
+        commit: &str,
+        covers: &[u32],
+        resplit: bool,
+    ) -> Option<crate::logic::features::PublishPreview> {
+        let covers = serde_json::to_string(covers).ok()?;
+        crate::logic::features::parse_preview(
+            &self
+                .folder
+                .publish_preview(feature, by, commit, &covers, resplit),
+        )
+    }
+
     pub fn snapshot(&self, now_ms: f64) -> Snapshot {
         let format = self.folder.format();
         let mut items: Vec<ItemRow> = parse(&self.folder.items_json());

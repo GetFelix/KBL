@@ -134,6 +134,25 @@ pub struct Store {
     pub viewer_read: Signal<ViewerRead>,
     /// The features the tracker says the signed-in person may decide, for Home's lights.
     pub mine: Signal<MineRead>,
+    /// The feature dialog over the page, if any.
+    pub feature_dialog: Signal<FeatureDialog>,
+}
+
+/// A feature page's dialog: the commit panel, publishing a spec commit, or a reason for
+/// reject, close and reopen. Numbers name the decision or proposal it is about.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FeatureDialog {
+    None,
+    Panel {
+        mode: crate::logic::features::PanelMode,
+        ruling: Option<u32>,
+        proposal: Option<u32>,
+    },
+    Publish,
+    Reason {
+        kind: crate::logic::features::ReasonKind,
+        proposal: Option<u32>,
+    },
 }
 
 /// The tracker's page read for one feature, under the key it was asked for: the person and
@@ -273,6 +292,7 @@ impl Store {
             feature: Signal::new(crate::logic::views::decode_feature(&search)),
             viewer_read: Signal::new(ViewerRead::None),
             mine: Signal::new(MineRead::default()),
+            feature_dialog: Signal::new(FeatureDialog::None),
             activity: Signal::new(Rc::new(Activities::new())),
             fold: Signal::new(None),
             writes: Signal::new(Writes::default()),
@@ -898,6 +918,38 @@ fn fixture_demo(mut store: Store, f: &crate::fixture::Fixture) {
     if param("triage").is_some() {
         store.overlay.set(Overlay::QueueTriage);
     }
+    // `fdialog=commit|finish|publish|close|reopen|supersede:N|accept:N|reject:N` opens a feature
+    // page's dialog.
+    if let Some(d) = param("fdialog") {
+        use crate::logic::features::{PanelMode, ReasonKind};
+        let (what, n) = d.split_once(':').unwrap_or((d.as_str(), ""));
+        let n = n.parse::<u32>().ok();
+        let panel = |mode| FeatureDialog::Panel {
+            mode,
+            ruling: n.filter(|_| mode == PanelMode::Supersede),
+            proposal: n.filter(|_| mode == PanelMode::Accept),
+        };
+        let open = match what {
+            "commit" => panel(PanelMode::Commit),
+            "supersede" => panel(PanelMode::Supersede),
+            "accept" => panel(PanelMode::Accept),
+            "publish" => FeatureDialog::Publish,
+            "reject" => FeatureDialog::Reason {
+                kind: ReasonKind::Reject,
+                proposal: n,
+            },
+            "close" => FeatureDialog::Reason {
+                kind: ReasonKind::Close,
+                proposal: None,
+            },
+            "reopen" => FeatureDialog::Reason {
+                kind: ReasonKind::Reopen,
+                proposal: None,
+            },
+            _ => FeatureDialog::None,
+        };
+        store.feature_dialog.set(open);
+    }
     let (Some(d), Some(item)) = (param("dialog"), store.open.peek().clone()) else {
         return;
     };
@@ -1118,6 +1170,7 @@ pub fn show_spec(mut store: Store, spec: ViewSpec, push: bool) {
     let was = *store.view.peek();
     if store.feature.peek().is_some() {
         store.feature.set(None);
+        store.feature_dialog.set(FeatureDialog::None);
     }
     let search = encode_spec(&net::current_search(), &spec);
     store.view.set(spec.view);
@@ -1252,6 +1305,7 @@ pub fn follow_history(mut store: Store) {
             let feature = crate::logic::views::decode_feature(&search);
             if *store.feature.peek() != feature {
                 store.feature.set(feature);
+                store.feature_dialog.set(FeatureDialog::None);
             }
             let open = decode_item(&search);
             if *store.open.peek() != open {
@@ -1902,6 +1956,7 @@ pub fn open_feature(mut store: Store, id: Option<String>) {
         refresh_activity(store);
     }
     store.feature.set(id);
+    store.feature_dialog.set(FeatureDialog::None);
     net::set_address(&search, true);
 }
 
@@ -1919,14 +1974,27 @@ pub fn viewer_key(person: &str, page: &crate::logic::features::FeaturePage) -> S
 }
 
 /// Asks the tracker what `person` may do on the page, unless it was asked under `key` already.
-pub fn read_viewer(mut store: Store, key: String, feature: String) {
+pub fn read_viewer(store: Store, key: String, feature: String) {
     if store.viewer_read.peek().key() == Some(key.as_str()) {
         return;
     }
+    ask_viewer(store, key, feature, true);
+}
+
+/// Asks again under the same key, keeping the last answer up until the new one lands, so the
+/// commit panel's built list is the tracker's list as it is now.
+pub fn reread_viewer(store: Store, key: String, feature: String) {
+    let has = matches!(&*store.viewer_read.peek(), ViewerRead::Read(k, _) if *k == key);
+    ask_viewer(store, key, feature, !has);
+}
+
+fn ask_viewer(mut store: Store, key: String, feature: String, checking: bool) {
     let Some(t) = store.tracker.peek().clone() else {
         return;
     };
-    store.viewer_read.set(ViewerRead::Checking(key.clone()));
+    if checking {
+        store.viewer_read.set(ViewerRead::Checking(key.clone()));
+    }
     dioxus::dioxus_core::spawn_forever(async move {
         let answer = viewer_answer(store, &t, &feature).await;
         // Only the answer for the key still wanted lands.
@@ -2032,15 +2100,34 @@ async fn mine_answer(store: Store, t: &Tracker) -> Result<(Vec<String>, bool), S
 /// Sends a feature write. The page shows what it did once the record is on the log, so only a
 /// refusal or a failure comes back.
 pub async fn feature_write(store: Store, r: crate::logic::features::Request) -> Result<(), String> {
+    feature_send(store, r)
+        .await
+        .map(|_| ())
+        .map_err(|(why, _)| why)
+}
+
+/// Sends a feature write and keeps the tracker's answer: the body on success, and the refusal in
+/// words with its body otherwise, for a dialog that reads either (a publish's split, the
+/// decisions `rulings_moved` carries back).
+pub async fn feature_send(
+    store: Store,
+    r: crate::logic::features::Request,
+) -> Result<serde_json::Value, (String, serde_json::Value)> {
     use crate::logic::features::{feature_outcome, refusal_text};
     let Some(t) = store.tracker.peek().clone() else {
-        return Err(crate::logic::features::SIGNED_OUT.into());
+        return Err((
+            crate::logic::features::SIGNED_OUT.into(),
+            serde_json::Value::Null,
+        ));
     };
     #[cfg(feature = "fixture")]
     if t.is_fixture() {
-        return Err("The built-in log has no tracker, so nothing was sent.".into());
+        return Err((
+            "The built-in log has no tracker, so nothing was sent.".into(),
+            serde_json::Value::Null,
+        ));
     }
-    let (o, _) = t
+    let (o, body) = t
         .post_with(
             &r.path,
             r.body,
@@ -2050,9 +2137,25 @@ pub async fn feature_write(store: Store, r: crate::logic::features::Request) -> 
         .await;
     signed_out_by(store, &t, &o);
     match o {
-        Outcome::Ok { .. } => Ok(()),
-        o => Err(refusal_text(&o)),
+        Outcome::Ok { .. } => Ok(body),
+        o => Err((refusal_text(&o), body)),
     }
+}
+
+/// What publishing would do, by the tracker's publish run on the page's own fold.
+pub fn publish_preview(
+    store: Store,
+    feature: &str,
+    commit: &str,
+    covers: &[u32],
+    resplit: bool,
+) -> Option<crate::logic::features::PublishPreview> {
+    // The person who would publish: the fold checks nothing of them, the tracker's role check
+    // is the button's.
+    let by = signed_in(store).unwrap_or_else(|| "viewer".into());
+    let fold = store.fold.peek().clone()?;
+    let b = fold.borrow();
+    b.publish_preview(feature, &by, commit, covers, resplit)
 }
 
 /// The built-in log's page read: the owner may do everything, anyone else may comment and propose.
@@ -2081,7 +2184,19 @@ fn fixture_viewer(
             retry: owner,
             person,
         },
-        built: Vec::new(),
+        // The items built on an older decision set, as the tracker's list names them.
+        built: page
+            .items
+            .iter()
+            .filter(|i| i.built_on.is_some())
+            .map(|i| crate::logic::features::BuiltItem {
+                id: i.id.clone(),
+                title: i.title.clone(),
+                work: i.work.clone(),
+                stage: i.stage.clone(),
+                built_on: i.built_on,
+            })
+            .collect(),
         version: page.version,
     })
 }
