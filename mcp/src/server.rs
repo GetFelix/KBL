@@ -162,6 +162,10 @@ struct WorkVerdictArgs {
     verdict: String,
     /// Why.
     why: String,
+    /// The head commit you reviewed. A merge recommendation counts only while
+    /// CI's results are on this commit; one on a commit CI has since moved past
+    /// is refused. Left out, the commit CI last settled on.
+    head: Option<String>,
     /// Your own key for this write, 1 to 64 characters of A-Z, a-z, 0-9, - and _. If a call may have landed and you did not see the answer, send it again with the same key and the same arguments: the tracker answers with the first write (`replayed: true`) instead of writing twice. The same key with other arguments is refused. Left out, a retry writes again.
     request_key: Option<String>,
 }
@@ -850,7 +854,7 @@ impl Server {
             .tool(
                 "/v1/work/verdict",
                 with_key(
-                    json!({ "item": item, "verdict": a.verdict, "why": a.why }),
+                    json!({ "item": item, "verdict": a.verdict, "why": a.why, "head": a.head }),
                     a.request_key.clone(),
                 ),
             )

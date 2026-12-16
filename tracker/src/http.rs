@@ -1032,6 +1032,9 @@ struct VerdictBody {
     item: ItemId,
     verdict: MergeVerdict,
     why: String,
+    /// The head commit the review read. Left out, the one CI last settled on.
+    #[serde(default)]
+    head: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1677,7 +1680,8 @@ async fn review_verdict<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<VerdictBod
         Ok(a) => reply(
             call.keyed(
                 rk,
-                call.tracker().review_verdict(&a, &b.item, b.verdict, b.why),
+                call.tracker()
+                    .review_verdict(&a, &b.item, b.verdict, b.why, b.head),
             )
             .await,
         ),

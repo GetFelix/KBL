@@ -2271,3 +2271,56 @@ fn the_thirty_fourth_format_records_pool_requests_and_their_answers() {
     );
     assert_eq!(s.pool_request_ids.len(), 2, "a refused request keeps no id");
 }
+
+/// The thirty-fifth format records CI's result per check on the exact head of
+/// a request, and the head a final review's verdict is on. Evidence before the
+/// raise is refused; only the tracker writes it; the same results twice are a
+/// duplicate; a verdict on an older head than CI settled on is refused; and a
+/// later head takes `merge_ready` away. Its folded state is pinned in
+/// `wasm/golden/format_35.state.json`.
+const FORMAT_35_LOG: &str = include_str!("work_format_35.jsonl");
+
+#[test]
+fn the_thirty_fifth_format_records_check_evidence_on_the_head() {
+    use kbl_core::names::ItemId;
+    use kbl_core::work::CheckResult;
+    assert_eq!(kbl_core::work::FORMAT_V35, 35);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V35) };
+    let log = entries(FORMAT_35_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let r1 = ItemId::new("r1").unwrap();
+    let upto = |n: usize| fold(&log[..n]);
+    let s = upto(16);
+    let why: Vec<_> = s.rejections.iter().map(|r| (r.offset, r.why)).collect();
+    assert_eq!(
+        why,
+        [
+            (6, Reject::Format),
+            (10, Reject::ActorNotAllowed),
+            (11, Reject::Duplicate),
+            (14, Reject::StaleHead),
+        ]
+    );
+    let e = s.current_evidence(&r1).unwrap();
+    assert_eq!(e.head, "abc123");
+    assert_eq!(e.checks[0].result, CheckResult::NotRun);
+    assert!(e.green(), "a skipped check is no pass, but blocks nothing");
+    let v = s.items[&r1].review_verdict.clone().unwrap();
+    assert_eq!(v.head.as_deref(), Some("abc123"));
+    assert!(s.merge_ready(&r1));
+    // A push after the verdict, green on a new head.
+    let s = fold(&log);
+    assert_eq!(s.current_evidence(&r1).unwrap().head, "def456");
+    assert!(!s.merge_ready(&r1));
+    assert!(s.verdict_behind_head(&r1));
+    // The new head gets a fresh final review, unclaimed.
+    let fresh: Vec<_> = s.items[&r1]
+        .children
+        .iter()
+        .filter(|c| s.items[*c].review.is_some() && s.items[*c].hold.is_none())
+        .filter(|c| s.items[*c].closed.is_none())
+        .collect();
+    assert_eq!(fresh.len(), 1, "{fresh:?}");
+}

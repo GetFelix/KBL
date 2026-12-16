@@ -1176,6 +1176,12 @@ pub fn redact_record(record: &mut WorkRecord) {
             redact_in(url);
             redact_in(log);
         }
+        WorkRecord::CheckEvidence { checks, .. } => {
+            for c in checks {
+                redact_in(&mut c.name);
+                redact_in(&mut c.url);
+            }
+        }
         WorkRecord::MainStatus {
             check, url, log, ..
         } => {
