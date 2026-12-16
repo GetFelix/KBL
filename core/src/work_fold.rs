@@ -37,6 +37,7 @@ mod docs;
 mod feature;
 mod flows;
 mod graph;
+mod holdouts;
 mod human_wait;
 mod projects;
 mod snapshots;
@@ -66,6 +67,7 @@ pub use feature::{
 };
 pub use flows::{FlowOverlay, FlowStep, StepItem, StepStatus};
 pub use graph::{EdgeKind, FeatureGraph, GraphEdge, NotApplied};
+pub use holdouts::{HoldoutOutcome, HoldoutResults, Holdouts, VerifySpec};
 pub use human_wait::{HumanWaitStats, KindStats, QueueEntry, WaitKind};
 pub use projects::{MAX_ANCESTORS, Project, ProjectCount};
 pub use trust::{MIN_SAMPLE, TrustStats};
@@ -1006,6 +1008,13 @@ pub struct Item {
     /// request. Format 35.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<EvidenceNote>,
+    /// On a verify item: the head and scenarios version it runs. Format 37.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<VerifySpec>,
+    /// On a root: its latest verify item's results per holdout scenario.
+    /// Format 37.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holdout_results: Option<HoldoutResults>,
     /// Agents that claimed the item, so none of them reviews the work.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<Key>,
@@ -1119,6 +1128,9 @@ pub enum Reject {
     /// A rules `ci` mapping for a command the record does not list among its
     /// checks, or with a CI check name empty or too long.
     BadCheck,
+    /// Holdout scenarios with a repeated name or a name that is not one
+    /// plain line, or a result for a scenario the verify item does not run.
+    BadScenario,
     /// A policy `accepted` or `admission_undone` that the item's state does
     /// not allow: a triage answer that asks a person something, was edited
     /// or went stale, or an item a person already decided on or that work
@@ -1381,6 +1393,10 @@ pub struct State {
     /// Feature roots by item. Format 30.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<ItemId, Feature>,
+    /// Holdout scenarios by the root or feature they are set on, names only.
+    /// Format 37.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub holdouts: BTreeMap<ItemId, Holdouts>,
     /// Each repo's call graph as ingest last read it, for the repos whose code
     /// a feature links. Format 31.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2103,6 +2119,7 @@ impl State {
                 })
                 && !self.open_fixes(root)
                 && self.rules_pass_in_ci(root)
+                && self.holdouts_pass(root)
         })
     }
 
@@ -2591,6 +2608,8 @@ impl State {
             finding: None,
             review_verdict: None,
             evidence: None,
+            verify: None,
+            holdout_results: None,
             workers: Vec::new(),
         }
     }
@@ -2898,15 +2917,24 @@ impl State {
                 work,
                 title,
                 review,
-            } => self.propose(
-                rec,
-                item,
-                parent.as_ref(),
-                key,
-                *work,
-                title,
-                review.as_ref(),
-            )?,
+            } => {
+                self.propose(
+                    rec,
+                    item,
+                    parent.as_ref(),
+                    key,
+                    *work,
+                    title,
+                    review.as_ref(),
+                )?;
+                // CI may settle before the request's final review is opened;
+                // the verify item takes its tier, so it opens with it.
+                if let (Some(root), Some(spec)) = (parent, review)
+                    && spec.pass == ReviewPass::Final
+                {
+                    self.verify_new_head(offset, root);
+                }
+            }
             WorkRecord::Triaged {
                 item,
                 tier,
@@ -3419,6 +3447,10 @@ impl State {
                     && spec.pass == ReviewPass::Final
                     && !self.verdict_given(item)
                 {
+                    return Err(Reject::MissingField);
+                }
+                // A verify item ends once every scenario it runs has a result.
+                if it.verify.is_some() && !self.verify_complete(item) {
                     return Err(Reject::MissingField);
                 }
                 // Check the attempt before changing anything, so a refusal leaves no trace.
@@ -4587,6 +4619,20 @@ impl State {
                 head,
                 checks,
             } => self.ci_evidence(offset, rec, item, pr, head, checks)?,
+            WorkRecord::ScenariosSet { item, scenarios } => {
+                self.scenarios_set(offset, rec, item, scenarios)?;
+            }
+            WorkRecord::ScenarioResult {
+                item,
+                attempt,
+                head,
+                scenario,
+                result,
+                note,
+                url,
+            } => self.scenario_result(
+                offset, rec, item, *attempt, head, scenario, *result, note, url,
+            )?,
             WorkRecord::MainStatus {
                 source,
                 repo,
@@ -5071,6 +5117,7 @@ impl State {
             at: offset,
         });
         self.review_new_head(offset, item, pr);
+        self.verify_new_head(offset, item);
         Ok(())
     }
 
@@ -5096,6 +5143,7 @@ impl State {
             .children
             .iter()
             .filter_map(|c| self.items.get(c)?.review.as_ref())
+            .filter(|s| s.pass != ReviewPass::Verify)
             .collect();
         let Some(spec) = reviews
             .iter()
@@ -5542,6 +5590,10 @@ impl State {
         if !valid_review_tier(&spec.tier) || spec.pr.is_empty() {
             return Err(Reject::MissingField);
         }
+        // Only the fold opens a verify item, on green evidence.
+        if spec.pass == ReviewPass::Verify {
+            return Err(Reject::NotReview);
+        }
         if spec.pr.len() > MAX_PR_REF {
             return Err(Reject::TooLong);
         }
@@ -5551,7 +5603,11 @@ impl State {
         let reviews = root
             .children
             .iter()
-            .filter(|c| self.items.get(*c).is_some_and(|c| c.review.is_some()))
+            .filter(|c| {
+                self.items
+                    .get(*c)
+                    .is_some_and(|c| c.review.is_some() && c.verify.is_none())
+            })
             .count();
         if reviews >= MAX_REVIEWS_PER_ROOT {
             return Err(Reject::LimitReached);
@@ -5603,6 +5659,11 @@ impl State {
     ) -> Result<(), Reject> {
         self.agent_holder(review, attempt, rec)?;
         let (spec, root) = self.review_of(review)?;
+        // A verify item reports results, never findings: a finding's text
+        // reaches the fix it opens, and so the author.
+        if spec.pass == ReviewPass::Verify {
+            return Err(Reject::NotReview);
+        }
         if file.is_empty() || title.is_empty() || scenario.is_empty() || line == 0 {
             return Err(Reject::MissingField);
         }
@@ -5630,7 +5691,11 @@ impl State {
                     .item(&root)?
                     .children
                     .iter()
-                    .filter(|c| self.items.get(*c).is_some_and(|c| c.review.is_some()))
+                    .filter(|c| {
+                        self.items
+                            .get(*c)
+                            .is_some_and(|c| c.review.is_some() && c.verify.is_none())
+                    })
                     .count();
                 if spec.pass == ReviewPass::Final
                     && self.open_final_review(&root, &spec.pr).is_none()

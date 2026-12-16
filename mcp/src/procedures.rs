@@ -115,6 +115,17 @@ const BY_KIND: [(&str, &str, &[&str], &str); 13] = [
     ),
 ];
 
+/// The procedure for each review pass that has its own: (file, name, pass,
+/// built-in text). A claim of a review whose `verify` is set takes `verify`.
+/// It stays out of [`BY_KIND`]: a pool takes no `verify` kind, and a review
+/// is claimed by tier.
+const BY_PASS: [(&str, &str, &str, &str); 1] = [(
+    "verify.md",
+    "kbl-verify",
+    "verify",
+    include_str!("../procedures/verify.md"),
+)];
+
 /// One procedure: its name, the revision of its text, and the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Procedure {
@@ -142,6 +153,7 @@ impl Procedure {
 pub(crate) struct Library {
     skills: Vec<Procedure>,
     by_kind: BTreeMap<&'static str, Procedure>,
+    by_pass: BTreeMap<&'static str, Procedure>,
 }
 
 /// The kinds there is a procedure for.
@@ -202,12 +214,25 @@ impl Library {
                 by_kind.insert(*k, p.clone());
             }
         }
-        Ok(Self { skills, by_kind })
+        let by_pass = BY_PASS
+            .iter()
+            .map(|(file, name, pass, text)| Ok((*pass, Procedure::new(name, read(file, text)?))))
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            skills,
+            by_kind,
+            by_pass,
+        })
     }
 
     /// The procedure for a claim of `kind`, if there is one.
     pub(crate) fn for_kind(&self, kind: &str) -> Option<&Procedure> {
         self.by_kind.get(kind)
+    }
+
+    /// The procedure for a review of `pass`, if that pass has its own.
+    pub(crate) fn for_pass(&self, pass: &str) -> Option<&Procedure> {
+        self.by_pass.get(pass)
     }
 
     /// `kbl-worker` and `kbl-escalate`, as one text for the server's instructions.

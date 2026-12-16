@@ -2753,6 +2753,7 @@ mod fit_hold;
 mod fix_check;
 mod fix_main;
 mod fresh_log;
+mod holdouts;
 mod metrics;
 mod needs;
 mod pause;

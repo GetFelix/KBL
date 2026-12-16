@@ -355,8 +355,24 @@ pub const MAX_EVIDENCE_CHECKS: usize = 50;
 /// rules check (`ci` on `rules_set`), so a merge waits for CI to pass it.
 pub const FORMAT_V36: u32 = 36;
 
+/// The format of holdout acceptance scenarios: a person's `scenarios_set` on
+/// a root or a feature, and the verify holder's `scenario_result` per
+/// scenario on the head CI passed on.
+pub const FORMAT_V37: u32 = 37;
+
+/// Most holdout scenarios one root or feature has.
+pub const MAX_HOLDOUTS: usize = 20;
+
+/// Longest holdout scenario name and text, and the note on a result, in bytes.
+pub const MAX_HOLDOUT_NAME: usize = 120;
+pub const MAX_HOLDOUT_TEXT: usize = 2048;
+pub const MAX_HOLDOUT_NOTE: usize = 500;
+
+/// Most verify items one root may have, across its pull requests and heads.
+pub const MAX_VERIFIES_PER_ROOT: usize = 8;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V36;
+pub const FORMAT: u32 = FORMAT_V37;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -714,6 +730,27 @@ pub enum ReviewPass {
     First,
     /// The last review. It ends with a [`MergeVerdict`].
     Final,
+    /// Runs a root's holdout scenarios on one head and records a result for
+    /// each. Only the fold opens it, so no record carries it. Format 37.
+    Verify,
+}
+
+/// One holdout acceptance scenario: a short name and what to check. Agents
+/// that worked on the tree never read the text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holdout {
+    pub name: String,
+    pub text: String,
+}
+
+/// What a verifier found when it ran one holdout scenario.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScenarioResult {
+    Passed,
+    Failed,
+    /// It could not tell, for instance because the scenario could not be run.
+    Unknown,
 }
 
 /// What a review item is: which pass, for which tier of reviewer, of which
@@ -1926,6 +1963,27 @@ pub enum WorkRecord {
         head: String,
         checks: Vec<CheckRun>,
     },
+    /// A person sets the holdout acceptance scenarios of a root or a
+    /// feature; an empty list clears them. The fold keeps the names and this
+    /// record's offset, never the text, and no agent read serves the text
+    /// except to the holder of a verify item. Format 37.
+    ScenariosSet {
+        item: ItemId,
+        scenarios: Vec<Holdout>,
+    },
+    /// The holder of a verify item ran one holdout scenario on `head`, the
+    /// head the item was opened for. Format 37.
+    ScenarioResult {
+        item: ItemId,
+        attempt: u32,
+        head: String,
+        scenario: String,
+        result: ScenarioResult,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        note: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        url: String,
+    },
     /// Ingest saw the checks on the head commit `head` of `repo`'s default
     /// branch settle `state`. A red one names the first failing `check`, its
     /// `url` and a bounded excerpt of its `log`. Written only when the state
@@ -2404,6 +2462,8 @@ impl WorkRecord {
             WorkRecord::FlakeRetried { .. } => "flake_retried",
             WorkRecord::CheckFailed { .. } => "check_failed",
             WorkRecord::CheckEvidence { .. } => "check_evidence",
+            WorkRecord::ScenariosSet { .. } => "scenarios_set",
+            WorkRecord::ScenarioResult { .. } => "scenario_result",
             WorkRecord::MainStatus { .. } => "main_status",
             WorkRecord::WorkerStopped { .. } => "worker_stopped",
             WorkRecord::WorkerFinished => "worker_finished",
@@ -2521,6 +2581,8 @@ impl WorkRecord {
             | WorkRecord::FlakeRetried { item, .. }
             | WorkRecord::CheckFailed { item, .. }
             | WorkRecord::CheckEvidence { item, .. }
+            | WorkRecord::ScenariosSet { item, .. }
+            | WorkRecord::ScenarioResult { item, .. }
             | WorkRecord::FeatureCreated { item, .. }
             | WorkRecord::FeatureOwnerSet { item, .. }
             | WorkRecord::SpecLinked { item, .. }
@@ -2695,6 +2757,16 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::ScenariosSet { .. }
+            | WorkRecord::ScenarioResult { .. }
+            | WorkRecord::Proposed {
+                review:
+                    Some(ReviewSpec {
+                        pass: ReviewPass::Verify,
+                        ..
+                    }),
+                ..
+            } => FORMAT_V37,
             WorkRecord::RulesSet { ci: Some(_), .. } => FORMAT_V36,
             WorkRecord::CheckEvidence { .. } | WorkRecord::ReviewVerdict { head: Some(_), .. } => {
                 FORMAT_V35

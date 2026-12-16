@@ -1176,6 +1176,22 @@ pub fn redact_record(record: &mut WorkRecord) {
             redact_in(url);
             redact_in(log);
         }
+        WorkRecord::ScenariosSet { scenarios, .. } => {
+            for s in scenarios {
+                redact_in(&mut s.name);
+                redact_in(&mut s.text);
+            }
+        }
+        WorkRecord::ScenarioResult {
+            scenario,
+            note,
+            url,
+            ..
+        } => {
+            redact_in(scenario);
+            redact_in(note);
+            redact_in(url);
+        }
         WorkRecord::CheckEvidence { checks, .. } => {
             for c in checks {
                 redact_in(&mut c.name);

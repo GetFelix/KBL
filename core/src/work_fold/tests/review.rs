@@ -1002,3 +1002,5 @@ fn a_ci_mapping_names_the_records_own_checks() {
     l.person(rules(&["cargo test"], &[("cargo test", "test")]));
     assert_eq!(last(&l), Some(Reject::Format));
 }
+
+mod holdouts;
