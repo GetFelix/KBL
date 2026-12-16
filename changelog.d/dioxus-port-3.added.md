@@ -1,0 +1,1 @@
+The Dioxus app signs in to the tracker: single sign-on or a person token on the web, a person token on the desktop and phones (with `tracker=` in `KBL_LINK`). Signed in, Home's chain reads agent eligibility and System checks published specs.

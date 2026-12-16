@@ -13,6 +13,7 @@ mod logic;
 mod model;
 mod net;
 mod session;
+mod tracker;
 mod ui;
 
 fn main() {

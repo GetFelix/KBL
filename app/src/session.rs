@@ -103,6 +103,40 @@ pub fn save(s: &GatewaySession) {
     let _ = s;
 }
 
+const PERSON_KEY: &str = "kbl.session.person";
+
+/// The tab's person token, kept as the TypeScript page keeps it: in this tab only, never in the
+/// address or the store. Desktop and phone apps keep none, so each start asks again.
+pub fn load_person() -> Option<String> {
+    #[cfg(feature = "web")]
+    return web_sys::window()?
+        .session_storage()
+        .ok()??
+        .get_item(PERSON_KEY)
+        .ok()?
+        .filter(|t| !t.is_empty());
+    #[cfg(not(feature = "web"))]
+    {
+        let _ = PERSON_KEY;
+        None
+    }
+}
+
+pub fn save_person(token: &str) {
+    #[cfg(feature = "web")]
+    if let Some(Ok(Some(st))) = web_sys::window().map(|w| w.session_storage()) {
+        let _ = st.set_item(PERSON_KEY, token);
+    }
+    let _ = token;
+}
+
+pub fn forget_person() {
+    #[cfg(feature = "web")]
+    if let Some(Ok(Some(st))) = web_sys::window().map(|w| w.session_storage()) {
+        let _ = st.remove_item(PERSON_KEY);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

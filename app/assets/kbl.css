@@ -147,6 +147,23 @@ svg .age-line-label { font-size: 10px; fill: var(--subtle); }
 .btn.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
 
 .later { max-width: 640px; }
+.btn.ghost { background: transparent; border-color: var(--line); }
+.btns.end { justify-content: flex-end; }
+
+/* Sign in */
+.scrim { position: fixed; inset: 0; background: var(--scrim); z-index: 20; }
+.dialog { position: fixed; z-index: 21; top: 12vh; left: 50%; transform: translateX(-50%); width: min(480px, calc(100vw - 2 * var(--space-4))); box-shadow: var(--shadow); }
+.dialog .title { margin-top: 0; }
+.field { display: flex; flex-direction: column; gap: var(--space-1); margin: 12px 0 8px; }
+.field-label { font-size: var(--text-sm); color: var(--muted); }
+.field input { min-height: var(--control-md); padding: 0 12px; border-radius: var(--radius-md); border: 1px solid var(--line-strong); background: var(--inset); color: var(--text); font: inherit; font-family: var(--font-mono); font-size: var(--text-sm); }
+.field input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.field-error { color: var(--danger); font-size: var(--text-sm); margin: 0; }
+.advanced { margin-top: 14px; }
+.advanced > summary { cursor: pointer; color: var(--muted); font-size: var(--text-sm); }
+.paste { margin: 0; }
+.paste .note { margin-bottom: 0; }
+.dialog .btns.end { margin-top: 8px; }
 
 @media (max-width: 1280px) {
   .span-3 { grid-column: span 6; }

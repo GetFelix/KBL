@@ -25,7 +25,8 @@ cargo test --no-default-features --features desktop
 The web build reads the view link from its own address, as the TypeScript page does:
 `?gateway=wss://<gateway>/ws&room=...&token=<ID token>` (see [deploy.md](../deploy.md)). The desktop build reads
 the same link from `KBL_LINK`. The `fixture` feature draws `app/fixtures/home.json` when the link names no
-session; `node app/fixtures/make-home.mjs > app/fixtures/home.json` writes it. Desktop on Linux needs WebKitGTK
+session; `node app/fixtures/make-home.mjs > app/fixtures/home.json` writes it. To sign in from the desktop or a phone,
+add the tracker to the same link: `&tracker=https://<tracker>` (https, or http on this machine). Desktop on Linux needs WebKitGTK
 4.1, GTK 3, libsoup 3 and libxdo.
 
 `dx` 0.7.12 warns that it is newer than the `dioxus` 0.7.10 crate; there is no 0.7.12 crate, and the two work
@@ -41,6 +42,8 @@ together.
 - `net.rs`: the one platform seam. A WebSocket, a sleep, the clock and the opening link: the browser's own on
   the web, tokio and tungstenite on desktop and phones.
 - `session.rs`: which gateway, room and token to use, with the TypeScript page's rules and storage key.
+- `tracker.rs`: the tracker's `/v1` client: who is signed in, agent eligibility, and the session calls. Its
+  outcomes and refusal reasons are `writes.ts`'s.
 - `logic/`: ports of the page's pure modules (`home.ts`, `inbox.ts`, `views.ts`, the metrics and card helpers),
   with their tests.
 - `app.rs`: the signals the page draws from and the task that feeds them.
@@ -69,11 +72,22 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   `'self'`. Fonts load from `assets/fonts/fonts.css` beside the files.
 - **Links keep working.** A TypeScript page's link opens the same view here (`?view=inbox` is Needs you; a list
   parameter opens All work), and the token is taken out of the address as soon as it is read.
-- **What is moving, signed out.** The source-to-worker chain runs from the log alone, so the Match step shows as
-  unknown until sign-in brings agent eligibility (part 3). Its counts are links that open All work on the same
-  filter as the TypeScript page.
-- **System** flags stale, silent and lagging sources and workers from the log. Spec freshness needs the tracker,
-  so it joins with sign-in.
+- **What is moving** runs the source-to-worker chain from the log. Signed out, the Match step shows as unknown;
+  signed in, it reads agent eligibility from the tracker, checked again every five minutes while Home shows.
+  Its counts are links that open All work on the same filter as the TypeScript page.
+- **System** flags stale, silent and lagging sources and workers from the log, and, signed in, published specs
+  the tracker has not copied in time, as the TypeScript page does.
+- **Sign-in on the web** is the tracker's own: with single sign-on, the provider buttons lead to
+  `/v1/auth/login`, the session cookie renews the access token before it runs out, and a gateway session from
+  sign-on renews its ID token once when the gateway refuses it. Pasting a person token sits behind Advanced, or
+  is the whole form when the tracker has no sign-on. The page keeps the person token in this tab only, as the
+  TypeScript page does.
+- **Sign-in on the desktop and phones** is a pasted person token, sent only to the tracker that `tracker=` in the
+  link names. A native app cannot hold the tracker's sign-on cookie, so sign-on there waits for the packaging
+  part. The app keeps the token in memory, so it asks again after a restart.
+- **The account chip** sits with the connection chips at the top of each view: Signed in as, with Sign out, or
+  Sign in where a tracker can be reached. Signed in as someone outside the link's team, the app says so rather
+  than showing another team's work.
 - **Aging work** draws each item as a dot in its stage's column, in tone colours (fine, past p50, past p85) with a
   shape for each tone, so the reading does not rest on colour. Dashed lines mark p50 and p85; the p50 label hides
   when the two lines are too close to read. At most 300 dots; the rest are counted in the note. On a phone the
@@ -88,13 +102,14 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
 
 1. Shell, tokens, log follow (gateway and built-in log), fold, Home: flow, holding back, waits, agents, stuck.
 2. The rest of Home: what is moving, System, the aging and cumulative flow charts.
-3. Sign-in and the tracker client; Home signed in (answer from Home, since last here, feature lights).
+3. Sign-in and the tracker client; on Home, agent eligibility and spec freshness.
 4. All work: list, filters, search, grouping, board, saved views, keys, palette.
 5. The item panel and its actions and write dialogs.
-6. Needs you, Blocked and the bulk bar.
+6. Needs you, Blocked and the bulk bar; on Home, the signed-in queue (answer from Home) and since you were last
+   here, which need the write dialogs.
 7. Metrics, Spend, Prices, Workers and pools.
 8. Sources, backfill and the triage queue.
-9. Features: list, page, dialogs, graph.
+9. Features: list, page, dialogs, graph; on Home, the feature lights.
 10. Docs and the spec editor.
 11. The model and API forms, the code view.
 12. Desktop and phone packages, CI jobs, browser checks (axe, screenshots), light theme, CSP, and retiring the

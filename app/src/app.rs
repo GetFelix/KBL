@@ -1,6 +1,7 @@
 //! The app's state and the one task that feeds it: the log, followed from a gateway, or the
 //! built-in fixture. Components read the signals here and nothing else.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -11,15 +12,20 @@ use crate::follow::{
     Backoff, DEFAULT_GATEWAY, Follow, GatewayMessage, Joined, gateway_host, join, join_fatal,
 };
 use crate::logic::inbox::{Waiting, track_waiting};
+use crate::logic::moving::Eligibility;
+use crate::logic::signin::{Offer, Signed, renew_in, take_error, team_problem};
 use crate::logic::views::{View, decode_view, parse_query, write_query};
 use crate::net::{self, Incoming};
 use crate::session::{self, GatewaySession, Pick};
+use crate::tracker::{self, Outcome, Refresh, TokenSource, Tracker};
 
 /// Where the log stands.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Conn {
     /// The link named no gateway session.
     Setup,
+    /// No view link and nobody signed in, where the tracker offers single sign-on.
+    SignIn,
     /// The link named a gateway the app will not send a token to.
     Refused(String),
     /// Reading the log; `records` have reached the fold.
@@ -50,6 +56,30 @@ pub struct Store {
     /// The gateway's host, shown beside the connection state.
     pub host: Signal<String>,
     pub waiting: Signal<BTreeMap<String, Waiting>>,
+    /// Who is signed in to the tracker. The token itself is never in a signal.
+    pub auth: Signal<Auth>,
+    /// The tracker as the signed-in person, for its /v1 routes.
+    pub tracker: Signal<Option<Tracker>>,
+    /// What the tracker offers for single sign-on: the web build only, None without it.
+    pub offer: Signal<Option<Offer>>,
+    /// A failed sign-in's sentence, from the address the tracker sent the person back to.
+    pub sign_in_error: Signal<Option<&'static str>>,
+    pub sign_in_open: Signal<bool>,
+    /// The tracker's answer to why each agent gets no work, for Home's chain.
+    pub eligibility: Signal<Option<Eligibility>>,
+}
+
+/// Where the viewer stands with the tracker.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Auth {
+    SignedOut,
+    Checking,
+    SignedIn {
+        person: String,
+        email: String,
+    },
+    /// The tracker would not take the token, or the person is in the wrong team.
+    Refused(String),
 }
 
 impl Store {
@@ -62,6 +92,12 @@ impl Store {
             view: Signal::new(decode_view(&search)),
             host: Signal::new(String::new()),
             waiting: Signal::new(BTreeMap::new()),
+            auth: Signal::new(Auth::SignedOut),
+            tracker: Signal::new(None),
+            offer: Signal::new(None),
+            sign_in_error: Signal::new(None),
+            sign_in_open: Signal::new(false),
+            eligibility: Signal::new(None),
         }
     }
 
@@ -76,7 +112,14 @@ impl Store {
 
 /// Starts the source. Call once, from the root component. A build with the `fixture` feature
 /// shows its built-in log when the link names no gateway session.
-pub fn start(store: Store) {
+pub fn start(mut store: Store) {
+    // The tracker sends a failed sign-in back with ?sign_in_error=; it is read once and dropped
+    // from the address.
+    let (error, rest) = take_error(&net::opened_with());
+    if error.is_some() {
+        store.sign_in_error.set(error);
+        net::set_address(rest.trim_start_matches('?'), false);
+    }
     let search = net::opened_with();
     let mut q = parse_query(&search);
     let pick = session::pick_session(&q, session::load());
@@ -90,6 +133,15 @@ pub fn start(store: Store) {
         .find(|(k, _)| k == "stream")
         .map_or("events".to_string(), |(_, v)| v.clone());
     let mut conn = store.conn;
+    let view_link = matches!(pick, Pick::Session { .. } | Pick::Refused(_));
+    // A reload in this tab signs back in with the person token it kept.
+    if let Some(token) = session::load_person() {
+        spawn(async move {
+            sign_in_person(store, token).await;
+        });
+    }
+    spawn(start_sso(store, view_link, stream.clone()));
+    spawn(watch_eligibility(store));
     match pick {
         #[cfg(feature = "fixture")]
         Pick::None => {
@@ -102,7 +154,13 @@ pub fn start(store: Store) {
             if fresh {
                 session::save(&session);
             }
-            spawn(follow_live(session, stream, store));
+            let url = session
+                .gateway
+                .clone()
+                .unwrap_or_else(|| DEFAULT_GATEWAY.to_string());
+            let token = session.token.clone();
+            let token: TokenSource = Rc::new(move || Some(token.clone()));
+            spawn(follow_live(url, session.room, token, false, stream, store));
             spawn(tick(store));
         }
     }
@@ -129,32 +187,59 @@ async fn tick(mut store: Store) {
     }
 }
 
-enum Outcome {
+enum Step {
     /// Try again from the cursor, after the backoff; `live` resets the backoff.
     Retry {
         why: String,
         live: bool,
     },
     Stop(String),
+    /// The gateway called the token expired or unknown.
+    SignedOut(String),
 }
 
-async fn follow_live(s: GatewaySession, stream: String, mut store: Store) {
-    let url = s
-        .gateway
-        .clone()
-        .unwrap_or_else(|| DEFAULT_GATEWAY.to_string());
+/// Follows the room's log. `sso` when the token is the sign-on session's, which the gateway
+/// may call expired: it is traded for a new one once before the app stops.
+async fn follow_live(
+    url: String,
+    room: String,
+    token: TokenSource,
+    sso: bool,
+    stream: String,
+    mut store: Store,
+) {
     store.host.set(gateway_host(&url).to_string());
     let mut board = Board::new();
     let mut cursor = 0;
     let mut backoff = Backoff::default();
+    let mut renewed = false;
     loop {
         store.conn.set(Conn::Loading { records: cursor });
+        let Some(now) = token() else {
+            store.conn.set(Conn::Stopped("Not signed in".into()));
+            return;
+        };
+        let s = GatewaySession {
+            gateway: Some(url.clone()),
+            room: room.clone(),
+            token: now,
+        };
         match connect(&url, &s, &stream, &mut board, &mut cursor, store).await {
-            Outcome::Stop(why) => {
+            Step::SignedOut(why) if sso && !renewed => {
+                renewed = true;
+                if renew().await.and_then(|s| s.id_token).is_none() {
+                    store.conn.set(Conn::Stopped(why));
+                    return;
+                }
+            }
+            Step::SignedOut(why) | Step::Stop(why) => {
                 store.conn.set(Conn::Stopped(why));
                 return;
             }
-            Outcome::Retry { why, live } => {
+            Step::Retry { why, live } => {
+                if live {
+                    renewed = false;
+                }
                 if live {
                     backoff = Backoff::default();
                 }
@@ -179,16 +264,16 @@ async fn connect(
     board: &mut Board,
     cursor: &mut u64,
     mut store: Store,
-) -> Outcome {
+) -> Step {
     let mut socket = match net::open(url).await {
         Ok(socket) => socket,
-        Err(why) => return Outcome::Retry { why, live: false },
+        Err(why) => return Step::Retry { why, live: false },
     };
     socket.send(join(&s.room, &s.token).to_string());
     let first = match socket.next().await {
         Incoming::Text(t) => GatewayMessage::parse(&t),
         Incoming::Closed => {
-            return Outcome::Retry {
+            return Step::Retry {
                 why: "the gateway closed the connection".into(),
                 live: false,
             };
@@ -204,10 +289,12 @@ async fn connect(
                 format!(", {message}")
             }
         );
-        return if join_fatal(&code) {
-            Outcome::Stop(why)
+        return if code == "signed_out" {
+            Step::SignedOut(why)
+        } else if join_fatal(&code) {
+            Step::Stop(why)
         } else {
-            Outcome::Retry { why, live: false }
+            Step::Retry { why, live: false }
         };
     }
     let mut follow = Follow::new(stream, *cursor);
@@ -221,7 +308,7 @@ async fn connect(
             Incoming::Text(t) => t,
             Incoming::Closed => {
                 *cursor = follow.closed().unwrap_or(follow.cursor());
-                return Outcome::Retry {
+                return Step::Retry {
                     why: "the connection closed".into(),
                     live,
                 };
@@ -251,14 +338,14 @@ async fn connect(
             Some(Ok(c)) => {
                 socket.close();
                 *cursor = c;
-                return Outcome::Retry {
+                return Step::Retry {
                     why: "the gateway could not read the log just now".into(),
                     live,
                 };
             }
             Some(Err(e)) => {
                 socket.close();
-                return Outcome::Stop(e.message);
+                return Step::Stop(e.message);
             }
         }
     }
@@ -272,6 +359,9 @@ pub fn open_view(mut store: Store, v: View) {
     store.view.set(v);
     let search = net::current_search();
     net::set_address(&crate::logic::views::encode_view(&search, v), true);
+    if v == View::Home {
+        spawn(refresh_eligibility(store));
+    }
 }
 
 /// Opens the view an address search names, such as a count's `stage=ready`, and keeps it in
@@ -290,4 +380,219 @@ pub fn follow_history(mut store: Store) {
             store.view.set(decode_view(&search));
         }
     });
+}
+
+/// The team the link names with `team=`, for the tracker's team routes.
+fn link_team() -> Option<String> {
+    parse_query(&net::opened_with())
+        .into_iter()
+        .find(|(k, _)| k == "team")
+        .map(|(_, v)| v)
+        .filter(|v| !v.is_empty())
+}
+
+thread_local! {
+    /// The sign-on session: its tokens live here, in memory only, and never in a signal, the
+    /// address or storage. The refresh cookie that renews them is HttpOnly.
+    static KEEPER: RefCell<Option<Signed>> = const { RefCell::new(None) };
+    static RENEWING: RefCell<bool> = const { RefCell::new(false) };
+}
+
+fn keeper_session() -> Option<Signed> {
+    KEEPER.with(|k| k.borrow().clone())
+}
+
+/// Trades the sign-on cookie for new tokens now. Callers at the same time wait for the one
+/// request rather than send a second. A failed trade (the tracker down) keeps the old tokens,
+/// which may still be good; a signed-out answer drops them.
+async fn renew() -> Option<Signed> {
+    if RENEWING.with(|r| r.replace(true)) {
+        while RENEWING.with(|r| *r.borrow()) {
+            net::sleep(50).await;
+        }
+        return keeper_session();
+    }
+    let r = tracker::refresh().await;
+    let out = match r {
+        Refresh::Signed(s) => {
+            KEEPER.with(|k| *k.borrow_mut() = Some(s.clone()));
+            Some(s)
+        }
+        Refresh::SignedOut => {
+            KEEPER.with(|k| *k.borrow_mut() = None);
+            None
+        }
+        Refresh::Failed => keeper_session(),
+    };
+    RENEWING.with(|r| *r.borrow_mut() = false);
+    out
+}
+
+/// Asks the tracker whether this browser has a single sign-on session. With one, the app signs
+/// in to the tracker with it and, without a view link, follows the gateway the tracker names.
+/// Without one it shows the providers. A tracker without single sign-on leaves the app as it
+/// was. The web build only: desktop and phones sign in with a person token.
+async fn start_sso(mut store: Store, view_link: bool, stream: String) {
+    if !cfg!(feature = "web") {
+        return;
+    }
+    let Some(offer) = tracker::offer().await else {
+        return;
+    };
+    store.offer.set(Some(offer));
+    let Some(s) = renew().await else {
+        if !view_link && matches!(*store.conn.peek(), Conn::Setup) {
+            store.conn.set(Conn::SignIn);
+        }
+        return;
+    };
+    spawn(keep_session(store));
+    if session::load_person().is_none() {
+        let token: TokenSource = Rc::new(|| keeper_session().map(|s| s.access_token));
+        let t = Tracker::new("", token, link_team());
+        sign_in_with(store, t, s.email.clone(), None).await;
+    }
+    if view_link || !matches!(*store.conn.peek(), Conn::Setup) {
+        return;
+    }
+    let (Some(g), Some(_)) = (s.gateway.clone(), s.id_token.as_ref()) else {
+        return;
+    };
+    let token: TokenSource = Rc::new(|| keeper_session().and_then(|s| s.id_token));
+    spawn(follow_live(g.url, g.room, token, true, stream, store));
+    spawn(tick(store));
+}
+
+/// Renews the sign-on session a minute before it expires, and again after a short wait when the
+/// tracker cannot be reached. When the tracker ends the session (a sign-out elsewhere, or the
+/// person left the team) the page starts over.
+async fn keep_session(_store: Store) {
+    const RETRY_MS: f64 = 15_000.0;
+    loop {
+        let wait = keeper_session().map_or(RETRY_MS, |s| renew_in(s.expires_in));
+        net::sleep(wait as u32).await;
+        let had = keeper_session().is_some();
+        match renew().await {
+            None if had => {
+                net::reload();
+                return;
+            }
+            None => return,
+            Some(_) => {}
+        }
+    }
+}
+
+/// Signs in with a pasted person token: None when it worked, or the sentence that says why not.
+pub async fn sign_in_person(store: Store, token: String) -> Option<String> {
+    let base = net::tracker_base()?;
+    let held = token.clone();
+    let source: TokenSource = Rc::new(move || Some(held.clone()));
+    let t = Tracker::new(&base, source, link_team());
+    sign_in_with(store, t, String::new(), Some(token)).await
+}
+
+/// The same team checks for a pasted token and a sign-on session. A refused second token leaves
+/// a working sign-in as it was; a refused pasted token is not kept for the next reload.
+async fn sign_in_with(
+    mut store: Store,
+    t: Tracker,
+    email: String,
+    pasted: Option<String>,
+) -> Option<String> {
+    let before = store.auth.peek().clone();
+    let had = store.tracker.peek().is_some() && matches!(before, Auth::SignedIn { .. });
+    store.auth.set(Auth::Checking);
+    let refuse = |mut store: Store, reason: String| {
+        store.auth.set(if had {
+            before.clone()
+        } else {
+            Auth::Refused(reason.clone())
+        });
+        Some(reason)
+    };
+    match t.me().await {
+        Ok(me) => {
+            if let Some(reason) = team_problem(t.team(), &me.teams) {
+                return refuse(store, reason);
+            }
+            match &pasted {
+                Some(p) => session::save_person(p),
+                None => session::forget_person(),
+            }
+            store.tracker.set(Some(t));
+            store.auth.set(Auth::SignedIn {
+                person: me.person,
+                email,
+            });
+            spawn(refresh_eligibility(store));
+            None
+        }
+        Err(o) => {
+            if pasted.is_some() && matches!(o, Outcome::Refused { .. }) {
+                session::forget_person();
+            }
+            refuse(store, o.reason())
+        }
+    }
+}
+
+/// Signs out: the token leaves memory and this tab's storage. A sign-on session also ends at
+/// the tracker, and the page then reloads to the sign-in screen, which drops the gateway
+/// connection made with it.
+pub fn sign_out(mut store: Store) {
+    session::forget_person();
+    store.tracker.set(None);
+    store.eligibility.set(None);
+    store.auth.set(Auth::SignedOut);
+    if keeper_session().is_some() {
+        spawn(async {
+            tracker::logout().await;
+            KEEPER.with(|k| *k.borrow_mut() = None);
+            net::reload();
+        });
+    }
+}
+
+/// Asks the tracker why each agent gets no work, for Home's chain. Only while Home shows: the
+/// answer is a snapshot of the tracker's memory and costs a lock on it. A refusal or an older
+/// tracker leaves None, which the chain names as a missing signal; a refused token signs out.
+pub async fn refresh_eligibility(mut store: Store) {
+    let Some(t) = store.tracker.peek().clone() else {
+        return;
+    };
+    if *store.view.peek() != View::Home {
+        return;
+    }
+    let r = t.eligibility().await;
+    if store.tracker.peek().as_ref() != Some(&t) {
+        return;
+    }
+    match r {
+        Ok(e) => store.eligibility.set(Some(e)),
+        Err(Outcome::Refused {
+            signed_out: true,
+            reason,
+            ..
+        }) => {
+            store.tracker.set(None);
+            store.eligibility.set(None);
+            store.auth.set(Auth::Refused(reason));
+        }
+        Err(_) => store.eligibility.set(None),
+    }
+}
+
+/// While Home shows, asks again every five minutes, so a stale answer does not stand all day.
+async fn watch_eligibility(store: Store) {
+    loop {
+        net::sleep(5 * 60_000).await;
+        refresh_eligibility(store).await;
+    }
+}
+
+/// Whether this build can reach a tracker at all: always on the web, and on desktop and phones
+/// only when the link names one.
+pub fn tracker_reachable() -> bool {
+    net::tracker_base().is_some()
 }
