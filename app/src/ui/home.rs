@@ -1,0 +1,531 @@
+//! Home in the specimen's order: the two figures the page is about and two stat cards, what
+//! holds work back, the open work by stage, then who waits and what looks stuck.
+
+use dioxus::prelude::*;
+
+use super::charts::{AgeBar, BarGradient, Donut, Gauge, Slice};
+use super::{NoLog, Top};
+use crate::app::{self, Conn, Store};
+use crate::logic::card::lead;
+use crate::logic::home::{
+    FLEET_TOP, QUEUE_TOP, STUCK_TOP, fleet, flow_segments, queue_top, red_mains, root_blockers,
+    stuck_items, wait_summary,
+};
+use crate::logic::metrics::{AgeTone, baselines, binding_stage, dur, slowest_stage};
+use crate::logic::plain::plain;
+use crate::logic::plural;
+use crate::logic::stages::stage_label;
+use crate::logic::views::View;
+
+/// `2d 4h` as number and unit pairs, so the units can be drawn small beside the figures.
+pub fn units(d: &str) -> Vec<(String, String)> {
+    d.split(' ')
+        .map(|part| {
+            let split = part
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(part.len());
+            (part[..split].to_string(), part[split..].to_string())
+        })
+        .collect()
+}
+
+#[component]
+fn Big(text: String) -> Element {
+    let parts = units(&text);
+    let figure = parts.iter().all(|(n, _)| !n.is_empty());
+    rsx! {
+        div { class: "big",
+            if figure {
+                for (n , u) in parts {
+                    "{n}"
+                    span { class: "unit", "{u}" }
+                }
+            } else {
+                "{text}"
+            }
+        }
+    }
+}
+
+/// One row of "Oldest in each stage".
+struct AgeRow {
+    stage: &'static str,
+    label: String,
+    n: usize,
+    fill: Option<f64>,
+    past: bool,
+    p50: Option<f64>,
+    what: String,
+    binding: bool,
+}
+
+struct Line {
+    key: String,
+    reference: String,
+    title: String,
+    why: Option<String>,
+    chip: Option<(Option<&'static str>, String)>,
+}
+
+#[component]
+pub fn Home() -> Element {
+    let store: Store = use_context();
+    let conn = store.conn.read().clone();
+    let Some(s) = store.snap.read().clone() else {
+        let waiting = matches!(
+            conn,
+            Conn::Loading { .. } | Conn::Retrying { .. } | Conn::Live | Conn::Fixture
+        );
+        return rsx! {
+            Top { title: "Home", sub: if waiting { "Reading the log." } else { "No log to show yet." } }
+            if !waiting {
+                NoLog { conn }
+            }
+        };
+    };
+    let now = *store.now.read();
+    let waiting = store.waiting.read();
+    let items = &s.items;
+    let base = baselines(&s.stage_times);
+    let open = items
+        .iter()
+        .filter(|i| i.stage != "done" && i.stage != "closed")
+        .count();
+    let count = |stage: &str| items.iter().filter(|i| i.stage == stage).count();
+    let waits = wait_summary(items, &waiting);
+    let blocked = count("blocked");
+    let sub = format!(
+        "{} open: {} on a person, {} held back by other work.",
+        plural(open, "item is", "items are"),
+        plural(waits.waiting, "waits", "wait"),
+        blocked
+    );
+
+    // The figure the page is about: the stage furthest past its own usual time.
+    let (slow_label, slow_big, slow_foot) = match slowest_stage(items, now, &base) {
+        _ if base.is_empty() => (
+            "Slowest to move".to_string(),
+            "—".to_string(),
+            "Too little finished work yet to know each stage's usual time.".to_string(),
+        ),
+        Some(w) => (
+            format!("Slowest to move: {}", stage_label(&w.stage)),
+            dur(w.oldest),
+            format!("Its oldest item is past the team's p85 of {}.", dur(w.p85)),
+        ),
+        None => (
+            "Slowest to move".to_string(),
+            "On time".to_string(),
+            "No stage is past its usual time.".to_string(),
+        ),
+    };
+    let wait_age = waits
+        .oldest
+        .and_then(|i| i.waiting_ms.or(i.stage_since_ms))
+        .map(|t| (now - t).max(0.0));
+    let (wait_big, wait_foot) = match (waits.oldest, wait_age) {
+        (Some(i), Some(a)) => (
+            dur(a),
+            format!(
+                "{} now. The oldest is {}.",
+                plural(waits.waiting, "item waits", "items wait"),
+                lead(i)
+            ),
+        ),
+        (Some(_), None) => (
+            "—".to_string(),
+            plural(waits.waiting, "item waits", "items wait"),
+        ),
+        _ => ("None".to_string(), "Nothing waits on a person.".to_string()),
+    };
+
+    let mains = &s.mains;
+    let red = red_mains(mains);
+    let green = mains.iter().filter(|m| m.state == "green").count();
+
+    let mut holding: Vec<Line> = red
+        .iter()
+        .map(|m| Line {
+            key: format!("main:{}", m.repo),
+            reference: m.repo.clone(),
+            title: format!(
+                "Default branch is red{}",
+                m.check
+                    .as_deref()
+                    .map(|c| format!(", {c} failed"))
+                    .unwrap_or_default()
+            ),
+            why: Some("Merges into this repo wait until it is green again.".into()),
+            chip: Some((Some("bad"), "Red".into())),
+        })
+        .collect();
+    holding.extend(root_blockers(items, 5).into_iter().map(|i| Line {
+        key: i.id.clone(),
+        reference: lead(i),
+        title: i.title.clone(),
+        why: Some(format!(
+            "Waits on nothing itself; finishing it frees {}.",
+            plural(i.holds_up.unwrap_or(0) as usize, "item", "items")
+        )),
+        chip: Some((None, format!("Holds up {}", i.holds_up.unwrap_or(0)))),
+    }));
+
+    let segments = flow_segments(items, now, &base);
+    let seg = |stage: &str| {
+        segments
+            .iter()
+            .find(|g| g.stage == stage)
+            .map_or(0, |g| g.count)
+    };
+    let slices = vec![
+        Slice {
+            series: 1,
+            label: "Triage".into(),
+            n: seg("triage"),
+        },
+        Slice {
+            series: 2,
+            label: "Ready".into(),
+            n: seg("ready"),
+        },
+        Slice {
+            series: 3,
+            label: "Working".into(),
+            n: seg("held"),
+        },
+        Slice {
+            series: 4,
+            label: "In review".into(),
+            n: seg("in_review"),
+        },
+        Slice {
+            series: 5,
+            label: "Needs you".into(),
+            n: seg("needs_you"),
+        },
+        Slice {
+            series: 6,
+            label: "Other".into(),
+            n: seg("proposed") + seg("blocked"),
+        },
+    ];
+    let charted: usize = slices.iter().map(|s| s.n).sum();
+    let binding = binding_stage(items, now, &base, false);
+
+    let p85_wait = s.wait_on_person.as_ref().and_then(|w| w.p85_ms);
+    let queue = queue_top(items, None, &waiting, QUEUE_TOP);
+    let queue_lines: Vec<Line> = queue
+        .top
+        .iter()
+        .map(|i| {
+            let age = i
+                .waiting_ms
+                .or(i.stage_since_ms)
+                .map(|t| (now - t).max(0.0));
+            let past = matches!((age, p85_wait), (Some(a), Some(p)) if a > p);
+            Line {
+                key: i.id.clone(),
+                reference: lead(i),
+                title: i.title.clone(),
+                why: crate::logic::inbox::inbox_kind(i)
+                    .map(|k| k.label().trim_end_matches('s').to_string()),
+                chip: age.map(|a| {
+                    (
+                        past.then_some("bad"),
+                        if past {
+                            format!("{}, past p85", dur(a))
+                        } else {
+                            dur(a)
+                        },
+                    )
+                }),
+            }
+        })
+        .collect();
+
+    let agents = fleet(&s.workers, items, now);
+    let working = agents.iter().filter(|a| a.working).count();
+    let agent_lines: Vec<Line> = agents
+        .iter()
+        .take(FLEET_TOP)
+        .map(|a| {
+            let (title, why) = match &a.hold {
+                Some(h) => (
+                    format!(
+                        "{}{}",
+                        h.title.clone().unwrap_or_else(|| h.item.clone()),
+                        if h.attempt > 1 {
+                            format!(", attempt {}", h.attempt)
+                        } else {
+                            String::new()
+                        }
+                    ),
+                    a.beat.as_ref().map(|b| b.text.clone()),
+                ),
+                None => ("Idle".to_string(), a.beat.as_ref().map(|b| b.text.clone())),
+            };
+            Line {
+                key: a.name.clone(),
+                reference: a.name.clone(),
+                title,
+                why,
+                chip: a
+                    .beat
+                    .as_ref()
+                    .filter(|b| b.silent)
+                    .map(|_| (Some("watch"), "Silent".to_string())),
+            }
+        })
+        .collect();
+
+    let stuck = stuck_items(items, now, &base);
+    let stuck_lines: Vec<Line> = stuck
+        .iter()
+        .take(STUCK_TOP)
+        .map(|l| Line {
+            key: l.id.clone(),
+            reference: l.lead.clone(),
+            title: l.title.clone(),
+            why: Some(l.why.join("; ")),
+            chip: Some((None, stage_label(&l.stage))),
+        })
+        .collect();
+
+    let ages: Vec<AgeRow> = segments
+        .iter()
+        .map(|g| {
+            let what = match (g.oldest, g.base) {
+                (Some(o), Some(b)) => format!("{} of p85 {}", dur(o), dur(b.p85)),
+                (Some(o), None) => dur(o),
+                (None, _) if g.count == 0 => "Empty".into(),
+                (None, _) => "No age".into(),
+            };
+            let p50 = g
+                .base
+                .filter(|b| b.p85 > 0.0)
+                .map(|b| (b.p50 / b.p85).min(1.0));
+            AgeRow {
+                stage: g.stage,
+                label: g.label.clone(),
+                n: g.count,
+                fill: g.fill,
+                past: g.tone == Some(AgeTone::P85),
+                p50,
+                what,
+                binding: g.binding,
+            }
+        })
+        .collect();
+
+    rsx! {
+        BarGradient {}
+        Top { title: "Home", sub }
+        div { class: "grid",
+            section { class: "surface hero span-3", "data-hero": "primary",
+                div { class: "label", "{slow_label}" }
+                Big { text: slow_big }
+                div { class: "foot", "{slow_foot}" }
+            }
+            section { class: "surface hero span-3", "data-hero": "secondary",
+                div { class: "label", "Longest wait on a person" }
+                Big { text: wait_big }
+                div { class: "foot", "{wait_foot}" }
+            }
+            section { class: "surface span-3",
+                div { class: "row",
+                    span { class: "title", "Open work" }
+                    span { class: "chip", "{count(\"held\")} with agents" }
+                }
+                div { class: "num", "{open}" }
+                div { class: "tiles",
+                    div { class: "tile",
+                        div { class: "k", "In review" }
+                        div { class: "v", "{waits.in_review}" }
+                    }
+                    div { class: "tile",
+                        div { class: "k", "Blocked" }
+                        div { class: "v", "{blocked}" }
+                    }
+                }
+            }
+            section { class: "surface span-3",
+                div { class: "row",
+                    span { class: "title", "Default branches green" }
+                    if !red.is_empty() {
+                        span { class: "chip", "data-tone": "bad", "{red.len()} red" }
+                    } else if !mains.is_empty() {
+                        span { class: "chip", "data-tone": "ok", "All green" }
+                    }
+                }
+                if mains.is_empty() {
+                    p { class: "empty", "No default branch has reported a check yet." }
+                } else {
+                    Gauge { good: green, total: mains.len(), aria: format!("{green} of {} default branches green", mains.len()) }
+                    div { class: "legend center",
+                        span { i { class: "dot ok", aria_hidden: "true" } "{green} green" }
+                        span { i { class: "dot bad", aria_hidden: "true" } "{red.len()} red" }
+                    }
+                }
+            }
+
+            if !holding.is_empty() {
+                section { class: "surface span-12 alert",
+                    p { class: "title", "Holding work back" }
+                    p { class: "note", "Fix these first: each one stops other work from moving." }
+                    Rows { lines: holding }
+                }
+            }
+
+            section { class: "surface span-5",
+                p { class: "title", "Open work by stage" }
+                p { class: "note", "{plural(charted, \"item\", \"items\")}, children counted with their parent" }
+                Donut { slices, label: "Open" }
+            }
+            section { class: "surface span-7",
+                p { class: "title", "Oldest in each stage" }
+                p { class: "note", "{binding}" }
+                div { class: "ages",
+                    for r in ages {
+                        div { key: "{r.stage}", class: "age", "data-binding": if r.binding { Some("true") } else { None },
+                            span { class: "stage", "{r.label}" }
+                            span { class: "n", "{r.n}" }
+                            AgeBar { fill: r.fill, past: r.past, p50: r.p50 }
+                            span { class: "what", "{r.what}" }
+                        }
+                    }
+                }
+                div { class: "legend",
+                    span { "Bar: oldest item against the stage's p85. Tick: p50." }
+                }
+            }
+
+            section { class: "surface span-7",
+                div { class: "row head",
+                    div {
+                        p { class: "title", "Waiting on people" }
+                        p { class: "note", "Oldest first, everyone's queue" }
+                    }
+                    span { class: "chip", "{queue.total} waiting" }
+                }
+                if queue_lines.is_empty() {
+                    p { class: "empty", "Nothing waits on a person." }
+                } else {
+                    Rows { lines: queue_lines }
+                }
+                div { class: "btns",
+                    button {
+                        class: "btn primary",
+                        r#type: "button",
+                        onclick: move |_| app::open_view(store, View::Inbox),
+                        if queue.more > 0 { "Open Needs you, {queue.more} more" } else { "Open Needs you" }
+                    }
+                }
+            }
+            section { class: "surface span-5",
+                div { class: "row head",
+                    div {
+                        p { class: "title", "Agents now" }
+                        p { class: "note", "{working} working, {agents.len() - working} idle" }
+                    }
+                }
+                if agent_lines.is_empty() {
+                    p { class: "empty", "No agent is running." }
+                } else {
+                    Rows { lines: agent_lines }
+                }
+            }
+
+            section { class: "surface span-12",
+                div { class: "row head",
+                    div {
+                        p { class: "title", "Looks stuck" }
+                        p { class: "note", "From what was recorded: many attempts, a quiet hold past its stage's p85, or rework not done" }
+                    }
+                    if stuck.len() > STUCK_TOP {
+                        span { class: "chip", "{stuck.len() - STUCK_TOP} more" }
+                    }
+                }
+                if stuck_lines.is_empty() {
+                    p { class: "empty", "Nothing looks stuck." }
+                } else {
+                    Rows { lines: stuck_lines }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Rows(lines: Vec<Line>) -> Element {
+    rsx! {
+        div { class: "rows",
+            for l in lines.into_iter().map(Line::plain) {
+                div { key: "{l.key}", class: if l.why.is_some() { "line two" } else { "line" },
+                    div { class: "stack",
+                        div { class: "what",
+                            code { class: "ref", "{l.reference}" }
+                            span { "{l.title}" }
+                        }
+                        if let Some(w) = &l.why {
+                            span { class: "why", "{w}" }
+                        }
+                    }
+                    if let Some((tone, text)) = &l.chip {
+                        span { class: "chip", "data-tone": *tone, "{text}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Line {
+    /// Titles and ids come from records anyone can write: shown without control or direction characters.
+    fn plain(self) -> Self {
+        Line {
+            reference: plain(&self.reference),
+            title: plain(&self.title),
+            why: self.why.map(|w| plain(&w)),
+            ..self
+        }
+    }
+}
+
+impl PartialEq for Line {
+    fn eq(&self, o: &Self) -> bool {
+        (
+            &self.key,
+            &self.reference,
+            &self.title,
+            &self.why,
+            &self.chip,
+        ) == (&o.key, &o.reference, &o.title, &o.why, &o.chip)
+    }
+}
+
+impl Clone for Line {
+    fn clone(&self) -> Self {
+        Line {
+            key: self.key.clone(),
+            reference: self.reference.clone(),
+            title: self.title.clone(),
+            why: self.why.clone(),
+            chip: self.chip.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_split_into_figures_and_units() {
+        assert_eq!(
+            units("2d 4h"),
+            vec![("2".into(), "d".into()), ("4".into(), "h".into())]
+        );
+        assert_eq!(units("45s"), vec![("45".into(), "s".into())]);
+        assert!(units("On time").iter().any(|(n, _)| n.is_empty()));
+    }
+}

@@ -1,0 +1,9 @@
+[application]
+name = "kbl"
+
+[web.app]
+title = "KBL"
+
+[bundle]
+identifier = "com.getfelix.kbl"
+publisher = "GetFelix"

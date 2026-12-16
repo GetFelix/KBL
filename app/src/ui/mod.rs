@@ -1,0 +1,198 @@
+//! The page: the shell (nav on the panel, the view on the background) and each view. The
+//! look is the GetFelix design language's specimen-dark; every colour and size comes from
+//! tokens.css, and no element carries a style attribute.
+
+mod charts;
+mod home;
+
+use dioxus::prelude::*;
+
+use crate::app::{self, Conn, Store};
+use crate::follow::DEFAULT_GATEWAY;
+use crate::logic::plural;
+use crate::logic::views::{View, encode_view};
+use crate::net;
+
+const TOKENS: Asset = asset!("/assets/tokens.css");
+const STYLES: Asset = asset!("/assets/kbl.css");
+// A folder, so fonts.css finds the font files beside it.
+const FONTS: Asset = asset!("/assets/fonts");
+
+#[component]
+pub fn App() -> Element {
+    let store = use_hook(|| {
+        let s = Store::new();
+        app::start(s);
+        app::follow_history(s);
+        s
+    });
+    use_context_provider(|| store);
+    let view = *store.view.read();
+    rsx! {
+        document::Title { "KBL" }
+        document::Stylesheet { href: "{FONTS}/fonts.css" }
+        document::Stylesheet { href: TOKENS }
+        document::Stylesheet { href: STYLES }
+        div { class: "shell",
+            Nav {}
+            main { class: "page", id: "main",
+                match view {
+                    View::Home => rsx! { home::Home {} },
+                    v => rsx! { Later { view: v } },
+                }
+            }
+        }
+    }
+}
+
+/// Counts beside the nav's views, from the same rows the views list.
+fn nav_count(store: Store, v: View) -> Option<usize> {
+    let snap = store.snap.read();
+    let s = snap.as_ref()?;
+    let open = |stage: &str| s.items.iter().filter(|i| i.stage == stage).count();
+    match v {
+        View::Home => None,
+        View::All => Some(
+            s.items
+                .iter()
+                .filter(|i| i.stage != "done" && i.stage != "closed")
+                .count(),
+        ),
+        View::Inbox => Some(crate::logic::inbox::inbox_for(&s.items, None, None).len()),
+        View::Blocked => Some(open("blocked")),
+        View::Features => Some(s.feature_count as usize),
+    }
+}
+
+#[component]
+fn Nav() -> Element {
+    rsx! {
+        nav { class: "nav", aria_label: "Main",
+            div { class: "brand", i { aria_hidden: "true" } "KBL" }
+            div { class: "nav-sec", "Work" }
+            NavLink { view: View::Home }
+            NavLink { view: View::All }
+            NavLink { view: View::Inbox }
+            NavLink { view: View::Blocked }
+            div { class: "nav-sec", "Plan" }
+            NavLink { view: View::Features }
+        }
+    }
+}
+
+#[component]
+fn NavLink(view: View) -> Element {
+    let store: Store = use_context();
+    let current = *store.view.read() == view;
+    let search = encode_view(&net::current_search(), view);
+    let href = if search.is_empty() {
+        "./".to_string()
+    } else {
+        format!("?{search}")
+    };
+    let count = nav_count(store, view);
+    rsx! {
+        a {
+            href,
+            "aria-current": if current { Some("page") } else { None },
+            onclick: move |e: MouseEvent| {
+                // A modified click opens the view's own address in a new tab, as a link does.
+                let m = e.modifiers();
+                if m.ctrl() || m.meta() || m.shift() {
+                    return;
+                }
+                e.prevent_default();
+                app::open_view(store, view);
+            },
+            span { "{view.label()}" }
+            if let Some(n) = count {
+                span { class: "count", "{n}" }
+            }
+        }
+    }
+}
+
+/// The page's title, a sentence under it, and the connection on the right.
+#[component]
+pub fn Top(title: String, sub: String) -> Element {
+    rsx! {
+        div { class: "top",
+            div {
+                h1 { "{title}" }
+                p { class: "sub", "{sub}" }
+            }
+            ConnChips {}
+        }
+    }
+}
+
+#[component]
+fn ConnChips() -> Element {
+    let store: Store = use_context();
+    let host = store.host.read().clone();
+    let (tone, words) = match &*store.conn.read() {
+        Conn::Live => (Some("ok"), "Live".to_string()),
+        Conn::Fixture => (None, "Built-in log".to_string()),
+        Conn::Loading { records } => (
+            None,
+            format!(
+                "Loading, {} read",
+                plural(*records as usize, "record", "records")
+            ),
+        ),
+        Conn::Retrying { secs, .. } => (Some("watch"), format!("Reconnecting in {secs}s")),
+        Conn::Stopped(_) => (Some("bad"), "Stopped".to_string()),
+        Conn::Setup | Conn::Refused(_) => (None, "Not connected".to_string()),
+    };
+    rsx! {
+        div { class: "chips", role: "status",
+            span { class: "chip", "data-tone": tone,
+                if tone.is_some() {
+                    span { class: "pip", aria_hidden: "true" }
+                }
+                "{words}"
+            }
+            if !host.is_empty() && host != "built-in log" {
+                span { class: "chip mono", "{host}" }
+            }
+        }
+    }
+}
+
+/// What the page shows instead of a view when there is no log to show.
+#[component]
+pub fn NoLog(conn: Conn) -> Element {
+    let (title, body) = match conn {
+        Conn::Refused(why) => ("This link cannot be followed", why),
+        Conn::Stopped(why) => (
+            "The log stopped",
+            format!("{why}. Reloading the page tries again."),
+        ),
+        _ => (
+            "Open KBL from a view link",
+            format!(
+                "A view link names the gateway, the room and a token: ?gateway={DEFAULT_GATEWAY}&room=…&token=…, as in docs/deploy.md. On desktop, put the whole link in KBL_LINK."
+            ),
+        ),
+    };
+    rsx! {
+        section { class: "surface later",
+            p { class: "title", "{title}" }
+            p { class: "note", "{body}" }
+        }
+    }
+}
+
+/// A view the port has not reached yet.
+#[component]
+fn Later(view: View) -> Element {
+    rsx! {
+        Top { title: view.label().to_string(), sub: "This view comes in a later part of the port.".to_string() }
+        section { class: "surface later",
+            p { class: "title", "Not here yet" }
+            p { class: "note",
+                "{view.label()} is still on the current KBL dashboard. Home is the first view in the new app; the list, the item panel and the rest follow part by part."
+            }
+        }
+    }
+}

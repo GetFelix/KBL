@@ -1,0 +1,39 @@
+[package]
+name = "kbl-app"
+version = "0.5.0"
+description = "The KBL dashboard in Dioxus: one Rust UI for the web, desktop and phones"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+publish = false
+
+# Its own workspace: the desktop and mobile renderers need system libraries (WebKitGTK on
+# Linux) that the main workspace's CI does not install, and Dioxus adds some 400 crates to
+# a lock the other programs do not need.
+[workspace]
+
+[features]
+default = ["web"]
+web = ["dioxus/web", "dep:web-sys", "dep:wasm-bindgen", "dep:js-sys", "dep:gloo-timers"]
+desktop = ["dioxus/desktop", "native"]
+mobile = ["dioxus/mobile", "native"]
+# The socket and timers of a native build, shared by desktop and phones.
+native = ["dep:tokio", "dep:tokio-tungstenite"]
+# Builds in the log of fixtures/home.json, read with its pinned clock, in place of a gateway:
+# for screenshots and design work. Never in a release.
+fixture = []
+
+[dependencies]
+dioxus = { version = "=0.7.10", default-features = false, features = ["macro", "html", "signals", "hooks", "launch", "logger", "document", "asset", "cli-config"] }
+kbl-wasm = { path = "../wasm" }
+base64 = "=0.22.1"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = { version = "=1.0.145", features = ["raw_value"] }
+futures-channel = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+web-sys = { version = "0.3", optional = true, features = ["WebSocket", "MessageEvent", "CloseEvent", "Event", "Window", "Location", "History", "Storage"] }
+js-sys = { version = "0.3", optional = true }
+wasm-bindgen = { version = "=0.2.130", optional = true }
+gloo-timers = { version = "0.3", optional = true, features = ["futures"] }
+tokio = { version = "1", optional = true, features = ["rt", "time"] }
+tokio-tungstenite = { version = "0.28", optional = true, features = ["rustls-tls-webpki-roots"] }

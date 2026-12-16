@@ -1,0 +1,23 @@
+//! The page's logic, ported from the TypeScript page's modules of the same names. Pure: no
+//! views and no clock of its own, so the tests pin every word and order.
+
+pub mod card;
+pub mod home;
+pub mod inbox;
+pub mod list;
+pub mod metrics;
+pub mod plain;
+pub mod stages;
+pub mod views;
+pub mod workers;
+
+/// `n one` or `n many`, as the page counts things.
+pub fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Compares two ids as JavaScript's `localeCompare` does for the ASCII ids the log holds.
+/// Byte order is enough for them and gives every reader the same order.
+pub fn by_id(a: &str, b: &str) -> std::cmp::Ordering {
+    a.cmp(b)
+}
