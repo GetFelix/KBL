@@ -205,3 +205,193 @@ pub fn on_history() -> UnboundedReceiver<String> {
     drop(tx);
     rx
 }
+
+/// One request to the tracker.
+pub struct Http<'a> {
+    pub method: &'a str,
+    /// A path at the tracker's origin on the web; a whole address from `tracker_base` elsewhere.
+    pub url: String,
+    pub bearer: Option<String>,
+    /// A JSON body.
+    pub body: Option<String>,
+    /// Sends the tracker's sign-on cookie and the page's own mark (`x-kbl-auth`), which the
+    /// tracker asks of refresh and sign-out. The web build only: no other build holds the cookie.
+    pub session_cookie: bool,
+    pub timeout_ms: u32,
+}
+
+/// Sends `req` and gives back the status and body text, or why no answer came ("timed out"
+/// when the time ran out).
+#[cfg(feature = "web")]
+pub async fn http(req: Http<'_>) -> Result<(u16, String), String> {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::JsFuture;
+
+    let err = |e: wasm_bindgen::JsValue| {
+        e.dyn_ref::<js_sys::Error>()
+            .map(|e| String::from(e.message()))
+            .unwrap_or_else(|| "the request failed".into())
+    };
+    let headers = web_sys::Headers::new().map_err(err)?;
+    if let Some(t) = &req.bearer {
+        headers
+            .set("authorization", &format!("Bearer {t}"))
+            .map_err(err)?;
+    }
+    if req.body.is_some() {
+        headers
+            .set("content-type", "application/json")
+            .map_err(err)?;
+    }
+    if req.session_cookie {
+        headers.set("x-kbl-auth", "1").map_err(err)?;
+    }
+    let abort = web_sys::AbortController::new().map_err(err)?;
+    let init = web_sys::RequestInit::new();
+    init.set_method(req.method);
+    init.set_headers(&headers);
+    init.set_signal(Some(&abort.signal()));
+    // Same origin only: the tracker's cookie goes with a sign-on call and with nothing else.
+    init.set_credentials(if req.session_cookie {
+        web_sys::RequestCredentials::SameOrigin
+    } else {
+        web_sys::RequestCredentials::Omit
+    });
+    if let Some(b) = &req.body {
+        init.set_body(&wasm_bindgen::JsValue::from_str(b));
+    }
+    let window = web_sys::window().ok_or("no window")?;
+    let timer = {
+        let abort = abort.clone();
+        gloo_timers::callback::Timeout::new(req.timeout_ms, move || abort.abort())
+    };
+    let sent = JsFuture::from(window.fetch_with_str_and_init(&req.url, &init)).await;
+    let res: web_sys::Response = match sent {
+        Ok(r) => r.unchecked_into(),
+        Err(e) => {
+            drop(timer);
+            return Err(if abort.signal().aborted() {
+                "timed out".into()
+            } else {
+                err(e)
+            });
+        }
+    };
+    let text = match res.text() {
+        Ok(p) => JsFuture::from(p)
+            .await
+            .ok()
+            .and_then(|t| t.as_string())
+            .unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    drop(timer);
+    Ok((res.status(), text))
+}
+
+#[cfg(not(feature = "web"))]
+pub async fn http(req: Http<'_>) -> Result<(u16, String), String> {
+    // Desktop and phones hold no sign-on cookie, so a sign-on call has nowhere to go.
+    if req.session_cookie || !req.url.contains("://") {
+        return Err("no tracker for sign-on here".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(req.timeout_ms.into()))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())?;
+    let method = reqwest::Method::from_bytes(req.method.as_bytes()).map_err(|e| e.to_string())?;
+    let mut r = client.request(method, &req.url);
+    if let Some(t) = &req.bearer {
+        r = r.bearer_auth(t);
+    }
+    if let Some(b) = req.body {
+        r = r.header("content-type", "application/json").body(b);
+    }
+    let res = r.send().await.map_err(|e| {
+        if e.is_timeout() {
+            "timed out".to_string()
+        } else {
+            e.to_string()
+        }
+    })?;
+    let status = res.status().as_u16();
+    Ok((status, res.text().await.unwrap_or_default()))
+}
+
+/// Where the tracker is. The web build talks only to its own origin, so this is empty there.
+/// Desktop and phones take it from the link's `tracker=`, and only an https address (or http
+/// on this machine): a person token is sent nowhere else.
+pub fn tracker_base() -> Option<String> {
+    #[cfg(feature = "web")]
+    return Some(String::new());
+    #[cfg(not(feature = "web"))]
+    crate::logic::views::parse_query(&opened_with())
+        .into_iter()
+        .find(|(k, _)| k == "tracker")
+        .and_then(|(_, v)| valid_tracker(&v).map(str::to_string))
+}
+
+/// An https address, or http on this machine, with no user, query or fragment.
+#[cfg(any(not(feature = "web"), test))]
+pub fn valid_tracker(raw: &str) -> Option<&str> {
+    let (scheme, rest) = raw.split_once("://")?;
+    let authority = rest.split('/').next()?;
+    if authority.is_empty() || authority.contains('@') || raw.contains(['?', '#']) {
+        return None;
+    }
+    let host = if authority.starts_with('[') {
+        authority.split_inclusive(']').next()?
+    } else {
+        authority.split(':').next()?
+    };
+    match scheme.to_ascii_lowercase().as_str() {
+        "https" => Some(raw),
+        "http"
+            if matches!(
+                host.to_ascii_lowercase().as_str(),
+                "localhost" | "127.0.0.1" | "[::1]"
+            ) =>
+        {
+            Some(raw)
+        }
+        _ => None,
+    }
+}
+
+/// The page's own path and query, which a sign-in comes back to.
+pub fn here() -> String {
+    #[cfg(feature = "web")]
+    if let Some(w) = web_sys::window() {
+        let l = w.location();
+        return format!(
+            "{}{}",
+            l.pathname().unwrap_or_else(|_| "/".into()),
+            l.search().unwrap_or_default()
+        );
+    }
+    "/".into()
+}
+
+/// Reloads the page, after a sign-out. Desktop has no page to reload.
+pub fn reload() {
+    #[cfg(feature = "web")]
+    if let Some(w) = web_sys::window() {
+        let _ = w.location().reload();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_tracker;
+
+    #[test]
+    fn a_tracker_is_https_or_this_machine() {
+        assert!(valid_tracker("https://tracker.example").is_some());
+        assert!(valid_tracker("http://localhost:8080").is_some());
+        assert!(valid_tracker("http://tracker.example").is_none());
+        assert!(valid_tracker("https://user@tracker.example").is_none());
+        assert!(valid_tracker("https://tracker.example/?x=1").is_none());
+        assert!(valid_tracker("tracker.example").is_none());
+    }
+}

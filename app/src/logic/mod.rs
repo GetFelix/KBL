@@ -9,6 +9,7 @@ pub mod list;
 pub mod metrics;
 pub mod moving;
 pub mod plain;
+pub mod signin;
 pub mod stages;
 pub mod system;
 pub mod views;

@@ -4,10 +4,11 @@
 
 mod charts;
 mod home;
+mod signin;
 
 use dioxus::prelude::*;
 
-use crate::app::{self, Conn, Store};
+use crate::app::{self, Auth, Conn, Store};
 use crate::follow::DEFAULT_GATEWAY;
 use crate::logic::plural;
 use crate::logic::views::{View, encode_view};
@@ -42,6 +43,7 @@ pub fn App() -> Element {
                 }
             }
         }
+        signin::SignInDialog {}
     }
 }
 
@@ -121,7 +123,10 @@ pub fn Top(title: String, sub: String) -> Element {
                 h1 { "{title}" }
                 p { class: "sub", "{sub}" }
             }
-            ConnChips {}
+            div { class: "chips",
+                ConnChips {}
+                signin::Account {}
+            }
         }
     }
 }
@@ -142,10 +147,10 @@ fn ConnChips() -> Element {
         ),
         Conn::Retrying { secs, .. } => (Some("watch"), format!("Reconnecting in {secs}s")),
         Conn::Stopped(_) => (Some("bad"), "Stopped".to_string()),
-        Conn::Setup | Conn::Refused(_) => (None, "Not connected".to_string()),
+        Conn::Setup | Conn::SignIn | Conn::Refused(_) => (None, "Not connected".to_string()),
     };
     rsx! {
-        div { class: "chips", role: "status",
+        span { class: "chips", role: "status",
             span { class: "chip", "data-tone": tone,
                 if tone.is_some() {
                     span { class: "pip", aria_hidden: "true" }
@@ -162,6 +167,11 @@ fn ConnChips() -> Element {
 /// What the page shows instead of a view when there is no log to show.
 #[component]
 pub fn NoLog(conn: Conn) -> Element {
+    let store: Store = use_context();
+    let signed_in = matches!(*store.auth.read(), Auth::SignedIn { .. });
+    if conn == Conn::SignIn && !signed_in {
+        return rsx! { signin::SignInScreen {} };
+    }
     let (title, body) = match conn {
         Conn::Refused(why) => ("This link cannot be followed", why),
         Conn::Stopped(why) => (

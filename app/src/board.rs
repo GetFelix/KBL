@@ -7,8 +7,8 @@ use kbl_wasm::Folder;
 use crate::logic::charts::cumulative_flow;
 use crate::logic::metrics::BASELINE_DAYS;
 use crate::model::{
-    CumulativeFlow, ItemRow, MainRow, MetricsHead, ReviewLoad, Sources, StageTime, WaitOnPerson,
-    WorkerRow,
+    CumulativeFlow, FeatureSpecRow, ItemRow, MainRow, MetricsHead, ReviewLoad, Sources, StageTime,
+    WaitOnPerson, WorkerRow,
 };
 
 /// Days the cumulative flow covers.
@@ -35,6 +35,8 @@ pub struct Snapshot {
     pub review_load: ReviewLoad,
     pub sources: Sources,
     pub feature_count: u32,
+    /// The features' spec rows, for System's spec freshness.
+    pub features: Vec<FeatureSpecRow>,
     /// Open items per stage at the end of each of the last `FLOW_DAYS` days, or None when the
     /// fold cannot say.
     pub flow: Option<CumulativeFlow>,
@@ -90,6 +92,11 @@ impl Board {
             review_load: serde_json::from_str(&self.folder.review_load_json()).unwrap_or_default(),
             sources: serde_json::from_str(&self.folder.sources_json(now_ms)).unwrap_or_default(),
             feature_count: self.folder.feature_count(),
+            features: if self.folder.feature_count() > 0 {
+                parse(&self.folder.features_json())
+            } else {
+                Vec::new()
+            },
             flow: cumulative_flow(&self.folder.flow_json(now_ms, FLOW_DAYS)),
             refused: self.refused,
         }

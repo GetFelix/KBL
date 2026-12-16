@@ -7,7 +7,7 @@ use super::charts::{
     AgeBar, AgingChart, BarGradient, Donut, FLOW_STACK, FlowChart, Gauge, Slice, band_series,
 };
 use super::{NoLog, Top};
-use crate::app::{self, Conn, Store};
+use crate::app::{self, Auth, Conn, Store};
 use crate::logic::card::lead;
 use crate::logic::charts::{AGING_DOTS, FLOW_MIN_DAYS, aging_points, cap_aging, flow_window};
 use crate::logic::home::{
@@ -322,16 +322,20 @@ pub fn Home() -> Element {
         })
         .collect();
 
-    // Signed out, the page has no answer from the tracker on who may take what, so Match is unknown.
+    // Who may take what is the tracker's answer; signed out, the page has none, so Match is
+    // unknown. Feature rows are read for a signed-in person only, as the TypeScript page does.
+    let signed_in = matches!(*store.auth.read(), Auth::SignedIn { .. });
+    let eligibility = store.eligibility.read().clone().filter(|_| signed_in);
     let chain = diagnose(&Inputs {
         items,
         sources: &s.sources,
         workers: &s.workers,
-        eligibility: None,
+        eligibility: eligibility.as_ref(),
         now,
     });
     let first = first_problem(&chain).map(|d| d.text.clone());
-    let system = system_health(&s.sources, &s.workers, now);
+    let features: &[crate::model::FeatureSpecRow] = if signed_in { &s.features } else { &[] };
+    let system = system_health(&s.sources, &s.workers, now, features);
     let (aging, hidden) = cap_aging(aging_points(items, now, &base), AGING_DOTS);
     let aging_known = aging.iter().any(|g| g.base.is_some());
     let (flow, plot) = flow_window(s.flow.as_ref());
@@ -496,7 +500,7 @@ pub fn Home() -> Element {
                 div { class: "row head",
                     div {
                         p { class: "title", "System" }
-                        p { class: "note", "Sources and agent tokens, from recorded times only" }
+                        p { class: "note", "Sources, agent tokens and published specs, from recorded times only" }
                     }
                     if !system.flags.is_empty() {
                         span { class: "chip", "data-tone": "watch", "{system.flags.len()} to check" }
@@ -515,7 +519,13 @@ pub fn Home() -> Element {
                         for f in system.flags {
                             div { key: "{f.kind.name()}:{f.subject}", class: "line",
                                 span { class: "flag", span { class: "mark", "aria-hidden": "true", "▲" } "{plain(&f.text)}" }
-                                span { class: "chip", if f.to == FlagTo::Sources { "Sources" } else { "Workers" } }
+                                span { class: "chip",
+                                    match f.to {
+                                        FlagTo::Sources => "Sources",
+                                        FlagTo::Workers => "Workers",
+                                        FlagTo::Feature => "Feature",
+                                    }
+                                }
                             }
                         }
                     }
