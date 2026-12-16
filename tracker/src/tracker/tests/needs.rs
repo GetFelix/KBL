@@ -24,6 +24,7 @@ async fn at_20(fake: &Fake) -> Tracker<Fake> {
                 needs: vec!["azure".into(), "gpu".into(), "network".into()],
                 ..Default::default()
             }),
+            ci: None,
         },
     )
     .await

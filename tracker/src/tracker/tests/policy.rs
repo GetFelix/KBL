@@ -58,6 +58,7 @@ async fn imported(t: &Tracker<Fake>, id: &str) {
                 sizes: vec![],
                 needs: vec!["safety-review".into()],
             }),
+            ci: None,
         },
     )
     .await;

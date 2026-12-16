@@ -68,6 +68,7 @@ fn allowed(record: &WorkRecord) -> bool {
         | WorkRecord::LeftScope { .. }
         | WorkRecord::ReturnedToScope { .. }
         | WorkRecord::PrStatus { .. }
+        | WorkRecord::CheckEvidence { .. }
         | WorkRecord::FlakeRetried { .. }
         | WorkRecord::SourceStalled { .. }
         | WorkRecord::MainStatus { .. }
@@ -98,6 +99,7 @@ fn targets(record: &WorkRecord) -> Vec<&ItemId> {
         | WorkRecord::LeftScope { item }
         | WorkRecord::ReturnedToScope { item }
         | WorkRecord::PrStatus { item, .. }
+        | WorkRecord::CheckEvidence { item, .. }
         | WorkRecord::FlakeRetried { item, .. }
         | WorkRecord::CheckFailed { item, .. }
         | WorkRecord::Reopened { item }
@@ -360,7 +362,9 @@ impl<B: Broker> Tracker<B> {
                         || (own == PULL_REQUEST_SOURCE
                             && matches!(
                                 record,
-                                WorkRecord::PrStatus { .. } | WorkRecord::CheckFailed { .. }
+                                WorkRecord::PrStatus { .. }
+                                    | WorkRecord::CheckEvidence { .. }
+                                    | WorkRecord::CheckFailed { .. }
                             ))
                 }
             };

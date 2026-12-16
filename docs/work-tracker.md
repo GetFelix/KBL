@@ -54,6 +54,7 @@ operations as MCP tools in `kbl-mcp` for agents:
 | `decide`, `record_step`, `edit` | Record a decision, a command it ran, or a code change, on the item ([decision-replay.md](decision-replay.md#what-gets-recorded)). A fix's decision can carry a revert check |
 | `work_triage` | Answers the triage item the agent holds with a proposal for the item under triage: `tier` and `why`, a `size` (the tool's rubric: S one file, M a few files in one crate, L several crates, a format, concurrency, durability or a security boundary, XL needs design or a split; the sizes a team accepts are its vocabulary's, S, M and L by default), an optional `duplicate_of`, `depends_on`, `related` and `split`, or `unclear`. Work the item needs from another repo is posted first, with `work_post`. See [Kinds of work](#kinds-of-work) |
 | `work_finding`, `work_verdict` | Record a finding of the review the agent holds, and end a final review with a recommendation. See [Review as work](#review-as-work) |
+| `work_scenarios`, `work_scenario_result` | For the holder of a verify review: read the root's holdout scenarios with their text, and record `passed`, `failed` or `unknown` for one on the verify item's head. See [Holdout scenarios](#holdout-scenarios) |
 | `supervise_start`, `supervise_stop`, `supervise_status` | Run a pool of worker agents from launch profiles, top it up on a timer, and show it. Only with `KBL_SUPERVISE_CONFIG`; see [supervise](design/supervise.md) |
 
 Every `kbl-mcp` work tool, claiming included, calls the tracker over REST
@@ -361,7 +362,7 @@ Each session needs a token of its own; `kbl-tool agent add` makes one
 | `POST /v1/work/records` `{record}` | person | Appends a record a person may write, if the fold accepts it |
 | `POST /v1/work/claims/pause` `{paused, reason?}` | person | Pauses new claims before an upgrade (`paused: true`), or takes them again. While paused, `work_next` answers `claimed: false` with `paused` and the reason, and `work_peek` lists nothing; an agent still gets back the item it holds. Answers `{paused, held, held_items}`, so an upgrade can wait for `held` to reach 0. Kept in memory: a restarted tracker takes claims again |
 | `POST /v1/ingest/records` `{record}` | ingest | Appends an upstream sync record (`imported`, `accepted`, `context`, `linked`, `unlinked` of an edge ingest made, `updated`, `left_scope`, `returned_to_scope`, `reopened`, a `triage` or `augment` `proposed`, a `closed` as completed or upstream, and for a feature an upstream `ruling_proposed`, a `spec_fetched`, a `proposal_source_changed`, a `doc_read`, a `code_index_read` and a `code_analysis_read`, and the outcome of a ruling's comment as `writeback_posted` or `writeback_failed`, never a ruling, an accept, a reject or a publish) as the tracker's role under ingest's name, if the fold accepts it. A `context` with the same text as the entry already holds, on an entry no agent wrote, logs nothing and answers `unchanged: true` with the entry's offset, so an ingest that lost its saved state and writes every open root's entries again does not grow the log |
-| `GET /v1/ingest/roots` | ingest | Every imported root: item, source, upstream id, stage, whether it is closed, whether upstream sync (not a person) closed it (and whether that close was a merge) or last reopened it, whether upstream sync took it out of scope (`left_scope_by_sync`), whether it has children, whether an agent holds it, its pull request, when it was first claimed, its pull request status, and whether its current open request has a merge recommendation, green checks, and no open review fixes (`merge_ready`) |
+| `GET /v1/ingest/roots` | ingest | Every imported root: item, source, upstream id, stage, whether it is closed, whether upstream sync (not a person) closed it (and whether that close was a merge) or last reopened it, whether upstream sync took it out of scope (`left_scope_by_sync`), whether it has children, whether an agent holds it, its pull request, when it was first claimed, its pull request status, and whether its current open request has a merge recommendation, green checks, no open review fixes, and green check evidence on the reviewed head that passes every rules check mapped to CI (`merge_ready`) |
 | `GET /v1/ingest/features` | ingest | The open [features](design/feature-spaces.md#upstream) of the worker's source (every source for a token tied to none): item, repo, upstream issue, the spec link, the published commits that still have no stored copy (at most 3, newest first) and the proposals already made from upstream comments with the digest of each comment as first read, and the committed rulings whose comment on the issue is still queued (at most 5, with the committed title and text, the committer and the ruling it supersedes), and `code`: per repo the feature's code is in, its code links with the links version, the call graph in force, the last failed read and whether the analysis in force is current. A feature whose repo, or whose spec's repo, the team closed is left out, and so is a closed feature. At most 100 |
 | `POST /v1/ingest/specs` `{text}` | ingest | Stores a spec copy, at most 256 KiB, under the hash of its bytes and answers `{digest}`. The same bytes store once. It stores only while an open feature has a published commit still waiting for a copy; otherwise it answers `not_wanted`. A `spec_fetched` record may name only a digest stored here |
 | `POST /v1/ingest/callgraphs?repo=&commit=` with the file as the body | ingest | Checks a [call-graph file](design/spec-editor.md#call-graph) again with the core's `callgraph::parse` (at most 16 MiB, `413` past it; a refusal names the code, such as `bad_syntax` or `wrong_commit`), stores it in the team cache under the hash of its bytes, and answers `{digest, symbols, edges}`. Only for a repo an open feature of the worker's source names as its own or links code in (`not_wanted`). A `code_index_read` must name a file stored here with its commit and counts (`no_such_index`) |
@@ -456,6 +457,8 @@ does not parse, an unknown kind of work or text over the inline limit is a
 | `POST /v1/work/post` `{item, key, work: "prerequisite", ...}` | Work another repo must do first. From a held triage item it is for the item under triage. See [Prerequisites in another repo](#prerequisites-in-another-repo) |
 | `POST /v1/work/link` `{item, to}` | `item` waits on `to`. The agent must hold `item`, a child of it, or its parent, and both must be in one tree. The edge is refused with `cycle` if `to` already waits on `item`, directly or through other items |
 | `POST /v1/work/rules/read` `{item}` | Reads the rules in effect for the held item |
+| `POST /v1/work/scenarios/read` `{item}` | Agent only, for the holder of a verify review who never worked on its root. Answers `{item, root, pr, head, version, scenarios}`, each scenario with its name, text and any result. `409` with `why: not_verify` for any other item, `scenarios_changed` once a person has set new ones, `403` for an author of the tree. See [Holdout scenarios](#holdout-scenarios) |
+| `POST /v1/work/scenarios/result` `{item, head, scenario, result, note?, url?}` | Agent only, for the holder of a verify review. Writes `scenario_result`: `passed`, `failed` or `unknown` for one scenario on the item's head. `409` with `stale_head`, `bad_scenario` or `duplicate` writes nothing. Format 37 |
 | `POST /v1/work/rulings` `{item, ack?}` | Agent only. Reads the ruling set of the feature the held item is under, as `{item, feature, built_on}`. With `ack` it writes `rulings_seen` for the version it read and answers `seen: {version, offset}`. `409` with `why: not_under_a_feature` for an item under no feature |
 | `POST /v1/work/rulings/propose` `{item, title, text}` | Agent only. Writes `ruling_proposed` on the feature the held item is under, as the token's agent, and answers `{proposal, feature, offset}`. `409` with `why: not_under_a_feature`, `feature_closed` or `limit_reached` (3 open from this agent, 30 open from agents, 20 ever from this agent, or 500 proposals on the feature). A person's token is refused |
 | `POST /v1/work/rulings/finding` `{item, text}` | Agent only. Writes a `finding` thread entry, never a reply, and answers `{n, feature, offset}`. At most 5 an attempt and 100 on a feature (`limit_reached`) |
@@ -544,7 +547,8 @@ record if the fold accepts it:
 | `POST /v1/work/workers/exchange` `{code}` (no token) | Trades the one-time code a start with `exchange: true` answered, instead of a token, for the worker's token. A code works once and for 10 minutes and is kept in memory only, so a tracker restart loses it. For hosted workers started through a hook; see [supervise](design/supervise.md) |
 | `GET /v1/work/workers` (agent or person token) | Your workers, or every worker for a person: supervisor, vendor, profile, model, what each holds, when it stopped, and whether it finished on its own |
 | `POST /v1/work/prices` `{model, unit, price_micros, effective_from_ms?, expected_price?}` | `price_set`: the price of one unit of a model from now, or from a later time. See [Cost and spend](#cost-and-spend) |
-| `POST /v1/work/rules` `{source, repo, root?, text?, checks?}` (`text` is a string) | `rules_set`, the [standing rules](#standing-rules) for a repo or one root |
+| `POST /v1/work/rules` `{source, repo, root?, text?, checks?, ci?}` (`text` is a string, `ci` maps a check to its CI check) | `rules_set`, the [standing rules](#standing-rules) for a repo or one root |
+| `POST /v1/work/scenarios` `{item, scenarios}` (person token) | `scenarios_set`: the [holdout scenarios](#holdout-scenarios) of a root or a feature, each `{name, text}`. An empty list removes them. On a feature only its deciders may set them. Format 37 |
 | `POST /v1/work/flag` `{item}` | `flagged` with `flagged: true`: the item moves to Needs you and is not handed out. See [Flagging an item for a person](#flagging-an-item-for-a-person) |
 | `POST /v1/work/unflag` `{item}` | `flagged` with `flagged: false`: the item leaves Needs you, unless it waits there for another reason |
 | `POST /v1/work/retry` `{item}` | `retried`: an item that used its tries gets a fresh set. See [Card actions on My queue](#card-actions-on-my-queue) |
@@ -2177,8 +2181,17 @@ Rules have two parts, each optional:
   is enough.
 - `checks`: commands to run before pushing, at most 20, each at most 500 bytes.
   The agent runs them. The tracker never does.
+- `ci` (format 36): the CI check that runs a command, as `{command: check}`.
+  Each key must be one of the same record's `checks` and each name 1 to 200
+  bytes, or the record is refused as `bad_check`. A request is not
+  `merge_ready` until every mapped check is `passed` in the
+  [check evidence](#check-evidence-on-the-head-commit) on the reviewed head,
+  so the agent saying it ran `cargo test` is not enough. A mapped check the
+  evidence leaves out counts as `not_run`. `ci` travels with `checks`: a
+  root's `checks` override the repo's mapping too, and a record that sets
+  only `vocabulary` keeps it.
 
-A person sets them with `POST /v1/work/rules {source, repo, root?, text?, checks?}`,
+A person sets them with `POST /v1/work/rules {source, repo, root?, text?, checks?, ci?}`,
 which writes a `rules_set` record. Without `root` the rules are the repo's; with
 it they are that root's own. The latest record for a scope wins and its offset
 is the version. A record can set one part and leave the other alone. For an
@@ -2277,13 +2290,95 @@ flowchart LR
   whether it failed with the fix reverted, and whether it passed with it
   restored. The attempt lists the decisions where both held, so the
   dashboard shows which fixes a test guards.
+- **Verify.** A root with [holdout scenarios](#holdout-scenarios) also gets
+  a verify review once CI settles green, which runs them. It has a cap of
+  its own and does not count toward the 8.
 - **The verdict.** A final review ends with `work_verdict`, `merge` or `block`
   and a reason, and cannot complete without one. A merge is refused while a
   fix a review asked for is open. The verdict sits on the root with the
-  request it was about, and goes stale if the root reports another. The
-  dashboard shows it; `merge_ready` is true only while that same request is
-  open with green checks and no review fix open. Merging stays a person's
-  action, and nothing in this flow closes the root.
+  request it was about, and goes stale if the root reports another. From
+  format 35 it also names the head commit the review read: the `head` the
+  reviewer passes, or else the one CI last settled on (see
+  [Check evidence](#check-evidence-on-the-head-commit)). A `head` other
+  than the one CI last settled on is refused (`stale_head`). The dashboard
+  shows the verdict; `merge_ready` is true only while that same request is
+  open with green checks, no review fix open, and check evidence on the
+  verdict's own head that has at least one pass and no failure. Merging
+  stays a person's action, and nothing in this flow closes the root.
+- **A push after the verdict.** When CI settles green on a head other than
+  the one a merge verdict read, `merge_ready` goes false and the root gets a
+  fresh final review of the same tier, one however often CI settles again,
+  within the 8 review items. Its verdict on the new head makes the request
+  ready again. A red head waits for its fix to go green first.
+
+### Holdout scenarios
+
+From format 37 a person can set holdout acceptance scenarios on a root or a
+feature: up to 20, each a name of at most 120 bytes and a text of at most
+2048 that says what to check. The agents that build the change never see the
+text, so they cannot write to it; an agent that did not work on the tree runs
+them and records what happened.
+
+- **Set by a person.** `POST /v1/work/scenarios {item, scenarios}` writes
+  `scenarios_set`. An agent's is refused. A root's own scenarios apply to it;
+  a root with none takes its feature's. Names are plain and unique. An empty
+  list removes them. Setting new ones makes every result on the old ones
+  stale.
+- **Where the text lives.** Only in the `scenarios_set` record, which the
+  tracker and person viewers read. The fold keeps the names and the record's
+  offset. No claim reply, context read, purpose or fix carries the text, and
+  it never goes to the artifacts cache, which any agent of a run can read.
+- **One verify item per head.** When check evidence on a request's head is
+  green and the request has had a final review, the fold opens a `review`
+  child of pass `verify` with that review's tier, for that root, request,
+  head and scenario version. At most one is open at a time and at most 8 a
+  root. A red head opens none, and a new head or new scenarios cancel the
+  open one and open a fresh one.
+- **Never an author.** The same exclusion as a review: an agent that worked
+  on the tree is never given the item, its claim is refused, and the read is
+  `403`. The claim reply names the head and version; the holder reads the
+  text with `work_scenarios`, and only while it holds the item. The
+  `kbl-verify` procedure comes with the claim.
+- **Results.** `work_scenario_result` records `passed`, `failed` or `unknown`
+  for one scenario, with a note of at most 500 bytes and a link. A result on
+  another head is `stale_head`, a second one for the same scenario
+  `duplicate`. The item completes once every scenario has one. A finding is
+  refused on a verify item, since its text would reach the fix.
+- **A failure becomes fix work.** A `failed` result opens a fix under the
+  root that names the scenario only, draws one item from the root's budget,
+  and lands in the request like a review's fix.
+- **What it holds.** `merge_ready` needs every scenario `passed` on the
+  verdict's head and the current version. A push to a new head makes the
+  results stale until a fresh verify item passes them.
+
+A feature's scenarios take effect only for a root under it that reports a
+request, which no root does yet.
+
+### Check evidence on the head commit
+
+The author of a change should not be the one who says its checks passed.
+From format 35, ingest records each check's result on a pull request's head
+commit as `check_evidence`, written by the tracker on its behalf: an agent's
+or a person's is refused. It names the request the root reports, the head
+commit, and up to 50 checks, each `passed`, `failed` or `not_run` with its
+link. A skipped or neutral check is `not_run`, never a pass. GitHub and
+GitLab report it.
+
+- **When.** Once every counted check on the head has a result and any flake
+  re-run has settled. The same checks count as for `pr_status`: the branch's
+  required checks when they are known, and never a check run or status
+  written by KBL's own credential. Ingest writes it before the status, so a
+  green status for a new head never stands beside the old head's evidence.
+- **Once per result.** The same request, head and results again is a
+  duplicate. New results on the same head (a re-run) replace the old.
+- **What reads it.** The review verdict binds to its head, `merge_ready`
+  needs it green on that head and needs every rules check with a `ci`
+  mapping `passed` in it, and a push after the verdict opens a fresh final
+  review.
+- **GitLab.** A finished head pipeline (`success` or `failed`) is evidence on
+  the commit it ran, one check per job. A job that failed but may fail, was
+  skipped, waits for a hand or was cancelled is `not_run`. Jobs past one page
+  are no evidence, and neither is a pipeline still running.
 
 Threat model: a reviewer is an agent, so everything it writes is bounded and
 attributed to its token. It can fail to find a bug or recommend a merge it
@@ -2303,7 +2398,7 @@ the operator's job.
 | `question` | Any agent | An answer record that cites stream and offset |
 | `resume` | Any agent | Whatever the asker was doing, carried on from the answer. Only an answer creates it |
 | `test` | Any agent | Test follow-up for an item, as progress records |
-| `review` | An agent that names the reviewer tier, and did not work on the request | Findings, and for a final review a verdict. Only the tracker creates it. See [Review as work](#review-as-work) |
+| `review` | An agent that names the reviewer tier, and did not work on the request | Findings, and for a final review a verdict. A verify review gives one result per holdout scenario. Only the tracker creates it. See [Review as work](#review-as-work) and [Holdout scenarios](#holdout-scenarios) |
 | `fix_check` | A coding agent | A push to the root's pull request that makes the failed check pass. Only the tracker creates it, from a failed check. See [Failed checks become fix work](#failed-checks-become-fix-work) |
 | `fix_main` | A coding agent | A pull request that makes the repo's default branch green. Only the tracker creates it, from a red `main_status`. See [A red default branch becomes fix work](#a-red-default-branch-becomes-fix-work) |
 | `update_branch` | A coding agent | A push to the root's pull request that merges the default branch in and resolves the conflicts. Only the tracker creates it, from a `pr_status` that shows the request conflicting. See [A stalled pull request becomes update work](#a-stalled-pull-request-becomes-update-work) |

@@ -13,6 +13,7 @@ mod code;
 mod commands;
 mod decisions;
 mod docs;
+mod evidence;
 mod facts;
 mod features;
 mod fix_check;

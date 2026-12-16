@@ -110,7 +110,14 @@ fn attach(reply: &mut Value, library: &Library, skills_sent: &std::sync::atomic:
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    reply["procedure"] = match library.for_kind(&kind) {
+    // A verify review runs the root's holdout scenarios, so it takes the
+    // verify procedure; other reviews take the review procedure.
+    let procedure = if kind == "review" && !reply["item"]["verify"].is_null() {
+        library.for_pass("verify")
+    } else {
+        library.for_kind(&kind)
+    };
+    reply["procedure"] = match procedure {
         Some(p) => p.json(),
         None => Value::Null,
     };
