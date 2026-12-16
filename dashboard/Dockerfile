@@ -3,8 +3,10 @@
 # as a non-root user and listens on 8080. Build
 # context: the repository root (dev/compose.yml does this).
 # Base images are pinned by digest (node:24-bookworm, nginx-unprivileged:1-alpine); bump them
-# on purpose. Only the final stage ships, so the build stage running as root is not in the image.
-FROM docker.io/library/node:24-bookworm@sha256:9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496 AS build
+# on purpose. They come from Amazon's public mirror of the same images (the digests match
+# Docker Hub's), because Docker Hub rate-limits shared CI runners. Only the final stage
+# ships, so the build stage running as root is not in the image.
+FROM public.ecr.aws/docker/library/node:24-bookworm@sha256:9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496 AS build
 # rustup-init is fetched by version and checked against its published sha256 per platform,
 # not piped from a script.
 ARG RUSTUP_VERSION=1.29.3
@@ -31,7 +33,7 @@ WORKDIR /src/dashboard
 # esbuild's install script only checks its binary; the platform package already carries it.
 RUN npm ci --ignore-scripts && npm run build
 
-FROM docker.io/nginxinc/nginx-unprivileged:1-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
+FROM public.ecr.aws/nginx/nginx-unprivileged:1-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
 # The base image renders templates into conf.d at start, after it has read the
 # container's resolvers into NGINX_LOCAL_RESOLVERS.
 ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
