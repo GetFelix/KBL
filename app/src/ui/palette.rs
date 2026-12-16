@@ -6,7 +6,7 @@
 use dioxus::prelude::*;
 
 use super::work;
-use crate::app::{self, Overlay, Store};
+use crate::app::{self, ConfirmKind, Overlay, Store, WriteDialog};
 use crate::logic::group_by::{GROUP_KEYS, NO_GROUP, effective_group, group_label};
 use crate::logic::keys::{COMMANDS, KeyPress, command, command_for, display_chord};
 use crate::logic::list::{
@@ -19,6 +19,7 @@ use crate::logic::views::{
     Facet, Layout, View, ViewSpec, decode_spec, delete_view, facet_value_label, facets,
     name_problem, rename_view, save_view, set_filter, summary,
 };
+use crate::logic::writes::{WriteKind, can};
 use crate::net;
 
 /// The commands this app carries out. Others in the list wait for later parts.
@@ -39,6 +40,9 @@ pub const HANDLED: &[&str] = &[
     "view-inbox",
     "view-blocked",
     "view-features",
+    "metrics",
+    "spend",
+    "prices",
     "layout",
     "filter",
     "groupBy",
@@ -47,6 +51,18 @@ pub const HANDLED: &[&str] = &[
     "clearFilters",
     "saveView",
     "children",
+    "accept",
+    "closeItems",
+    "flag",
+    "unflag",
+    "assign",
+    "needs",
+    "redo",
+    "undo",
+    "signIn",
+    "mark",
+    "markAll",
+    "clearMarks",
 ];
 
 const MAX_ROWS: usize = 50;
@@ -111,7 +127,7 @@ pub fn on_key(mut store: Store, e: KeyboardEvent) {
 /// Carries out a command, from a key or the palette.
 pub fn run(mut store: Store, id: &str) {
     let view = *store.view.peek();
-    let in_list = matches!(view, View::All | View::Blocked);
+    let in_list = matches!(view, View::All | View::Blocked | View::Inbox);
     match id {
         "palette" => store.overlay.set(Overlay::Palette),
         "help" => store.overlay.set(Overlay::Help),
@@ -127,6 +143,8 @@ pub fn run(mut store: Store, id: &str) {
                 super::panel::close(store);
             } else if !store.spec.peek().query.is_empty() {
                 app::change_spec(store, |v| v.query.clear());
+            } else if !store.marked.peek().is_empty() {
+                app::mark_all(store, false);
             }
         }
         "view-home" => app::open_view(store, View::Home),
@@ -134,6 +152,9 @@ pub fn run(mut store: Store, id: &str) {
         "view-inbox" => app::open_view(store, View::Inbox),
         "view-blocked" => app::open_view(store, View::Blocked),
         "view-features" => app::open_view(store, View::Features),
+        "metrics" => app::open_view(store, View::Metrics),
+        "spend" => app::open_view(store, View::Spend),
+        "prices" => app::open_view(store, View::Prices),
         "next" | "previous" | "first" | "last" | "left" | "right" if in_list => step(store, id),
         "search" | "filter" | "groupBy" | "layout" | "collapseGroups" | "expandGroups"
         | "clearFilters" | "saveView" | "children" => {
@@ -150,7 +171,7 @@ pub fn run(mut store: Store, id: &str) {
                          setTimeout(() => document.querySelector('.filters select[data-facet]')?.focus(), 0); }, 0)",
                     );
                 }
-                "layout" => app::change_spec(store, |v| {
+                "layout" if view != View::Inbox => app::change_spec(store, |v| {
                     v.layout = match v.layout {
                         Layout::List => Layout::Board,
                         Layout::Board => Layout::List,
@@ -164,6 +185,85 @@ pub fn run(mut store: Store, id: &str) {
                 _ => {}
             }
         }
+        "mark" if in_list => {
+            let id = store.selected.peek().clone();
+            if let Some(id) = id.filter(|id| shown(store, id)) {
+                app::toggle_mark(store, &id);
+            }
+        }
+        "markAll" if in_list => app::mark_all(store, true),
+        "clearMarks" => app::mark_all(store, false),
+        "undo" => app::undo_last(store),
+        "signIn" => store.sign_in_open.set(true),
+        // The writes act on the marked rows, else the open item or the selected row. Assign
+        // and needs take one item.
+        // A focused decision in the story belongs to the open item, whatever is marked.
+        "redo" => {
+            spawn(async move {
+                let at: Option<f64> = document::eval(
+                    "const a = document.activeElement?.closest('.decision')?.dataset.at; \
+                     return a === undefined ? null : Number(a);",
+                )
+                .join()
+                .await
+                .ok()
+                .flatten();
+                let open = store.open.peek().clone();
+                let ids = match (at, open) {
+                    (Some(_), Some(o)) => vec![o],
+                    _ => app::targets(store),
+                };
+                if let [item] = ids.as_slice() {
+                    app::open_dialog(
+                        store,
+                        WriteDialog::Redo {
+                            item: item.clone(),
+                            pick: at,
+                        },
+                    );
+                }
+            });
+        }
+        "accept" | "closeItems" | "flag" | "unflag" | "assign" | "needs" => {
+            let ids = app::targets(store);
+            if ids.is_empty() {
+                return;
+            }
+            let one = (ids.len() == 1).then(|| ids[0].clone());
+            match id {
+                "accept" => app::confirm(store, ConfirmKind::Accept, &ids),
+                "closeItems" => app::confirm(store, ConfirmKind::Close, &ids),
+                "flag" | "unflag" => {
+                    let kind = if id == "flag" {
+                        WriteKind::Flag
+                    } else {
+                        WriteKind::Unflag
+                    };
+                    let now = *store.now.peek();
+                    let take: Vec<String> = ids
+                        .iter()
+                        .filter(|i| app::item_now(store, i).is_some_and(|i| can(kind, &i, now)))
+                        .cloned()
+                        .collect();
+                    if app::signed_in(store).is_none() {
+                        store.sign_in_open.set(true);
+                    } else if !take.is_empty() {
+                        app::flag(store, &take, id == "flag");
+                    }
+                }
+                "assign" => {
+                    if let Some(item) = one {
+                        app::assign(store, &item);
+                    }
+                }
+                "needs" => {
+                    if let Some(item) = one {
+                        app::needs(store, &item);
+                    }
+                }
+                _ => {}
+            }
+        }
         _ => {}
     }
 }
@@ -173,9 +273,9 @@ fn step(mut store: Store, id: &str) {
     let next = {
         let snap = store.snap.peek();
         let Some(s) = snap.as_ref() else { return };
-        let spec = store.spec.peek();
-        let collapsed = store.collapsed.peek();
-        let shown = app::shown(s, &spec, &collapsed, *store.child_cards.peek());
+        let look = app::Look::peek(store);
+        let spec = &look.spec;
+        let shown = app::shown(s, &look);
         let current = store.selected.peek().clone();
         let cur = current.as_deref();
         let dir = match id {
@@ -190,7 +290,7 @@ fn step(mut store: Store, id: &str) {
             Edge::Last
         };
         let ends = matches!(id, "first" | "last");
-        if spec.layout == Layout::Board {
+        if spec.layout == Layout::Board && spec.view != View::Inbox {
             match swimlanes(&shown) {
                 Some(lanes) if ends => lane_edge(&lanes, cur, edge),
                 Some(lanes) => move_lanes(&lanes, cur, dir),
@@ -218,24 +318,20 @@ fn step(mut store: Store, id: &str) {
 fn shown(store: Store, id: &str) -> bool {
     let snap = store.snap.peek();
     let Some(s) = snap.as_ref() else { return false };
-    let spec = store.spec.peek();
-    let collapsed = store.collapsed.peek();
-    let shown = app::shown(s, &spec, &collapsed, *store.child_cards.peek());
+    let look = app::Look::peek(store);
+    let shown = app::shown(s, &look);
     shown_rows(&shown).iter().any(|r| r.id == id)
 }
 
 /// Shows an item the palette picked: in the list as it stands when it is there, else in plain
 /// All work, opening the group or root it sits in.
 fn show_item(mut store: Store, id: &str) {
-    let in_list = matches!(*store.view.peek(), View::All | View::Blocked);
+    let in_list = matches!(*store.view.peek(), View::All | View::Blocked | View::Inbox);
     let here = in_list && {
         let snap = store.snap.peek();
         snap.as_ref().is_some_and(|s| {
-            let spec = store.spec.peek();
-            let collapsed = store.collapsed.peek();
-            in_scope(&app::shown(s, &spec, &collapsed, *store.child_cards.peek()))
-                .iter()
-                .any(|i| i.id == id)
+            let look = app::Look::peek(store);
+            in_scope(&app::shown(s, &look)).iter().any(|i| i.id == id)
         })
     };
     if !here {
@@ -251,12 +347,8 @@ fn show_item(mut store: Store, id: &str) {
     let pick = {
         let snap = store.snap.peek();
         let Some(s) = snap.as_ref() else { return };
-        let spec = store.spec.peek();
-        let collapsed = store.collapsed.peek();
-        selection_for(
-            &app::shown(s, &spec, &collapsed, *store.child_cards.peek()),
-            id,
-        )
+        let look = app::Look::peek(store);
+        selection_for(&app::shown(s, &look), id)
     };
     // A root picked for its sub-task opens its list, and a folded group opens.
     if pick != id {
@@ -284,8 +376,8 @@ fn entries(store: Store) -> Vec<Entry> {
     let snap = store.snap.peek();
     let spec = store.spec.peek();
     if let Some(s) = snap.as_ref() {
-        let collapsed = store.collapsed.peek();
-        let scoped = in_scope(&app::shown(s, &spec, &collapsed, *store.child_cards.peek()));
+        let look = app::Look::peek(store);
+        let scoped = in_scope(&app::shown(s, &look));
         for f in facets(&scoped, &spec.filters) {
             for (v, n) in &f.values {
                 let name = facet_value_label(f.facet, v);

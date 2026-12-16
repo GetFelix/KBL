@@ -150,7 +150,9 @@ impl<'a> Shown<'a> {
 /// The items the view covers, before filters and search.
 pub fn in_scope(s: &Shown) -> Vec<ItemRow> {
     match s.view {
-        View::All | View::Home | View::Features => s.items.to_vec(),
+        View::All | View::Home | View::Features | View::Metrics | View::Spend | View::Prices => {
+            s.items.to_vec()
+        }
         View::Inbox => inbox_for(s.items, s.viewer, s.kind)
             .into_iter()
             .cloned()
@@ -207,7 +209,10 @@ fn placed(s: &Shown) -> (Vec<ItemRow>, String, bool) {
 /// groups are stage columns, or each swimlane's cells lane after lane. A collapsed group stays,
 /// with its items, marked `collapsed`.
 pub fn visible(s: &Shown) -> Vec<Group> {
-    if matches!(s.view, View::Home | View::Features) {
+    if matches!(
+        s.view,
+        View::Home | View::Features | View::Metrics | View::Spend | View::Prices
+    ) {
         return Vec::new();
     }
     let (shown, by, board) = placed(s);
@@ -258,7 +263,10 @@ pub fn visible(s: &Shown) -> Vec<Group> {
 /// The board's rows when it is grouped by something other than stage. None when the columns
 /// stand alone.
 pub fn swimlanes(s: &Shown) -> Option<Vec<Lane>> {
-    if matches!(s.view, View::Home | View::Features) {
+    if matches!(
+        s.view,
+        View::Home | View::Features | View::Metrics | View::Spend | View::Prices
+    ) {
         return None;
     }
     let (shown, by, board) = placed(s);
@@ -310,6 +318,15 @@ pub fn swimlanes(s: &Shown) -> Option<Vec<Lane>> {
 /// The rows the list shows, in the order j and k walk.
 pub fn shown_rows(s: &Shown) -> Vec<ItemRow> {
     flatten(&visible(s))
+}
+
+/// The marked items the view shows now. A bulk action never reaches an item a search, a
+/// filter or a folded group hides.
+pub fn marked_shown(s: &Shown, marked: &[String]) -> Vec<ItemRow> {
+    shown_rows(s)
+        .into_iter()
+        .filter(|i| marked.contains(&i.id))
+        .collect()
 }
 
 /// What the selection should be after `id` is opened: the nearest shown root of a nested child.
@@ -536,6 +553,16 @@ mod tests {
             .collect()
     }
     static NONE: Filters = BTreeMap::new();
+
+    #[test]
+    fn a_bulk_action_reaches_only_marked_items_the_list_shows() {
+        let items = rows();
+        let mut s = Shown::new(&items, View::All, &NONE);
+        s.query = "re";
+        let marked = vec!["a".to_string(), "d".to_string(), "c".to_string()];
+        // "new kind" does not match the search, so its mark is left out; the order is the list's.
+        assert_eq!(ids(&marked_shown(&s, &marked)), ["c", "a"]);
+    }
 
     #[test]
     fn groups_follow_board_order_unknown_stages_last() {

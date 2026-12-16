@@ -36,6 +36,25 @@ impl Fixture {
     }
 }
 
+/// The tracker a fixture viewer signs in to. Nothing answers there but the sample below.
+#[cfg_attr(not(feature = "fixture"), allow(dead_code))]
+pub const TRACKER: &str = "http://tracker.invalid";
+
+/// A sample answer to the Metrics page's trust read: a small sample, so the warning shows.
+#[cfg_attr(not(feature = "fixture"), allow(dead_code))]
+pub fn trust(days: u32) -> crate::logic::numbers::Trust {
+    crate::logic::numbers::Trust {
+        days,
+        rated: 9,
+        accurate: 7,
+        not_accurate: 2,
+        permille: Some(777),
+        unrated: 12,
+        min_sample: 20,
+        undated: 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,5 +107,21 @@ mod tests {
         assert_eq!(crate::logic::story::cited_steps(story).len(), 2);
         assert!(s.handoffs.contains_key("gh-2226"));
         assert!(b.activity("gh-2226").iter().any(|e| e.kind == "step"));
+        // The Metrics page reads a whole report from the same fold.
+        let m = b.metrics(f.now_ms, 30).expect("a metrics report");
+        let t = crate::logic::numbers::metrics_text(&m);
+        assert!(m.throughput.done > 0 && t.empty.is_none());
+        assert_eq!(t.per_day.len(), 30);
+        assert!(!t.stages.is_empty() && !t.cost_rows.is_empty());
+        // Spend has a unit waiting for a price, an old price to check and one set for later.
+        let sp = b.spend().expect("a spend");
+        assert!(sp.unpriced.iter().any(|u| u.model == "claude-haiku-5-5"));
+        let stale = crate::logic::spend::stale_prices(&sp, f.now_ms, 90);
+        assert!(stale.contains_key("claude-opus-5-5") && !stale.contains_key("claude-sonnet-5-5"));
+        let pm = crate::logic::spend::price_models(&sp, f.now_ms);
+        assert!(
+            pm.iter()
+                .any(|m| m.rows.iter().any(|r| !r.scheduled.is_empty()))
+        );
     }
 }

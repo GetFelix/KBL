@@ -111,7 +111,7 @@ fn attach(reply: &mut Value, library: &Library, skills_sent: &std::sync::atomic:
         .unwrap_or_default()
         .to_owned();
     // A verify review runs the root's holdout scenarios, so it takes the
-    // verify procedure; other reviews have none.
+    // verify procedure; other reviews take the review procedure.
     let procedure = if kind == "review" && !reply["item"]["verify"].is_null() {
         library.for_pass("verify")
     } else {

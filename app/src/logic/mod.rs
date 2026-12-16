@@ -4,6 +4,7 @@
 pub mod activity;
 pub mod card;
 pub mod charts;
+pub mod decisions;
 pub mod group_by;
 pub mod handoff;
 pub mod home;
@@ -12,19 +13,36 @@ pub mod keys;
 pub mod list;
 pub mod metrics;
 pub mod moving;
+pub mod numbers;
 pub mod overlap;
 pub mod palette;
 pub mod plain;
+pub mod seen;
 pub mod signin;
+pub mod spend;
 pub mod stages;
 pub mod story;
 pub mod system;
 pub mod views;
 pub mod workers;
+pub mod writes;
 
 /// `n one` or `n many`, as the page counts things.
 pub fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
+    format!("{} {}", count(n), if n == 1 { one } else { many })
+}
+
+/// A count with thousands separated by commas, as `toLocaleString('en-US')` writes it.
+pub fn count(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Compares two ids as JavaScript's `localeCompare` does for the ASCII ids the log holds.

@@ -1,0 +1,449 @@
+//! Needs you: the kinds to pick from, the strip under each row that answers, accepts or
+//! decides without opening the panel, and the answers on their way to a worker. From
+//! `dashboard/src/ui/inbox-actions.ts` and `inbox-extras.ts`. The writes are the panel's own:
+//! the same routes, the same token, the same refusals.
+
+use dioxus::prelude::*;
+
+use super::actions::TierSelect;
+use crate::app::{self, ConfirmKind, Store, WriteDialog};
+use crate::logic::decisions::{answered_rows, answered_status, decision_facts, facts_line};
+use crate::logic::handoff::check_tries;
+use crate::logic::inbox::{InboxKind, inbox_kind, kind_counts, question_text};
+use crate::logic::views::{View, encode_item};
+use crate::logic::writes::{
+    WriteArgs, WriteKind, already_answered, answer_error, can, check_answer, pending, shown_tier,
+};
+use crate::model::ItemRow;
+use crate::net;
+
+/// Everything, then each kind, with how many of each wait on the viewer. Buttons, not links:
+/// they filter the view, they do not leave it.
+#[component]
+pub fn Kinds() -> Element {
+    let mut store: Store = use_context();
+    let look = app::Look::read(store);
+    let counts = store
+        .snap
+        .read()
+        .as_ref()
+        .map(|s| kind_counts(&s.items, look.viewer.as_deref()))
+        .unwrap_or_default();
+    let all: usize = counts.iter().map(|(_, n)| n).sum();
+    let picked = look.kind;
+    let mut choices: Vec<(Option<InboxKind>, &'static str, usize)> =
+        vec![(None, "Everything", all)];
+    choices.extend(counts.iter().map(|(k, n)| (Some(*k), k.label(), *n)));
+    rsx! {
+        div { class: "chips kinds", role: "group", aria_label: "Needs you by kind",
+            for (k , label , n) in choices {
+                button {
+                    key: "{label}",
+                    r#type: "button",
+                    class: "chip",
+                    "data-on": if picked == k { Some("") } else { None },
+                    "aria-pressed": "{picked == k}",
+                    onclick: move |_| {
+                        store.kind.set(k);
+                        app::settle(store);
+                    },
+                    "{label}"
+                    if n > 0 {
+                        span { class: "count", " {n}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A digit presses the numbered button of the row's strip, so a question is answered with one
+/// key. Not while a field has the focus: there the digit is typed.
+pub fn digit(store: Store, id: &str, e: KeyboardEvent) {
+    let Key::Character(c) = e.key() else { return };
+    let m = e.modifiers();
+    if *store.typing.peek() || m.ctrl() || m.meta() || m.alt() || m.shift() {
+        return;
+    }
+    if !matches!(
+        c.as_str(),
+        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+    ) {
+        return;
+    }
+    let id = serde_json::to_string(id).unwrap_or_default();
+    document::eval(&format!(
+        "document.querySelector('.inbox-item[data-id=\"' + CSS.escape({id}) + '\"] .inbox-act [data-key=\"{c}\"]')?.click()"
+    ));
+}
+
+/// A strip button that a digit key presses while its row has the focus.
+#[component]
+fn Keyed(n: usize, label: String, class: String, busy: bool, onclick: EventHandler<()>) -> Element {
+    rsx! {
+        button {
+            r#type: "button",
+            class: "btn small {class}",
+            "data-key": "{n}",
+            "aria-keyshortcuts": "{n}",
+            "aria-disabled": busy.then_some("true"),
+            onclick: move |_| onclick.call(()),
+            kbd { "{n}" }
+            " {label}"
+        }
+    }
+}
+
+/// The strip under one Needs-you row: the facts, then what the item waits for and the way to
+/// settle it. The answer field is its own component, so a live record never wipes it.
+#[component]
+pub fn Strip(item: ItemRow) -> Element {
+    let mut store: Store = use_context();
+    let Some(kind) = inbox_kind(&item) else {
+        return rsx! {};
+    };
+    let now = *store.now.read();
+    let signed = app::Look::read(store).viewer.is_some();
+    let busy = pending(&store.writes.read(), &item.id);
+    let facts = decision_facts(&item, now);
+    let (answered, ho, words) = {
+        let snap = store.snap.read();
+        let s = snap.as_ref();
+        (
+            s.and_then(|s| s.answered.get(&item.id).cloned()),
+            s.and_then(|s| s.handoffs.get(&item.id).cloned()),
+            s.map(|s| question_text(&item, &s.questions))
+                .unwrap_or_default(),
+        )
+    };
+    let question = item.question.map(|q| q as u64);
+    // A refused or failed answer leaves the row as it was and says why. Refused because someone
+    // answered first, it shows the answer they recorded.
+    let error = (kind == InboxKind::Question)
+        .then(|| answer_error(&store.writes.read(), &item.id, question))
+        .flatten()
+        .map(|e| {
+            if e.contains("not_open_question") {
+                already_answered(answered.as_ref(), question).unwrap_or(e)
+            } else {
+                e
+            }
+        })
+        .unwrap_or_default();
+    let tries = if item.needs.as_deref() == Some("check_failed") {
+        check_tries(&item)
+    } else {
+        Vec::new()
+    };
+    let id = item.id.clone();
+    let can_answer =
+        kind == InboxKind::Question && question.is_some() && can(WriteKind::Answer, &item, now);
+    let proposal =
+        matches!(kind, InboxKind::Triage | InboxKind::Review) && can(WriteKind::Accept, &item, now);
+    let body = if !signed {
+        rsx! {
+            button { r#type: "button", class: "btn small", onclick: move |_| store.sign_in_open.set(true), "Sign in to act" }
+        }
+    } else if can_answer {
+        rsx! { AnswerStrip { item: item.clone(), text: words.clone(), busy } }
+    } else if proposal {
+        rsx! { ProposalStrip { item: item.clone(), busy } }
+    } else {
+        let block = can(WriteKind::Block, &item, now);
+        let unflag = can(WriteKind::Unflag, &item, now);
+        let close = can(WriteKind::Close, &item, now);
+        let released = item.needs.as_deref() == Some("flagged") && item.wait.is_some();
+        let reason = released.then(|| {
+            item.wait
+                .as_ref()
+                .and_then(|w| w.reason.clone())
+                .filter(|r| !r.is_empty())
+                .unwrap_or_else(|| "The release gave no reason.".into())
+        });
+        let n_unflag = 1 + usize::from(block);
+        let n_close = n_unflag + usize::from(unflag);
+        rsx! {
+            if let Some(r) = reason {
+                p { class: "inbox-question", "{r}" }
+            }
+            div { class: "inbox-row",
+                if block {
+                    Keyed {
+                        n: 1,
+                        label: "Block until\u{2026}",
+                        class: "primary",
+                        busy,
+                        onclick: {
+                            let id = id.clone();
+                            move |_| if !pending(&store.writes.peek(), &id) {
+                                app::open_dialog(store, WriteDialog::Block(id.clone()))
+                            }
+                        },
+                    }
+                }
+                if unflag {
+                    Keyed {
+                        n: if block { 2 } else { 1 },
+                        label: if released { "Unflag\u{2026}" } else { "Unflag" },
+                        class: if block { "" } else { "primary" },
+                        busy,
+                        onclick: {
+                            let id = id.clone();
+                            move |_| if !pending(&store.writes.peek(), &id) {
+                                app::flag(store, std::slice::from_ref(&id), false)
+                            }
+                        },
+                    }
+                }
+                if close {
+                    Keyed {
+                        n: if unflag { n_close } else { n_unflag },
+                        label: "Close\u{2026}",
+                        class: "danger-line",
+                        busy,
+                        onclick: {
+                            let id = id.clone();
+                            move |_| if !pending(&store.writes.peek(), &id) {
+                                app::confirm(store, ConfirmKind::Close, std::slice::from_ref(&id))
+                            }
+                        },
+                    }
+                }
+                span { class: "muted small", "Open the item for retries, notes and assigning." }
+            }
+        }
+    };
+    rsx! {
+        div {
+            class: "inbox-act",
+            "data-kind": kind.key(),
+            "aria-busy": busy.then_some("true"),
+            p { class: if facts.overdue { "muted small inbox-facts overdue" } else { "muted small inbox-facts" },
+                "{facts_line(&facts)}"
+            }
+            if !tries.is_empty() {
+                div { class: "inbox-tries",
+                    for (n , (title , url , log)) in tries.into_iter().enumerate() {
+                        details { key: "{n}",
+                            summary { "{title}" }
+                            a { class: "small", href: "{url}", rel: "noreferrer", target: "_blank", "Open the job" }
+                            pre { class: "tl-pre", "{log}" }
+                        }
+                    }
+                }
+            }
+            if let Some(ho) = ho {
+                super::panel::HandoffBlock { item: item.clone(), ho, place: Some(format!("inbox-{}", item.id)) }
+            }
+            {body}
+            p { class: "field-error", id: "inbox-error-{item.id}", role: "alert", "{error}" }
+        }
+    }
+}
+
+/// An open question: its words, the agent's recommendation, a key per option and a field for
+/// an answer in words. The recommendation is shown and never chosen for the person.
+#[component]
+fn AnswerStrip(item: ItemRow, text: String, busy: bool) -> Element {
+    let store: Store = use_context();
+    let mut words = use_signal(String::new);
+    let mut problem = use_signal(|| None::<&'static str>);
+    let options = item.options.clone().unwrap_or_default();
+    let Some(question) = item.question.map(|q| q as u64) else {
+        return rsx! {};
+    };
+    let id = item.id.clone();
+    let opts = options.clone();
+    let field = format!("inbox-text-{}", item.id);
+    let field2 = field.clone();
+    let submit = {
+        let id = id.clone();
+        move |e: FormEvent| {
+            e.prevent_default();
+            if pending(&store.writes.peek(), &id) {
+                return;
+            }
+            let t = words.peek().clone();
+            let p = check_answer(&opts, &t, None);
+            problem.set(p);
+            if p.is_some() {
+                document::eval(&format!("document.getElementById('{field2}')?.focus()"));
+                return;
+            }
+            app::write(
+                store,
+                vec![id.clone()],
+                WriteArgs::Answer {
+                    question,
+                    text: t,
+                    chosen: None,
+                },
+            );
+        }
+    };
+    let recommended = item.default.clone();
+    rsx! {
+        p { class: "inbox-question", "{text}" }
+        if let Some(r) = &recommended {
+            p { class: "muted small inbox-recommended", "The agent recommends: {r}" }
+        }
+        if !options.is_empty() {
+            div { class: "inbox-options", role: "group", aria_label: "Options",
+                for (n , o) in options.iter().take(9).enumerate() {
+                    Keyed {
+                        key: "{n}",
+                        n: n + 1,
+                        label: if recommended.as_deref() == Some(o.as_str()) { format!("{o} (recommended)") } else { o.clone() },
+                        class: "",
+                        busy,
+                        onclick: {
+                            let id = id.clone();
+                            let o = o.clone();
+                            move |_| if !pending(&store.writes.peek(), &id) {
+                                app::write(
+                                    store,
+                                    vec![id.clone()],
+                                    WriteArgs::Answer { question, text: String::new(), chosen: Some(o.clone()) },
+                                )
+                            }
+                        },
+                    }
+                }
+            }
+        }
+        form { class: "inbox-answer", onsubmit: submit,
+            label { r#for: "{field}", class: "inline-label",
+                if options.is_empty() { "Answer" } else { "Or answer in words" }
+            }
+            input {
+                id: "{field}",
+                r#type: "text",
+                class: "inbox-input",
+                autocomplete: "off",
+                "aria-describedby": "inbox-error-{item.id} inbox-problem-{item.id}",
+                "aria-invalid": problem.read().is_some().then_some("true"),
+                value: "{words}",
+                onfocus: move |_| super::palette::typing(store, true),
+                onblur: move |_| super::palette::typing(store, false),
+                oninput: move |e| words.set(e.value()),
+            }
+            button { r#type: "submit", class: "btn small", "aria-disabled": busy.then_some("true"), "Send" }
+            span { class: "field-error", id: "inbox-problem-{item.id}", role: "alert", "{problem.read().unwrap_or_default()}" }
+        }
+    }
+}
+
+/// Triage's or a review's proposal: why, what it waits on and splits into, the tier, then
+/// Accept with that tier in one action and Reject, which asks first.
+#[component]
+fn ProposalStrip(item: ItemRow, busy: bool) -> Element {
+    let store: Store = use_context();
+    let shown = shown_tier(&item);
+    let mut tier = use_signal(|| shown.map(|t| t.to_string()).unwrap_or_default());
+    use_effect(use_reactive!(|shown| if let Some(t) = shown {
+        tier.set(t.to_string());
+    }));
+    let now = *store.now.read();
+    let rejectable = can(WriteKind::Reject, &item, now);
+    let p = item.proposal.clone();
+    let id = item.id.clone();
+    let field = format!("inbox-tier-{}", item.id);
+    rsx! {
+        if let Some(p) = &p {
+            if !p.why.is_empty() {
+                p { class: "inbox-question", "{p.why}" }
+            }
+            if !p.depends_on.is_empty() {
+                p { class: "muted small", "Waits on {p.depends_on.join(\", \")}" }
+            }
+            if !p.split.is_empty() {
+                p { class: "muted small", "Split into {p.split.join(\", \")}" }
+            }
+        }
+        div { class: "inbox-row",
+            label { r#for: "{field}", class: "inline-label", "Tier" }
+            TierSelect { id: field.clone(), current: shown, none: "No tier", value: tier }
+            Keyed {
+                n: 1,
+                label: "Accept",
+                class: "primary",
+                busy,
+                onclick: {
+                    let id = id.clone();
+                    move |_| if !pending(&store.writes.peek(), &id) {
+                        let t = tier.peek().parse::<u32>().ok();
+                        app::write(store, vec![id.clone()], WriteArgs::Accept { tier: t });
+                    }
+                },
+            }
+            if rejectable {
+                Keyed {
+                    n: 2,
+                    label: "Reject\u{2026}",
+                    class: "danger-line",
+                    busy,
+                    onclick: {
+                        let id = id.clone();
+                        move |_| if !pending(&store.writes.peek(), &id) {
+                            app::confirm(store, ConfirmKind::Reject, std::slice::from_ref(&id))
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// Below Needs you: the answers on their way to a worker, each until it finishes, asks again,
+/// or its worker lets it go. Links only, so it takes no part in the list's selection or keys.
+#[component]
+pub fn AnsweredList() -> Element {
+    let store: Store = use_context();
+    let rows = store
+        .snap
+        .read()
+        .as_ref()
+        .map(|s| answered_rows(&s.items, &s.answered))
+        .unwrap_or_default();
+    if rows.is_empty() {
+        return rsx! {};
+    }
+    let n = rows.len();
+    rsx! {
+        section { class: "surface wgroup answered", aria_labelledby: "answered-title",
+            h2 { class: "wgroup-title", id: "answered-title",
+                span { "Answered" }
+                span { class: "count", "{n}" }
+            }
+            ul { class: "wrows",
+                for (r , href , who) in rows.into_iter().map(|r| {
+                    let href = format!("?{}", encode_item(&net::current_search(), View::Inbox, Some(&r.item)));
+                    let who = if r.by.is_empty() { "Someone".to_string() } else { r.by.clone() };
+                    (r, href, who)
+                }) {
+                    li { key: "{r.item}", class: "answered-item",
+                        a {
+                            class: "answered-link",
+                            href: "{href}",
+                            onclick: {
+                                let id = r.item.clone();
+                                move |e: MouseEvent| {
+                                    let m = e.modifiers();
+                                    if m.ctrl() || m.meta() || m.shift() {
+                                        return;
+                                    }
+                                    e.prevent_default();
+                                    app::open_item(store, Some(id.clone()));
+                                }
+                            },
+                            span { class: "mono", "{r.item}" }
+                            " {r.title}"
+                        }
+                        p { class: "small", "{who} answered: {r.answer}" }
+                        p { class: if r.holder.is_some() { "muted small picked" } else { "muted small" }, "{answered_status(&r)}" }
+                    }
+                }
+            }
+        }
+    }
+}

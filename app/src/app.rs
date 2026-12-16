@@ -12,12 +12,17 @@ use crate::follow::{
     Backoff, DEFAULT_GATEWAY, Follow, GatewayMessage, Joined, gateway_host, join, join_fatal,
 };
 use crate::logic::activity::Activities;
-use crate::logic::inbox::{Waiting, track_waiting};
+use crate::logic::inbox::{InboxKind, Waiting, track_waiting};
 use crate::logic::moving::Eligibility;
 use crate::logic::signin::{Offer, Signed, renew_in, take_error, team_problem};
 use crate::logic::views::{
     SavedView, View, ViewSpec, decode_item, decode_spec, decode_view, encode_item, encode_spec,
     parse_query, parse_saved, write_query,
+};
+use crate::logic::writes::{
+    Job, Write, WriteArgs, WriteKind, WriteStatus, Writes, already_answered, can, can_assign,
+    can_set_needs, can_undo, jobs_for, marks_after, put_write, redo_stale, undo_request,
+    unflag_returns_wait,
 };
 use crate::net::{self, Incoming};
 use crate::session::{self, GatewaySession, Pick};
@@ -59,6 +64,10 @@ pub struct Store {
     pub view: Signal<View>,
     /// The gateway's host, shown beside the connection state.
     pub host: Signal<String>,
+    /// The room whose log the page follows, for keys kept per room.
+    pub room: Signal<String>,
+    /// The viewer's "since you were last here" mark, under the key it was read for.
+    pub seen: Signal<Option<(String, crate::logic::seen::Mark)>>,
     pub waiting: Signal<BTreeMap<String, Waiting>>,
     /// Who is signed in to the tracker. The token itself is never in a signal.
     pub auth: Signal<Auth>,
@@ -94,6 +103,58 @@ pub struct Store {
     pub activity: Signal<Rc<Activities>>,
     /// The fold the source applies records to, for what a snapshot does not carry.
     fold: Signal<Option<Rc<RefCell<Board>>>>,
+    /// The writes this page sent, newest batches kept.
+    pub writes: Signal<Writes>,
+    /// The last batch and write numbers handed out.
+    write_seq: Signal<(u64, u64)>,
+    /// The batch whose activity line the person dismissed.
+    pub dismissed: Signal<Option<u64>>,
+    /// The write dialog over the page, if any.
+    pub dialog: Signal<WriteDialog>,
+    /// The items marked for a bulk action, in the order they were marked.
+    pub marked: Signal<Vec<String>>,
+    /// The kind Needs you shows, or None for every kind. Not part of the address.
+    pub kind: Signal<Option<InboxKind>>,
+}
+
+/// A write that asks before it is sent, or needs more than one press.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum WriteDialog {
+    #[default]
+    None,
+    Confirm(ConfirmKind, Vec<String>),
+    Block(String),
+    /// The assign picker; the team's agents fill in when the tracker answers.
+    Assign {
+        item: String,
+        agents: Option<Vec<String>>,
+    },
+    Needs(String),
+    /// The redo confirm, from the picked decision or the newest one.
+    Redo {
+        item: String,
+        pick: Option<f64>,
+    },
+}
+
+/// The writes that ask to confirm first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmKind {
+    Accept,
+    Reject,
+    Close,
+    Unflag,
+}
+
+impl ConfirmKind {
+    pub fn kind(self) -> WriteKind {
+        match self {
+            ConfirmKind::Accept => WriteKind::Accept,
+            ConfirmKind::Reject => WriteKind::Reject,
+            ConfirmKind::Close => WriteKind::Close,
+            ConfirmKind::Unflag => WriteKind::Unflag,
+        }
+    }
 }
 
 /// What sits over the page, one at a time.
@@ -134,6 +195,8 @@ impl Store {
             now: Signal::new(net::now_ms()),
             view: Signal::new(decode_view(&search)),
             host: Signal::new(String::new()),
+            room: Signal::new(String::new()),
+            seen: Signal::new(None),
             waiting: Signal::new(BTreeMap::new()),
             auth: Signal::new(Auth::SignedOut),
             tracker: Signal::new(None),
@@ -153,6 +216,12 @@ impl Store {
             open: Signal::new(decode_item(&search)),
             activity: Signal::new(Rc::new(Activities::new())),
             fold: Signal::new(None),
+            writes: Signal::new(Writes::default()),
+            write_seq: Signal::new((0, 0)),
+            dismissed: Signal::new(None),
+            dialog: Signal::new(WriteDialog::None),
+            marked: Signal::new(Vec::new()),
+            kind: Signal::new(None),
         }
     }
 
@@ -161,6 +230,17 @@ impl Store {
         let at = snap.head.map_or(0.0, |h| h as f64);
         let next = track_waiting(&self.waiting.peek(), &snap.items, at);
         self.waiting.set(next);
+        // A mark on an item the log no longer has would act on nothing.
+        let kept: Vec<String> = self
+            .marked
+            .peek()
+            .iter()
+            .filter(|id| snap.items.iter().any(|i| &i.id == *id))
+            .cloned()
+            .collect();
+        if kept.len() != self.marked.peek().len() {
+            self.marked.set(kept);
+        }
         self.snap.set(Some(Rc::new(snap)));
         read_activity(self, board);
         settle(self);
@@ -217,9 +297,8 @@ pub fn open_item(mut store: Store, id: Option<String>) {
         let at = {
             let snap = store.snap.peek();
             snap.as_ref().map(|s| {
-                let spec = store.spec.peek();
-                let collapsed = store.collapsed.peek();
-                let shown = shown(s, &spec, &collapsed, *store.child_cards.peek());
+                let look = Look::peek(store);
+                let shown = shown(s, &look);
                 crate::logic::list::selection_for(&shown, id)
             })
         };
@@ -228,6 +307,65 @@ pub fn open_item(mut store: Store, id: Option<String>) {
     store.open.set(id);
     net::set_address(&search, was.is_none());
     refresh_activity(store);
+}
+
+/// The Metrics page's report for the last `days`, folded from the log the source holds.
+/// Reading the snapshot and the clock ties the page to new records and to the time.
+pub fn metrics(store: Store, days: u32) -> Option<crate::logic::numbers::MetricsReport> {
+    let _ = store.snap.read();
+    let now = *store.now.read();
+    let fold = store.fold.peek().clone()?;
+    fold.borrow().metrics(now, days)
+}
+
+/// What claims cost and every price set, from the fold. Reading the snapshot ties the page to
+/// new records.
+pub fn spend(store: Store) -> Option<crate::logic::spend::Spend> {
+    let _ = store.snap.read();
+    let fold = store.fold.peek().clone()?;
+    fold.borrow().spend()
+}
+
+/// The spend as the fold has it now, without tying the caller to new records: for a form that
+/// checks, at the moment it acts, what a change would replace.
+pub fn spend_now(store: Store) -> Option<crate::logic::spend::Spend> {
+    let fold = store.fold.peek().clone()?;
+    fold.borrow().spend()
+}
+
+/// Sends a price typed in dollars, from an optional UTC day. `replaced` is the price the person
+/// saw (None when none): the tracker refuses if that is no longer what is in effect. Resolves to
+/// why it was refused, or None once written.
+pub async fn set_price(
+    store: Store,
+    model: String,
+    unit: crate::logic::spend::PriceUnit,
+    text: String,
+    from: String,
+    replaced: Option<crate::logic::spend::PriceEntry>,
+) -> Option<String> {
+    let now = *store.now.peek();
+    let req = match crate::logic::spend::price_request(
+        &model,
+        unit,
+        &text,
+        &from,
+        now,
+        replaced.as_ref(),
+    ) {
+        Ok(r) => r,
+        Err(why) => return Some(why),
+    };
+    let Some(tracker) = store.tracker.peek().clone() else {
+        return Some("Not signed in to the tracker.".into());
+    };
+    match tracker.write(&req).await {
+        Outcome::Ok { .. } => None,
+        Outcome::Refused { why, .. } if why == "price_changed" => {
+            Some("Price changed, review and retry.".into())
+        }
+        o => Some(o.reason()),
+    }
 }
 
 /// Reads the open item's activity again from the fold the source holds.
@@ -306,6 +444,73 @@ async fn fixture(mut store: Store) {
     store.host.set("built-in log".into());
     store.conn.set(Conn::Fixture);
     store.publish(&board.borrow(), f.now_ms);
+    fixture_demo(store, &f);
+}
+
+/// The built-in log can show a signed-in page and a write dialog, for screenshots and for a
+/// look at the write flow with no tracker: `as=NAME` signs in as NAME against an address that
+/// answers nothing, so every write ends "Not sent", and `dialog=accept|close|block|assign|needs|redo`
+/// opens that dialog on the open item. Only a build with the `fixture` feature reads these.
+/// One parameter of the link the built-in log was opened with, for screenshots.
+#[cfg(feature = "fixture")]
+pub fn fixture_param(k: &str) -> Option<String> {
+    net::opened_with()
+        .trim_start_matches('?')
+        .split('&')
+        .find_map(|p| p.strip_prefix(k).and_then(|v| v.strip_prefix('=')))
+        .map(str::to_string)
+}
+
+#[cfg(feature = "fixture")]
+fn fixture_demo(mut store: Store, f: &crate::fixture::Fixture) {
+    let param = fixture_param;
+    if let Some(person) = param("as") {
+        let token: TokenSource = Rc::new(|| Some("fixture".to_string()));
+        store
+            .tracker
+            .set(Some(Tracker::new(crate::fixture::TRACKER, token, None)));
+        store.auth.set(Auth::SignedIn {
+            person,
+            email: String::new(),
+        });
+    }
+    // `marks=a,b` marks rows, and `kind=` picks a kind of Needs you.
+    if let Some(m) = param("marks") {
+        store.marked.set(m.split(',').map(str::to_string).collect());
+    }
+    if let Some(k) = param("kind") {
+        store
+            .kind
+            .set(InboxKind::ALL.into_iter().find(|x| x.key() == k));
+    }
+    // `since=N` marks the viewer as last here when the log held its first N records.
+    if let (Some(n), Some(key)) = (
+        param("since").and_then(|v| v.parse::<usize>().ok()),
+        seen_key_now(store),
+    ) {
+        let mut b = Board::new();
+        for (offset, r) in f.records.iter().take(n).enumerate() {
+            let _ = b.apply(offset as u64, r);
+        }
+        let items = b.snapshot(f.now_ms).items;
+        let mark = crate::logic::seen::mark_of(&items, n as f64 - 1.0, f.now_ms);
+        store.seen.set(Some((key, mark)));
+    }
+    let (Some(d), Some(item)) = (param("dialog"), store.open.peek().clone()) else {
+        return;
+    };
+    match d.as_str() {
+        "accept" => confirm(store, ConfirmKind::Accept, std::slice::from_ref(&item)),
+        "close" => confirm(store, ConfirmKind::Close, std::slice::from_ref(&item)),
+        "block" => open_dialog(store, WriteDialog::Block(item)),
+        "assign" => store.dialog.set(WriteDialog::Assign {
+            item,
+            agents: Some(vec!["sup-a".into(), "sup-b".into(), "sup-c".into()]),
+        }),
+        "needs" => open_dialog(store, WriteDialog::Needs(item)),
+        "redo" => open_dialog(store, WriteDialog::Redo { item, pick: None }),
+        _ => {}
+    }
 }
 
 /// Moves the page's clock on, so "waiting 3h" becomes "waiting 4h" with no new record.
@@ -338,6 +543,7 @@ async fn follow_live(
     mut store: Store,
 ) {
     store.host.set(gateway_host(&url).to_string());
+    store.room.set(room.clone());
     let board = Rc::new(RefCell::new(Board::new()));
     store.hold(&board);
     let mut cursor = 0;
@@ -534,9 +740,8 @@ pub fn settle(mut store: Store) {
     let next = {
         let snap = store.snap.peek();
         let Some(snap) = snap.as_ref() else { return };
-        let spec = store.spec.peek();
-        let collapsed = store.collapsed.peek();
-        let shown = shown(snap, &spec, &collapsed, *store.child_cards.peek());
+        let look = Look::peek(store);
+        let shown = shown(snap, &look);
         crate::logic::list::settle_selection(&shown, selected.as_deref())
     };
     if next != selected {
@@ -544,26 +749,75 @@ pub fn settle(mut store: Store) {
     }
 }
 
-/// What the list draws from, for the view in `spec`.
-pub fn shown<'a>(
-    snap: &'a Snapshot,
-    spec: &'a ViewSpec,
-    collapsed: &'a [String],
-    child_cards: bool,
-) -> crate::logic::list::Shown<'a> {
+/// What the list is drawn with besides the log: the view as the address has it, what is
+/// folded, child cards, and, for Needs you, who is looking, the kind picked and the waits.
+pub struct Look {
+    pub spec: ViewSpec,
+    pub collapsed: Vec<String>,
+    pub child_cards: bool,
+    pub viewer: Option<String>,
+    pub kind: Option<InboxKind>,
+    pub waiting: BTreeMap<String, Waiting>,
+}
+
+impl Look {
+    /// The look as it stands, read without subscribing: for handlers.
+    pub fn peek(store: Store) -> Self {
+        let spec = store.spec.peek().clone();
+        let inbox = spec.view == View::Inbox;
+        Look {
+            collapsed: store.collapsed.peek().clone(),
+            child_cards: *store.child_cards.peek(),
+            viewer: signed_in(store),
+            kind: *store.kind.peek(),
+            waiting: if inbox {
+                store.waiting.peek().clone()
+            } else {
+                BTreeMap::new()
+            },
+            spec,
+        }
+    }
+
+    /// The look, read so a component draws again when it changes.
+    pub fn read(store: Store) -> Self {
+        let spec = store.spec.read().clone();
+        let inbox = spec.view == View::Inbox;
+        let viewer = match &*store.auth.read() {
+            Auth::SignedIn { person, .. } if store.tracker.read().is_some() => Some(person.clone()),
+            _ => None,
+        };
+        Look {
+            collapsed: store.collapsed.read().clone(),
+            child_cards: *store.child_cards.read(),
+            viewer,
+            kind: *store.kind.read(),
+            waiting: if inbox {
+                store.waiting.read().clone()
+            } else {
+                BTreeMap::new()
+            },
+            spec,
+        }
+    }
+}
+
+/// What the list draws from, for the view in `look`.
+pub fn shown<'a>(snap: &'a Snapshot, look: &'a Look) -> crate::logic::list::Shown<'a> {
+    let spec = &look.spec;
     crate::logic::list::Shown {
         items: &snap.items,
         blocked: &snap.blocked,
         view: spec.view,
         query: &spec.query,
         filters: &spec.filters,
-        viewer: None,
-        kind: None,
-        waiting: None,
-        child_cards,
+        viewer: look.viewer.as_deref(),
+        kind: look.kind,
+        waiting: Some(&look.waiting),
+        child_cards: look.child_cards,
         layout: spec.layout,
         group: spec.group.as_deref(),
-        collapsed,
+        collapsed: &look.collapsed,
     }
 }
 
@@ -810,4 +1064,405 @@ async fn watch_eligibility(store: Store) {
 /// only when the link names one.
 pub fn tracker_reachable() -> bool {
     net::tracker_base().is_some()
+}
+
+/// Whether the viewer can write: signed in to the tracker.
+pub fn signed_in(store: Store) -> Option<String> {
+    match &*store.auth.peek() {
+        Auth::SignedIn { person, .. } if store.tracker.peek().is_some() => Some(person.clone()),
+        _ => None,
+    }
+}
+
+/// The item `id` as the log has it now.
+pub fn item_now(store: Store, id: &str) -> Option<crate::model::ItemRow> {
+    store
+        .snap
+        .peek()
+        .as_ref()
+        .and_then(|s| s.items.iter().find(|i| i.id == id).cloned())
+}
+
+/// Opens a write dialog, or the sign-in dialog first when nobody is signed in.
+pub fn open_dialog(mut store: Store, d: WriteDialog) {
+    if signed_in(store).is_none() {
+        store.sign_in_open.set(true);
+        return;
+    }
+    let assign = match &d {
+        WriteDialog::Assign { item, .. } => Some(item.clone()),
+        _ => None,
+    };
+    store.dialog.set(d);
+    // The picker opens at once; the agents fill in when the tracker answers.
+    if let (Some(item), Some(t)) = (assign, store.tracker.peek().clone()) {
+        spawn(async move {
+            let agents = t.agents().await.unwrap_or_default();
+            if let WriteDialog::Assign {
+                item: open,
+                agents: a,
+            } = &mut *store.dialog.write()
+                && *open == item
+            {
+                *a = Some(agents);
+            }
+        });
+    }
+}
+
+/// Asks to confirm a write that has no undo, for the items that take it.
+pub fn confirm(store: Store, kind: ConfirmKind, ids: &[String]) {
+    let now = *store.now.peek();
+    let list: Vec<String> = ids
+        .iter()
+        .filter(|id| item_now(store, id).is_some_and(|i| can(kind.kind(), &i, now)))
+        .cloned()
+        .collect();
+    if signed_in(store).is_none() || !list.is_empty() {
+        open_dialog(store, WriteDialog::Confirm(kind, list));
+    }
+}
+
+/// Flags the items for a person, or clears the flag. Unflagging an item an agent released as a
+/// wait hands it to the next agent, so that one asks first.
+pub fn flag(store: Store, ids: &[String], flagged: bool) {
+    let now = *store.now.peek();
+    let returns = !flagged
+        && ids.iter().any(|id| {
+            item_now(store, id)
+                .is_some_and(|i| can(WriteKind::Unflag, &i, now) && unflag_returns_wait(&i, now))
+        });
+    if returns {
+        return confirm(store, ConfirmKind::Unflag, ids);
+    }
+    write(
+        store,
+        ids.to_vec(),
+        if flagged {
+            WriteArgs::Flag
+        } else {
+            WriteArgs::Unflag
+        },
+    );
+}
+
+/// What the keys and the palette act on: the item the panel shows, else the selected row while
+/// the list shows it.
+pub fn target(store: Store) -> Option<String> {
+    if let Some(open) = store.open.peek().clone() {
+        return Some(open);
+    }
+    let id = store.selected.peek().clone()?;
+    let snap = store.snap.peek();
+    let s = snap.as_ref()?;
+    let look = Look::peek(store);
+    let rows = shown(s, &look);
+    crate::logic::list::shown_rows(&rows)
+        .iter()
+        .any(|r| r.id == id)
+        .then_some(id)
+}
+
+/// What a write from the keys, the palette or the bulk bar acts on: the marked items the list
+/// shows, else the one item `target` names.
+pub fn targets(store: Store) -> Vec<String> {
+    let marked = {
+        let snap = store.snap.peek();
+        let marks = store.marked.peek();
+        match snap.as_ref() {
+            Some(s) if !marks.is_empty() => {
+                let look = Look::peek(store);
+                crate::logic::list::marked_shown(&shown(s, &look), &marks)
+                    .into_iter()
+                    .map(|i| i.id)
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    };
+    if marked.is_empty() {
+        target(store).into_iter().collect()
+    } else {
+        marked
+    }
+}
+
+/// Marks the item for a bulk action, or takes its mark off.
+pub fn toggle_mark(mut store: Store, id: &str) {
+    let mut m = store.marked.peek().clone();
+    if let Some(at) = m.iter().position(|x| x == id) {
+        m.remove(at);
+    } else {
+        m.push(id.to_string());
+    }
+    store.marked.set(m);
+}
+
+/// Marks every row the list shows, or, with `all` false, clears the marks.
+pub fn mark_all(mut store: Store, all: bool) {
+    let next = if all {
+        let snap = store.snap.peek();
+        let Some(s) = snap.as_ref() else { return };
+        let look = Look::peek(store);
+        crate::logic::list::shown_rows(&shown(s, &look))
+            .into_iter()
+            .map(|i| i.id)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    store.marked.set(next);
+}
+
+/// The assign picker for `id`: nothing for an item that takes no assignee.
+pub fn assign(store: Store, id: &str) {
+    if item_now(store, id).is_some_and(|i| can_assign(&i)) {
+        open_dialog(
+            store,
+            WriteDialog::Assign {
+                item: id.to_string(),
+                agents: None,
+            },
+        );
+    }
+}
+
+/// The needs dialog for `id`: nothing for an item that takes no needs.
+pub fn needs(store: Store, id: &str) {
+    if item_now(store, id).is_some_and(|i| can_set_needs(&i)) {
+        open_dialog(store, WriteDialog::Needs(id.to_string()));
+    }
+}
+
+/// Sends a write to each of `ids`, checked against the log as it is now: a confirm dialog may
+/// have been open while someone else acted.
+pub fn write(store: Store, ids: Vec<String>, args: WriteArgs) {
+    let (items, story, answered) = {
+        let snap = store.snap.peek();
+        let Some(s) = snap.as_ref() else {
+            return;
+        };
+        let first = ids.first().cloned().unwrap_or_default();
+        (
+            s.items.clone(),
+            s.stories.get(&first).cloned(),
+            s.answered.get(&first).cloned(),
+        )
+    };
+    let first = ids.first().cloned().unwrap_or_default();
+    match &args {
+        WriteArgs::Redo {
+            from_attempt,
+            at,
+            note,
+        } => {
+            // The dialog may have been open while the item changed: refuse before the note is written.
+            let item = items.iter().find(|i| i.id == first);
+            if let Some(why) = redo_stale(item, story.as_ref(), *from_attempt, *at, note) {
+                return send(
+                    store,
+                    WriteKind::Redo,
+                    vec![Job::refused(&first, None, why)],
+                );
+            }
+        }
+        WriteArgs::Answer { question, .. } => {
+            // Another tab or person answered first: show what they recorded.
+            if let Some(why) = already_answered(answered.as_ref(), Some(*question)) {
+                let why = format!("{why}. Nothing was sent.");
+                return send(
+                    store,
+                    WriteKind::Answer,
+                    vec![Job::refused(&first, Some(*question), why)],
+                );
+            }
+        }
+        _ => {}
+    }
+    let jobs = jobs_for(&ids, &args, &items, &store.writes.peek(), *store.now.peek());
+    if !jobs.is_empty() {
+        let rest = marks_after(&store.marked.peek(), &ids);
+        let mut marked = store.marked;
+        if rest.len() != marked.peek().len() {
+            marked.set(rest);
+        }
+        send(store, args.kind(), jobs);
+    }
+}
+
+/// Undoes the last batch's tier changes, while nobody changed them since.
+pub fn undo_last(store: Store) {
+    let batch = store.writes.peek().last_batch();
+    let items = store
+        .snap
+        .peek()
+        .as_ref()
+        .map(|s| s.items.clone())
+        .unwrap_or_default();
+    if !can_undo(&batch, &items) {
+        return;
+    }
+    let jobs = batch
+        .iter()
+        .filter(|w| w.status == WriteStatus::Ok)
+        .filter_map(|w| w.undo.as_ref())
+        .map(|u| Job {
+            item: u.item.clone(),
+            question: None,
+            req: undo_request(u, &items),
+            undo: None,
+            no_undo: None,
+        })
+        .collect();
+    send(store, WriteKind::Undo, jobs);
+}
+
+fn put(mut store: Store, w: Write) {
+    let next = put_write(&store.writes.peek(), w);
+    store.writes.set(next);
+}
+
+/// Sends one write per item, in order, each as its own record: one at a time, so a bulk action
+/// never takes more of the team's in-flight slots than one person clicking.
+fn send(mut store: Store, kind: WriteKind, jobs: Vec<Job>) {
+    let (batch, mut id) = *store.write_seq.peek();
+    let batch = batch + 1;
+    let list: Vec<Write> = jobs
+        .iter()
+        .map(|j| {
+            id += 1;
+            Write {
+                id,
+                batch,
+                kind,
+                item: j.item.clone(),
+                question: j.question,
+                status: WriteStatus::Pending,
+                reason: None,
+                why: None,
+                undo: j.undo.clone(),
+                no_undo: j.no_undo.clone(),
+            }
+        })
+        .collect();
+    store.write_seq.set((batch, id));
+    for w in &list {
+        put(store, w.clone());
+    }
+    spawn(async move {
+        for (w, j) in list.into_iter().zip(jobs) {
+            let req = match j.req {
+                Ok(r) => r,
+                Err(why) => {
+                    put(
+                        store,
+                        w.answered(&Outcome::Refused {
+                            why: String::new(),
+                            reason: why,
+                            signed_out: false,
+                        }),
+                    );
+                    continue;
+                }
+            };
+            let t = store.tracker.peek().clone();
+            let o = match &t {
+                Some(t) => send_one(t, req).await,
+                None => Outcome::Failed {
+                    reason: "Not signed in to the tracker.".into(),
+                },
+            };
+            let mut done = w.answered(&o);
+            if done.why.as_deref() == Some("") {
+                done.why = None;
+            }
+            put(store, done);
+            if let Outcome::Refused {
+                signed_out: true,
+                reason,
+                ..
+            } = o
+                && t.is_some()
+                && *store.tracker.peek() == t
+            {
+                session::forget_person();
+                store.tracker.set(None);
+                store.auth.set(Auth::Refused(reason));
+            }
+        }
+    });
+}
+
+/// One write, with the note a redo names written first.
+async fn send_one(t: &Tracker, mut req: crate::logic::writes::Request) -> Outcome {
+    if let Some(note) = req.note.take() {
+        match t.write(&note).await {
+            Outcome::Ok { offset: Some(o) } => req.body["note"] = serde_json::json!(o),
+            Outcome::Ok { offset: None } => {
+                return Outcome::Failed {
+                    reason: "The note was written but the tracker did not say where, so the redo was not sent.".into(),
+                };
+            }
+            o => return o,
+        }
+    }
+    t.write_then(&req).await
+}
+
+/// The key of the signed-in viewer's "since you were last here" mark, or None signed out.
+fn seen_key_now(store: Store) -> Option<String> {
+    let person = signed_in(store)?;
+    Some(crate::logic::seen::seen_key(
+        &store.host.peek(),
+        &store.room.peek(),
+        &person,
+    ))
+}
+
+/// Reads the viewer's mark once the log has caught up: the saved one, or on a first visit the
+/// head now, saved so the next visit has something to compare with. Nothing while signed out or
+/// still reading the log.
+pub fn resolve_seen(mut store: Store) {
+    use crate::logic::seen::{STORE_KEY, mark_of, read_marks, with_mark};
+    let synced = matches!(*store.conn.peek(), Conn::Live | Conn::Fixture);
+    let Some(key) = seen_key_now(store).filter(|_| synced) else {
+        if store.seen.peek().is_some() {
+            store.seen.set(None);
+        }
+        return;
+    };
+    if store.seen.peek().as_ref().is_some_and(|(k, _)| *k == key) {
+        return;
+    }
+    let Some(snap) = store.snap.peek().clone() else {
+        return;
+    };
+    let Some(head) = snap.head else {
+        return;
+    };
+    let marks = read_marks(net::local_get(STORE_KEY).as_deref());
+    let mark = match marks.get(&key) {
+        Some(m) => m.clone(),
+        None => {
+            let m = mark_of(&snap.items, head as f64, net::now_ms());
+            net::local_set(STORE_KEY, &with_mark(marks, &key, m.clone()));
+            m
+        }
+    };
+    store.seen.set(Some((key, mark)));
+}
+
+/// Moves the viewer's mark to the log as it is now: what Dismiss does.
+pub fn dismiss_seen(mut store: Store) {
+    use crate::logic::seen::{STORE_KEY, mark_of, read_marks, with_mark};
+    let (Some(key), Some(snap)) = (seen_key_now(store), store.snap.peek().clone()) else {
+        return;
+    };
+    let Some(head) = snap.head else {
+        return;
+    };
+    let mark = mark_of(&snap.items, head as f64, net::now_ms());
+    let marks = read_marks(net::local_get(STORE_KEY).as_deref());
+    net::local_set(STORE_KEY, &with_mark(marks, &key, mark.clone()));
+    store.seen.set(Some((key, mark)));
 }

@@ -129,6 +129,98 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   modified click opens a new tab.
 - **Part 5 is split.** 5a is the panel as a reader; 5b adds its actions (claim, answer, block, redo, the summary
   mark) and the write dialogs, which need the tracker client from part 3.
+- **Writes (5b)** port `writes.ts` whole except advice, which comes with triage in part 8. Each write is
+  checked against the log as it is when it is sent, not when its dialog opened, and sent one at a time, so a
+  bulk action never takes more of the team's in-flight slots than one person clicking. A redo writes its note
+  first and sends the redo with the note's offset. A refusal that says the token is no longer valid signs the
+  page out, as a refused token does at sign-in.
+- **Actions** sit under Now in the panel, in the TypeScript order: take back a policy acceptance; block and
+  lift; accept, reject, close, flag and unflag; take and assign; needs; the note to the agent; tier; the answer
+  form. Reject and Close are outlined in the danger colour in the panel and filled only in their confirm, so the
+  panel's one filled button stays the safe one. A busy write marks every button `aria-disabled` rather than
+  `disabled`, which would drop the focus. The answer and note forms are components of their own, so a live
+  record never wipes half-typed text.
+- **Confirms** never put the focus on the send button: the tier, the reason or Cancel has it, so a stray Enter
+  cannot send a write that has no undo. A confirm whose items all changed since it was asked says so and sends
+  nothing.
+- **The activity line** (what the last batch did, with Undo for tier changes and Dismiss) is ported now, at the
+  top of Home, All work and Blocked. The bulk bar it shares a box with on the TypeScript page comes in part 6
+  with marks. Until then the keys and palette commands for writes act on the open item, or else the selected
+  row.
+- **Redo from a key** (R) starts from the newest decision; a decision's own Redo from here button picks it. The
+  TypeScript page also used the decision the keyboard was on, which part 6b adds.
+- **A block's date** is the start of that day where the viewer is on the web. A native build has no time zone
+  database, so it uses the start of the day in UTC.
+- **The built-in log** (`fixture` builds only) takes `as=NAME` to show the page signed in, against an address
+  that answers nothing, so every write ends "Not sent", and `dialog=` to open a write dialog on the open item.
+  Screenshots of the write flow use these; a normal build ignores them.
+- **Needs you (6)** is a list view of All work that never shows a board and never groups by anything but the
+  wait, oldest first. Its kinds (questions, triage, review findings, decisions, waiting outside) are chips in
+  the toolbar, each with its count for the viewer, in place of the TypeScript page's sub-list under the nav
+  entry. The nav keeps one entry per view, so a phone's wrapped nav stays two lines, and the chips scroll
+  sideways on a phone rather than wrap.
+- **Each waiting row** carries what the person needs to act without opening the item: who owns the wait (or
+  that anyone in the team may answer), how long it has waited and how many items it holds back. A wait with no
+  owner is marked overdue after a day. It is only marked: nothing is chosen for it. Under that sit the
+  question with the agent's recommendation and its options, or the proposal with Accept and Reject, or the
+  handoff and the block, unflag and close actions. Retries, notes and assigning stay in the panel.
+- **Digits** 1 to 9 press the matching option on the row that has the focus, the way the TypeScript page's
+  keys did. They do nothing while a field has the focus or with a modifier held. Each option shows its digit,
+  and carries `aria-keyshortcuts`.
+- **Answered** lists the answers on their way to a worker under the list: who answered, what, and whether an
+  agent has picked it up (taken from the first claim after the answer). It drops an item once a worker
+  finishes it or asks again.
+- **Marks** are a checkbox at the start of every row on All work, Blocked and Needs you, and a marked card on a
+  board shows Selected. X marks the selected row, the palette can mark everything shown or clear the marks, and
+  Escape clears the search and then the marks. Marks on items the log no longer has are dropped, and a write
+  drops the marks on the items it reached.
+- **The bulk bar** sits in the box above the title with the activity line, and only while something is
+  marked: the count, set the tier, accept, close, flag and unflag, each showing how many items it reaches and
+  shown only when signed in and at least one marked item allows it, then Clear selection. Close is outlined in
+  the danger colour and goes through the same confirm as the panel. The keys and palette commands for writes
+  act on the marked rows the list shows, else on the open item or the selected row.
+- **Not in part 6:** editing triage advice waits for triage in part 8. The TypeScript inbox's project filter
+  is not ported, since no other view scopes by project yet. Home's signed-in queue (answering from Home),
+  "since you were last here" and the story focus for R are part 6b.
+- **The built-in log** also takes `marks=ID,ID` and `kind=KIND`, for screenshots of the bulk bar and a kind.
+- **Home's queue (6b)**, for a signed-in viewer, is their own Needs you, oldest first and five at most, each row
+  with the same strip as Needs you, so a question can be answered and a proposal accepted from Home; digits work
+  there too. With nothing waiting it says "You're clear." and names the item likely to need them next. Signed out,
+  Home keeps the team's "Waiting on people" card.
+- **Since you were last here (6b)** is ported from `seen.ts`: new questions, red checks, merges and done items on
+  root items since the viewer's mark, each a link to the item, with Dismiss to move the mark on. It shows only to
+  a signed-in viewer once the log has caught up, and never on a first visit. The marks are one map in local
+  storage under `kbl.app.seen`, keyed by gateway host, room and person, rather than one key each, so pruning marks
+  older than 90 days needs no way to list keys and works the same on every build. Desktop and phones keep it for
+  the run until part 12 gives them a file; the TypeScript page's update from another tab's Dismiss waits for that
+  too, and the next load reads it.
+- **Redo from a key (6b):** R inside a decision of the story redoes the open item from that decision, as the
+  TypeScript page did; anywhere else it starts from the newest decision of the marked or selected item. A
+  decision takes the focus when clicked or reached through a reference.
+- **The built-in log** also takes `since=N`: the viewer was last here when the log held its first N records.
+- **Metrics, Spend, Prices and Workers are pages (7)** in a new Team section of the nav, not the TypeScript page's
+  modals. The specimen is a dashboard of cards, so a modal over it hid the numbers it sat beside; as pages they
+  take the same grid, chips and cards as Home, open from the palette and from a link (`view=metrics`), and keep
+  the window the reader picked while they stay on the page.
+- **Metrics (7a)** folds its report from the same log as every other view (`metrics_json` in kbl-wasm) for the
+  last 7, 30 or 90 days, 30 by default: done items with a per-day bar chart and weekly counts, time in each
+  stage, rework, cost per done item and by model, and how much a person stepped in. Trust in summaries is read
+  from the tracker's `summary-trust` route, counts first so a small sample is never hidden behind a percentage;
+  signed out, the card offers sign-in. No figure names a person or an agent, as in the TypeScript page.
+- **Spend (7b)** is a page of cards: the total on a hero card with its lower-bound note, By model beside it with
+  a "Check pricing" chip on a model priced more than 90 days ago, units waiting for a price (a signed-in person
+  prices each in place), and per root, per repo and per reviewer tier with each row's share drawn as a bar. Per
+  root shows the ten largest and a "Show all" button, since a busy log has hundreds of roots. A root opens its
+  item in the panel. The TypeScript page's `price_age_days` link parameter is not read yet; it comes with
+  settings in part 12.
+- **Prices (7b)**, the TypeScript page's "Models and prices", has one card per model with each unit's price,
+  since when, its source, usage and later prices, and the history folded under a disclosure. Set or Change opens
+  the form in the card. A change to a price in effect shows old to new and needs the confirm box ticked, and the
+  request carries the price it replaces, so the tracker refuses it if someone changed the price meanwhile; the
+  form also checks again at Save against the newest fold, as the TypeScript page does.
+- **The built-in log** now has an Opus price imported long ago, a Sonnet price set for next week and Haiku usage
+  with no price, so both pages show every state. `edit=MODEL:UNIT&to=DOLLARS` opens a price form, for screenshots.
+- **The built-in log's tracker** answers the trust read with a small sample, so the page can be seen whole.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts
@@ -138,9 +230,9 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
 3. Sign-in and the tracker client; on Home, agent eligibility and spec freshness.
 4. All work: list, filters, search, grouping, board, saved views, keys, palette.
 5. The item panel (5a, read only) and its actions and write dialogs (5b).
-6. Needs you, Blocked and the bulk bar; on Home, the signed-in queue (answer from Home) and since you were last
-   here, which need the write dialogs.
-7. Metrics, Spend, Prices, Workers and pools.
+6. Needs you, marks and the bulk bar (6); on Home, the signed-in queue (answer from Home), since you were last
+   here and the story focus (6b).
+7. Metrics (7a), Spend and Prices (7b), Workers and pools (7c), as pages in a Team section.
 8. Sources, backfill and the triage queue.
 9. Features: list, page, dialogs, graph; on Home, the feature lights.
 10. Docs and the spec editor.

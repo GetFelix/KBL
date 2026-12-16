@@ -1,0 +1,248 @@
+//! The Metrics page: team numbers for a window of days, folded from the log, and trust in
+//! agents' summaries from the tracker. None of it is per person or per agent. A page in its
+//! own nav section rather than the TypeScript dashboard's modal, so it reads as part of the
+//! specimen dashboard.
+
+use dioxus::prelude::*;
+
+use super::Top;
+use crate::app::{self, Store};
+use crate::logic::numbers::{Row, WINDOWS, metrics_text, trust_text};
+use crate::tracker::Outcome;
+
+#[component]
+pub fn Metrics() -> Element {
+    let store: Store = use_context();
+    let mut days = use_signal(|| 30u32);
+    let d = *days.read();
+    let report = app::metrics(store, d);
+    rsx! {
+        Top {
+            title: "Metrics".to_string(),
+            sub: "How the team's work flows, what it costs and how much a person steps in. No figure here names a person or an agent.".to_string(),
+        }
+        div { class: "metrics-window chips", role: "group", aria_label: "Window",
+            for w in WINDOWS {
+                button {
+                    key: "{w}",
+                    class: "chip",
+                    r#type: "button",
+                    "data-on": if w == d { Some("") } else { None },
+                    aria_pressed: if w == d { "true" } else { "false" },
+                    onclick: move |_| days.set(w),
+                    "{w} days"
+                }
+            }
+        }
+        match report {
+            None => rsx! {
+                section { class: "surface later",
+                    p { class: "title", "No numbers yet" }
+                    p { class: "note", "The page reads its numbers from the log, which has not reached this page yet." }
+                }
+            },
+            Some(r) => {
+                let t = metrics_text(&r);
+                rsx! {
+                    if let Some(n) = t.clock_behind.clone() {
+                        p { class: "metrics-note", "data-tone": "watch", "{n}" }
+                    }
+                    if let Some(n) = t.partial.clone() {
+                        p { class: "metrics-note", "{n}" }
+                    }
+                    if let Some(n) = t.empty.clone() {
+                        p { class: "metrics-note", "{n}" }
+                    }
+                    div { class: "grid metrics",
+                        section { class: "surface span-4",
+                            div { class: "row", span { class: "title", "Done" } }
+                            div { class: "num", "{t.done}" }
+                            p { class: "note", "{t.throughput}" }
+                        }
+                        section { class: "surface span-4",
+                            div { class: "row", span { class: "title", "Cost per done item" } }
+                            p { class: "metrics-lead", "{t.cost}" }
+                            if let Some(n) = t.cost_note.clone() {
+                                p { class: "note", "{n}" }
+                            }
+                        }
+                        section { class: "surface span-4",
+                            div { class: "row", span { class: "title", "Touched by a person" } }
+                            div { class: "num",
+                                match t.touched_share {
+                                    Some(p) => rsx! { "{p}%" },
+                                    None => rsx! { "—" },
+                                }
+                            }
+                            p { class: "note", "Of the items done in {t.window}." }
+                        }
+                        section { class: "surface span-8",
+                            div { class: "row", span { class: "title", "Done per day" } }
+                            DayBars { per_day: t.per_day.clone(), label: t.day_label.clone() }
+                        }
+                        section { class: "surface span-4",
+                            div { class: "row", span { class: "title", "Done per week" } }
+                            Table { head: vec!["Week".into(), "Done".into()], rows: t.weeks.clone(), empty: "No weeks in this window." }
+                        }
+                        Trust { days: d }
+                        section { class: "surface span-6",
+                            div { class: "row", span { class: "title", "Time in each stage" } }
+                            Table {
+                                head: vec!["Stage".into(), "Items".into(), "p50".into(), "p85".into()],
+                                rows: t.stages.clone(),
+                                empty: "No stage times in this window.",
+                            }
+                        }
+                        section { class: "surface span-6",
+                            div { class: "row", span { class: "title", "Rework" } }
+                            Table {
+                                head: vec!["".into(), "Count".into(), "Per done item".into()],
+                                rows: t.rework.clone(),
+                                empty: "",
+                            }
+                        }
+                        section { class: "surface span-6",
+                            div { class: "row", span { class: "title", "Cost by model" } }
+                            Table {
+                                head: vec!["Model".into(), "Cost".into(), "Per done item".into()],
+                                rows: t.cost_rows.clone(),
+                                empty: "No usage reported in this window.",
+                            }
+                        }
+                        section { class: "surface span-6",
+                            div { class: "row", span { class: "title", "Supervision" } }
+                            Table { head: vec!["".into(), "".into(), "".into()], rows: t.supervision.clone(), empty: "" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One bar a day, oldest first, heights in attributes so no element needs a style.
+#[component]
+fn DayBars(per_day: Vec<usize>, label: String) -> Element {
+    const W: f64 = 600.0;
+    const H: f64 = 120.0;
+    let peak = per_day.iter().copied().max().unwrap_or(0).max(1) as f64;
+    let n = per_day.len().max(1) as f64;
+    let step = W / n;
+    let bar = (step * 0.7).max(1.0);
+    rsx! {
+        figure { class: "day-bars",
+            svg {
+                view_box: "0 0 {W} {H + 2.0}",
+                preserve_aspect_ratio: "none",
+                role: "img",
+                "aria-label": "{label}",
+                line { class: "grid-line", x1: "0", x2: "{W}", y1: "{H}", y2: "{H}" }
+                for (i , v) in per_day.iter().enumerate() {
+                    if *v > 0 {
+                        rect {
+                            key: "{i}",
+                            class: "day-bar",
+                            x: "{i as f64 * step + (step - bar) / 2.0:.2}",
+                            y: "{H - H * *v as f64 / peak:.2}",
+                            width: "{bar:.2}",
+                            height: "{H * *v as f64 / peak:.2}",
+                            rx: "2",
+                        }
+                    }
+                }
+            }
+            figcaption { class: "note", "{label}" }
+        }
+    }
+}
+
+#[component]
+fn Table(head: Vec<String>, rows: Vec<Row>, empty: &'static str) -> Element {
+    if rows.is_empty() {
+        return rsx! { p { class: "note", "{empty}" } };
+    }
+    let labelled = head.iter().any(|h| !h.is_empty());
+    rsx! {
+        div { class: "table-wrap",
+            table { class: "numbers",
+                if labelled {
+                    thead {
+                        tr {
+                            for (i , h) in head.iter().enumerate() {
+                                th { key: "{i}", scope: "col", "{h}" }
+                            }
+                        }
+                    }
+                }
+                tbody {
+                    for (i , r) in rows.iter().enumerate() {
+                        tr { key: "{i}",
+                            th { scope: "row", "{r.label}" }
+                            for (j , c) in r.cells.iter().enumerate() {
+                                td { key: "{j}", "{c}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Trust in agents' summaries, from the tracker. Counts come first so a small sample is never
+/// hidden behind a percentage.
+#[component]
+fn Trust(days: u32) -> Element {
+    let mut store: Store = use_context();
+    let mut asked = use_signal(|| 0u32);
+    let read = use_resource(move || {
+        let tracker = store.tracker.read().clone();
+        let _ = asked.read();
+        async move {
+            match tracker {
+                None => None,
+                Some(t) => Some(t.summary_trust(days).await),
+            }
+        }
+    });
+    let body = match &*read.read() {
+        None => rsx! { p { class: "note", "Reading the tracker." } },
+        Some(None) => rsx! {
+            p { class: "note", "Trust in agents' summaries comes from the tracker, which shows it to people signed in." }
+            button { class: "btn small", r#type: "button", onclick: move |_| store.sign_in_open.set(true), "Sign in" }
+        },
+        Some(Some(Err(o))) => {
+            let why = match o {
+                Outcome::Refused { why, .. } => why.clone(),
+                Outcome::Failed { reason } => reason.clone(),
+                _ => "The tracker did not answer.".to_string(),
+            };
+            rsx! {
+                p { class: "note", "{why}" }
+                button { class: "btn small", r#type: "button", onclick: move |_| asked += 1, "Try again" }
+            }
+        }
+        Some(Some(Ok(t))) => {
+            let x = trust_text(t);
+            rsx! {
+                p { class: "metrics-lead", "{x.headline}" }
+                if let Some(s) = x.share.clone() {
+                    div { class: "num", "data-small": if x.small { Some("") } else { None }, "{s}" }
+                }
+                if let Some(w) = x.warning.clone() {
+                    p { class: "metrics-note", "data-tone": "watch", "{w}" }
+                }
+                p { class: "note", "{x.unrated}" }
+                if let Some(u) = x.undated.clone() {
+                    p { class: "note", "{u}" }
+                }
+            }
+        }
+    };
+    rsx! {
+        section { class: "surface span-12 trust",
+            div { class: "row", span { class: "title", "Trust in summaries" } }
+            {body}
+        }
+    }
+}

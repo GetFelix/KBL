@@ -2,11 +2,17 @@
 //! look is the GetFelix design language's specimen-dark; every colour and size comes from
 //! tokens.css, and no element carries a style attribute.
 
+mod actions;
 mod charts;
+mod dialogs;
 mod home;
+mod inbox;
+mod metrics;
 mod palette;
 pub mod panel;
+mod prices;
 mod signin;
+mod spend;
 mod work;
 
 use dioxus::prelude::*;
@@ -50,9 +56,20 @@ pub fn App() -> Element {
             onkeydown: move |e| palette::on_key(store, e),
             Nav {}
             main { class: "page", id: "main",
+                if matches!(view, View::Home | View::All | View::Blocked | View::Inbox) {
+                    div { class: "writes",
+                        if view != View::Home {
+                            actions::BulkBar {}
+                        }
+                        actions::WriteLine {}
+                    }
+                }
                 match view {
                     View::Home => rsx! { home::Home {} },
-                    View::All | View::Blocked => rsx! { work::Work {} },
+                    View::All | View::Blocked | View::Inbox => rsx! { work::Work {} },
+                    View::Metrics => rsx! { metrics::Metrics {} },
+                    View::Spend => rsx! { spend::SpendPage {} },
+                    View::Prices => rsx! { prices::Prices {} },
                     v => rsx! { Later { view: v } },
                 }
             }
@@ -60,6 +77,7 @@ pub fn App() -> Element {
             palette::Overlays {}
         }
         signin::SignInDialog {}
+        dialogs::WriteDialogs {}
     }
 }
 
@@ -78,10 +96,16 @@ fn nav_count(store: Store, v: View) -> Option<(usize, usize)> {
             Some(scope_counts(&shown))
         }
         View::Inbox => Some((
-            crate::logic::inbox::inbox_for(&s.items, None, None).len(),
+            crate::logic::inbox::inbox_for(
+                &s.items,
+                app::Look::read(store).viewer.as_deref(),
+                None,
+            )
+            .len(),
             0,
         )),
         View::Features => Some((s.feature_count as usize, 0)),
+        View::Metrics | View::Spend | View::Prices => None,
     }
 }
 
@@ -97,6 +121,10 @@ fn Nav() -> Element {
             NavLink { view: View::Blocked }
             div { class: "nav-sec", "Plan" }
             NavLink { view: View::Features }
+            div { class: "nav-sec", "Team" }
+            NavLink { view: View::Metrics }
+            NavLink { view: View::Spend }
+            NavLink { view: View::Prices }
             palette::SavedNav {}
         }
     }
