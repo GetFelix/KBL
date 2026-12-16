@@ -248,6 +248,22 @@ pub struct SourceCount {
     pub source: String,
     pub open: u32,
     pub arrived: u32,
+    /// What the gateway reports of the source's polling. None while it reports none: the log
+    /// records when a root arrived, not when a poll last succeeded, so nothing is inferred.
+    /// The fold never fills it; the tracker's answer does, once the page is signed in.
+    pub sync: Option<SourceSync>,
+}
+
+/// A source's last good poll and how far behind upstream its records ran, in the tracker's clock.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SourceSync {
+    /// When the last poll succeeded, or None when none has.
+    pub last_ms: Option<f64>,
+    /// How often it polls, when known.
+    pub poll_ms: Option<f64>,
+    /// How far behind upstream its records ran, when known.
+    pub lag_ms: Option<f64>,
 }
 
 /// A repository a source cannot read, with the HTTP status it got.
@@ -263,6 +279,23 @@ pub struct Stalled {
 pub struct Sources {
     pub sources: Vec<SourceCount>,
     pub stalled: Vec<Stalled>,
+}
+
+/// Open items in each stage at the end of one day.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FlowDay {
+    pub end_ms: f64,
+    pub counts: std::collections::BTreeMap<String, u32>,
+    /// The open items that day: the sum of the counts over the bands.
+    pub total: u32,
+}
+
+/// Open items per stage per day, from the fold's recorded stage stays.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CumulativeFlow {
+    pub days: Vec<FlowDay>,
+    /// The log kept too few stage times to cover every day, so the earliest may undercount.
+    pub partial: bool,
 }
 
 #[cfg(test)]

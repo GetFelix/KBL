@@ -3,18 +3,23 @@
 
 use dioxus::prelude::*;
 
-use super::charts::{AgeBar, BarGradient, Donut, Gauge, Slice};
+use super::charts::{
+    AgeBar, AgingChart, BarGradient, Donut, FLOW_STACK, FlowChart, Gauge, Slice, band_series,
+};
 use super::{NoLog, Top};
 use crate::app::{self, Conn, Store};
 use crate::logic::card::lead;
+use crate::logic::charts::{AGING_DOTS, FLOW_MIN_DAYS, aging_points, cap_aging, flow_window};
 use crate::logic::home::{
     FLEET_TOP, QUEUE_TOP, STUCK_TOP, fleet, flow_segments, queue_top, red_mains, root_blockers,
     stuck_items, wait_summary,
 };
 use crate::logic::metrics::{AgeTone, baselines, binding_stage, dur, slowest_stage};
+use crate::logic::moving::{ChainRow, Inputs, RowState, diagnose, first_problem};
 use crate::logic::plain::plain;
 use crate::logic::plural;
 use crate::logic::stages::stage_label;
+use crate::logic::system::{FlagTo, system_health};
 use crate::logic::views::View;
 
 /// `2d 4h` as number and unit pairs, so the units can be drawn small beside the figures.
@@ -317,6 +322,39 @@ pub fn Home() -> Element {
         })
         .collect();
 
+    // Signed out, the page has no answer from the tracker on who may take what, so Match is unknown.
+    let chain = diagnose(&Inputs {
+        items,
+        sources: &s.sources,
+        workers: &s.workers,
+        eligibility: None,
+        now,
+    });
+    let first = first_problem(&chain).map(|d| d.text.clone());
+    let system = system_health(&s.sources, &s.workers, now);
+    let (aging, hidden) = cap_aging(aging_points(items, now, &base), AGING_DOTS);
+    let aging_known = aging.iter().any(|g| g.base.is_some());
+    let (flow, plot) = flow_window(s.flow.as_ref());
+    // The legend reads top band first, as the bars stack, with each band's count now.
+    let legend: Vec<(usize, &str, u32)> = flow
+        .as_ref()
+        .and_then(|f| f.days.last())
+        .map(|d| {
+            FLOW_STACK
+                .iter()
+                .enumerate()
+                .rev()
+                .map(|(k, (name, stages))| {
+                    let n = stages
+                        .iter()
+                        .map(|st| crate::logic::charts::count(d, st))
+                        .sum();
+                    (k, *name, n)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     rsx! {
         BarGradient {}
         Top { title: "Home", sub }
@@ -402,6 +440,91 @@ pub fn Home() -> Element {
             section { class: "surface span-7",
                 div { class: "row head",
                     div {
+                        p { class: "title", if first.is_some() { "Why nothing is moving" } else { "Source to worker" } }
+                        p { class: "note", "Each step from a source to a working agent, checked in order" }
+                    }
+                }
+                if let Some(t) = &first {
+                    p { class: "first", "{t}" }
+                }
+                ol { class: "chain",
+                    for r in chain {
+                        li { key: "{r.row.name()}", class: "step", "data-state": r.state.name(),
+                            span { class: "mark", "aria-hidden": "true",
+                                match r.state {
+                                    RowState::Ok => "✓",
+                                    RowState::Fail => "▲",
+                                    RowState::Skipped => "·",
+                                    RowState::Unknown => "○",
+                                }
+                            }
+                            span { class: "name", "{r.row.name()}" }
+                            span { class: "text",
+                                if r.state == RowState::Skipped {
+                                    "Not looked at until the problem above is fixed."
+                                } else {
+                                    "{r.text}"
+                                }
+                            }
+                            if !r.counts.is_empty() {
+                                span { class: "counts",
+                                    for c in r.counts {
+                                        a {
+                                            key: "{c.label}",
+                                            href: "?{c.search}",
+                                            onclick: move |e: MouseEvent| {
+                                                let m = e.modifiers();
+                                                if m.ctrl() || m.meta() || m.shift() {
+                                                    return;
+                                                }
+                                                e.prevent_default();
+                                                app::open_search(store, &c.search);
+                                            },
+                                            "{c.n} {c.label}"
+                                        }
+                                    }
+                                }
+                            }
+                            if r.row == ChainRow::Start && matches!(r.state, RowState::Fail | RowState::Unknown) {
+                                span { class: "hint", "Start agents from the Workers view or `kbl-mcp supervise`." }
+                            }
+                        }
+                    }
+                }
+            }
+            section { class: "surface span-5",
+                div { class: "row head",
+                    div {
+                        p { class: "title", "System" }
+                        p { class: "note", "Sources and agent tokens, from recorded times only" }
+                    }
+                    if !system.flags.is_empty() {
+                        span { class: "chip", "data-tone": "watch", "{system.flags.len()} to check" }
+                    }
+                }
+                if system.flags.is_empty() {
+                    p { class: "quiet", "data-state": if system.all_reported { "ok" } else { "pending" },
+                        span { class: "mark", "aria-hidden": "true", if system.all_reported { "✓" } else { "○" } }
+                        match &system.quiet {
+                            Some(q) => rsx! { "{q}" },
+                            None => rsx! { "No source has imported anything yet." },
+                        }
+                    }
+                } else {
+                    div { class: "rows",
+                        for f in system.flags {
+                            div { key: "{f.kind.name()}:{f.subject}", class: "line",
+                                span { class: "flag", span { class: "mark", "aria-hidden": "true", "▲" } "{plain(&f.text)}" }
+                                span { class: "chip", if f.to == FlagTo::Sources { "Sources" } else { "Workers" } }
+                            }
+                        }
+                    }
+                }
+            }
+
+            section { class: "surface span-7",
+                div { class: "row head",
+                    div {
                         p { class: "title", "Waiting on people" }
                         p { class: "note", "Oldest first, everyone's queue" }
                     }
@@ -449,6 +572,52 @@ pub fn Home() -> Element {
                     p { class: "empty", "Nothing looks stuck." }
                 } else {
                     Rows { lines: stuck_lines }
+                }
+            }
+
+            section { class: "surface span-7",
+                p { class: "title", "Aging work" }
+                p { class: "note", "Each open item by stage, higher is older. Dashed lines mark the stage's own p50 and p85 once it has history." }
+                if open == 0 {
+                    p { class: "empty", "No open work." }
+                } else {
+                    AgingChart { stages: aging, hidden }
+                    if !aging_known {
+                        p { class: "empty", "No stage history yet, so there are no p50 or p85 lines. They appear once items have moved between stages." }
+                    }
+                    div { class: "legend",
+                        span { class: "key", "data-tone": "ok", "● within p50" }
+                        span { class: "key", "data-tone": "p50", "▲ past p50" }
+                        span { class: "key", "data-tone": "p85", "◆ past p85" }
+                        span { class: "key", "data-tone": "none", "○ no history yet" }
+                        if hidden > 0 {
+                            span { "The {hidden} youngest are not drawn." }
+                        }
+                    }
+                }
+            }
+            section { class: "surface span-5",
+                p { class: "title", "Cumulative flow, 14 days" }
+                p { class: "note", "Open items per stage, one bar a day; the right bar is now" }
+                match (&flow, plot) {
+                    (Some(f), true) => rsx! { FlowChart { flow: f.clone() } },
+                    (Some(f), false) if !f.days.is_empty() => rsx! {
+                        p { class: "empty", "Collecting history: {plural(f.days.len(), \"day\", \"days\")} so far. The chart appears at {FLOW_MIN_DAYS} days." }
+                    },
+                    _ => rsx! { p { class: "empty", "No stage history yet." } },
+                }
+                if !legend.is_empty() {
+                    div { class: "legend",
+                        for (k , name , n) in legend {
+                            span { key: "{k}", class: "s{band_series(k)}",
+                                i { class: "dot", "aria-hidden": "true" }
+                                "{name} {n}"
+                            }
+                        }
+                    }
+                }
+                if flow.as_ref().is_some_and(|f| f.partial) {
+                    p { class: "note", "The log kept too few stage times to cover every day, so the earliest may undercount." }
                 }
             }
         }

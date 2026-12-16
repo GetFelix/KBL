@@ -2,12 +2,15 @@
 //! views and no clock of its own, so the tests pin every word and order.
 
 pub mod card;
+pub mod charts;
 pub mod home;
 pub mod inbox;
 pub mod list;
 pub mod metrics;
+pub mod moving;
 pub mod plain;
 pub mod stages;
+pub mod system;
 pub mod views;
 pub mod workers;
 

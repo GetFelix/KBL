@@ -60,8 +60,7 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
 - **Holding work back** (red default branches, root blockers) shows only when there is something to fix, with a
   red edge, ahead of the charts.
 - **Oldest in each stage** is a bar per stage against that stage's p85, in the bar gradient, red once past; the
-  tick is the p50. It carries the footer's sentence naming the slowest stage. The aging and cumulative flow
-  charts come in part 2.
+  tick is the p50. It carries the footer's sentence naming the slowest stage.
 - **The donut** groups Proposed and Blocked as Other, as the specimen does; its counts are the flow strip's, so
   children nested under a root in the same stage are counted once.
 - **Nav** shows only views that exist: Home, All work, Needs you, Blocked, Features. Metrics, Workers, Sources
@@ -70,6 +69,19 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   `'self'`. Fonts load from `assets/fonts/fonts.css` beside the files.
 - **Links keep working.** A TypeScript page's link opens the same view here (`?view=inbox` is Needs you; a list
   parameter opens All work), and the token is taken out of the address as soon as it is read.
+- **What is moving, signed out.** The source-to-worker chain runs from the log alone, so the Match step shows as
+  unknown until sign-in brings agent eligibility (part 3). Its counts are links that open All work on the same
+  filter as the TypeScript page.
+- **System** flags stale, silent and lagging sources and workers from the log. Spec freshness needs the tracker,
+  so it joins with sign-in.
+- **Aging work** draws each item as a dot in its stage's column, in tone colours (fine, past p50, past p85) with a
+  shape for each tone, so the reading does not rest on colour. Dashed lines mark p50 and p85; the p50 label hides
+  when the two lines are too close to read. At most 300 dots; the rest are counted in the note. On a phone the
+  chart scrolls sideways rather than shrinking its dots.
+- **Cumulative flow** stacks the last 14 days by stage, in the donut's colours, with Proposed and Blocked as Other.
+  It waits for three days of history before drawing a shape.
+- **Charts scale by `viewBox`** and fill their card, with no sizes in style attributes. Clicking a dot and the
+  Metrics links wait for the item panel (part 5) and Metrics (part 7).
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts
