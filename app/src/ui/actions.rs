@@ -1,5 +1,6 @@
 //! The open item's actions in the panel, and the activity line that says what the last writes
-//! did. From `dashboard/src/ui/item-actions.ts` and the activity half of `bulk-bar.ts`. What a
+//! did, and the bar of bulk actions for the marked rows. From `dashboard/src/ui/item-actions.ts`
+//! and `bulk-bar.ts`. What a
 //! write sends and when it is allowed lives in `logic::writes`; this module lays it out.
 
 use dioxus::prelude::*;
@@ -8,7 +9,7 @@ use crate::app::{self, Auth, ConfirmKind, Store, WriteDialog};
 use crate::logic::writes::{
     WriteArgs, WriteKind, WriteStatus, answer_error, can, can_assign, can_set_needs, can_steer,
     can_take_after_limit, can_undo, check_answer, check_steer, held_attempt, latest_for, needs_of,
-    pending, pending_text, shown_tier, summary, unclear_question,
+    pending, pending_text, shown_tier, summary,
 };
 use crate::model::ItemRow;
 
@@ -311,16 +312,12 @@ fn AnswerForm(item: ItemRow, busy: bool) -> Element {
     let mut problem = use_signal(|| None::<&'static str>);
     let options = item.options.clone().unwrap_or_default();
     let question = item.question.map(|q| q as u64);
-    let asked = store
+    let shown = store
         .snap
         .read()
         .as_ref()
-        .and_then(|s| question.and_then(|q| s.questions.get(&q).cloned()));
-    // Triage's question has no text: what it could not settle is the question.
-    let shown = asked.unwrap_or_else(|| match (&item.needs, &item.unclear) {
-        (Some(n), Some(u)) if n == "unclear" => unclear_question(u),
-        _ => "The question\u{2019}s text is stored as an artifact, outside the log.".to_string(),
-    });
+        .map(|s| crate::logic::inbox::question_text(&item, &s.questions))
+        .unwrap_or_default();
     let sent_error = answer_error(&store.writes.read(), &item.id, question);
     let error = (*problem.read())
         .map(str::to_string)
@@ -493,6 +490,113 @@ pub fn WriteLine() -> Element {
             if line.is_some() {
                 button { r#type: "button", class: "btn ghost small", onclick: move |_| store.dismissed.set(last), "Dismiss" }
             }
+        }
+    }
+}
+
+/// The bulk actions for the marked rows the list shows. A button for an action none of them
+/// takes would only be refused, so it is left out; its label counts the items it acts on.
+#[component]
+pub fn BulkBar() -> Element {
+    let mut store: Store = use_context();
+    let look = app::Look::read(store);
+    let marked = {
+        let snap = store.snap.read();
+        let marks = store.marked.read();
+        match snap.as_ref() {
+            Some(s) if !marks.is_empty() => {
+                crate::logic::list::marked_shown(&app::shown(s, &look), &marks)
+            }
+            _ => Vec::new(),
+        }
+    };
+    let now = *store.now.read();
+    let signed = look.viewer.is_some();
+    let take = |k: WriteKind| -> Vec<String> {
+        marked
+            .iter()
+            .filter(|i| can(k, i, now))
+            .map(|i| i.id.clone())
+            .collect()
+    };
+    let tier_ids = take(WriteKind::Tier);
+    let accept = take(WriteKind::Accept);
+    let close = take(WriteKind::Close);
+    let flag = take(WriteKind::Flag);
+    let unflag = take(WriteKind::Unflag);
+    let tier = use_signal(|| "2".to_string());
+    if marked.is_empty() {
+        return rsx! {};
+    }
+    let n = marked.len();
+    rsx! {
+        section { class: "bulk", aria_label: "Selected items",
+            span { class: "bulk-count", "{n} selected" }
+            if signed && !tier_ids.is_empty() {
+                label { r#for: "bulk-tier", class: "inline-label", "Tier" }
+                TierSelect { id: "bulk-tier", current: Some(2), none: "", value: tier }
+                button {
+                    r#type: "button",
+                    class: "btn small",
+                    onclick: {
+                        let ids = tier_ids.clone();
+                        move |_| {
+                            if let Ok(t) = tier.peek().parse::<u32>() {
+                                app::write(store, ids.clone(), WriteArgs::Tier { tier: t });
+                            }
+                        }
+                    },
+                    "Set tier"
+                }
+            }
+            if signed && !accept.is_empty() {
+                button {
+                    r#type: "button",
+                    class: "btn small",
+                    onclick: {
+                        let ids = accept.clone();
+                        move |_| app::confirm(store, ConfirmKind::Accept, &ids)
+                    },
+                    "Accept {accept.len()}\u{2026}"
+                }
+            }
+            if signed && !close.is_empty() {
+                button {
+                    r#type: "button",
+                    class: "btn small danger-line",
+                    onclick: {
+                        let ids = close.clone();
+                        move |_| app::confirm(store, ConfirmKind::Close, &ids)
+                    },
+                    "Close {close.len()}\u{2026}"
+                }
+            }
+            if signed && !flag.is_empty() {
+                button {
+                    r#type: "button",
+                    class: "btn small",
+                    onclick: {
+                        let ids = flag.clone();
+                        move |_| app::flag(store, &ids, true)
+                    },
+                    "Flag {flag.len()}"
+                }
+            }
+            if signed && !unflag.is_empty() {
+                button {
+                    r#type: "button",
+                    class: "btn small",
+                    onclick: {
+                        let ids = unflag.clone();
+                        move |_| app::flag(store, &ids, false)
+                    },
+                    "Unflag {unflag.len()}"
+                }
+            }
+            if !signed {
+                button { r#type: "button", class: "btn small", onclick: move |_| store.sign_in_open.set(true), "Sign in to act" }
+            }
+            button { r#type: "button", class: "btn ghost small", onclick: move |_| app::mark_all(store, false), "Clear selection" }
         }
     }
 }

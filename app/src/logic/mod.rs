@@ -4,6 +4,7 @@
 pub mod activity;
 pub mod card;
 pub mod charts;
+pub mod decisions;
 pub mod group_by;
 pub mod handoff;
 pub mod home;

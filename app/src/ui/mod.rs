@@ -6,6 +6,7 @@ mod actions;
 mod charts;
 mod dialogs;
 mod home;
+mod inbox;
 mod palette;
 pub mod panel;
 mod signin;
@@ -52,12 +53,17 @@ pub fn App() -> Element {
             onkeydown: move |e| palette::on_key(store, e),
             Nav {}
             main { class: "page", id: "main",
-                if matches!(view, View::Home | View::All | View::Blocked) {
-                    actions::WriteLine {}
+                if matches!(view, View::Home | View::All | View::Blocked | View::Inbox) {
+                    div { class: "writes",
+                        if view != View::Home {
+                            actions::BulkBar {}
+                        }
+                        actions::WriteLine {}
+                    }
                 }
                 match view {
                     View::Home => rsx! { home::Home {} },
-                    View::All | View::Blocked => rsx! { work::Work {} },
+                    View::All | View::Blocked | View::Inbox => rsx! { work::Work {} },
                     v => rsx! { Later { view: v } },
                 }
             }
@@ -84,7 +90,12 @@ fn nav_count(store: Store, v: View) -> Option<(usize, usize)> {
             Some(scope_counts(&shown))
         }
         View::Inbox => Some((
-            crate::logic::inbox::inbox_for(&s.items, None, None).len(),
+            crate::logic::inbox::inbox_for(
+                &s.items,
+                app::Look::read(store).viewer.as_deref(),
+                None,
+            )
+            .len(),
             0,
         )),
         View::Features => Some((s.feature_count as usize, 0)),

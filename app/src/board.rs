@@ -96,8 +96,10 @@ impl Board {
     /// Keeps what the page reads of a question or an answer that the fold does not: the
     /// question's words, and who answered which question with what.
     fn note(&mut self, offset: u64, payload: &[u8]) {
-        // Most records are neither; only these carry the word.
-        if !payload.windows(8).any(|w| w == b"question") {
+        // Most records are neither; only these carry the word. A claim matters only while an
+        // answer waits for a worker to take it up.
+        let has = |word: &[u8]| payload.windows(word.len()).any(|w| w == word);
+        if !has(b"question") && (self.answered.is_empty() || !has(b"claimed")) {
             return;
         }
         let Ok(r) = serde_json::from_slice::<serde_json::Value>(payload) else {
@@ -125,6 +127,7 @@ impl Board {
                         item.to_string(),
                         Answered {
                             question: q,
+                            at: offset,
                             by: r
                                 .get("by")
                                 .and_then(serde_json::Value::as_str)
@@ -135,8 +138,22 @@ impl Board {
                                 .get("chosen")
                                 .and_then(serde_json::Value::as_str)
                                 .map(str::to_string),
+                            picked_up: None,
                         },
                     );
+                }
+            }
+            // The first claim after an answer names the worker that took it up.
+            Some("claimed") => {
+                if let Some(a) = self.answered.get_mut(item)
+                    && a.picked_up.is_none()
+                    && let Some(by) = r.get("by").and_then(serde_json::Value::as_str)
+                {
+                    let attempt = r
+                        .get("attempt")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0);
+                    a.picked_up = Some((by.to_string(), attempt as u32));
                 }
             }
             _ => {}
@@ -237,11 +254,22 @@ mod tests {
             (got.question, got.by.as_str(), got.chosen.as_deref()),
             (7, "ana", Some("Once"))
         );
+        assert_eq!(got.at, 8);
+        // The first claim after the answer names the worker that took it up; a later one does not.
+        let claim = |by: &str, n: u64| {
+            serde_json::to_vec(
+                &serde_json::json!({"kind":"claimed","item":"q1","by":by,"attempt":n}),
+            )
+            .unwrap()
+        };
+        b.note(9, &claim("sup-a", 2));
+        b.note(10, &claim("sup-b", 3));
+        assert_eq!(b.answered["q1"].picked_up, Some(("sup-a".to_string(), 2)));
         // A new question on the item clears what answered the old one.
-        b.note(9, &q("Which client?"));
+        b.note(11, &q("Which client?"));
         assert!(!b.answered.contains_key("q1"));
         // A record that is neither is not parsed at all.
-        b.note(10, b"{not json but no such word}");
+        b.note(12, b"{not json but no such word}");
         assert_eq!(b.questions.len(), 2);
     }
 

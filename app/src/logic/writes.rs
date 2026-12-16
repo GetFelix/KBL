@@ -1169,13 +1169,32 @@ pub fn summary(batch: &[Write]) -> Summary {
     }
 }
 
+/// The marks left once an action is sent on `ids`: marks are done with once their action is
+/// sent, as in GitHub, but an action that did not cover every mark leaves them all, so the
+/// rest of the selection is still there to act on.
+pub fn marks_after(marked: &[String], ids: &[String]) -> Vec<String> {
+    if !ids.is_empty() && ids.iter().all(|id| marked.contains(id)) {
+        marked
+            .iter()
+            .filter(|m| !ids.contains(m))
+            .cloned()
+            .collect()
+    } else {
+        marked.to_vec()
+    }
+}
+
 /// An answer the log already holds for an item's question.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answered {
     pub question: u64,
+    /// The answer's own offset.
+    pub at: u64,
     pub by: String,
     pub text: String,
     pub chosen: Option<String>,
+    /// The worker that claimed the item after the answer, and its attempt.
+    pub picked_up: Option<(String, u32)>,
 }
 
 /// What an answer says: the option chosen, the words, or both.
@@ -2013,11 +2032,24 @@ mod tests {
             Some("Not sent: closed (no)".into())
         );
         assert_eq!(answer_error(&ws, "a", Some(9)), None);
+        let m = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            marks_after(&m(&["a", "b", "c"]), &m(&["a", "c"])),
+            m(&["b"])
+        );
+        // The action took an item nobody marked: the marks were not what it acted on.
+        assert_eq!(
+            marks_after(&m(&["a", "b"]), &m(&["a", "z"])),
+            m(&["a", "b"])
+        );
+        assert_eq!(marks_after(&m(&["a"]), &[]), m(&["a"]));
         let a = Answered {
             question: 7,
+            at: 8,
             by: "bo".into(),
             text: "yes".into(),
             chosen: Some("rust".into()),
+            picked_up: None,
         };
         assert_eq!(
             already_answered(Some(&a), Some(7)),

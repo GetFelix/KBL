@@ -155,6 +155,35 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
 - **The built-in log** (`fixture` builds only) takes `as=NAME` to show the page signed in, against an address
   that answers nothing, so every write ends "Not sent", and `dialog=` to open a write dialog on the open item.
   Screenshots of the write flow use these; a normal build ignores them.
+- **Needs you (6)** is a list view of All work that never shows a board and never groups by anything but the
+  wait, oldest first. Its kinds (questions, triage, review findings, decisions, waiting outside) are chips in
+  the toolbar, each with its count for the viewer, in place of the TypeScript page's sub-list under the nav
+  entry. The nav keeps one entry per view, so a phone's wrapped nav stays two lines, and the chips scroll
+  sideways on a phone rather than wrap.
+- **Each waiting row** carries what the person needs to act without opening the item: who owns the wait (or
+  that anyone in the team may answer), how long it has waited and how many items it holds back. A wait with no
+  owner is marked overdue after a day. It is only marked: nothing is chosen for it. Under that sit the
+  question with the agent's recommendation and its options, or the proposal with Accept and Reject, or the
+  handoff and the block, unflag and close actions. Retries, notes and assigning stay in the panel.
+- **Digits** 1 to 9 press the matching option on the row that has the focus, the way the TypeScript page's
+  keys did. They do nothing while a field has the focus or with a modifier held. Each option shows its digit,
+  and carries `aria-keyshortcuts`.
+- **Answered** lists the answers on their way to a worker under the list: who answered, what, and whether an
+  agent has picked it up (taken from the first claim after the answer). It drops an item once a worker
+  finishes it or asks again.
+- **Marks** are a checkbox at the start of every row on All work, Blocked and Needs you, and a marked card on a
+  board shows Selected. X marks the selected row, the palette can mark everything shown or clear the marks, and
+  Escape clears the search and then the marks. Marks on items the log no longer has are dropped, and a write
+  drops the marks on the items it reached.
+- **The bulk bar** sits in the box above the title with the activity line, and only while something is
+  marked: the count, set the tier, accept, close, flag and unflag, each showing how many items it reaches and
+  shown only when signed in and at least one marked item allows it, then Clear selection. Close is outlined in
+  the danger colour and goes through the same confirm as the panel. The keys and palette commands for writes
+  act on the marked rows the list shows, else on the open item or the selected row.
+- **Not in part 6:** editing triage advice waits for triage in part 8. The TypeScript inbox's project filter
+  is not ported, since no other view scopes by project yet. Home's signed-in queue (answering from Home),
+  "since you were last here" and the story focus for R are part 6b.
+- **The built-in log** also takes `marks=ID,ID` and `kind=KIND`, for screenshots of the bulk bar and a kind.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts
@@ -164,8 +193,8 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
 3. Sign-in and the tracker client; on Home, agent eligibility and spec freshness.
 4. All work: list, filters, search, grouping, board, saved views, keys, palette.
 5. The item panel (5a, read only) and its actions and write dialogs (5b).
-6. Needs you, Blocked and the bulk bar; on Home, the signed-in queue (answer from Home) and since you were last
-   here, which need the write dialogs.
+6. Needs you, marks and the bulk bar (6); on Home, the signed-in queue (answer from Home), since you were last
+   here and the story focus (6b).
 7. Metrics, Spend, Prices, Workers and pools.
 8. Sources, backfill and the triage queue.
 9. Features: list, page, dialogs, graph; on Home, the feature lights.
