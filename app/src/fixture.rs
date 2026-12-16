@@ -82,5 +82,11 @@ mod tests {
         );
         assert!(!stuck_items(&s.items, f.now_ms, &base).is_empty());
         assert_eq!(s.workers.len(), 6);
+        // The panel's story, timeline and handoff each have something to show.
+        let story = &s.stories["gh-2226"];
+        assert_eq!(crate::logic::story::decision_count(story), 2);
+        assert_eq!(crate::logic::story::cited_steps(story).len(), 2);
+        assert!(s.handoffs.contains_key("gh-2226"));
+        assert!(b.activity("gh-2226").iter().any(|e| e.kind == "step"));
     }
 }

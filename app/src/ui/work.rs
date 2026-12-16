@@ -529,7 +529,7 @@ fn Row(card: CardData) -> Element {
                 "aria-current": if selected { Some("true") } else { None },
                 onmounted: move |e| el.set(Some(e.data())),
                 onfocus: move |_| select(store, &id),
-                onclick: move |_| select(store, &id2),
+                onclick: move |_| app::open_item(store, Some(id2.clone())),
                 span { class: "wrow-lead", "{card.lead}" }
                 span { class: "wrow-title", "{card.title}" }
                 span { class: "wrow-meta",
@@ -611,18 +611,7 @@ fn ChildStrip(root: String, kids: ChildSummary) -> Element {
                 ul { class: "child-list", id: "{list}",
                     for k in kids.kids.iter() {
                         li { key: "{k.id}",
-                            title: "{lead(k)} {k.title}",
-                            span { class: "child-kind",
-                                if let Some(w) = &k.work {
-                                    "{capitalize(w)}"
-                                } else {
-                                    "{k.title}"
-                                }
-                            }
-                            span { class: "chip", "{stage_label(&k.stage)}" }
-                            if let Some(h) = &k.holder {
-                                span { class: "child-holder", "{h}" }
-                            }
+                            ChildItem { child: k.clone() }
                         }
                     }
                 }
@@ -631,7 +620,34 @@ fn ChildStrip(root: String, kids: ChildSummary) -> Element {
     }
 }
 
-fn capitalize(w: &str) -> String {
+/// A child in the strip's list: a press opens it in the panel.
+#[component]
+fn ChildItem(child: ItemRow) -> Element {
+    let store: Store = use_context();
+    let id = child.id.clone();
+    rsx! {
+        button {
+            r#type: "button",
+            class: "child-item",
+            "data-id": "{child.id}",
+            title: "{lead(&child)} {child.title}",
+            onclick: move |_| app::open_item(store, Some(id.clone())),
+            span { class: "child-kind",
+                if let Some(w) = &child.work {
+                    "{capitalize(w)}"
+                } else {
+                    "{child.title}"
+                }
+            }
+            span { class: "chip", "{stage_label(&child.stage)}" }
+            if let Some(h) = &child.holder {
+                span { class: "child-holder", "{h}" }
+            }
+        }
+    }
+}
+
+pub(super) fn capitalize(w: &str) -> String {
     let mut c = w.chars();
     c.next()
         .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
@@ -791,7 +807,7 @@ fn Card(card: CardData, stop: bool) -> Element {
                 "aria-current": if selected { Some("true") } else { None },
                 onmounted: move |e| el.set(Some(e.data())),
                 onfocus: move |_| select(store, &id),
-                onclick: move |_| select(store, &id2),
+                onclick: move |_| app::open_item(store, Some(id2.clone())),
                 span { class: "card-lead", "{card.lead}" }
                 span { class: "card-title", "{card.title}" }
                 if let Some(w) = &card.working {

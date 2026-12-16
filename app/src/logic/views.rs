@@ -139,7 +139,10 @@ pub fn decode_view(search: &str) -> View {
         Some("inbox") => View::Inbox,
         Some("features") => View::Features,
         Some(_) => View::All,
-        None if LIST_PARAMS.iter().any(|k| get(&q, k).is_some()) => View::All,
+        // A link to an item from before Home was the bare address opens it over All work.
+        None if LIST_PARAMS.iter().any(|k| get(&q, k).is_some()) || get(&q, "item").is_some() => {
+            View::All
+        }
         None => View::Home,
     }
 }
@@ -369,6 +372,7 @@ pub fn encode_spec(search: &str, v: &ViewSpec) -> String {
         if v.view == View::Features {
             q.push(("view".into(), "features".into()));
         }
+        name_home(&mut q);
         return write_query(&q);
     }
     let group = v
@@ -393,6 +397,33 @@ pub fn encode_spec(search: &str, v: &ViewSpec) -> String {
     set_param(&mut q, "group", group);
     for f in Facet::ALL {
         set_param(&mut q, f.key(), v.filters.get(&f).map(String::as_str));
+    }
+    write_query(&q)
+}
+
+/// A bare address with an item opens All work (see `decode_view`), so Home names itself
+/// while an item is open.
+fn name_home(q: &mut Vec<(String, String)>) {
+    if get(q, "item").is_some() && get(q, "view").is_none() {
+        q.push(("view".into(), "home".into()));
+    }
+    if get(q, "item").is_none() && get(q, "view") == Some("home") {
+        q.retain(|(k, _)| k != "view");
+    }
+}
+
+/// The item the side panel shows, as the address has it.
+pub fn decode_item(search: &str) -> Option<String> {
+    get(&parse_query(search), "item").map(str::to_string)
+}
+
+/// Writes the open item into `search`, keeping everything else. `view` is what the page
+/// shows, so Home can name itself while an item is open over it.
+pub fn encode_item(search: &str, view: View, item: Option<&str>) -> String {
+    let mut q = parse_query(search);
+    set_param(&mut q, "item", item);
+    if view == View::Home {
+        name_home(&mut q);
     }
     write_query(&q)
 }
@@ -482,6 +513,27 @@ pub fn delete_view(list: &[SavedView], name: &str) -> Vec<SavedView> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_open_item_is_kept_in_the_address() {
+        assert_eq!(decode_item("?room=kbl&item=r1"), Some("r1".into()));
+        assert_eq!(decode_item("?room=kbl"), None);
+        // An old item link opens over All work.
+        assert_eq!(decode_view("?item=r1"), View::All);
+        let home = encode_item("?room=kbl", View::Home, Some("r1"));
+        assert_eq!(home, "room=kbl&item=r1&view=home");
+        assert_eq!(decode_view(&home), View::Home);
+        assert_eq!(encode_item(&home, View::Home, None), "room=kbl");
+        assert_eq!(
+            encode_item("?view=blocked", View::Blocked, Some("a b")),
+            "view=blocked&item=a+b"
+        );
+        let spec = ViewSpec::default();
+        assert_eq!(
+            encode_spec("?item=r1&view=blocked", &spec),
+            "item=r1&view=home"
+        );
+    }
 
     use crate::logic::group_by::tests_support::item;
 

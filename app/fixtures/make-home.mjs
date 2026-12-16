@@ -117,6 +117,16 @@ const review = (ago, item, repo, title, by, status) => {
 };
 review(6 * H, 'gh-2210', REPOS[0], 'Consumer group rebalance drops the last ack', 'sup-e', { review: 'unreviewed', checks: 'green' });
 review(12 * H, 'gh-2226', REPOS[3], 'Block history skips a merged edit', 'sup-f', { review: 'approved', checks: 'green' });
+// One review with a recorded story: a failing test, the cause, the edit and a revert check.
+// `_id` names a record so a later one can cite it; the offsets are filled in after sorting.
+{
+  const s = (ago, r) => agent(ago, 'sup-f', { sup: 'sup', item: 'gh-2226', attempt: 1, ...r });
+  s(14.5 * H, { kind: 'step', command: 'cargo test -p blocks history', exit_code: 101, output: { text: 'test history::skips_merged_edit ... FAILED\nassertion failed: left == right' }, _id: 'red' });
+  s(14 * H, { kind: 'decision', phase: 'cause', question: 'Where does the merged edit go missing?', options: ['history walk', 'merge record'], chosen: 'history walk', why: 'The walk stops at the first merge parent and never visits the second.', so_far: 'The test fails on a two-parent merge.', commit: '3f9a1c2', evidence: [{ stream: 'work.events', _cite: 'red' }], _id: 'cause' });
+  s(13.5 * H, { kind: 'edit', file: 'blocks/src/history.rs', hunk: { text: '@@ -88,7 +88,9 @@\n-    let parent = commit.parents().next();\n+    for parent in commit.parents() {\n+        queue.push(parent);\n+    }' }, _decision: 'cause' });
+  s(13 * H, { kind: 'step', command: 'cargo test -p blocks history', exit_code: 0, output: { text: 'test result: ok. 14 passed' }, _id: 'green' });
+  s(12.8 * H, { kind: 'decision', phase: 'verify', question: 'Does the test prove the fix?', options: [], chosen: 'revert check passed', why: 'The new test fails without the fix and passes with it.', so_far: 'Fix in, test added.', commit: '3f9a1c2', evidence: [{ stream: 'work.events', _cite: 'green' }], revert_check: { test: 'history::skips_merged_edit', failed_without_fix: true, passed_with_fix: true } });
+}
 review(4 * H, 'gh-2235', REPOS[1], 'Gateway closes idle sockets too early', 'sup-a', { review: 'unreviewed', checks: 'red', failing: { name: 'lint', url: `https://github.com/${REPOS[1]}/actions/runs/7/job/71` } });
 // Needs you: a question from an agent and a decision.
 held(11 * H, 'gh-2204', REPOS[0], 'Reads miss a fresh write after a restart', 'sup-b');
@@ -139,4 +149,11 @@ ingest(5 * H, { kind: 'main_status', source: 'github', repo: REPOS[0], head: 'a1
 ingest(3 * H, { kind: 'main_status', source: 'github', repo: REPOS[1], head: '4e5f6a7', state: 'red', check: 'lint', url: `https://github.com/${REPOS[1]}/actions/runs/912/job/9120`, log: 'error: unused import `Frame`' });
 
 records.sort((a, b) => a.at_ms - b.at_ms);
+// Each record's offset is its place in the sorted log; resolve the story's citations.
+const ids = new Map(records.flatMap((r, i) => (r._id ? [[r._id, i]] : [])));
+for (const r of records) {
+  for (const e of r.evidence ?? []) if (e._cite) { e.offset = ids.get(e._cite); delete e._cite; }
+  if (r._decision) { r.decision = ids.get(r._decision); delete r._decision; }
+  delete r._id;
+}
 process.stdout.write(`${JSON.stringify({ now_ms: NOW, records }, null, 0).replace(/},{"v"/g, '},\n{"v"')}\n`);

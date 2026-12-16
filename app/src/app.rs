@@ -11,12 +11,13 @@ use crate::board::{Board, Snapshot};
 use crate::follow::{
     Backoff, DEFAULT_GATEWAY, Follow, GatewayMessage, Joined, gateway_host, join, join_fatal,
 };
+use crate::logic::activity::Activities;
 use crate::logic::inbox::{Waiting, track_waiting};
 use crate::logic::moving::Eligibility;
 use crate::logic::signin::{Offer, Signed, renew_in, take_error, team_problem};
 use crate::logic::views::{
-    SavedView, View, ViewSpec, decode_spec, decode_view, encode_spec, parse_query, parse_saved,
-    write_query,
+    SavedView, View, ViewSpec, decode_item, decode_spec, decode_view, encode_item, encode_spec,
+    parse_query, parse_saved, write_query,
 };
 use crate::net::{self, Incoming};
 use crate::session::{self, GatewaySession, Pick};
@@ -87,6 +88,12 @@ pub struct Store {
     pub typing: Signal<bool>,
     /// The keys moved the selection, so the selected row takes the focus.
     pub focus_rows: Signal<bool>,
+    /// The item the side panel shows, as the address has it.
+    pub open: Signal<Option<String>>,
+    /// What happened on the open item and its children, read when it opens or the log moves.
+    pub activity: Signal<Rc<Activities>>,
+    /// The fold the source applies records to, for what a snapshot does not carry.
+    fold: Signal<Option<Rc<RefCell<Board>>>>,
 }
 
 /// What sits over the page, one at a time.
@@ -135,7 +142,7 @@ impl Store {
             sign_in_open: Signal::new(false),
             eligibility: Signal::new(None),
             spec: Signal::new(decode_spec(&search)),
-            selected: Signal::new(None),
+            selected: Signal::new(decode_item(&search)),
             expanded: Signal::new(Vec::new()),
             collapsed: Signal::new(Vec::new()),
             child_cards: Signal::new(net::local_get(CHILDREN_KEY).as_deref() == Some("cards")),
@@ -143,6 +150,9 @@ impl Store {
             overlay: Signal::new(Overlay::None),
             typing: Signal::new(false),
             focus_rows: Signal::new(false),
+            open: Signal::new(decode_item(&search)),
+            activity: Signal::new(Rc::new(Activities::new())),
+            fold: Signal::new(None),
         }
     }
 
@@ -152,7 +162,79 @@ impl Store {
         let next = track_waiting(&self.waiting.peek(), &snap.items, at);
         self.waiting.set(next);
         self.snap.set(Some(Rc::new(snap)));
+        read_activity(self, board);
         settle(self);
+    }
+
+    /// Hands the store the fold a source applies to, so the panel can read from it.
+    fn hold(mut self, board: &Rc<RefCell<Board>>) {
+        self.fold.set(Some(board.clone()));
+    }
+}
+
+/// Reads what happened on the open item and its children, which the panel's sections show.
+fn read_activity(mut store: Store, board: &Board) {
+    let open = store.open.peek().clone();
+    let next: Activities = match open {
+        None => Activities::new(),
+        Some(id) => {
+            let snap = store.snap.peek();
+            let kids = snap
+                .as_ref()
+                .map(|s| {
+                    s.items
+                        .iter()
+                        .filter(|i| i.parent.as_deref() == Some(id.as_str()))
+                        .map(|i| i.id.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            std::iter::once(id)
+                .chain(kids)
+                .map(|i| {
+                    let ev = board.activity(&i);
+                    (i, ev)
+                })
+                .collect()
+        }
+    };
+    if **store.activity.peek() != next {
+        store.activity.set(Rc::new(next));
+    }
+}
+
+/// Opens `id` in the side panel, or closes the panel for None, and keeps it in the address.
+/// Opening from a closed panel makes a history entry, so Back closes it again.
+pub fn open_item(mut store: Store, id: Option<String>) {
+    let was = store.open.peek().clone();
+    if was == id {
+        return;
+    }
+    let search = encode_item(&net::current_search(), *store.view.peek(), id.as_deref());
+    if let Some(id) = &id {
+        // The selection goes to the row that shows the item: the item, or the nearest shown
+        // root of a child the list folds away.
+        let at = {
+            let snap = store.snap.peek();
+            snap.as_ref().map(|s| {
+                let spec = store.spec.peek();
+                let collapsed = store.collapsed.peek();
+                let shown = shown(s, &spec, &collapsed, *store.child_cards.peek());
+                crate::logic::list::selection_for(&shown, id)
+            })
+        };
+        store.selected.set(Some(at.unwrap_or_else(|| id.clone())));
+    }
+    store.open.set(id);
+    net::set_address(&search, was.is_none());
+    refresh_activity(store);
+}
+
+/// Reads the open item's activity again from the fold the source holds.
+fn refresh_activity(store: Store) {
+    let fold = store.fold.peek().clone();
+    if let Some(board) = fold {
+        read_activity(store, &board.borrow());
     }
 }
 
@@ -215,14 +297,15 @@ pub fn start(mut store: Store) {
 #[cfg(feature = "fixture")]
 async fn fixture(mut store: Store) {
     let f = crate::fixture::Fixture::home();
-    let mut board = Board::new();
+    let board = Rc::new(RefCell::new(Board::new()));
+    store.hold(&board);
     for (offset, r) in f.records.iter().enumerate() {
-        let _ = board.apply(offset as u64, r);
+        let _ = board.borrow_mut().apply(offset as u64, r);
     }
     store.now.set(f.now_ms);
     store.host.set("built-in log".into());
     store.conn.set(Conn::Fixture);
-    store.publish(&board, f.now_ms);
+    store.publish(&board.borrow(), f.now_ms);
 }
 
 /// Moves the page's clock on, so "waiting 3h" becomes "waiting 4h" with no new record.
@@ -255,7 +338,8 @@ async fn follow_live(
     mut store: Store,
 ) {
     store.host.set(gateway_host(&url).to_string());
-    let mut board = Board::new();
+    let board = Rc::new(RefCell::new(Board::new()));
+    store.hold(&board);
     let mut cursor = 0;
     let mut backoff = Backoff::default();
     let mut renewed = false;
@@ -270,7 +354,7 @@ async fn follow_live(
             room: room.clone(),
             token: now,
         };
-        match connect(&url, &s, &stream, &mut board, &mut cursor, store).await {
+        match connect(&url, &s, &stream, &board, &mut cursor, store).await {
             Step::SignedOut(why) if sso && !renewed => {
                 renewed = true;
                 if renew().await.and_then(|s| s.id_token).is_none() {
@@ -307,7 +391,7 @@ async fn connect(
     url: &str,
     s: &GatewaySession,
     stream: &str,
-    board: &mut Board,
+    board: &RefCell<Board>,
     cursor: &mut u64,
     mut store: Store,
 ) -> Step {
@@ -360,7 +444,8 @@ async fn connect(
                 };
             }
         };
-        let step = follow.on_message(&GatewayMessage::parse(&text), board);
+        // Borrowed only for this call: nothing awaits while the fold is borrowed.
+        let step = follow.on_message(&GatewayMessage::parse(&text), &mut board.borrow_mut());
         for frame in step.send {
             socket.send(frame.to_string());
         }
@@ -368,15 +453,15 @@ async fn connect(
         if step.live {
             live = true;
             store.conn.set(Conn::Live);
-            store.publish(board, net::now_ms());
+            store.publish(&board.borrow(), net::now_ms());
         } else if step.applied {
             let now = net::now_ms();
             if live {
-                store.publish(board, now);
+                store.publish(&board.borrow(), now);
             } else if now - drawn >= LOADING_DRAW_MS {
                 drawn = now;
                 store.conn.set(Conn::Loading { records: *cursor });
-                store.publish(board, now);
+                store.publish(&board.borrow(), now);
             }
         }
         match step.end {
@@ -500,6 +585,14 @@ pub fn follow_history(mut store: Store) {
             let spec = decode_spec(&search);
             store.view.set(spec.view);
             store.spec.set(spec);
+            let open = decode_item(&search);
+            if *store.open.peek() != open {
+                if open.is_some() {
+                    store.selected.set(open.clone());
+                }
+                store.open.set(open);
+                refresh_activity(store);
+            }
         }
     });
 }

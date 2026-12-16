@@ -32,6 +32,7 @@ pub const HANDLED: &[&str] = &[
     "last",
     "left",
     "right",
+    "open",
     "close",
     "view-home",
     "view-all",
@@ -114,8 +115,17 @@ pub fn run(mut store: Store, id: &str) {
     match id {
         "palette" => store.overlay.set(Overlay::Palette),
         "help" => store.overlay.set(Overlay::Help),
+        "open" if in_list => {
+            // Only a row the list shows; a selection the filters hid opens nothing.
+            let id = store.selected.peek().clone();
+            if let Some(id) = id.filter(|id| shown(store, id)) {
+                app::open_item(store, Some(id));
+            }
+        }
         "close" => {
-            if !store.spec.peek().query.is_empty() {
+            if store.open.peek().is_some() {
+                super::panel::close(store);
+            } else if !store.spec.peek().query.is_empty() {
                 app::change_spec(store, |v| v.query.clear());
             }
         }
@@ -202,6 +212,16 @@ fn step(mut store: Store, id: &str) {
         store.focus_rows.set(true);
         store.selected.set(Some(n));
     }
+}
+
+/// Whether the list as it stands shows the row `id`.
+fn shown(store: Store, id: &str) -> bool {
+    let snap = store.snap.peek();
+    let Some(s) = snap.as_ref() else { return false };
+    let spec = store.spec.peek();
+    let collapsed = store.collapsed.peek();
+    let shown = app::shown(s, &spec, &collapsed, *store.child_cards.peek());
+    shown_rows(&shown).iter().any(|r| r.id == id)
 }
 
 /// Shows an item the palette picked: in the list as it stands when it is there, else in plain
