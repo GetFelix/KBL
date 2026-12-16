@@ -15,14 +15,15 @@ use crate::names::{AgentName, ItemId, Key};
 use crate::work::{
     Actor, Assignee, CloseWhy, DoneWhen, Evidence, FORMAT, FORMAT_V1, FORMAT_V4, FORMAT_V5,
     FORMAT_V6, FORMAT_V8, FORMAT_V13, FORMAT_V14, FORMAT_V21, FORMAT_V25, FORMAT_V27, FORMAT_V30,
-    FORMAT_V38, FindingVerdict, MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS, MAX_BLOCK_REASON,
+    FORMAT_V38, FORMAT_V41, FindingVerdict, MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS, MAX_BLOCK_REASON,
     MAX_BLOCK_RESOURCE, MAX_CHECK_BYTES, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_FINDINGS,
     MAX_MAIN_REPOS, MAX_MAIN_SUSPECTS, MAX_POOL_REASON, MAX_PR_REF, MAX_RELATED, MAX_REVERT_TEST,
     MAX_REVIEWER, MAX_REVIEWS_PER_ROOT, MAX_RULE_CHECKS, MAX_RULE_SCOPES, MAX_RULES_TEXT,
     MAX_SCENARIO, MAX_TITLE, MAX_USAGE_ENTRIES, MAX_VERDICT_WHY, MAX_WORKERS_PER_SUPERVISOR,
-    MainState, MergeVerdict, Mergeable, NewPrerequisite, PrChecks, PrPhase, PrReview, PrSnapshot,
-    PriceUnit, RefusalReason, ReleaseWhy, ReviewPass, ReviewSpec, SUPERVISOR_GONE, TIERS, Target,
-    Then, Unclear, WORK_EVENTS, WorkKind, WorkLogged, WorkRecord, valid_review_tier,
+    MainState, MergeVerdict, Mergeable, NewPrerequisite, OVER_BUDGET, PrChecks, PrPhase, PrReview,
+    PrSnapshot, PriceUnit, RefusalReason, ReleaseWhy, ReviewPass, ReviewSpec, SUPERVISOR_GONE,
+    TIERS, Target, Then, Unclear, Usage, WORK_EVENTS, WorkKind, WorkLogged, WorkRecord,
+    valid_review_tier,
 };
 use crate::work::{
     CheckResult, CheckRun, ClassDim, DEFAULT_SIZES, MAX_BRANCH_UPDATES, MAX_CHECK_LOG,
@@ -44,6 +45,7 @@ mod projects;
 mod retro;
 mod snapshots;
 mod trust;
+mod usage;
 mod waiting_since;
 
 pub use snapshots::{
@@ -80,6 +82,7 @@ pub use retro::{
     RetroDecision, RetroNote, RetroProposal, RetroScope, RetroSignal, SignalKind, retro_count,
 };
 pub use trust::{MIN_SAMPLE, TrustStats};
+pub use usage::Reported;
 pub use waiting_since::WaitingSince;
 
 const DEFAULT_MAX_ITEMS: u32 = 12;
@@ -1036,6 +1039,10 @@ pub struct Item {
     /// change its holder proposed. Format 40.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retro: Option<RetroNote>,
+    /// What the current claim's extensions reported and were charged before
+    /// the report that ends it. Format 41.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported: Option<Reported>,
     /// Agents that claimed the item, so none of them reviews the work.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<Key>,
@@ -2653,6 +2660,7 @@ impl State {
             changes: None,
             lane_at_merge: None,
             retro: None,
+            reported: None,
             workers: Vec::new(),
         }
     }
@@ -2695,23 +2703,51 @@ impl State {
 
     /// Charges `item` and draws `root`'s budget for what the record reports.
     /// Usage with no price is charged nothing until a price comes, but the
-    /// report is charged at least its floor meanwhile.
+    /// report is charged at least its floor meanwhile. From format 41 the
+    /// claim's extensions may have charged part of it already: only the usage
+    /// beyond what they reported is charged, and the floor less what they
+    /// charged.
     fn charge(&mut self, item: &ItemId, root: &ItemId, rec: &WorkLogged) {
         let Some(c) = rec.record.charge() else {
             return;
         };
-        let mut usage: BTreeMap<String, ModelSpend> = BTreeMap::new();
+        let asked = matches!(rec.record, WorkRecord::Question { .. });
+        let (usage, floor) = match self.beyond_reported(item, &c, asked) {
+            Some((usage, floor)) => (std::borrow::Cow::Owned(usage), floor),
+            None => (std::borrow::Cow::Borrowed(c.usage), c.floor_micros),
+        };
+        self.charge_usage(item, root, &usage, floor, rec.at_ms);
+        // A cost reported before format 8, on top of the floor.
+        if c.cost_micros > 0 {
+            if let Some(it) = self.items.get_mut(item) {
+                it.cost_micros = it.cost_micros.saturating_add(c.cost_micros);
+            }
+            self.draw_cost(root, c.cost_micros);
+        }
+    }
+
+    /// Prices `usage` logged at `at_ms`, charges `item` the priced part or
+    /// `floor_micros` if that is more, and draws it from `root`'s budget.
+    /// Usage with no price waits for one. Answers what was charged.
+    fn charge_usage(
+        &mut self,
+        item: &ItemId,
+        root: &ItemId,
+        usage: &[Usage],
+        floor_micros: u64,
+        at_ms: u64,
+    ) -> u64 {
+        let mut by_model: BTreeMap<String, ModelSpend> = BTreeMap::new();
         let mut priced = 0u64;
         let mut waiting = Vec::new();
-        for u in c
-            .usage
+        for u in usage
             .iter()
             .filter(|u| u.amounts().iter().any(|(_, n)| *n > 0))
         {
-            let m = usage.entry(u.model().to_owned()).or_default();
+            let m = by_model.entry(u.model().to_owned()).or_default();
             for (unit, n) in u.amounts().into_iter().filter(|(_, n)| *n > 0) {
                 m.add_amount(unit, n);
-                match self.price(u.model(), unit, rec.at_ms) {
+                match self.price(u.model(), unit, at_ms) {
                     Some(p) => {
                         let cost = unit.cost_micros(n, p);
                         m.cost_micros = m.cost_micros.saturating_add(cost);
@@ -2724,25 +2760,25 @@ impl State {
                 }
             }
         }
-        let charged = c.floor_micros.max(priced);
-        let total = c.cost_micros.saturating_add(charged);
+        let charged = floor_micros.max(priced);
         if let Some(it) = self.items.get_mut(item) {
-            it.cost_micros = it.cost_micros.saturating_add(total);
-            for (model, m) in &usage {
+            it.cost_micros = it.cost_micros.saturating_add(charged);
+            for (model, m) in &by_model {
                 it.usage.entry(model.clone()).or_default().add(m);
             }
         }
-        self.draw_cost(root, total);
+        self.draw_cost(root, charged);
         if !waiting.is_empty() {
             self.unpriced.push(Unpriced {
                 item: item.clone(),
                 root: root.clone(),
-                floor_micros: c.floor_micros,
+                floor_micros,
                 priced_micros: priced,
                 charged_micros: charged,
                 waiting,
             });
         }
+        charged
     }
 
     /// Prices usage that was waiting for `model`'s `unit`, and draws what it
@@ -2801,22 +2837,31 @@ impl State {
         if self.format() < FORMAT_V8 {
             return Ok(());
         }
-        if c.cost_micros > 0 || c.usage.len() > MAX_USAGE_ENTRIES {
+        if c.cost_micros > 0 {
+            return Err(Reject::BadUsage);
+        }
+        self.check_usage(c.usage, rec.at_ms)
+    }
+
+    /// Checks a report's usage: at most 16 entries, each model once and
+    /// named plainly, and not so many models waiting for a price.
+    fn check_usage(&self, usage: &[Usage], at_ms: u64) -> Result<(), Reject> {
+        if usage.len() > MAX_USAGE_ENTRIES {
             return Err(Reject::BadUsage);
         }
         let mut seen = BTreeSet::new();
-        for u in c.usage {
+        for u in usage {
             if !model_name_ok(u.model()) || !seen.insert(u.model()) {
                 return Err(Reject::BadUsage);
             }
         }
         // Each made-up model would wait for a price forever, so their number is bounded.
         let mut unpriced = self.unpriced_models();
-        for u in c.usage {
+        for u in usage {
             let waits = u
                 .amounts()
                 .iter()
-                .any(|(unit, n)| *n > 0 && self.price(u.model(), *unit, rec.at_ms).is_none());
+                .any(|(unit, n)| *n > 0 && self.price(u.model(), *unit, at_ms).is_none());
             if waits {
                 unpriced.insert(u.model());
             }
@@ -3416,6 +3461,8 @@ impl State {
                     it.workers.push(rec.by.clone());
                 }
                 it.lapsed = None;
+                // A claim's usage counts from the claim.
+                it.reported = None;
                 it.hold = Some(Hold {
                     by: rec.by.clone(),
                     attempt: *attempt,
@@ -3423,6 +3470,11 @@ impl State {
                     active_ms: rec.at_ms,
                 });
             }
+            WorkRecord::UsageReported {
+                item,
+                attempt,
+                usage,
+            } => self.usage_reported(offset, rec, item, *attempt, usage)?,
             WorkRecord::Progress {
                 item,
                 attempt,
@@ -3563,15 +3615,25 @@ impl State {
                         .workers
                         .get(&hold.by)
                         .is_some_and(|w| w.stopped_ms.is_some());
+                // The tracker ended the claim because the root's cost budget is
+                // spent: the worker did not fail, and a person raises the budget.
+                let over_budget = self.format() >= FORMAT_V41
+                    && rec.actor == Actor::Tracker
+                    && reason.as_deref() == Some(OVER_BUDGET);
                 let it = self.item_mut(item)?;
                 it.hold = None;
                 if lapse {
                     it.lapsed = Some(hold);
                 }
-                if refund && let Some(p) = it.paths.iter_mut().find(|p| p.attempt == *attempt) {
+                if (refund || over_budget)
+                    && let Some(p) = it.paths.iter_mut().find(|p| p.attempt == *attempt)
+                {
                     p.tries = p.tries.saturating_sub(1);
                 }
                 self.charge(item, &root, rec);
+                if over_budget && self.cost_spent(&root) {
+                    self.item_mut(&root)?.over_budget = true;
+                }
             }
             WorkRecord::GaveUp { item, attempt, .. } => {
                 let it = self.acting_on(item, *attempt, rec)?;

@@ -2619,3 +2619,59 @@ fn the_fortieth_format_opens_a_retro_from_repeated_failures() {
     assert!(rules.text.unwrap().contains("clippy"));
     assert!(s.open_retros().next().is_none());
 }
+
+/// The forty-first format charges usage as a claim is extended. A report
+/// before the raise is refused; only the tracker reports; a repeat or a lower
+/// count charges nothing; once the root's cost budget is spent the tracker's
+/// `over_budget` release ends the claim with its try given back and the root
+/// in Needs you; and the report that ends a claim pays only the rest. Its
+/// folded state is pinned in `wasm/golden/format_41.state.json`.
+const FORMAT_41_LOG: &str = include_str!("work_format_41.jsonl");
+
+#[test]
+fn the_forty_first_format_charges_usage_as_claims_are_extended() {
+    use kbl_core::names::ItemId;
+    assert_eq!(kbl_core::work::FORMAT_V41, 41);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V41) };
+    let log = entries(FORMAT_41_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let r1 = ItemId::new("r1").unwrap();
+    let left = |s: &State| s.budgets[&r1].cost_left_micros;
+    // Before the raise nothing is charged.
+    let s = fold(&log[..8]);
+    assert_eq!(s.items[&r1].cost_micros, 0);
+    assert_eq!(left(&s), 1_000_000);
+    // The first report charges what it reported; a repeat, an agent's report
+    // and a lower count charge nothing.
+    let s = fold(&log[..9]);
+    assert_eq!((s.items[&r1].cost_micros, left(&s)), (400_000, 600_000));
+    let s = fold(&log[..12]);
+    assert_eq!((s.items[&r1].cost_micros, left(&s)), (400_000, 600_000));
+    // The rise spends the budget, and the release over budget ends the claim.
+    let s = fold(&log[..13]);
+    assert_eq!((s.items[&r1].cost_micros, left(&s)), (1_100_000, 0));
+    assert!(s.items[&r1].hold.is_some());
+    let s = fold(&log[..14]);
+    let it = &s.items[&r1];
+    assert!(it.hold.is_none());
+    assert!(it.over_budget);
+    assert_eq!(it.paths[0].tries, 0);
+    assert_eq!(it.cost_micros, 1_150_000);
+    assert_eq!(s.needs_you(&r1), Some(NeedsYou::OverBudget));
+    // A person raises the budget; the next claim's completion pays only the
+    // rise over its extension's report, its floor already covered.
+    let s = fold(&log);
+    assert_eq!(
+        s.rejections
+            .iter()
+            .map(|r| (r.offset, r.why))
+            .collect::<Vec<_>>(),
+        [(6, Reject::Format), (9, Reject::ActorNotAllowed)]
+    );
+    assert_eq!(s.needs_you(&r1), None);
+    assert_eq!(s.items[&r1].cost_micros, 1_400_000);
+    assert_eq!(left(&s), 750_000);
+    assert_eq!(s.spend().by_model["claude-opus-5-5"].input, 1_400_000);
+}

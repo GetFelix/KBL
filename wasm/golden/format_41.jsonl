@@ -1,0 +1,18 @@
+{"v":40,"at_ms":1000,"by":"gabriel","actor":"person","kind":"format_raised","to":40}
+{"at_ms":1010,"by":"ingest","actor":"tracker","kind":"imported","item":"r1","source":"github","upstream_id":"GetFelix/felix#1","title":"reads miss a fresh write"}
+{"at_ms":1020,"by":"gabriel","actor":"person","kind":"accepted","item":"r1"}
+{"at_ms":1030,"by":"gabriel","actor":"person","kind":"budget_set","root":"r1","items_left":11,"max_depth":3,"cost_left_micros":1000000,"redos_per_item":3}
+{"v":8,"at_ms":1040,"by":"gabriel","actor":"person","kind":"price_set","model":"claude-opus-5-5","unit":"input","price_micros":1000000}
+{"at_ms":1050,"by":"w1","actor":"agent","kind":"claimed","item":"r1","attempt":1,"deadline_ms":1800000090000}
+{"v":41,"at_ms":1060,"by":"tracker","actor":"tracker","kind":"usage_reported","item":"r1","attempt":1,"usage":[{"model":"claude-opus-5-5","unit":"tokens","input":100000}]}
+{"v":41,"at_ms":1070,"by":"gabriel","actor":"person","kind":"format_raised","to":41}
+{"v":41,"at_ms":61080,"by":"tracker","actor":"tracker","kind":"usage_reported","item":"r1","attempt":1,"usage":[{"model":"claude-opus-5-5","unit":"tokens","input":400000}]}
+{"v":41,"at_ms":61090,"by":"w1","actor":"agent","kind":"usage_reported","item":"r1","attempt":1,"usage":[{"model":"claude-opus-5-5","unit":"tokens","input":900000}]}
+{"v":41,"at_ms":121100,"by":"tracker","actor":"tracker","kind":"usage_reported","item":"r1","attempt":1,"usage":[{"model":"claude-opus-5-5","unit":"tokens","input":400000}]}
+{"v":41,"at_ms":181110,"by":"tracker","actor":"tracker","kind":"usage_reported","item":"r1","attempt":1,"usage":[{"model":"claude-opus-5-5","unit":"tokens","input":300000}]}
+{"v":41,"at_ms":241120,"by":"tracker","actor":"tracker","kind":"usage_reported","item":"r1","attempt":1,"usage":[{"model":"claude-opus-5-5","unit":"tokens","input":1100000}]}
+{"v":8,"at_ms":271130,"by":"tracker","actor":"tracker","kind":"released","item":"r1","attempt":1,"reason":"over_budget","usage":[{"model":"claude-opus-5-5","unit":"tokens","input":1150000}],"floor_micros":100000}
+{"at_ms":300000,"by":"gabriel","actor":"person","kind":"budget_set","root":"r1","items_left":11,"max_depth":3,"cost_left_micros":1000000,"redos_per_item":3}
+{"at_ms":300010,"by":"w2","actor":"agent","kind":"claimed","item":"r1","attempt":1,"deadline_ms":1800000390000}
+{"v":41,"at_ms":360020,"by":"tracker","actor":"tracker","kind":"usage_reported","item":"r1","attempt":1,"usage":[{"model":"claude-opus-5-5","unit":"tokens","input":200000}]}
+{"v":8,"at_ms":380030,"by":"w2","actor":"agent","kind":"done","item":"r1","attempt":1,"usage":[{"model":"claude-opus-5-5","unit":"tokens","input":250000}],"floor_micros":100000}

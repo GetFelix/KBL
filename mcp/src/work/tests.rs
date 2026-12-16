@@ -46,6 +46,7 @@ impl TrackerApi for Fake {
             ),
             "/v1/work/extend" => match s.extend {
                 Some("lost") => Err(CallError::Lost("lapsed".into())),
+                Some("over_budget") => Err(CallError::OverBudget("refused: over_budget".into())),
                 Some("down") => Err(CallError::Down("no tracker".into())),
                 _ => Ok(json!({ "item": "a1" })),
             },
@@ -113,6 +114,73 @@ async fn a_lost_claim_is_reported_by_the_next_call() {
     assert!(err.contains("lapsed"), "{err}");
     // Said once: the agent may ask for work again.
     assert!(w.next(None).await.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_extension_loop_sends_the_latest_usage_the_agent_reported() {
+    let fake = Fake::default();
+    let w = work(&fake);
+    w.next(None).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(35)).await;
+    let first = json!([{ "model": "m", "unit": "tokens", "input": 10 }]);
+    w.report_usage("a1", first.clone()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let latest = json!([{ "model": "m", "unit": "tokens", "input": 25 }]);
+    w.report_usage("a1", latest.clone()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let sent: Vec<Value> = fake
+        .bodies("/v1/work/extend")
+        .into_iter()
+        .map(|b| b["usage"].clone())
+        .collect();
+    // None until the agent reports any, then each extension carries the latest.
+    assert_eq!(sent, [Value::Null, first, latest.clone()]);
+    // An extension the agent asks for carries it too.
+    w.extend("a1").await.unwrap();
+    assert_eq!(
+        fake.bodies("/v1/work/extend").last().unwrap()["usage"],
+        latest
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn usage_is_kept_only_for_the_held_item() {
+    let fake = Fake::default();
+    let w = work(&fake);
+    let usage = json!([{ "model": "m", "unit": "aic", "milli": 5 }]);
+    assert!(w.report_usage("a1", usage.clone()).await.is_err());
+    w.next(None).await.unwrap();
+    let err = w.report_usage("b2", usage.clone()).await.unwrap_err();
+    assert!(err.contains("do not hold b2"), "{err}");
+    w.report_usage("a1", usage).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_extension_refused_over_budget_ends_the_claim_and_says_why() {
+    let fake = Fake::default();
+    let w = work(&fake);
+    w.next(None).await.unwrap();
+    fake.0.lock().unwrap().extend = Some("over_budget");
+    tokio::time::sleep(Duration::from_secs(35)).await;
+    let err = w.next(None).await.unwrap_err();
+    assert!(err.contains("cost budget is spent"), "{err}");
+    // The loop stopped with the claim.
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(fake.calls("/v1/work/extend"), 1);
+    assert!(w.held_item().await.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_extension_asked_for_over_budget_drops_the_claim() {
+    let fake = Fake::default();
+    let w = work(&fake);
+    w.next(None).await.unwrap();
+    fake.0.lock().unwrap().extend = Some("over_budget");
+    let err = w.extend("a1").await.unwrap_err();
+    assert!(err.contains("cost budget is spent"), "{err}");
+    assert!(w.held_item().await.is_none());
+    tokio::time::sleep(Duration::from_secs(65)).await;
+    assert_eq!(fake.calls("/v1/work/extend"), 1);
 }
 
 #[tokio::test(start_paused = true)]

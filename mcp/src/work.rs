@@ -36,6 +36,8 @@ pub(crate) enum CallError {
     Refused(String),
     /// The tracker could not be reached or failed.
     Down(String),
+    /// The tracker ended the claim because its root's cost budget is spent.
+    OverBudget(String),
 }
 
 /// The tracker's REST API, so the tools' rules can be tested without one.
@@ -139,6 +141,7 @@ async fn answer(sent: Result<reqwest::Response, reqwest::Error>) -> Result<Value
         .map_or_else(|| format!("the tracker answered {status}"), str::to_owned);
     Err(match (status.as_u16(), reply["why"].as_str()) {
         (409, Some("lost")) => CallError::Lost(message),
+        (409, Some("over_budget")) => CallError::OverBudget(message),
         (400..=499, _) => CallError::Refused(message),
         _ => CallError::Down(message),
     })
@@ -155,6 +158,17 @@ struct Held {
     claim: Option<u64>,
     extender: JoinHandle<()>,
     health: Arc<StdMutex<Health>>,
+    /// What the claim's loop shares with the tools: the usage to send with
+    /// the next extension, and why the tracker ended the claim.
+    shared: Arc<StdMutex<Shared>>,
+}
+
+/// The latest usage the agent reported for its claim, the whole so far, and
+/// the tracker's reason when it ended the claim.
+#[derive(Default)]
+struct Shared {
+    usage: Option<Value>,
+    ended: Option<String>,
 }
 
 struct Inner<T> {
@@ -308,10 +322,12 @@ impl<T: TrackerApi> Work<T> {
                 .claimed_once
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             let health = Health::fresh();
+            let shared = Arc::new(StdMutex::new(Shared::default()));
             let extender = tokio::spawn(keepalive::keep_alive(
                 WorkClaim {
                     work: self.clone(),
                     item: item.to_owned(),
+                    shared: shared.clone(),
                 },
                 self.0.extend_every,
                 self.0.visibility,
@@ -323,6 +339,7 @@ impl<T: TrackerApi> Work<T> {
                 claim: reply["offset"].as_u64(),
                 extender,
                 health,
+                shared,
             });
         }
         Ok(reply.to_string())
@@ -387,13 +404,46 @@ impl<T: TrackerApi> Work<T> {
         self.0.api.call(path, body).await.map_err(message)
     }
 
+    /// Extends the claim now, with the latest usage the agent reported.
     pub(crate) async fn extend(&self, item: &str) -> Result<String, String> {
-        self.0
+        let usage = self.usage_of(item).await;
+        match self
+            .0
             .api
-            .call("/v1/work/extend", json!({ "item": item }))
+            .call("/v1/work/extend", extend_body(item, usage))
             .await
-            .map(|r| r.to_string())
-            .map_err(message)
+        {
+            Ok(r) => Ok(r.to_string()),
+            Err(CallError::OverBudget(_)) => {
+                // The claim is over: stop extending it.
+                if let Some(h) = self.0.held.lock().await.take_if(|h| h.item == item) {
+                    h.extender.abort();
+                }
+                Err(over_budget(item))
+            }
+            Err(e) => Err(message(e)),
+        }
+    }
+
+    /// Keeps `usage`, what each model used since the claim or its last ask,
+    /// to send with the next extension of the claim on `item`. Only for the
+    /// item this process holds.
+    pub(crate) async fn report_usage(&self, item: &str, usage: Value) -> Result<(), String> {
+        let held = self.0.held.lock().await;
+        let Some(h) = held.as_ref().filter(|h| h.item == item) else {
+            return Err(format!(
+                "usage goes with the claim, and you do not hold {item}; report it with work_complete or work_release"
+            ));
+        };
+        h.shared.lock().expect("shared lock").usage = Some(usage);
+        Ok(())
+    }
+
+    async fn usage_of(&self, item: &str) -> Option<Value> {
+        let held = self.0.held.lock().await;
+        held.as_ref()
+            .filter(|h| h.item == item)
+            .and_then(|h| h.shared.lock().expect("shared lock").usage.clone())
     }
 
     /// `charge` is the report's `usage` (and a stray `cost_micros`, which the
@@ -454,7 +504,7 @@ impl<T: TrackerApi> Work<T> {
         let result = self.0.api.call(path, body).await;
         let settled = match &result {
             Ok(reply) => reply["claim"] != "held",
-            Err(e) => matches!(e, CallError::Lost(_)),
+            Err(e) => matches!(e, CallError::Lost(_) | CallError::OverBudget(_)),
         };
         if settled && let Some(h) = held.take_if(|h| h.item == item) {
             h.extender.abort();
@@ -471,20 +521,36 @@ impl<T: TrackerApi> Work<T> {
 struct WorkClaim<T> {
     work: Work<T>,
     item: String,
+    shared: Arc<StdMutex<Shared>>,
+}
+
+/// An extension's body: the item, and the usage so far when the agent
+/// reported any. The tracker charges what rose since its last report.
+fn extend_body(item: &str, usage: Option<Value>) -> Value {
+    let mut body = json!({ "item": item });
+    if let Some(u) = usage {
+        body["usage"] = u;
+    }
+    body
 }
 
 impl<T: TrackerApi> Claim for WorkClaim<T> {
     async fn extend(&self) -> Result<Duration, ExtendError> {
         let inner = &self.work.0;
+        let usage = self.shared.lock().expect("shared lock").usage.clone();
         match inner
             .api
-            .call("/v1/work/extend", json!({ "item": self.item }))
+            .call("/v1/work/extend", extend_body(&self.item, usage))
             .await
         {
             Ok(reply) => Ok(reply["deadline_ms"].as_u64().map_or(inner.visibility, |d| {
                 Duration::from_millis(d.saturating_sub(now_ms()))
             })),
             Err(CallError::Lost(m)) => Err(ExtendError::Stale(anyhow::anyhow!(m))),
+            Err(CallError::OverBudget(m)) => {
+                self.shared.lock().expect("shared lock").ended = Some(over_budget(&self.item));
+                Err(ExtendError::Stale(anyhow::anyhow!(m)))
+            }
             Err(CallError::Refused(m) | CallError::Down(m)) => {
                 Err(ExtendError::Failed(anyhow::anyhow!(m)))
             }
@@ -513,15 +579,28 @@ fn lost(held: &mut Option<Held>) -> Option<String> {
     }
     let h = held.take()?;
     h.extender.abort();
+    if let Some(why) = h.shared.lock().expect("shared lock").ended.take() {
+        return Some(why);
+    }
     Some(format!(
         "your claim on {} lapsed and the tracker may have given it to another agent. Stop working on it; use work_next for new work",
         h.item
     ))
 }
 
+/// What the agent is told when the tracker ended its claim over budget.
+fn over_budget(item: &str) -> String {
+    format!(
+        "the tracker ended your claim on {item}: its root's cost budget is spent, so the work waits in Needs you until a person raises the budget. Stop working on it; use work_next for new work"
+    )
+}
+
 pub(crate) fn message(e: CallError) -> String {
     match e {
-        CallError::Lost(m) | CallError::Refused(m) | CallError::Down(m) => m,
+        CallError::Lost(m)
+        | CallError::Refused(m)
+        | CallError::Down(m)
+        | CallError::OverBudget(m) => m,
     }
 }
 

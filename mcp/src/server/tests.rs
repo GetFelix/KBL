@@ -187,3 +187,32 @@ fn the_work_tools_send_questions_to_work_ask_not_the_host_chat() {
     let schema = serde_json::to_value(&release.input_schema).unwrap();
     assert!(schema["properties"]["why"].is_object());
 }
+
+/// Usage for the claim's extensions is checked the way the tracker reads it,
+/// and work_progress and work_extend both take it.
+#[test]
+fn usage_so_far_is_checked_before_it_rides_the_extensions() {
+    let arg = |model: &str, unit: &str| UsageArg {
+        model: model.into(),
+        unit: unit.into(),
+        input: Some(10),
+        output: None,
+        cache_read: None,
+        cache_write: None,
+        milli: None,
+    };
+    let ok = usage_so_far(vec![arg("m", "tokens")]).unwrap();
+    assert_eq!(ok, json!([{ "model": "m", "unit": "tokens", "input": 10 }]));
+    let err = usage_so_far(vec![arg("m", "tokens"), arg("m", "tokens")]).unwrap_err();
+    assert!(err.contains("twice"), "{err}");
+    let err = usage_so_far(vec![arg("m", "dollars")]).unwrap_err();
+    assert!(err.contains("tokens"), "{err}");
+    let many = (0..17).map(|i| arg(&format!("m{i}"), "tokens")).collect();
+    assert!(usage_so_far(many).unwrap_err().contains("at most 16"));
+    let tools = Server::tool_router().list_all();
+    for name in ["work_progress", "work_extend"] {
+        let tool = tools.iter().find(|t| t.name == name).expect(name);
+        let schema = serde_json::to_value(&tool.input_schema).unwrap();
+        assert!(schema["properties"]["usage"].is_object(), "{name}");
+    }
+}

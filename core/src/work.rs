@@ -429,8 +429,23 @@ pub const MAX_OPEN_RETROS: usize = 20;
 pub const MAX_RETRO_WHY: usize = 2048;
 pub const MAX_RETRO_PROCEDURE_TEXT: usize = 8 * 1024;
 
+/// The format of usage reported on a claim's extension: the tracker's
+/// `usage_reported`, what the holder used so far, charged as it arrives, and
+/// its release of a claim whose root's cost budget is spent (`over_budget`).
+pub const FORMAT_V41: u32 = 41;
+
+/// The reason on a tracker's release of a claim it ended because the root's
+/// cost budget is spent. From format 41 it gives the try back and puts the
+/// root in Needs you as over budget.
+pub const OVER_BUDGET: &str = "over_budget";
+
+/// The least time between two `usage_reported` records for one claim, in
+/// milliseconds. Usage is the whole so far, so a report held back is carried
+/// by the next.
+pub const USAGE_REPORT_EVERY_MS: u64 = 60_000;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V40;
+pub const FORMAT: u32 = FORMAT_V41;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -572,6 +587,8 @@ impl Usage {
 /// The cost fields of a record that ends or pauses a claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Charge<'a> {
+    /// The attempt the claim was on.
+    pub attempt: u32,
     /// A cost the agent reported, below format 8.
     pub cost_micros: u64,
     pub usage: &'a [Usage],
@@ -2255,6 +2272,18 @@ pub enum WorkRecord {
     /// A person turns the proposal on retro item `item` down. The retro
     /// closes. Format 40.
     RetroRejected { item: ItemId, reason: String },
+    /// The holder of `item` on `attempt` reported, with an extension of its
+    /// claim, what each model used since the claim or its last ask: the whole
+    /// so far, not the change. The fold charges the rise over the claim's
+    /// last report against the root's budget, and the report that ends the
+    /// claim is charged only for what is beyond it. Written only by the
+    /// tracker, when the usage rose and at most once a minute per claim.
+    /// Format 41.
+    UsageReported {
+        item: ItemId,
+        attempt: u32,
+        usage: Vec<Usage>,
+    },
     /// Ingest saw the checks on the head commit `head` of `repo`'s default
     /// branch settle `state`. A red one names the first failing `check`, its
     /// `url` and a bounded excerpt of its `log`. Written only when the state
@@ -2741,6 +2770,7 @@ impl WorkRecord {
             WorkRecord::RetroProposed { .. } => "retro_proposed",
             WorkRecord::RetroAccepted { .. } => "retro_accepted",
             WorkRecord::RetroRejected { .. } => "retro_rejected",
+            WorkRecord::UsageReported { .. } => "usage_reported",
             WorkRecord::MainStatus { .. } => "main_status",
             WorkRecord::WorkerStopped { .. } => "worker_stopped",
             WorkRecord::WorkerFinished => "worker_finished",
@@ -2864,6 +2894,7 @@ impl WorkRecord {
             | WorkRecord::RetroProposed { item, .. }
             | WorkRecord::RetroAccepted { item }
             | WorkRecord::RetroRejected { item, .. }
+            | WorkRecord::UsageReported { item, .. }
             | WorkRecord::FeatureCreated { item, .. }
             | WorkRecord::FeatureOwnerSet { item, .. }
             | WorkRecord::SpecLinked { item, .. }
@@ -2946,35 +2977,41 @@ impl WorkRecord {
     pub fn charge(&self) -> Option<Charge<'_>> {
         match self {
             WorkRecord::Done {
+                attempt,
                 cost_micros,
                 usage,
                 floor_micros,
                 ..
             }
             | WorkRecord::Released {
+                attempt,
                 cost_micros,
                 usage,
                 floor_micros,
                 ..
             }
             | WorkRecord::GaveUp {
+                attempt,
                 cost_micros,
                 usage,
                 floor_micros,
                 ..
             }
             | WorkRecord::Question {
+                attempt,
                 cost_micros,
                 usage,
                 floor_micros,
                 ..
             }
             | WorkRecord::Prerequisite {
+                attempt,
                 cost_micros,
                 usage,
                 floor_micros,
                 ..
             } => Some(Charge {
+                attempt: *attempt,
                 cost_micros: *cost_micros,
                 usage,
                 floor_micros: *floor_micros,
@@ -3040,6 +3077,7 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::UsageReported { .. } => FORMAT_V41,
             WorkRecord::RetroSet { .. }
             | WorkRecord::RetroProposed { .. }
             | WorkRecord::RetroAccepted { .. }
