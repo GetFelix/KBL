@@ -378,11 +378,17 @@ fn Pools() -> Element {
             p { class: "note", "The supervisors are not known: {why}" }
         },
         Read::Known { rows, at } => {
-            let mine = pools_for(rows, None);
+            let project = store.project.read().clone();
+            let mine = pools_for(rows, project.as_deref());
             let at = *at;
+            let none = if project.is_none() {
+                "No supervisor has checked in with the tracker. Run kbl-mcp with a supervise config; it appears here within seconds."
+            } else {
+                "No supervisor serves this project. Run kbl-mcp with a supervise config whose [project] names its repo; it appears here within seconds."
+            };
             rsx! {
                 if mine.is_empty() {
-                    p { class: "note", "No supervisor has checked in with the tracker. Run kbl-mcp with a supervise config; it appears here within seconds." }
+                    p { class: "note", "{none}" }
                 } else {
                     ul { class: "pool-list",
                         for r in mine {

@@ -518,6 +518,32 @@ pub async fn logout() -> bool {
     matches!(auth_call("POST", "/v1/auth/logout").await, Ok((200, _)))
 }
 
+impl Tracker {
+    /// A POST under the link's team that answers with a body to read, such as Queue triage's
+    /// `admission/preview` and `admission/backfill`: the outcome and the body. `timed_out` is
+    /// what to say when the tracker stops answering, which differs for a write.
+    pub async fn post_read(&self, path: &str, body: Value, timed_out: &str) -> (Outcome, Value) {
+        let r = self
+            .send("POST", &route(path, self.team.as_deref()), Some(body))
+            .await;
+        if r.network == TIMED_OUT {
+            return (
+                Outcome::Failed {
+                    reason: timed_out.to_string(),
+                },
+                Value::Null,
+            );
+        }
+        (outcome(r.status, &r.body, &r.network), r.body)
+    }
+
+    /// Whether this is the built-in log's tracker, which answers nothing.
+    #[cfg(feature = "fixture")]
+    pub fn is_fixture(&self) -> bool {
+        self.base == crate::fixture::TRACKER
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

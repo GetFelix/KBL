@@ -474,6 +474,7 @@ pub fn Overlays() -> Element {
         Overlay::Palette => rsx! { Palette {} },
         Overlay::Help => rsx! { Help {} },
         Overlay::SaveView(editing) => rsx! { SaveView { editing } },
+        Overlay::QueueTriage => rsx! { super::triage::QueueTriage {} },
     }
 }
 

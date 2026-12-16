@@ -363,6 +363,14 @@ pub fn Home() -> Element {
         now,
     });
     let first = first_problem(&chain).map(|d| d.text.clone());
+    // The #596 way out, for one project at a time: the waiting issues get the triage `admit`
+    // would have queued.
+    let project = store.project.read().clone();
+    let can_queue = signed_in
+        && store.tracker.read().is_some()
+        && project
+            .as_deref()
+            .is_some_and(|p| p != crate::logic::projects::UNASSIGNED);
     let features: &[crate::model::FeatureSpecRow] = if signed_in { &s.features } else { &[] };
     let system = system_health(&s.sources, &s.workers, now, features);
     let (aging, hidden) = cap_aging(aging_points(items, now, &base), AGING_DOTS);
@@ -507,7 +515,7 @@ pub fn Home() -> Element {
                                     for c in r.counts {
                                         a {
                                             key: "{c.label}",
-                                            href: "?{c.search}",
+                                            href: "?{crate::logic::projects::project_to_search(&c.search, project.as_deref())}",
                                             onclick: move |e: MouseEvent| {
                                                 let m = e.modifiers();
                                                 if m.ctrl() || m.meta() || m.shift() {
@@ -519,6 +527,14 @@ pub fn Home() -> Element {
                                             "{c.n} {c.label}"
                                         }
                                     }
+                                }
+                            }
+                            if r.row == ChainRow::Admission && r.state == RowState::Fail && can_queue {
+                                button {
+                                    class: "btn small ghost step-more",
+                                    r#type: "button",
+                                    onclick: move |_| { let mut o = store.overlay; o.set(app::Overlay::QueueTriage) },
+                                    "Queue triage for existing issues \u{2192}"
                                 }
                             }
                             if r.row == ChainRow::Start && matches!(r.state, RowState::Fail | RowState::Unknown) {

@@ -262,7 +262,24 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   pool and a supervisor gone offline, so both pages can be seen whole. It also answers the Sources page with
   two connections, five sources (one paused), a template and a passing dry run; `tab=connections|templates`,
   `source=ID`, `edit=1`, `dry=1`, `confirm=pause|resume|remove`, `add=1` with `typed=` and
-  `template=NAME|new` open those states, for screenshots.
+  `template=NAME|new` open those states, for screenshots. Four imported KBL issues and a person's triage answer
+  on one of them show the waiting list and the advice editor; `project=KEY` scopes the page, `triage=1` opens
+  Queue triage (`triage=result` shows a sample result, since the built-in log sends nothing) and `advise=ID`
+  opens the advice editor on that item.
+- **The project scope (8c)** is the shell's picker, the first thing under the brand: All projects, then each
+  project with its open count, Unassigned last and only when it has open work. `?project=KEY` carries it, so a
+  link or a reload keeps it, and each switch is a history entry. Decision: a switch clears the marks and closes
+  the open item, because both were chosen from the other project's list. Under a project the title reads
+  `GetFelix/KBL / Home`, and a key the log has no work for says so above the page with Show all projects.
+  Decision: the Features count is hidden under a project, because feature rows carry no source or repo until
+  part 9 scopes them. Waits on a person are tracked over every project, so a switch does not reset them.
+- **Queue triage for existing issues (8c)** is the backfill dialog: on Home, the Admission row offers it when it
+  fails, a project is chosen, and the page is signed in. It reads the waiting issues first and lists them,
+  then queues triage for them and lists what was queued, skipped and why, and what failed. The request runs in
+  the dialog's scope, as the TypeScript dialog's did, since it names the issues the preview showed.
+- **Adjusting triage's advice (8c)** is on Needs you, key 3 on a proposal: what the item waits on and what it
+  splits into, saved with the answer it was read against, so a newer triage answer refuses it. Decision: the
+  dependency check reads every project's items, because a dependency can live in another project.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts

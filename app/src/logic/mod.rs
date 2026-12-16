@@ -2,6 +2,8 @@
 //! views and no clock of its own, so the tests pin every word and order.
 
 pub mod activity;
+pub mod admission;
+pub mod advice;
 pub mod card;
 pub mod charts;
 pub mod decisions;
@@ -18,6 +20,7 @@ pub mod overlap;
 pub mod palette;
 pub mod plain;
 pub mod pools;
+pub mod projects;
 pub mod seen;
 pub mod signin;
 pub mod sources;

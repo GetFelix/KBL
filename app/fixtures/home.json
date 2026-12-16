@@ -287,4 +287,9 @@
 {"v":28,"actor":"person","by":"maintainer","at_ms":1765897000000,"kind":"triaged","item":"gh-2215","tier":1,"why":"seen in the field"},
 {"v":28,"actor":"person","by":"maintainer","at_ms":1765897060000,"kind":"accepted","item":"gh-2215","tier":1},
 {"v":28,"actor":"agent","by":"sup-a","at_ms":1765897600000,"sup":"sup","kind":"claimed","item":"gh-2215","attempt":1,"deadline_ms":1766027200000},
-{"v":28,"actor":"agent","by":"sup","at_ms":1765899940000,"kind":"worker_alive","workers":["sup-a","sup-b","sup-c","sup-e","sup-f"]}]}
+{"v":28,"actor":"agent","by":"sup","at_ms":1765899940000,"kind":"worker_alive","workers":["sup-a","sup-b","sup-c","sup-e","sup-f"]},
+{"v":28,"actor":"tracker","by":"ingest","at_ms":1765899950000,"kind":"imported","item":"gh-2260","source":"github","title":"Board layout forgets the collapsed columns","upstream_id":"GetFelix/KBL#2260"},
+{"v":28,"actor":"tracker","by":"ingest","at_ms":1765899951000,"kind":"imported","item":"gh-2261","source":"github","title":"Search misses items with a dash in the id","upstream_id":"GetFelix/KBL#2261"},
+{"v":28,"actor":"tracker","by":"ingest","at_ms":1765899952000,"kind":"imported","item":"gh-2262","source":"github","title":"Export the spend table as CSV","upstream_id":"GetFelix/KBL#2262"},
+{"v":28,"actor":"tracker","by":"ingest","at_ms":1765899953000,"kind":"imported","item":"gh-2263","source":"github","title":"Bulk close keeps the marks of closed items","upstream_id":"GetFelix/KBL#2263"},
+{"v":28,"actor":"person","by":"maintainer","at_ms":1765899960000,"kind":"triaged","item":"gh-2263","tier":2,"why":"The bulk bar reads marks before the fold drops closed items.","depends_on":["gh-2250"],"split":["Drop marks of items that leave the list","Say how many marks were dropped"]}]}
