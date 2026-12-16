@@ -458,6 +458,19 @@ pub fn reload() {
     }
 }
 
+/// The start of a calendar day where the viewer is, in milliseconds. A native build has no
+/// time zone database, so it takes the day in UTC.
+pub fn day_start_ms(y: i32, m: u32, d: u32) -> f64 {
+    #[cfg(feature = "web")]
+    {
+        js_sys::Date::new_with_year_month_day(y as u32, m as i32 - 1, d as i32).get_time()
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        crate::logic::writes::utc_day_ms(y, m, d)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::valid_tracker;

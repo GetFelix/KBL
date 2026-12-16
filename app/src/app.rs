@@ -19,6 +19,10 @@ use crate::logic::views::{
     SavedView, View, ViewSpec, decode_item, decode_spec, decode_view, encode_item, encode_spec,
     parse_query, parse_saved, write_query,
 };
+use crate::logic::writes::{
+    Job, Write, WriteArgs, WriteKind, WriteStatus, Writes, already_answered, can, can_assign,
+    can_set_needs, can_undo, jobs_for, put_write, redo_stale, undo_request, unflag_returns_wait,
+};
 use crate::net::{self, Incoming};
 use crate::session::{self, GatewaySession, Pick};
 use crate::tracker::{self, Outcome, Refresh, TokenSource, Tracker};
@@ -94,6 +98,54 @@ pub struct Store {
     pub activity: Signal<Rc<Activities>>,
     /// The fold the source applies records to, for what a snapshot does not carry.
     fold: Signal<Option<Rc<RefCell<Board>>>>,
+    /// The writes this page sent, newest batches kept.
+    pub writes: Signal<Writes>,
+    /// The last batch and write numbers handed out.
+    write_seq: Signal<(u64, u64)>,
+    /// The batch whose activity line the person dismissed.
+    pub dismissed: Signal<Option<u64>>,
+    /// The write dialog over the page, if any.
+    pub dialog: Signal<WriteDialog>,
+}
+
+/// A write that asks before it is sent, or needs more than one press.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum WriteDialog {
+    #[default]
+    None,
+    Confirm(ConfirmKind, Vec<String>),
+    Block(String),
+    /// The assign picker; the team's agents fill in when the tracker answers.
+    Assign {
+        item: String,
+        agents: Option<Vec<String>>,
+    },
+    Needs(String),
+    /// The redo confirm, from the picked decision or the newest one.
+    Redo {
+        item: String,
+        pick: Option<f64>,
+    },
+}
+
+/// The writes that ask to confirm first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmKind {
+    Accept,
+    Reject,
+    Close,
+    Unflag,
+}
+
+impl ConfirmKind {
+    pub fn kind(self) -> WriteKind {
+        match self {
+            ConfirmKind::Accept => WriteKind::Accept,
+            ConfirmKind::Reject => WriteKind::Reject,
+            ConfirmKind::Close => WriteKind::Close,
+            ConfirmKind::Unflag => WriteKind::Unflag,
+        }
+    }
 }
 
 /// What sits over the page, one at a time.
@@ -153,6 +205,10 @@ impl Store {
             open: Signal::new(decode_item(&search)),
             activity: Signal::new(Rc::new(Activities::new())),
             fold: Signal::new(None),
+            writes: Signal::new(Writes::default()),
+            write_seq: Signal::new((0, 0)),
+            dismissed: Signal::new(None),
+            dialog: Signal::new(WriteDialog::None),
         }
     }
 
@@ -306,6 +362,47 @@ async fn fixture(mut store: Store) {
     store.host.set("built-in log".into());
     store.conn.set(Conn::Fixture);
     store.publish(&board.borrow(), f.now_ms);
+    fixture_demo(store);
+}
+
+/// The built-in log can show a signed-in page and a write dialog, for screenshots and for a
+/// look at the write flow with no tracker: `as=NAME` signs in as NAME against an address that
+/// answers nothing, so every write ends "Not sent", and `dialog=accept|close|block|assign|needs|redo`
+/// opens that dialog on the open item. Only a build with the `fixture` feature reads these.
+#[cfg(feature = "fixture")]
+fn fixture_demo(mut store: Store) {
+    let link = net::opened_with();
+    let param = |k: &str| {
+        link.trim_start_matches('?')
+            .split('&')
+            .find_map(|p| p.strip_prefix(k).and_then(|v| v.strip_prefix('=')))
+            .map(str::to_string)
+    };
+    if let Some(person) = param("as") {
+        let token: TokenSource = Rc::new(|| Some("fixture".to_string()));
+        store
+            .tracker
+            .set(Some(Tracker::new("http://tracker.invalid", token, None)));
+        store.auth.set(Auth::SignedIn {
+            person,
+            email: String::new(),
+        });
+    }
+    let (Some(d), Some(item)) = (param("dialog"), store.open.peek().clone()) else {
+        return;
+    };
+    match d.as_str() {
+        "accept" => confirm(store, ConfirmKind::Accept, std::slice::from_ref(&item)),
+        "close" => confirm(store, ConfirmKind::Close, std::slice::from_ref(&item)),
+        "block" => open_dialog(store, WriteDialog::Block(item)),
+        "assign" => store.dialog.set(WriteDialog::Assign {
+            item,
+            agents: Some(vec!["sup-a".into(), "sup-b".into(), "sup-c".into()]),
+        }),
+        "needs" => open_dialog(store, WriteDialog::Needs(item)),
+        "redo" => open_dialog(store, WriteDialog::Redo { item, pick: None }),
+        _ => {}
+    }
 }
 
 /// Moves the page's clock on, so "waiting 3h" becomes "waiting 4h" with no new record.
@@ -810,4 +907,292 @@ async fn watch_eligibility(store: Store) {
 /// only when the link names one.
 pub fn tracker_reachable() -> bool {
     net::tracker_base().is_some()
+}
+
+/// Whether the viewer can write: signed in to the tracker.
+pub fn signed_in(store: Store) -> Option<String> {
+    match &*store.auth.peek() {
+        Auth::SignedIn { person, .. } if store.tracker.peek().is_some() => Some(person.clone()),
+        _ => None,
+    }
+}
+
+/// The item `id` as the log has it now.
+pub fn item_now(store: Store, id: &str) -> Option<crate::model::ItemRow> {
+    store
+        .snap
+        .peek()
+        .as_ref()
+        .and_then(|s| s.items.iter().find(|i| i.id == id).cloned())
+}
+
+/// Opens a write dialog, or the sign-in dialog first when nobody is signed in.
+pub fn open_dialog(mut store: Store, d: WriteDialog) {
+    if signed_in(store).is_none() {
+        store.sign_in_open.set(true);
+        return;
+    }
+    let assign = match &d {
+        WriteDialog::Assign { item, .. } => Some(item.clone()),
+        _ => None,
+    };
+    store.dialog.set(d);
+    // The picker opens at once; the agents fill in when the tracker answers.
+    if let (Some(item), Some(t)) = (assign, store.tracker.peek().clone()) {
+        spawn(async move {
+            let agents = t.agents().await.unwrap_or_default();
+            if let WriteDialog::Assign {
+                item: open,
+                agents: a,
+            } = &mut *store.dialog.write()
+                && *open == item
+            {
+                *a = Some(agents);
+            }
+        });
+    }
+}
+
+/// Asks to confirm a write that has no undo, for the items that take it.
+pub fn confirm(store: Store, kind: ConfirmKind, ids: &[String]) {
+    let now = *store.now.peek();
+    let list: Vec<String> = ids
+        .iter()
+        .filter(|id| item_now(store, id).is_some_and(|i| can(kind.kind(), &i, now)))
+        .cloned()
+        .collect();
+    if signed_in(store).is_none() || !list.is_empty() {
+        open_dialog(store, WriteDialog::Confirm(kind, list));
+    }
+}
+
+/// Flags the items for a person, or clears the flag. Unflagging an item an agent released as a
+/// wait hands it to the next agent, so that one asks first.
+pub fn flag(store: Store, ids: &[String], flagged: bool) {
+    let now = *store.now.peek();
+    let returns = !flagged
+        && ids.iter().any(|id| {
+            item_now(store, id)
+                .is_some_and(|i| can(WriteKind::Unflag, &i, now) && unflag_returns_wait(&i, now))
+        });
+    if returns {
+        return confirm(store, ConfirmKind::Unflag, ids);
+    }
+    write(
+        store,
+        ids.to_vec(),
+        if flagged {
+            WriteArgs::Flag
+        } else {
+            WriteArgs::Unflag
+        },
+    );
+}
+
+/// What the keys and the palette act on: the item the panel shows, else the selected row while
+/// the list shows it.
+pub fn target(store: Store) -> Option<String> {
+    if let Some(open) = store.open.peek().clone() {
+        return Some(open);
+    }
+    let id = store.selected.peek().clone()?;
+    let snap = store.snap.peek();
+    let s = snap.as_ref()?;
+    let spec = store.spec.peek();
+    let collapsed = store.collapsed.peek();
+    let rows = shown(s, &spec, &collapsed, *store.child_cards.peek());
+    crate::logic::list::shown_rows(&rows)
+        .iter()
+        .any(|r| r.id == id)
+        .then_some(id)
+}
+
+/// The assign picker for `id`: nothing for an item that takes no assignee.
+pub fn assign(store: Store, id: &str) {
+    if item_now(store, id).is_some_and(|i| can_assign(&i)) {
+        open_dialog(
+            store,
+            WriteDialog::Assign {
+                item: id.to_string(),
+                agents: None,
+            },
+        );
+    }
+}
+
+/// The needs dialog for `id`: nothing for an item that takes no needs.
+pub fn needs(store: Store, id: &str) {
+    if item_now(store, id).is_some_and(|i| can_set_needs(&i)) {
+        open_dialog(store, WriteDialog::Needs(id.to_string()));
+    }
+}
+
+/// Sends a write to each of `ids`, checked against the log as it is now: a confirm dialog may
+/// have been open while someone else acted.
+pub fn write(store: Store, ids: Vec<String>, args: WriteArgs) {
+    let (items, story, answered) = {
+        let snap = store.snap.peek();
+        let Some(s) = snap.as_ref() else {
+            return;
+        };
+        let first = ids.first().cloned().unwrap_or_default();
+        (
+            s.items.clone(),
+            s.stories.get(&first).cloned(),
+            s.answered.get(&first).cloned(),
+        )
+    };
+    let first = ids.first().cloned().unwrap_or_default();
+    match &args {
+        WriteArgs::Redo {
+            from_attempt,
+            at,
+            note,
+        } => {
+            // The dialog may have been open while the item changed: refuse before the note is written.
+            let item = items.iter().find(|i| i.id == first);
+            if let Some(why) = redo_stale(item, story.as_ref(), *from_attempt, *at, note) {
+                return send(
+                    store,
+                    WriteKind::Redo,
+                    vec![Job::refused(&first, None, why)],
+                );
+            }
+        }
+        WriteArgs::Answer { question, .. } => {
+            // Another tab or person answered first: show what they recorded.
+            if let Some(why) = already_answered(answered.as_ref(), Some(*question)) {
+                let why = format!("{why}. Nothing was sent.");
+                return send(
+                    store,
+                    WriteKind::Answer,
+                    vec![Job::refused(&first, Some(*question), why)],
+                );
+            }
+        }
+        _ => {}
+    }
+    let jobs = jobs_for(&ids, &args, &items, &store.writes.peek(), *store.now.peek());
+    if !jobs.is_empty() {
+        send(store, args.kind(), jobs);
+    }
+}
+
+/// Undoes the last batch's tier changes, while nobody changed them since.
+pub fn undo_last(store: Store) {
+    let batch = store.writes.peek().last_batch();
+    let items = store
+        .snap
+        .peek()
+        .as_ref()
+        .map(|s| s.items.clone())
+        .unwrap_or_default();
+    if !can_undo(&batch, &items) {
+        return;
+    }
+    let jobs = batch
+        .iter()
+        .filter(|w| w.status == WriteStatus::Ok)
+        .filter_map(|w| w.undo.as_ref())
+        .map(|u| Job {
+            item: u.item.clone(),
+            question: None,
+            req: undo_request(u, &items),
+            undo: None,
+            no_undo: None,
+        })
+        .collect();
+    send(store, WriteKind::Undo, jobs);
+}
+
+fn put(mut store: Store, w: Write) {
+    let next = put_write(&store.writes.peek(), w);
+    store.writes.set(next);
+}
+
+/// Sends one write per item, in order, each as its own record: one at a time, so a bulk action
+/// never takes more of the team's in-flight slots than one person clicking.
+fn send(mut store: Store, kind: WriteKind, jobs: Vec<Job>) {
+    let (batch, mut id) = *store.write_seq.peek();
+    let batch = batch + 1;
+    let list: Vec<Write> = jobs
+        .iter()
+        .map(|j| {
+            id += 1;
+            Write {
+                id,
+                batch,
+                kind,
+                item: j.item.clone(),
+                question: j.question,
+                status: WriteStatus::Pending,
+                reason: None,
+                why: None,
+                undo: j.undo.clone(),
+                no_undo: j.no_undo.clone(),
+            }
+        })
+        .collect();
+    store.write_seq.set((batch, id));
+    for w in &list {
+        put(store, w.clone());
+    }
+    spawn(async move {
+        for (w, j) in list.into_iter().zip(jobs) {
+            let req = match j.req {
+                Ok(r) => r,
+                Err(why) => {
+                    put(
+                        store,
+                        w.answered(&Outcome::Refused {
+                            why: String::new(),
+                            reason: why,
+                            signed_out: false,
+                        }),
+                    );
+                    continue;
+                }
+            };
+            let t = store.tracker.peek().clone();
+            let o = match &t {
+                Some(t) => send_one(t, req).await,
+                None => Outcome::Failed {
+                    reason: "Not signed in to the tracker.".into(),
+                },
+            };
+            let mut done = w.answered(&o);
+            if done.why.as_deref() == Some("") {
+                done.why = None;
+            }
+            put(store, done);
+            if let Outcome::Refused {
+                signed_out: true,
+                reason,
+                ..
+            } = o
+                && t.is_some()
+                && *store.tracker.peek() == t
+            {
+                session::forget_person();
+                store.tracker.set(None);
+                store.auth.set(Auth::Refused(reason));
+            }
+        }
+    });
+}
+
+/// One write, with the note a redo names written first.
+async fn send_one(t: &Tracker, mut req: crate::logic::writes::Request) -> Outcome {
+    if let Some(note) = req.note.take() {
+        match t.write(&note).await {
+            Outcome::Ok { offset: Some(o) } => req.body["note"] = serde_json::json!(o),
+            Outcome::Ok { offset: None } => {
+                return Outcome::Failed {
+                    reason: "The note was written but the tracker did not say where, so the redo was not sent.".into(),
+                };
+            }
+            o => return o,
+        }
+    }
+    t.write_then(&req).await
 }

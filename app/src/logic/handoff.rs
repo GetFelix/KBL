@@ -131,6 +131,14 @@ pub fn failed_text(h: &Handoff) -> Option<String> {
     })
 }
 
+/// The two marks a reviewer can give: `(accurate, label, pressed)`, the recorded one pressed.
+pub fn marks(accurate: Option<bool>) -> [(bool, &'static str, bool); 2] {
+    [
+        (true, "Accurate", accurate == Some(true)),
+        (false, "Not accurate", accurate == Some(false)),
+    ]
+}
+
 pub fn mark_text(accurate: Option<bool>) -> &'static str {
     match accurate {
         None => "Summary not marked yet",

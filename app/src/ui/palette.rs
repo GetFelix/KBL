@@ -6,7 +6,7 @@
 use dioxus::prelude::*;
 
 use super::work;
-use crate::app::{self, Overlay, Store};
+use crate::app::{self, ConfirmKind, Overlay, Store, WriteDialog};
 use crate::logic::group_by::{GROUP_KEYS, NO_GROUP, effective_group, group_label};
 use crate::logic::keys::{COMMANDS, KeyPress, command, command_for, display_chord};
 use crate::logic::list::{
@@ -19,6 +19,7 @@ use crate::logic::views::{
     Facet, Layout, View, ViewSpec, decode_spec, delete_view, facet_value_label, facets,
     name_problem, rename_view, save_view, set_filter, summary,
 };
+use crate::logic::writes::{WriteKind, can};
 use crate::net;
 
 /// The commands this app carries out. Others in the list wait for later parts.
@@ -47,6 +48,15 @@ pub const HANDLED: &[&str] = &[
     "clearFilters",
     "saveView",
     "children",
+    "accept",
+    "closeItems",
+    "flag",
+    "unflag",
+    "assign",
+    "needs",
+    "redo",
+    "undo",
+    "signIn",
 ];
 
 const MAX_ROWS: usize = 50;
@@ -162,6 +172,36 @@ pub fn run(mut store: Store, id: &str) {
                 "saveView" => store.overlay.set(Overlay::SaveView(None)),
                 "children" => work::toggle_child_cards(store),
                 _ => {}
+            }
+        }
+        "undo" => app::undo_last(store),
+        "signIn" => store.sign_in_open.set(true),
+        // The writes act on the open item, or the selected row. Marks come in a later part.
+        "accept" | "closeItems" | "flag" | "unflag" | "assign" | "needs" | "redo" => {
+            let Some(item) = app::target(store) else {
+                return;
+            };
+            let one = [item.clone()];
+            match id {
+                "accept" => app::confirm(store, ConfirmKind::Accept, &one),
+                "closeItems" => app::confirm(store, ConfirmKind::Close, &one),
+                "flag" | "unflag" => {
+                    let kind = if id == "flag" {
+                        WriteKind::Flag
+                    } else {
+                        WriteKind::Unflag
+                    };
+                    if app::signed_in(store).is_none() {
+                        store.sign_in_open.set(true);
+                    } else if app::item_now(store, &item)
+                        .is_some_and(|i| can(kind, &i, *store.now.peek()))
+                    {
+                        app::flag(store, &one, id == "flag");
+                    }
+                }
+                "assign" => app::assign(store, &item),
+                "needs" => app::needs(store, &item),
+                _ => app::open_dialog(store, WriteDialog::Redo { item, pick: None }),
             }
         }
         _ => {}

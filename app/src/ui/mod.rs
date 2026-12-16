@@ -2,7 +2,9 @@
 //! look is the GetFelix design language's specimen-dark; every colour and size comes from
 //! tokens.css, and no element carries a style attribute.
 
+mod actions;
 mod charts;
+mod dialogs;
 mod home;
 mod palette;
 pub mod panel;
@@ -50,6 +52,9 @@ pub fn App() -> Element {
             onkeydown: move |e| palette::on_key(store, e),
             Nav {}
             main { class: "page", id: "main",
+                if matches!(view, View::Home | View::All | View::Blocked) {
+                    actions::WriteLine {}
+                }
                 match view {
                     View::Home => rsx! { home::Home {} },
                     View::All | View::Blocked => rsx! { work::Work {} },
@@ -60,6 +65,7 @@ pub fn App() -> Element {
             palette::Overlays {}
         }
         signin::SignInDialog {}
+        dialogs::WriteDialogs {}
     }
 }
 

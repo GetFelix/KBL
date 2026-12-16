@@ -234,6 +234,46 @@ pub fn cited_text(c: &Cited) -> String {
     }
 }
 
+/// The two marks a reviewer can give a finished attempt's summary: `(accurate, label, pressed)`,
+/// the recorded one pressed. None for an attempt still working.
+pub fn rating_choices(a: &AttemptLine) -> Vec<(bool, &'static str, bool)> {
+    if !a.done {
+        return Vec::new();
+    }
+    vec![
+        (true, "Accurate", a.summary_accurate == Some(true)),
+        (false, "Not accurate", a.summary_accurate == Some(false)),
+    ]
+}
+
+/// The decision at `offset`, wherever the story files it.
+pub fn decision_at(story: &Story, offset: f64) -> Option<&DecisionLine> {
+    story
+        .groups
+        .iter()
+        .flat_map(|g| &g.decisions)
+        .find(|d| d.offset == offset)
+}
+
+/// The decision a redo starts from when the person did not pick one: the last decision of the
+/// newest attempt that recorded any. A picked decision must be in the story.
+pub fn redo_point(story: Option<&Story>, pick: Option<f64>) -> Result<DecisionLine, String> {
+    let none = || "This item has no recorded decision to redo from.".to_string();
+    let story = story.ok_or_else(none)?;
+    if let Some(p) = pick {
+        return decision_at(story, p)
+            .cloned()
+            .ok_or_else(|| format!("Decision {p} is not in this item's story."));
+    }
+    let all: Vec<&DecisionLine> = story.groups.iter().flat_map(|g| &g.decisions).collect();
+    let newest = all.iter().map(|d| d.attempt).max().ok_or_else(none)?;
+    all.into_iter()
+        .filter(|d| d.attempt == newest)
+        .max_by(|a, b| a.offset.total_cmp(&b.offset))
+        .cloned()
+        .ok_or_else(none)
+}
+
 /// What the recorded mark says, or None when nobody marked the summary.
 pub fn rating_text(a: &AttemptLine) -> Option<&'static str> {
     a.summary_accurate.map(|ok| {

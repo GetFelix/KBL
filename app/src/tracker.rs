@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::logic::moving::Eligibility;
 use crate::logic::signin::{Offer, Signed, parse_offer, parse_signed};
+use crate::logic::writes::Request;
 use crate::net::{self, Http};
 
 /// How long a request may take before the app gives up on it.
@@ -104,6 +105,10 @@ pub fn outcome(status: Option<u16>, body: &Value, network: &str) -> Outcome {
             ),
         },
     }
+}
+
+fn then_reason(reason: &str) -> String {
+    format!("It is blocked, so no agent can claim it, but it is still in Needs you: {reason}")
 }
 
 /// A team's route: `/v1/x` becomes `/v1/teams/{team}/x` when the link names a team.
@@ -254,6 +259,83 @@ impl Tracker {
             Outcome::Ok { .. } => parse_me(&r.body).ok_or(Outcome::Failed {
                 reason: "The tracker answered /v1/me without a person.".into(),
             }),
+            o => Err(o),
+        }
+    }
+
+    /// Sends one write, under the team when the link names one.
+    pub async fn write(&self, req: &Request) -> Outcome {
+        let r = self
+            .send(
+                "POST",
+                &route(&req.path, self.team.as_deref()),
+                Some(req.body.clone()),
+            )
+            .await;
+        // The tracker may have appended the record before the app stopped waiting.
+        if r.network == TIMED_OUT {
+            return Outcome::Failed {
+                reason: "No answer from the tracker; it may or may not have been written.".into(),
+            };
+        }
+        outcome(r.status, &r.body, &r.network)
+    }
+
+    /// Sends `req` and then the request that follows it. A block already set as asked is
+    /// refused as `no_change`, so the follow-up still goes: that is how a retry finishes.
+    pub async fn write_then(&self, req: &Request) -> Outcome {
+        let first = self.write(req).await;
+        let Some(then) = &req.then else {
+            return first;
+        };
+        let carry_on = match &first {
+            Outcome::Ok { .. } => true,
+            Outcome::Refused { why, .. } => why == "no_change",
+            Outcome::Failed { .. } => false,
+        };
+        if !carry_on {
+            return first;
+        }
+        match self.write(then).await {
+            Outcome::Ok { offset } => Outcome::Ok { offset },
+            Outcome::Refused {
+                why,
+                reason,
+                signed_out,
+            } => Outcome::Refused {
+                why,
+                reason: then_reason(&reason),
+                signed_out,
+            },
+            Outcome::Failed { reason } => Outcome::Failed {
+                reason: then_reason(&reason),
+            },
+        }
+    }
+
+    /// The team's agents, for the assign picker.
+    pub async fn agents(&self) -> Result<Vec<String>, Outcome> {
+        let r = self
+            .send("GET", &route("/v1/work/agents", self.team.as_deref()), None)
+            .await;
+        if r.network == TIMED_OUT {
+            return Err(Outcome::Failed {
+                reason: "No answer from the tracker.".into(),
+            });
+        }
+        match outcome(r.status, &r.body, &r.network) {
+            Outcome::Ok { .. } => r
+                .body
+                .get("agents")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|a| a.as_str().map(str::to_string))
+                        .collect()
+                })
+                .ok_or(Outcome::Failed {
+                    reason: "The tracker answered without a list of agents.".into(),
+                }),
             o => Err(o),
         }
     }
