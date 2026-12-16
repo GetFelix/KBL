@@ -1,1 +1,0 @@
-A feature page has a Dependency graph tab: the items under the feature in columns by the longest chain they wait behind, the critical path, what each item holds back, the order to start the ready ones, a list form of the same data, filters in the address and a layout budget. It reads only today's `depends_on` links.
