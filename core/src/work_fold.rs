@@ -15,14 +15,14 @@ use crate::names::{AgentName, ItemId, Key};
 use crate::work::{
     Actor, Assignee, CloseWhy, DoneWhen, Evidence, FORMAT, FORMAT_V1, FORMAT_V4, FORMAT_V5,
     FORMAT_V6, FORMAT_V8, FORMAT_V13, FORMAT_V14, FORMAT_V21, FORMAT_V25, FORMAT_V27, FORMAT_V30,
-    FindingVerdict, MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS, MAX_BLOCK_REASON, MAX_BLOCK_RESOURCE,
-    MAX_CHECK_BYTES, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_FINDINGS, MAX_MAIN_REPOS,
-    MAX_MAIN_SUSPECTS, MAX_POOL_REASON, MAX_PR_REF, MAX_RELATED, MAX_REVERT_TEST, MAX_REVIEWER,
-    MAX_REVIEWS_PER_ROOT, MAX_RULE_CHECKS, MAX_RULE_SCOPES, MAX_RULES_TEXT, MAX_SCENARIO,
-    MAX_TITLE, MAX_USAGE_ENTRIES, MAX_VERDICT_WHY, MAX_WORKERS_PER_SUPERVISOR, MainState,
-    MergeVerdict, Mergeable, NewPrerequisite, PrChecks, PrPhase, PrReview, PrSnapshot, PriceUnit,
-    RefusalReason, ReleaseWhy, ReviewPass, ReviewSpec, SUPERVISOR_GONE, TIERS, Target, Then,
-    Unclear, WORK_EVENTS, WorkKind, WorkLogged, WorkRecord, valid_review_tier,
+    FORMAT_V38, FindingVerdict, MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS, MAX_BLOCK_REASON,
+    MAX_BLOCK_RESOURCE, MAX_CHECK_BYTES, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_FINDINGS,
+    MAX_MAIN_REPOS, MAX_MAIN_SUSPECTS, MAX_POOL_REASON, MAX_PR_REF, MAX_RELATED, MAX_REVERT_TEST,
+    MAX_REVIEWER, MAX_REVIEWS_PER_ROOT, MAX_RULE_CHECKS, MAX_RULE_SCOPES, MAX_RULES_TEXT,
+    MAX_SCENARIO, MAX_TITLE, MAX_USAGE_ENTRIES, MAX_VERDICT_WHY, MAX_WORKERS_PER_SUPERVISOR,
+    MainState, MergeVerdict, Mergeable, NewPrerequisite, PrChecks, PrPhase, PrReview, PrSnapshot,
+    PriceUnit, RefusalReason, ReleaseWhy, ReviewPass, ReviewSpec, SUPERVISOR_GONE, TIERS, Target,
+    Then, Unclear, WORK_EVENTS, WorkKind, WorkLogged, WorkRecord, valid_review_tier,
 };
 use crate::work::{
     CheckResult, CheckRun, ClassDim, DEFAULT_SIZES, MAX_BRANCH_UPDATES, MAX_CHECK_LOG,
@@ -39,6 +39,7 @@ mod flows;
 mod graph;
 mod holdouts;
 mod human_wait;
+mod lanes;
 mod projects;
 mod snapshots;
 mod trust;
@@ -69,6 +70,10 @@ pub use flows::{FlowOverlay, FlowStep, StepItem, StepStatus};
 pub use graph::{EdgeKind, FeatureGraph, GraphEdge, NotApplied};
 pub use holdouts::{HoldoutOutcome, HoldoutResults, Holdouts, VerifySpec};
 pub use human_wait::{HumanWaitStats, KindStats, QueueEntry, WaitKind};
+pub use lanes::{
+    BUILT_IN_HIGH, ChangesNote, LaneBy, LaneCount, LaneOutcome, LaneRules, LaneStats, LaneView,
+    LaneWhy, glob_matches,
+};
 pub use projects::{MAX_ANCESTORS, Project, ProjectCount};
 pub use trust::{MIN_SAMPLE, TrustStats};
 pub use waiting_since::WaitingSince;
@@ -1015,6 +1020,14 @@ pub struct Item {
     /// Format 37.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holdout_results: Option<HoldoutResults>,
+    /// On a root: the paths and labels ingest last read on its request's
+    /// head. Format 38.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<ChangesNote>,
+    /// On a merged root: its risk lane when it merged, and whether a
+    /// lane-based merge would have merged it then. Shadow only. Format 38.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane_at_merge: Option<LaneOutcome>,
     /// Agents that claimed the item, so none of them reviews the work.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<Key>,
@@ -1131,6 +1144,9 @@ pub enum Reject {
     /// Holdout scenarios with a repeated name or a name that is not one
     /// plain line, or a result for a scenario the verify item does not run.
     BadScenario,
+    /// Lane rules the fold cannot read: a rule with no path and no label, a
+    /// glob that names no path, or a default with no rules.
+    BadLane,
     /// A policy `accepted` or `admission_undone` that the item's state does
     /// not allow: a triage answer that asks a person something, was edited
     /// or went stale, or an item a person already decided on or that work
@@ -1397,6 +1413,9 @@ pub struct State {
     /// Format 37.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub holdouts: BTreeMap<ItemId, Holdouts>,
+    /// Each repo's risk lane rules, the latest record per repo. Format 38.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lanes: Vec<LaneRules>,
     /// Each repo's call graph as ingest last read it, for the repos whose code
     /// a feature links. Format 31.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2610,6 +2629,8 @@ impl State {
             evidence: None,
             verify: None,
             holdout_results: None,
+            changes: None,
+            lane_at_merge: None,
             workers: Vec::new(),
         }
     }
@@ -4530,6 +4551,11 @@ impl State {
                 }
             }
             WorkRecord::PrStatus { item, status } => {
+                // Read before the merge lands, while the request is still
+                // open: what a lane-based merge would have done with it.
+                let shadow = (status.phase == PrPhase::Merged && self.format() >= FORMAT_V38)
+                    .then(|| self.lane(item))
+                    .flatten();
                 // A person recorded the merge and upstream says otherwise: the
                 // item comes back for a person to look at.
                 if rec.actor != Actor::Agent
@@ -4595,6 +4621,9 @@ impl State {
                 }
                 if merged_now {
                     self.note_merge(offset, item, &status.pr);
+                    if let (Some(view), Some(it)) = (shadow, self.items.get_mut(item)) {
+                        it.lane_at_merge = Some(LaneOutcome::of(view, offset, rec.at_ms));
+                    }
                 }
             }
             WorkRecord::CheckFailed {
@@ -4633,6 +4662,19 @@ impl State {
             } => self.scenario_result(
                 offset, rec, item, *attempt, head, scenario, *result, note, url,
             )?,
+            WorkRecord::LanesSet {
+                target,
+                rules,
+                default,
+            } => self.lanes_set(offset, rec, target, rules, *default)?,
+            WorkRecord::PrChanges {
+                item,
+                pr,
+                head,
+                paths,
+                truncated,
+                labels,
+            } => self.pr_changes(offset, rec, item, [pr, head], paths, *truncated, labels)?,
             WorkRecord::MainStatus {
                 source,
                 repo,

@@ -79,6 +79,10 @@ pub(crate) struct Tracked {
     /// the results, so the same results on a re-poll are not offered again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) evidence_reported: Option<(String, String, String)>,
+    /// The last changes written: request, head commit and a digest of the
+    /// labels, so the files are listed again only when one of them moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) changes_reported: Option<(String, String, String)>,
 }
 
 /// How often a decision comment failed and how many polls to leave it alone

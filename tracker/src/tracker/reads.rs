@@ -112,6 +112,31 @@ impl<B: Broker> Tracker<B> {
         Ok(json!({ "days": days, "stats": stats, "at": core.state.at }))
     }
 
+    /// Merges per risk lane whose merge was seen in the last `days` days,
+    /// and how many open requests sit in each lane now, with each open
+    /// request's lane and the repos' lane rules. Shadow only: nothing merges
+    /// by a lane.
+    pub(crate) async fn lane_metrics(&self, days: u64) -> Result<Value, Error> {
+        self.begin().await?;
+        let core = self.0.core.lock().await;
+        let s = &core.state;
+        let to = super::now_ms() + 1;
+        let from = to.saturating_sub(days.saturating_mul(DAY_MS));
+        let open: Vec<Value> = s
+            .items
+            .values()
+            .filter(|it| it.closed.is_none())
+            .filter_map(|it| Some(json!({ "item": it.id, "lane": s.lane(&it.id)? })))
+            .collect();
+        Ok(json!({
+            "days": days,
+            "stats": s.lane_stats(from, to),
+            "open": open,
+            "rules": s.lanes,
+            "at": s.at,
+        }))
+    }
+
     /// One item as the fold holds it, with its stage and why it needs a person.
     pub(crate) async fn item(&self, id: &ItemId) -> Result<Value, Error> {
         self.begin().await?;
@@ -130,6 +155,9 @@ impl<B: Broker> Tracker<B> {
             "needs": s.needs_you(id),
             "waits_on": waits_on,
             "related": s.related_to(id).collect::<Vec<_>>(),
+            // The root's risk lane, shadow only; null for a child or a root
+            // with no request.
+            "lane": s.lane(id),
             "at": s.at,
         }))
     }

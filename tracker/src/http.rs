@@ -400,6 +400,7 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/rules", post(rules::<B>))
         .route("/v1/work/classify", post(classify::<B>))
         .route("/v1/work/rules/read", post(rules_read::<B>))
+        .route("/v1/work/lanes", post(lanes::<B>))
         .route("/v1/work/rulings", post(rulings::<B>))
         .route("/v1/work/rulings/propose", post(ruling_propose::<B>))
         .route("/v1/work/rulings/finding", post(ruling_finding::<B>))
@@ -432,6 +433,7 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/items/{item}/history", get(history::<B>))
         .route("/v1/work/metrics/time-to-human", get(time_to_human::<B>))
         .route("/v1/work/metrics/summary-trust", get(summary_trust::<B>))
+        .route("/v1/work/metrics/lanes", get(lane_metrics::<B>))
 }
 
 /// Serves `/v1/teams/{team}/<rest>` as `/v1/<rest>` in that team. Only the
@@ -1178,6 +1180,19 @@ struct RulesBody {
     /// The CI check that runs each of `checks`, by command. The fold checks the names.
     #[serde(default)]
     ci: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// A repo's risk lane rules. An empty `rules` with no `default` removes them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LanesBody {
+    source: String,
+    repo: String,
+    #[serde(default)]
+    rules: Vec<kbl_core::work::LaneRule>,
+    /// The lane of a path no rule matches; `high` when left out.
+    #[serde(default)]
+    default: Option<kbl_core::work::Lane>,
 }
 
 #[derive(Deserialize)]
@@ -2078,6 +2093,20 @@ async fn rules<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<RulesBody>) -> Resp
     as_person(&call, rk, record).await
 }
 
+/// A person sets a repo's risk lane rules. Shadow only: the fold reads each
+/// request's lane from them and nothing merges by it.
+async fn lanes<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<LanesBody>) -> Response {
+    let record = WorkRecord::LanesSet {
+        target: Target {
+            source: b.source,
+            repo: b.repo,
+        },
+        rules: b.rules,
+        default: b.default,
+    };
+    as_person(&call, rk, record).await
+}
+
 /// A person sets or overrides an item's type, area or size. An empty value clears it.
 async fn classify<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<ClassifyBody>) -> Response {
     if let Err(d) = call.person() {
@@ -2473,6 +2502,19 @@ async fn summary_trust<B: Broker>(call: Call<B>, Query(q): Query<WindowQuery>) -
         .clamp(1, crate::tracker::reads::MAX_WINDOW_DAYS);
     match call.person() {
         Ok(_) => reply(call.tracker().summary_trust(days).await),
+        Err(d) => denied(d),
+    }
+}
+
+/// Merges per risk lane over the last `days` days, and the open requests'
+/// lanes now. Shadow only.
+async fn lane_metrics<B: Broker>(call: Call<B>, Query(q): Query<WindowQuery>) -> Response {
+    let days = q
+        .days
+        .unwrap_or(30)
+        .clamp(1, crate::tracker::reads::MAX_WINDOW_DAYS);
+    match call.person() {
+        Ok(_) => reply(call.tracker().lane_metrics(days).await),
         Err(d) => denied(d),
     }
 }

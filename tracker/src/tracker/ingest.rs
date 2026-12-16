@@ -69,6 +69,7 @@ fn allowed(record: &WorkRecord) -> bool {
         | WorkRecord::ReturnedToScope { .. }
         | WorkRecord::PrStatus { .. }
         | WorkRecord::CheckEvidence { .. }
+        | WorkRecord::PrChanges { .. }
         | WorkRecord::FlakeRetried { .. }
         | WorkRecord::SourceStalled { .. }
         | WorkRecord::MainStatus { .. }
@@ -100,6 +101,7 @@ fn targets(record: &WorkRecord) -> Vec<&ItemId> {
         | WorkRecord::ReturnedToScope { item }
         | WorkRecord::PrStatus { item, .. }
         | WorkRecord::CheckEvidence { item, .. }
+        | WorkRecord::PrChanges { item, .. }
         | WorkRecord::FlakeRetried { item, .. }
         | WorkRecord::CheckFailed { item, .. }
         | WorkRecord::Reopened { item }
@@ -364,6 +366,7 @@ impl<B: Broker> Tracker<B> {
                                 record,
                                 WorkRecord::PrStatus { .. }
                                     | WorkRecord::CheckEvidence { .. }
+                                    | WorkRecord::PrChanges { .. }
                                     | WorkRecord::CheckFailed { .. }
                             ))
                 }

@@ -19,8 +19,9 @@ use kbl_core::work::{
 };
 
 use crate::source::{
-    Changes, Closed, Comment, Cursor, Decided, Failure, Fetched, FileRead, Issue, IssueRef, Links,
-    MainRun, Marked, PullRequest, Release, Releases, Source, SourceError, Thread, WriteBack,
+    ChangedPaths, Changes, Closed, Comment, Cursor, Decided, Failure, Fetched, FileRead,
+    HeadLabels, Issue, IssueRef, Links, MainRun, Marked, PullRequest, Release, Releases, Source,
+    SourceError, Thread, WriteBack,
 };
 use crate::sync::tail;
 
@@ -784,6 +785,15 @@ impl<T: Transport> Source for Github<T> {
             ..Failure::default()
         };
         if let Some(sha) = pull["head"]["sha"].as_str() {
+            failure.changes = Some(HeadLabels::of(
+                sha,
+                pull["labels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|l| l["name"].as_str()),
+                pull["changed_files"].as_u64(),
+            ));
             let required = self
                 .required_checks(&id.repo, pull["base"]["ref"].as_str())
                 .await?;
@@ -817,6 +827,43 @@ impl<T: Transport> Source for Github<T> {
             merge: None,
             failure,
         }))
+    }
+
+    /// The pull request's files, 100 to a page, following GitHub's next
+    /// links for as many pages as `max` needs. A renamed file counts by both
+    /// its names. GitHub lists at most 3000 files; a listing it would page
+    /// past `max` is `truncated`.
+    async fn pr_paths(
+        &self,
+        id: &IssueRef,
+        max: usize,
+    ) -> Result<Option<ChangedPaths>, SourceError> {
+        let mut out = ChangedPaths::default();
+        let mut url = format!(
+            "{}/repos/{}/pulls/{}/files?per_page=100",
+            self.api, id.repo, id.number
+        );
+        for _ in 0..max.div_ceil(100).max(1) {
+            let res = self.call(Req::get(url.clone())).await?;
+            // Unreadable is no list: the lane stays high until one is read.
+            let Some(files) = res.body.as_array().filter(|_| res.status == 200) else {
+                return Ok(None);
+            };
+            out.add(
+                files.iter().flat_map(|f| {
+                    [f["filename"].as_str(), f["previous_filename"].as_str()]
+                        .into_iter()
+                        .flatten()
+                }),
+                max,
+            );
+            match res.headers.get("link").and_then(|l| next_link(l)) {
+                Some(next) => url = next,
+                None => return Ok(Some(out)),
+            }
+        }
+        out.truncated = true;
+        Ok(Some(out))
     }
 
     async fn issue_comments(&self, id: &IssueRef) -> Result<Vec<Comment>, SourceError> {

@@ -18,8 +18,8 @@ use anyhow::Context;
 use kbl_core::content::Content;
 use kbl_core::names::{ItemId, Key};
 use kbl_core::work::{
-    Actor, CheckRun, CloseWhy, MAX_CHECK_LOG, MAX_HEAD, MainState, PrChecks, PrPhase, PrSnapshot,
-    WorkKind, WorkRecord,
+    Actor, CheckRun, CloseWhy, MAX_CHANGED_PATHS, MAX_CHECK_LOG, MAX_HEAD, MainState, PrChecks,
+    PrPhase, PrSnapshot, WorkKind, WorkRecord,
 };
 use sha2::{Digest, Sha256};
 use tracing::Instrument as _;
@@ -27,8 +27,8 @@ use tracing::Instrument as _;
 use crate::config::{Mode, Rule, Triage};
 use crate::rules::{RuleExt as _, first_match};
 use crate::source::{
-    Changes, Closed, Comment, Failure, Fetched, Issue, IssueRef, Releases, Source, SourceError,
-    WriteBack,
+    ChangedPaths, Changes, Closed, Comment, Failure, Fetched, Issue, IssueRef, Releases, Source,
+    SourceError, WriteBack,
 };
 use crate::state::{Awaiting, Rerun, State, Tracked};
 use crate::tracker_api::{Appended, Flake, Prerequisite, Root, Tracker};
@@ -114,6 +114,9 @@ struct Poll {
     /// The log refused check evidence (below format 35), so the rest of the
     /// poll does not offer it again.
     no_evidence: bool,
+    /// The log refused a request's changes (below format 38), so the rest
+    /// of the poll does not list files for them.
+    no_changes: bool,
 }
 
 impl<S: Source, T: Tracker> Ingest<S, T> {
@@ -194,6 +197,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             version,
             no_mergeable: false,
             no_evidence: false,
+            no_changes: false,
         };
         let done = self.run(&mut poll, reconcile).await;
         // Saved on failure too, so imports already made are remembered. The
@@ -1122,6 +1126,8 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         let status = mergeable_as_before(p, held.as_ref(), status);
         // Before the status: a green status for a new head written first
         // would leave the old head's evidence standing beside it for a moment.
+        self.report_changes(p, key, &item, &status, &failure)
+            .await?;
         self.report_evidence(p, key, &item, &status, &failure)
             .await?;
         let status = match self.write_status(p, &item, held.as_ref(), status).await? {
@@ -1211,6 +1217,84 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         }
         if let Some(t) = p.state.items.get_mut(key) {
             t.evidence_reported = Some(seen);
+        }
+        Ok(())
+    }
+
+    /// Records the paths the request's head changes and its labels as
+    /// `pr_changes`, for its risk lane: once per request, head and labels, so
+    /// the files are listed only when the head moves or a label changes. A
+    /// request upstream says changes more files than the record keeps is
+    /// recorded `truncated` without listing them. Nothing merges by it.
+    async fn report_changes(
+        &self,
+        p: &mut Poll,
+        key: &str,
+        item: &ItemId,
+        status: &PrSnapshot,
+        failure: &Failure,
+    ) -> Result<(), SourceError> {
+        let Some(h) = failure.changes.as_ref() else {
+            return Ok(());
+        };
+        if p.no_changes
+            || status.phase != PrPhase::Open
+            || h.head.is_empty()
+            || h.head.len() > MAX_HEAD
+            || p.roots
+                .get(key)
+                .is_none_or(|r| r.closed || r.pr.as_deref() != Some(&status.pr))
+        {
+            return Ok(());
+        }
+        let seen = (
+            status.pr.clone(),
+            h.head.clone(),
+            labels_digest(&h.labels, h.cut),
+        );
+        let Some(t) = p.state.items.get(key) else {
+            return Ok(());
+        };
+        if t.changes_reported.as_ref() == Some(&seen) {
+            return Ok(());
+        }
+        let Some(pr) = IssueRef::parse(&status.pr) else {
+            return Ok(());
+        };
+        let listed = if h.files.is_some_and(|n| n > MAX_CHANGED_PATHS as u64) {
+            ChangedPaths {
+                paths: Vec::new(),
+                truncated: true,
+            }
+        } else {
+            match self.source.pr_paths(&pr, MAX_CHANGED_PATHS).await? {
+                Some(listed) => listed,
+                // Unreadable: the lane stays high, and the next poll asks again.
+                None => return Ok(()),
+            }
+        };
+        let record = WorkRecord::PrChanges {
+            item: item.clone(),
+            pr: status.pr.clone(),
+            head: h.head.clone(),
+            paths: listed.paths,
+            truncated: listed.truncated || h.cut,
+            labels: h.labels.clone(),
+        };
+        match self.tracker.append(&record).await? {
+            Appended::Written => {}
+            Appended::Refused(why) if why == "duplicate" => {}
+            Appended::Refused(why) if why == "format" => {
+                p.no_changes = true;
+                return Ok(());
+            }
+            Appended::Refused(why) => {
+                eprintln!("kbl-ingest: the changes of {key} were refused: {why}");
+                return Ok(());
+            }
+        }
+        if let Some(t) = p.state.items.get_mut(key) {
+            t.changes_reported = Some(seen);
         }
         Ok(())
     }
@@ -2223,6 +2307,7 @@ fn tracked_as(item: &ItemId, rule: &str, issue: &Issue) -> Tracked {
         check_reported: None,
         green_on: None,
         evidence_reported: None,
+        changes_reported: None,
     }
 }
 
@@ -2430,6 +2515,16 @@ fn next_slice(open: &[String], after: Option<&str>, polls: usize) -> (Vec<String
         .map(|i| open[(start + i) % open.len()].clone())
         .collect();
     (keys, start + take >= open.len())
+}
+
+/// A short digest of a request's labels, so ingest state need not keep them.
+fn labels_digest(labels: &[String], cut: bool) -> String {
+    let json = serde_json::to_string(&(labels, cut)).unwrap_or_default();
+    Sha256::digest(json.as_bytes())
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// A short digest of a check list, so ingest state need not keep it whole.

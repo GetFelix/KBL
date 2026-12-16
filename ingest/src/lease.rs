@@ -751,6 +751,14 @@ impl<S: Source> Source for Fenced<S> {
         read_elsewhere(&self.lessee, &id.repo, self.inner.pull_request(id)).await
     }
 
+    async fn pr_paths(
+        &self,
+        id: &IssueRef,
+        max: usize,
+    ) -> Result<Option<crate::source::ChangedPaths>, SourceError> {
+        read_elsewhere(&self.lessee, &id.repo, self.inner.pr_paths(id, max)).await
+    }
+
     async fn fetch(&self, id: &IssueRef) -> Result<Fetched, SourceError> {
         self.lessee.check(Some(&id.repo))?;
         scoped(vec![id.repo.to_owned()], self.inner.fetch(id)).await

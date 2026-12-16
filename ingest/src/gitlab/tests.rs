@@ -1734,3 +1734,73 @@ async fn a_draft_note_whose_post_may_have_landed_is_not_posted_again() {
     g.write_back(&draft).await.unwrap();
     assert_eq!(lab.writes().len(), 1);
 }
+
+#[tokio::test]
+async fn a_merge_requests_labels_and_diffs_are_read_for_its_lane() {
+    let diffs = |n: usize, next: &'static str| {
+        Lab::new(move |req| {
+            let p = path(req);
+            if p == format!("{PROJECT}/merge_requests/7") {
+                return res(
+                    200,
+                    mr(|v| {
+                        v["labels"] = json!(["risky", "docs"]);
+                        v["changes_count"] = json!("1000+");
+                    }),
+                );
+            }
+            if p == format!("{PROJECT}/merge_requests/7/diffs") {
+                let page: usize = param(req, "page").unwrap().parse().unwrap();
+                let list: Vec<Value> = (0..n)
+                    .skip((page - 1) * 100)
+                    .take(100)
+                    .map(|i| match i {
+                        0 => json!({ "old_path": ".gitlab-ci.yml", "new_path": "ci/old.yml" }),
+                        _ => json!({ "old_path": format!("src/f{i}.rs"), "new_path": format!("src/f{i}.rs") }),
+                    })
+                    .collect();
+                let mut r = res(200, Value::Array(list));
+                let more = page * 100 < n;
+                r.headers.insert(
+                    "x-next-page".into(),
+                    if more {
+                        (page + 1).to_string()
+                    } else {
+                        next.to_owned()
+                    },
+                );
+                return r;
+            }
+            if p.ends_with("/approvals") {
+                return res(200, json!({ "approved_by": [] }));
+            }
+            if p.ends_with("/reviewers") {
+                return res(200, json!([]));
+            }
+            res(404, Value::Null)
+        })
+    };
+    let lab = diffs(150, "");
+    let h = read(&lab).await.failure.changes.unwrap();
+    assert_eq!(h.head, "headsha");
+    assert_eq!(h.labels, ["docs", "risky"]);
+    // `1000+` is past any bound: one more than it says.
+    assert_eq!(h.files, Some(1001));
+    let pr = IssueRef::new("team/app", 7);
+    let got = gitlab(&lab).pr_paths(&pr, 300).await.unwrap().unwrap();
+    assert!(!got.truncated);
+    // A renamed file counts by its old path too.
+    assert_eq!(got.paths.len(), 151);
+    assert!(got.paths.iter().any(|p| p == ".gitlab-ci.yml"));
+    // Pages left past the bound make the list truncated.
+    let got = gitlab(&diffs(420, ""))
+        .pr_paths(&pr, 300)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(got.truncated);
+    assert_eq!(got.paths.len(), 300);
+    // A project that does not answer is no list.
+    let none = Lab::new(|_| res(403, Value::Null));
+    assert_eq!(gitlab(&none).pr_paths(&pr, 300).await.unwrap(), None);
+}
