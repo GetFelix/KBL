@@ -7,6 +7,7 @@ mod charts;
 mod dialogs;
 mod home;
 mod inbox;
+mod metrics;
 mod palette;
 pub mod panel;
 mod signin;
@@ -64,6 +65,7 @@ pub fn App() -> Element {
                 match view {
                     View::Home => rsx! { home::Home {} },
                     View::All | View::Blocked | View::Inbox => rsx! { work::Work {} },
+                    View::Metrics => rsx! { metrics::Metrics {} },
                     v => rsx! { Later { view: v } },
                 }
             }
@@ -99,6 +101,7 @@ fn nav_count(store: Store, v: View) -> Option<(usize, usize)> {
             0,
         )),
         View::Features => Some((s.feature_count as usize, 0)),
+        View::Metrics => None,
     }
 }
 
@@ -114,6 +117,8 @@ fn Nav() -> Element {
             NavLink { view: View::Blocked }
             div { class: "nav-sec", "Plan" }
             NavLink { view: View::Features }
+            div { class: "nav-sec", "Team" }
+            NavLink { view: View::Metrics }
             palette::SavedNav {}
         }
     }

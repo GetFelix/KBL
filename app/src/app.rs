@@ -309,6 +309,15 @@ pub fn open_item(mut store: Store, id: Option<String>) {
     refresh_activity(store);
 }
 
+/// The Metrics page's report for the last `days`, folded from the log the source holds.
+/// Reading the snapshot and the clock ties the page to new records and to the time.
+pub fn metrics(store: Store, days: u32) -> Option<crate::logic::numbers::MetricsReport> {
+    let _ = store.snap.read();
+    let now = *store.now.read();
+    let fold = store.fold.peek().clone()?;
+    fold.borrow().metrics(now, days)
+}
+
 /// Reads the open item's activity again from the fold the source holds.
 fn refresh_activity(store: Store) {
     let fold = store.fold.peek().clone();
@@ -405,7 +414,7 @@ fn fixture_demo(mut store: Store, f: &crate::fixture::Fixture) {
         let token: TokenSource = Rc::new(|| Some("fixture".to_string()));
         store
             .tracker
-            .set(Some(Tracker::new("http://tracker.invalid", token, None)));
+            .set(Some(Tracker::new(crate::fixture::TRACKER, token, None)));
         store.auth.set(Auth::SignedIn {
             person,
             email: String::new(),
