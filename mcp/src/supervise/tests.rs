@@ -266,7 +266,7 @@ async fn a_worker_gets_its_own_token_in_a_private_file_and_none_of_the_superviso
     assert_eq!(filter["repo"], "o/r");
     assert_eq!(
         filter["kinds"],
-        json!(["triage", "augment", "fix", "fix_check", "update_branch"]),
+        json!(crate::procedures::kinds()),
         "a pool that names no kinds takes those it has procedures for"
     );
 
@@ -831,19 +831,19 @@ async fn a_pool_takes_only_kinds_it_has_a_procedure_for_and_says_what_it_leaves_
     let fake = Fake::default();
     let sup = setup(&dir, "", "0", "5", &fake);
     let err = sup
-        .start(1, json!({ "kinds": ["fix", "split"] }), None, None)
+        .start(1, json!({ "kinds": ["fix", "feature"] }), None, None)
         .await
         .unwrap_err();
     assert!(
-        err.to_string().contains("no work procedure for split"),
+        err.to_string().contains("no work procedure for feature"),
         "{err}"
     );
     assert!(fake.0.lock().unwrap().started.is_empty());
-    // A pool on fix alone leaves the triage out; a split has no procedure at all.
+    // A pool on fix alone leaves the triage out; a feature has no procedure at all.
     fake.0.lock().unwrap().ready = vec![
         json!({ "item": "f1", "work": "fix", "tier": 1 }),
         json!({ "item": "t1", "work": "triage", "tier": 1 }),
-        json!({ "item": "s1", "work": "split", "tier": 1 }),
+        json!({ "item": "s1", "work": "feature", "tier": 1 }),
     ];
     sup.start(1, json!({ "kinds": ["fix"] }), None, None)
         .await
@@ -852,7 +852,7 @@ async fn a_pool_takes_only_kinds_it_has_a_procedure_for_and_says_what_it_leaves_
     assert_eq!(
         status["queue"]["excluded"],
         json!([
-            { "kind": "split", "ready": 1, "why": "there is no work procedure for split work" },
+            { "kind": "feature", "ready": 1, "why": "there is no work procedure for feature work" },
             { "kind": "triage", "ready": 1, "why": "this pool's kinds leave it out" },
         ]),
         "{status}"
@@ -995,4 +995,23 @@ async fn a_tracker_without_pool_requests_changes_nothing() {
         assert!(s.acks.is_empty());
     }
     assert!(!sup.0.pool.lock().await.armed);
+}
+
+#[test]
+fn a_review_pool_names_its_reviewer_tiers_and_its_workers_carry_them() {
+    let err = Supervisor::<Fake>::held_to_kinds(json!({ "kinds": ["review"] })).unwrap_err();
+    assert!(err.to_string().contains("review_tiers"), "{err}");
+    let held =
+        Supervisor::<Fake>::held_to_kinds(json!({ "kinds": ["review"], "review_tiers": ["deep"] }))
+            .unwrap();
+    assert_eq!(
+        held["review_tiers"],
+        json!(["deep"]),
+        "the worker's filter keeps them"
+    );
+    // A pool on every kind takes reviews only when it names tiers, so it needs none.
+    let all = Supervisor::<Fake>::held_to_kinds(json!({})).unwrap();
+    assert!(all["kinds"].as_array().unwrap().contains(&json!("review")));
+    let five = json!({ "review_tiers": ["a", "b", "c", "d", "e"] });
+    assert!(Supervisor::<Fake>::held_to_kinds(five).is_err());
 }

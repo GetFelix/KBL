@@ -34,7 +34,7 @@ const SKILLS: [(&str, &str, &str); 2] = [
 
 /// The procedure for each kind of work: (file, name, kinds, built-in text).
 /// A pool takes only these kinds; work of any other kind has no procedure.
-const BY_KIND: [(&str, &str, &[&str], &str); 4] = [
+const BY_KIND: [(&str, &str, &[&str], &str); 13] = [
     (
         "triage.md",
         "kbl-triage",
@@ -58,6 +58,60 @@ const BY_KIND: [(&str, &str, &[&str], &str); 4] = [
         "kbl-fix-check",
         &["fix_check", "update_branch"],
         include_str!("../procedures/fix-check.md"),
+    ),
+    (
+        "review.md",
+        "kbl-review",
+        &["review"],
+        include_str!("../procedures/review.md"),
+    ),
+    (
+        "fix-main.md",
+        "kbl-fix-main",
+        &["fix_main"],
+        include_str!("../procedures/fix-main.md"),
+    ),
+    (
+        "spec-update.md",
+        "kbl-spec-update",
+        &["spec_update"],
+        include_str!("../procedures/spec-update.md"),
+    ),
+    (
+        "rework.md",
+        "kbl-rework",
+        &["rework"],
+        include_str!("../procedures/rework.md"),
+    ),
+    (
+        "analysis.md",
+        "kbl-analysis",
+        &["analysis"],
+        include_str!("../procedures/analysis.md"),
+    ),
+    (
+        "split.md",
+        "kbl-split",
+        &["split"],
+        include_str!("../procedures/split.md"),
+    ),
+    (
+        "question.md",
+        "kbl-question",
+        &["question"],
+        include_str!("../procedures/question.md"),
+    ),
+    (
+        "test.md",
+        "kbl-test",
+        &["test"],
+        include_str!("../procedures/test.md"),
+    ),
+    (
+        "resume.md",
+        "kbl-resume",
+        &["resume"],
+        include_str!("../procedures/resume.md"),
     ),
 ];
 

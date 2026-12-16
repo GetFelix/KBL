@@ -307,6 +307,9 @@ struct SuperviseStartArgs {
     repo: Option<String>,
     /// Ids of roots whose work is left out.
     exclude_roots: Option<Vec<String>>,
+    /// The reviewer tiers, such as `fast` or `deep`, whose reviews this pool takes. A pool
+    /// takes no review without them, and one whose `kinds` name `review` must give them.
+    review_tiers: Option<Vec<String>>,
     #[serde(flatten)]
     facets: Facets,
     /// A launch profile from the supervise config for every worker, instead of the fit table.
@@ -711,7 +714,10 @@ impl Server {
         &self,
         Parameters(a): Parameters<SuperviseStartArgs>,
     ) -> Result<String, String> {
-        let filter = filter_json(&a.kinds, &a.tiers, &a.repo, &a.exclude_roots, &a.facets);
+        let mut filter = filter_json(&a.kinds, &a.tiers, &a.repo, &a.exclude_roots, &a.facets);
+        if let (Some(t), Some(f)) = (&a.review_tiers, filter.as_object_mut()) {
+            f.insert("review_tiers".into(), serde_json::json!(t));
+        }
         let reply = self
             .supervise()?
             .start(a.count, filter, a.profile, a.model)
