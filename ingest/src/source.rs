@@ -7,7 +7,7 @@ use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 
-use kbl_core::work::{FailedCheck, PrChecks, PrSnapshot};
+use kbl_core::work::{CheckRun, FailedCheck, PrChecks, PrSnapshot};
 use serde::{Deserialize, Serialize};
 
 /// An issue in an upstream tracker: `GetFelix/felix#812` on GitHub.
@@ -174,8 +174,9 @@ pub(crate) struct PullRequest {
     pub(crate) status: Option<PrSnapshot>,
     /// The commit a counted merge made, and when, in milliseconds since the epoch.
     pub(crate) merge: Option<(String, u64)>,
-    /// More about the failing check than the record keeps. Empty unless
-    /// `status` is red.
+    /// More about the checks than the status record keeps: the failing
+    /// check's output, empty unless `status` is red, and each check's result
+    /// once all have one.
     pub(crate) failure: Failure,
 }
 
@@ -190,6 +191,10 @@ pub(crate) struct Failure {
     /// The commit upstream made to test the head merged into its base branch,
     /// recomputed when the base moves; empty when upstream does not say.
     pub(crate) merge: String,
+    /// The head commit and each counted check's result on it, once every
+    /// one has one: the evidence the tracker keeps. None while any is pending.
+    /// Its own head, since a source may report it without the rest.
+    pub(crate) evidence: Option<(String, Vec<CheckRun>)>,
 }
 
 /// The checks on a repo's default branch head, as upstream reports them now.

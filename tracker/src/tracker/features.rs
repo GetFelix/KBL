@@ -170,6 +170,10 @@ pub(crate) enum FeatureAct {
         q: u32,
         reason: String,
     },
+    /// Sets the feature's holdout acceptance scenarios; an empty list clears them.
+    Scenarios {
+        scenarios: Vec<kbl_core::work::Holdout>,
+    },
 }
 
 /// What a person does to the edge between two items.
@@ -218,6 +222,7 @@ impl FeatureAct {
             Self::AnalysisRequest => "analysis_request",
             Self::AnalysisAccept { .. } => "analysis_accept",
             Self::AnalysisReject { .. } => "analysis_reject",
+            Self::Scenarios { .. } => "scenarios",
         }
     }
 }
@@ -348,7 +353,9 @@ fn allowed(
         | FeatureAct::Commit { .. }
         | FeatureAct::Stale { .. }
         | FeatureAct::Accept { .. }
-        | FeatureAct::Reject { .. } => (
+        | FeatureAct::Reject { .. }
+        // What the work must pass to be accepted is the decider's to say.
+        | FeatureAct::Scenarios { .. } => (
             may_decide(role, person, f, target, decider),
             "decider_required",
         ),
@@ -620,6 +627,13 @@ fn records_for(
             (vec![rec], json!({}))
         }
         FeatureAct::AnalysisRequest => (vec![WorkRecord::AnalysisRequested { item }], json!({})),
+        FeatureAct::Scenarios { scenarios } => {
+            let names: Vec<String> = scenarios.iter().map(|s| s.name.clone()).collect();
+            (
+                vec![WorkRecord::ScenariosSet { item, scenarios }],
+                json!({ "scenarios": names }),
+            )
+        }
         FeatureAct::AnalysisAccept { q } => {
             // A proposed doc or code link goes through the link route's repo rule too.
             let doc_repo =

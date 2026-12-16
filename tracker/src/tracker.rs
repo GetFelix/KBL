@@ -40,6 +40,8 @@ mod admission;
 pub(crate) mod code;
 mod doc_metrics;
 mod eligibility;
+mod holdouts;
+pub(crate) use holdouts::NewResult;
 mod pools;
 pub(crate) use pools::Poll;
 pub(crate) mod features;
@@ -3879,6 +3881,9 @@ fn purpose(work: WorkKind) -> Option<&'static str> {
     }
 }
 
+/// What a verify item is for. Its scenarios are holdouts: the author never read them.
+const VERIFY_PURPOSE: &str = "Verify: run each holdout acceptance scenario against the head in verify.head of the root's pull request. Read them with work_scenarios and record passed, failed or unknown for each with work_scenario_result. Never copy a scenario's text anywhere the author can read: not into a note, a context entry, a comment or the pull request.";
+
 /// What a fix whose head was green before the default branch moved adds to its purpose.
 const SEMANTIC_CONFLICT: &str = " Semantic conflict: the head was green before the default branch moved, so look first at what the default branch changed since.";
 
@@ -3890,6 +3895,9 @@ fn purpose_of(item: &kbl_core::work_fold::Item) -> Option<String> {
             "Split the feature: read the spec file at the commit in context published, then post `split` children with work_post, one per piece of work, with dependencies where one needs another. You may not publish the spec or create a feature."
                 .to_owned(),
         );
+    }
+    if item.verify.is_some() {
+        return Some(VERIFY_PURPOSE.to_owned());
     }
     let p = purpose(item.work)?;
     let semantic = item.fix_check.as_ref().is_some_and(|f| f.semantic_conflict);
@@ -3936,6 +3944,9 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
             "pr_branch": pr_branch,
             "pr": owner.or(item).and_then(|i| i.pr.as_ref()),
             "review": item.and_then(|i| i.review.as_ref()),
+            // The head and scenarios version a verify item runs; the text is
+            // read with `work_scenarios`.
+            "verify": item.and_then(|i| i.verify.as_ref()),
             "finding": item.and_then(|i| i.finding),
             // The failed check to make pass; its log excerpt is context `check_log`.
             "fix_check": item.and_then(|i| i.fix_check.as_ref()),

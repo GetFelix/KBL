@@ -1267,6 +1267,7 @@ async fn the_claim_path_holds_its_invariants_under_seeded_faults() {
                 needs: NEEDS.map(str::to_owned).to_vec(),
                 ..Default::default()
             }),
+            ci: None,
         };
         t.cur.person_record(key("gab"), vocabulary).await.unwrap();
         let mut m = Model {

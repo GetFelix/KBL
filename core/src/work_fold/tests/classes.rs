@@ -30,6 +30,7 @@ fn vocab(types: &[&str], areas: &[&str]) -> WorkRecord {
             sizes: vec![],
             needs: vec![],
         }),
+        ci: None,
     }
 }
 
@@ -269,6 +270,7 @@ fn a_vocabulary_keeps_the_scopes_text_and_a_text_keeps_the_vocabulary() {
         text: Some(t.into()),
         checks: None,
         vocabulary: None,
+        ci: None,
     };
     l.person(text("use the lock"));
     l.tracker(import("r1", &[], None));

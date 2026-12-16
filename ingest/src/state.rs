@@ -75,6 +75,10 @@ pub(crate) struct Tracked {
     /// commit moved is a `semantic_conflict`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) green_on: Option<(String, String, String)>,
+    /// The last check evidence written: request, head commit and a digest of
+    /// the results, so the same results on a re-poll are not offered again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) evidence_reported: Option<(String, String, String)>,
 }
 
 /// How often a decision comment failed and how many polls to leave it alone

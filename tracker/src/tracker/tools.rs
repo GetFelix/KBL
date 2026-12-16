@@ -14,9 +14,10 @@ use kbl_core::names::{AgentName, ItemId, Key};
 use kbl_core::redact::redact;
 use kbl_core::work::{
     Actor, DoneWhen, Evidence, FORMAT_V5, FORMAT_V6, FORMAT_V14, FORMAT_V18, FindingVerdict,
-    MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_REVERT_TEST,
-    MAX_SCENARIO, MAX_VERDICT_WHY, MergeVerdict, NewPrerequisite, Phase, RefusalReason,
-    RevertCheck, Severity, Target, Then, ThreadKind, Unclear, Usage, WorkKind, WorkRecord,
+    MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_HEAD,
+    MAX_REVERT_TEST, MAX_SCENARIO, MAX_VERDICT_WHY, MergeVerdict, NewPrerequisite, Phase,
+    RefusalReason, RevertCheck, Severity, Target, Then, ThreadKind, Unclear, Usage, WorkKind,
+    WorkRecord,
 };
 use kbl_core::work_fold::State;
 use serde_json::{Value, json};
@@ -478,6 +479,11 @@ impl<B: Broker> Tracker<B> {
                     "you hold neither {item} nor its parent"
                 )));
             }
+            // What a verifier notes on its item stays its own: the root's
+            // holder is the author the holdout scenarios are kept from.
+            if it.verify.is_some() && !holds(it, agent) {
+                return Err(Error::NotHeld(format!("you do not hold {item}")));
+            }
             let attempt = it.hold.as_ref().map(|h| h.attempt);
             let offsets = match attempt {
                 Some(a) => core.state.human_inputs_on_path(item, a),
@@ -762,21 +768,27 @@ impl<B: Broker> Tracker<B> {
         Ok(reply)
     }
 
-    /// Records how the final review ends. A person merges.
+    /// Records how the final review ends, on the head commit it read: the
+    /// one given, or the one CI last settled on. A person merges.
     pub(crate) async fn review_verdict(
         &self,
         agent: &AgentName,
         item: &ItemId,
         verdict: MergeVerdict,
         why: String,
+        head: Option<String>,
     ) -> Result<Value, Error> {
         bounded("why", &why, MAX_VERDICT_WHY)?;
+        if let Some(h) = &head {
+            bounded("head", h, MAX_HEAD)?;
+        }
         self.held_write(agent, item, "review_verdict", |attempt| {
             WorkRecord::ReviewVerdict {
                 item: item.clone(),
                 attempt,
                 verdict,
                 why,
+                head,
             }
         })
         .await
@@ -1031,7 +1043,7 @@ impl<B: Broker> Tracker<B> {
     }
 
     /// Writes a record that names the attempt the agent is on, found from the log.
-    async fn held_write(
+    pub(super) async fn held_write(
         &self,
         agent: &AgentName,
         item: &ItemId,
@@ -1311,7 +1323,7 @@ fn triage_lists(depends_on: &[ItemId], related: &[ItemId], split: &[String]) -> 
 }
 
 /// A required text no longer than `max` bytes.
-fn bounded(name: &str, value: &str, max: usize) -> Result<(), Error> {
+pub(super) fn bounded(name: &str, value: &str, max: usize) -> Result<(), Error> {
     if value.is_empty() {
         return Err(Error::Invalid(format!("{name} is needed")));
     }
@@ -1710,7 +1722,46 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
             bounded("title", title, MAX_FINDING_TITLE)?;
             bounded("scenario", scenario, MAX_SCENARIO)
         }
-        WorkRecord::ReviewVerdict { why, .. } => bounded("why", why, MAX_VERDICT_WHY),
+        WorkRecord::ReviewVerdict { why, head, .. } => {
+            if let Some(h) = head {
+                bounded("head", h, MAX_HEAD)?;
+            }
+            bounded("why", why, MAX_VERDICT_WHY)
+        }
+        // Bounded before the fold, which also bounds them, so a long list or
+        // text is never walked.
+        WorkRecord::ScenariosSet { scenarios, .. } => {
+            use kbl_core::work::{MAX_HOLDOUT_NAME, MAX_HOLDOUT_TEXT, MAX_HOLDOUTS};
+            if scenarios.len() > MAX_HOLDOUTS {
+                return Err(Error::Invalid(format!(
+                    "at most {MAX_HOLDOUTS} scenarios, not {}",
+                    scenarios.len()
+                )));
+            }
+            for s in scenarios {
+                bounded("name", &s.name, MAX_HOLDOUT_NAME)?;
+                bounded("text", &s.text, MAX_HOLDOUT_TEXT)?;
+            }
+            Ok(())
+        }
+        WorkRecord::ScenarioResult {
+            head,
+            scenario,
+            note,
+            url,
+            ..
+        } => {
+            use kbl_core::work::{MAX_CHECK_URL, MAX_HOLDOUT_NAME, MAX_HOLDOUT_NOTE};
+            bounded("head", head, MAX_HEAD)?;
+            bounded("scenario", scenario, MAX_HOLDOUT_NAME)?;
+            if !note.is_empty() {
+                bounded("note", note, MAX_HOLDOUT_NOTE)?;
+            }
+            if url.is_empty() {
+                return Ok(());
+            }
+            bounded("url", url, MAX_CHECK_URL)
+        }
         _ => Ok(()),
     }
 }
