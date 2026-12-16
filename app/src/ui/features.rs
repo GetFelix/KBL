@@ -7,14 +7,16 @@
 use dioxus::prelude::*;
 
 use super::Top;
+use super::feature_dialogs::{self, FeatureDialogs, Said};
 use super::panel::ItemLink;
-use crate::app::{self, Auth, Conn, Store, ViewerRead};
+use crate::app::{self, Auth, Conn, FeatureDialog, Store, ViewerRead};
 use crate::logic::features::{
-    Control, ControlContext, FeaturePage, LIMIT_RULING, LIMIT_THREAD, LIMIT_TITLE, Ref,
-    WriteBackState, bytes_left_text, commit_meta, conditions, controls, entry_meta, field_problem,
-    light_glyph, light_reason, light_word, page_meta, proposal_rows, propose_request,
-    resolve_request, retry_request, row_meta, ruling_meta, ruling_problem, ruling_rows, safe_url,
-    short_commit, sort_rows, spec_href, stale_text, thread_request, thread_rows, work_summary,
+    Control, ControlContext, FeaturePage, LIMIT_RULING, LIMIT_THREAD, LIMIT_TITLE, PanelMode,
+    ReasonKind, Ref, SIGNED_OUT, WriteBackState, bytes_left_text, commit_meta, conditions,
+    controls, entry_meta, field_problem, light_glyph, light_reason, light_word, page_meta,
+    proposal_rows, propose_request, publish_control, reserved_proposal, resolve_request,
+    retry_request, row_meta, ruling_meta, ruling_problem, ruling_rows, safe_url, short_commit,
+    sort_rows, spec_href, stale_text, thread_request, thread_rows, work_summary,
 };
 use crate::logic::plain::plain;
 use crate::logic::plural;
@@ -134,6 +136,7 @@ fn context(store: Store, key: Option<&str>) -> ControlContext {
 #[component]
 fn FeatureView(id: String) -> Element {
     let mut store: Store = use_context();
+    let Said(said) = use_context_provider(|| Said(Signal::new(String::new())));
     let loading = matches!(*store.conn.read(), Conn::Loading { .. } | Conn::Setup);
     let person = match &*store.auth.read() {
         Auth::SignedIn { person, .. } if store.tracker.read().is_some() => Some(person.clone()),
@@ -199,6 +202,7 @@ fn FeatureView(id: String) -> Element {
                     span { class: "note", "{light_reason(&page.light)}" }
                 }
                 p { class: "note", "{page_meta(&page)}" }
+                p { class: "write-status", role: "status", "{said}" }
                 if let Some(why) = problem {
                     p { class: "field-error", role: "alert", "Could not read what you may do: {why}" }
                 }
@@ -223,9 +227,11 @@ fn FeatureView(id: String) -> Element {
                 }
                 div { class: "feature-side",
                     Work { page: page.clone() }
-                    Spec { page: page.clone() }
+                    Spec { page: page.clone(), ctx: ctx.clone() }
+                    Lifecycle { page: page.clone(), ctx: ctx.clone() }
                 }
             }
+            FeatureDialogs { page: page.clone() }
         }
     }
 }
@@ -289,12 +295,20 @@ fn Conditions(page: FeaturePage) -> Element {
 
 /// A button the tracker may refuse: disabled with its reason beside it when it is.
 #[component]
-fn Act(label: String, control: Control, busy: bool, onclick: EventHandler<()>) -> Element {
+fn Act(
+    label: String,
+    control: Control,
+    busy: bool,
+    onclick: EventHandler<()>,
+    id: Option<String>,
+    primary: Option<bool>,
+) -> Element {
     let off = !control.enabled || busy;
     rsx! {
         button {
             r#type: "button",
-            class: "btn small",
+            id,
+            class: if primary == Some(true) { "btn small primary" } else { "btn small" },
             "aria-disabled": off.then_some("true"),
             title: (!control.reason.is_empty()).then(|| control.reason.clone()),
             onclick: move |_| {
@@ -304,6 +318,18 @@ fn Act(label: String, control: Control, busy: bool, onclick: EventHandler<()>) -
             },
             "{label}"
         }
+    }
+}
+
+/// The reason a group of buttons is off, once under them. Signed out, the page says "Sign in to
+/// act" once at the top, so the line stays empty.
+#[component]
+fn Why(control: Control) -> Element {
+    if control.enabled || control.reason == SIGNED_OUT {
+        return rsx! {};
+    }
+    rsx! {
+        p { class: "hint control-reason", "{control.reason}" }
     }
 }
 
@@ -369,6 +395,8 @@ fn Decisions(page: FeaturePage, ctx: ControlContext) -> Element {
     let store: Store = use_context();
     let sending = Sending::new();
     let rows = ruling_rows(&page, &ctx);
+    let c = controls(&page, &ctx);
+    let finish = reserved_proposal(&page).map(|p| p.p);
     let current: Vec<_> = rows.iter().filter(|r| r.current).collect();
     let replaced: Vec<_> = rows.iter().filter(|r| !r.current).collect();
     let feature = page.id.clone();
@@ -409,6 +437,24 @@ fn Decisions(page: FeaturePage, ctx: ControlContext) -> Element {
                 }
                 p { class: "ruling-text", dir: "auto", "{plain(&r.ruling.text)}" }
                 p { class: "ruling-meta", "{ruling_meta(r.ruling)}" }
+                if let Some(sc) = r.supersede.clone() {
+                    p { class: "entry-acts",
+                        Act {
+                            id: format!("supersede-{n}"),
+                            label: "Supersede".to_string(),
+                            control: sc,
+                            busy: false,
+                            onclick: {
+                                let page = page.clone();
+                                move |_| feature_dialogs::open(store, &page, FeatureDialog::Panel {
+                                    mode: PanelMode::Supersede,
+                                    ruling: Some(n),
+                                    proposal: None,
+                                })
+                            },
+                        }
+                    }
+                }
                 if let Some((text, url, state)) = wb {
                     p { class: "writeback", "data-state": state,
                         span { "{text} " }
@@ -437,7 +483,28 @@ fn Decisions(page: FeaturePage, ctx: ControlContext) -> Element {
     };
     rsx! {
         section { class: "surface", aria_labelledby: "feature-decisions-title",
-            h3 { class: "title", id: "feature-decisions-title", "Decisions " span { class: "count", "{current.len()}" } }
+            div { class: "section-head",
+                h3 { class: "title", id: "feature-decisions-title", "Decisions " span { class: "count", "{current.len()}" } }
+                Act {
+                    id: "feature-commit".to_string(),
+                    primary: true,
+                    label: match finish {
+                        Some(p) => format!("Finish the decision for P{p}"),
+                        None => "Commit decision".to_string(),
+                    },
+                    control: c.commit.clone(),
+                    busy: false,
+                    onclick: {
+                        let page = page.clone();
+                        move |_| feature_dialogs::open(store, &page, FeatureDialog::Panel {
+                            mode: if finish.is_some() { PanelMode::Finish } else { PanelMode::Commit },
+                            ruling: None,
+                            proposal: finish,
+                        })
+                    },
+                }
+            }
+            Why { control: c.commit.clone() }
             if current.is_empty() {
                 p { class: "empty", "No decision committed yet." }
             } else {
@@ -464,6 +531,7 @@ fn Decisions(page: FeaturePage, ctx: ControlContext) -> Element {
 
 #[component]
 fn Proposals(page: FeaturePage, ctx: ControlContext) -> Element {
+    let store: Store = use_context();
     let rows = proposal_rows(&page, &ctx);
     let open: Vec<_> = rows.iter().filter(|r| r.open).collect();
     let decided: Vec<_> = rows.iter().filter(|r| !r.open).collect();
@@ -504,12 +572,46 @@ fn Proposals(page: FeaturePage, ctx: ControlContext) -> Element {
                 if !r.flag.is_empty() {
                     p { class: "source-flag", "{r.flag}" }
                 }
+                if r.open {
+                    p { class: "entry-acts",
+                        Act {
+                            id: format!("accept-{}", p.p),
+                            label: "Accept".to_string(),
+                            control: r.accept.clone(),
+                            busy: false,
+                            onclick: {
+                                let (page, n) = (page.clone(), p.p);
+                                move |_| feature_dialogs::open(store, &page, FeatureDialog::Panel {
+                                    mode: PanelMode::Accept,
+                                    ruling: None,
+                                    proposal: Some(n),
+                                })
+                            },
+                        }
+                        Act {
+                            id: format!("reject-{}", p.p),
+                            label: "Reject".to_string(),
+                            control: r.reject.clone(),
+                            busy: false,
+                            onclick: {
+                                let (page, n) = (page.clone(), p.p);
+                                move |_| feature_dialogs::open(store, &page, FeatureDialog::Reason {
+                                    kind: ReasonKind::Reject,
+                                    proposal: Some(n),
+                                })
+                            },
+                        }
+                    }
+                }
             }
         }
     };
     rsx! {
         section { class: "surface", aria_labelledby: "feature-proposals-title",
             h3 { class: "title", id: "feature-proposals-title", "Proposals " span { class: "count", "{open.len()}" } }
+            if !open.is_empty() {
+                Why { control: c.accept.clone() }
+            }
             if open.is_empty() {
                 p { class: "empty", "No open proposals." }
             } else {
@@ -536,7 +638,7 @@ fn Proposals(page: FeaturePage, ctx: ControlContext) -> Element {
 
 /// The byte counter under a field.
 #[component]
-fn Counter(id: String, text: String, max: usize) -> Element {
+pub(super) fn Counter(id: String, text: String, max: usize) -> Element {
     let (words, over) = bytes_left_text(&text, max);
     rsx! {
         span { class: "hint", id: "{id}", "data-tone": over.then_some("bad"), "{words}" }
@@ -838,8 +940,9 @@ fn Work(page: FeaturePage) -> Element {
 }
 
 #[component]
-fn Spec(page: FeaturePage) -> Element {
+fn Spec(page: FeaturePage, ctx: ControlContext) -> Element {
     let store: Store = use_context();
+    let publish = publish_control(&controls(&page, &ctx).publish, &page);
     let now = *store.now.read();
     let newest = page.published.last();
     let link = page.spec.as_ref().and_then(|s| {
@@ -852,7 +955,20 @@ fn Spec(page: FeaturePage) -> Element {
     });
     rsx! {
         section { class: "surface", aria_labelledby: "feature-spec-title",
-            h3 { class: "title", id: "feature-spec-title", "Spec" }
+            div { class: "section-head",
+                h3 { class: "title", id: "feature-spec-title", "Spec" }
+                Act {
+                    id: "feature-publish".to_string(),
+                    label: "Publish commit\u{2026}".to_string(),
+                    control: publish.clone(),
+                    busy: false,
+                    onclick: {
+                        let page = page.clone();
+                        move |_| feature_dialogs::open(store, &page, FeatureDialog::Publish)
+                    },
+                }
+            }
+            Why { control: publish.clone() }
             match &page.spec {
                 Some(s) => rsx! {
                     p { class: "spec-line",
@@ -880,6 +996,39 @@ fn Spec(page: FeaturePage) -> Element {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Closing the feature, or reopening a closed one.
+#[component]
+fn Lifecycle(page: FeaturePage, ctx: ControlContext) -> Element {
+    let store: Store = use_context();
+    let c = controls(&page, &ctx);
+    let (label, control, kind) = match page.closed {
+        Some(_) => ("Reopen feature", c.reopen, ReasonKind::Reopen),
+        None => ("Close feature", c.close, ReasonKind::Close),
+    };
+    rsx! {
+        section { class: "surface feature-foot", aria_label: "Close or reopen",
+            p { class: "note",
+                if page.closed.is_some() {
+                    "This feature is closed. Reopening it takes new decisions, proposals and thread entries again."
+                } else {
+                    "Closing stops new decisions, proposals and thread entries until it is reopened."
+                }
+            }
+            Act {
+                id: "feature-close".to_string(),
+                label: label.to_string(),
+                control: control.clone(),
+                busy: false,
+                onclick: {
+                    let page = page.clone();
+                    move |_| feature_dialogs::open(store, &page, FeatureDialog::Reason { kind, proposal: None })
+                },
+            }
+            Why { control }
         }
     }
 }

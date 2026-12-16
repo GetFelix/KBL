@@ -789,3 +789,33 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 }
 .feature-form .sub-title { margin: 0 0 4px; font-size: var(--text-md); }
 .feature-item-head { flex-wrap: wrap; } .feature-item-head .item-link { flex: none; }
+
+/* Feature dialogs (9b): the commit panel, publishing a spec commit, and the reason box. */
+.dialog.feature-dialog { top: 6vh; max-height: 88vh; overflow-y: auto; }
+.dialog.feature-dialog.wide { width: min(640px, calc(100vw - 2 * var(--space-4))); }
+.feature-dialog-form .field input { font-family: var(--font-sans); }
+.feature-dialog-form .field input.mono, #publish-commit { font-family: var(--font-mono); }
+.feature-dialog-form .field input[readonly] { color: var(--muted); }
+.feature-dialog-form .sub-title { margin: 0 0 4px; font-size: var(--text-sm); font-weight: var(--weight-bold); }
+.built { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); }
+.built legend { padding: 0 4px; color: var(--muted); font-size: var(--text-sm); }
+.built .radio, .field-check { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: var(--text-sm); }
+.field-check { margin: 12px 0; }
+.field-check .note { flex-basis: 100%; margin: 0 0 0 24px; }
+.built-list { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; font-size: var(--text-sm); }
+.built-list li { display: flex; gap: 8px; align-items: baseline; }
+.built .note { margin: 6px 0 0; }
+.preview { margin: 12px 0 4px; }
+.frozen { margin: 6px 0 0; padding: 10px 12px; border-radius: var(--radius-md); background: var(--inset); color: var(--text); font-family: var(--font-mono); font-size: var(--text-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+.moved { margin-bottom: 8px; padding: 8px 12px; border-radius: var(--radius-md); background: var(--warn-soft); color: var(--warn); font-size: var(--text-sm); }
+.moved p { margin: 0 0 4px; }
+.moved ul { margin: 0; padding-left: 18px; color: var(--text); }
+.publish-preview { margin: 12px 0; padding: 10px 12px; border-radius: var(--radius-md); background: var(--inset); }
+.publish-preview p { margin: 4px 0 0; }
+.preview-line { font-size: var(--text-sm); }
+.preview-line[data-tone=bad] { color: var(--danger); }
+.section-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.section-head .title { margin-bottom: 0; }
+.control-reason { margin: 6px 0 0; white-space: normal; }
+.feature-foot { display: grid; gap: 8px; justify-items: start; }
+.feature-foot .note { margin: 0; }
