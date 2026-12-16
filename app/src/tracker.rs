@@ -394,6 +394,34 @@ impl Tracker {
     }
 }
 
+impl Tracker {
+    /// Each supervisor's project, whether it is online, its pool and its latest request
+    /// (`/v1/work/pools`), or why the tracker would not say.
+    pub async fn pools(&self) -> Result<Vec<crate::logic::pools::PoolRow>, Outcome> {
+        // The built-in fixture's tracker answers with a sample, so the page can be seen whole.
+        #[cfg(feature = "fixture")]
+        if self.base == crate::fixture::TRACKER {
+            return Ok(crate::fixture::pools());
+        }
+        let r = self
+            .send("GET", &route("/v1/work/pools", self.team.as_deref()), None)
+            .await;
+        if r.network == TIMED_OUT {
+            return Err(Outcome::Failed {
+                reason: "No answer from the tracker.".into(),
+            });
+        }
+        match outcome(r.status, &r.body, &r.network) {
+            Outcome::Ok { .. } => {
+                crate::logic::pools::parse_pools(&r.body).ok_or(Outcome::Failed {
+                    reason: "The tracker answered pools in a shape this page does not read.".into(),
+                })
+            }
+            o => Err(o),
+        }
+    }
+}
+
 /// Marks a call as the page's own, which the tracker asks of refresh and sign-out (CSRF).
 const AUTH_MARK: bool = true;
 

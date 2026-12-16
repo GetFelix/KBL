@@ -55,6 +55,19 @@ pub fn trust(days: u32) -> crate::logic::numbers::Trust {
     }
 }
 
+/// A sample answer to the Workers page's pool read: the fixture's supervisor running its pool,
+/// and a second one that stopped checking in.
+#[cfg_attr(not(feature = "fixture"), allow(dead_code))]
+pub fn pools() -> Vec<crate::logic::pools::PoolRow> {
+    let body = serde_json::json!({ "supervisors": [
+        { "supervisor": "sup", "project": { "source": "github", "repo": "GetFelix/KBL" },
+          "online": true, "seen_ms": 1_765_899_980_000.0, "live": 6, "target": 6, "busy": 4 },
+        { "supervisor": "sup-night", "project": { "source": "github", "repo": "GetFelix/KBL" },
+          "online": false, "seen_ms": 1_765_892_800_000.0, "live": 0, "target": 2, "busy": 0 }
+    ]});
+    crate::logic::pools::parse_pools(&body).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

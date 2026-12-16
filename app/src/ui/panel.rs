@@ -249,7 +249,7 @@ fn Fields(item: ItemRow) -> Element {
 
 /// An item's id as a link that opens it in the panel.
 #[component]
-fn ItemLink(id: String, label: Option<String>) -> Element {
+pub(super) fn ItemLink(id: String, label: Option<String>) -> Element {
     let store: Store = use_context();
     let to = href(store, &id);
     let text = label.unwrap_or_else(|| id.clone());

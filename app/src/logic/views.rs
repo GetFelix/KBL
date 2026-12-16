@@ -25,10 +25,11 @@ pub enum View {
     Metrics,
     Spend,
     Prices,
+    Workers,
 }
 
 impl View {
-    pub const NAV: [View; 8] = [
+    pub const NAV: [View; 9] = [
         View::Home,
         View::All,
         View::Inbox,
@@ -37,6 +38,7 @@ impl View {
         View::Metrics,
         View::Spend,
         View::Prices,
+        View::Workers,
     ];
 
     pub fn key(self) -> &'static str {
@@ -49,6 +51,7 @@ impl View {
             View::Metrics => "metrics",
             View::Spend => "spend",
             View::Prices => "prices",
+            View::Workers => "workers",
         }
     }
 
@@ -62,6 +65,7 @@ impl View {
             View::Metrics => "Metrics",
             View::Spend => "Spend",
             View::Prices => "Prices",
+            View::Workers => "Workers",
         }
     }
 }
@@ -153,6 +157,7 @@ pub fn decode_view(search: &str) -> View {
         Some("metrics") => View::Metrics,
         Some("spend") => View::Spend,
         Some("prices") => View::Prices,
+        Some("workers") => View::Workers,
         Some(_) => View::All,
         // A link to an item from before Home was the bare address opens it over All work.
         None if LIST_PARAMS.iter().any(|k| get(&q, k).is_some()) || get(&q, "item").is_some() => {
@@ -168,7 +173,12 @@ pub fn decode_view(search: &str) -> View {
 pub fn encode_view(search: &str, view: View) -> String {
     let mut q = parse_query(search);
     match view {
-        View::Home | View::Features | View::Metrics | View::Spend | View::Prices => {
+        View::Home
+        | View::Features
+        | View::Metrics
+        | View::Spend
+        | View::Prices
+        | View::Workers => {
             q.retain(|(k, _)| !LIST_PARAMS.contains(&k.as_str()));
             if view != View::Home {
                 q.push(("view".into(), view.key().into()));
@@ -546,6 +556,10 @@ mod tests {
         assert_eq!(
             decode_view(&encode_view("?room=kbl&q=x", View::Prices)),
             View::Prices
+        );
+        assert_eq!(
+            decode_view(&encode_view("?room=kbl", View::Workers)),
+            View::Workers
         );
         assert_eq!(encode_item(&home, View::Home, None), "room=kbl");
         assert_eq!(

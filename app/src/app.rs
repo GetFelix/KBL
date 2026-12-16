@@ -368,6 +368,63 @@ pub async fn set_price(
     }
 }
 
+/// The tracker refused a write because the token no longer works: drop it, so the page asks the
+/// person to sign in again. Only when the tracker that answered is still the one in use.
+fn signed_out_by(mut store: Store, t: &Tracker, o: &Outcome) {
+    if let Outcome::Refused {
+        signed_out: true,
+        reason,
+        ..
+    } = o
+        && store.tracker.peek().as_ref() == Some(t)
+    {
+        session::forget_person();
+        store.tracker.set(None);
+        store.auth.set(Auth::Refused(reason.clone()));
+    }
+}
+
+/// Stops each named worker in turn. A worker the tracker says is already stopped (`bad_worker`)
+/// is where the person wanted it, so it is not a failure. Resolves to why the first other
+/// refusal happened, or None once all stopped.
+pub async fn stop_workers(store: Store, names: Vec<String>) -> Option<String> {
+    for name in names {
+        let Some(t) = store.tracker.peek().clone() else {
+            return Some(format!("{name}: Not signed in to the tracker."));
+        };
+        let o = t.write(&crate::logic::workers::stop_request(&name)).await;
+        signed_out_by(store, &t, &o);
+        match o {
+            Outcome::Ok { .. } => {}
+            Outcome::Refused { ref why, .. } if why == "bad_worker" => {}
+            o => return Some(format!("{name}: {}", o.reason())),
+        }
+    }
+    None
+}
+
+/// Records a request for `count` workers from `supervisor`. Resolves to None once recorded, or
+/// to the tracker's code and why not.
+pub async fn request_pool(
+    store: Store,
+    supervisor: String,
+    count: u32,
+) -> Option<(String, String)> {
+    let Some(t) = store.tracker.peek().clone() else {
+        return Some(("signed_out".into(), "Not signed in to the tracker.".into()));
+    };
+    let id = crate::logic::pools::new_request_id(net::now_ms(), net::random());
+    // The page shows no project yet, so a request names none and the supervisor uses its own.
+    let req = crate::logic::pools::pool_request(&id, &supervisor, count, None);
+    let o = t.write(&req).await;
+    signed_out_by(store, &t, &o);
+    match o {
+        Outcome::Ok { .. } => None,
+        Outcome::Refused { why, reason, .. } => Some((why, reason)),
+        o => Some(("failed".into(), o.reason())),
+    }
+}
+
 /// Reads the open item's activity again from the fold the source holds.
 fn refresh_activity(store: Store) {
     let fold = store.fold.peek().clone();

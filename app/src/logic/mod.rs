@@ -17,6 +17,7 @@ pub mod numbers;
 pub mod overlap;
 pub mod palette;
 pub mod plain;
+pub mod pools;
 pub mod seen;
 pub mod signin;
 pub mod spend;

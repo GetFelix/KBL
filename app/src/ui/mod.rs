@@ -14,6 +14,7 @@ mod prices;
 mod signin;
 mod spend;
 mod work;
+mod workers;
 
 use dioxus::prelude::*;
 
@@ -70,6 +71,7 @@ pub fn App() -> Element {
                     View::Metrics => rsx! { metrics::Metrics {} },
                     View::Spend => rsx! { spend::SpendPage {} },
                     View::Prices => rsx! { prices::Prices {} },
+                    View::Workers => rsx! { workers::Workers {} },
                     v => rsx! { Later { view: v } },
                 }
             }
@@ -105,7 +107,7 @@ fn nav_count(store: Store, v: View) -> Option<(usize, usize)> {
             0,
         )),
         View::Features => Some((s.feature_count as usize, 0)),
-        View::Metrics | View::Spend | View::Prices => None,
+        View::Metrics | View::Spend | View::Prices | View::Workers => None,
     }
 }
 
@@ -125,6 +127,7 @@ fn Nav() -> Element {
             NavLink { view: View::Metrics }
             NavLink { view: View::Spend }
             NavLink { view: View::Prices }
+            NavLink { view: View::Workers }
             palette::SavedNav {}
         }
     }
