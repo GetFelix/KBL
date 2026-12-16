@@ -1,0 +1,818 @@
+//! The side panel for the open item: what the fold recorded on it, nothing inferred. Its
+//! sentences come from `logic::activity`, `logic::story` and `logic::handoff`; this module
+//! only lays them out. Opening an item keeps it in the address, so a link opens it too.
+
+use dioxus::prelude::*;
+
+use crate::app::{self, Conn, Store};
+use crate::logic::activity::{
+    ActivityEvent, abs_time, history, linked, money, now_line, since, timeline,
+};
+use crate::logic::card::{needs_line, stage_line, upstream_ref, upstream_url};
+use crate::logic::handoff::{
+    DIFF_NOTE, Handoff, checks_text, diff_text, failed_text, mark_text, pr_url,
+};
+use crate::logic::overlap::CardOverlaps;
+use crate::logic::stages::stage_label;
+use crate::logic::story::{
+    Story, attempt_flags, cited_steps, cited_text, decision_count, flags_for, fork_text,
+    known_offsets, phase_label, rating_text,
+};
+use crate::logic::views::{Facet, encode_item, value_of};
+use crate::model::{BlockedRow, ItemRow};
+use crate::net;
+
+use super::work::capitalize;
+
+/// The timeline shows this many entries until a person asks for all.
+const SHOWN: usize = 30;
+
+/// The panel, when an item is open. Keyed by the item, so what a person opened or asked to
+/// see in one item's panel does not carry over to the next.
+#[component]
+pub fn Panel() -> Element {
+    let store: Store = use_context();
+    let open = store.open.read().clone();
+    match open {
+        Some(id) => rsx! {
+            PanelFor { key: "{id}", id: id.clone() }
+        },
+        None => rsx! {},
+    }
+}
+
+/// Closes the panel and gives the focus back to the row it was opened from.
+pub fn close(mut store: Store) {
+    app::open_item(store, None);
+    store.focus_rows.set(true);
+}
+
+/// Opens `id` from a link in the panel. A link keeps its address, so a modified click on the
+/// web opens it in a new tab instead.
+fn follow(store: Store, e: &MouseEvent, id: &str) {
+    #[cfg(feature = "web")]
+    {
+        let m = e.modifiers();
+        if m.meta() || m.ctrl() || m.shift() {
+            return;
+        }
+    }
+    e.prevent_default();
+    app::open_item(store, Some(id.to_string()));
+}
+
+fn href(store: Store, id: &str) -> String {
+    format!(
+        "?{}",
+        encode_item(&net::current_search(), *store.view.peek(), Some(id))
+    )
+}
+
+/// Moves to the element `id` in the panel, opening any fold that holds it.
+fn jump(id: &str) {
+    let id = serde_json::to_string(id).unwrap_or_default();
+    document::eval(&format!(
+        "const t = document.getElementById({id}); if (t) {{ for (let p = t; p; p = p.parentElement) if (p.tagName === 'DETAILS') p.open = true; t.scrollIntoView({{ block: 'nearest' }}); t.focus({{ preventScroll: true }}); }}"
+    ));
+}
+
+/// The element id a story record gets, so a reference can move to it.
+fn at_id(offset: f64) -> String {
+    format!("story-at-{offset}")
+}
+
+#[component]
+fn PanelFor(id: String) -> Element {
+    let store: Store = use_context();
+    // Opening an item moves the focus into the panel, without landing on Close.
+    use_effect(move || {
+        document::eval(
+            "setTimeout(() => document.getElementById('panel')?.focus({ preventScroll: true }), 0)",
+        );
+    });
+    let snap = store.snap.read();
+    let now = *store.now.read();
+    let item = snap
+        .as_ref()
+        .and_then(|s| s.items.iter().find(|i| i.id == id))
+        .cloned();
+    let activity = store.activity.read();
+    let events: Vec<ActivityEvent> = activity.get(&id).cloned().unwrap_or_default();
+    let why = match (&item, &*store.conn.read()) {
+        (Some(_), _) => None,
+        (None, Conn::Live | Conn::Fixture) => Some(format!("The log has no item {id}.")),
+        (None, Conn::Stopped(_)) => {
+            Some("The page stopped before it finished reading the log.".to_string())
+        }
+        (None, Conn::Retrying { .. }) => Some(
+            "The gateway cannot be reached, so the log has not been read. Trying again."
+                .to_string(),
+        ),
+        (None, _) => Some("Still reading the log.".to_string()),
+    };
+    let blocked: Vec<BlockedRow> = snap.as_ref().map(|s| s.blocked.clone()).unwrap_or_default();
+    rsx! {
+        div { class: "panel-scrim", onclick: move |_| close(store) }
+        aside {
+            class: "panel",
+            id: "panel",
+            tabindex: "-1",
+            aria_labelledby: "panel-title",
+            header { class: "panel-head",
+                Ids { item: item.clone(), id: id.clone() }
+                button {
+                    r#type: "button",
+                    class: "btn ghost small",
+                    aria_label: "Close the item",
+                    title: "Close (Esc)",
+                    onclick: move |_| close(store),
+                    "Close"
+                }
+            }
+            match (item, why) {
+                (Some(item), _) => {
+                    let now_line = now_line(&item, &blocked, &events, now);
+                    let s = snap.as_ref().expect("an item comes from a snapshot");
+                    let overlaps = s.overlaps.get(&item.id).cloned();
+                    let handoff = s.handoffs.get(&item.id).cloned();
+                    let story = s.stories.get(&item.id).cloned();
+                    rsx! {
+                        h2 { class: "panel-title", id: "panel-title", "{item.title}" }
+                        section { class: "now", "data-tone": now_line.tone.key(), aria_labelledby: "now-title",
+                            h3 { class: "panel-sec", id: "now-title", "Now" }
+                            p { class: "now-text", "{now_line.text}" }
+                        }
+                        Fields { item: item.clone() }
+                        if let Some(card) = overlaps.filter(|c| !c.notes.is_empty()) {
+                            Overlaps { card }
+                        }
+                        if let Some(ho) = handoff {
+                            HandoffBlock { item: item.clone(), ho }
+                        }
+                        if let Some(story) = story.clone() {
+                            StorySection { story }
+                        }
+                        Linked { item: item.clone() }
+                        Timeline { events: events.clone(), now }
+                        History { item: item.clone(), events, story, now }
+                    }
+                }
+                (None, why) => {
+                    let why = why.unwrap_or_default();
+                    rsx! {
+                        h2 { class: "panel-title", id: "panel-title", "No such item" }
+                        p { class: "muted", "{why}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The upstream reference leads; the KBL id stays beside it, and a press copies it.
+#[component]
+fn Ids(item: Option<ItemRow>, id: String) -> Element {
+    let mut copied = use_signal(|| false);
+    let r = item.as_ref().and_then(upstream_ref);
+    let text = serde_json::to_string(&id).unwrap_or_default();
+    rsx! {
+        span { class: "panel-ids",
+            if let Some(r) = r {
+                strong { class: "panel-ref", "{r}" }
+            }
+            button {
+                r#type: "button",
+                class: "id-copy",
+                title: "Copy the item id",
+                aria_label: "Copy item id {id}",
+                "data-copied": if copied() { Some("") } else { None },
+                onclick: move |_| {
+                    document::eval(&format!("navigator.clipboard?.writeText({text})"));
+                    copied.set(true);
+                    spawn(async move {
+                        net::sleep(1500).await;
+                        copied.set(false);
+                    });
+                },
+                "{id}"
+                if copied() {
+                    span { class: "sr-only", " copied" }
+                }
+            }
+        }
+    }
+}
+
+/// The recorded fields: a field with no value is left out, not shown as "none".
+#[component]
+fn Fields(item: ItemRow) -> Element {
+    let upstream = upstream_ref(&item).map(|r| (r, upstream_url(&item)));
+    let needs = item.needs.as_ref().map(|_| needs_line(&item));
+    let who = item.assignee_person().map(str::to_string);
+    // The stage has its own line above, so its facet is not repeated.
+    let facets: Vec<(&str, String)> = Facet::ALL
+        .into_iter()
+        .filter(|f| *f != Facet::Stage)
+        .filter_map(|f| value_of(&item, f).map(|v| (f.label(), v)))
+        .collect();
+    rsx! {
+        dl { class: "fields",
+            if let Some((r, url)) = upstream {
+                dt { "Upstream" }
+                dd {
+                    if let Some(url) = url {
+                        a { href: "{url}", target: "_blank", rel: "noopener noreferrer", "{r}" }
+                    } else {
+                        "{r}"
+                    }
+                }
+            }
+            dt { "Stage" }
+            dd { "{stage_line(&item)}" }
+            if let Some(n) = needs {
+                dt { "Needs you" }
+                dd { "{n}" }
+            }
+            if let Some(w) = who {
+                dt { "Assigned to" }
+                dd { "{w}" }
+            }
+            for (label, v) in facets {
+                dt { "{label}" }
+                dd { "{v}" }
+            }
+        }
+    }
+}
+
+/// An item's id as a link that opens it in the panel.
+#[component]
+fn ItemLink(id: String, label: Option<String>) -> Element {
+    let store: Store = use_context();
+    let to = href(store, &id);
+    let text = label.unwrap_or_else(|| id.clone());
+    rsx! {
+        a {
+            class: "item-link",
+            href: "{to}",
+            onclick: move |e| follow(store, &e, &id),
+            "{text}"
+        }
+    }
+}
+
+/// The items this one shares files with, and the dependency the tracker suggests.
+#[component]
+fn Overlaps(card: CardOverlaps) -> Element {
+    rsx! {
+        section { class: "panel-block", aria_labelledby: "overlap-title",
+            h3 { class: "panel-sec", id: "overlap-title", "Same files" }
+            ul { class: "overlap-notes",
+                for note in card.notes.iter() {
+                    li { key: "{note.other}",
+                        p { "Shares files with " ItemLink { id: note.other.clone() } "." }
+                        ul { class: "file-list",
+                            for f in note.files.iter() {
+                                li { key: "{f}", code { "{f}" } }
+                            }
+                            if note.more_files > 0 {
+                                li { class: "muted", "+{note.more_files} more" }
+                            }
+                        }
+                        p { class: "muted", "Suggested: {note.suggest}." }
+                    }
+                }
+            }
+            if card.more > 0 {
+                p { class: "muted",
+                    "+{card.more} more "
+                    if card.more == 1 { "overlap" } else { "overlaps" }
+                }
+            }
+        }
+    }
+}
+
+/// What the latest finished attempt handed off: its summary, its logged edits, the pull
+/// request's checks, its failed steps and the reviewer's mark. Every line is a recorded field.
+#[component]
+fn HandoffBlock(item: ItemRow, ho: Handoff) -> Element {
+    let url = pr_url(item.pr.as_deref());
+    let checks = checks_text(&item);
+    let failed = failed_text(&ho);
+    let diff = diff_text(&ho);
+    rsx! {
+        section { class: "panel-block handoff", aria_labelledby: "handoff-title",
+            h3 { class: "panel-sec", id: "handoff-title", "Attempt {ho.attempt} handed off" }
+            if let Some(s) = &ho.summary {
+                p { span { class: "label", "Summary " } "{s}" }
+            } else {
+                p { class: "muted", "No summary note recorded." }
+            }
+            ul { class: "facts",
+                li { title: DIFF_NOTE, aria_label: "{diff}. {DIFF_NOTE}",
+                    span { class: "label", "Diff " }
+                    "{diff}"
+                }
+                if let Some(pr) = &item.pr {
+                    li {
+                        span { class: "label", "Pull request " }
+                        if let Some(url) = url {
+                            a { href: "{url}", target: "_blank", rel: "noopener noreferrer", "{pr}" }
+                        } else {
+                            "{pr}"
+                        }
+                    }
+                }
+                if let Some(c) = checks {
+                    li { "data-checks": item.pr_checks.clone(),
+                        span { class: "label", "Checks " }
+                        "{c.trim_start_matches(\"Checks \")}"
+                    }
+                }
+                if let Some(f) = failed {
+                    li { span { class: "label", "Steps " } "{f}" }
+                }
+            }
+            if !ho.failed_steps.is_empty() {
+                ul { class: "steps",
+                    for f in ho.failed_steps.iter() {
+                        li { key: "{f.offset}",
+                            code { "{f.command}" }
+                            span { class: "muted", " exit {f.exit_code}, step {f.offset}" }
+                        }
+                    }
+                }
+            }
+            p { class: "muted", "{mark_text(ho.accurate)}." }
+        }
+    }
+}
+
+/// A reference to a record of the story: a button that moves there when the section draws
+/// that record, plain text when it does not.
+#[component]
+fn Ref(label: String, offset: f64, known: Vec<f64>) -> Element {
+    if known.contains(&offset) {
+        rsx! {
+            button {
+                r#type: "button",
+                class: "ref",
+                onclick: move |_| jump(&at_id(offset)),
+                "{label}"
+            }
+        }
+    } else {
+        rsx! { "{label}" }
+    }
+}
+
+#[component]
+fn FlagList(flags: Vec<crate::logic::story::Flag>, known: Vec<f64>) -> Element {
+    if flags.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        ul { class: "flags",
+            for f in flags {
+                li { "data-rule": "{f.rule}",
+                    span { class: "flag-text", "{f.message}" }
+                    if let Some(d) = f.decision {
+                        " "
+                        Ref { label: format!("decision {d}"), offset: d, known: known.clone() }
+                    } else {
+                        ". Attempt {f.attempt}"
+                    }
+                    for o in f.offsets.iter() {
+                        " "
+                        Ref { label: format!("offset {o}"), offset: *o, known: known.clone() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The decisions the working agent recorded, by phase, with the edits and evidence behind each
+/// and the flags where a claim and the recorded steps disagree.
+#[component]
+fn StorySection(story: Story) -> Element {
+    let known = known_offsets(&story);
+    let n = decision_count(&story);
+    let attempts = story.attempts.len();
+    let steps = cited_steps(&story);
+    let loose: Vec<_> = attempt_flags(&story).into_iter().cloned().collect();
+    let forks: Vec<_> = story
+        .attempts
+        .iter()
+        .filter_map(|a| fork_text(a).zip(a.forked_from.map(|f| f.1)))
+        .collect();
+    let rated: Vec<_> = story
+        .attempts
+        .iter()
+        .filter(|a| a.done)
+        .map(|a| (a.attempt, rating_text(a).unwrap_or("Not marked yet")))
+        .collect();
+    rsx! {
+        section { class: "panel-block story", aria_labelledby: "story-title",
+            h3 { class: "panel-sec", id: "story-title", "Story" }
+            p { class: "muted",
+                "{n} recorded "
+                if n == 1 { "decision" } else { "decisions" }
+                " across {attempts} "
+                if attempts == 1 { "attempt" } else { "attempts" }
+                ". Flags come from fixed rules over what was recorded; a step nobody recorded is invisible to them."
+            }
+            FlagList { flags: loose, known: known.clone() }
+            if !forks.is_empty() {
+                ul { class: "forks", aria_label: "Redos",
+                    for (text, at) in forks {
+                        li { "{text} "
+                            Ref { label: format!("Go to decision {at}"), offset: at, known: known.clone() }
+                        }
+                    }
+                }
+            }
+            for g in story.groups.iter() {
+                div { class: "phase", "data-phase": "{g.phase}",
+                    h4 { "{phase_label(&g.phase)}" }
+                    ol { class: "decisions",
+                        for d in g.decisions.iter() {
+                            li {
+                                key: "{d.offset}",
+                                class: "decision",
+                                id: at_id(d.offset),
+                                tabindex: "-1",
+                                "data-attempt": "{d.attempt}",
+                                p { class: "chosen",
+                                    strong { "{d.chosen}" }
+                                    span { class: "muted", " decision {d.offset}, attempt {d.attempt}, {d.by}" }
+                                }
+                                if !d.question.is_empty() {
+                                    p { class: "muted", "{d.question}" }
+                                }
+                                if !d.why.is_empty() {
+                                    p { span { class: "label", "Why " } "{d.why}" }
+                                }
+                                if !d.so_far.is_empty() {
+                                    p { span { class: "label", "So far " } "{d.so_far}" }
+                                }
+                                if !d.options.is_empty() {
+                                    p { class: "muted", "Considered: {d.options.join(\", \")}" }
+                                }
+                                if let Some(rc) = &d.revert_check {
+                                    p {
+                                        span { class: "label", "Revert check " }
+                                        "{rc.test}: "
+                                        if d.proven { "failed without the fix, passed with it" } else { "did not prove it" }
+                                    }
+                                }
+                                if !d.evidence.is_empty() {
+                                    ul { class: "evidence",
+                                        for c in d.evidence.iter() {
+                                            li {
+                                                if c.found.is_some() {
+                                                    Ref { label: cited_text(c), offset: c.offset, known: known.clone() }
+                                                } else {
+                                                    "{cited_text(c)}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if !d.edits.is_empty() {
+                                    ul { class: "edits",
+                                        for e in d.edits.iter() {
+                                            li { key: "{e.offset}", id: at_id(e.offset), tabindex: "-1",
+                                                details {
+                                                    summary { code { "{e.file}" } " (edit {e.offset})" }
+                                                    if let Some(h) = e.hunk.text() {
+                                                        pre { class: "hunk", "{h}" }
+                                                    } else {
+                                                        p { class: "muted", "The hunk is stored as an artifact." }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                FlagList {
+                                    flags: flags_for(&story, d.offset).into_iter().cloned().collect::<Vec<_>>(),
+                                    known: known.clone(),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !rated.is_empty() {
+                div { class: "phase",
+                    h4 { "Is the summary accurate?" }
+                    ul { class: "plain-list",
+                        for (a, said) in rated {
+                            li { span { class: "label", "Attempt {a} summary " } span { class: "muted", "{said}" } }
+                        }
+                    }
+                }
+            }
+            if !steps.is_empty() {
+                div { class: "phase",
+                    h4 { "Cited steps" }
+                    ul { class: "plain-list",
+                        for c in steps {
+                            li { key: "{c.offset}", id: at_id(c.offset), tabindex: "-1",
+                                code { "{c.command}" }
+                                span { class: "muted", " exit {c.exit_code}, step {c.offset}" }
+                            }
+                        }
+                    }
+                }
+            }
+            if !story.people.is_empty() {
+                div { class: "phase",
+                    h4 { "People" }
+                    ul { class: "plain-list",
+                        for p in story.people.iter() {
+                            li { key: "{p.offset}", id: at_id(p.offset), tabindex: "-1",
+                                span { class: "muted",
+                                    "{p.by} ({p.input.replace('_', \" \")}"
+                                    if let Some(a) = p.attempt { ", attempt {a}" }
+                                    ", record {p.offset}) "
+                                }
+                                "{p.text.text().unwrap_or(\"Stored as an artifact.\")}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The pull request with its checks, child work with the answer each recorded, and what this
+/// item waits on, relates to or holds back. Each id opens that item.
+#[component]
+fn Linked(item: ItemRow) -> Element {
+    let store: Store = use_context();
+    let snap = store.snap.read();
+    let Some(s) = snap.as_ref() else {
+        return rsx! {};
+    };
+    let acts = store.activity.read();
+    let l = linked(&item, &s.items, &s.blocked, &acts);
+    let pr = crate::logic::card::pr_text(&item).map(|t| match &item.failing_check {
+        Some(c) => format!("{t}: {c}"),
+        None => t,
+    });
+    let pr_link = pr_url(item.pr.as_deref()).filter(|_| item.source.as_deref() == Some("github"));
+    let waits: Vec<_> = s
+        .blocked
+        .iter()
+        .find(|b| b.id == item.id)
+        .map(|row| {
+            let note = crate::logic::card::waits_on(row);
+            row.waits_on
+                .iter()
+                .zip(note.split(", ").map(str::to_string))
+                .map(|(b, text)| {
+                    let rest = text
+                        .strip_prefix(b.id.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    (b.id.clone(), b.title.clone(), rest)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let related: Vec<(String, String)> = item
+        .related
+        .iter()
+        .map(|id| {
+            let title = s
+                .items
+                .iter()
+                .find(|x| &x.id == id)
+                .map(|x| x.title.clone())
+                .unwrap_or_default();
+            (id.clone(), title)
+        })
+        .collect();
+    if pr.is_none()
+        && l.children.is_empty()
+        && waits.is_empty()
+        && l.blocks.is_empty()
+        && related.is_empty()
+    {
+        return rsx! {};
+    }
+    rsx! {
+        section { class: "panel-block linked", aria_labelledby: "linked-title",
+            h3 { class: "panel-sec", id: "linked-title", "Linked work" }
+            if let Some(pr) = pr {
+                h4 { "Pull request" }
+                ul { class: "plain-list",
+                    li {
+                        if let Some(url) = pr_link {
+                            a { href: "{url}", target: "_blank", rel: "noopener noreferrer", "{pr}" }
+                        } else {
+                            "{pr}"
+                        }
+                    }
+                }
+            }
+            if !l.children.is_empty() {
+                h4 { "Child work" }
+                ul { class: "plain-list",
+                    for c in l.children.iter() {
+                        li { key: "{c.id}",
+                            ItemLink { id: c.id.clone(), label: capitalize(&c.work) }
+                            " "
+                            span { class: "chip", "{stage_label(&c.stage)}" }
+                            " {c.title}"
+                            if let Some(a) = &c.answer {
+                                p { class: "answer", span { class: "label", "Answer " } "{a}" }
+                            }
+                        }
+                    }
+                }
+            }
+            if !waits.is_empty() {
+                h4 { "Waits on" }
+                ul { class: "plain-list",
+                    for (id, title, note) in waits {
+                        li { key: "{id}",
+                            ItemLink { id: id.clone() }
+                            if let Some(t) = title { " {t}" }
+                            if !note.is_empty() { span { class: "muted", " {note}" } }
+                        }
+                    }
+                }
+            }
+            if !related.is_empty() {
+                h4 { "Related" }
+                ul { class: "plain-list",
+                    for (id, title) in related {
+                        li { key: "{id}", ItemLink { id: id.clone() } " {title}" }
+                    }
+                }
+            }
+            if !l.blocks.is_empty() {
+                h4 { "Blocks" }
+                ul { class: "plain-list",
+                    for (id, title) in l.blocks.iter() {
+                        li { key: "{id}", ItemLink { id: id.clone() } " {title}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A relative time that keeps its absolute value in the title, read out with the relative one.
+#[component]
+fn Ago(ms: f64, now: f64) -> Element {
+    let abs = abs_time(ms);
+    rsx! {
+        time { class: "ago", title: "{abs}", tabindex: "0",
+            "{since(ms, now)}"
+            span { class: "sr-only", ", {abs}" }
+        }
+    }
+}
+
+/// What the log recorded on the item, newest first. A step folds its output tail away.
+#[component]
+fn Timeline(events: Vec<ActivityEvent>, now: f64) -> Element {
+    let mut all = use_signal(|| false);
+    let entries = timeline(&events);
+    let total = entries.len();
+    let shown = if all() { total } else { total.min(SHOWN) };
+    rsx! {
+        section { class: "panel-block", aria_labelledby: "timeline-title",
+            h3 { class: "panel-sec", id: "timeline-title", tabindex: "-1", "Activity" }
+            if entries.is_empty() {
+                p { class: "muted", "Nothing recorded on this item yet." }
+            } else {
+                ol { class: "tl",
+                    for e in entries.into_iter().take(shown) {
+                        li {
+                            key: "{e.offset}",
+                            class: "tl-entry",
+                            "data-failed": if e.failed || e.refused.is_some() { Some("") } else { None },
+                            div { class: "tl-head",
+                                strong { "{e.title}" }
+                                if e.refused.is_some() {
+                                    span { class: "chip", "data-tone": "bad", "refused" }
+                                } else if e.failed {
+                                    span { class: "chip", "data-tone": "bad", "failed" }
+                                }
+                            }
+                            p { class: "tl-meta",
+                                "{e.who} · "
+                                Ago { ms: e.at_ms, now }
+                            }
+                            if let Some(d) = &e.detail {
+                                p { class: "tl-detail", "{d}" }
+                            }
+                            if let Some(out) = e.output.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
+                                details { class: "tl-output",
+                                    summary { "Output tail" }
+                                    pre { "{out}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if total > SHOWN && !all() {
+                button {
+                    r#type: "button",
+                    class: "btn small",
+                    onclick: move |_| {
+                        all.set(true);
+                    },
+                    "Show all {total}"
+                }
+            }
+        }
+    }
+}
+
+/// One row per attempt: how it ended, what it handed off, what it cost and whether a person
+/// marked the summary, with a way into the decision replay.
+#[component]
+fn History(item: ItemRow, events: Vec<ActivityEvent>, story: Option<Story>, now: f64) -> Element {
+    let rows = history(&events, &item);
+    if rows.is_empty() {
+        return rsx! {};
+    }
+    let decided: Vec<(u32, f64)> = story
+        .iter()
+        .flat_map(|s| s.groups.iter().flat_map(|g| &g.decisions))
+        .map(|d| (d.attempt, d.offset))
+        .collect();
+    let total: f64 = rows.iter().map(|a| a.cost_micros).sum();
+    let several = rows.len() > 1;
+    rsx! {
+        section { class: "panel-block", aria_labelledby: "history-title",
+            h3 { class: "panel-sec", id: "history-title", "Attempts" }
+            ol { class: "attempts",
+                for a in rows {
+                    li { key: "{a.attempt}", class: "attempt",
+                        p {
+                            strong { "Attempt {a.attempt}" }
+                            span { class: "muted", " {a.by}, started " }
+                            Ago { ms: a.started_ms, now }
+                        }
+                        p { "{a.outcome}" }
+                        if let Some(s) = &a.summary {
+                            p { span { class: "label", "Summary " } "{s}" }
+                        }
+                        p { class: "muted", "{attempt_facts(&a)}" }
+                        if let Some(first) = decided.iter().filter(|(n, _)| *n == a.attempt).map(|(_, o)| *o).reduce(f64::min) {
+                            button {
+                                r#type: "button",
+                                class: "btn small",
+                                aria_label: "Decision replay of attempt {a.attempt}",
+                                onclick: move |_| jump(&at_id(first)),
+                                "Decision replay"
+                            }
+                        }
+                    }
+                }
+            }
+            if several {
+                p { class: "muted", "Total cost {money(total)}" }
+            }
+        }
+    }
+}
+
+fn attempt_facts(a: &crate::logic::activity::AttemptHistory) -> String {
+    let mark = match a.accurate {
+        None if a.outcome == "Finished" => "Summary not marked",
+        None => "",
+        Some(true) => "Summary marked accurate",
+        Some(false) => "Summary marked not accurate",
+    };
+    let steps = format!(
+        "{} {}{}",
+        a.steps,
+        if a.steps == 1 { "step" } else { "steps" },
+        if a.failed_steps > 0 {
+            format!(", {} failed", a.failed_steps)
+        } else {
+            String::new()
+        }
+    );
+    [
+        mark.to_string(),
+        steps,
+        format!("Cost {}", money(a.cost_micros)),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(". ")
+}

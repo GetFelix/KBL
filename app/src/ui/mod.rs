@@ -5,6 +5,7 @@
 mod charts;
 mod home;
 mod palette;
+pub mod panel;
 mod signin;
 mod work;
 
@@ -39,6 +40,8 @@ pub fn App() -> Element {
         document::Stylesheet { href: STYLES }
         div {
             class: "shell",
+            // A third column holds the open item on a wide window.
+            "data-panel": if store.open.read().is_some() { Some("") } else { None },
             tabindex: "-1",
             // The page's keys: the shell holds the focus when nothing else does.
             onmounted: move |e| async move {
@@ -53,6 +56,7 @@ pub fn App() -> Element {
                     v => rsx! { Later { view: v } },
                 }
             }
+            panel::Panel {}
             palette::Overlays {}
         }
         signin::SignInDialog {}

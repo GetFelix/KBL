@@ -4,9 +4,12 @@
 
 use kbl_wasm::Folder;
 
+use crate::logic::activity::ActivityEvent;
 use crate::logic::charts::cumulative_flow;
+use crate::logic::handoff::Handoffs;
 use crate::logic::metrics::BASELINE_DAYS;
 use crate::logic::overlap::{Overlaps, overlap_notes};
+use crate::logic::story::Stories;
 use crate::model::{
     BlockedRow, CumulativeFlow, FeatureSpecRow, ItemRow, MainRow, MetricsHead, ReviewLoad, Sources,
     StageTime, WaitOnPerson, WorkerRow,
@@ -33,6 +36,10 @@ pub struct Snapshot {
     pub blocked: Vec<BlockedRow>,
     /// File overlaps per item.
     pub overlaps: Overlaps,
+    /// The story of each item with a recorded decision.
+    pub stories: Stories,
+    /// What each item's latest finished attempt handed off.
+    pub handoffs: Handoffs,
     pub workers: Vec<WorkerRow>,
     pub mains: Vec<MainRow>,
     pub stage_times: Vec<StageTime>,
@@ -74,6 +81,11 @@ impl Board {
         }
     }
 
+    /// What happened on one item, oldest first, refused records included and marked.
+    pub fn activity(&self, item: &str) -> Vec<ActivityEvent> {
+        parse(&self.folder.activity_json(item))
+    }
+
     pub fn snapshot(&self, now_ms: f64) -> Snapshot {
         let format = self.folder.format();
         let mut items: Vec<ItemRow> = parse(&self.folder.items_json());
@@ -89,6 +101,8 @@ impl Board {
             items,
             blocked: parse(&self.folder.blocked_json()),
             overlaps: overlap_notes(&parse(&self.folder.overlaps_json())),
+            stories: serde_json::from_str(&self.folder.stories_json()).unwrap_or_default(),
+            handoffs: serde_json::from_str(&self.folder.handoffs_json()).unwrap_or_default(),
             workers: parse(&self.folder.workers_json()),
             mains: parse(&self.folder.mains_json()),
             stage_times: metrics

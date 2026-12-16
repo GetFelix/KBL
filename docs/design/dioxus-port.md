@@ -117,6 +117,18 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   selected.
 - **Saved views** use the TypeScript page's storage key on the web, so both pages see the same views. On the
   desktop they last for the run, until the packaging part gives the app a place to keep them.
+- **The item panel** is a third column beside the page from 1280 px up (440 px, its own scroll, the nav's
+  panel colour), a drawer over the page with a scrim below that, and the whole width on a phone. It reads only
+  what the log recorded, in the TypeScript page's order: Now, the fields, Same files, the hand-off, Story,
+  Linked work, Activity and Attempts. Each block is a small card on the panel; section names use the nav's
+  magenta label style. The Stage facet is not repeated under the Stage field, which already says it.
+- **Opening** is a press on a row, a board card or a child in a root's strip, or Enter on the selected row.
+  The open item goes in the address as `item=`, so a link, Back and Forward open and close it. Escape closes it
+  before it clears the search, and the focus goes back to the row. Moving with j and k selects without changing
+  the open item, as on the TypeScript page. Ids in the panel are links that open that item; on the web a
+  modified click opens a new tab.
+- **Part 5 is split.** 5a is the panel as a reader; 5b adds its actions (claim, answer, block, redo, the summary
+  mark) and the write dialogs, which need the tracker client from part 3.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts
@@ -125,7 +137,7 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
 2. The rest of Home: what is moving, System, the aging and cumulative flow charts.
 3. Sign-in and the tracker client; on Home, agent eligibility and spec freshness.
 4. All work: list, filters, search, grouping, board, saved views, keys, palette.
-5. The item panel and its actions and write dialogs.
+5. The item panel (5a, read only) and its actions and write dialogs (5b).
 6. Needs you, Blocked and the bulk bar; on Home, the signed-in queue (answer from Home) and since you were last
    here, which need the write dialogs.
 7. Metrics, Spend, Prices, Workers and pools.

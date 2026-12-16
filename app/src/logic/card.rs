@@ -449,6 +449,38 @@ pub fn root_stage_label(i: &ItemRow) -> String {
     }
 }
 
+/// Why a root skipped triage, or None: the rule that skipped it.
+pub fn triage_skip_reason(i: &ItemRow) -> Option<String> {
+    i.triage_skipped
+        .as_ref()
+        .filter(|_| i.root)
+        .map(|r| format!("triage skipped by rule {r}"))
+}
+
+/// Why a root was accepted without a person, or None: the triage policy rule that did it.
+pub fn admission_note(i: &ItemRow) -> Option<String> {
+    i.admitted_by
+        .as_ref()
+        .filter(|_| i.root)
+        .map(|r| format!("Admitted by policy {r}"))
+}
+
+/// The panel's Stage line: the stage, with how triage went when that still says something.
+pub fn stage_line(i: &ItemRow) -> String {
+    let stage = root_stage_label(i);
+    if let Some(a) = admission_note(i) {
+        return format!("{stage} ({})", a.to_lowercase());
+    }
+    if let Some(why) = triage_skip_reason(i) {
+        return format!("{stage} ({why})");
+    }
+    // Once a fix is linked, triage's state is history and would contradict the pull request.
+    match triage_chip(i).filter(|_| i.pr.is_none()) {
+        Some(chip) => format!("{stage} ({})", chip.to_lowercase()),
+        None => stage,
+    }
+}
+
 /// The small chip text for a root's triage child, or None when it has none.
 pub fn triage_chip(i: &ItemRow) -> Option<String> {
     if !i.root {

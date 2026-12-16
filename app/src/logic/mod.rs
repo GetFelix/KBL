@@ -1,9 +1,11 @@
 //! The page's logic, ported from the TypeScript page's modules of the same names. Pure: no
 //! views and no clock of its own, so the tests pin every word and order.
 
+pub mod activity;
 pub mod card;
 pub mod charts;
 pub mod group_by;
+pub mod handoff;
 pub mod home;
 pub mod inbox;
 pub mod keys;
@@ -15,6 +17,7 @@ pub mod palette;
 pub mod plain;
 pub mod signin;
 pub mod stages;
+pub mod story;
 pub mod system;
 pub mod views;
 pub mod workers;
