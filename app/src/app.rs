@@ -12,7 +12,7 @@ use crate::follow::{
     Backoff, DEFAULT_GATEWAY, Follow, GatewayMessage, Joined, gateway_host, join, join_fatal,
 };
 use crate::logic::activity::Activities;
-use crate::logic::inbox::{Waiting, track_waiting};
+use crate::logic::inbox::{InboxKind, Waiting, track_waiting};
 use crate::logic::moving::Eligibility;
 use crate::logic::signin::{Offer, Signed, renew_in, take_error, team_problem};
 use crate::logic::views::{
@@ -21,7 +21,8 @@ use crate::logic::views::{
 };
 use crate::logic::writes::{
     Job, Write, WriteArgs, WriteKind, WriteStatus, Writes, already_answered, can, can_assign,
-    can_set_needs, can_undo, jobs_for, put_write, redo_stale, undo_request, unflag_returns_wait,
+    can_set_needs, can_undo, jobs_for, marks_after, put_write, redo_stale, undo_request,
+    unflag_returns_wait,
 };
 use crate::net::{self, Incoming};
 use crate::session::{self, GatewaySession, Pick};
@@ -106,6 +107,10 @@ pub struct Store {
     pub dismissed: Signal<Option<u64>>,
     /// The write dialog over the page, if any.
     pub dialog: Signal<WriteDialog>,
+    /// The items marked for a bulk action, in the order they were marked.
+    pub marked: Signal<Vec<String>>,
+    /// The kind Needs you shows, or None for every kind. Not part of the address.
+    pub kind: Signal<Option<InboxKind>>,
 }
 
 /// A write that asks before it is sent, or needs more than one press.
@@ -209,6 +214,8 @@ impl Store {
             write_seq: Signal::new((0, 0)),
             dismissed: Signal::new(None),
             dialog: Signal::new(WriteDialog::None),
+            marked: Signal::new(Vec::new()),
+            kind: Signal::new(None),
         }
     }
 
@@ -217,6 +224,17 @@ impl Store {
         let at = snap.head.map_or(0.0, |h| h as f64);
         let next = track_waiting(&self.waiting.peek(), &snap.items, at);
         self.waiting.set(next);
+        // A mark on an item the log no longer has would act on nothing.
+        let kept: Vec<String> = self
+            .marked
+            .peek()
+            .iter()
+            .filter(|id| snap.items.iter().any(|i| &i.id == *id))
+            .cloned()
+            .collect();
+        if kept.len() != self.marked.peek().len() {
+            self.marked.set(kept);
+        }
         self.snap.set(Some(Rc::new(snap)));
         read_activity(self, board);
         settle(self);
@@ -273,9 +291,8 @@ pub fn open_item(mut store: Store, id: Option<String>) {
         let at = {
             let snap = store.snap.peek();
             snap.as_ref().map(|s| {
-                let spec = store.spec.peek();
-                let collapsed = store.collapsed.peek();
-                let shown = shown(s, &spec, &collapsed, *store.child_cards.peek());
+                let look = Look::peek(store);
+                let shown = shown(s, &look);
                 crate::logic::list::selection_for(&shown, id)
             })
         };
@@ -387,6 +404,15 @@ fn fixture_demo(mut store: Store) {
             person,
             email: String::new(),
         });
+    }
+    // `marks=a,b` marks rows, and `kind=` picks a kind of Needs you.
+    if let Some(m) = param("marks") {
+        store.marked.set(m.split(',').map(str::to_string).collect());
+    }
+    if let Some(k) = param("kind") {
+        store
+            .kind
+            .set(InboxKind::ALL.into_iter().find(|x| x.key() == k));
     }
     let (Some(d), Some(item)) = (param("dialog"), store.open.peek().clone()) else {
         return;
@@ -631,9 +657,8 @@ pub fn settle(mut store: Store) {
     let next = {
         let snap = store.snap.peek();
         let Some(snap) = snap.as_ref() else { return };
-        let spec = store.spec.peek();
-        let collapsed = store.collapsed.peek();
-        let shown = shown(snap, &spec, &collapsed, *store.child_cards.peek());
+        let look = Look::peek(store);
+        let shown = shown(snap, &look);
         crate::logic::list::settle_selection(&shown, selected.as_deref())
     };
     if next != selected {
@@ -641,26 +666,75 @@ pub fn settle(mut store: Store) {
     }
 }
 
-/// What the list draws from, for the view in `spec`.
-pub fn shown<'a>(
-    snap: &'a Snapshot,
-    spec: &'a ViewSpec,
-    collapsed: &'a [String],
-    child_cards: bool,
-) -> crate::logic::list::Shown<'a> {
+/// What the list is drawn with besides the log: the view as the address has it, what is
+/// folded, child cards, and, for Needs you, who is looking, the kind picked and the waits.
+pub struct Look {
+    pub spec: ViewSpec,
+    pub collapsed: Vec<String>,
+    pub child_cards: bool,
+    pub viewer: Option<String>,
+    pub kind: Option<InboxKind>,
+    pub waiting: BTreeMap<String, Waiting>,
+}
+
+impl Look {
+    /// The look as it stands, read without subscribing: for handlers.
+    pub fn peek(store: Store) -> Self {
+        let spec = store.spec.peek().clone();
+        let inbox = spec.view == View::Inbox;
+        Look {
+            collapsed: store.collapsed.peek().clone(),
+            child_cards: *store.child_cards.peek(),
+            viewer: signed_in(store),
+            kind: *store.kind.peek(),
+            waiting: if inbox {
+                store.waiting.peek().clone()
+            } else {
+                BTreeMap::new()
+            },
+            spec,
+        }
+    }
+
+    /// The look, read so a component draws again when it changes.
+    pub fn read(store: Store) -> Self {
+        let spec = store.spec.read().clone();
+        let inbox = spec.view == View::Inbox;
+        let viewer = match &*store.auth.read() {
+            Auth::SignedIn { person, .. } if store.tracker.read().is_some() => Some(person.clone()),
+            _ => None,
+        };
+        Look {
+            collapsed: store.collapsed.read().clone(),
+            child_cards: *store.child_cards.read(),
+            viewer,
+            kind: *store.kind.read(),
+            waiting: if inbox {
+                store.waiting.read().clone()
+            } else {
+                BTreeMap::new()
+            },
+            spec,
+        }
+    }
+}
+
+/// What the list draws from, for the view in `look`.
+pub fn shown<'a>(snap: &'a Snapshot, look: &'a Look) -> crate::logic::list::Shown<'a> {
+    let spec = &look.spec;
     crate::logic::list::Shown {
         items: &snap.items,
         blocked: &snap.blocked,
         view: spec.view,
         query: &spec.query,
         filters: &spec.filters,
-        viewer: None,
-        kind: None,
-        waiting: None,
-        child_cards,
+        viewer: look.viewer.as_deref(),
+        kind: look.kind,
+        waiting: Some(&look.waiting),
+        child_cards: look.child_cards,
         layout: spec.layout,
         group: spec.group.as_deref(),
-        collapsed,
+        collapsed: &look.collapsed,
     }
 }
 
@@ -998,13 +1072,63 @@ pub fn target(store: Store) -> Option<String> {
     let id = store.selected.peek().clone()?;
     let snap = store.snap.peek();
     let s = snap.as_ref()?;
-    let spec = store.spec.peek();
-    let collapsed = store.collapsed.peek();
-    let rows = shown(s, &spec, &collapsed, *store.child_cards.peek());
+    let look = Look::peek(store);
+    let rows = shown(s, &look);
     crate::logic::list::shown_rows(&rows)
         .iter()
         .any(|r| r.id == id)
         .then_some(id)
+}
+
+/// What a write from the keys, the palette or the bulk bar acts on: the marked items the list
+/// shows, else the one item `target` names.
+pub fn targets(store: Store) -> Vec<String> {
+    let marked = {
+        let snap = store.snap.peek();
+        let marks = store.marked.peek();
+        match snap.as_ref() {
+            Some(s) if !marks.is_empty() => {
+                let look = Look::peek(store);
+                crate::logic::list::marked_shown(&shown(s, &look), &marks)
+                    .into_iter()
+                    .map(|i| i.id)
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    };
+    if marked.is_empty() {
+        target(store).into_iter().collect()
+    } else {
+        marked
+    }
+}
+
+/// Marks the item for a bulk action, or takes its mark off.
+pub fn toggle_mark(mut store: Store, id: &str) {
+    let mut m = store.marked.peek().clone();
+    if let Some(at) = m.iter().position(|x| x == id) {
+        m.remove(at);
+    } else {
+        m.push(id.to_string());
+    }
+    store.marked.set(m);
+}
+
+/// Marks every row the list shows, or, with `all` false, clears the marks.
+pub fn mark_all(mut store: Store, all: bool) {
+    let next = if all {
+        let snap = store.snap.peek();
+        let Some(s) = snap.as_ref() else { return };
+        let look = Look::peek(store);
+        crate::logic::list::shown_rows(&shown(s, &look))
+            .into_iter()
+            .map(|i| i.id)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    store.marked.set(next);
 }
 
 /// The assign picker for `id`: nothing for an item that takes no assignee.
@@ -1074,6 +1198,11 @@ pub fn write(store: Store, ids: Vec<String>, args: WriteArgs) {
     }
     let jobs = jobs_for(&ids, &args, &items, &store.writes.peek(), *store.now.peek());
     if !jobs.is_empty() {
+        let rest = marks_after(&store.marked.peek(), &ids);
+        let mut marked = store.marked;
+        if rest.len() != marked.peek().len() {
+            marked.set(rest);
+        }
         send(store, args.kind(), jobs);
     }
 }

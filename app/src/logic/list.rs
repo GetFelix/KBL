@@ -312,6 +312,15 @@ pub fn shown_rows(s: &Shown) -> Vec<ItemRow> {
     flatten(&visible(s))
 }
 
+/// The marked items the view shows now. A bulk action never reaches an item a search, a
+/// filter or a folded group hides.
+pub fn marked_shown(s: &Shown, marked: &[String]) -> Vec<ItemRow> {
+    shown_rows(s)
+        .into_iter()
+        .filter(|i| marked.contains(&i.id))
+        .collect()
+}
+
 /// What the selection should be after `id` is opened: the nearest shown root of a nested child.
 pub fn selection_for(s: &Shown, id: &str) -> String {
     let shown: BTreeSet<String> = shown_rows(s).into_iter().map(|r| r.id).collect();
@@ -536,6 +545,16 @@ mod tests {
             .collect()
     }
     static NONE: Filters = BTreeMap::new();
+
+    #[test]
+    fn a_bulk_action_reaches_only_marked_items_the_list_shows() {
+        let items = rows();
+        let mut s = Shown::new(&items, View::All, &NONE);
+        s.query = "re";
+        let marked = vec!["a".to_string(), "d".to_string(), "c".to_string()];
+        // "new kind" does not match the search, so its mark is left out; the order is the list's.
+        assert_eq!(ids(&marked_shown(&s, &marked)), ["c", "a"]);
+    }
 
     #[test]
     fn groups_follow_board_order_unknown_stages_last() {

@@ -141,6 +141,42 @@ pub fn oldest_first<'a>(
     out
 }
 
+/// What Needs you and the panel show of a question: its recorded words, or, for triage's
+/// question, what it could not settle.
+pub fn question_text(i: &ItemRow, questions: &BTreeMap<u64, String>) -> String {
+    if let Some(t) = i.question.and_then(|q| questions.get(&(q as u64))) {
+        return t.clone();
+    }
+    match (i.needs.as_deref(), &i.unclear) {
+        (Some("unclear"), Some(u)) => super::writes::unclear_question(u),
+        _ => "The question\u{2019}s text is stored outside the log. Open the item to read it."
+            .to_string(),
+    }
+}
+
+/// The option a digit key picks: 1 is the first option.
+pub fn option_for_key<'a>(options: &'a [String], key: &str) -> Option<&'a String> {
+    let n: usize = match key {
+        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => key.parse().ok()?,
+        _ => return None,
+    };
+    options.get(n - 1)
+}
+
+/// How many of each kind wait on `viewer`, in the kinds' order.
+pub fn kind_counts(items: &[ItemRow], viewer: Option<&str>) -> Vec<(InboxKind, usize)> {
+    let rows = inbox_for(items, viewer, None);
+    InboxKind::ALL
+        .iter()
+        .map(|k| {
+            (
+                *k,
+                rows.iter().filter(|i| inbox_kind(i) == Some(*k)).count(),
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,6 +188,47 @@ mod tests {
             stage: "needs_you".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_question_reads_its_recorded_words_else_what_triage_could_not_settle() {
+        let mut q = row("q");
+        q.needs = Some("question".into());
+        q.question = Some(7.0);
+        let words = BTreeMap::from([(7, "Once or per attempt?".to_string())]);
+        assert_eq!(question_text(&q, &words), "Once or per attempt?");
+        assert!(
+            question_text(&q, &BTreeMap::new())
+                .starts_with("The question’s text is stored outside")
+        );
+        q.needs = Some("unclear".into());
+        q.question = None;
+        q.unclear = Some("repo".into());
+        assert!(question_text(&q, &words).contains("which repository"));
+    }
+
+    #[test]
+    fn a_digit_picks_an_option_counting_from_one() {
+        let o = vec!["Once".to_string(), "Per attempt".to_string()];
+        assert_eq!(
+            option_for_key(&o, "2").map(String::as_str),
+            Some("Per attempt")
+        );
+        assert_eq!(option_for_key(&o, "3"), None);
+        assert_eq!(option_for_key(&o, "0"), None);
+        assert_eq!(option_for_key(&o, "x"), None);
+    }
+
+    #[test]
+    fn counts_go_per_kind_in_the_kinds_order() {
+        let mut a = row("a");
+        a.needs = Some("question".into());
+        let mut b = row("b");
+        b.needs = Some("blocked".into());
+        let c = kind_counts(&[a, b], None);
+        assert_eq!(c[0], (InboxKind::Question, 1));
+        assert_eq!(c[3], (InboxKind::Decision, 1));
+        assert_eq!(c.iter().map(|(_, n)| n).sum::<usize>(), 2);
     }
 
     #[test]

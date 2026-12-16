@@ -112,10 +112,10 @@ pub fn Work() -> Element {
             }
         };
     };
-    let spec = store.spec.read().clone();
-    let collapsed = store.collapsed.read().clone();
-    let child_cards = *store.child_cards.read();
-    let shown = app::shown(&s, &spec, &collapsed, child_cards);
+    let look = app::Look::read(store);
+    let spec = look.spec.clone();
+    let child_cards = look.child_cards;
+    let shown = app::shown(&s, &look);
     let scoped = in_scope(&shown);
     let groups = visible(&shown);
     let lanes = swimlanes(&shown);
@@ -130,6 +130,7 @@ pub fn Work() -> Element {
     let sub = if parts.is_empty() {
         match spec.view {
             View::Blocked => "Items a link or a prerequisite holds back.".to_string(),
+            View::Inbox => "What waits on a person, oldest first.".to_string(),
             _ => format!(
                 "{} in the log.",
                 crate::logic::plural(scoped.len(), "item", "items")
@@ -153,11 +154,20 @@ pub fn Work() -> Element {
     };
     let body = if s.items.is_empty() {
         rsx! { Empty { title: "No work yet", body: "Items appear here as the tracker imports issues from its sources." } }
+    } else if spec.view == View::Inbox && scoped.is_empty() {
+        match look.kind {
+            Some(k) => {
+                rsx! { Empty { title: "No {k.label().to_lowercase()} waiting", body: "Pick another kind, or show all of Needs you." } }
+            }
+            None => {
+                rsx! { Empty { title: "Nothing needs you", body: "An item shows here when an agent asks a question, a check fails, or work runs out of budget or tries." } }
+            }
+        }
     } else if spec.view == View::Blocked && scoped.is_empty() {
         rsx! { Empty { title: "Nothing is blocked", body: "An item shows here while a link or a prerequisite holds it back." } }
     } else if groups.is_empty() {
         rsx! { NoMatch { query: spec.query.clone(), filtered: active_count(&spec.filters) > 0 } }
-    } else if spec.layout == Layout::Board {
+    } else if spec.layout == Layout::Board && spec.view != View::Inbox {
         let stats: Vec<(String, Option<String>)> = groups
             .iter()
             .map(|g| {
@@ -187,6 +197,9 @@ pub fn Work() -> Element {
         Toolbar { scoped: Rc::new(scoped) }
         h2 { class: "sr-only", id: "work-title", "Work list" }
         section { class: "work", aria_labelledby: "work-title", {body} }
+        if spec.view == View::Inbox {
+            super::inbox::AnsweredList {}
+        }
     }
 }
 
@@ -244,7 +257,8 @@ fn Toolbar(scoped: Rc<Vec<ItemRow>>) -> Element {
     let chord = |id: &str| {
         crate::logic::keys::display_chord(crate::logic::keys::chord_for(id), mac).join(" ")
     };
-    let on_board = spec.layout == Layout::Board;
+    let on_board = spec.layout == Layout::Board && spec.view != View::Inbox;
+    let inbox = spec.view == View::Inbox;
     rsx! {
         div { class: "toolbar", "data-open": if *open.read() { Some("") } else { None },
             label { class: "search",
@@ -264,25 +278,10 @@ fn Toolbar(scoped: Rc<Vec<ItemRow>>) -> Element {
                 }
                 kbd { "{chord(\"search\")}" }
             }
-            div { class: "chips", role: "group", aria_label: "Layout",
-                for (layout , label) in [(Layout::List, "List"), (Layout::Board, "Board")] {
-                    button {
-                        r#type: "button",
-                        class: "chip",
-                        "data-on": if spec.layout == layout { Some("") } else { None },
-                        "aria-pressed": "{spec.layout == layout}",
-                        onclick: move |_| app::change_spec(store, |v| v.layout = layout),
-                        "{label}"
-                    }
-                }
-            }
-            button {
-                r#type: "button",
-                class: "chip",
-                "data-on": if child_cards { Some("") } else { None },
-                "aria-pressed": "{child_cards}",
-                onclick: move |_| toggle_child_cards(store),
-                "Child cards"
+            if inbox {
+                super::inbox::Kinds {}
+            } else {
+                LayoutChips { layout: spec.layout, child_cards }
             }
             button {
                 r#type: "button",
@@ -329,6 +328,35 @@ fn Toolbar(scoped: Rc<Vec<ItemRow>>) -> Element {
                 button { r#type: "button", class: "btn", id: "save-view", onclick: move |_| store.overlay.set(Overlay::SaveView(None)), "Save view" }
             }
         }
+    }
+}
+
+/// List or board, and child cards: not on Needs you, which is one list, oldest first.
+#[component]
+fn LayoutChips(layout: Layout, child_cards: bool) -> Element {
+    let store: Store = use_context();
+    let spec_layout = layout;
+    rsx! {
+            div { class: "chips", role: "group", aria_label: "Layout",
+                for (layout , label) in [(Layout::List, "List"), (Layout::Board, "Board")] {
+                    button {
+                        r#type: "button",
+                        class: "chip",
+                        "data-on": if spec_layout == layout { Some("") } else { None },
+                        "aria-pressed": "{spec_layout == layout}",
+                        onclick: move |_| app::change_spec(store, |v| v.layout = layout),
+                        "{label}"
+                    }
+                }
+            }
+            button {
+                r#type: "button",
+                class: "chip",
+                "data-on": if child_cards { Some("") } else { None },
+                "aria-pressed": "{child_cards}",
+                onclick: move |_| toggle_child_cards(store),
+                "Child cards"
+            }
     }
 }
 
@@ -490,9 +518,8 @@ pub fn collapse_all(mut store: Store, fold: bool) {
     let keys: Vec<String> = {
         let snap = store.snap.peek();
         let Some(s) = snap.as_ref() else { return };
-        let spec = store.spec.peek();
-        let collapsed = store.collapsed.peek();
-        visible(&app::shown(s, &spec, &collapsed, *store.child_cards.peek()))
+        let look = app::Look::peek(store);
+        visible(&app::shown(s, &look))
             .into_iter()
             .filter_map(|g| g.toggle)
             .collect()
@@ -519,8 +546,33 @@ fn Row(card: CardData) -> Element {
     let id = card.id.clone();
     let id2 = card.id.clone();
     let props = card.props.join(", ");
+    let marked = store.marked.read().contains(&card.id);
+    let inbox = store.spec.read().view == View::Inbox;
+    let mid = card.id.clone();
+    let kid = card.id.clone();
+    let row_item = store
+        .snap
+        .read()
+        .as_ref()
+        .filter(|_| inbox)
+        .and_then(|s| s.items.iter().find(|i| i.id == card.id).cloned());
     rsx! {
-        li { class: "wrow-item",
+        li {
+            class: if inbox { "wrow-item inbox-item" } else { "wrow-item" },
+            "data-id": "{card.id}",
+            "data-marked": if marked { Some("") } else { None },
+            onkeydown: move |e| super::inbox::digit(store, &kid, e),
+            // Beside the row's button, not in it: a control cannot sit inside a button. Out of
+            // the Tab order so Tab still moves row to row; X marks from the keyboard.
+            input {
+                r#type: "checkbox",
+                class: "row-mark",
+                "data-mark": "{card.id}",
+                tabindex: "-1",
+                aria_label: "Select {card.id}",
+                checked: marked,
+                onchange: move |_| app::toggle_mark(store, &mid),
+            }
             button {
                 r#type: "button",
                 class: "wrow",
@@ -544,6 +596,9 @@ fn Row(card: CardData) -> Element {
             }
             if let Some(k) = card.kids.clone() {
                 ChildStrip { root: card.id.clone(), kids: k }
+            }
+            if let Some(item) = row_item {
+                super::inbox::Strip { item }
             }
         }
     }
@@ -796,11 +851,13 @@ fn Card(card: CardData, stop: bool) -> Element {
     let id = card.id.clone();
     let id2 = card.id.clone();
     let props = card.props.join(" · ");
+    let marked = store.marked.read().contains(&card.id);
     rsx! {
         li {
             button {
                 r#type: "button",
                 class: "card",
+                "data-marked": if marked { Some("") } else { None },
                 "data-id": "{card.id}",
                 tabindex: if stop { "0" } else { "-1" },
                 "data-selected": if selected { Some("") } else { None },
@@ -824,6 +881,9 @@ fn Card(card: CardData, stop: bool) -> Element {
                 }
                 if let Some(r) = &card.related {
                     span { class: "card-line", "{r}" }
+                }
+                if marked {
+                    span { class: "chip card-mark", "Selected" }
                 }
                 Badges { card: card.clone() }
             }

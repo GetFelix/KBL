@@ -149,7 +149,7 @@ fn PanelFor(id: String) -> Element {
                             Overlaps { card }
                         }
                         if let Some(ho) = handoff {
-                            HandoffBlock { item: item.clone(), ho }
+                            HandoffBlock { item: item.clone(), ho, place: None }
                         }
                         if let Some(story) = story.clone() {
                             StorySection { item: item.clone(), story }
@@ -298,7 +298,7 @@ fn Overlaps(card: CardOverlaps) -> Element {
 /// What the latest finished attempt handed off: its summary, its logged edits, the pull
 /// request's checks, its failed steps and the reviewer's mark. Every line is a recorded field.
 #[component]
-fn HandoffBlock(item: ItemRow, ho: Handoff) -> Element {
+pub(super) fn HandoffBlock(item: ItemRow, ho: Handoff, place: Option<String>) -> Element {
     let store: Store = use_context();
     let rater = can_mark(store, &item);
     let attempt = ho.attempt;
@@ -306,9 +306,17 @@ fn HandoffBlock(item: ItemRow, ho: Handoff) -> Element {
     let checks = checks_text(&item);
     let failed = failed_text(&ho);
     let diff = diff_text(&ho);
+    // Ids are the panel's own, or carry the place, so one under each Needs-you row is unique.
+    let prefix = place
+        .as_deref()
+        .map_or_else(String::new, |p| format!("{p}-"));
+    let title_id = format!("{prefix}handoff-title");
+    let mark_id = format!("{prefix}handoff-mark");
     rsx! {
-        section { class: "panel-block handoff", aria_labelledby: "handoff-title",
-            h3 { class: "panel-sec", id: "handoff-title", "Attempt {ho.attempt} handed off" }
+        section {
+            class: if place.is_some() { "handoff inbox-handoff" } else { "panel-block handoff" },
+            aria_labelledby: "{title_id}",
+            h3 { class: "panel-sec", id: "{title_id}", "Attempt {ho.attempt} handed off" }
             if let Some(s) = &ho.summary {
                 p { span { class: "label", "Summary " } "{s}" }
             } else {
@@ -350,7 +358,7 @@ fn HandoffBlock(item: ItemRow, ho: Handoff) -> Element {
                 }
             }
             p { class: "handoff-mark",
-                span { class: "muted", id: "handoff-mark", "{mark_text(ho.accurate)}. " }
+                span { class: "muted", id: "{mark_id}", "{mark_text(ho.accurate)}. " }
                 if rater {
                     for (accurate, label, pressed) in marks(ho.accurate) {
                         button {
@@ -358,7 +366,7 @@ fn HandoffBlock(item: ItemRow, ho: Handoff) -> Element {
                             r#type: "button",
                             class: "btn small",
                             "aria-pressed": if pressed { "true" } else { "false" },
-                            "aria-describedby": "handoff-mark",
+                            "aria-describedby": "{mark_id}",
                             onclick: {
                                 let id = item.id.clone();
                                 move |_| rate(store, &id, attempt, accurate)

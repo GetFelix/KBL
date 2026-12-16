@@ -340,7 +340,7 @@ kbd { font-family: var(--font-mono); font-size: 11px; color: var(--muted); borde
   .span-5, .span-7, .span-8, .span-4 { grid-column: span 12; }
 }
 @media (max-width: 960px) {
-  .shell, .shell[data-panel] { grid-template-columns: 1fr; }
+  .shell, .shell[data-panel] { grid-template-columns: minmax(0, 1fr); }
   .nav { position: static; height: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--space-1); padding: var(--space-3); }
   .nav-sec { display: none; }
   .brand { padding: 0 var(--space-3) 0 var(--space-2); }
@@ -401,3 +401,46 @@ svg.defs { position: absolute; }
 .activity[data-tone=ok] { box-shadow: inset 3px 0 0 var(--ok); }
 .activity[data-tone=busy] { box-shadow: inset 3px 0 0 var(--accent); }
 .activity[data-tone=error] { box-shadow: inset 3px 0 0 var(--danger); }
+
+/* Part 6: Needs you, marks and the bulk bar. */
+.writes { display: grid; gap: var(--space-2); }
+.writes:has(.bulk) .activity { margin-bottom: var(--space-2); }
+.bulk { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-3); padding: 8px 14px; border: 1px solid var(--accent); border-radius: var(--radius-md); background: var(--accent-soft); }
+.bulk-count { font-weight: var(--weight-medium); font-size: var(--text-sm); margin-right: var(--space-2); }
+.wrow-item { display: grid; grid-template-columns: var(--target-min) minmax(0, 1fr); column-gap: var(--space-2); align-items: center; }
+.wrow-item > .wrow { margin-left: 0; width: calc(100% + var(--space-3)); }
+.wrow-item > .child-strip, .wrow-item > .inbox-act { grid-column: 2; }
+.row-mark { width: 16px; height: 16px; margin: 0 auto; accent-color: var(--accent); cursor: pointer; }
+.wrow-item[data-marked] > .wrow { box-shadow: inset 3px 0 0 var(--accent); }
+.card[data-marked] { border-color: var(--accent); }
+.card-mark { justify-self: start; min-height: 22px; padding: 0 8px; background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent); }
+.kinds .chip .count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.inbox-act { padding: 2px 0 12px; font-size: var(--text-sm); }
+.inbox-act p { margin: 0 0 6px; }
+.inbox-facts.overdue { color: var(--warn); font-weight: var(--weight-medium); }
+.inbox-question { color: var(--text); white-space: pre-wrap; }
+.inbox-options, .inbox-row, .inbox-answer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0 0 6px; }
+.inbox-input { flex: 1 1 14rem; min-width: 0; min-height: var(--control-md); padding: 0 12px; border-radius: var(--radius-md); border: 1px solid var(--line-strong); background: var(--inset); color: var(--text); font: inherit; font-size: var(--text-sm); }
+.inbox-input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.inbox-input[aria-invalid=true] { border-color: var(--danger); }
+.inbox-act kbd { margin-right: 4px; padding: 0 5px; border-radius: 4px; background: var(--inset); border: 1px solid var(--line); font-family: var(--font-mono); font-size: var(--text-xs); color: var(--muted); }
+.inbox-act .field-error:empty, .inbox-answer .field-error:empty { display: none; }
+.inbox-act[aria-busy] .btn { cursor: progress; }
+.inbox-tries details { margin: 0 0 6px; }
+.inbox-tries pre { max-height: 12rem; overflow: auto; }
+.inbox-handoff { margin: 0 0 8px; padding: 10px 12px; border-radius: var(--radius-md); background: var(--inset); border: 1px solid var(--line); }
+.inbox-handoff .panel-sec { margin-top: 0; }
+.answered { margin-top: var(--surface-gap); }
+.answered-item { padding: 8px 0; border-bottom: 1px solid var(--line); font-size: var(--text-sm); }
+.answered-item:last-child { border-bottom: 0; }
+.answered-item p { margin: 4px 0 0; }
+.answered-link { color: var(--text); text-decoration: none; font-weight: var(--weight-medium); }
+.answered-link:hover { text-decoration: underline; }
+.answered-link .mono { color: var(--muted); font-family: var(--font-mono); font-size: var(--text-xs); font-weight: var(--weight-regular); }
+.answered .picked { color: var(--ok); }
+@media (max-width: 720px) {
+  .bulk { padding: 8px 10px; }
+}
+.kinds .chip[data-on] .count { color: inherit; opacity: .8; }
+.toolbar .kinds { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.toolbar .kinds .chip { flex-shrink: 0; white-space: nowrap; }
