@@ -207,6 +207,19 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   stage, rework, cost per done item and by model, and how much a person stepped in. Trust in summaries is read
   from the tracker's `summary-trust` route, counts first so a small sample is never hidden behind a percentage;
   signed out, the card offers sign-in. No figure names a person or an agent, as in the TypeScript page.
+- **Spend (7b)** is a page of cards: the total on a hero card with its lower-bound note, By model beside it with
+  a "Check pricing" chip on a model priced more than 90 days ago, units waiting for a price (a signed-in person
+  prices each in place), and per root, per repo and per reviewer tier with each row's share drawn as a bar. Per
+  root shows the ten largest and a "Show all" button, since a busy log has hundreds of roots. A root opens its
+  item in the panel. The TypeScript page's `price_age_days` link parameter is not read yet; it comes with
+  settings in part 12.
+- **Prices (7b)**, the TypeScript page's "Models and prices", has one card per model with each unit's price,
+  since when, its source, usage and later prices, and the history folded under a disclosure. Set or Change opens
+  the form in the card. A change to a price in effect shows old to new and needs the confirm box ticked, and the
+  request carries the price it replaces, so the tracker refuses it if someone changed the price meanwhile; the
+  form also checks again at Save against the newest fold, as the TypeScript page does.
+- **The built-in log** now has an Opus price imported long ago, a Sonnet price set for next week and Haiku usage
+  with no price, so both pages show every state. `edit=MODEL:UNIT&to=DOLLARS` opens a price form, for screenshots.
 - **The built-in log's tracker** answers the trust read with a small sample, so the page can be seen whole.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 

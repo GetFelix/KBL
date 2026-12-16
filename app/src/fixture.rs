@@ -113,5 +113,15 @@ mod tests {
         assert!(m.throughput.done > 0 && t.empty.is_none());
         assert_eq!(t.per_day.len(), 30);
         assert!(!t.stages.is_empty() && !t.cost_rows.is_empty());
+        // Spend has a unit waiting for a price, an old price to check and one set for later.
+        let sp = b.spend().expect("a spend");
+        assert!(sp.unpriced.iter().any(|u| u.model == "claude-haiku-5-5"));
+        let stale = crate::logic::spend::stale_prices(&sp, f.now_ms, 90);
+        assert!(stale.contains_key("claude-opus-5-5") && !stale.contains_key("claude-sonnet-5-5"));
+        let pm = crate::logic::spend::price_models(&sp, f.now_ms);
+        assert!(
+            pm.iter()
+                .any(|m| m.rows.iter().any(|r| !r.scheduled.is_empty()))
+        );
     }
 }

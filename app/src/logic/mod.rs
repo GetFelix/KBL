@@ -19,6 +19,7 @@ pub mod palette;
 pub mod plain;
 pub mod seen;
 pub mod signin;
+pub mod spend;
 pub mod stages;
 pub mod story;
 pub mod system;

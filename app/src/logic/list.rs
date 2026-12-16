@@ -150,7 +150,9 @@ impl<'a> Shown<'a> {
 /// The items the view covers, before filters and search.
 pub fn in_scope(s: &Shown) -> Vec<ItemRow> {
     match s.view {
-        View::All | View::Home | View::Features | View::Metrics => s.items.to_vec(),
+        View::All | View::Home | View::Features | View::Metrics | View::Spend | View::Prices => {
+            s.items.to_vec()
+        }
         View::Inbox => inbox_for(s.items, s.viewer, s.kind)
             .into_iter()
             .cloned()
@@ -207,7 +209,10 @@ fn placed(s: &Shown) -> (Vec<ItemRow>, String, bool) {
 /// groups are stage columns, or each swimlane's cells lane after lane. A collapsed group stays,
 /// with its items, marked `collapsed`.
 pub fn visible(s: &Shown) -> Vec<Group> {
-    if matches!(s.view, View::Home | View::Features | View::Metrics) {
+    if matches!(
+        s.view,
+        View::Home | View::Features | View::Metrics | View::Spend | View::Prices
+    ) {
         return Vec::new();
     }
     let (shown, by, board) = placed(s);
@@ -258,7 +263,10 @@ pub fn visible(s: &Shown) -> Vec<Group> {
 /// The board's rows when it is grouped by something other than stage. None when the columns
 /// stand alone.
 pub fn swimlanes(s: &Shown) -> Option<Vec<Lane>> {
-    if matches!(s.view, View::Home | View::Features | View::Metrics) {
+    if matches!(
+        s.view,
+        View::Home | View::Features | View::Metrics | View::Spend | View::Prices
+    ) {
         return None;
     }
     let (shown, by, board) = placed(s);

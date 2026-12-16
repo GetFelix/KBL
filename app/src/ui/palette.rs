@@ -41,6 +41,8 @@ pub const HANDLED: &[&str] = &[
     "view-blocked",
     "view-features",
     "metrics",
+    "spend",
+    "prices",
     "layout",
     "filter",
     "groupBy",
@@ -151,6 +153,8 @@ pub fn run(mut store: Store, id: &str) {
         "view-blocked" => app::open_view(store, View::Blocked),
         "view-features" => app::open_view(store, View::Features),
         "metrics" => app::open_view(store, View::Metrics),
+        "spend" => app::open_view(store, View::Spend),
+        "prices" => app::open_view(store, View::Prices),
         "next" | "previous" | "first" | "last" | "left" | "right" if in_list => step(store, id),
         "search" | "filter" | "groupBy" | "layout" | "collapseGroups" | "expandGroups"
         | "clearFilters" | "saveView" | "children" => {

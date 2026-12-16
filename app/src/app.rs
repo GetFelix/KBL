@@ -318,6 +318,56 @@ pub fn metrics(store: Store, days: u32) -> Option<crate::logic::numbers::Metrics
     fold.borrow().metrics(now, days)
 }
 
+/// What claims cost and every price set, from the fold. Reading the snapshot ties the page to
+/// new records.
+pub fn spend(store: Store) -> Option<crate::logic::spend::Spend> {
+    let _ = store.snap.read();
+    let fold = store.fold.peek().clone()?;
+    fold.borrow().spend()
+}
+
+/// The spend as the fold has it now, without tying the caller to new records: for a form that
+/// checks, at the moment it acts, what a change would replace.
+pub fn spend_now(store: Store) -> Option<crate::logic::spend::Spend> {
+    let fold = store.fold.peek().clone()?;
+    fold.borrow().spend()
+}
+
+/// Sends a price typed in dollars, from an optional UTC day. `replaced` is the price the person
+/// saw (None when none): the tracker refuses if that is no longer what is in effect. Resolves to
+/// why it was refused, or None once written.
+pub async fn set_price(
+    store: Store,
+    model: String,
+    unit: crate::logic::spend::PriceUnit,
+    text: String,
+    from: String,
+    replaced: Option<crate::logic::spend::PriceEntry>,
+) -> Option<String> {
+    let now = *store.now.peek();
+    let req = match crate::logic::spend::price_request(
+        &model,
+        unit,
+        &text,
+        &from,
+        now,
+        replaced.as_ref(),
+    ) {
+        Ok(r) => r,
+        Err(why) => return Some(why),
+    };
+    let Some(tracker) = store.tracker.peek().clone() else {
+        return Some("Not signed in to the tracker.".into());
+    };
+    match tracker.write(&req).await {
+        Outcome::Ok { .. } => None,
+        Outcome::Refused { why, .. } if why == "price_changed" => {
+            Some("Price changed, review and retry.".into())
+        }
+        o => Some(o.reason()),
+    }
+}
+
 /// Reads the open item's activity again from the fold the source holds.
 fn refresh_activity(store: Store) {
     let fold = store.fold.peek().clone();
@@ -401,15 +451,19 @@ async fn fixture(mut store: Store) {
 /// look at the write flow with no tracker: `as=NAME` signs in as NAME against an address that
 /// answers nothing, so every write ends "Not sent", and `dialog=accept|close|block|assign|needs|redo`
 /// opens that dialog on the open item. Only a build with the `fixture` feature reads these.
+/// One parameter of the link the built-in log was opened with, for screenshots.
+#[cfg(feature = "fixture")]
+pub fn fixture_param(k: &str) -> Option<String> {
+    net::opened_with()
+        .trim_start_matches('?')
+        .split('&')
+        .find_map(|p| p.strip_prefix(k).and_then(|v| v.strip_prefix('=')))
+        .map(str::to_string)
+}
+
 #[cfg(feature = "fixture")]
 fn fixture_demo(mut store: Store, f: &crate::fixture::Fixture) {
-    let link = net::opened_with();
-    let param = |k: &str| {
-        link.trim_start_matches('?')
-            .split('&')
-            .find_map(|p| p.strip_prefix(k).and_then(|v| v.strip_prefix('=')))
-            .map(str::to_string)
-    };
+    let param = fixture_param;
     if let Some(person) = param("as") {
         let token: TokenSource = Rc::new(|| Some("fixture".to_string()));
         store
