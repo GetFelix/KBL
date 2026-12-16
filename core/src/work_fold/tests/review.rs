@@ -5,6 +5,7 @@ use super::*;
 use crate::work::{
     CheckResult, CheckRun, FindingVerdict, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_SCENARIO,
     MAX_VERDICT_WHY, MergeVerdict, PrSnapshot, RevertCheck, ReviewPass, ReviewSpec, Severity,
+    Vocabulary,
 };
 
 const PR: &str = "GetFelix/felix#9";
@@ -897,4 +898,107 @@ fn a_review_is_not_assigned_to_an_agent_that_worked_its_tree() {
     assert_eq!(last(&l), Some(Reject::SelfReview));
     l.person(to("w2"));
     assert_eq!(state(&l).rejections.len(), 1);
+}
+
+/// Repo rules with `checks`, each mapped to a CI check when `ci` names it.
+fn rules(checks: &[&str], ci: &[(&str, &str)]) -> WorkRecord {
+    WorkRecord::RulesSet {
+        target: felix(),
+        root: None,
+        text: None,
+        checks: Some(checks.iter().map(|c| (*c).to_owned()).collect()),
+        vocabulary: None,
+        ci: (!ci.is_empty()).then(|| {
+            ci.iter()
+                .map(|(c, n)| ((*c).to_owned(), (*n).to_owned()))
+                .collect()
+        }),
+    }
+}
+
+#[test]
+fn a_rules_check_mapped_to_ci_must_pass_in_ci_before_merge_ready() {
+    let ready_with = |r: WorkRecord| {
+        let mut l = at_final();
+        l.person(WorkRecord::FormatRaised {
+            to: crate::work::FORMAT_V36,
+        });
+        l.person(r);
+        l.agent("w3", verdict("v2", MergeVerdict::Merge));
+        let s = state(&l);
+        assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+        (s.merge_ready(&id("r1")), s.rule_checks(&id("r1")))
+    };
+    // The test check passed in CI: ready.
+    let (ready, checks) = ready_with(rules(
+        &["cargo test", "task lint"],
+        &[("cargo test", "test")],
+    ));
+    assert!(ready);
+    assert_eq!(checks[0].result, Some(CheckResult::Passed));
+    // A check with no mapping is the agent's own to run, and blocks nothing.
+    assert_eq!((checks[1].ci.as_deref(), checks[1].result), (None, None));
+    // CI skipped the docs check: a skip is not a pass, so it is not ready.
+    let (ready, checks) = ready_with(rules(
+        &["cargo test", "task docs"],
+        &[("cargo test", "test"), ("task docs", "docs")],
+    ));
+    assert!(!ready);
+    assert_eq!(checks[1].result, Some(CheckResult::NotRun));
+    // A CI check that never reported has not passed either.
+    let (ready, checks) = ready_with(rules(&["cargo test"], &[("cargo test", "e2e")]));
+    assert!(!ready);
+    assert_eq!(checks[0].result, Some(CheckResult::NotRun));
+}
+
+#[test]
+fn a_ci_mapping_names_the_records_own_checks() {
+    let mut l = reviewed();
+    l.person(WorkRecord::FormatRaised {
+        to: crate::work::FORMAT_V36,
+    });
+    // A command the record does not list, an empty name, or no checks at all.
+    l.person(rules(&["cargo test"], &[("task lint", "lint")]));
+    l.person(rules(&["cargo test"], &[("cargo test", "")]));
+    let mut none = rules(&["cargo test"], &[("cargo test", "test")]);
+    if let WorkRecord::RulesSet { checks, .. } = &mut none {
+        *checks = None;
+    }
+    l.person(none);
+    let s = state(&l);
+    assert_eq!(s.rejections.len(), 3);
+    assert!(s.rejections.iter().all(|r| r.why == Reject::BadCheck));
+
+    // A vocabulary-only record keeps the scope's checks and their mapping.
+    l.person(rules(&["cargo test"], &[("cargo test", "test")]));
+    l.person(WorkRecord::RulesSet {
+        target: felix(),
+        root: None,
+        text: None,
+        checks: None,
+        vocabulary: Some(Vocabulary {
+            types: vec!["bug".into()],
+            ..Default::default()
+        }),
+        ci: None,
+    });
+    let s = state(&l);
+    assert_eq!(s.rejections.len(), 3, "{:?}", s.rejections);
+    let r = s.rules_for(&id("r1")).unwrap();
+    assert_eq!(r.ci.get("cargo test").map(String::as_str), Some("test"));
+
+    // A root's own checks never borrow the repo's mapping.
+    l.person(WorkRecord::RulesSet {
+        target: felix(),
+        root: Some(id("r1")),
+        text: None,
+        checks: Some(vec!["cargo test".into()]),
+        vocabulary: None,
+        ci: None,
+    });
+    assert!(state(&l).rules_for(&id("r1")).unwrap().ci.is_empty());
+    // Below format 36 the mapping is refused.
+    let mut l = reviewed();
+    l.person(rules(&["cargo test"], &[("cargo test", "test")]));
+    assert_eq!(last(&l), Some(Reject::Format));
 }

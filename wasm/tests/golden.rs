@@ -191,6 +191,10 @@ fn logs() -> Vec<(&'static str, String)> {
             std::fs::read_to_string(format!("{core}/work_format_35.jsonl")).unwrap(),
         ),
         (
+            "format_36",
+            std::fs::read_to_string(format!("{core}/work_format_36.jsonl")).unwrap(),
+        ),
+        (
             "pre_review",
             std::fs::read_to_string(format!("{core}/work_pre_review.jsonl")).unwrap(),
         ),

@@ -2324,3 +2324,51 @@ fn the_thirty_fifth_format_records_check_evidence_on_the_head() {
         .collect();
     assert_eq!(fresh.len(), 1, "{fresh:?}");
 }
+
+const FORMAT_36_LOG: &str = include_str!("work_format_36.jsonl");
+
+#[test]
+fn the_thirty_sixth_format_maps_rules_checks_to_ci_checks() {
+    use kbl_core::names::ItemId;
+    use kbl_core::work::CheckResult;
+    assert_eq!(kbl_core::work::FORMAT_V36, 36);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V36) };
+    let log = entries(FORMAT_36_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let r1 = ItemId::new("r1").unwrap();
+    let upto = |n: usize| fold(&log[..n]);
+    // A mapping before the raise is refused, and the verdict stays ready.
+    let s = upto(18);
+    assert_eq!(
+        s.rejections.last().map(|r| (r.offset, r.why)),
+        Some((16, Reject::Format))
+    );
+    assert!(s.merge_ready(&r1));
+    // CI skipped the docs check the rules map: not ready.
+    let s = upto(19);
+    assert!(!s.merge_ready(&r1));
+    let checks = s.rule_checks(&r1);
+    let seen: Vec<_> = checks
+        .iter()
+        .map(|c| (c.command.as_str(), c.result))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("cargo test", Some(CheckResult::Passed)),
+            ("task docs", Some(CheckResult::NotRun)),
+            ("task lint", None),
+        ]
+    );
+    // A mapping for a command the record does not list is refused.
+    let s = upto(20);
+    assert_eq!(
+        s.rejections.last().map(|r| (r.offset, r.why)),
+        Some((19, Reject::BadCheck))
+    );
+    // Only the test check mapped, and CI passed it: ready again.
+    let s = fold(&log);
+    assert!(s.merge_ready(&r1));
+}
