@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use dioxus::dioxus_core::{Runtime, current_scope_id};
 use dioxus::prelude::*;
 
 use super::Top;
@@ -75,6 +76,9 @@ enum Dry {
 /// The page's state, shared by its parts.
 #[derive(Clone, Copy, PartialEq)]
 struct Page {
+    /// The page's own scope. Its work runs there, so a part that closes while it waits (the
+    /// bulk confirm, the detail) does not take the work with it.
+    scope: ScopeId,
     lists: Signal<Lists>,
     selected: Signal<BTreeSet<String>>,
     detail: Signal<Option<SourceDetail>>,
@@ -87,6 +91,12 @@ struct Page {
 }
 
 impl Page {
+    fn spawn(self, work: impl Future<Output = ()> + 'static) {
+        Runtime::current().in_scope(self.scope, || {
+            spawn(work);
+        });
+    }
+
     /// Lists the sources, connections and templates again. `more` adds the next page of sources.
     fn load(mut self, store: Store, more: bool) {
         let after = if more {
@@ -94,7 +104,7 @@ impl Page {
         } else {
             None
         };
-        spawn(async move {
+        self.spawn(async move {
             let path = match &after {
                 Some(a) => format!("sources?limit=50&after={}", encode_component(a)),
                 None => "sources?limit=50".to_string(),
@@ -137,7 +147,7 @@ impl Page {
     fn open(mut self, store: Store, source: String) {
         *self.opened.write() += 1;
         self.dry.set(Dry::Idle);
-        spawn(async move {
+        self.spawn(async move {
             let (o, b) = app::sources_call(
                 store,
                 "GET",
@@ -169,7 +179,7 @@ impl Page {
         let at = *self.opened.peek();
         self.dry.set(Dry::Asking);
         let opened = self.opened;
-        spawn(async move {
+        self.spawn(async move {
             let alive = move || *opened.peek() == at;
             let Some(r) = app::dry_run(store, source, None, alive).await else {
                 return;
@@ -191,7 +201,7 @@ impl Page {
         self.confirm.set(None);
         self.status.set(format!("{}...", verb.verb()));
         let open = self.detail.peek().as_ref().map(|d| d.row.source.clone());
-        spawn(async move {
+        self.spawn(async move {
             let (done, why) = app::bulk_sources(store, verb, sources.clone()).await;
             self.busy.set(false);
             self.status.set(bulk_result(verb, done, why.as_deref()));
@@ -212,6 +222,7 @@ impl Page {
 pub fn Sources() -> Element {
     let mut store: Store = use_context();
     let page = Page {
+        scope: current_scope_id(),
         lists: use_signal(Lists::default),
         selected: use_signal(BTreeSet::new),
         detail: use_signal(|| None),
