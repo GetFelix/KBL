@@ -422,6 +422,56 @@ impl Tracker {
     }
 }
 
+impl Tracker {
+    /// A call under `/v1/teams/{team}/`, such as the Sources page's `sources` and `connections`
+    /// routes: the outcome and the answer's body. A 403 there is the person's role
+    /// (`org_admin_required`), not a bad token, so only a 401 signs out.
+    pub async fn team_call(
+        &self,
+        method: &str,
+        team: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (Outcome, Value) {
+        #[cfg(feature = "fixture")]
+        if self.base == crate::fixture::TRACKER {
+            return crate::fixture::sources_call(method, path, body.as_ref());
+        }
+        let r = self
+            .send(
+                method,
+                &format!(
+                    "/v1/teams/{}/{path}",
+                    crate::logic::signin::encode_component(team)
+                ),
+                body,
+            )
+            .await;
+        if r.network == TIMED_OUT {
+            return (
+                Outcome::Failed {
+                    reason: "No answer from the tracker.".into(),
+                },
+                Value::Null,
+            );
+        }
+        let o = match outcome(r.status, &r.body, &r.network) {
+            Outcome::Refused { reason, .. } if r.status == Some(403) => Outcome::Refused {
+                why: r
+                    .body
+                    .get("why")
+                    .and_then(Value::as_str)
+                    .unwrap_or("forbidden")
+                    .to_string(),
+                reason,
+                signed_out: false,
+            },
+            o => o,
+        };
+        (o, r.body)
+    }
+}
+
 /// Marks a call as the page's own, which the tracker asks of refresh and sign-out (CSRF).
 const AUTH_MARK: bool = true;
 

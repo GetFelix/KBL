@@ -12,6 +12,7 @@ mod palette;
 pub mod panel;
 mod prices;
 mod signin;
+mod sources;
 mod spend;
 mod work;
 mod workers;
@@ -72,6 +73,7 @@ pub fn App() -> Element {
                     View::Spend => rsx! { spend::SpendPage {} },
                     View::Prices => rsx! { prices::Prices {} },
                     View::Workers => rsx! { workers::Workers {} },
+                    View::Sources => rsx! { sources::Sources {} },
                     v => rsx! { Later { view: v } },
                 }
             }
@@ -107,7 +109,7 @@ fn nav_count(store: Store, v: View) -> Option<(usize, usize)> {
             0,
         )),
         View::Features => Some((s.feature_count as usize, 0)),
-        View::Metrics | View::Spend | View::Prices | View::Workers => None,
+        View::Metrics | View::Spend | View::Prices | View::Workers | View::Sources => None,
     }
 }
 
@@ -128,6 +130,8 @@ fn Nav() -> Element {
             NavLink { view: View::Spend }
             NavLink { view: View::Prices }
             NavLink { view: View::Workers }
+            div { class: "nav-sec", "Settings" }
+            NavLink { view: View::Sources }
             palette::SavedNav {}
         }
     }

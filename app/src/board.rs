@@ -53,6 +53,8 @@ pub struct Snapshot {
     pub wait_on_person: Option<WaitOnPerson>,
     pub review_load: ReviewLoad,
     pub sources: Sources,
+    /// Open and newly arrived roots by upstream place, for the Sources page's status.
+    pub places: Vec<crate::logic::sources::Place>,
     pub feature_count: u32,
     /// The features' spec rows, for System's spec freshness.
     pub features: Vec<FeatureSpecRow>,
@@ -201,6 +203,7 @@ impl Board {
             wait_on_person: metrics.map(|m| m.supervision.wait_on_person),
             review_load: serde_json::from_str(&self.folder.review_load_json()).unwrap_or_default(),
             sources: serde_json::from_str(&self.folder.sources_json(now_ms)).unwrap_or_default(),
+            places: parse(&self.folder.places_json(now_ms)),
             feature_count: self.folder.feature_count(),
             features: if self.folder.feature_count() > 0 {
                 parse(&self.folder.features_json())

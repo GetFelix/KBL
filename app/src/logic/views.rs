@@ -26,10 +26,11 @@ pub enum View {
     Spend,
     Prices,
     Workers,
+    Sources,
 }
 
 impl View {
-    pub const NAV: [View; 9] = [
+    pub const NAV: [View; 10] = [
         View::Home,
         View::All,
         View::Inbox,
@@ -39,6 +40,7 @@ impl View {
         View::Spend,
         View::Prices,
         View::Workers,
+        View::Sources,
     ];
 
     pub fn key(self) -> &'static str {
@@ -52,6 +54,7 @@ impl View {
             View::Spend => "spend",
             View::Prices => "prices",
             View::Workers => "workers",
+            View::Sources => "sources",
         }
     }
 
@@ -66,6 +69,7 @@ impl View {
             View::Spend => "Spend",
             View::Prices => "Prices",
             View::Workers => "Workers",
+            View::Sources => "Sources",
         }
     }
 }
@@ -158,6 +162,7 @@ pub fn decode_view(search: &str) -> View {
         Some("spend") => View::Spend,
         Some("prices") => View::Prices,
         Some("workers") => View::Workers,
+        Some("sources") => View::Sources,
         Some(_) => View::All,
         // A link to an item from before Home was the bare address opens it over All work.
         None if LIST_PARAMS.iter().any(|k| get(&q, k).is_some()) || get(&q, "item").is_some() => {
@@ -178,7 +183,8 @@ pub fn encode_view(search: &str, view: View) -> String {
         | View::Metrics
         | View::Spend
         | View::Prices
-        | View::Workers => {
+        | View::Workers
+        | View::Sources => {
             q.retain(|(k, _)| !LIST_PARAMS.contains(&k.as_str()));
             if view != View::Home {
                 q.push(("view".into(), view.key().into()));
@@ -560,6 +566,10 @@ mod tests {
         assert_eq!(
             decode_view(&encode_view("?room=kbl", View::Workers)),
             View::Workers
+        );
+        assert_eq!(
+            decode_view(&encode_view("?room=kbl&q=x", View::Sources)),
+            View::Sources
         );
         assert_eq!(encode_item(&home, View::Home, None), "room=kbl");
         assert_eq!(

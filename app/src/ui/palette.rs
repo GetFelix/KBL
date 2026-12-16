@@ -44,6 +44,7 @@ pub const HANDLED: &[&str] = &[
     "spend",
     "prices",
     "workers",
+    "sources",
     "layout",
     "filter",
     "groupBy",
@@ -157,6 +158,7 @@ pub fn run(mut store: Store, id: &str) {
         "spend" => app::open_view(store, View::Spend),
         "prices" => app::open_view(store, View::Prices),
         "workers" => app::open_view(store, View::Workers),
+        "sources" => app::open_view(store, View::Sources),
         "next" | "previous" | "first" | "last" | "left" | "right" if in_list => step(store, id),
         "search" | "filter" | "groupBy" | "layout" | "collapseGroups" | "expandGroups"
         | "clearFilters" | "saveView" | "children" => {

@@ -67,7 +67,7 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
 - **The donut** groups Proposed and Blocked as Other, as the specimen does; its counts are the flow strip's, so
   children nested under a root in the same stage are counted once.
 - **Nav** shows only views that exist: Home, All work, Needs you, Blocked, Features. Metrics, Workers, Sources
-  and Spend join it when their parts land, rather than as links to nothing.
+  and Spend join it when their parts land (Sources under Settings in 8a), rather than as links to nothing.
 - **No style attributes.** Sizes go in SVG attributes and colours in classes, so the page's `style-src` can stay
   `'self'`. Fonts load from `assets/fonts/fonts.css` beside the files.
 - **Links keep working.** A TypeScript page's link opens the same view here (`?view=inbox` is Needs you; a list
@@ -227,12 +227,28 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   agents offers sign-in, which also lets a person stop a worker. The app has no project picker yet (part 8), so
   the page lists every supervisor and a request names no project, which the TypeScript page also does with no
   project chosen; the tracker then holds the request to the supervisor's own binding.
+- **Sources (8a)**, the TypeScript page's "Settings: Sources" dialog, is a page in a new Settings section of the
+  nav. Its three tabs (Sources, Connections, Templates) are chips, as the Metrics window is. The Sources tab has
+  four cards (sources and how many are paused, arrivals in the last day, open items, failing repositories), then
+  the table with search, a status filter and Pause, Resume and Remove for the marked rows. A bulk action asks a
+  second time in a panel above the table that names each source with its open items, as the dialog's confirm
+  did. A source's name opens its detail beside the table on a wide window and under it on a narrow one: its
+  fields, Dry run, Pause or Resume, Remove, the dry run's report and the rules as its worker reads them. On a
+  phone each row stacks, with its counts on one line. Connections lists each connection with a Remove that
+  stays off while it has sources, and a form for a new one checked with the same name and secret rules the
+  tracker uses. Templates lists each template with its rules. Status comes from the work log as the dialog's
+  did: open items and arrivals per repository, and Failing for a repository the fold records as stalled.
+- **Editing rules, Add sources and new templates** come in 8b with the rules editor, so 8a shows no button for
+  them rather than one that opens nothing.
+- **Signed out, or with no team**, the page says why in one card and offers sign-in, as the dialog did.
 - **A pool request's id** takes its random part from the browser's `Math.random` on the web and from a hasher the
   standard library seeds per process on desktop and phone, so no new dependency comes in for it.
 - **The built-in log** now has an Opus price imported long ago, a Sonnet price set for next week and Haiku usage
   with no price, so both pages show every state. `edit=MODEL:UNIT&to=DOLLARS` opens a price form, for screenshots.
 - **The built-in log's tracker** answers the trust read with a small sample, and the pools read with a running
-  pool and a supervisor gone offline, so both pages can be seen whole.
+  pool and a supervisor gone offline, so both pages can be seen whole. It also answers the Sources page with
+  two connections, five sources (one paused), a template and a passing dry run; `tab=connections|templates`,
+  `source=ID`, `dry=1` and `confirm=pause|resume|remove` open those states, for screenshots.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts

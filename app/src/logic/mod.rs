@@ -20,6 +20,7 @@ pub mod plain;
 pub mod pools;
 pub mod seen;
 pub mod signin;
+pub mod sources;
 pub mod spend;
 pub mod stages;
 pub mod story;

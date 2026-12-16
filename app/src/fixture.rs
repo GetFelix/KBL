@@ -68,6 +68,116 @@ pub fn pools() -> Vec<crate::logic::pools::PoolRow> {
     crate::logic::pools::parse_pools(&body).unwrap_or_default()
 }
 
+/// The fixture tracker's answer to a Sources call: a team with two connections, five sources
+/// and a template, and a dry run that finishes at once. Writes are not kept, so each answers that
+/// nothing was sent.
+#[cfg_attr(not(feature = "fixture"), allow(dead_code))]
+pub fn sources_call(
+    method: &str,
+    path: &str,
+    _body: Option<&serde_json::Value>,
+) -> (crate::tracker::Outcome, serde_json::Value) {
+    use crate::tracker::Outcome;
+    use serde_json::json;
+    let ok = |b: serde_json::Value| (Outcome::Ok { offset: None }, b);
+    let rule = |name: &str, mode: &str, labels: &[&str]| json!({ "name": name, "mode": mode, "labels_any": labels });
+    let std_rules = json!([
+        rule("bugs", "admit", &["bug"]),
+        rule("ideas", "propose", &["idea"])
+    ]);
+    let sources = json!([
+        { "source": "github:GetFelix/felix", "connection": "gh", "level": "read", "template": "std", "rules": 0, "changed_ms": 1_765_400_000_000.0 },
+        { "source": "github:GetFelix/felix-blocks", "connection": "gh", "level": "read", "template": "std", "rules": 0, "changed_ms": 1_765_400_000_000.0 },
+        { "source": "github:GetFelix/felix-gateway", "connection": "gh", "level": "read", "rules": 2, "changed_ms": 1_765_700_000_000.0 },
+        { "source": "github:GetFelix/KBL", "connection": "gh", "level": "write", "template": "std", "rules": 0, "changed_ms": 1_765_850_000_000.0 },
+        { "source": "ado:getfelix/Felix", "connection": "ado-main", "level": "read", "paused": true, "rules": 1, "changed_ms": 1_765_100_000_000.0 }
+    ]);
+    let path = path.split('?').next().unwrap_or(path);
+    match (method, path) {
+        ("GET", "sources") => ok(json!({ "sources": sources })),
+        ("GET", "connections") => ok(json!({ "connections": [
+            { "name": "gh", "vendor": "github", "group": "default", "pool": "default", "secret": "file:github-token", "sources": 4, "active_sources": 4 },
+            { "name": "ado-main", "vendor": "ado", "group": "default", "pool": "ado", "secret": "file:ado-pat", "sources": 1, "active_sources": 0 }
+        ] })),
+        ("GET", "rule-templates") => {
+            ok(json!({ "templates": [{ "name": "std", "rules": std_rules }] }))
+        }
+        ("GET", p) if p.starts_with("sources/") && !p.contains("/check") => {
+            let id = p
+                .trim_start_matches("sources/")
+                .replace("%3A", ":")
+                .replace("%2F", "/");
+            let Some(row) = sources
+                .as_array()
+                .and_then(|a| a.iter().find(|s| s["source"] == id.as_str()))
+            else {
+                return (
+                    Outcome::Refused {
+                        why: "404".into(),
+                        reason: "No such source.".into(),
+                        signed_out: false,
+                    },
+                    json!({}),
+                );
+            };
+            let mut d = row.clone();
+            let n = row["rules"].as_u64().unwrap_or(0) as usize;
+            let own = json!(
+                [
+                    rule("issues", "propose", &[]),
+                    rule("docs", "admit", &["docs"])
+                ]
+                .into_iter()
+                .take(n)
+                .collect::<Vec<_>>()
+            );
+            d["rules"] = if row["template"].is_string() {
+                json!({ "template": "std", "overrides": { "cap": 5 } })
+            } else {
+                json!({ "rules": own })
+            };
+            d["effective"] = if row["template"].is_string() {
+                std_rules.clone()
+            } else {
+                own
+            };
+            ok(d)
+        }
+        ("POST", p) if p.ends_with("/check") => {
+            let repo = p
+                .trim_start_matches("sources/")
+                .trim_end_matches("/check")
+                .replace("%3A", ":")
+                .replace("%2F", "/");
+            let r = repo
+                .split_once(':')
+                .map_or(repo.as_str(), |x| x.1)
+                .to_string();
+            ok(
+                json!({ "id": "check-1", "state": "done", "draft": false, "asked_ms": 1_765_899_990_000.0, "report": {
+                "ok": true, "unmatched": 3,
+                "findings": [{ "level": "warn", "scope": "ideas", "message": "no cap: every matching issue comes in" }],
+                "rules": [
+                    { "rule": "bugs", "repo": r, "mode": "admit", "cap": 5, "open_now": 2,
+                      "would_import": [
+                        { "issue": format!("{r}#412"), "title": "Snapshot install races with a leader change", "tier": 1, "target": r },
+                        { "issue": format!("{r}#418"), "title": "Client times out before the broker answers", "tier": 2, "target": r }
+                      ], "would_import_total": 3, "over_cap_total": 2, "already_imported": 6 },
+                    { "rule": "ideas", "repo": r, "mode": "propose", "would_import": [
+                        { "issue": format!("{r}#420"), "title": "Show lag per partition", "tier": 2, "target": null }
+                      ], "would_import_total": 1, "already_imported": 1 }
+                ] } }),
+            )
+        }
+        _ => (
+            Outcome::Failed {
+                reason: "The built-in log has no tracker, so nothing was sent.".into(),
+            },
+            serde_json::Value::Null,
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
