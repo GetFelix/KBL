@@ -1308,6 +1308,28 @@ async fn only_a_person_token_sets_rules() {
 }
 
 #[tokio::test]
+async fn rules_can_name_the_ci_check_that_runs_each_command() {
+    let app = app().await;
+    raise_to(&app, 36).await;
+    let body = json!({
+        "source": "github", "repo": "GetFelix/felix",
+        "checks": ["task lint"], "ci": { "task lint": "lint" }
+    });
+    let (status, reply) = call(&app, "/v1/work/rules", Some("tok-gab"), body).await;
+    assert_eq!(
+        (status, reply["kind"].as_str()),
+        (StatusCode::OK, Some("rules_set"))
+    );
+    // A mapping may only name the record's own checks.
+    let body = json!({
+        "source": "github", "repo": "GetFelix/felix",
+        "checks": ["task lint"], "ci": { "cargo test": "test" }
+    });
+    let (status, _) = call(&app, "/v1/work/rules", Some("tok-gab"), body).await;
+    assert_ne!(status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn a_token_acts_only_in_its_own_team() {
     let two = two(64).await;
     let app = &two.app;

@@ -19,6 +19,7 @@ fn vocab(needs: &[&str]) -> WorkRecord {
             sizes: vec![],
             needs: needs.iter().map(|n| (*n).to_owned()).collect(),
         }),
+        ci: None,
     }
 }
 

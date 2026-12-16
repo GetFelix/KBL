@@ -5,6 +5,7 @@
 //! agent editing one item cannot overwrite each other. No record here is
 //! written by a model call, and the fold makes none.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -350,8 +351,12 @@ pub const FORMAT_V35: u32 = 35;
 /// Most checks one `check_evidence` record carries.
 pub const MAX_EVIDENCE_CHECKS: usize = 50;
 
+/// The format whose standing rules can name the CI check that verifies a
+/// rules check (`ci` on `rules_set`), so a merge waits for CI to pass it.
+pub const FORMAT_V36: u32 = 36;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V35;
+pub const FORMAT: u32 = FORMAT_V36;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -1813,6 +1818,12 @@ pub enum WorkRecord {
         /// The values triage may classify with. Format 19.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vocabulary: Option<Vocabulary>,
+        /// The CI check that verifies a rules check, by the check's command:
+        /// each key is one of this record's `checks`, each value a check name
+        /// as CI reports it. A merge waits for CI to pass every one on the
+        /// reviewed head. Format 36.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ci: Option<BTreeMap<String, String>>,
     },
     /// Raises the log's format: records of formats up to `to` may follow.
     /// Only a person may, once every reader of the log is a build that reads
@@ -2684,6 +2695,7 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::RulesSet { ci: Some(_), .. } => FORMAT_V36,
             WorkRecord::CheckEvidence { .. } | WorkRecord::ReviewVerdict { head: Some(_), .. } => {
                 FORMAT_V35
             }

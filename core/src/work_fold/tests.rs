@@ -2943,6 +2943,7 @@ fn rules(root: Option<&str>, t: Option<&str>, checks: Option<&[&str]>) -> WorkRe
         text: t.map(str::to_owned),
         checks: checks.map(|c| c.iter().map(|s| s.to_string()).collect()),
         vocabulary: None,
+        ci: None,
     }
 }
 
@@ -3029,6 +3030,7 @@ fn rules_are_bounded_in_size_and_count() {
             text: Some("t".into()),
             checks: None,
             vocabulary: None,
+            ci: None,
         });
     }
     let s = fold(&log.0);
@@ -3069,6 +3071,7 @@ fn empty_text_with_no_checks_clears_a_scope_and_frees_its_slot() {
             text: Some("t".into()),
             checks: None,
             vocabulary: None,
+            ci: None,
         });
     }
     let clear = |i: usize, text: &str| WorkRecord::RulesSet {
@@ -3080,6 +3083,7 @@ fn empty_text_with_no_checks_clears_a_scope_and_frees_its_slot() {
         text: Some(text.into()),
         checks: Some(vec![]),
         vocabulary: None,
+        ci: None,
     };
     log.person(clear(0, ""));
     let fresh = log.person(clear(9999, "new"));
@@ -3818,6 +3822,7 @@ fn an_ado_roots_target_still_drives_rules_but_is_not_shown_as_a_repo() {
         text: Some("ado rules".into()),
         checks: None,
         vocabulary: None,
+        ci: None,
     });
     let s = fold(&l.0);
     assert!(s.rejections.is_empty(), "{:?}", s.rejections);
