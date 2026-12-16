@@ -13,7 +13,22 @@ fn every_supported_kind_has_a_procedure_and_the_skills_name_both_tools() {
     let lib = Library::built_in();
     assert_eq!(
         kinds(),
-        ["triage", "augment", "fix", "fix_check", "update_branch"]
+        [
+            "triage",
+            "augment",
+            "fix",
+            "fix_check",
+            "update_branch",
+            "review",
+            "fix_main",
+            "spec_update",
+            "rework",
+            "analysis",
+            "split",
+            "question",
+            "test",
+            "resume",
+        ]
     );
     for k in kinds() {
         let p = lib.for_kind(k).expect(k);
@@ -23,8 +38,28 @@ fn every_supported_kind_has_a_procedure_and_the_skills_name_both_tools() {
         );
         assert_eq!(p.revision.len(), 16);
     }
-    assert!(lib.for_kind("review").is_none());
+    assert!(
+        lib.for_kind("feature").is_none(),
+        "a feature is never handed out"
+    );
     assert_eq!(lib.for_kind("fix_check"), lib.for_kind("update_branch"));
+    // Each kind the tracker or the fold creates names the tools its result needs.
+    for (kind, tool) in [
+        ("review", "work_verdict"),
+        ("review", "work_finding"),
+        ("analysis", "work_propose_link"),
+        ("question", "work_answer"),
+        ("split", "work_post"),
+        ("spec_update", "work_rulings"),
+        ("rework", "rework_of"),
+        ("fix_main", "main_log"),
+        ("resume", "so_far"),
+    ] {
+        assert!(
+            lib.for_kind(kind).unwrap().text.contains(tool),
+            "{kind} names {tool}"
+        );
+    }
     let text = lib.instructions();
     assert!(text.contains("kbl-worker") && text.contains("kbl-escalate"));
     assert!(text.contains("work_progress") && text.contains("work_ask"));

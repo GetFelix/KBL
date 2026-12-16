@@ -25,6 +25,8 @@ use render::Vars;
 
 use crate::work::{CallError, TrackerApi};
 
+/// The most reviewer tiers a pool names; the tracker has four review lanes.
+const MAX_REVIEW_TIERS: usize = 4;
 /// The most workers one pool asks for, the fold's own cap. The tracker's
 /// caps are usually lower and are the ones that bind.
 pub(crate) const MAX_POOL: usize = 64;
@@ -381,6 +383,20 @@ impl<T: TrackerApi> Supervisor<T> {
             bail!(
                 "there is no work procedure for {k} work, so a pool cannot take it; a pool takes {}",
                 known.join(", ")
+            );
+        }
+        // A review reaches only an agent that names its reviewer tier, so a
+        // pool asked for reviews without one would start workers that wait.
+        let tiers = into
+            .get("review_tiers")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        if tiers > MAX_REVIEW_TIERS {
+            bail!("review_tiers names at most {MAX_REVIEW_TIERS} reviewer tiers");
+        }
+        if tiers == 0 && named.iter().any(|k| k == "review") {
+            bail!(
+                "a pool that takes review work names the reviewer tiers it reviews in review_tiers, such as [\"fast\"]"
             );
         }
         if named.is_empty() {
