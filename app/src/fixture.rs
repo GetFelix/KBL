@@ -214,6 +214,23 @@ mod tests {
         assert_eq!(graph.nodes.len(), 10);
         assert!(!graph.critical.is_empty());
         assert_eq!(views.light.uncovered, [2]);
+        // The flow doc binds four steps: two whose files items change, one no item changes and
+        // one whose file is not linked.
+        let flow = &views.flows[0];
+        let steps: Vec<_> = flow
+            .steps
+            .iter()
+            .map(|s| (s.id.as_str(), s.a, s.items.len()))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("Open", Some(2), 2),
+                ("Save", Some(3), 1),
+                ("Explain", Some(1), 0),
+                ("Tell", None, 0)
+            ]
+        );
         let rows = &s.features;
         assert_eq!(rows.len(), 3);
         let base = baselines(&s.stage_times);

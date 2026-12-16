@@ -920,3 +920,42 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 }
 .docs-links .btns + .link-rows, .docs-links .note + .link-rows { margin-top: var(--space-3); }
 .docs-form .field-error:empty { display: none; }
+
+/* 10b: flowcharts and code on the Artifacts tab. A step's status is a mark and a word, coloured
+   only as a second cue; the call graph slice reuses the dependency graph's boxes, with linked
+   symbols filled, and every call is listed under it. */
+.flow-docs, .code-repos { gap: var(--space-3); }
+.flow-doc, .code-repo { padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); }
+.flow-github { font-size: var(--text-xs); }
+.flow-steps { margin-top: var(--space-2); gap: var(--space-2); }
+.flow-step { padding: var(--space-2) 0 var(--space-2) var(--space-3); border-left: 2px solid var(--line-strong); }
+.flow-step.s-done { border-left-color: var(--ok); }
+.flow-step.s-in_progress { border-left-color: var(--accent); }
+.flow-step.s-blocked { border-left-color: var(--danger); }
+.flow-step-head, .flow-item, .code-hit { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); }
+.flow-step-head code, .flow-item code, .code-link-row code, .code-hit code { overflow-wrap: anywhere; }
+.flow-status, .flow-item-status { min-width: 6.5rem; font-weight: var(--weight-bold); font-size: var(--text-xs); }
+.flow-step.s-done .flow-status, .flow-item.s-done .flow-item-status, .flow-item.s-ready .flow-item-status { color: var(--ok); }
+.flow-step.s-blocked .flow-status, .flow-item.s-blocked .flow-item-status, .flow-item.s-failed .flow-item-status { color: var(--danger); }
+.flow-item.s-held .flow-item-status, .flow-item.s-stale .flow-item-status { color: var(--warn); }
+.flow-step-note { margin: var(--space-1) 0 0; font-size: var(--text-xs); }
+.flow-items { margin-top: var(--space-1); gap: var(--space-1); }
+.code-links { margin-top: var(--space-2); gap: var(--space-1); }
+.code-link-row { line-height: 1.6; }
+.code-slice { margin-top: var(--space-3); display: grid; gap: var(--space-2); }
+.code-slice .docs-sub { margin: 0; }
+.code-paths li { font-size: var(--text-sm); }
+.code-scroll { max-height: 50vh; }
+.code-graph .gnode { cursor: default; }
+.code-graph .gnode.code-linked .gbox { fill: var(--accent-soft); stroke: var(--accent); }
+.code-calls summary { cursor: pointer; font-size: var(--text-sm); }
+.code-calls ul { margin-top: var(--space-1); font-size: var(--text-xs); }
+.code-left-out { color: var(--warn); }
+.code-hits { gap: var(--space-1); }
+.code-form { margin-top: var(--space-3); max-width: 48rem; }
+.code-form input[type=search] { width: 100%; }
+@media (forced-colors: active) {
+  .flow-step { border-left-color: CanvasText; }
+  .code-graph .gnode.code-linked .gbox { stroke: Highlight; }
+}
+.docs-code > .docs-overlaps { margin-top: var(--space-2); }

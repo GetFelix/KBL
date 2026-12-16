@@ -349,9 +349,28 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   log answers the tab from `app/fixtures/docs.json`, a page written by hand, because ingest reads never reach the
   log, so the fixture has no other way to show reads, failures and saves; the feature's owner may do everything
   there and anyone else may only look. Decision: the tab label carries no count, because the count is only known
-  after the tracker answers and a label that changes on its own reads as a new tab. The flowcharts and the code
-  section come in 10b and the editor in 10c, so a doc row has Unlink but no Open yet. The palette's "Show
+  after the tracker answers and a label that changes on its own reads as a new tab. The editor comes in 10c, so a doc row
+  has Unlink but no Open yet. The palette's "Show
   proposed links" opens the tab and puts the keyboard on the queue once it is drawn.
+- **Flowcharts and code (10b)** fill the rest of the Artifacts tab. Flowcharts sit above the proposed links:
+  each linked flowchart with what ingest read, and each step it binds with the items that change the file the
+  step names, at the status the log records. The code section sits under the items: each repo with its call
+  graph index and analysis, the items linked to symbols with Remove, a "Show call graph" toggle that reads the
+  stored slice and draws it, the symbols two items both change, and a form that searches the index and links an
+  item to a symbol. Decision: steps come from the page's own fold (`flows` on the feature), not from the tracker's
+  docs answer, because the fold moves with every record and the docs answer is only read when the tab opens, so a
+  step's status stays live. Decision: no Open button on a flowchart or a step until the editor lands in 10c,
+  because a button that opens nothing reads as broken. Decision: the built-in log gets real doc records
+  (`app/fixtures/home-tail.jsonl`) for four artifacts on f-views and one ingest read of the flowchart, so the
+  fold computes the steps the same way the server does; fv-3's read of the API file is left out because it made
+  fv-2 wait on fv-1 and moved Home's first blocker. Decision: code reads (symbol search, slice) go through one
+  `code_read` and the built-in log answers them from `docs.json`, so the screenshots show a drawn slice and
+  search hits; the fixture link takes `slice=REPO` and `search=QUERY` to open both without a click. Decision:
+  the slice is drawn with the feature graph's geometry, callee left of caller with an arrowhead, linked symbols
+  in the accent, because it is the same kind of picture and the eye has already learned it; every call is also
+  listed as text under "Every call drawn". Decision: the link form says "The feature names no repo yet." when
+  no repo is indexed or failing, because the repo list is the feature's own repos and nothing else can fill it.
+  The palette's "Show flowcharts" opens the tab and puts the keyboard on the section heading.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts

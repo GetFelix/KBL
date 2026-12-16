@@ -319,4 +319,12 @@
 {"v":31,"actor":"person","by":"gabriel","at_ms":1765899985000,"kind":"linked","item":"fv-4","to":"fv-3"},
 {"v":31,"actor":"person","by":"gabriel","at_ms":1765899986000,"kind":"closed","item":"fv-1","why":"merged"},
 {"v":31,"actor":"person","by":"gabriel","at_ms":1765899987000,"kind":"linked","item":"fv-6","to":"fv-2"},
-{"v":31,"actor":"person","by":"gabriel","at_ms":1765899988000,"kind":"closed","item":"fv-5","why":"merged"}]}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899988000,"kind":"closed","item":"fv-5","why":"merged"},
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899989000,"kind":"doc_linked","item":"f-views","a":1,"doc_kind":"spec","repo":"GetFelix/KBL","path":"docs/design/saved-views.md","title":"Saved views"},
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899989500,"kind":"doc_linked","item":"f-views","a":2,"doc_kind":"api","repo":"GetFelix/KBL","path":"api/views.yaml","title":"Views API"},
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899990000,"kind":"doc_linked","item":"f-views","a":3,"doc_kind":"model","repo":"GetFelix/KBL","path":"models/view.schema.json","title":"Saved view"},
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899990500,"kind":"doc_linked","item":"f-views","a":4,"doc_kind":"flow","repo":"GetFelix/KBL","path":"docs/flows/share-view.mmd","title":"Sharing a view"},
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899991000,"kind":"item_doc_linked","item":"fv-1","a":3,"role":"changes","section":"View"},
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899992000,"kind":"item_doc_linked","item":"fv-4","a":2,"role":"changes","section":"GET /views/{id}"},
+{"v":31,"actor":"person","by":"maintainer","at_ms":1765899992500,"kind":"item_doc_linked","item":"fv-2","a":2,"role":"changes","section":"GET /views/{id}"},
+{"v":31,"actor":"tracker","by":"ingest","at_ms":1765899993000,"kind":"doc_read","item":"f-views","a":4,"commit":"7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3","digest":"b-gc3z-L0KdenkPw5_SWWabikxE9RpAfmyALEeFaID3io","bytes":812,"summary":{"nodes":[{"id":"Open","doc":"api/views.yaml","section":"GET /views/{id}"},{"id":"Save","doc":"models/view.schema.json","section":"View"},{"id":"Explain","doc":"docs/design/saved-views.md"},{"id":"Tell","doc":"docs/notify.md"}]}}]}

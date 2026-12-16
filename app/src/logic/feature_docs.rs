@@ -329,6 +329,8 @@ pub struct DocsViewer {
     pub wire: bool,
     pub decide_links: bool,
     pub analysis: bool,
+    pub code_link: bool,
+    pub code_search: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -348,6 +350,8 @@ pub struct DocsPage {
     pub proposals: Vec<LinkRow>,
     pub analysis: Option<String>,
     pub viewer: DocsViewer,
+    /// Which code the items change, each repo's call graph and the overlaps on code.
+    pub code: super::code::CodePage,
 }
 
 /// The rows of `v[key]` this build reads; the others are left out, as the TypeScript filters.
@@ -454,7 +458,10 @@ pub fn parse_docs(b: &Value) -> Option<DocsPage> {
             wire: yes("wire"),
             decide_links: yes("decide_links"),
             analysis: yes("analysis"),
+            code_link: yes("code_link"),
+            code_search: yes("code_search"),
         },
+        code: super::code::parse_code(b.get("code")),
     };
     plain_page(&mut page);
     Some(page)
@@ -1225,6 +1232,14 @@ mod tests {
         assert_eq!(p.edges.len(), 2);
         assert_eq!(group_docs(&p.docs).len(), 4);
         assert!(p.docs.iter().any(|d| d.failing && d.pr.is_none()));
+        // The code part: a repo whose graph is in force and one CI has written none for.
+        assert_eq!(p.code.repos.len(), 2);
+        assert_eq!(p.code.links.len(), 6);
+        assert_eq!(p.code.overlaps.len(), 1);
+        assert!(p.viewer.code_link && p.viewer.code_search);
+        let slice = serde_json::json!({ "slice": all["f-views"]["code_slice"]["GetFelix/KBL"] });
+        let v = super::super::code::slice_of(&slice).expect("the core places the built-in slice");
+        assert_eq!((v.nodes.len(), v.edges.len(), v.paths.len()), (6, 5, 2));
     }
 
     #[test]
