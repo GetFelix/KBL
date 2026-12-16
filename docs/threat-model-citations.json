@@ -162,7 +162,8 @@
   "let h = t.hold.as_ref().filter(|h| h.by == rec.by)?;"
  ],
  "core/src/work_fold.rs#merge_ready": [
-  "e.pr == v.pr && v.head.as_deref() == Some(e.head.as_str()) && e.green()"
+  "e.pr == v.pr && v.head.as_deref() == Some(e.head.as_str()) && e.green()",
+  "&& self.rules_pass_in_ci(root)"
  ],
  "core/src/work_fold.rs#needs_you": [
   "if it.flagged && it.hold.is_none() {",
@@ -199,6 +200,9 @@
  ],
  "core/src/work_fold.rs#review_of": [
   "let spec = it.review.clone().ok_or(Reject::NotReview)?;"
+ ],
+ "core/src/work_fold.rs#rules_pass_in_ci": [
+  ".all(|c| c.ci.is_none() || c.result == Some(CheckResult::Passed))"
  ],
  "core/src/work_fold.rs#step_record": [
   "if self.upstream.contains_key(&up) {",
@@ -269,7 +273,8 @@
   "|| !workers.iter().all(mine)",
   "if !self.pool_request_ids.insert(request.clone()) {",
   ".filter(|p| p.request == *request && p.ack.is_none())",
-  "return Err(Reject::StaleHead);"
+  "return Err(Reject::StaleHead);",
+  "return Err(Reject::BadCheck);"
  ],
  "core/src/work_fold.rs#upstream_sync": [
   "if it.parent.is_some() {",

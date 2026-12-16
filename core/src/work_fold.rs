@@ -270,8 +270,22 @@ pub struct RulesSet {
     pub checks: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vocabulary: Option<Vocabulary>,
+    /// The CI check that verifies each of `checks`, by command. Format 36.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci: Option<BTreeMap<String, String>>,
     /// The offset of the record, which is the version.
     pub version: u64,
+}
+
+/// One rules check in effect, the CI check that verifies it, and that
+/// check's result on the current head.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleCheck {
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<CheckResult>,
 }
 
 /// The rules an item works under: the root's keys over the repo's.
@@ -279,6 +293,10 @@ pub struct RulesSet {
 pub struct RulesInEffect {
     pub text: Option<String>,
     pub checks: Vec<String>,
+    /// The CI check that verifies a rules check, from the same layer as
+    /// `checks`, so a root's own checks never borrow the repo's mapping.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ci: BTreeMap<String, String>,
     /// What triage may classify with; the root's over the repo's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vocabulary: Option<Vocabulary>,
@@ -1098,6 +1116,9 @@ pub enum Reject {
     /// A verdict on a head commit other than the one CI last settled on for
     /// the request.
     StaleHead,
+    /// A rules `ci` mapping for a command the record does not list among its
+    /// checks, or with a CI check name empty or too long.
+    BadCheck,
     /// A policy `accepted` or `admission_undone` that the item's state does
     /// not allow: a triage answer that asks a person something, was edited
     /// or went stale, or an item a person already decided on or that work
@@ -1685,16 +1706,17 @@ impl State {
             .find(|r| r.root.as_ref() == Some(&root.id));
         let layers = [own, repo];
         let text = layers.iter().flatten().find_map(|r| r.text.clone());
-        let checks = layers
-            .iter()
-            .flatten()
-            .find_map(|r| r.checks.clone())
+        let with_checks = layers.iter().flatten().find(|r| r.checks.is_some());
+        let checks = with_checks
+            .and_then(|r| r.checks.clone())
             .unwrap_or_default();
+        let ci = with_checks.and_then(|r| r.ci.clone()).unwrap_or_default();
         let vocabulary = layers.iter().flatten().find_map(|r| r.vocabulary.clone());
         let version = layers.iter().flatten().map(|r| r.version).max()?;
         Some(RulesInEffect {
             text,
             checks,
+            ci,
             vocabulary,
             version,
             repo_version: repo.map(|r| r.version),
@@ -2080,7 +2102,48 @@ impl State {
                         })
                 })
                 && !self.open_fixes(root)
+                && self.rules_pass_in_ci(root)
         })
+    }
+
+    /// Whether CI passed every rules check the rules map to a CI check, in
+    /// the root's current evidence. A mapped check CI skipped, or did not
+    /// report, has not passed. Rules with no mapping pass.
+    pub fn rules_pass_in_ci(&self, root: &ItemId) -> bool {
+        self.rule_checks(root)
+            .iter()
+            .all(|c| c.ci.is_none() || c.result == Some(CheckResult::Passed))
+    }
+
+    /// Each rules check in effect for `root`, with the CI check that verifies
+    /// it and that check's result in the current evidence: `not_run` when the
+    /// evidence has no such check, none without a mapping or evidence.
+    pub fn rule_checks(&self, root: &ItemId) -> Vec<RuleCheck> {
+        let Some(rules) = self.rules_for(root) else {
+            return Vec::new();
+        };
+        let evidence = self.current_evidence(root);
+        rules
+            .checks
+            .iter()
+            .map(|command| {
+                let ci = rules.ci.get(command).cloned();
+                let result = ci.as_ref().and_then(|name| {
+                    let e = evidence?;
+                    Some(
+                        e.checks
+                            .iter()
+                            .find(|c| c.name == *name)
+                            .map_or(CheckResult::NotRun, |c| c.result),
+                    )
+                });
+                RuleCheck {
+                    command: command.clone(),
+                    ci,
+                    result,
+                }
+            })
+            .collect()
     }
 
     /// The root's evidence when it is about the request the root reports.
@@ -4222,12 +4285,26 @@ impl State {
                 text,
                 checks,
                 vocabulary,
+                ci,
             } => {
                 if rec.actor != Actor::Person {
                     return Err(Reject::ActorNotAllowed);
                 }
                 if vocabulary.as_ref().is_some_and(|v| !v.fits()) {
                     return Err(Reject::BadClass);
+                }
+                // Each mapping names one of the record's own checks and a CI
+                // check name, so the two always travel together.
+                if let Some(map) = ci {
+                    let own = checks.as_deref().unwrap_or_default();
+                    if map.len() > MAX_RULE_CHECKS {
+                        return Err(Reject::LimitReached);
+                    }
+                    if map.iter().any(|(command, name)| {
+                        !own.contains(command) || name.is_empty() || name.len() > MAX_CHECK_NAME
+                    }) {
+                        return Err(Reject::BadCheck);
+                    }
                 }
                 if (text.is_none() && checks.is_none() && vocabulary.is_none())
                     || target.source.is_empty()
@@ -4259,6 +4336,7 @@ impl State {
                     text: text.clone(),
                     checks: checks.clone(),
                     vocabulary: vocabulary.clone().filter(|v| !v.is_empty()),
+                    ci: ci.clone().filter(|m| !m.is_empty()),
                     version: offset,
                 };
                 let (scope_root, scope_target) = (set.root.clone(), set.target.clone());
@@ -4272,6 +4350,7 @@ impl State {
                     if set.text.is_none() && set.checks.is_none() && vocabulary.is_some() {
                         set.text.clone_from(&old.text);
                         set.checks.clone_from(&old.checks);
+                        set.ci.clone_from(&old.ci);
                     }
                     if vocabulary.is_none() {
                         set.vocabulary.clone_from(&old.vocabulary);

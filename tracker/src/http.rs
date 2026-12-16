@@ -1149,6 +1149,9 @@ struct RulesBody {
     /// The values triage may classify with, for this repo or root.
     #[serde(default)]
     vocabulary: Option<kbl_core::work::Vocabulary>,
+    /// The CI check that runs each of `checks`, by command. The fold checks the names.
+    #[serde(default)]
+    ci: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -2043,6 +2046,7 @@ async fn rules<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<RulesBody>) -> Resp
         text: b.text,
         checks: b.checks,
         vocabulary: b.vocabulary,
+        ci: b.ci,
     };
     as_person(&call, rk, record).await
 }

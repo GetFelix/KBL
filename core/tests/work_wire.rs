@@ -226,6 +226,7 @@ fn every_record() -> Vec<WorkRecord> {
             text: Some("one worktree per lane".into()),
             checks: Some(vec!["task lint".into()]),
             vocabulary: None,
+            ci: None,
         },
         WorkRecord::RulesSet {
             target: Target {
@@ -236,6 +237,7 @@ fn every_record() -> Vec<WorkRecord> {
             text: None,
             checks: Some(vec![]),
             vocabulary: None,
+            ci: None,
         },
         WorkRecord::PrStatus {
             item: item("r1"),

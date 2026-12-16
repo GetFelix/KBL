@@ -74,6 +74,7 @@ async fn vocabulary(t: &Tracker<Fake>) {
                 sizes: vec![],
                 needs: vec![],
             }),
+            ci: None,
         },
     )
     .await
