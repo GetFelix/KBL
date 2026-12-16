@@ -2,6 +2,8 @@
 //! TypeScript page runs as WebAssembly; here it links in directly, on the web as part of the
 //! page's own WebAssembly and on desktop and phones as native code.
 
+use std::collections::BTreeMap;
+
 use kbl_wasm::Folder;
 
 use crate::logic::activity::ActivityEvent;
@@ -10,6 +12,7 @@ use crate::logic::handoff::Handoffs;
 use crate::logic::metrics::BASELINE_DAYS;
 use crate::logic::overlap::{Overlaps, overlap_notes};
 use crate::logic::story::Stories;
+use crate::logic::writes::Answered;
 use crate::model::{
     BlockedRow, CumulativeFlow, FeatureSpecRow, ItemRow, MainRow, MetricsHead, ReviewLoad, Sources,
     StageTime, WaitOnPerson, WorkerRow,
@@ -23,6 +26,10 @@ pub const FLOW_DAYS: u32 = 14;
 pub struct Board {
     folder: Folder,
     refused: u32,
+    /// Each question's text by its offset, which the fold does not keep.
+    questions: BTreeMap<u64, String>,
+    /// The latest answer on each item, until a new question on it.
+    answered: BTreeMap<String, Answered>,
 }
 
 /// Everything a view reads, built once per batch of records so every view sees one state.
@@ -54,6 +61,10 @@ pub struct Snapshot {
     pub flow: Option<CumulativeFlow>,
     /// Records the fold did not read, counted and skipped.
     pub refused: u32,
+    /// Each question's text by its offset, for the answer form.
+    pub questions: BTreeMap<u64, String>,
+    /// The latest answer on each item, so a second answer to the same question is not sent.
+    pub answered: BTreeMap<String, Answered>,
 }
 
 /// The format of a refused record that is newer than this build reads.
@@ -70,6 +81,7 @@ impl Board {
     pub fn apply(&mut self, offset: u64, payload: &[u8]) -> Result<bool, Newer> {
         // Offsets are below 2^53, so the f64 the wasm interface takes holds them exactly.
         if self.folder.apply(offset as f64, payload) {
+            self.note(offset, payload);
             return Ok(true);
         }
         match self.folder.newer() {
@@ -78,6 +90,56 @@ impl Board {
                 Ok(false)
             }
             n => Err(Newer(n)),
+        }
+    }
+
+    /// Keeps what the page reads of a question or an answer that the fold does not: the
+    /// question's words, and who answered which question with what.
+    fn note(&mut self, offset: u64, payload: &[u8]) {
+        // Most records are neither; only these carry the word.
+        if !payload.windows(8).any(|w| w == b"question") {
+            return;
+        }
+        let Ok(r) = serde_json::from_slice::<serde_json::Value>(payload) else {
+            return;
+        };
+        let text = |r: &serde_json::Value| {
+            r.get("text")
+                .and_then(|t| t.get("text"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        };
+        let Some(item) = r.get("item").and_then(serde_json::Value::as_str) else {
+            return;
+        };
+        match r.get("kind").and_then(serde_json::Value::as_str) {
+            Some("question") => {
+                if let Some(t) = text(&r) {
+                    self.questions.insert(offset, t);
+                }
+                self.answered.remove(item);
+            }
+            Some("answer") => {
+                if let Some(q) = r.get("question").and_then(serde_json::Value::as_u64) {
+                    self.answered.insert(
+                        item.to_string(),
+                        Answered {
+                            question: q,
+                            by: r
+                                .get("by")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                            text: text(&r).unwrap_or_default(),
+                            chosen: r
+                                .get("chosen")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_string),
+                        },
+                    );
+                }
+            }
+            _ => {}
         }
     }
 
@@ -120,6 +182,8 @@ impl Board {
             },
             flow: cumulative_flow(&self.folder.flow_json(now_ms, FLOW_DAYS)),
             refused: self.refused,
+            questions: self.questions.clone(),
+            answered: self.answered.clone(),
         }
     }
 }
@@ -150,6 +214,35 @@ mod tests {
         assert_eq!(s.items[0].id, "r1");
         assert_eq!(s.items[0].upstream.as_deref(), Some("GetFelix/felix#1"));
         assert_eq!(s.refused, 0);
+    }
+
+    #[test]
+    fn a_question_keeps_its_text_and_an_answer_is_kept_until_the_next_question() {
+        let mut b = Board::new();
+        let q = |t: &str| {
+            serde_json::to_vec(
+                &serde_json::json!({"kind":"question","item":"q1","attempt":1,"text":{"text":t}}),
+            )
+            .unwrap()
+        };
+        b.note(7, &q("Once or per attempt?"));
+        assert_eq!(
+            b.questions.get(&7).map(String::as_str),
+            Some("Once or per attempt?")
+        );
+        let a = serde_json::json!({"kind":"answer","item":"q1","question":7,"by":"ana","text":{"text":""},"chosen":"Once"});
+        b.note(8, &serde_json::to_vec(&a).unwrap());
+        let got = b.answered.get("q1").expect("the answer is kept");
+        assert_eq!(
+            (got.question, got.by.as_str(), got.chosen.as_deref()),
+            (7, "ana", Some("Once"))
+        );
+        // A new question on the item clears what answered the old one.
+        b.note(9, &q("Which client?"));
+        assert!(!b.answered.contains_key("q1"));
+        // A record that is neither is not parsed at all.
+        b.note(10, b"{not json but no such word}");
+        assert_eq!(b.questions.len(), 2);
     }
 
     #[test]

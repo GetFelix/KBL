@@ -21,6 +21,7 @@ pub mod story;
 pub mod system;
 pub mod views;
 pub mod workers;
+pub mod writes;
 
 /// `n one` or `n many`, as the page counts things.
 pub fn plural(n: usize, one: &str, many: &str) -> String {

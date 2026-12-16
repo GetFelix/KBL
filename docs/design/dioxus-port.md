@@ -129,6 +129,32 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   modified click opens a new tab.
 - **Part 5 is split.** 5a is the panel as a reader; 5b adds its actions (claim, answer, block, redo, the summary
   mark) and the write dialogs, which need the tracker client from part 3.
+- **Writes (5b)** port `writes.ts` whole except advice, which comes with triage in part 8. Each write is
+  checked against the log as it is when it is sent, not when its dialog opened, and sent one at a time, so a
+  bulk action never takes more of the team's in-flight slots than one person clicking. A redo writes its note
+  first and sends the redo with the note's offset. A refusal that says the token is no longer valid signs the
+  page out, as a refused token does at sign-in.
+- **Actions** sit under Now in the panel, in the TypeScript order: take back a policy acceptance; block and
+  lift; accept, reject, close, flag and unflag; take and assign; needs; the note to the agent; tier; the answer
+  form. Reject and Close are outlined in the danger colour in the panel and filled only in their confirm, so the
+  panel's one filled button stays the safe one. A busy write marks every button `aria-disabled` rather than
+  `disabled`, which would drop the focus. The answer and note forms are components of their own, so a live
+  record never wipes half-typed text.
+- **Confirms** never put the focus on the send button: the tier, the reason or Cancel has it, so a stray Enter
+  cannot send a write that has no undo. A confirm whose items all changed since it was asked says so and sends
+  nothing.
+- **The activity line** (what the last batch did, with Undo for tier changes and Dismiss) is ported now, at the
+  top of Home, All work and Blocked. The bulk bar it shares a box with on the TypeScript page comes in part 6
+  with marks. Until then the keys and palette commands for writes act on the open item, or else the selected
+  row.
+- **Redo from a key** (R) starts from the newest decision; a decision's own Redo from here button picks it. The
+  TypeScript page also used the decision the keyboard was on; that waits until the story section takes the
+  focus in part 6.
+- **A block's date** is the start of that day where the viewer is on the web. A native build has no time zone
+  database, so it uses the start of the day in UTC.
+- **The built-in log** (`fixture` builds only) takes `as=NAME` to show the page signed in, against an address
+  that answers nothing, so every write ends "Not sent", and `dialog=` to open a write dialog on the open item.
+  Screenshots of the write flow use these; a normal build ignores them.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts

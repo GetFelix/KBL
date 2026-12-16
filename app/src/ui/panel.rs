@@ -4,21 +4,22 @@
 
 use dioxus::prelude::*;
 
-use crate::app::{self, Conn, Store};
+use crate::app::{self, Conn, Store, WriteDialog};
 use crate::logic::activity::{
     ActivityEvent, abs_time, history, linked, money, now_line, since, timeline,
 };
 use crate::logic::card::{needs_line, stage_line, upstream_ref, upstream_url};
 use crate::logic::handoff::{
-    DIFF_NOTE, Handoff, checks_text, diff_text, failed_text, mark_text, pr_url,
+    DIFF_NOTE, Handoff, checks_text, diff_text, failed_text, mark_text, marks, pr_url,
 };
 use crate::logic::overlap::CardOverlaps;
 use crate::logic::stages::stage_label;
 use crate::logic::story::{
     Story, attempt_flags, cited_steps, cited_text, decision_count, flags_for, fork_text,
-    known_offsets, phase_label, rating_text,
+    known_offsets, phase_label, rating_choices, rating_text,
 };
 use crate::logic::views::{Facet, encode_item, value_of};
+use crate::logic::writes::{WriteArgs, can_rate, pending, redo_block};
 use crate::model::{BlockedRow, ItemRow};
 use crate::net;
 
@@ -142,6 +143,7 @@ fn PanelFor(id: String) -> Element {
                             h3 { class: "panel-sec", id: "now-title", "Now" }
                             p { class: "now-text", "{now_line.text}" }
                         }
+                        super::actions::Actions { item: item.clone() }
                         Fields { item: item.clone() }
                         if let Some(card) = overlaps.filter(|c| !c.notes.is_empty()) {
                             Overlaps { card }
@@ -150,7 +152,7 @@ fn PanelFor(id: String) -> Element {
                             HandoffBlock { item: item.clone(), ho }
                         }
                         if let Some(story) = story.clone() {
-                            StorySection { story }
+                            StorySection { item: item.clone(), story }
                         }
                         Linked { item: item.clone() }
                         Timeline { events: events.clone(), now }
@@ -297,6 +299,9 @@ fn Overlaps(card: CardOverlaps) -> Element {
 /// request's checks, its failed steps and the reviewer's mark. Every line is a recorded field.
 #[component]
 fn HandoffBlock(item: ItemRow, ho: Handoff) -> Element {
+    let store: Store = use_context();
+    let rater = can_mark(store, &item);
+    let attempt = ho.attempt;
     let url = pr_url(item.pr.as_deref());
     let checks = checks_text(&item);
     let failed = failed_text(&ho);
@@ -344,8 +349,42 @@ fn HandoffBlock(item: ItemRow, ho: Handoff) -> Element {
                     }
                 }
             }
-            p { class: "muted", "{mark_text(ho.accurate)}." }
+            p { class: "handoff-mark",
+                span { class: "muted", id: "handoff-mark", "{mark_text(ho.accurate)}. " }
+                if rater {
+                    for (accurate, label, pressed) in marks(ho.accurate) {
+                        button {
+                            key: "{accurate}",
+                            r#type: "button",
+                            class: "btn small",
+                            "aria-pressed": if pressed { "true" } else { "false" },
+                            "aria-describedby": "handoff-mark",
+                            onclick: {
+                                let id = item.id.clone();
+                                move |_| rate(store, &id, attempt, accurate)
+                            },
+                            "{label}"
+                        }
+                    }
+                }
+            }
         }
+    }
+}
+
+/// Whether the viewer can mark summaries: signed in, on a log that takes the mark.
+fn can_mark(store: Store, item: &ItemRow) -> bool {
+    app::signed_in(store).is_some() && can_rate(item)
+}
+
+/// Marks the summary of `attempt`. The other mark replaces it, so it asks nothing first.
+fn rate(store: Store, id: &str, attempt: u32, accurate: bool) {
+    if !pending(&store.writes.peek(), id) {
+        app::write(
+            store,
+            vec![id.to_string()],
+            WriteArgs::Rate { attempt, accurate },
+        );
     }
 }
 
@@ -396,7 +435,26 @@ fn FlagList(flags: Vec<crate::logic::story::Flag>, known: Vec<f64>) -> Element {
 /// The decisions the working agent recorded, by phase, with the edits and evidence behind each
 /// and the flags where a claim and the recorded steps disagree.
 #[component]
-fn StorySection(story: Story) -> Element {
+fn StorySection(item: ItemRow, story: Story) -> Element {
+    let store: Store = use_context();
+    let rater = can_mark(store, &item);
+    let writer = app::signed_in(store).is_some();
+    // Why no decision offers a redo, once, when the same reason holds for every attempt.
+    let reasons: std::collections::BTreeSet<Option<&str>> = story
+        .attempts
+        .iter()
+        .map(|a| redo_block(&item, Some(&story), a.attempt))
+        .collect();
+    let redo_note = match reasons.into_iter().collect::<Vec<_>>().as_slice() {
+        [Some(only)] if writer => Some(format!("Redo is not available: {only}")),
+        _ => None,
+    };
+    let redoable: Vec<u32> = story
+        .attempts
+        .iter()
+        .filter(|a| writer && redo_block(&item, Some(&story), a.attempt).is_none())
+        .map(|a| a.attempt)
+        .collect();
     let known = known_offsets(&story);
     let n = decision_count(&story);
     let attempts = story.attempts.len();
@@ -411,7 +469,13 @@ fn StorySection(story: Story) -> Element {
         .attempts
         .iter()
         .filter(|a| a.done)
-        .map(|a| (a.attempt, rating_text(a).unwrap_or("Not marked yet")))
+        .map(|a| {
+            (
+                a.attempt,
+                rating_text(a).map_or("Not marked yet. ".to_string(), |t| format!("{t}. ")),
+                rating_choices(a),
+            )
+        })
         .collect();
     rsx! {
         section { class: "panel-block story", aria_labelledby: "story-title",
@@ -422,6 +486,9 @@ fn StorySection(story: Story) -> Element {
                 " across {attempts} "
                 if attempts == 1 { "attempt" } else { "attempts" }
                 ". Flags come from fixed rules over what was recorded; a step nobody recorded is invisible to them."
+            }
+            if let Some(n) = redo_note {
+                p { class: "muted small", "{n}" }
             }
             FlagList { flags: loose, known: known.clone() }
             if !forks.is_empty() {
@@ -500,6 +567,21 @@ fn StorySection(story: Story) -> Element {
                                     flags: flags_for(&story, d.offset).into_iter().cloned().collect::<Vec<_>>(),
                                     known: known.clone(),
                                 }
+                                if redoable.contains(&d.attempt) {
+                                    p {
+                                        button {
+                                            r#type: "button",
+                                            class: "btn small",
+                                            aria_label: "Redo from decision {d.offset} on attempt {d.attempt}",
+                                            title: "Start a new attempt that branches from this decision",
+                                            onclick: {
+                                                let (id, at) = (item.id.clone(), d.offset);
+                                                move |_| app::open_dialog(store, WriteDialog::Redo { item: id.clone(), pick: Some(at) })
+                                            },
+                                            "Redo from here"
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -509,8 +591,27 @@ fn StorySection(story: Story) -> Element {
                 div { class: "phase",
                     h4 { "Is the summary accurate?" }
                     ul { class: "plain-list",
-                        for (a, said) in rated {
-                            li { span { class: "label", "Attempt {a} summary " } span { class: "muted", "{said}" } }
+                        for (a, said, choices) in rated {
+                            li { key: "{a}", class: "rating",
+                                span { class: "label", id: "rating-{a}", "Attempt {a} summary " }
+                                span { class: "muted", "{said}" }
+                                if rater {
+                                    for (accurate, label, pressed) in choices {
+                                        button {
+                                            key: "{accurate}",
+                                            r#type: "button",
+                                            class: "btn small",
+                                            "aria-pressed": if pressed { "true" } else { "false" },
+                                            "aria-describedby": "rating-{a}",
+                                            onclick: {
+                                                let id = item.id.clone();
+                                                move |_| rate(store, &id, a, accurate)
+                                            },
+                                            "{label}"
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
