@@ -518,6 +518,7 @@ fn StorySection(item: ItemRow, story: Story) -> Element {
                                 class: "decision",
                                 id: at_id(d.offset),
                                 tabindex: "-1",
+                                "data-at": "{d.offset}",
                                 "data-attempt": "{d.attempt}",
                                 p { class: "chosen",
                                     strong { "{d.chosen}" }

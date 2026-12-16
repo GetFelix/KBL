@@ -444,3 +444,31 @@ svg.defs { position: absolute; }
 .kinds .chip[data-on] .count { color: inherit; opacity: .8; }
 .toolbar .kinds { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .toolbar .kinds .chip { flex-shrink: 0; white-space: nowrap; }
+
+/* Part 6b: Home's own queue and since you were last here. */
+.since { margin-bottom: var(--surface-gap); }
+.since .title .count { color: var(--muted); font-weight: var(--weight-regular); font-variant-numeric: tabular-nums; }
+.since .note { margin-bottom: 0; }
+.since-list { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.since-link { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px; border-radius: var(--radius-pill); border: 1px solid var(--line); background: var(--inset); color: var(--text); font: inherit; font-size: var(--text-sm); cursor: pointer; text-align: left; }
+.since-link::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.since-link[data-kind=question]::before { background: var(--accent); }
+.since-link[data-kind=red]::before { background: var(--danger); }
+.since-link[data-kind=merged]::before, .since-link[data-kind=done]::before { background: var(--ok); }
+.since-link:hover { border-color: var(--line-strong); }
+.since-link:focus-visible, .queue-row:focus-visible, .link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.home-queue-list { list-style: none; margin: 0; padding: 0; }
+.home-queue-item { border-bottom: 1px solid var(--line); }
+.home-queue-item:last-child { border-bottom: 0; }
+.queue-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; width: 100%; padding: 10px 0 6px; border: 0; background: transparent; color: var(--text); font: inherit; font-size: var(--text-sm); text-align: left; cursor: pointer; }
+.queue-row .ref { color: var(--muted); font-family: var(--font-mono); font-size: var(--text-xs); }
+.queue-row .queue-title { font-weight: var(--weight-medium); min-width: 0; }
+.queue-row .why { color: var(--muted); font-size: var(--text-xs); }
+.queue-row:hover .queue-title { text-decoration: underline; }
+.home-queue .inbox-act { padding-bottom: 10px; }
+.home-queue .btns { margin-top: var(--space-2); }
+.clear { display: flex; gap: var(--space-3); align-items: start; padding: var(--space-2) 0; }
+.clear-mark { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--ok-soft); color: var(--ok); font-weight: var(--weight-bold); flex: none; }
+.clear-title { margin: 4px 0; font-weight: var(--weight-medium); }
+.clear .note { margin: 0; }
+.link { padding: 0; border: 0; background: none; color: var(--accent-ink); font: inherit; text-decoration: underline; cursor: pointer; }
