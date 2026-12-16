@@ -222,6 +222,24 @@ pub fn local_set(key: &str, value: &str) {
     LOCAL.with(|l| l.borrow_mut().insert(key.to_string(), value.to_string()));
 }
 
+/// A number in [0, 1) for keys that must differ between requests, such as a pool request's
+/// id. Not for secrets.
+pub fn random() -> f64 {
+    #[cfg(feature = "web")]
+    {
+        js_sys::Math::random()
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        use std::hash::{BuildHasher, RandomState};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        // RandomState is seeded afresh per process; the counter keeps calls apart within one.
+        let h = RandomState::new().hash_one(CALLS.fetch_add(1, Ordering::Relaxed));
+        (h >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
 /// Whether the viewer is on a Mac, where Mod is ⌘.
 pub fn on_mac() -> bool {
     #[cfg(feature = "web")]

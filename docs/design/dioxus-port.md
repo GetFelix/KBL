@@ -218,9 +218,21 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   the form in the card. A change to a price in effect shows old to new and needs the confirm box ticked, and the
   request carries the price it replaces, so the tracker refuses it if someone changed the price meanwhile; the
   form also checks again at Save against the newest fold, as the TypeScript page does.
+- **Workers (7c)**, the TypeScript page's Workers dialog, is a page: live, holding and ended counts on three
+  cards, the pools under Start agents, then one card per supervisor with a table of its workers (state, the
+  heartbeat for a live one, what it was launched with, what it holds and since when) and a Stop for each live
+  worker. Stop all, for a group or for every group, asks twice, as the dialog did. On a phone each worker's row
+  stacks, with its Stop at the right. The pools are read on open, on sign-in or sign-out, and every 3 seconds
+  while the page is open, so a request reads Requested, then Acknowledged, then its counts. Signed out, Start
+  agents offers sign-in, which also lets a person stop a worker. The app has no project picker yet (part 8), so
+  the page lists every supervisor and a request names no project, which the TypeScript page also does with no
+  project chosen; the tracker then holds the request to the supervisor's own binding.
+- **A pool request's id** takes its random part from the browser's `Math.random` on the web and from a hasher the
+  standard library seeds per process on desktop and phone, so no new dependency comes in for it.
 - **The built-in log** now has an Opus price imported long ago, a Sonnet price set for next week and Haiku usage
   with no price, so both pages show every state. `edit=MODEL:UNIT&to=DOLLARS` opens a price form, for screenshots.
-- **The built-in log's tracker** answers the trust read with a small sample, so the page can be seen whole.
+- **The built-in log's tracker** answers the trust read with a small sample, and the pools read with a running
+  pool and a supervisor gone offline, so both pages can be seen whole.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts
