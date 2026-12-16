@@ -110,11 +110,11 @@ try {
     KBL_SUPERVISE_CONFIG: config("supproc", null),
     KBL_EXTEND_EVERY_MS: "1000",
   });
-  const refused = await sup.tool("supervise_start", { count: 1, kinds: ["split"], milestone }).then(
+  const refused = await sup.tool("supervise_start", { count: 1, kinds: ["feature"], milestone }).then(
     () => null,
     (e) => e.message,
   );
-  check(refused?.includes("no work procedure for split"), `a pool cannot take a kind with no procedure: ${refused}`);
+  check(refused?.includes("no work procedure for feature"), `a pool cannot take a kind with no procedure: ${refused}`);
 
   await sup.tool("supervise_start", { count: 1, milestone });
   const asked = () => workLog().some((r) => r.kind === "question" && r.item === ambiguous);
