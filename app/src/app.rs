@@ -57,7 +57,16 @@ pub enum Conn {
 /// Everything the page draws from. All fields are signals, so the struct is `Copy`.
 #[derive(Clone, Copy)]
 pub struct Store {
+    /// What the views read: the log's snapshot, with its items and Blocked rows scoped to the
+    /// project the page shows.
     pub snap: Signal<Option<Rc<Snapshot>>>,
+    /// The same snapshot before the scope, so a switch scopes again without waiting for the log
+    /// and the project list names every project.
+    pub everything: Signal<Option<Rc<Snapshot>>>,
+    /// The project whose work the page shows (`github:getfelix/kbl`, or `unassigned`); None is
+    /// every project. Part of the address, and never of a saved view, so opening one cannot
+    /// widen or move the scope.
+    pub project: Signal<Option<String>>,
     pub conn: Signal<Conn>,
     /// The page's clock, moved on every 30 s so ages stay true without a new record.
     pub now: Signal<f64>,
@@ -170,6 +179,8 @@ pub enum Overlay {
     Help,
     /// Naming a new view (None) or editing a saved one.
     SaveView(Option<String>),
+    /// Queue triage for existing issues, for the shown project.
+    QueueTriage,
 }
 
 /// Where this browser keeps saved views and the child-cards choice: the same keys as the
@@ -195,6 +206,8 @@ impl Store {
         let search = net::opened_with();
         Store {
             snap: Signal::new(None),
+            everything: Signal::new(None),
+            project: Signal::new(crate::logic::projects::project_from_search(&search)),
             conn: Signal::new(Conn::Setup),
             now: Signal::new(net::now_ms()),
             view: Signal::new(decode_view(&search)),
@@ -232,11 +245,14 @@ impl Store {
     }
 
     fn publish(mut self, board: &Board, now: f64) {
-        let snap = board.snapshot(now);
-        let at = snap.head.map_or(0.0, |h| h as f64);
-        let next = track_waiting(&self.waiting.peek(), &snap.items, at);
+        let all = Rc::new(board.snapshot(now));
+        let at = all.head.map_or(0.0, |h| h as f64);
+        // Waits are tracked on every project's items, so a switch of scope keeps them.
+        let next = track_waiting(&self.waiting.peek(), &all.items, at);
         self.waiting.set(next);
-        // A mark on an item the log no longer has would act on nothing.
+        let snap = scope_snapshot(&all, self.project.peek().as_deref());
+        // A mark on an item the log no longer has, or that is outside the project, would act on
+        // nothing.
         let kept: Vec<String> = self
             .marked
             .peek()
@@ -247,7 +263,8 @@ impl Store {
         if kept.len() != self.marked.peek().len() {
             self.marked.set(kept);
         }
-        self.snap.set(Some(Rc::new(snap)));
+        self.everything.set(Some(all));
+        self.snap.set(Some(snap));
         read_activity(self, board);
         settle(self);
     }
@@ -256,6 +273,61 @@ impl Store {
     fn hold(mut self, board: &Rc<RefCell<Board>>) {
         self.fold.set(Some(board.clone()));
     }
+}
+
+/// The snapshot with its items and Blocked rows in `project`, or the same one for every project.
+fn scope_snapshot(all: &Rc<Snapshot>, project: Option<&str>) -> Rc<Snapshot> {
+    use crate::logic::projects::{scope_blocked, scope_items};
+    let Some(p) = project else {
+        return all.clone();
+    };
+    let items = scope_items(&all.items, Some(p));
+    let blocked = scope_blocked(&all.blocked, &items);
+    Rc::new(Snapshot {
+        items,
+        blocked,
+        ..(**all).clone()
+    })
+}
+
+/// Shows one project's work, or every project's with None. Marks and the open item belong to
+/// the project that was shown, so a bulk action or the panel can never act on another
+/// project's work; filters, search and the view stay. The switch makes a history entry, so
+/// Back shows the project that was shown before.
+pub fn show_project(store: Store, project: Option<String>) {
+    if *store.project.peek() == project {
+        return;
+    }
+    let search = encode_item(&net::current_search(), *store.view.peek(), None);
+    let search = crate::logic::projects::project_to_search(&search, project.as_deref());
+    scope_to(store, project);
+    net::set_address(&search, true);
+}
+
+fn scope_to(mut store: Store, project: Option<String>) {
+    store.project.set(project.clone());
+    let all = store.everything.peek().clone();
+    if let Some(all) = all {
+        store
+            .snap
+            .set(Some(scope_snapshot(&all, project.as_deref())));
+    }
+    store.marked.set(Vec::new());
+    store.selected.set(None);
+    if store.open.peek().is_some() {
+        store.open.set(None);
+        refresh_activity(store);
+    }
+}
+
+/// The projects the log has work in, and whether the page can show the one it is scoped to.
+pub fn projects(store: Store) -> (Vec<crate::logic::projects::ProjectEntry>, bool) {
+    use crate::logic::projects::{project_known, project_list};
+    let all = store.everything.read();
+    let items = all.as_ref().map_or(&[][..], |s| &s.items[..]);
+    let synced = all.is_some() && !matches!(*store.conn.read(), Conn::Loading { .. });
+    let known = project_known(items, store.project.read().as_deref(), synced);
+    (project_list(items), known)
 }
 
 /// Reads what happened on the open item and its children, which the panel's sections show.
@@ -420,14 +492,114 @@ pub async fn request_pool(
         return Some(("signed_out".into(), "Not signed in to the tracker.".into()));
     };
     let id = crate::logic::pools::new_request_id(net::now_ms(), net::random());
-    // The page shows no project yet, so a request names none and the supervisor uses its own.
-    let req = crate::logic::pools::pool_request(&id, &supervisor, count, None);
+    // With no project shown, a request names none and the supervisor uses its own binding.
+    let project = store.project.peek().clone();
+    let req = crate::logic::pools::pool_request(&id, &supervisor, count, project.as_deref());
     let o = t.write(&req).await;
     signed_out_by(store, &t, &o);
     match o {
         Outcome::Ok { .. } => None,
         Outcome::Refused { why, reason, .. } => Some((why, reason)),
         o => Some(("failed".into(), o.reason())),
+    }
+}
+
+/// The issues of the shown project that wait for a person with no agent work, for Queue
+/// triage, or why the page cannot say.
+pub async fn admission_preview(store: Store) -> Result<crate::logic::admission::Waiting, String> {
+    use crate::logic::admission::{admission_body, admission_refusal, parse_waiting};
+    let Some(t) = store.tracker.peek().clone() else {
+        return Err("Not signed in to the tracker.".into());
+    };
+    let project = store.project.peek().clone();
+    let Some(body) = admission_body(project.as_deref(), None) else {
+        return Err("Choose a project first: triage is queued for one project at a time.".into());
+    };
+    #[cfg(feature = "fixture")]
+    if t.is_fixture() {
+        return Ok(fixture_waiting(
+            store,
+            project.as_deref().unwrap_or_default(),
+        ));
+    }
+    let (o, b) = t
+        .post_read(
+            "/v1/work/admission/preview",
+            body,
+            "No answer from the tracker.",
+        )
+        .await;
+    signed_out_by(store, &t, &o);
+    match o {
+        Outcome::Ok { .. } => {
+            parse_waiting(&b).ok_or_else(|| "The tracker answered without a list.".into())
+        }
+        Outcome::Refused { why, reason, .. } => Err(admission_refusal(why == "404", &reason)),
+        o => Err(o.reason()),
+    }
+}
+
+/// Queues triage for `items` of the shown project: what was created, skipped and failed, or
+/// why nothing was sent.
+pub async fn admission_backfill(
+    store: Store,
+    items: Vec<String>,
+) -> Result<crate::logic::admission::Backfill, String> {
+    use crate::logic::admission::{admission_body, admission_refusal, parse_backfill};
+    let Some(t) = store.tracker.peek().clone() else {
+        return Err("Not signed in to the tracker.".into());
+    };
+    let project = store.project.peek().clone();
+    let Some(body) = admission_body(project.as_deref(), Some(&items)) else {
+        return Err("Not signed in to the tracker.".into());
+    };
+    #[cfg(feature = "fixture")]
+    if t.is_fixture() {
+        return Err("The built-in log has no tracker, so nothing was sent.".into());
+    }
+    // The tracker may have queued some before the page stopped waiting; a retry creates
+    // nothing twice.
+    let (o, b) = t
+        .post_read(
+            "/v1/work/admission/backfill",
+            body,
+            "No answer from the tracker; some may have been queued. Run it again: nothing is queued twice.",
+        )
+        .await;
+    signed_out_by(store, &t, &o);
+    match o {
+        Outcome::Ok { .. } => {
+            parse_backfill(&b).ok_or_else(|| "The tracker answered without a result.".into())
+        }
+        Outcome::Refused { why, reason, .. } => Err(admission_refusal(why == "404", &reason)),
+        o => Err(o.reason()),
+    }
+}
+
+/// The built-in log's answer to a preview: the project's roots in Triage that nobody accepted
+/// and that have no triage work of their own, as the tracker would count them.
+#[cfg(feature = "fixture")]
+fn fixture_waiting(store: Store, project: &str) -> crate::logic::admission::Waiting {
+    let all = store.everything.peek().clone();
+    let items = all.as_ref().map_or(&[][..], |s| &s.items[..]);
+    let listed: Vec<(String, String)> = items
+        .iter()
+        .filter(|i| {
+            i.project.as_deref() == Some(project)
+                && i.stage == "triage"
+                && i.parent.is_none()
+                && !i.accepted
+                && !items
+                    .iter()
+                    .any(|c| c.parent.as_deref() == Some(i.id.as_str()))
+        })
+        .map(|i| (i.id.clone(), i.title.clone()))
+        .collect();
+    crate::logic::admission::Waiting {
+        project: project.to_string(),
+        waiting: listed.len() as u64,
+        items: listed,
+        more: false,
     }
 }
 
@@ -678,6 +850,10 @@ fn fixture_demo(mut store: Store, f: &crate::fixture::Fixture) {
         let items = b.snapshot(f.now_ms).items;
         let mark = crate::logic::seen::mark_of(&items, n as f64 - 1.0, f.now_ms);
         store.seen.set(Some((key, mark)));
+    }
+    // `triage=1` opens Queue triage for the shown project, and `triage=result` shows a result.
+    if param("triage").is_some() {
+        store.overlay.set(Overlay::QueueTriage);
     }
     let (Some(d), Some(item)) = (param("dialog"), store.open.peek().clone()) else {
         return;
@@ -1022,6 +1198,11 @@ pub fn follow_history(mut store: Store) {
             let spec = decode_spec(&search);
             store.view.set(spec.view);
             store.spec.set(spec);
+            // Back and Forward between projects show the project the address names.
+            let project = crate::logic::projects::project_from_search(&search);
+            if *store.project.peek() != project {
+                scope_to(store, project);
+            }
             let open = decode_item(&search);
             if *store.open.peek() != open {
                 if open.is_some() {

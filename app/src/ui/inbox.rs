@@ -7,6 +7,9 @@ use dioxus::prelude::*;
 
 use super::actions::TierSelect;
 use crate::app::{self, ConfirmKind, Store, WriteDialog};
+use crate::logic::advice::{
+    advice_changed, advice_text, can_advise, check_advice, parse_deps, parse_split,
+};
 use crate::logic::decisions::{answered_rows, answered_status, decision_facts, facts_line};
 use crate::logic::handoff::check_tries;
 use crate::logic::inbox::{InboxKind, inbox_kind, kind_counts, question_text};
@@ -348,6 +351,26 @@ fn ProposalStrip(item: ItemRow, busy: bool) -> Element {
     let p = item.proposal.clone();
     let id = item.id.clone();
     let field = format!("inbox-tier-{}", item.id);
+    // Adjusting triage's advice: key 3 opens it. What was typed stays while the advice it was
+    // written against does; triage answering again, or the edit landing, starts it over.
+    let advise = p.as_ref().filter(|_| can_advise(&item)).and_then(|p| p.at);
+    let base = p
+        .as_ref()
+        .map(|p| (p.at, p.depends_on.clone(), p.split.clone()));
+    let opens = advise_opens(&id);
+    let mut editing = use_signal(|| opens);
+    let start = p.as_ref().map(advice_text).unwrap_or_default();
+    let mut deps = use_signal(|| start.0.clone());
+    let mut split = use_signal(|| start.1.clone());
+    use_effect(use_reactive!(|base| {
+        let (d, s) = base
+            .as_ref()
+            .map(|(_, d, s)| (d.join(", "), s.join("\n")))
+            .unwrap_or_default();
+        deps.set(d);
+        split.set(s);
+        editing.set(opens);
+    }));
     rsx! {
         if let Some(p) = &p {
             if !p.why.is_empty() {
@@ -390,6 +413,132 @@ fn ProposalStrip(item: ItemRow, busy: bool) -> Element {
                     },
                 }
             }
+            if advise.is_some() {
+                Keyed {
+                    n: 3,
+                    label: "Adjust advice\u{2026}",
+                    class: if *editing.read() { "ghost" } else { "" },
+                    busy: false,
+                    onclick: move |_| {
+                        let was = *editing.peek();
+                        editing.set(!was);
+                    },
+                }
+            }
+        }
+        if let Some(at) = advise.filter(|_| *editing.read()) {
+            AdviceForm { item: item.clone(), at, deps, split, editing }
+        }
+    }
+}
+
+/// The advice editor: what the proposal waits on and how to split it. Enter in the ids field or
+/// Ctrl+Enter saves, Escape closes. The page checks what the tracker would refuse, and the
+/// tracker and the fold still decide.
+#[component]
+fn AdviceForm(
+    item: ItemRow,
+    at: f64,
+    deps: Signal<String>,
+    split: Signal<String>,
+    editing: Signal<bool>,
+) -> Element {
+    let store: Store = use_context();
+    let mut problem = use_signal(String::new);
+    let id = item.id.clone();
+    let deps_field = format!("inbox-deps-{id}");
+    let split_field = format!("inbox-split-{id}");
+    let error = format!("inbox-advice-error-{id}");
+    let focus = deps_field.clone();
+    let save = {
+        let id = id.clone();
+        let item = item.clone();
+        move || {
+            if pending(&store.writes.peek(), &id) {
+                return;
+            }
+            let d = parse_deps(&deps.peek());
+            let s = parse_split(&split.peek());
+            // A dependency may be in another project, so the check reads every project's items.
+            let all = store.everything.peek().clone();
+            let items = all.as_ref().map_or(&[][..], |a| &a.items[..]);
+            let p = item.proposal.clone().unwrap_or_default();
+            let why = check_advice(&item, &d, &s, items)
+                .or_else(|| (!advice_changed(&p, &d, &s)).then(|| "Nothing changed.".to_string()));
+            if let Some(why) = why {
+                problem.set(why);
+                return;
+            }
+            problem.set(String::new());
+            app::write(
+                store,
+                vec![id.clone()],
+                WriteArgs::Advice {
+                    depends_on: d,
+                    split: s,
+                    proposal: at as u64,
+                },
+            );
+        }
+    };
+    let on_key = {
+        let mut save = save.clone();
+        move |e: KeyboardEvent| {
+            if e.key() == Key::Escape {
+                e.prevent_default();
+                e.stop_propagation();
+                editing.set(false);
+            } else if e.key() == Key::Enter && (e.modifiers().ctrl() || e.modifiers().meta()) {
+                e.prevent_default();
+                save();
+            }
+        }
+    };
+    let mut submit = save.clone();
+    rsx! {
+        form {
+            class: "inbox-advice",
+            id: "inbox-advice-{id}",
+            aria_label: "Adjust triage\u{2019}s advice",
+            onmounted: move |_| {
+                document::eval(&format!("document.getElementById('{focus}')?.focus()"));
+            },
+            onsubmit: move |e: FormEvent| {
+                e.prevent_default();
+                submit();
+            },
+            onkeydown: on_key,
+            label { r#for: "{deps_field}", class: "field-label", "Waits on (item ids)" }
+            input {
+                id: "{deps_field}",
+                r#type: "text",
+                class: "inbox-input mono",
+                autocomplete: "off",
+                spellcheck: "false",
+                "aria-describedby": "{error}",
+                "aria-invalid": (!problem.read().is_empty()).then_some("true"),
+                value: "{deps}",
+                onfocus: move |_| super::palette::typing(store, true),
+                onblur: move |_| super::palette::typing(store, false),
+                oninput: move |e| deps.set(e.value()),
+            }
+            label { r#for: "{split_field}", class: "field-label", "Split into (one title per line)" }
+            textarea {
+                id: "{split_field}",
+                class: "inbox-textarea",
+                rows: "3",
+                "aria-describedby": "{error}",
+                value: "{split}",
+                onfocus: move |_| super::palette::typing(store, true),
+                onblur: move |_| super::palette::typing(store, false),
+                oninput: move |e| split.set(e.value()),
+            }
+            div { class: "inbox-row",
+                button { r#type: "submit", class: "btn small primary", "Save" }
+                button { r#type: "button", class: "btn small", onclick: move |_| editing.set(false), "Cancel" }
+                span { class: "hint", "Ctrl+Enter saves, Esc closes" }
+            }
+            p { class: "field-error", id: "{error}", role: "alert", "{problem}" }
         }
     }
 }
@@ -445,5 +594,19 @@ pub fn AnsweredList() -> Element {
                 }
             }
         }
+    }
+}
+
+/// Whether the advice editor starts open: only the built-in log does that, with `advise=ID`,
+/// so a screenshot can show it without a click.
+fn advise_opens(id: &str) -> bool {
+    #[cfg(feature = "fixture")]
+    {
+        crate::app::fixture_param("advise").as_deref() == Some(id)
+    }
+    #[cfg(not(feature = "fixture"))]
+    {
+        let _ = id;
+        false
     }
 }
