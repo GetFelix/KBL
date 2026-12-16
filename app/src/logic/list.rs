@@ -156,7 +156,8 @@ pub fn in_scope(s: &Shown) -> Vec<ItemRow> {
         | View::Metrics
         | View::Spend
         | View::Prices
-        | View::Workers => s.items.to_vec(),
+        | View::Workers
+        | View::Sources => s.items.to_vec(),
         View::Inbox => inbox_for(s.items, s.viewer, s.kind)
             .into_iter()
             .cloned()
@@ -215,7 +216,13 @@ fn placed(s: &Shown) -> (Vec<ItemRow>, String, bool) {
 pub fn visible(s: &Shown) -> Vec<Group> {
     if matches!(
         s.view,
-        View::Home | View::Features | View::Metrics | View::Spend | View::Prices | View::Workers
+        View::Home
+            | View::Features
+            | View::Metrics
+            | View::Spend
+            | View::Prices
+            | View::Workers
+            | View::Sources
     ) {
         return Vec::new();
     }
@@ -269,7 +276,13 @@ pub fn visible(s: &Shown) -> Vec<Group> {
 pub fn swimlanes(s: &Shown) -> Option<Vec<Lane>> {
     if matches!(
         s.view,
-        View::Home | View::Features | View::Metrics | View::Spend | View::Prices | View::Workers
+        View::Home
+            | View::Features
+            | View::Metrics
+            | View::Spend
+            | View::Prices
+            | View::Workers
+            | View::Sources
     ) {
         return None;
     }

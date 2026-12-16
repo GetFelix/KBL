@@ -73,6 +73,10 @@ pub struct Store {
     pub auth: Signal<Auth>,
     /// The tracker as the signed-in person, for its /v1 routes.
     pub tracker: Signal<Option<Tracker>>,
+    /// The signed-in person's teams and whether they are an org admin, from `/v1/me`, for the
+    /// Sources page's calls. Empty while signed out.
+    pub teams: Signal<Vec<String>>,
+    pub org_admin: Signal<bool>,
     /// What the tracker offers for single sign-on: the web build only, None without it.
     pub offer: Signal<Option<Offer>>,
     /// A failed sign-in's sentence, from the address the tracker sent the person back to.
@@ -200,6 +204,8 @@ impl Store {
             waiting: Signal::new(BTreeMap::new()),
             auth: Signal::new(Auth::SignedOut),
             tracker: Signal::new(None),
+            teams: Signal::new(Vec::new()),
+            org_admin: Signal::new(false),
             offer: Signal::new(None),
             sign_in_error: Signal::new(None),
             sign_in_open: Signal::new(false),
@@ -425,6 +431,123 @@ pub async fn request_pool(
     }
 }
 
+/// Whether the Sources page can call the tracker: a sign-in, and a team to ask.
+pub fn sources_access(store: Store) -> crate::logic::sources::Access {
+    use crate::logic::sources::Access;
+    match &*store.auth.read() {
+        Auth::Checking => Access::Checking,
+        Auth::Refused(r) => Access::Refused(r.clone()),
+        Auth::SignedOut => Access::SignedOut,
+        Auth::SignedIn { person, .. } => match &*store.tracker.read() {
+            None => Access::SignedOut,
+            Some(t) => {
+                if crate::logic::sources::pick_team(t.team(), &store.teams.read()).is_some() {
+                    Access::Ready
+                } else {
+                    Access::NoTeam(person.clone())
+                }
+            }
+        },
+    }
+}
+
+/// A call under the viewer's team for the Sources page, or a failed outcome naming why no one
+/// can call. A 401 signs the page out, as any write does.
+pub async fn sources_call(
+    store: Store,
+    method: &'static str,
+    path: String,
+    body: Option<serde_json::Value>,
+) -> (Outcome, serde_json::Value) {
+    let t = store.tracker.peek().clone();
+    let team = t
+        .as_ref()
+        .and_then(|t| crate::logic::sources::pick_team(t.team(), &store.teams.peek()));
+    let (Some(t), Some(team)) = (t, team) else {
+        let why = crate::logic::sources::access_message(&sources_access(store));
+        return (Outcome::Failed { reason: why }, serde_json::Value::Null);
+    };
+    let (o, b) = t.team_call(method, &team, &path, body).await;
+    signed_out_by(store, &t, &o);
+    (o, b)
+}
+
+/// Asks a worker for a read-only listing of `source` and waits for it: the check, or why there
+/// is none. `draft` tries rules that are not saved yet. `alive` is read before each wait, so a
+/// page that moved on stops asking.
+pub async fn dry_run(
+    store: Store,
+    source: String,
+    draft: Option<crate::logic::sources::RuleChoice>,
+    alive: impl Fn() -> bool,
+) -> Option<Result<crate::logic::sources::Check, String>> {
+    use crate::logic::signin::encode_component;
+    use crate::logic::sources::{
+        CHECK_READS, check_delay_ms, choice_body, parse_check, refusal_message,
+    };
+    let body = match &draft {
+        Some(d) => serde_json::json!({ "draft": choice_body(d) }),
+        None => serde_json::json!({}),
+    };
+    let path = format!("sources/{}/check", encode_component(&source));
+    let (o, b) = sources_call(store, "POST", path.clone(), Some(body)).await;
+    if !matches!(o, Outcome::Ok { .. }) {
+        return Some(Err(refusal_message(&o)));
+    }
+    let mut c = parse_check(&b);
+    let mut attempt = 0;
+    while let Some(check) = c.as_ref().filter(|c| !c.done && attempt < CHECK_READS) {
+        net::sleep(check_delay_ms(attempt)).await;
+        attempt += 1;
+        if !alive() {
+            return None;
+        }
+        let (o, b) = sources_call(
+            store,
+            "GET",
+            format!("{path}/{}", encode_component(&check.id)),
+            None,
+        )
+        .await;
+        if !matches!(o, Outcome::Ok { .. }) {
+            return Some(Err(refusal_message(&o)));
+        }
+        c = parse_check(&b).or(c);
+    }
+    Some(match c {
+        Some(c) if c.done && c.report.is_some() => Ok(c),
+        _ => Err(
+            "No worker answered. A source's worker must hold its group's lease: is ingest running?"
+                .into(),
+        ),
+    })
+}
+
+/// Pauses, resumes or removes the sources, at most a hundred to a call. Resolves to how many
+/// went and the refusal that stopped the rest.
+pub async fn bulk_sources(
+    store: Store,
+    verb: crate::logic::sources::Bulk,
+    sources: Vec<String>,
+) -> (usize, Option<String>) {
+    use crate::logic::sources::{MAX_CONNECT, refusal_message};
+    let mut done = 0;
+    for chunk in sources.chunks(MAX_CONNECT) {
+        let (o, _) = sources_call(
+            store,
+            "POST",
+            format!("sources/{}", verb.key()),
+            Some(serde_json::json!({ "sources": chunk })),
+        )
+        .await;
+        if !matches!(o, Outcome::Ok { .. }) {
+            return (done, Some(refusal_message(&o)));
+        }
+        done += chunk.len();
+    }
+    (done, None)
+}
+
 /// Reads the open item's activity again from the fold the source holds.
 fn refresh_activity(store: Store) {
     let fold = store.fold.peek().clone();
@@ -530,6 +653,9 @@ fn fixture_demo(mut store: Store, f: &crate::fixture::Fixture) {
             person,
             email: String::new(),
         });
+        store.teams.set(vec!["core".into()]);
+        // `admin=0` shows the page as a team member who is not an org admin.
+        store.org_admin.set(param("admin").as_deref() != Some("0"));
     }
     // `marks=a,b` marks rows, and `kind=` picks a kind of Needs you.
     if let Some(m) = param("marks") {
@@ -1047,6 +1173,8 @@ async fn sign_in_with(
                 None => session::forget_person(),
             }
             store.tracker.set(Some(t));
+            store.teams.set(me.teams);
+            store.org_admin.set(me.org_admin);
             store.auth.set(Auth::SignedIn {
                 person: me.person,
                 email,
@@ -1069,6 +1197,8 @@ async fn sign_in_with(
 pub fn sign_out(mut store: Store) {
     session::forget_person();
     store.tracker.set(None);
+    store.teams.set(Vec::new());
+    store.org_admin.set(false);
     store.eligibility.set(None);
     store.auth.set(Auth::SignedOut);
     if keeper_session().is_some() {
