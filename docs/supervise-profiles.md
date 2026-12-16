@@ -112,6 +112,54 @@ command = [
 
 Copilot CLI's commit trailer and its switch to turn it off are not verified here; check its docs and a test commit.
 
+## Claude Code in a container
+
+The same worker in a container, so it sees only its workdir and the paths listed, and reaches only what its network
+routes to ([environments](design/supervise.md#environments-format-39-built)). The tracker's log must be at format
+39.
+
+```toml
+[profiles.claude-box]
+kind = "command"
+vendor = "anthropic"
+model = "sonnet"
+mcp_config = "json"
+workdir = "/work/{worker}"
+pass_env = ["ANTHROPIC_API_KEY"]
+set_env = { HOME = "{workdir}/.home" }
+git_identity = { name = "Your Name", email = "you@example.com" }
+command = [
+  "claude", "-p", "Take work with the kbl work_next tool and do it, until it hands you none.",
+  "--model", "{model}",
+  "--mcp-config", "{mcp_config_path}",
+  "--strict-mcp-config",
+  "--settings", "/etc/kbl/claude-settings.json",
+]
+
+[profiles.claude-box.environment]
+kind = "container"
+runtime = "docker"
+image = "ghcr.io/acme/kbl-worker:2026.12@sha256:<64 hex digits>"
+network = "kbl-egress"
+mounts = [{ source = "/etc/kbl/claude-settings.json" }]
+```
+
+- The image carries `claude`, `git` and whatever the repo's checks need. Pin it by digest
+  (`docker buildx imagetools inspect <image>` prints it); a tag alone is refused. `kbl_mcp = "/usr/local/bin/kbl-mcp"`
+  in the environment table uses a `kbl-mcp` built into the image; without it the supervisor's own is mounted.
+- `kbl-egress` is a network you make whose only way out is a gateway to the tracker, the Felix broker,
+  `api.anthropic.com`, your git host and a package mirror. KBL does not make it and runs no proxy.
+  `network = "none"` cuts the worker off from the tracker and the model too, so it only proves the image starts.
+- The tracker and broker addresses the supervisor hands workers must be reachable from that network; loopback ones
+  are refused for a container profile.
+- `HOME` points into the workdir, so the CLI's own files stay with the worker and nothing of the host's home is
+  seen. No saved login is mounted, so this logs in with an API key; to share a login, mount its directory
+  explicitly, and writable only if the CLI must write to it.
+- `PATH` is not passed: the image sets its own.
+- The runtime's client runs as the supervisor user and the container runs as its uid and gid (Podman: `--userns
+  keep-id`), so files in the workdir stay that user's. On an SELinux host the workdir may need a context the
+  container can write; KBL adds no relabel option.
+
 ## A default fit table
 
 Without `[[fit]]` rows every worker runs the default profile's model. This table spends the strongest model on work

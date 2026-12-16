@@ -91,6 +91,13 @@
   "PROJECT_SOURCES.contains(&self.source.as_str())",
   "&& self.repo.contains('/')"
  ],
+ "core/src/work.rs#WorkerEnvironment::is_valid": [
+  "EnvironmentKind::Host => self.image.is_none() && self.network.is_none(),",
+  "self.image.as_deref().is_some_and(image_is_pinned)"
+ ],
+ "core/src/work.rs#network_name_ok": [
+  "&& network != \"host\""
+ ],
  "core/src/work_fold.rs#agent_may_link": [
   "if self.item(item)?.root != self.item(to)?.root {",
   "self.agent_scope(item, &rec.by, true)"
@@ -278,7 +285,8 @@
   ".filter(|p| p.request == *request && p.ack.is_none())",
   "return Err(Reject::StaleHead);",
   "return Err(Reject::BadCheck);",
-  "if it.verify.is_some() && !self.verify_complete(item) {"
+  "if it.verify.is_some() && !self.verify_complete(item) {",
+  "|| environment.as_ref().is_some_and(|e| !e.is_valid())"
  ],
  "core/src/work_fold.rs#upstream_sync": [
   "if it.parent.is_some() {",
@@ -795,10 +803,15 @@
   "Some(i) => Ok(i),"
  ],
  "mcp/src/supervise.rs#adopt": [
-  "if w[\"stopped_ms\"].is_null() && !pool.workers.contains_key(name) {"
+  "if w[\"stopped_ms\"].is_null() && !pool.workers.contains_key(name) {",
+  "self.remove_container(runtime, name);"
  ],
  "mcp/src/supervise.rs#call_hook": [
   "let mut req = self.0.hook.post(url).json(&json!({"
+ ],
+ "mcp/src/supervise.rs#fits_a_container": [
+  "if self.0.base.env.contains_key(\"KBL_FELIX_ID_TOKEN_COMMAND\") {",
+  "if environment::on_loopback(addr) {"
  ],
  "mcp/src/supervise.rs#held_to_kinds": [
   "if let Some(k) = named.iter().find(|k| !known.contains(&k.as_str())) {",
@@ -824,16 +837,21 @@
  "mcp/src/supervise.rs#reap": [
   ".filter(|(_, r)| r.kind == Kind::Hook && !r.stop_pending)"
  ],
+ "mcp/src/supervise.rs#remove_container": [
+  "cmd.args(environment::stop_argv(worker))"
+ ],
  "mcp/src/supervise.rs#spawn": [
-  "cmd.env_clear().envs(passed);",
-  "env.insert(\"KBL_TRACKER_TOKEN\".into(), token.into());"
+  "env.insert(\"KBL_TRACKER_TOKEN\".into(), token.into());",
+  ".envs(&worker_env);",
+  "render::write_private(&env_path, &environment::env_file(&worker_env)?)?;"
  ],
  "mcp/src/supervise.rs#start": [
   "if !(1..=MAX_POOL).contains(&count) {"
  ],
  "mcp/src/supervise.rs#stop_worker": [
   "Err(CallError::Refused(m)) => m.contains(\"bad_worker\"),",
-  "r.stop_pending = true;"
+  "r.stop_pending = true;",
+  "if let Some(runtime) = r.container.take() {"
  ],
  "mcp/src/supervise.rs#top_up": [
   ".min(ready.len())",
@@ -854,6 +872,21 @@
  ],
  "mcp/src/supervise/config.rs#check_template": [
   "if !allowed.contains(&name) {"
+ ],
+ "mcp/src/supervise/environment.rs#Environment::check": [
+  "if !image_is_pinned(image) {",
+  "if !network_name_ok(network) {"
+ ],
+ "mcp/src/supervise/environment.rs#RUNTIME_ENV": [
+  "pub(crate) const RUNTIME_ENV: [&str; 13] = ["
+ ],
+ "mcp/src/supervise/environment.rs#check_mount_path": [
+  "if p == Path::new(\"/\") || NO_MOUNT.iter().any(|r| reaches(r)) {",
+  "if s.ends_with(\".sock\") {"
+ ],
+ "mcp/src/supervise/environment.rs#run_argv": [
+  "\"no-new-privileges\",",
+  "v.push_str(\":ro\");"
  ],
  "mcp/src/supervise/render.rs#fill": [
   "if value.contains(['{', '}', '\\0']) {"
@@ -1680,10 +1713,14 @@
   "w.stopped_ms.is_some() && core.state.held_by(name.as_str()).is_some()"
  ],
  "tracker/src/tracker/workers.rs#start_worker": [
-  "if mine >= s.max_workers || all >= s.max_team_workers {"
+  "if mine >= s.max_workers || all >= s.max_team_workers {",
+  "if new.environment.as_ref().is_some_and(|e| !e.is_valid()) {"
  ],
  "tracker/src/tracker/workers.rs#stop_workers": [
   "released.extend(self.release_held(&mut core, &worker).await?);"
+ ],
+ "tracker/src/tracker/workers.rs#workers": [
+  "\"environment\": w.environment,"
  ],
  "tracker/src/tracker/workers.rs#workers_alive": [
   ".filter(|k| names.contains(k))"

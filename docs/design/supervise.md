@@ -10,7 +10,7 @@ Issue [#420](https://github.com/GetFelix/KBL/issues/420). This page is the desig
 
 | Record | Written by | What the fold checks |
 |---|---|---|
-| `worker_started {worker, token_sha256, supervisor_token_sha256, vendor?, profile?, model?}` | The supervisor's agent token | The writer is an agent and not itself a worker (one level). `worker` is `<supervisor>-<suffix>`, never used before. Both hashes are 64 hex digits; the worker's is unique. At most 64 live workers per supervisor |
+| `worker_started {worker, token_sha256, supervisor_token_sha256, vendor?, profile?, model?, project?, environment?}` | The supervisor's agent token | The writer is an agent and not itself a worker (one level). `worker` is `<supervisor>-<suffix>`, never used before. Both hashes are 64 hex digits; the worker's is unique. At most 64 live workers per supervisor. `project` is format 32; `environment` (format 39) is `{kind: "container", image, network}` with an image pinned by digest and a network that is `none` or a plain name other than `host`, or `{kind: "host"}` with neither ([environments](#environments-format-39-built)) |
 | `worker_stopped {worker}` | The worker's supervisor, a person, or the tracker when the supervisor is gone | The worker is live. Its token stops working and its name is never reused |
 | `worker_finished` (format 24) | The worker itself, with `sup` set | The writer is a live worker acting for its live supervisor. It ends the worker as a stop does, and the worker shows `finished` |
 | `worker_alive {workers}` (format 26) | The supervisor's agent token | Every name is a live worker of the writer, and there are 1 to 64. All or none: one name that is not refused the note. Sets each worker's `alive_ms` |
@@ -147,6 +147,82 @@ hook_token_env = "CLOUD_HOOK_TOKEN"
   and lives only in the tracker's memory: after a restart it is gone, so that worker never connects and holds
   nothing until it is stopped. A hook that does not answer 2xx stops the worker at once. A hook worker counts as
   live until it ends (see below), and never as idle.
+### Environments (format 39, built)
+
+By default a command worker is a process on the supervisor's host: it shares the host's filesystem, network and
+whatever the vendor's CLI can reach there. A profile's `environment` table runs it in a container instead:
+
+```toml
+[profiles.claude-box]
+kind = "command"
+vendor = "anthropic"
+model = "sonnet"
+workdir = "/work/{worker}"
+command = ["claude", "-p", "Take work with work_next until there is none.", "--model", "{model}",
+           "--mcp-config", "{mcp_config_path}", "--strict-mcp-config"]
+pass_env = ["ANTHROPIC_API_KEY"]
+set_env = { HOME = "{workdir}" }
+environment = { kind = "container", image = "ghcr.io/acme/kbl-worker@sha256:<digest>", network = "kbl-egress", runtime = "docker" }
+```
+
+- `kind` is `host` (the default, today's behaviour exactly) or `container`. A host environment takes no other key.
+  A hook profile takes no environment: a hosted agent runs wherever its host puts it.
+- `image` is required for a container and must be pinned by digest: `name@sha256:<hex>`, `name:tag@sha256:<hex>`, or
+  a local image id `sha256:<hex>`. A tag alone is refused when the config loads, since a tag can move under a running
+  pool and the record would then name an image other than the one that ran.
+- `network` is required for a container, with no default: `none` gives the container no network at all, which also
+  cuts it off from the tracker, Felix and the vendor's model API, so a worker under `none` can only fail fast. The
+  working setup is a network the operator makes (`docker network create --internal kbl-egress`, plus a gateway or
+  proxy container on it) whose only routes are the tracker, the broker, the vendor's API and a package mirror. KBL runs
+  no proxy and makes no network; it passes the name. `host` is refused, since it shares the host's network and its
+  loopback. A name such as `bridge` gives the container ordinary outbound access.
+- `runtime` is `docker` (default) or `podman`, found on the supervisor's `PATH`. The runtime's own process gets an
+  empty environment plus `PATH`, `HOME`, `XDG_RUNTIME_DIR` and the runtime's connection and config variables
+  (`DOCKER_HOST`, `DOCKER_CONFIG`, `CONTAINER_HOST` and the like), never the worker's.
+- `mounts = [{ source, target?, writable? }]` adds host paths, read-only unless `writable = true`; `target` defaults to
+  `source`. Sources must be absolute and plain (no `:`, `,`, `.` or `..`), and may not be `/`, a `.sock` file, or
+  anything under `/run`, `/var/run`, `/proc`, `/sys`, `/dev` or `/var/lib/docker`, so no worker gets the runtime's
+  socket. Nothing of the host's home is mounted unless listed.
+- `kbl_mcp` names the `kbl-mcp` inside the image; without it the supervisor's own binary is mounted read-only at
+  the same path, which works when the image's libc matches the host's.
+- A container profile names its `workdir`, the one host directory the container writes to.
+
+The supervisor builds the runtime's argv itself and starts it without a shell:
+
+```
+docker run --rm --init --name kbl-<worker> --label kbl.supervisor=<supervisor> --network <network>
+  --cap-drop ALL --security-opt no-new-privileges --user <uid>:<gid>
+  --volume <workdir>:<workdir> --volume <mcp config>:<mcp config>:ro --volume <kbl-mcp>:<kbl-mcp>:ro ...
+  --workdir <workdir> --env-file <state_dir>/<worker>/container.env <image> <command...>
+```
+
+Podman gets `--userns keep-id` instead of `--user`. Paths keep their host names inside the container, so
+`{workdir}` and `{mcp_config_path}` fill as they do on the host. The MCP config is mounted read-only unless it sits
+under the workdir, and so are the Felix CA file, `KBL_FELIX_ID_TOKEN_FILE` and the `procedures` directory when set.
+The container's environment is the env file alone: `pass_env`, `set_env` and `git_identity`, written mode 600 beside
+the MCP config and removed when the worker stops. Values go in a file rather than on the argv, where any local user
+could read them in the process list, and rather than through the runtime's own environment, where a worker's
+`HOME` would move the runtime's own config and storage. A value with a line break cannot go in the file, so that
+launch fails. Leave `PATH` out of `pass_env` for a container: the image sets its own.
+
+Before it asks for a token, a container launch is refused, and the pool pauses, when the tracker or broker address
+is on loopback (a container has its own) or the supervisor renews Felix tokens with `KBL_FELIX_ID_TOKEN_COMMAND`, a
+program the container cannot run. On a log below format 39 the start is refused and the pool pauses rather than run
+a worker isolated with nothing on the log to show it.
+
+The runtime's client stays attached for the container's life, so the heartbeat and the reap watch it as they watch a
+host process. A stop is logged on the tracker first, then `docker rm --force kbl-<worker>` ends the container,
+running or not, and the client's process group is killed. A worker an earlier supervisor process left live is
+stopped the same way on the next round, its container removed by name when the tracker lists a container profile
+for it.
+
+`worker_started` carries `environment: {kind, image, network}` for a container worker, which makes the record
+format 39; a host worker sends none, so its record is unchanged. The fold keeps it on the worker,
+`GET /v1/work/workers` and the page's `workers_json` list it, and `supervise_status` shows it per worker.
+
+A provider beside `container`, such as NineLives environments that are kept warm and snapshotted between items, is
+one more `kind` with its own launch and stop; the profile field, the record and the reads stay as they are.
+
 ### Hook workers that finish
 
 A hosted worker has no process for `kbl-mcp` to watch, so it reports itself: it calls the `worker_finish` tool (or

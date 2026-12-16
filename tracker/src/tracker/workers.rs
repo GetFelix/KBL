@@ -2,7 +2,7 @@
 //! its own token, acting with the supervisor's grants and under its caps.
 
 use kbl_core::org::TokenHash;
-use kbl_core::work::{MAX_WORKERS_PER_SUPERVISOR, SUPERVISOR_GONE, Target};
+use kbl_core::work::{MAX_WORKERS_PER_SUPERVISOR, SUPERVISOR_GONE, Target, WorkerEnvironment};
 use kbl_core::work_fold::{State, Worker};
 
 use super::*;
@@ -34,6 +34,9 @@ pub(crate) struct NewWorker {
     pub(crate) model: Option<String>,
     /// The project the worker may take work in, and only there (format 32).
     pub(crate) project: Option<Target>,
+    /// Where the supervisor runs it, such as a container image on a
+    /// network; none for its own host (format 39).
+    pub(crate) environment: Option<WorkerEnvironment>,
 }
 
 /// Control characters, and the format characters that hide or reorder text.
@@ -82,6 +85,12 @@ impl<B: Broker> Tracker<B> {
                     .into(),
             ));
         }
+        if new.environment.as_ref().is_some_and(|e| !e.is_valid()) {
+            return Err(Error::Invalid(
+                "a worker's environment is {kind: host}, or {kind: container, image, network}: an image pinned by its sha256 digest, of at most 255 bytes, and a network that is none or a plain name of at most 64 bytes other than host"
+                    .into(),
+            ));
+        }
         self.begin().await?;
         let token = worker_token()?;
         let by = Key::new(supervisor.as_str()).expect("an agent name is a key");
@@ -113,6 +122,7 @@ impl<B: Broker> Tracker<B> {
             profile: new.profile,
             model: new.model,
             project: new.project,
+            environment: new.environment,
         };
         let offset = self.append(&mut core, Actor::Agent, by, record).await?;
         Ok(json!({ "kind": "worker_started", "offset": offset, "worker": worker, "token": token }))
@@ -287,6 +297,7 @@ impl<B: Broker> Tracker<B> {
                     "stopped_ms": w.stopped_ms,
                     "finished": w.finished,
                     "alive_ms": w.alive_ms,
+                    "environment": w.environment,
                     "holds": holds.map(|(item, attempt)| json!({ "item": item, "attempt": attempt })),
                 })
             })

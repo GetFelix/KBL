@@ -9,6 +9,7 @@ use kbl_core::work::{SUPERVISOR_GONE, Target};
 fn new(worker: &str) -> NewWorker {
     NewWorker {
         project: None,
+        environment: None,
         worker: agent(worker),
         vendor: Some("fake".into()),
         profile: Some("fake".into()),
@@ -162,6 +163,7 @@ async fn a_worker_cannot_start_workers_or_stop_another_supervisors() {
     assert!(other.is_err());
     let bad = NewWorker {
         project: None,
+        environment: None,
         model: Some("x\nmodel".into()),
         ..new("sup-w2")
     };
@@ -204,6 +206,7 @@ async fn labels_with_hidden_format_characters_are_refused() {
     for hidden in ["a\u{200B}b", "a\u{202E}b", "a\u{2067}b"] {
         let bad = NewWorker {
             project: None,
+            environment: None,
             model: Some(hidden.into()),
             ..new("sup-w1")
         };

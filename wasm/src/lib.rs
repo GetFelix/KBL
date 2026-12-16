@@ -882,9 +882,10 @@ impl Folder {
     }
 
     /// Every delegated worker, stopped ones included, as `{worker, supervisor, vendor,
-    /// profile, model, started_ms, stopped_ms, finished, alive_ms, holds}` in name order. `holds` is
-    /// `{item, attempt}` while the worker holds an item, else null. Token hashes are not
-    /// included: the page has no use for them.
+    /// profile, model, started_ms, stopped_ms, finished, alive_ms, environment, holds}` in name
+    /// order. `environment` is `{kind, image?, network?}` for a worker its supervisor ran in a
+    /// container (format 39), else null. `holds` is `{item, attempt}` while the worker holds an
+    /// item, else null. Token hashes are not included: the page has no use for them.
     pub fn workers_json(&self) -> String {
         let list: Vec<_> = self
             .state
@@ -902,6 +903,7 @@ impl Folder {
                     "stopped_ms": w.stopped_ms,
                     "finished": w.finished,
                     "alive_ms": w.alive_ms,
+                    "environment": w.environment,
                     "holds": holds.map(|(item, attempt)| json!({ "item": item, "attempt": attempt })),
                 })
             })

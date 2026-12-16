@@ -19,6 +19,8 @@ struct Script {
     holds: BTreeMap<String, Value>,
     /// Workers an earlier process left live.
     left: Vec<String>,
+    /// The profile the tracker lists for them.
+    left_profile: Option<&'static str>,
     /// Starts land but their answer is lost.
     lose_start_reply: bool,
     /// Workers that reported they are done.
@@ -114,7 +116,7 @@ impl TrackerApi for Fake {
             .collect();
         for l in &s.left {
             if !s.stopped.contains(l) {
-                list.push(json!({ "worker": l, "stopped_ms": null, "holds": null }));
+                list.push(json!({ "worker": l, "stopped_ms": null, "holds": null, "profile": s.left_profile }));
             }
         }
         Ok(json!({ "workers": list }))
@@ -1015,3 +1017,5 @@ fn a_review_pool_names_its_reviewer_tiers_and_its_workers_carry_them() {
     let five = json!({ "review_tiers": ["a", "b", "c", "d", "e"] });
     assert!(Supervisor::<Fake>::held_to_kinds(five).is_err());
 }
+
+mod container;
