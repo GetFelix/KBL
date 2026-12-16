@@ -153,6 +153,10 @@ fn get<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
 /// with no view that asks the list for something, is All work. The board's old `view=board` is All work too.
 pub fn decode_view(search: &str) -> View {
     let q = parse_query(search);
+    // A feature link opens the Features view whatever else the address says.
+    if get(&q, FEATURE_PARAM).is_some_and(|f| !f.is_empty()) {
+        return View::Features;
+    }
     match get(&q, "view") {
         Some("home") => View::Home,
         Some("blocked") => View::Blocked,
@@ -399,6 +403,8 @@ pub fn decode_spec(search: &str) -> ViewSpec {
 /// when nothing else in the address says it.
 pub fn encode_spec(search: &str, v: &ViewSpec) -> String {
     let mut q = parse_query(search);
+    // A view, Features' own list included, shows no feature page.
+    q.retain(|(k, _)| k != FEATURE_PARAM);
     if v.view == View::Home || v.view == View::Features {
         q.retain(|(k, _)| !LIST_PARAMS.contains(&k.as_str()));
         if v.view == View::Features {
@@ -456,6 +462,30 @@ pub fn encode_item(search: &str, view: View, item: Option<&str>) -> String {
     set_param(&mut q, "item", item);
     if view == View::Home {
         name_home(&mut q);
+    }
+    write_query(&q)
+}
+
+/// The address parameter of the feature page: `?view=features&feature=f-views`.
+pub const FEATURE_PARAM: &str = "feature";
+
+/// The feature whose page the address opens.
+pub fn decode_feature(search: &str) -> Option<String> {
+    get(&parse_query(search), FEATURE_PARAM)
+        .filter(|f| !f.is_empty())
+        .map(str::to_string)
+}
+
+/// Opens feature `id`'s page in `search`, or the Features list for None, keeping the scope and
+/// the room. The list's parameters and the open item belong to other views.
+pub fn encode_feature(search: &str, id: Option<&str>) -> String {
+    let mut q = parse_query(search);
+    q.retain(|(k, _)| {
+        !LIST_PARAMS.contains(&k.as_str()) && k != "view" && k != "item" && k != FEATURE_PARAM
+    });
+    q.push(("view".into(), "features".into()));
+    if let Some(id) = id {
+        q.push((FEATURE_PARAM.into(), id.into()));
     }
     write_query(&q)
 }
@@ -545,6 +575,41 @@ pub fn delete_view(list: &[SavedView], name: &str) -> Vec<SavedView> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_feature_link_opens_the_features_page_and_another_view_drops_it() {
+        assert_eq!(decode_view("?feature=f-views"), View::Features);
+        assert_eq!(decode_view("?view=home&feature=f-views"), View::Features);
+        assert_eq!(
+            decode_feature("?view=features&feature=f-views").as_deref(),
+            Some("f-views")
+        );
+        assert_eq!(decode_feature("?feature="), None);
+        assert_eq!(
+            encode_feature(
+                "room=kbl&project=github%3Aa%2Fb&item=r1&stage=ready",
+                Some("f 1")
+            ),
+            "room=kbl&project=github%3Aa%2Fb&view=features&feature=f+1"
+        );
+        assert_eq!(
+            encode_feature("view=features&feature=f1", None),
+            "view=features"
+        );
+        let list = ViewSpec {
+            view: View::Features,
+            ..ViewSpec::default()
+        };
+        assert_eq!(
+            encode_spec("view=features&feature=f1", &list),
+            "view=features"
+        );
+        let all = ViewSpec {
+            view: View::All,
+            ..ViewSpec::default()
+        };
+        assert!(!encode_spec("view=features&feature=f1", &all).contains("feature="));
+    }
 
     #[test]
     fn the_open_item_is_kept_in_the_address() {

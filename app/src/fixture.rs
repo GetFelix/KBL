@@ -199,6 +199,19 @@ mod tests {
         }
         let s = b.snapshot(f.now_ms);
         assert_eq!(s.refused, 0);
+        // The Features page has a red feature with every part of its page, a gray one and a
+        // closed one.
+        let views = b.feature_page("f-views").expect("f-views is a feature");
+        assert_eq!(views.light.light, "red");
+        assert_eq!(views.current, [1, 2]);
+        assert_eq!(views.proposals.len(), 1);
+        assert_eq!(views.thread.len(), 2);
+        assert_eq!(views.writebacks.len(), 2);
+        // Publishing split the spec and queued its analysis and the spec updates.
+        assert_eq!(views.items.len(), 6);
+        assert_eq!(views.light.uncovered, [2]);
+        let rows = &s.features;
+        assert_eq!(rows.len(), 3);
         let base = baselines(&s.stage_times);
         for stage in ["triage", "ready", "held", "in_review"] {
             assert!(

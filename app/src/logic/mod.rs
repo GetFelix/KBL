@@ -7,6 +7,7 @@ pub mod advice;
 pub mod card;
 pub mod charts;
 pub mod decisions;
+pub mod features;
 pub mod group_by;
 pub mod handoff;
 pub mod home;

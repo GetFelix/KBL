@@ -365,6 +365,12 @@ pub struct CumulativeFlow {
     pub partial: bool,
 }
 
+/// A feature's row and its spec part, as System reads them to flag a published spec that ingest
+/// has not copied. The Features view reads the same rows.
+pub use crate::logic::features::FeatureRow as FeatureSpecRow;
+#[cfg(test)]
+pub use crate::logic::features::RowSpec as FeatureSpec;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,30 +395,4 @@ mod tests {
         .unwrap();
         assert_eq!(row.assignee_person(), None);
     }
-}
-
-/// The spec part of a feature's row: what System reads to flag a published spec that ingest has
-/// not copied. The page's `FeatureRow`; the rest of the row comes with the Features view.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct FeatureSpecRow {
-    pub id: String,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub closed: bool,
-    #[serde(default)]
-    pub spec: Option<FeatureSpec>,
-}
-
-/// `copied` is about the newest published commit; `fetched_ms` is the latest copy of any.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct FeatureSpec {
-    #[serde(default)]
-    pub commit: Option<String>,
-    #[serde(default)]
-    pub published_ms: Option<f64>,
-    #[serde(default)]
-    pub copied: Option<bool>,
-    #[serde(default)]
-    pub fetched_ms: Option<f64>,
 }

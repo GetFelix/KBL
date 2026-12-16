@@ -56,7 +56,7 @@ pub struct Snapshot {
     /// Open and newly arrived roots by upstream place, for the Sources page's status.
     pub places: Vec<crate::logic::sources::Place>,
     pub feature_count: u32,
-    /// The features' spec rows, for System's spec freshness.
+    /// The features' rows: the Features list, Home's lights and System's spec freshness.
     pub features: Vec<FeatureSpecRow>,
     /// Open items per stage at the end of each of the last `FLOW_DAYS` days, or None when the
     /// fold cannot say.
@@ -175,6 +175,13 @@ impl Board {
     /// What happened on one item, oldest first, refused records included and marked.
     pub fn activity(&self, item: &str) -> Vec<ActivityEvent> {
         parse(&self.folder.activity_json(item))
+    }
+
+    /// Feature `id` as the log holds it, or None for an id that is no feature.
+    pub fn feature_page(&self, id: &str) -> Option<crate::logic::features::FeaturePage> {
+        serde_json::from_str(&self.folder.feature_json(id))
+            .ok()
+            .flatten()
     }
 
     pub fn snapshot(&self, now_ms: f64) -> Snapshot {

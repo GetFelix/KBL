@@ -5,6 +5,7 @@
 mod actions;
 mod charts;
 mod dialogs;
+mod features;
 mod home;
 mod inbox;
 mod metrics;
@@ -76,7 +77,7 @@ pub fn App() -> Element {
                     View::Prices => rsx! { prices::Prices {} },
                     View::Workers => rsx! { workers::Workers {} },
                     View::Sources => rsx! { sources::Sources {} },
-                    v => rsx! { Later { view: v } },
+                    View::Features => rsx! { features::Features {} },
                 }
             }
             panel::Panel {}
@@ -110,8 +111,6 @@ fn nav_count(store: Store, v: View) -> Option<(usize, usize)> {
             .len(),
             0,
         )),
-        // The features are not scoped to a project yet, so under one the count is not shown.
-        View::Features if store.project.read().is_some() => None,
         View::Features => Some((s.feature_count as usize, 0)),
         View::Metrics | View::Spend | View::Prices | View::Workers | View::Sources => None,
     }

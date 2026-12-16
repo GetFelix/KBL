@@ -128,6 +128,43 @@ pub struct Store {
     pub marked: Signal<Vec<String>>,
     /// The kind Needs you shows, or None for every kind. Not part of the address.
     pub kind: Signal<Option<InboxKind>>,
+    /// The feature whose page the Features view shows, as the address has it.
+    pub feature: Signal<Option<String>>,
+    /// What the tracker says the signed-in person may do on that page.
+    pub viewer_read: Signal<ViewerRead>,
+    /// The features the tracker says the signed-in person may decide, for Home's lights.
+    pub mine: Signal<MineRead>,
+}
+
+/// The tracker's page read for one feature, under the key it was asked for: the person and
+/// what the permissions depend on in the log (`viewer_stamp`). A record that changes the owner
+/// or closes the feature changes the key, and the page asks again.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum ViewerRead {
+    #[default]
+    None,
+    Checking(String),
+    Read(String, crate::logic::features::TrackerPage),
+    Failed(String, String),
+}
+
+impl ViewerRead {
+    pub fn key(&self) -> Option<&str> {
+        match self {
+            ViewerRead::None => None,
+            ViewerRead::Checking(k) | ViewerRead::Read(k, _) | ViewerRead::Failed(k, _) => Some(k),
+        }
+    }
+}
+
+/// The tracker's `features/mine` answer, under the key it was asked for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MineRead {
+    pub key: String,
+    pub ids: Vec<String>,
+    pub truncated: bool,
+    pub problem: Option<String>,
+    pub answered: bool,
 }
 
 /// A write that asks before it is sent, or needs more than one press.
@@ -233,6 +270,9 @@ impl Store {
             typing: Signal::new(false),
             focus_rows: Signal::new(false),
             open: Signal::new(decode_item(&search)),
+            feature: Signal::new(crate::logic::views::decode_feature(&search)),
+            viewer_read: Signal::new(ViewerRead::None),
+            mine: Signal::new(MineRead::default()),
             activity: Signal::new(Rc::new(Activities::new())),
             fold: Signal::new(None),
             writes: Signal::new(Writes::default()),
@@ -283,9 +323,12 @@ fn scope_snapshot(all: &Rc<Snapshot>, project: Option<&str>) -> Rc<Snapshot> {
     };
     let items = scope_items(&all.items, Some(p));
     let blocked = scope_blocked(&all.blocked, &items);
+    let features = crate::logic::projects::scope_features(&all.features, Some(p));
     Rc::new(Snapshot {
         items,
         blocked,
+        feature_count: features.len() as u32,
+        features,
         ..(**all).clone()
     })
 }
@@ -1049,7 +1092,7 @@ async fn connect(
 
 /// Opens a view: draws it and puts it in the address, so a reload or a shared link opens it too.
 pub fn open_view(store: Store, v: View) {
-    if *store.view.peek() == v {
+    if *store.view.peek() == v && store.feature.peek().is_none() {
         return;
     }
     // A sidebar link opens the view plain: a list with no search or filters.
@@ -1073,6 +1116,9 @@ pub fn open_search(store: Store, search: &str) {
 /// a search or a filter replaces the current one.
 pub fn show_spec(mut store: Store, spec: ViewSpec, push: bool) {
     let was = *store.view.peek();
+    if store.feature.peek().is_some() {
+        store.feature.set(None);
+    }
     let search = encode_spec(&net::current_search(), &spec);
     store.view.set(spec.view);
     store.spec.set(spec);
@@ -1202,6 +1248,10 @@ pub fn follow_history(mut store: Store) {
             let project = crate::logic::projects::project_from_search(&search);
             if *store.project.peek() != project {
                 scope_to(store, project);
+            }
+            let feature = crate::logic::views::decode_feature(&search);
+            if *store.feature.peek() != feature {
+                store.feature.set(feature);
             }
             let open = decode_item(&search);
             if *store.open.peek() != open {
@@ -1833,4 +1883,205 @@ pub fn dismiss_seen(mut store: Store) {
     let marks = read_marks(net::local_get(STORE_KEY).as_deref());
     net::local_set(STORE_KEY, &with_mark(marks, &key, mark.clone()));
     store.seen.set(Some((key, mark)));
+}
+
+/// Opens feature `id`'s page, or the Features list for None, and keeps it in the address. Opening
+/// a page makes a history entry, so Back shows the list again.
+pub fn open_feature(mut store: Store, id: Option<String>) {
+    if *store.view.peek() == View::Features && *store.feature.peek() == id {
+        return;
+    }
+    let search = crate::logic::views::encode_feature(&net::current_search(), id.as_deref());
+    store.view.set(View::Features);
+    store.spec.set(ViewSpec {
+        view: View::Features,
+        ..ViewSpec::default()
+    });
+    if store.open.peek().is_some() {
+        store.open.set(None);
+        refresh_activity(store);
+    }
+    store.feature.set(id);
+    net::set_address(&search, true);
+}
+
+/// Feature `id` as the log holds it now. Reading the snapshot ties the page to new records.
+pub fn feature_page(store: Store, id: &str) -> Option<crate::logic::features::FeaturePage> {
+    let _ = store.snap.read();
+    let fold = store.fold.peek().clone()?;
+    fold.borrow().feature_page(id)
+}
+
+/// The key the tracker's page read is asked under: who is asking and what their permissions
+/// depend on in the log.
+pub fn viewer_key(person: &str, page: &crate::logic::features::FeaturePage) -> String {
+    format!("{person}|{}", crate::logic::features::viewer_stamp(page))
+}
+
+/// Asks the tracker what `person` may do on the page, unless it was asked under `key` already.
+pub fn read_viewer(mut store: Store, key: String, feature: String) {
+    if store.viewer_read.peek().key() == Some(key.as_str()) {
+        return;
+    }
+    let Some(t) = store.tracker.peek().clone() else {
+        return;
+    };
+    store.viewer_read.set(ViewerRead::Checking(key.clone()));
+    dioxus::dioxus_core::spawn_forever(async move {
+        let answer = viewer_answer(store, &t, &feature).await;
+        // Only the answer for the key still wanted lands.
+        if store.viewer_read.peek().key() != Some(key.as_str()) {
+            return;
+        }
+        store.viewer_read.set(match answer {
+            Ok(page) => ViewerRead::Read(key, page),
+            Err(why) => ViewerRead::Failed(key, why),
+        });
+    });
+}
+
+async fn viewer_answer(
+    store: Store,
+    t: &Tracker,
+    feature: &str,
+) -> Result<crate::logic::features::TrackerPage, String> {
+    use crate::logic::features::{feature_get, feature_outcome, parse_tracker_page, refusal_text};
+    #[cfg(feature = "fixture")]
+    if t.is_fixture() {
+        return fixture_viewer(store, feature);
+    }
+    let r = feature_get(feature);
+    let (o, b) = t
+        .post_with(
+            &r.path,
+            r.body,
+            "No answer from the tracker.",
+            feature_outcome,
+        )
+        .await;
+    signed_out_by(store, t, &o);
+    match o {
+        Outcome::Ok { .. } => {
+            parse_tracker_page(&b).ok_or_else(|| "The tracker answered without a viewer.".into())
+        }
+        o => Err(refusal_text(&o)),
+    }
+}
+
+/// Asks the tracker which features `person` may decide, for Home's lights, unless it was asked
+/// under `key` already.
+pub fn read_mine(mut store: Store, key: String) {
+    if store.mine.peek().key == key {
+        return;
+    }
+    let Some(t) = store.tracker.peek().clone() else {
+        return;
+    };
+    store.mine.set(MineRead {
+        key: key.clone(),
+        ..MineRead::default()
+    });
+    dioxus::dioxus_core::spawn_forever(async move {
+        let answer = mine_answer(store, &t).await;
+        if store.mine.peek().key != key {
+            return;
+        }
+        store.mine.set(match answer {
+            Ok((ids, truncated)) => MineRead {
+                key,
+                ids,
+                truncated,
+                problem: None,
+                answered: true,
+            },
+            Err(why) => MineRead {
+                key,
+                problem: Some(why),
+                answered: true,
+                ..MineRead::default()
+            },
+        });
+    });
+}
+
+async fn mine_answer(store: Store, t: &Tracker) -> Result<(Vec<String>, bool), String> {
+    use crate::logic::features::{feature_mine, feature_outcome, parse_mine, refusal_text};
+    #[cfg(feature = "fixture")]
+    if t.is_fixture() {
+        let _ = store;
+        return Ok((Vec::new(), false));
+    }
+    let r = feature_mine();
+    let (o, b) = t
+        .post_with(
+            &r.path,
+            r.body,
+            "No answer from the tracker.",
+            feature_outcome,
+        )
+        .await;
+    signed_out_by(store, t, &o);
+    match o {
+        Outcome::Ok { .. } => {
+            parse_mine(&b).ok_or_else(|| "The tracker answered without a list.".into())
+        }
+        o => Err(refusal_text(&o)),
+    }
+}
+
+/// Sends a feature write. The page shows what it did once the record is on the log, so only a
+/// refusal or a failure comes back.
+pub async fn feature_write(store: Store, r: crate::logic::features::Request) -> Result<(), String> {
+    use crate::logic::features::{feature_outcome, refusal_text};
+    let Some(t) = store.tracker.peek().clone() else {
+        return Err(crate::logic::features::SIGNED_OUT.into());
+    };
+    #[cfg(feature = "fixture")]
+    if t.is_fixture() {
+        return Err("The built-in log has no tracker, so nothing was sent.".into());
+    }
+    let (o, _) = t
+        .post_with(
+            &r.path,
+            r.body,
+            "No answer from the tracker; it may have been written. The page shows what the log holds.",
+            feature_outcome,
+        )
+        .await;
+    signed_out_by(store, &t, &o);
+    match o {
+        Outcome::Ok { .. } => Ok(()),
+        o => Err(refusal_text(&o)),
+    }
+}
+
+/// The built-in log's page read: the owner may do everything, anyone else may comment and propose.
+#[cfg(feature = "fixture")]
+fn fixture_viewer(
+    store: Store,
+    feature: &str,
+) -> Result<crate::logic::features::TrackerPage, String> {
+    use crate::logic::features::{TrackerPage, Viewer};
+    let person = signed_in(store).unwrap_or_default();
+    let page = store
+        .fold
+        .peek()
+        .clone()
+        .and_then(|f| f.borrow().feature_page(feature))
+        .ok_or_else(|| "That is not a feature.".to_string())?;
+    let owner = page.owner == person;
+    Ok(TrackerPage {
+        viewer: Viewer {
+            role: if owner { "admin" } else { "reviewer" }.into(),
+            owner,
+            decide: owner,
+            comment: true,
+            propose: true,
+            close: owner,
+            retry: owner,
+            person,
+        },
+        built: Vec::new(),
+        version: page.version,
+    })
 }

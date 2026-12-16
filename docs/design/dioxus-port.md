@@ -271,8 +271,7 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   link or a reload keeps it, and each switch is a history entry. Decision: a switch clears the marks and closes
   the open item, because both were chosen from the other project's list. Under a project the title reads
   `GetFelix/KBL / Home`, and a key the log has no work for says so above the page with Show all projects.
-  Decision: the Features count is hidden under a project, because feature rows carry no source or repo until
-  part 9 scopes them. Waits on a person are tracked over every project, so a switch does not reset them.
+  Waits on a person are tracked over every project, so a switch does not reset them.
 - **Queue triage for existing issues (8c)** is the backfill dialog: on Home, the Admission row offers it when it
   fails, a project is chosen, and the page is signed in. It reads the waiting issues first and lists them,
   then queues triage for them and lists what was queued, skipped and why, and what failed. The request runs in
@@ -280,6 +279,23 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
 - **Adjusting triage's advice (8c)** is on Needs you, key 3 on a proposal: what the item waits on and what it
   splits into, saved with the answer it was read against, so a newer triage answer refuses it. Decision: the
   dependency check reads every project's items, because a dependency can live in another project.
+- **Features (9a)** is a list and a page, both under `?view=features`; `&feature=ID` opens one, so a link or a
+  reload keeps it and Back returns to the list. The list sorts red first, then by title, each row with its light,
+  why, owner and counts. The page puts the light and its reason at the top, then two columns: Conditions,
+  Decisions, Proposals and Thread on the left, Work and Spec on the right, one column at 960px and under. Each
+  condition names the record that holds the light (an open proposal, an open question, a ruling not in the spec,
+  undone work) and jumps to it. Decision: a feature belongs to the project of its target's source and repo, the
+  same key as its items, and one with no target is Unassigned; so the project picker now scopes the Features
+  count and list too. The page reads what the viewer may do from the tracker once per feature and viewer, and
+  each control says why it is off (signed out, still checking, or the tracker's reason). This part wires the
+  writes that are a text box and a button: propose, comment or ask a question, reply, resolve, and retry a failed
+  write-back. Decision: the controls that open a dialog (commit, supersede, accept, reject, publish, close or
+  reopen, owner, budget, link spec) are left out of 9a rather than shown disabled, and come with 9b. A 403 that
+  carries the tracker's reason keeps the person signed in and shows the reason; any other 401 or 403 signs them
+  out, as elsewhere. Home gains Feature lights above Looks stuck: the viewer's red features with each reason,
+  and a count of their others. System's spec-freshness flag now links to the feature. The fixture carries three
+  features (one red with an open proposal, an open question, a ruling not yet in the spec, one posted and one
+  failed write-back; one gray; one closed); `feature=ID` opens one.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts
