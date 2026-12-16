@@ -1,7 +1,16 @@
-//! The view in the address. Links made by the TypeScript page still open the same view here:
-//! a bare address is Home, `?view=inbox` is Needs you, and an address that asks the list for
-//! something (a search, a filter, a layout or a grouping) opens All work. Filters and saved
-//! views come with the list.
+//! The view in the address, filters and saved views. Links made by the TypeScript page still
+//! open the same view here: a bare address is Home, `?view=inbox` is Needs you, and an address
+//! that asks the list for something (a search, a filter, a layout or a grouping) opens All work.
+//! Filters only offer values the log recorded, so a facet nobody recorded has nothing to pick
+//! and is not shown. From `dashboard/src/views.ts`.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::logic::group_by::{default_group, is_group_by, natural};
+use crate::logic::stages::stage_label;
+use crate::model::ItemRow;
 
 /// Which items are shown: the home overview, all of them, only the ones a link holds back, or
 /// what needs the viewer. `Features` lists no items: it is the feature spaces.
@@ -157,9 +166,627 @@ pub fn encode_view(search: &str, view: View) -> String {
     write_query(&q)
 }
 
+/// A field the list filters on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Facet {
+    Source,
+    Tier,
+    Repo,
+    Stage,
+}
+
+impl Facet {
+    pub const ALL: [Facet; 4] = [Facet::Source, Facet::Tier, Facet::Repo, Facet::Stage];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Facet::Source => "source",
+            Facet::Tier => "tier",
+            Facet::Repo => "repo",
+            Facet::Stage => "stage",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Facet::Source => "Source",
+            Facet::Tier => "Tier",
+            Facet::Repo => "Repo",
+            Facet::Stage => "Stage",
+        }
+    }
+}
+
+/// One value per facet; a missing facet matches everything.
+pub type Filters = BTreeMap<Facet, String>;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    #[default]
+    List,
+    Board,
+}
+
+/// Everything a link or a saved view restores.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ViewSpec {
+    pub view: View,
+    pub layout: Layout,
+    pub query: String,
+    pub filters: Filters,
+    /// What the list groups by; None is the view's default (see `default_group`).
+    pub group: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedView {
+    pub name: String,
+    /// The view as a query string, from `encode_spec`.
+    pub search: String,
+}
+
+/// An item's recorded value for a facet, as text, or None when nothing was recorded.
+pub fn value_of(item: &ItemRow, facet: Facet) -> Option<String> {
+    let v = match facet {
+        Facet::Source => item.source.clone(),
+        Facet::Tier => item.tier.map(|t| t.to_string()),
+        Facet::Repo => item.repo.clone(),
+        Facet::Stage => Some(item.stage.clone()),
+    };
+    v.filter(|v| !v.is_empty())
+}
+
+/// One facet's recorded values with their counts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FacetValues {
+    pub facet: Facet,
+    pub values: Vec<(String, usize)>,
+}
+
+/// The recorded values of each facet, sorted, with how many items have them under the other
+/// active filters (so a count is what picking that value would show). Every recorded value is
+/// offered, even at 0. Facets nobody recorded are left out.
+pub fn facets(items: &[ItemRow], filters: &Filters) -> Vec<FacetValues> {
+    Facet::ALL
+        .iter()
+        .filter_map(|&facet| {
+            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+            for i in items {
+                if let Some(v) = value_of(i, facet) {
+                    counts.entry(v).or_insert(0);
+                }
+            }
+            for i in apply_filters(items, &set_filter(filters, facet, None)) {
+                if let Some(v) = value_of(&i, facet) {
+                    *counts.entry(v).or_insert(0) += 1;
+                }
+            }
+            let mut values: Vec<(String, usize)> = counts.into_iter().collect();
+            values.sort_by(|(a, _), (b, _)| natural(a, b));
+            (!values.is_empty()).then_some(FacetValues { facet, values })
+        })
+        .collect()
+}
+
+pub fn apply_filters(items: &[ItemRow], f: &Filters) -> Vec<ItemRow> {
+    items
+        .iter()
+        .filter(|i| {
+            f.iter()
+                .all(|(k, v)| value_of(i, *k).as_deref() == Some(v.as_str()))
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn active_count(f: &Filters) -> usize {
+    f.len()
+}
+
+/// A facet value as a person reads it: a stage by its name, anything else as recorded.
+pub fn facet_value_label(facet: Facet, value: &str) -> String {
+    if facet == Facet::Stage {
+        stage_label(value)
+    } else {
+        value.to_string()
+    }
+}
+
+/// The active filters in words, such as `Source github, Tier 1`, or empty.
+pub fn summary(f: &Filters) -> String {
+    f.iter()
+        .map(|(k, v)| format!("{} {}", k.label(), facet_value_label(*k, v)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub fn set_filter(f: &Filters, facet: Facet, value: Option<&str>) -> Filters {
+    let mut next = f.clone();
+    match value {
+        Some(v) => next.insert(facet, v.to_string()),
+        None => next.remove(&facet),
+    };
+    next
+}
+
+/// Sets `key` the way `URLSearchParams.set` does: the first pair keeps its place and the rest
+/// go; a new key goes at the end. None deletes every pair with the key.
+fn set_param(q: &mut Vec<(String, String)>, key: &str, value: Option<&str>) {
+    match value.filter(|v| !v.is_empty()) {
+        None => q.retain(|(k, _)| k != key),
+        Some(v) => match q.iter().position(|(k, _)| k == key) {
+            Some(at) => {
+                q[at].1 = v.to_string();
+                let mut seen = 0;
+                q.retain(|(k, _)| {
+                    if k == key {
+                        seen += 1;
+                        seen == 1
+                    } else {
+                        true
+                    }
+                });
+            }
+            None => q.push((key.to_string(), v.to_string())),
+        },
+    }
+}
+
+/// Reads the whole view from a query string. See `decode_view` for which view; the board was
+/// once `view=board`, and links and saved views from then still open it.
+pub fn decode_spec(search: &str) -> ViewSpec {
+    let q = parse_query(search);
+    let mut filters = Filters::new();
+    for f in Facet::ALL {
+        if let Some(v) = get(&q, f.key()) {
+            filters.insert(f, v.to_string());
+        }
+    }
+    let board = get(&q, "layout") == Some("board") || get(&q, "view") == Some("board");
+    ViewSpec {
+        view: decode_view(search),
+        layout: if board { Layout::Board } else { Layout::List },
+        query: q
+            .iter()
+            .find(|(k, _)| k == "q")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default(),
+        filters,
+        // A group this build does not know reads as the default, and the next write drops it.
+        group: get(&q, "group")
+            .filter(|g| is_group_by(g))
+            .map(str::to_string),
+    }
+}
+
+/// Writes the view into `search`, keeping every other parameter. Defaults are left out, so a
+/// plain view has a plain address: Home is the bare address, and All work names itself only
+/// when nothing else in the address says it.
+pub fn encode_spec(search: &str, v: &ViewSpec) -> String {
+    let mut q = parse_query(search);
+    if v.view == View::Home || v.view == View::Features {
+        q.retain(|(k, _)| !LIST_PARAMS.contains(&k.as_str()));
+        if v.view == View::Features {
+            q.push(("view".into(), "features".into()));
+        }
+        return write_query(&q);
+    }
+    let group = v
+        .group
+        .as_deref()
+        .filter(|g| is_group_by(g) && *g != default_group(v.view));
+    let asks = v.layout == Layout::Board
+        || !v.query.is_empty()
+        || group.is_some()
+        || !v.filters.is_empty();
+    let view = match v.view {
+        View::All if asks => None,
+        other => Some(other.key()),
+    };
+    set_param(&mut q, "view", view);
+    set_param(
+        &mut q,
+        "layout",
+        (v.layout == Layout::Board).then_some("board"),
+    );
+    set_param(&mut q, "q", Some(&v.query));
+    set_param(&mut q, "group", group);
+    for f in Facet::ALL {
+        set_param(&mut q, f.key(), v.filters.get(&f).map(String::as_str));
+    }
+    write_query(&q)
+}
+
+/// True when two views show the same thing, whatever order their parameters are in.
+pub fn same_view(a: &ViewSpec, b: &ViewSpec) -> bool {
+    encode_spec("", a) == encode_spec("", b)
+}
+
+/// Saved views from storage, each rewritten to the current address form. Parameters this build
+/// does not know are kept as written, so an older tab cannot strip a newer build's. Anything
+/// malformed is dropped rather than breaking the page.
+pub fn parse_saved(json: Option<&str>) -> Vec<SavedView> {
+    let Some(raw) = json.and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok()) else {
+        return Vec::new();
+    };
+    let Some(list) = raw.as_array() else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|v| {
+            let name = v.get("name")?.as_str()?;
+            let search = v.get("search")?.as_str()?;
+            (!name.trim().is_empty()).then(|| SavedView {
+                name: name.to_string(),
+                search: encode_spec(search, &decode_spec(search)),
+            })
+        })
+        .collect()
+}
+
+/// Why `name` cannot name a view in `list`, or None. `editing` is the view being renamed, which
+/// may keep its own name.
+pub fn name_problem(list: &[SavedView], name: &str, editing: Option<&str>) -> Option<String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Some("Give the view a name.".into());
+    }
+    list.iter()
+        .any(|v| Some(v.name.as_str()) != editing && v.name.to_lowercase() == n.to_lowercase())
+        .then(|| format!("A view is already called “{n}”. Pick another name, or edit that view."))
+}
+
+/// Adds `view` as `name`, or says why not. A name another view has (ignoring case) is refused,
+/// so nothing is lost silently.
+pub fn save_view(
+    list: &[SavedView],
+    name: &str,
+    view: &ViewSpec,
+) -> Result<Vec<SavedView>, String> {
+    if let Some(p) = name_problem(list, name, None) {
+        return Err(p);
+    }
+    let mut next = list.to_vec();
+    next.push(SavedView {
+        name: name.trim().to_string(),
+        search: encode_spec("", view),
+    });
+    Ok(next)
+}
+
+/// Renames a view, or says why not: an empty or taken name, or a view another tab deleted.
+pub fn rename_view(list: &[SavedView], from: &str, to: &str) -> Result<Vec<SavedView>, String> {
+    if !list.iter().any(|v| v.name == from) {
+        return Err(format!("“{from}” was deleted, perhaps in another tab."));
+    }
+    if let Some(p) = name_problem(list, to, Some(from)) {
+        return Err(p);
+    }
+    Ok(list
+        .iter()
+        .map(|v| SavedView {
+            name: if v.name == from {
+                to.trim().to_string()
+            } else {
+                v.name.clone()
+            },
+            search: v.search.clone(),
+        })
+        .collect())
+}
+
+pub fn delete_view(list: &[SavedView], name: &str) -> Vec<SavedView> {
+    list.iter().filter(|v| v.name != name).cloned().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::logic::group_by::tests_support::item;
+
+    fn sample() -> Vec<ItemRow> {
+        vec![
+            ItemRow {
+                tier: Some(1),
+                source: Some("github".into()),
+                repo: Some("GetFelix/felix".into()),
+                ..item("a")
+            },
+            ItemRow {
+                tier: Some(2),
+                source: Some("github".into()),
+                repo: Some("GetFelix/KBL".into()),
+                ..item("b")
+            },
+            ItemRow {
+                source: Some("jira".into()),
+                stage: "triage".into(),
+                ..item("c")
+            },
+            ItemRow {
+                stage: "triage".into(),
+                ..item("d")
+            },
+        ]
+    }
+
+    fn filters(v: &[(Facet, &str)]) -> Filters {
+        v.iter().map(|(k, v)| (*k, v.to_string())).collect()
+    }
+
+    fn vals(v: &[(&str, usize)]) -> Vec<(String, usize)> {
+        v.iter().map(|(a, n)| (a.to_string(), *n)).collect()
+    }
+
+    fn ids(v: Vec<ItemRow>) -> String {
+        v.iter().map(|i| i.id.as_str()).collect()
+    }
+
+    #[test]
+    fn facets_offer_only_recorded_values_with_counts() {
+        let f = facets(&sample(), &Filters::new());
+        assert_eq!(f.iter().map(|x| x.facet).collect::<Vec<_>>(), Facet::ALL);
+        assert_eq!(f[0].values, vals(&[("github", 2), ("jira", 1)]));
+        assert_eq!(f[1].values, vals(&[("1", 1), ("2", 1)]));
+        let d = &sample()[3..];
+        assert_eq!(
+            facets(d, &Filters::new())
+                .iter()
+                .map(|x| x.facet)
+                .collect::<Vec<_>>(),
+            [Facet::Stage]
+        );
+        let blank = [ItemRow {
+            stage: String::new(),
+            ..item("d")
+        }];
+        assert!(facets(&blank, &Filters::new()).is_empty());
+    }
+
+    #[test]
+    fn option_counts_follow_the_other_active_filters() {
+        let f = facets(&sample(), &filters(&[(Facet::Repo, "GetFelix/KBL")]));
+        assert_eq!(f[0].values, vals(&[("github", 1), ("jira", 0)]));
+        assert_eq!(
+            f[2].values,
+            vals(&[("GetFelix/felix", 1), ("GetFelix/KBL", 1)])
+        );
+    }
+
+    #[test]
+    fn filters_match_recorded_values_only_and_combine() {
+        let items = sample();
+        assert_eq!(ids(apply_filters(&items, &Filters::new())), "abcd");
+        assert_eq!(
+            ids(apply_filters(
+                &items,
+                &filters(&[(Facet::Source, "github")])
+            )),
+            "ab"
+        );
+        assert_eq!(
+            ids(apply_filters(
+                &items,
+                &filters(&[(Facet::Source, "github"), (Facet::Tier, "2")])
+            )),
+            "b"
+        );
+        assert_eq!(
+            ids(apply_filters(
+                &items,
+                &filters(&[(Facet::Repo, "GetFelix/KBL"), (Facet::Tier, "1")])
+            )),
+            ""
+        );
+        let f = set_filter(
+            &set_filter(&Filters::new(), Facet::Tier, Some("1")),
+            Facet::Source,
+            Some("github"),
+        );
+        assert_eq!(summary(&f), "Source github, Tier 1");
+        assert_eq!(
+            summary(&filters(&[(Facet::Stage, "in_review")])),
+            "Stage In review"
+        );
+        assert_eq!(active_count(&f), 2);
+        assert_eq!(
+            set_filter(&f, Facet::Tier, None),
+            filters(&[(Facet::Source, "github")])
+        );
+    }
+
+    fn spec(
+        view: View,
+        layout: Layout,
+        query: &str,
+        f: &[(Facet, &str)],
+        group: Option<&str>,
+    ) -> ViewSpec {
+        ViewSpec {
+            view,
+            layout,
+            query: query.into(),
+            filters: filters(f),
+            group: group.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn the_view_round_trips_through_the_address_and_keeps_other_parameters() {
+        let v = spec(
+            View::Blocked,
+            Layout::Board,
+            "lease",
+            &[(Facet::Repo, "GetFelix/felix"), (Facet::Tier, "1")],
+            None,
+        );
+        let search = encode_spec("room=kbl&gateway=wss%3A%2F%2Fg&item=a", &v);
+        assert_eq!(decode_spec(&search), v);
+        assert!(search.contains("room=kbl") && search.contains("item=a"));
+        let home = spec(View::Home, Layout::List, "", &[], None);
+        assert_eq!(
+            encode_spec("view=blocked&layout=board&q=x&tier=1", &home),
+            ""
+        );
+        assert_eq!(
+            encode_spec("", &spec(View::All, Layout::List, "", &[], None)),
+            "view=all"
+        );
+        assert_eq!(
+            encode_spec(
+                "",
+                &spec(
+                    View::All,
+                    Layout::List,
+                    "",
+                    &[(Facet::Stage, "ready")],
+                    None
+                )
+            ),
+            "stage=ready"
+        );
+        assert_eq!(
+            encode_spec(
+                "",
+                &spec(
+                    View::Home,
+                    Layout::Board,
+                    "",
+                    &[(Facet::Stage, "in_review")],
+                    None
+                )
+            ),
+            ""
+        );
+        assert_eq!(decode_spec("view=home&layout=board").view, View::Home);
+        assert_eq!(decode_spec("layout=grid").layout, Layout::List);
+        assert_eq!(decode_spec("view=grid").view, View::All);
+        assert!(same_view(
+            &decode_spec("tier=1&q=x"),
+            &decode_spec("q=x&tier=1")
+        ));
+    }
+
+    #[test]
+    fn a_group_is_in_the_address_and_the_default_is_left_out() {
+        assert_eq!(
+            encode_spec("", &spec(View::All, Layout::List, "", &[], Some("tier"))),
+            "group=tier"
+        );
+        assert_eq!(
+            encode_spec("", &spec(View::All, Layout::List, "", &[], Some("stage"))),
+            "view=all"
+        );
+        assert_eq!(
+            encode_spec("", &spec(View::Inbox, Layout::List, "", &[], Some("none"))),
+            "view=inbox"
+        );
+        assert_eq!(
+            encode_spec("", &spec(View::All, Layout::List, "", &[], Some("none"))),
+            "group=none"
+        );
+        assert_eq!(
+            decode_spec("group=repo"),
+            spec(View::All, Layout::List, "", &[], Some("repo"))
+        );
+        assert_eq!(decode_spec("").group, None);
+        assert_eq!(decode_spec("group=nonsense").group, None);
+        assert!(same_view(
+            &decode_spec("group=tier"),
+            &decode_spec("group=tier&layout=list")
+        ));
+        assert!(!same_view(&decode_spec("group=tier"), &decode_spec("")));
+    }
+
+    #[test]
+    fn saved_views_add_refuse_a_taken_name_rename_and_delete() {
+        let v = spec(
+            View::All,
+            Layout::List,
+            "",
+            &[(Facet::Source, "github")],
+            None,
+        );
+        let list = save_view(&[], " GitHub ", &v).unwrap();
+        assert_eq!(
+            list,
+            [SavedView {
+                name: "GitHub".into(),
+                search: "source=github".into()
+            }]
+        );
+        let list = save_view(
+            &list,
+            "Tier 1",
+            &spec(View::All, Layout::List, "", &[(Facet::Tier, "1")], None),
+        )
+        .unwrap();
+        assert_eq!(
+            save_view(&list, "github", &v).unwrap_err(),
+            "A view is already called “github”. Pick another name, or edit that view."
+        );
+        assert_eq!(
+            save_view(&list, "  ", &v).unwrap_err(),
+            "Give the view a name."
+        );
+        assert!(
+            rename_view(&list, "Tier 1", "GITHUB")
+                .unwrap_err()
+                .contains("already called")
+        );
+        assert_eq!(
+            rename_view(&list, "Tier 1", "  ").unwrap_err(),
+            "Give the view a name."
+        );
+        assert!(
+            rename_view(&list, "Gone", "Other")
+                .unwrap_err()
+                .contains("deleted")
+        );
+        let names = |l: Vec<SavedView>| l.into_iter().map(|v| v.name).collect::<Vec<_>>();
+        assert_eq!(
+            names(rename_view(&list, "Tier 1", "Urgent").unwrap()),
+            ["GitHub", "Urgent"]
+        );
+        assert_eq!(
+            names(rename_view(&list, "GitHub", "github").unwrap()),
+            ["github", "Tier 1"]
+        );
+        assert_eq!(names(delete_view(&list, "GitHub")), ["Tier 1"]);
+    }
+
+    #[test]
+    fn saved_views_from_storage_drop_anything_malformed() {
+        assert!(parse_saved(None).is_empty());
+        assert!(parse_saved(Some("{")).is_empty());
+        assert!(parse_saved(Some(r#"{"name":"x"}"#)).is_empty());
+        let got = parse_saved(Some(
+            r#"[{"name":"ok","search":"tier=1"},{"name":""},{"name":"n","search":3},null]"#,
+        ));
+        assert_eq!(
+            got,
+            [SavedView {
+                name: "ok".into(),
+                search: "tier=1".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn an_old_board_view_opens_the_board_and_keeps_unknown_parameters() {
+        let old = parse_saved(Some(r#"[{"name":"Board","search":"view=board&tier=1"}]"#));
+        assert_eq!(old[0].search, "tier=1&layout=board");
+        let legacy = parse_saved(Some(
+            r#"[{"name":"Legacy","search":"view=board&foo=1&q=x"}]"#,
+        ));
+        assert_eq!(legacy[0].search, "foo=1&q=x&layout=board");
+        assert_eq!(
+            decode_spec(&legacy[0].search),
+            spec(View::All, Layout::Board, "x", &[], None)
+        );
+        assert_eq!(decode_spec("view=blocked&layout=board").view, View::Blocked);
+    }
 
     #[test]
     fn links_from_the_typescript_page_open_the_same_view() {

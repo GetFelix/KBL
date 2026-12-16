@@ -96,6 +96,27 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   It waits for three days of history before drawing a shape.
 - **Charts scale by `viewBox`** and fill their card, with no sizes in style attributes. Clicking a dot and the
   Metrics links wait for the item panel (part 5) and Metrics (part 7).
+- **All work** is the specimen's list card, one card per group: 40 px rows on hairlines, the id in mono and
+  muted, the title, then a muted line with why it waits (or the agent working it) and its properties. Chips at the
+  row's end say the request's state, what it holds up, overlapping files and the triage child, each in words; the
+  assignee is a small initials disc with the name for screen readers. The selected row is the nav's accent
+  bar on accent-soft.
+- **The board** is a card per stage column with its count and age figures (oldest, p50, p85) under the title,
+  and the items as inset tiles. Grouped, it becomes swimlanes: a panel per group with the same columns, folded
+  like a list group. One Tab stop per column; j, k, h and l move within and across.
+- **The bar over the list** keeps the TypeScript page's controls in one row: search with its `/` key, List and
+  Board as a segmented pair of chips, Child cards as a toggle chip, Group by, then a select per recorded facet
+  with each value's count. On a phone the facets fold behind a Filters chip that counts what is set.
+- **Rows and cards are buttons for now.** A click or a key selects; Enter and the item panel come in part 5, so
+  nothing on the list pretends to open yet. A root's sub-task chip opens its children under it as plain rows.
+- **Blocked** opens here too, as the same list scoped to what a link or prerequisite holds back, with what each
+  waits on. Its marks and bulk bar come with part 6.
+- **Keys and the palette** list only what the app does now: moving, search, layout, filter, group, fold, child
+  cards, saving a view and the views. Two-key sequences such as G then F wait for later. The palette also finds
+  filter values, groupings, saved views and items; an item the list does not show opens plain All work with it
+  selected.
+- **Saved views** use the TypeScript page's storage key on the web, so both pages see the same views. On the
+  desktop they last for the run, until the packaging part gives the app a place to keep them.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts

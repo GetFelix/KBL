@@ -176,12 +176,64 @@ pub fn set_address(search: &str, push: bool) {
             h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&url))
         };
     }
+    #[cfg(not(feature = "web"))]
+    ADDRESS.with(|a| *a.borrow_mut() = Some(search.trim_start_matches('?').to_string()));
     let _ = (search, push);
+}
+
+#[cfg(not(feature = "web"))]
+thread_local! {
+    /// Desktop and mobile have no address bar, so the view's address is kept here, starting
+    /// from the `KBL_LINK` view link.
+    static ADDRESS: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// What the web build keeps in localStorage, for this run only.
+    static LOCAL: std::cell::RefCell<std::collections::BTreeMap<String, String>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }
 
 /// The address's query string now, after any view changes.
 pub fn current_search() -> String {
-    opened_with()
+    #[cfg(feature = "web")]
+    return opened_with();
+    #[cfg(not(feature = "web"))]
+    ADDRESS
+        .with(|a| a.borrow().clone())
+        .unwrap_or_else(opened_with)
+}
+
+/// A value this browser keeps for the viewer across tabs and reloads, such as saved views.
+/// None when storage is missing or blocked; the page works without it. Desktop keeps it for
+/// the run.
+pub fn local_get(key: &str) -> Option<String> {
+    #[cfg(feature = "web")]
+    return web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(key).ok().flatten());
+    #[cfg(not(feature = "web"))]
+    LOCAL.with(|l| l.borrow().get(key).cloned())
+}
+
+pub fn local_set(key: &str, value: &str) {
+    #[cfg(feature = "web")]
+    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = s.set_item(key, value);
+    }
+    #[cfg(not(feature = "web"))]
+    LOCAL.with(|l| l.borrow_mut().insert(key.to_string(), value.to_string()));
+}
+
+/// Whether the viewer is on a Mac, where Mod is ⌘.
+pub fn on_mac() -> bool {
+    #[cfg(feature = "web")]
+    {
+        web_sys::window()
+            .and_then(|w| w.navigator().platform().ok())
+            .is_some_and(|p| p.starts_with("Mac") || p.starts_with("iP"))
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        cfg!(target_os = "macos") || cfg!(target_os = "ios")
+    }
 }
 
 /// Query strings from the browser's back and forward buttons. Desktop has none, so its
@@ -330,6 +382,31 @@ pub fn tracker_base() -> Option<String> {
         .into_iter()
         .find(|(k, _)| k == "tracker")
         .and_then(|(_, v)| valid_tracker(&v).map(str::to_string))
+}
+
+/// A day and month as `21 Nov`, in this device's time zone on the web and in UTC elsewhere.
+pub fn day_month(ms: f64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    #[cfg(all(feature = "web", not(test)))]
+    {
+        let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms));
+        format!("{} {}", d.get_date(), MONTHS[d.get_month() as usize % 12])
+    }
+    #[cfg(not(all(feature = "web", not(test))))]
+    {
+        // Days since 1970 to a civil date (Howard Hinnant's algorithm).
+        let z = (ms / 86_400_000.0).floor() as i64 + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        format!("{d} {}", MONTHS[(m - 1) as usize])
+    }
 }
 
 /// An https address, or http on this machine, with no user, query or fragment.

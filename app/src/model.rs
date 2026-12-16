@@ -12,6 +12,63 @@ pub struct Tag {
     pub by: String,
 }
 
+/// An item's type, area and size, with who chose each, and what the work needs.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ItemClass {
+    pub item_type: Option<Tag>,
+    pub area: Option<Tag>,
+    pub size: Option<Tag>,
+    pub needs: Option<ClassNeeds>,
+}
+
+/// What the work needs, as a class: several values and who chose them.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ClassNeeds {
+    pub values: Vec<String>,
+    pub by: String,
+}
+
+/// A source and its repository.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct Repo {
+    pub source: String,
+    pub repo: String,
+}
+
+/// One thing a Blocked row waits on.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Blocker {
+    pub id: String,
+    pub title: Option<String>,
+    pub repo: Option<Repo>,
+    pub stage: Option<String>,
+    pub source: Option<String>,
+    pub awaiting_release: bool,
+}
+
+/// An open item a link holds back, with what holds it. See `BlockedRow` in `dashboard/src/fold.ts`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct BlockedRow {
+    pub id: String,
+    pub title: String,
+    pub repo: Option<Repo>,
+    pub source: Option<String>,
+    pub waits_on: Vec<Blocker>,
+}
+
+/// Two open items whose files overlap; `then` is suggested to wait on `first`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Overlap {
+    pub first: String,
+    pub then: String,
+    pub files: Vec<String>,
+}
+
 /// Who an item is assigned to. An agent assignee is not accepted yet.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(untagged)]
@@ -109,6 +166,8 @@ pub struct ItemRow {
     pub flagged: bool,
     pub labels: Option<Vec<String>>,
     pub milestone: Option<String>,
+    #[serde(rename = "class")]
+    pub class_: Option<ItemClass>,
     pub block: Option<Block>,
     pub wait: Option<Wait>,
     pub assignee: Option<Assignee>,
@@ -150,6 +209,14 @@ impl ItemRow {
     pub fn assignee_person(&self) -> Option<&str> {
         match &self.assignee {
             Some(Assignee::Person { person }) => Some(person),
+            _ => None,
+        }
+    }
+
+    /// The agent an item is assigned to, or None.
+    pub fn assignee_agent(&self) -> Option<&str> {
+        match &self.assignee {
+            Some(Assignee::Agent { agent }) => Some(agent),
             _ => None,
         }
     }

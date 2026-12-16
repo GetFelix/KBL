@@ -14,7 +14,10 @@ use crate::follow::{
 use crate::logic::inbox::{Waiting, track_waiting};
 use crate::logic::moving::Eligibility;
 use crate::logic::signin::{Offer, Signed, renew_in, take_error, team_problem};
-use crate::logic::views::{View, decode_view, parse_query, write_query};
+use crate::logic::views::{
+    SavedView, View, ViewSpec, decode_spec, decode_view, encode_spec, parse_query, parse_saved,
+    write_query,
+};
 use crate::net::{self, Incoming};
 use crate::session::{self, GatewaySession, Pick};
 use crate::tracker::{self, Outcome, Refresh, TokenSource, Tracker};
@@ -67,7 +70,40 @@ pub struct Store {
     pub sign_in_open: Signal<bool>,
     /// The tracker's answer to why each agent gets no work, for Home's chain.
     pub eligibility: Signal<Option<Eligibility>>,
+    /// What the list shows: layout, search, filters and grouping, as the address has them.
+    pub spec: Signal<ViewSpec>,
+    /// The row or card the keys act on.
+    pub selected: Signal<Option<String>>,
+    /// Roots whose sub-task list is open.
+    pub expanded: Signal<Vec<String>>,
+    /// Folded groups and lanes, by `collapse_key`.
+    pub collapsed: Signal<Vec<String>>,
+    /// Every item a card of its own, rather than sub-tasks under their root.
+    pub child_cards: Signal<bool>,
+    pub saved: Signal<Vec<SavedView>>,
+    /// The palette, the shortcuts or the saved-view dialog, over the page.
+    pub overlay: Signal<Overlay>,
+    /// A text field or select has the focus, so letter keys type rather than act.
+    pub typing: Signal<bool>,
+    /// The keys moved the selection, so the selected row takes the focus.
+    pub focus_rows: Signal<bool>,
 }
+
+/// What sits over the page, one at a time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Overlay {
+    #[default]
+    None,
+    Palette,
+    Help,
+    /// Naming a new view (None) or editing a saved one.
+    SaveView(Option<String>),
+}
+
+/// Where this browser keeps saved views and the child-cards choice: the same keys as the
+/// TypeScript page, so both read the same views.
+pub const VIEWS_KEY: &str = "kbl.dashboard.views";
+pub const CHILDREN_KEY: &str = "kbl.dashboard.children";
 
 /// Where the viewer stands with the tracker.
 #[derive(Clone, Debug, PartialEq)]
@@ -98,6 +134,15 @@ impl Store {
             sign_in_error: Signal::new(None),
             sign_in_open: Signal::new(false),
             eligibility: Signal::new(None),
+            spec: Signal::new(decode_spec(&search)),
+            selected: Signal::new(None),
+            expanded: Signal::new(Vec::new()),
+            collapsed: Signal::new(Vec::new()),
+            child_cards: Signal::new(net::local_get(CHILDREN_KEY).as_deref() == Some("cards")),
+            saved: Signal::new(parse_saved(net::local_get(VIEWS_KEY).as_deref())),
+            overlay: Signal::new(Overlay::None),
+            typing: Signal::new(false),
+            focus_rows: Signal::new(false),
         }
     }
 
@@ -107,6 +152,7 @@ impl Store {
         let next = track_waiting(&self.waiting.peek(), &snap.items, at);
         self.waiting.set(next);
         self.snap.set(Some(Rc::new(snap)));
+        settle(self);
     }
 }
 
@@ -352,23 +398,97 @@ async fn connect(
 }
 
 /// Opens a view: draws it and puts it in the address, so a reload or a shared link opens it too.
-pub fn open_view(mut store: Store, v: View) {
+pub fn open_view(store: Store, v: View) {
     if *store.view.peek() == v {
         return;
     }
-    store.view.set(v);
-    let search = net::current_search();
-    net::set_address(&crate::logic::views::encode_view(&search, v), true);
-    if v == View::Home {
+    // A sidebar link opens the view plain: a list with no search or filters.
+    show_spec(
+        store,
+        ViewSpec {
+            view: v,
+            ..ViewSpec::default()
+        },
+        true,
+    );
+}
+
+/// Opens the view an address search names, such as a count's `stage=ready` or a saved view,
+/// and keeps it in the address so the link can be shared.
+pub fn open_search(store: Store, search: &str) {
+    show_spec(store, decode_spec(search), true);
+}
+
+/// Shows `spec` and writes it to the address. `push` makes a history entry, for a new view;
+/// a search or a filter replaces the current one.
+pub fn show_spec(mut store: Store, spec: ViewSpec, push: bool) {
+    let was = *store.view.peek();
+    let search = encode_spec(&net::current_search(), &spec);
+    store.view.set(spec.view);
+    store.spec.set(spec);
+    settle(store);
+    net::set_address(&search, push);
+    if was != View::Home && *store.view.peek() == View::Home {
         spawn(refresh_eligibility(store));
     }
 }
 
-/// Opens the view an address search names, such as a count's `stage=ready`, and keeps it in
-/// the address so the link can be shared.
-pub fn open_search(mut store: Store, search: &str) {
-    store.view.set(crate::logic::views::decode_view(search));
-    net::set_address(search, true);
+/// Changes the list in place: the layout, search, a filter or the grouping.
+pub fn change_spec(store: Store, f: impl FnOnce(&mut ViewSpec)) {
+    let mut next = store.spec.peek().clone();
+    f(&mut next);
+    show_spec(store, next, false);
+}
+
+/// Moves a selection that a fold, a filter or a live record hid to the nearest drawn row.
+pub fn settle(mut store: Store) {
+    let selected = store.selected.peek().clone();
+    if selected.is_none() {
+        return;
+    }
+    let next = {
+        let snap = store.snap.peek();
+        let Some(snap) = snap.as_ref() else { return };
+        let spec = store.spec.peek();
+        let collapsed = store.collapsed.peek();
+        let shown = shown(snap, &spec, &collapsed, *store.child_cards.peek());
+        crate::logic::list::settle_selection(&shown, selected.as_deref())
+    };
+    if next != selected {
+        store.selected.set(next);
+    }
+}
+
+/// What the list draws from, for the view in `spec`.
+pub fn shown<'a>(
+    snap: &'a Snapshot,
+    spec: &'a ViewSpec,
+    collapsed: &'a [String],
+    child_cards: bool,
+) -> crate::logic::list::Shown<'a> {
+    crate::logic::list::Shown {
+        items: &snap.items,
+        blocked: &snap.blocked,
+        view: spec.view,
+        query: &spec.query,
+        filters: &spec.filters,
+        viewer: None,
+        kind: None,
+        waiting: None,
+        child_cards,
+        layout: spec.layout,
+        group: spec.group.as_deref(),
+        collapsed,
+    }
+}
+
+/// Keeps the saved views in this browser, for every tab.
+pub fn keep_saved(mut store: Store, next: Vec<SavedView>) {
+    net::local_set(
+        VIEWS_KEY,
+        &serde_json::to_string(&next).unwrap_or_else(|_| "[]".into()),
+    );
+    store.saved.set(next);
 }
 
 /// Back and forward in the browser move between views.
@@ -377,7 +497,9 @@ pub fn follow_history(mut store: Store) {
     spawn(async move {
         use futures_util::StreamExt;
         while let Some(search) = rx.next().await {
-            store.view.set(decode_view(&search));
+            let spec = decode_spec(&search);
+            store.view.set(spec.view);
+            store.spec.set(spec);
         }
     });
 }

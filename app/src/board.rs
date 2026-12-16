@@ -6,9 +6,10 @@ use kbl_wasm::Folder;
 
 use crate::logic::charts::cumulative_flow;
 use crate::logic::metrics::BASELINE_DAYS;
+use crate::logic::overlap::{Overlaps, overlap_notes};
 use crate::model::{
-    CumulativeFlow, FeatureSpecRow, ItemRow, MainRow, MetricsHead, ReviewLoad, Sources, StageTime,
-    WaitOnPerson, WorkerRow,
+    BlockedRow, CumulativeFlow, FeatureSpecRow, ItemRow, MainRow, MetricsHead, ReviewLoad, Sources,
+    StageTime, WaitOnPerson, WorkerRow,
 };
 
 /// Days the cumulative flow covers.
@@ -28,6 +29,10 @@ pub struct Snapshot {
     pub head: Option<u64>,
     pub format: u32,
     pub items: Vec<ItemRow>,
+    /// The Blocked items with what each waits on.
+    pub blocked: Vec<BlockedRow>,
+    /// File overlaps per item.
+    pub overlaps: Overlaps,
     pub workers: Vec<WorkerRow>,
     pub mains: Vec<MainRow>,
     pub stage_times: Vec<StageTime>,
@@ -82,6 +87,8 @@ impl Board {
             head: (at >= 0.0).then_some(at as u64),
             format,
             items,
+            blocked: parse(&self.folder.blocked_json()),
+            overlaps: overlap_notes(&parse(&self.folder.overlaps_json())),
             workers: parse(&self.folder.workers_json()),
             mains: parse(&self.folder.mains_json()),
             stage_times: metrics
