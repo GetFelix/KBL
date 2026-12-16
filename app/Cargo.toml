@@ -31,7 +31,7 @@ serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.145", features = ["raw_value"] }
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-web-sys = { version = "0.3", optional = true, features = ["WebSocket", "MessageEvent", "CloseEvent", "Event", "Window", "Location", "History", "Storage", "Headers", "Request", "RequestInit", "RequestCredentials", "Response", "AbortController", "AbortSignal"] }
+web-sys = { version = "0.3", optional = true, features = ["WebSocket", "MessageEvent", "CloseEvent", "Event", "Window", "Location", "History", "Storage", "Navigator", "Headers", "Request", "RequestInit", "RequestCredentials", "Response", "AbortController", "AbortSignal"] }
 js-sys = { version = "0.3", optional = true }
 wasm-bindgen = { version = "=0.2.130", optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }

@@ -3,11 +3,15 @@
 
 pub mod card;
 pub mod charts;
+pub mod group_by;
 pub mod home;
 pub mod inbox;
+pub mod keys;
 pub mod list;
 pub mod metrics;
 pub mod moving;
+pub mod overlap;
+pub mod palette;
 pub mod plain;
 pub mod signin;
 pub mod stages;

@@ -4,14 +4,17 @@
 
 mod charts;
 mod home;
+mod palette;
 mod signin;
+mod work;
 
 use dioxus::prelude::*;
 
 use crate::app::{self, Auth, Conn, Store};
 use crate::follow::DEFAULT_GATEWAY;
+use crate::logic::list::scope_counts;
 use crate::logic::plural;
-use crate::logic::views::{View, encode_view};
+use crate::logic::views::{View, ViewSpec, encode_spec};
 use crate::net;
 
 const TOKENS: Asset = asset!("/assets/tokens.css");
@@ -34,35 +37,47 @@ pub fn App() -> Element {
         document::Stylesheet { href: "{FONTS}/fonts.css" }
         document::Stylesheet { href: TOKENS }
         document::Stylesheet { href: STYLES }
-        div { class: "shell",
+        div {
+            class: "shell",
+            tabindex: "-1",
+            // The page's keys: the shell holds the focus when nothing else does.
+            onmounted: move |e| async move {
+                let _ = e.data().set_focus(true).await;
+            },
+            onkeydown: move |e| palette::on_key(store, e),
             Nav {}
             main { class: "page", id: "main",
                 match view {
                     View::Home => rsx! { home::Home {} },
+                    View::All | View::Blocked => rsx! { work::Work {} },
                     v => rsx! { Later { view: v } },
                 }
             }
+            palette::Overlays {}
         }
         signin::SignInDialog {}
     }
 }
 
-/// Counts beside the nav's views, from the same rows the views list.
-fn nav_count(store: Store, v: View) -> Option<usize> {
+/// Counts beside the nav's views, from the same rows the views list: the roots, and the
+/// sub-tasks under them as "+N".
+fn nav_count(store: Store, v: View) -> Option<(usize, usize)> {
     let snap = store.snap.read();
     let s = snap.as_ref()?;
-    let open = |stage: &str| s.items.iter().filter(|i| i.stage == stage).count();
+    let filters = Default::default();
     match v {
         View::Home => None,
-        View::All => Some(
-            s.items
-                .iter()
-                .filter(|i| i.stage != "done" && i.stage != "closed")
-                .count(),
-        ),
-        View::Inbox => Some(crate::logic::inbox::inbox_for(&s.items, None, None).len()),
-        View::Blocked => Some(open("blocked")),
-        View::Features => Some(s.feature_count as usize),
+        View::All | View::Blocked => {
+            let mut shown = crate::logic::list::Shown::new(&s.items, v, &filters);
+            shown.blocked = &s.blocked;
+            shown.child_cards = *store.child_cards.read();
+            Some(scope_counts(&shown))
+        }
+        View::Inbox => Some((
+            crate::logic::inbox::inbox_for(&s.items, None, None).len(),
+            0,
+        )),
+        View::Features => Some((s.feature_count as usize, 0)),
     }
 }
 
@@ -78,6 +93,7 @@ fn Nav() -> Element {
             NavLink { view: View::Blocked }
             div { class: "nav-sec", "Plan" }
             NavLink { view: View::Features }
+            palette::SavedNav {}
         }
     }
 }
@@ -85,8 +101,21 @@ fn Nav() -> Element {
 #[component]
 fn NavLink(view: View) -> Element {
     let store: Store = use_context();
-    let current = *store.view.read() == view;
-    let search = encode_view(&net::current_search(), view);
+    // A saved view's link is marked instead when it is the one showing.
+    let current = *store.view.read() == view
+        && !store.saved.read().iter().any(|s| {
+            crate::logic::views::same_view(
+                &store.spec.read(),
+                &crate::logic::views::decode_spec(&s.search),
+            )
+        });
+    let search = encode_spec(
+        &net::current_search(),
+        &ViewSpec {
+            view,
+            ..ViewSpec::default()
+        },
+    );
     let href = if search.is_empty() {
         "./".to_string()
     } else {
@@ -107,8 +136,13 @@ fn NavLink(view: View) -> Element {
                 app::open_view(store, view);
             },
             span { "{view.label()}" }
-            if let Some(n) = count {
-                span { class: "count", "{n}" }
+            if let Some((n, kids)) = count {
+                span { class: "count",
+                    "{n}"
+                    if kids > 0 {
+                        span { class: "sub-count", title: "{plural(kids, \"sub-task\", \"sub-tasks\")} besides", " +{kids}" }
+                    }
+                }
             }
         }
     }

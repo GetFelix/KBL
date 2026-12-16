@@ -149,6 +149,32 @@ pub fn age_text(i: &ItemRow, now: f64, b: Option<Baseline>) -> Option<(String, O
     Some((format!("{} in stage{past}", dur(age)), tone))
 }
 
+/// What a column says under its title: its oldest item and the team's own p50 and p85, or that
+/// it has no history yet. None for a stage with no age.
+pub fn column_stats(
+    stage: &str,
+    items: &[ItemRow],
+    now: f64,
+    b: Option<Baseline>,
+) -> Option<String> {
+    stage_name(stage)?;
+    let oldest = items
+        .iter()
+        .filter_map(|i| stage_age(i, now))
+        .fold(None, |m: Option<f64>, a| Some(m.map_or(a, |m| m.max(a))))
+        .map(|a| format!("oldest {}", dur(a)));
+    let team = b.map_or("no history yet".to_string(), |b| {
+        format!("p50 {} · p85 {}", dur(b.p50), dur(b.p85))
+    });
+    Some(
+        oldest
+            .into_iter()
+            .chain([team])
+            .collect::<Vec<_>>()
+            .join(" · "),
+    )
+}
+
 /// The stage whose oldest item is furthest past that stage's own p85.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Slowest {
@@ -280,6 +306,29 @@ mod tests {
             p50_ms: Some(p50),
             p85_ms: Some(p85),
         }
+    }
+
+    #[test]
+    fn a_column_names_its_oldest_item_and_the_team_figures() {
+        const H: f64 = 3_600_000.0;
+        let now = 100.0 * H;
+        let base = baselines(&[st("in_review", 6, 2.0 * H, 10.0 * H)]);
+        let at = |h: f64| item("x", "in_review", Some(now - h * H));
+        assert_eq!(
+            column_stats(
+                "in_review",
+                &[at(3.0), at(11.0)],
+                now,
+                base.get("in_review")
+            )
+            .unwrap(),
+            "oldest 11h · p50 2h · p85 10h"
+        );
+        assert_eq!(
+            column_stats("triage", &[], now, None).unwrap(),
+            "no history yet"
+        );
+        assert_eq!(column_stats("done", &[], now, None), None);
     }
 
     #[test]
