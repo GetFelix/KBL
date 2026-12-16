@@ -238,8 +238,21 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   stays off while it has sources, and a form for a new one checked with the same name and secret rules the
   tracker uses. Templates lists each template with its rules. Status comes from the work log as the dialog's
   did: open items and arrivals per repository, and Failing for a repository the fold records as stalled.
-- **Editing rules, Add sources and new templates** come in 8b with the rules editor, so 8a shows no button for
-  them rather than one that opens nothing.
+- **The rules editor (8b)** is the dialog's: rules from a template with overrides, or rules of the source's own,
+  shown as a form one rule at a time or as JSON, with core's check under it after each edit (`check_source_rules`
+  for a source, `check_template_rules` for a template, the same kbl-wasm calls the dialog makes). Edit rules
+  swaps the source's detail for the editor in the same column; Dry run tries the rules as they stand without
+  saving them, and Save rules is off until core passes them. The form keeps a field as typed until the person
+  moves to another rule, so `bug, ` reads back as typed while the rule holds `["bug"]`.
+- **Add sources (8b)** is a panel above the table, like the bulk confirm, not a modal. Its Rules choice for a
+  source's own rules saves one rule that proposes (every import waits for a person), so what it adds matches its
+  label; the dialog saved a rule with an empty mode, which its own form would not accept. Newly typed sources start
+  ticked; one already added says its rules are replaced. With "Resume after a dry run passes", each is resumed
+  only once a worker's read-only listing of it passes. With no connection yet, Add sources opens Connections.
+- **Templates (8b)** open beside the list: New template asks for a name first (the same key rule as a
+  connection's); an existing template's name stays as it is.
+- **The page's requests run in the page's own scope**, not the part that started them, so a bulk action or an
+  add goes on after its panel closes.
 - **Signed out, or with no team**, the page says why in one card and offers sign-in, as the dialog did.
 - **A pool request's id** takes its random part from the browser's `Math.random` on the web and from a hasher the
   standard library seeds per process on desktop and phone, so no new dependency comes in for it.
@@ -248,7 +261,8 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
 - **The built-in log's tracker** answers the trust read with a small sample, and the pools read with a running
   pool and a supervisor gone offline, so both pages can be seen whole. It also answers the Sources page with
   two connections, five sources (one paused), a template and a passing dry run; `tab=connections|templates`,
-  `source=ID`, `dry=1` and `confirm=pause|resume|remove` open those states, for screenshots.
+  `source=ID`, `edit=1`, `dry=1`, `confirm=pause|resume|remove`, `add=1` with `typed=` and
+  `template=NAME|new` open those states, for screenshots.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts
