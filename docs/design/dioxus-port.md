@@ -313,6 +313,19 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   Publish is off until a spec file is linked, and says so. The built-in log opens one with
   `fdialog=commit|finish|publish|close|reopen|supersede:N|accept:N|reject:N`, and `fcommit=SHA` fills the
   publish box.
+- **Feature forms (9c)** are New feature on the list, and Link spec, Change owner and Raise budget on a page.
+  Each checks its fields against the tracker's limits before sending, puts the problem next to the field it is
+  about (or the field the tracker's refusal names), and keeps what was typed. New feature shows for a person the
+  tracker says may create one (`create` on `features/mine`), read when the list opens and again once a minute
+  old; an error is asked again after a backoff that doubles to a minute. Anyone else sees who can create one.
+  Its source list is the team's connected vendors with their repos suggested, or GitHub, the tracker's default,
+  when none is connected or they cannot be read. Decision: the dialog opens at once and fills in the sources when
+  the tracker answers, because the press should answer at once and the title comes first anyway. Each opening
+  carries one `request_key`, so a create whose answer was lost is the same request when sent again; a create
+  opens the new feature's page, which says it was created and takes the focus. Linking a spec is the deciders',
+  raising the budget the owner's or an admin's, changing the owner an admin's; a closed feature takes none, and
+  each button says why when it is off. The built-in log opens one with `fdialog=new|link|owner|budget`, and
+  `create=0` shows the list to someone below triager.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts

@@ -133,6 +133,20 @@ pub async fn sleep(ms: u32) {
     tokio::time::sleep(std::time::Duration::from_millis(ms.into())).await;
 }
 
+/// A random word, for a key that names one request across retries.
+pub fn random_u64() -> u64 {
+    #[cfg(feature = "web")]
+    return ((js_sys::Math::random() * 4_294_967_296.0) as u64) << 32
+        | (js_sys::Math::random() * 4_294_967_296.0) as u64;
+    #[cfg(not(feature = "web"))]
+    {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(now_ms().to_bits());
+        h.finish()
+    }
+}
+
 /// Milliseconds since the epoch.
 pub fn now_ms() -> f64 {
     #[cfg(feature = "web")]

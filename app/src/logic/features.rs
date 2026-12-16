@@ -807,12 +807,12 @@ impl Control {
 pub const SIGNED_OUT: &str = "Sign in to act.";
 pub const CHECKING: &str = "Checking what you may do.";
 const DECIDER: &str = "Only the owner or a decider can commit a decision.";
-const DECIDER_GENERAL: &str = "Only the owner or a decider can do this.";
-const CLOSED: &str = "This feature is closed.";
+pub const DECIDER_GENERAL: &str = "Only the owner or a decider can do this.";
+pub const CLOSED: &str = "This feature is closed.";
 const REVIEWER: &str = "Only a reviewer or above can do this.";
-const OWNER_OR_ADMIN: &str = "Only the owner or an admin can do this.";
+pub const OWNER_OR_ADMIN: &str = "Only the owner or an admin can do this.";
 const RESERVED: &str = "An accepted proposal is waiting for its decision. Commit that first.";
-const NO_VIEWER: &str = "The tracker did not say what you may do. Reload the page.";
+pub const NO_VIEWER: &str = "The tracker did not say what you may do. Reload the page.";
 
 fn ruling_cap() -> String {
     format!("This feature already holds {LIMIT_RULINGS} current decisions. Supersede one instead.")

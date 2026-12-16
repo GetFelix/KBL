@@ -9,7 +9,8 @@ use dioxus::prelude::*;
 use super::Top;
 use super::feature_dialogs::{self, FeatureDialogs, Said};
 use super::panel::ItemLink;
-use crate::app::{self, Auth, Conn, FeatureDialog, Store, ViewerRead};
+use crate::app::{self, Auth, Conn, EditKind, FeatureDialog, Store, ViewerRead};
+use crate::logic::feature_forms::{create_notice, form_controls, request_key};
 use crate::logic::features::{
     Control, ControlContext, FeaturePage, LIMIT_RULING, LIMIT_THREAD, LIMIT_TITLE, PanelMode,
     ReasonKind, Ref, SIGNED_OUT, WriteBackState, bytes_left_text, commit_meta, conditions,
@@ -68,8 +69,55 @@ pub(super) fn LightChip(light: String) -> Element {
 
 #[component]
 fn FeatureList() -> Element {
-    let store: Store = use_context();
+    let mut store: Store = use_context();
     let loading = matches!(*store.conn.read(), Conn::Loading { .. } | Conn::Setup);
+    let person = match &*store.auth.read() {
+        Auth::SignedIn { person, .. } if store.tracker.read().is_some() => Some(person.clone()),
+        _ => None,
+    };
+    // Asked when the list opens, and again once the answer is a minute old.
+    let ask = (person.clone(), *store.now.read());
+    use_effect(use_reactive!(|ask| {
+        let _ = ask;
+        app::read_create_right(store);
+    }));
+    let right = store.create_right.read().clone();
+    let right = right
+        .as_ref()
+        .filter(|r| Some(&r.person) == person.as_ref())
+        .map(|r| &r.got);
+    let notice = create_notice(person.is_some(), right);
+    let dialog = store.feature_dialog.read().clone();
+    let said = store.feature_said.read().clone();
+    let create = rsx! {
+        button {
+            r#type: "button",
+            id: "feature-new",
+            class: "btn small primary",
+            onclick: move |_| {
+                let key = request_key(net::random_u64(), net::random_u64());
+                store.feature_dialog.set(FeatureDialog::Create { key });
+            },
+            "New feature"
+        }
+    };
+    let head = match &notice {
+        None => create,
+        Some(n) => rsx! {
+            p { class: "note create-notice",
+                "{n}"
+                if person.is_none() {
+                    " "
+                    button {
+                        r#type: "button",
+                        class: "btn small ghost",
+                        onclick: move |_| store.sign_in_open.set(true),
+                        "Sign in"
+                    }
+                }
+            }
+        },
+    };
     let snap = store.snap.read().clone();
     let rows = snap
         .as_ref()
@@ -87,13 +135,20 @@ fn FeatureList() -> Element {
                 p { class: "note",
                     "A feature holds one spec, its decisions and the work under it. A triager or above can create the first one."
                 }
+                p { class: "write-status", role: "status", "{said}" }
+                if !loading && snap.is_some() {
+                    div { class: "btns", {head} }
+                }
             }
         } else {
             section { class: "surface",
                 div { class: "row head",
                     p { class: "title", "Features" }
                     span { class: "chip", "{n}" }
+                    span { class: "spacer" }
+                    {head}
                 }
+                p { class: "write-status", role: "status", "{said}" }
                 ul { class: "feature-rows", aria_label: "{plural(n, \"feature\", \"features\")}, most urgent first",
                     for f in rows {
                         li { key: "{f.id}", class: "feature-row-item",
@@ -114,6 +169,9 @@ fn FeatureList() -> Element {
                     }
                 }
             }
+        }
+        if let FeatureDialog::Create { key } = dialog {
+            super::feature_forms::Create { key: "{key}", request_key: key.clone() }
         }
     }
 }
@@ -136,7 +194,13 @@ fn context(store: Store, key: Option<&str>) -> ControlContext {
 #[component]
 fn FeatureView(id: String) -> Element {
     let mut store: Store = use_context();
-    let Said(said) = use_context_provider(|| Said(Signal::new(String::new())));
+    // A create lands here with what it did; the page says it once.
+    let Said(said) = use_context_provider(|| Said(Signal::new(store.feature_said.peek().clone())));
+    use_hook(move || {
+        if !store.feature_said.peek().is_empty() {
+            store.feature_said.set(String::new());
+        }
+    });
     let loading = matches!(*store.conn.read(), Conn::Loading { .. } | Conn::Setup);
     let person = match &*store.auth.read() {
         Auth::SignedIn { person, .. } if store.tracker.read().is_some() => Some(person.clone()),
@@ -178,6 +242,7 @@ fn FeatureView(id: String) -> Element {
         };
     };
     let ctx = context(store, key.as_deref());
+    let forms = form_controls(&page, &ctx);
     let problem = match &*store.viewer_read.read() {
         ViewerRead::Failed(k, why) if Some(k.as_str()) == key.as_deref() => Some(why.clone()),
         _ => None,
@@ -197,11 +262,31 @@ fn FeatureView(id: String) -> Element {
                     span { "{name}" }
                 }
                 div { class: "feature-title-row",
-                    h2 { class: "feature-name", dir: "auto", "{name}" }
+                    h2 { class: "feature-name", id: "feature-name", tabindex: "-1", dir: "auto", "{name}" }
                     LightChip { light: page.light.light.clone() }
                     span { class: "note", "{light_reason(&page.light)}" }
                 }
                 p { class: "note", "{page_meta(&page)}" }
+                div { class: "feature-edits",
+                    Act {
+                        id: "feature-owner".to_string(),
+                        label: "Change owner\u{2026}".to_string(),
+                        control: forms.owner.clone(),
+                        busy: false,
+                        onclick: move |_| store.feature_dialog.set(FeatureDialog::Edit(EditKind::Owner)),
+                    }
+                    Act {
+                        id: "feature-budget".to_string(),
+                        label: "Raise budget\u{2026}".to_string(),
+                        control: forms.budget.clone(),
+                        busy: false,
+                        onclick: move |_| store.feature_dialog.set(FeatureDialog::Edit(EditKind::Budget)),
+                    }
+                }
+                Why { control: forms.owner.clone() }
+                if forms.budget.reason != forms.owner.reason {
+                    Why { control: forms.budget.clone() }
+                }
                 p { class: "write-status", role: "status", "{said}" }
                 if let Some(why) = problem {
                     p { class: "field-error", role: "alert", "Could not read what you may do: {why}" }
@@ -941,8 +1026,9 @@ fn Work(page: FeaturePage) -> Element {
 
 #[component]
 fn Spec(page: FeaturePage, ctx: ControlContext) -> Element {
-    let store: Store = use_context();
+    let mut store: Store = use_context();
     let publish = publish_control(&controls(&page, &ctx).publish, &page);
+    let link_spec = form_controls(&page, &ctx).link_spec;
     let now = *store.now.read();
     let newest = page.published.last();
     let link = page.spec.as_ref().and_then(|s| {
@@ -958,6 +1044,13 @@ fn Spec(page: FeaturePage, ctx: ControlContext) -> Element {
             div { class: "section-head",
                 h3 { class: "title", id: "feature-spec-title", "Spec" }
                 Act {
+                    id: "feature-link-spec".to_string(),
+                    label: if page.spec.is_some() { "Change spec file\u{2026}".to_string() } else { "Link spec\u{2026}".to_string() },
+                    control: link_spec.clone(),
+                    busy: false,
+                    onclick: move |_| store.feature_dialog.set(FeatureDialog::Edit(EditKind::LinkSpec)),
+                }
+                Act {
                     id: "feature-publish".to_string(),
                     label: "Publish commit\u{2026}".to_string(),
                     control: publish.clone(),
@@ -968,7 +1061,10 @@ fn Spec(page: FeaturePage, ctx: ControlContext) -> Element {
                     },
                 }
             }
-            Why { control: publish.clone() }
+            Why { control: link_spec.clone() }
+            if publish.reason != link_spec.reason {
+                Why { control: publish.clone() }
+            }
             match &page.spec {
                 Some(s) => rsx! {
                     p { class: "spec-line",

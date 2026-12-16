@@ -136,6 +136,11 @@ pub struct Store {
     pub mine: Signal<MineRead>,
     /// The feature dialog over the page, if any.
     pub feature_dialog: Signal<FeatureDialog>,
+    /// Whether the signed-in person may create a feature, as last read from `features/mine`.
+    pub create_right: Signal<Option<crate::logic::feature_forms::RightState>>,
+    /// What the last feature write did, for the page it lands on: a create opens the new
+    /// feature's page, which says so.
+    pub feature_said: Signal<String>,
 }
 
 /// A feature page's dialog: the commit panel, publishing a spec commit, or a reason for
@@ -153,6 +158,20 @@ pub enum FeatureDialog {
         kind: crate::logic::features::ReasonKind,
         proposal: Option<u32>,
     },
+    /// New feature, from the list. `key` names this opening's request across retries.
+    Create {
+        key: String,
+    },
+    /// Link spec, Change owner or Raise budget.
+    Edit(EditKind),
+}
+
+/// The three small forms on a feature page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditKind {
+    LinkSpec,
+    Owner,
+    Budget,
 }
 
 /// The tracker's page read for one feature, under the key it was asked for: the person and
@@ -293,6 +312,8 @@ impl Store {
             viewer_read: Signal::new(ViewerRead::None),
             mine: Signal::new(MineRead::default()),
             feature_dialog: Signal::new(FeatureDialog::None),
+            create_right: Signal::new(None),
+            feature_said: Signal::new(String::new()),
             activity: Signal::new(Rc::new(Activities::new())),
             fold: Signal::new(None),
             writes: Signal::new(Writes::default()),
@@ -919,7 +940,7 @@ fn fixture_demo(mut store: Store, f: &crate::fixture::Fixture) {
         store.overlay.set(Overlay::QueueTriage);
     }
     // `fdialog=commit|finish|publish|close|reopen|supersede:N|accept:N|reject:N` opens a feature
-    // page's dialog.
+    // page's dialog, and `new|link|owner|budget` one of its forms.
     if let Some(d) = param("fdialog") {
         use crate::logic::features::{PanelMode, ReasonKind};
         let (what, n) = d.split_once(':').unwrap_or((d.as_str(), ""));
@@ -946,6 +967,12 @@ fn fixture_demo(mut store: Store, f: &crate::fixture::Fixture) {
                 kind: ReasonKind::Reopen,
                 proposal: None,
             },
+            "new" => FeatureDialog::Create {
+                key: crate::logic::feature_forms::request_key(1, 1),
+            },
+            "link" => FeatureDialog::Edit(EditKind::LinkSpec),
+            "owner" => FeatureDialog::Edit(EditKind::Owner),
+            "budget" => FeatureDialog::Edit(EditKind::Budget),
             _ => FeatureDialog::None,
         };
         store.feature_dialog.set(open);
@@ -2095,6 +2122,132 @@ async fn mine_answer(store: Store, t: &Tracker) -> Result<(Vec<String>, bool), S
         }
         o => Err(refusal_text(&o)),
     }
+}
+
+/// Asks the tracker whether the signed-in person may create a feature, unless the last answer
+/// is still fresh. An error is asked again after its backoff while the list is showing.
+pub fn read_create_right(mut store: Store) {
+    use crate::logic::feature_forms::{
+        RightGot, RightState, right_after, right_backoff, right_needs_read,
+    };
+    let Some(person) = signed_in(store) else {
+        store.create_right.set(None);
+        return;
+    };
+    let now = net::now_ms();
+    if !right_needs_read(store.create_right.peek().as_ref(), &person, now) {
+        return;
+    }
+    let prev = store
+        .create_right
+        .peek()
+        .clone()
+        .filter(|s| s.person == person);
+    store.create_right.set(Some(RightState {
+        person: person.clone(),
+        got: RightGot::Asking,
+        at: now,
+        fails: prev.as_ref().map_or(0, |p| p.fails),
+    }));
+    dioxus::dioxus_core::spawn_forever(async move {
+        let got = match create_right_answer(store).await {
+            Ok(r) => RightGot::Got(r),
+            Err(why) => RightGot::Failed(why),
+        };
+        if store.create_right.peek().as_ref().map(|s| &s.person) != Some(&person) {
+            return;
+        }
+        let next = right_after(prev.as_ref(), &person, got, net::now_ms());
+        let retry = matches!(next.got, RightGot::Failed(_)).then(|| right_backoff(next.fails));
+        store.create_right.set(Some(next));
+        if let Some(ms) = retry {
+            net::sleep(ms as u32 + 50).await;
+            if store.feature.peek().is_none() {
+                read_create_right(store);
+            }
+        }
+    });
+}
+
+async fn create_right_answer(
+    store: Store,
+) -> Result<crate::logic::feature_forms::CreateRight, String> {
+    use crate::logic::feature_forms::parse_create_right;
+    use crate::logic::features::{feature_mine, feature_outcome, refusal_text};
+    let Some(t) = store.tracker.peek().clone() else {
+        return Err(crate::logic::features::SIGNED_OUT.into());
+    };
+    #[cfg(feature = "fixture")]
+    if t.is_fixture() {
+        // `create=0` shows the list to someone below triager.
+        let create = fixture_param("create").as_deref() != Some("0");
+        return Ok(crate::logic::feature_forms::CreateRight {
+            create,
+            role: Some(if create { "triager" } else { "reviewer" }.into()),
+        });
+    }
+    let r = feature_mine();
+    let (o, b) = t
+        .post_with(
+            &r.path,
+            r.body,
+            "No answer from the tracker.",
+            feature_outcome,
+        )
+        .await;
+    signed_out_by(store, &t, &o);
+    match o {
+        Outcome::Ok { .. } => {
+            parse_create_right(&b).ok_or_else(|| "The tracker did not say. Reload the page.".into())
+        }
+        o => Err(refusal_text(&o)),
+    }
+}
+
+/// The team's connected sources, a page at a time, for the New feature form; or why they could
+/// not be read.
+pub async fn feature_sources(
+    store: Store,
+) -> Result<crate::logic::feature_forms::SourceChoices, String> {
+    use crate::logic::signin::encode_component;
+    use crate::logic::sources::{parse_sources, refusal_message};
+    let mut rows: Vec<(String, String)> = Vec::new();
+    let mut after: Option<String> = None;
+    for _ in 0..10 {
+        let path = match &after {
+            Some(a) => format!("sources?limit=100&after={}", encode_component(a)),
+            None => "sources?limit=100".to_string(),
+        };
+        let (o, b) = sources_call(store, "GET", path, None).await;
+        if !matches!(o, Outcome::Ok { .. }) {
+            return Err(refusal_message(&o));
+        }
+        let page = parse_sources(&b);
+        rows.extend(
+            page.rows
+                .into_iter()
+                .map(|r| (r.source, r.vendor.key().to_string())),
+        );
+        match page.next {
+            Some(n) => after = Some(n),
+            None => break,
+        }
+    }
+    Ok(crate::logic::feature_forms::source_choices(&rows))
+}
+
+/// The people the owner fields suggest: the viewer, then everyone the log names.
+pub fn known_people(store: Store) -> Vec<String> {
+    let viewer = signed_in(store);
+    let snap = store.snap.peek().clone();
+    let Some(snap) = snap else {
+        return viewer.into_iter().collect();
+    };
+    crate::logic::feature_forms::known_people(
+        viewer.as_deref(),
+        snap.features.iter().map(|f| f.owner.as_str()),
+        snap.items.iter().filter_map(|i| i.assignee_person()),
+    )
 }
 
 /// Sends a feature write. The page shows what it did once the record is on the log, so only a
