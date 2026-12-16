@@ -25,9 +25,10 @@ use crate::work::{
     Unclear, WORK_EVENTS, WorkKind, WorkLogged, WorkRecord, valid_review_tier,
 };
 use crate::work::{
-    ClassDim, DEFAULT_SIZES, MAX_BRANCH_UPDATES, MAX_CHECK_LOG, MAX_CHECK_NAME, MAX_CHECK_URL,
-    MAX_FLAKE_ISSUE, MAX_FLAKE_PATTERN, MAX_FLAKES, MAX_HEAD, MAX_LABEL_LEN, MAX_LABELS,
-    MAX_MILESTONE_LEN, MAX_NEEDS, Vocabulary, plain_class_value,
+    CheckResult, CheckRun, ClassDim, DEFAULT_SIZES, MAX_BRANCH_UPDATES, MAX_CHECK_LOG,
+    MAX_CHECK_NAME, MAX_CHECK_URL, MAX_EVIDENCE_CHECKS, MAX_FLAKE_ISSUE, MAX_FLAKE_PATTERN,
+    MAX_FLAKES, MAX_HEAD, MAX_LABEL_LEN, MAX_LABELS, MAX_MILESTONE_LEN, MAX_NEEDS, Vocabulary,
+    plain_class_value,
 };
 
 mod code;
@@ -765,6 +766,32 @@ pub struct VerdictNote {
     pub pr: String,
     /// The offset of the `review_verdict` record, which holds the reason.
     pub at: u64,
+    /// The head commit it is about: the one the reviewer named, or else the
+    /// head of the root's evidence when it was given. None below format 35, or
+    /// when no evidence had come in. `merge_ready` needs it to be the
+    /// evidence's head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+}
+
+/// CI's results on the latest head of a root's pull request that ingest saw
+/// settle: evidence the author did not produce.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceNote {
+    pub pr: String,
+    pub head: String,
+    pub checks: Vec<CheckRun>,
+    /// The offset of the `check_evidence` record.
+    pub at: u64,
+}
+
+impl EvidenceNote {
+    /// No check failed and at least one ran and passed. A check that did not
+    /// run is not a pass.
+    pub fn green(&self) -> bool {
+        self.checks.iter().any(|c| c.result == CheckResult::Passed)
+            && !self.checks.iter().any(|c| c.result == CheckResult::Failed)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -957,6 +984,10 @@ pub struct Item {
     /// The latest final review's recommendation, on a root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_verdict: Option<VerdictNote>,
+    /// CI's results per check on the latest settled head of the root's pull
+    /// request. Format 35.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<EvidenceNote>,
     /// Agents that claimed the item, so none of them reviews the work.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<Key>,
@@ -1064,6 +1095,9 @@ pub enum Reject {
     BadFlake,
     /// A `check_failed` for a check the item's last status does not show failing.
     NotFailing,
+    /// A verdict on a head commit other than the one CI last settled on for
+    /// the request.
+    StaleHead,
     /// A policy `accepted` or `admission_undone` that the item's state does
     /// not allow: a triage answer that asks a person something, was edited
     /// or went stale, or an item a person already decided on or that work
@@ -2039,10 +2073,38 @@ impl State {
                     })
                 })
                 && r.review_verdict.as_ref().is_some_and(|v| {
-                    v.verdict == MergeVerdict::Merge && r.pr.as_deref() == Some(v.pr.as_str())
+                    v.verdict == MergeVerdict::Merge
+                        && r.pr.as_deref() == Some(v.pr.as_str())
+                        && r.evidence.as_ref().is_some_and(|e| {
+                            e.pr == v.pr && v.head.as_deref() == Some(e.head.as_str()) && e.green()
+                        })
                 })
                 && !self.open_fixes(root)
         })
+    }
+
+    /// The root's evidence when it is about the request the root reports.
+    pub fn current_evidence(&self, root: &ItemId) -> Option<&EvidenceNote> {
+        let r = self.items.get(root)?;
+        r.evidence
+            .as_ref()
+            .filter(|e| r.pr.as_deref() == Some(e.pr.as_str()))
+    }
+
+    /// Whether the root's merge verdict is on another head than its current
+    /// evidence, so a fresh final review should read the new head.
+    pub fn verdict_behind_head(&self, root: &ItemId) -> bool {
+        let Some(e) = self.current_evidence(root) else {
+            return false;
+        };
+        self.items
+            .get(root)
+            .and_then(|r| r.review_verdict.as_ref())
+            .is_some_and(|v| {
+                v.verdict == MergeVerdict::Merge
+                    && v.pr == e.pr
+                    && v.head.as_deref() != Some(e.head.as_str())
+            })
     }
 
     /// Repositories a source cannot read, with the HTTP status it got.
@@ -2465,6 +2527,7 @@ impl State {
             findings: Vec::new(),
             finding: None,
             review_verdict: None,
+            evidence: None,
             workers: Vec::new(),
         }
     }
@@ -3508,6 +3571,7 @@ impl State {
                 attempt,
                 verdict,
                 why,
+                head,
             } => {
                 self.agent_holder(item, *attempt, rec)?;
                 let (spec, root) = self.final_review(item)?;
@@ -3521,11 +3585,26 @@ impl State {
                 if *verdict == MergeVerdict::Merge && self.open_fixes(&root) {
                     return Err(Reject::OpenChildren);
                 }
+                if head
+                    .as_ref()
+                    .is_some_and(|h| h.is_empty() || h.len() > MAX_HEAD)
+                {
+                    return Err(Reject::MissingField);
+                }
+                // A reviewer that read an older head than CI has settled on
+                // speaks for code that is no longer the request's.
+                let seen = self.current_evidence(&root).map(|e| e.head.clone());
+                if let (Some(read), Some(seen)) = (head, &seen)
+                    && read != seen
+                {
+                    return Err(Reject::StaleHead);
+                }
                 self.item_mut(&root)?.review_verdict = Some(VerdictNote {
                     verdict: *verdict,
                     review: item.clone(),
                     pr: spec.pr,
                     at: offset,
+                    head: head.clone().or(seen),
                 });
             }
             WorkRecord::Step { item, attempt, .. } => {
@@ -4423,6 +4502,12 @@ impl State {
                 [pr, check, url, head, log],
                 [*fix, *semantic_conflict],
             )?,
+            WorkRecord::CheckEvidence {
+                item,
+                pr,
+                head,
+                checks,
+            } => self.ci_evidence(offset, rec, item, pr, head, checks)?,
             WorkRecord::MainStatus {
                 source,
                 repo,
@@ -4855,6 +4940,111 @@ impl State {
         if over {
             self.close(id, Closure::Completed);
         }
+    }
+
+    /// Keeps CI's results on the latest settled head of a root's request. The
+    /// same request, head and results again is a duplicate; new results for
+    /// the same head, as after a re-run, replace the old.
+    fn ci_evidence(
+        &mut self,
+        offset: u64,
+        rec: &WorkLogged,
+        item: &ItemId,
+        pr: &str,
+        head: &str,
+        checks: &[CheckRun],
+    ) -> Result<(), Reject> {
+        if rec.actor != Actor::Tracker {
+            return Err(Reject::ActorNotAllowed);
+        }
+        if pr.is_empty() || head.is_empty() || checks.is_empty() {
+            return Err(Reject::MissingField);
+        }
+        if checks.len() > MAX_EVIDENCE_CHECKS {
+            return Err(Reject::LimitReached);
+        }
+        if pr.len() > MAX_PR_REF
+            || head.len() > MAX_HEAD
+            || checks
+                .iter()
+                .any(|c| c.name.len() > MAX_CHECK_NAME || c.url.len() > MAX_CHECK_URL)
+        {
+            return Err(Reject::TooLong);
+        }
+        if checks.iter().any(|c| c.name.is_empty()) {
+            return Err(Reject::MissingField);
+        }
+        let it = self.upstream_sync(item, rec)?;
+        if it.pr.as_deref() != Some(pr) {
+            return Err(Reject::WrongPr);
+        }
+        if it
+            .evidence
+            .as_ref()
+            .is_some_and(|e| e.pr == pr && e.head == head && e.checks == checks)
+        {
+            return Err(Reject::Duplicate);
+        }
+        it.evidence = Some(EvidenceNote {
+            pr: pr.to_owned(),
+            head: head.to_owned(),
+            checks: checks.to_vec(),
+            at: offset,
+        });
+        self.review_new_head(offset, item, pr);
+        Ok(())
+    }
+
+    /// After a push that went green, a merge verdict on an older head no
+    /// longer covers the code, so the root gets a fresh final review of the
+    /// same tier, a single one, within `MAX_REVIEWS_PER_ROOT`. A red head
+    /// waits for its fix to go green first.
+    fn review_new_head(&mut self, offset: u64, root: &ItemId, pr: &str) {
+        if !self
+            .items
+            .get(root)
+            .and_then(|r| r.evidence.as_ref())
+            .is_some_and(EvidenceNote::green)
+            || !self.verdict_behind_head(root)
+            || self.open_final_review(root, pr).is_some()
+        {
+            return;
+        }
+        let Some(r) = self.items.get(root) else {
+            return;
+        };
+        let reviews: Vec<&ReviewSpec> = r
+            .children
+            .iter()
+            .filter_map(|c| self.items.get(c)?.review.as_ref())
+            .collect();
+        let Some(spec) = reviews
+            .iter()
+            .rev()
+            .find(|s| s.pass == ReviewPass::Final && s.pr == pr)
+            .map(|s| (*s).clone())
+        else {
+            return;
+        };
+        if reviews.len() >= MAX_REVIEWS_PER_ROOT {
+            return;
+        }
+        let depth = r.depth.saturating_add(1);
+        let last = derived_id("final", root, offset);
+        let mut again = Self::blank(
+            &last,
+            WorkKind::Review,
+            &format!("Final review: {pr}")
+                .chars()
+                .take(200)
+                .collect::<String>(),
+        );
+        again.review = Some(spec);
+        again.parent = Some(root.clone());
+        again.root = root.clone();
+        again.depth = depth;
+        again.accepted = true;
+        self.new_item(again);
     }
 
     /// Records a failed check on a root, and with `fix` opens the `fix_check`

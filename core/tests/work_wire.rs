@@ -488,6 +488,7 @@ fn every_record() -> Vec<WorkRecord> {
             attempt: 1,
             verdict: MergeVerdict::Block,
             why: "a fix is still open".into(),
+            head: None,
         },
     ]
 }
