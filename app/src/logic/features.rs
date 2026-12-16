@@ -1,0 +1,1874 @@
+//! Feature spaces on the page (docs/design/feature-spaces.md#the-dashboard), ported from
+//! `features.ts`: the list, one feature's page, what each button does and when it is enabled,
+//! and the request each button sends. Everything shown is a field the log recorded; the light is
+//! the fold's own `feature_light`, read through kbl-wasm. Nothing here recomputes it or ranks a
+//! person.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::plain::plain;
+use crate::tracker::Outcome;
+
+/// Reads `null` as the type's default, as the fold writes a light it has none for.
+fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+/// The caps the fold enforces (core/src/work.rs), so a form refuses what the tracker would.
+pub const LIMIT_TITLE: usize = 120;
+pub const LIMIT_RULING: usize = 2048;
+pub const LIMIT_THREAD: usize = 4096;
+pub const LIMIT_REASON: usize = 1024;
+pub const LIMIT_RULINGS: usize = 40;
+pub const LIMIT_ENTRIES: usize = 500;
+pub const LIMIT_PROPOSALS: usize = 500;
+pub const LIMIT_RETRIES: u32 = 5;
+
+/// The fold's `FeatureLight`: the colour and every count behind it. `light` is one of green,
+/// amber, red, gray and closed.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct FeatureLight {
+    pub light: String,
+    pub open: bool,
+    pub spec_published: bool,
+    pub open_proposals: Vec<u32>,
+    pub reserved: Option<u32>,
+    pub open_questions: Vec<u32>,
+    pub uncovered: Vec<u32>,
+    pub needs_you: Vec<String>,
+    pub budget_spent: bool,
+    pub not_done: Vec<String>,
+    pub stale: Vec<String>,
+    pub open_rework: Vec<String>,
+    pub items: u32,
+    pub work_items: u32,
+}
+
+/// The spec part of a row. `copied` is about the newest published commit; `fetched_ms` is the
+/// latest copy of any.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RowSpec {
+    pub repo: String,
+    pub path: String,
+    pub commit: Option<String>,
+    pub published_ms: Option<f64>,
+    pub copied: Option<bool>,
+    pub fetched_ms: Option<f64>,
+}
+
+/// One feature's row (`Folder.features_json`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct FeatureRow {
+    pub id: String,
+    pub title: Option<String>,
+    pub owner: String,
+    pub source: Option<String>,
+    pub repo: Option<String>,
+    pub upstream: Option<String>,
+    pub spec: Option<RowSpec>,
+    pub version: u64,
+    pub closed: bool,
+    pub rulings: u32,
+    #[serde(deserialize_with = "null_default")]
+    pub light: FeatureLight,
+    /// The people assigned unfinished work under the feature.
+    pub holders: Vec<String>,
+}
+
+impl FeatureRow {
+    /// The name a person reads: the title, or the id when it has none.
+    pub fn name(&self) -> String {
+        plain(self.title.as_deref().unwrap_or(&self.id))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Ruling {
+    pub n: u32,
+    pub title: String,
+    pub text: String,
+    pub by: String,
+    pub at: f64,
+    pub spec_commit: Option<String>,
+    pub supersedes: Option<u32>,
+    pub superseded_by: Option<u32>,
+    pub from_proposal: Option<u32>,
+}
+
+/// Who a proposal or a thread entry speaks for.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProposalSource {
+    Agent {
+        agent: String,
+        item: String,
+        #[serde(default)]
+        attempt: u32,
+    },
+    Upstream {
+        #[serde(default)]
+        source: String,
+        repo: String,
+        issue: String,
+        #[serde(default)]
+        comment: String,
+        author: String,
+        #[serde(default)]
+        url: String,
+        #[serde(default)]
+        digest: String,
+        #[serde(default)]
+        marked_by: Option<String>,
+    },
+}
+
+/// `"open"`, `"rejected"` or `{"accepted": {"ruling": n}}`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum ProposalState {
+    Accepted { accepted: Became },
+    Word(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Became {
+    pub ruling: u32,
+}
+
+impl Default for ProposalState {
+    fn default() -> Self {
+        ProposalState::Word("open".into())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SourceChange {
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Proposal {
+    pub p: u32,
+    pub title: String,
+    pub text: String,
+    pub by: String,
+    pub at: f64,
+    pub source: Option<ProposalSource>,
+    /// The heading slug of the spec section it is about.
+    pub section: Option<String>,
+    pub state: ProposalState,
+    pub decided_at: Option<f64>,
+    pub source_change: Option<SourceChange>,
+}
+
+impl Proposal {
+    pub fn is_open(&self) -> bool {
+        self.state == ProposalState::Word("open".into())
+    }
+
+    /// The decision an accepted proposal became.
+    pub fn accepted_as(&self) -> Option<u32> {
+        match &self.state {
+            ProposalState::Accepted { accepted } => Some(accepted.ruling),
+            ProposalState::Word(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ThreadEntry {
+    pub n: u32,
+    /// comment, question or finding.
+    pub kind: String,
+    pub by: String,
+    pub at: f64,
+    pub reply_to: Option<u32>,
+    pub source: Option<ProposalSource>,
+    pub resolved: Option<f64>,
+    pub text: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SpecCommit {
+    pub commit: String,
+    pub covers: Vec<u32>,
+    pub by: String,
+    pub at: f64,
+    pub digest: Option<String>,
+    pub fetched_ms: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum WriteBackState {
+    Queued,
+    Posted {
+        url: String,
+        #[serde(default)]
+        at: f64,
+    },
+    Failed {
+        why: String,
+        #[serde(default)]
+        at: f64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct WriteBack {
+    pub ruling: u32,
+    pub state: WriteBackState,
+    #[serde(default)]
+    pub retries: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Stale {
+    pub rework: String,
+    pub at: f64,
+    pub ruling: Option<u32>,
+    pub replaced: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct FeatureItem {
+    pub id: String,
+    pub title: String,
+    pub work: String,
+    pub stage: Option<String>,
+    pub holder: Option<String>,
+    pub needs: Option<String>,
+    pub stale: Option<Stale>,
+    pub rework_of: Option<String>,
+    pub built_on: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PageSpec {
+    pub repo: String,
+    pub path: String,
+    pub at: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Closed {
+    pub by: String,
+    pub at: f64,
+}
+
+/// One feature as the log holds it (`Folder.feature_json`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct FeaturePage {
+    pub id: String,
+    pub title: Option<String>,
+    pub owner: String,
+    pub source: Option<String>,
+    pub repo: Option<String>,
+    pub upstream: Option<String>,
+    pub spec: Option<PageSpec>,
+    pub published: Vec<SpecCommit>,
+    pub thread: Vec<ThreadEntry>,
+    pub rulings: Vec<Ruling>,
+    pub current: Vec<u32>,
+    pub proposals: Vec<Proposal>,
+    pub writebacks: Vec<WriteBack>,
+    pub reserved: Option<u32>,
+    pub version: u64,
+    pub closed: Option<Closed>,
+    #[serde(deserialize_with = "null_default")]
+    pub light: FeatureLight,
+    pub items: Vec<FeatureItem>,
+    /// The open analysis item under the feature, if any.
+    pub analysis: Option<String>,
+}
+
+impl FeaturePage {
+    pub fn name(&self) -> String {
+        plain(self.title.as_deref().unwrap_or(&self.id))
+    }
+}
+
+/// What the tracker says the caller may do on the page, from the checks its routes run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Viewer {
+    pub person: String,
+    pub role: String,
+    pub owner: bool,
+    pub decide: bool,
+    pub comment: bool,
+    pub propose: bool,
+    pub close: bool,
+    pub retry: bool,
+}
+
+/// A built item the commit panel offers to mark stale.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct BuiltItem {
+    pub id: String,
+    pub title: String,
+    pub work: String,
+    pub stage: Option<String>,
+    pub built_on: Option<u32>,
+}
+
+/// What the tracker's page read adds to the log's: the viewer's permissions and the built list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackerPage {
+    pub viewer: Viewer,
+    pub built: Vec<BuiltItem>,
+    pub version: u64,
+}
+
+/// The light's word. A colour is never the only signal.
+pub fn light_word(l: &str) -> &str {
+    match l {
+        "green" => "Green",
+        "amber" => "Amber",
+        "red" => "Red",
+        "gray" => "Gray",
+        "closed" => "Closed",
+        other => other,
+    }
+}
+
+/// A shape per light, so two lights differ without their colours.
+pub fn light_glyph(l: &str) -> &'static str {
+    match l {
+        "green" => "●",
+        "amber" => "▲",
+        "red" => "■",
+        "gray" => "○",
+        "closed" => "✕",
+        _ => "?",
+    }
+}
+
+fn urgency(l: &str) -> u8 {
+    match l {
+        "red" => 0,
+        "amber" => 1,
+        "gray" => 2,
+        "green" => 3,
+        "closed" => 4,
+        _ => 5,
+    }
+}
+
+pub fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn s(n: usize, one: &str) -> String {
+    plural(n, one, &format!("{one}s"))
+}
+
+/// Every recorded reason a red light is red, in the fold's check order.
+pub fn red_reasons(f: &FeatureLight) -> Vec<String> {
+    let mut out = Vec::new();
+    if !f.open_proposals.is_empty() {
+        out.push(s(f.open_proposals.len(), "open proposal"));
+    }
+    if f.reserved.is_some_and(|r| r > 0) {
+        out.push("an accepted proposal waits for its decision".into());
+    }
+    if !f.open_questions.is_empty() {
+        out.push(s(f.open_questions.len(), "open question"));
+    }
+    if !f.uncovered.is_empty() {
+        out.push(format!(
+            "{} not in the spec",
+            s(f.uncovered.len(), "decision")
+        ));
+    }
+    if !f.stale.is_empty() {
+        out.push(s(f.stale.len(), "stale item"));
+    }
+    if !f.open_rework.is_empty() {
+        out.push(format!("{} open", s(f.open_rework.len(), "rework item")));
+    }
+    if !f.needs_you.is_empty() {
+        out.push(format!(
+            "{} waiting on a person",
+            s(f.needs_you.len(), "item")
+        ));
+    }
+    if f.budget_spent {
+        out.push("budget spent".into());
+    }
+    out
+}
+
+/// The first reason the light is not green, in words, for a list row.
+pub fn light_reason(f: &FeatureLight) -> String {
+    match f.light.as_str() {
+        "closed" => "closed by a person".into(),
+        "gray" => "no spec commit published".into(),
+        "green" => "every condition holds".into(),
+        "red" => red_reasons(f).join(", "),
+        _ if f.work_items == 0 => "no work yet".into(),
+        _ => format!("{} of {} items not done", f.not_done.len(), f.items),
+    }
+}
+
+/// A list row's second line: who owns it, where, which spec commit and how many decisions.
+pub fn row_meta(r: &FeatureRow) -> String {
+    let mut parts = vec![format!("owner {}", plain(&r.owner))];
+    if let Some(repo) = &r.repo {
+        parts.push(plain(repo));
+    }
+    parts.push(match r.spec.as_ref().and_then(|s| s.commit.as_deref()) {
+        Some(c) => format!("spec @ {}", short_commit(c)),
+        None => "no spec commit".into(),
+    });
+    parts.push(s(r.rulings as usize, "decision"));
+    parts.join(" \u{b7} ")
+}
+
+/// The page's line under the title: owner, target, upstream and who closed it.
+pub fn page_meta(p: &FeaturePage) -> String {
+    let mut out = format!("owner {}", plain(&p.owner));
+    if let Some(repo) = &p.repo {
+        out += &format!(
+            " \u{b7} {}:{}",
+            p.source.as_deref().unwrap_or_default(),
+            plain(repo)
+        );
+    }
+    if let Some(u) = &p.upstream {
+        out += &format!(" \u{b7} upstream {}", plain(u));
+    }
+    if let Some(c) = &p.closed {
+        out += &format!(" \u{b7} closed by {}", plain(&c.by));
+    }
+    out
+}
+
+/// A ruling's line under its text.
+pub fn ruling_meta(r: &Ruling) -> String {
+    let mut out = format!("committed by {}", plain(&r.by));
+    out += &match &r.spec_commit {
+        Some(c) => format!(" \u{b7} spec {}", short_commit(c)),
+        None => " \u{b7} before any spec commit".into(),
+    };
+    if let Some(n) = r.supersedes {
+        out += &format!(" \u{b7} replaces D{n}");
+    }
+    if let Some(n) = r.from_proposal {
+        out += &format!(" \u{b7} from P{n}");
+    }
+    out
+}
+
+/// A published commit's line: who published it, what it covers and whether ingest copied it.
+pub fn commit_meta(c: &SpecCommit, now: f64) -> String {
+    let covers = if c.covers.is_empty() {
+        "covers no decision".to_string()
+    } else {
+        let d: Vec<String> = c.covers.iter().map(|n| format!("D{n}")).collect();
+        format!("covers {}", d.join(", "))
+    };
+    let copy = match (&c.digest, c.fetched_ms) {
+        (Some(_), Some(ms)) => format!(
+            " \u{b7} copy fetched {}",
+            crate::logic::activity::since(ms, now)
+        ),
+        (Some(_), None) => " \u{b7} copy stored".into(),
+        (None, _) => " \u{b7} no copy fetched yet".into(),
+    };
+    format!("published by {}, {covers}{copy}", plain(&c.by))
+}
+
+/// A thread entry's heading line.
+pub fn entry_meta(e: &ThreadEntry) -> String {
+    let kind = if e.kind == "finding" {
+        "finding (agent)"
+    } else {
+        e.kind.as_str()
+    };
+    let mut out = format!("#{} {kind}", e.n);
+    if let Some(r) = e.reply_to.filter(|&r| r > 0) {
+        out += &format!(" \u{b7} reply to #{r}");
+    }
+    if e.kind == "question" {
+        out += if e.resolved.is_some() {
+            " \u{b7} resolved"
+        } else {
+            " \u{b7} open"
+        };
+    }
+    out
+}
+
+/// Rows in the order a decider reads them: lights that need a person first, then by title.
+pub fn sort_rows(rows: &[FeatureRow]) -> Vec<FeatureRow> {
+    let mut v = rows.to_vec();
+    v.sort_by(|a, b| {
+        urgency(&a.light.light)
+            .cmp(&urgency(&b.light.light))
+            .then_with(|| {
+                let (x, y) = (
+                    a.title.as_deref().unwrap_or(&a.id),
+                    b.title.as_deref().unwrap_or(&b.id),
+                );
+                x.to_lowercase().cmp(&y.to_lowercase())
+            })
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    v
+}
+
+/// What a checklist line names, as links on the page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ref {
+    Item(String),
+    Proposal(u32),
+    Entry(u32),
+    Ruling(u32),
+}
+
+impl Ref {
+    pub fn label(&self) -> String {
+        match self {
+            Ref::Item(id) => id.clone(),
+            Ref::Proposal(n) => format!("P{n}"),
+            Ref::Entry(n) => format!("#{n}"),
+            Ref::Ruling(n) => format!("D{n}"),
+        }
+    }
+}
+
+/// One line of the page's checklist: a tick or a cross, what it counts, and the records it names.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Condition {
+    pub key: &'static str,
+    pub ok: bool,
+    pub text: String,
+    pub refs: Vec<Ref>,
+}
+
+/// The design's conditions in its order, each with the count behind it.
+pub fn conditions(f: &FeatureLight) -> Vec<Condition> {
+    let done = f.items as usize - f.not_done.len().min(f.items as usize);
+    let c = |key, ok, text: String, refs| Condition {
+        key,
+        ok,
+        text,
+        refs,
+    };
+    let reserved = f.reserved.is_some_and(|r| r > 0);
+    let stale_n = f.stale.len() + f.open_rework.len();
+    vec![
+        c(
+            "open",
+            f.open,
+            if f.open {
+                "feature is open"
+            } else {
+                "feature is closed"
+            }
+            .into(),
+            vec![],
+        ),
+        c(
+            "spec",
+            f.spec_published,
+            if f.spec_published {
+                "spec published"
+            } else {
+                "no spec commit published"
+            }
+            .into(),
+            vec![],
+        ),
+        c(
+            "proposals",
+            f.open_proposals.is_empty() && !reserved,
+            if !f.open_proposals.is_empty() {
+                format!("no open proposals ({})", f.open_proposals.len())
+            } else if reserved {
+                "an accepted proposal waits for its decision".into()
+            } else {
+                "no open proposals".into()
+            },
+            f.open_proposals.iter().map(|&n| Ref::Proposal(n)).collect(),
+        ),
+        c(
+            "questions",
+            f.open_questions.is_empty(),
+            if f.open_questions.is_empty() {
+                "no open questions".into()
+            } else {
+                format!("no open questions ({})", f.open_questions.len())
+            },
+            f.open_questions.iter().map(|&n| Ref::Entry(n)).collect(),
+        ),
+        c(
+            "covered",
+            f.uncovered.is_empty(),
+            if f.uncovered.is_empty() {
+                "decisions in the spec".into()
+            } else {
+                format!(
+                    "decisions in the spec ({} missing)",
+                    s(f.uncovered.len(), "decision")
+                )
+            },
+            f.uncovered.iter().map(|&n| Ref::Ruling(n)).collect(),
+        ),
+        c(
+            "stale",
+            stale_n == 0,
+            if stale_n == 0 {
+                "nothing stale".into()
+            } else {
+                format!(
+                    "nothing stale ({} stale, {} rework open)",
+                    f.stale.len(),
+                    f.open_rework.len()
+                )
+            },
+            f.stale
+                .iter()
+                .chain(&f.open_rework)
+                .map(|i| Ref::Item(i.clone()))
+                .collect(),
+        ),
+        c(
+            "needs",
+            f.needs_you.is_empty() && !f.budget_spent,
+            if f.budget_spent {
+                "work budget spent".into()
+            } else if f.needs_you.is_empty() {
+                "no item waits on a person".into()
+            } else {
+                format!("no item waits on a person ({})", f.needs_you.len())
+            },
+            f.needs_you.iter().map(|i| Ref::Item(i.clone())).collect(),
+        ),
+        c(
+            "work",
+            f.not_done.is_empty() && f.work_items > 0,
+            if f.work_items == 0 {
+                "no work yet".into()
+            } else if f.not_done.is_empty() {
+                format!("work done ({} of {})", f.items, f.items)
+            } else {
+                format!("work done ({done} of {})", f.items)
+            },
+            f.not_done.iter().map(|i| Ref::Item(i.clone())).collect(),
+        ),
+    ]
+}
+
+/// `7c1e9a4` from a commit id.
+pub fn short_commit(c: &str) -> &str {
+    c.get(..7).unwrap_or(c)
+}
+
+fn repo_like(r: &str) -> bool {
+    let mut parts = r.split('/');
+    let ok = |p: Option<&str>| {
+        p.is_some_and(|p| {
+            !p.is_empty()
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        })
+    };
+    ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
+}
+
+/// The commit on GitHub, when the feature's source is GitHub; no other host is guessed.
+pub fn spec_href(
+    source: Option<&str>,
+    repo: &str,
+    path: &str,
+    commit: Option<&str>,
+) -> Option<String> {
+    if source != Some("github") || !repo_like(repo) {
+        return None;
+    }
+    let path: Vec<String> = path
+        .split('/')
+        .map(crate::logic::signin::encode_component)
+        .collect();
+    Some(format!(
+        "https://github.com/{repo}/blob/{}/{}",
+        commit.unwrap_or("HEAD"),
+        path.join("/")
+    ))
+}
+
+/// The address, only when it is a plain https link.
+pub fn safe_url(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let fine = !host.is_empty()
+        && !host.contains('@')
+        && url
+            .chars()
+            .all(|c| c.is_ascii_graphic() && c != '"' && c != '<' && c != '>' && c != '\\');
+    fine.then(|| url.to_string())
+}
+
+/// Why `text` is not a valid field of at most `max` bytes, or None. The fold's caps count bytes.
+pub fn field_problem(label: &str, text: &str, max: usize) -> Option<String> {
+    if text.trim().is_empty() {
+        return Some(format!("Write the {label}."));
+    }
+    let n = text.len();
+    (n > max).then(|| format!("The {label} is {n} bytes; at most {max} fit."))
+}
+
+/// A decision or proposal form's first problem.
+pub fn ruling_problem(title: &str, text: &str) -> Option<String> {
+    field_problem("title", title, LIMIT_TITLE).or_else(|| field_problem("text", text, LIMIT_RULING))
+}
+
+/// What a field's counter says.
+pub fn bytes_left_text(text: &str, max: usize) -> (String, bool) {
+    let n = text.len();
+    if n <= max {
+        (format!("{} of {max} bytes left", max - n), false)
+    } else {
+        (format!("{} bytes over the {max} allowed", n - max), true)
+    }
+}
+
+/// The 40-hex commit a person typed or pasted as a link, lowercased.
+pub fn commit_from(input: &str) -> Option<String> {
+    let t = input.trim();
+    let hex40 = |s: &str| s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit());
+    if hex40(t) {
+        return Some(t.to_ascii_lowercase());
+    }
+    for key in ["/commit/", "/blob/", "/tree/"] {
+        if let Some(at) = t.find(key) {
+            let rest = &t[at + key.len()..];
+            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            if hex40(&rest[..end]) {
+                return Some(rest[..end].to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
+/// Whether a button is enabled and, when not, the reason in words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Control {
+    pub enabled: bool,
+    pub reason: String,
+}
+
+impl Control {
+    fn on() -> Self {
+        Control {
+            enabled: true,
+            reason: String::new(),
+        }
+    }
+    fn no(reason: &str) -> Self {
+        Control {
+            enabled: false,
+            reason: reason.into(),
+        }
+    }
+}
+
+pub const SIGNED_OUT: &str = "Sign in to act.";
+pub const CHECKING: &str = "Checking what you may do.";
+const DECIDER: &str = "Only the owner or a decider can commit a decision.";
+const DECIDER_GENERAL: &str = "Only the owner or a decider can do this.";
+const CLOSED: &str = "This feature is closed.";
+const REVIEWER: &str = "Only a reviewer or above can do this.";
+const OWNER_OR_ADMIN: &str = "Only the owner or an admin can do this.";
+const RESERVED: &str = "An accepted proposal is waiting for its decision. Commit that first.";
+const NO_VIEWER: &str = "The tracker did not say what you may do. Reload the page.";
+
+fn ruling_cap() -> String {
+    format!("This feature already holds {LIMIT_RULINGS} current decisions. Supersede one instead.")
+}
+
+/// What the signed-in person's tracker read allows. `viewer` is None when signed out or before
+/// the read answers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ControlContext {
+    pub signed_in: bool,
+    pub checking: bool,
+    pub viewer: Option<Viewer>,
+}
+
+/// Every button on a feature page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Controls {
+    pub commit: Control,
+    pub supersede: Control,
+    pub accept: Control,
+    pub reject: Control,
+    pub publish: Control,
+    pub propose: Control,
+    pub comment: Control,
+    pub resolve: Control,
+    pub close: Control,
+    pub reopen: Control,
+    pub retry: Control,
+}
+
+/// Whether each button is enabled, from the checks the tracker's routes run. The fold's own
+/// refusals that the page can see (closed, a reserved number, a cap) disable the same buttons.
+/// The server still decides: a button enabled here can be refused.
+pub fn controls(page: &FeaturePage, ctx: &ControlContext) -> Controls {
+    let open = page.closed.is_none();
+    let base = |allowed: fn(&Viewer) -> bool, why: &str| -> Control {
+        if !ctx.signed_in {
+            return Control::no(SIGNED_OUT);
+        }
+        match &ctx.viewer {
+            None => Control::no(if ctx.checking { CHECKING } else { NO_VIEWER }),
+            Some(v) if allowed(v) => Control::on(),
+            Some(_) => Control::no(why),
+        }
+    };
+    let live = |c: Control| {
+        if c.enabled && !open {
+            Control::no(CLOSED)
+        } else {
+            c
+        }
+    };
+    let decide = |why: &str| live(base(|v| v.decide, why));
+    let reserved = page.reserved.is_some();
+    let full = page.current.len() >= LIMIT_RULINGS;
+    let commit = {
+        let c = decide(DECIDER);
+        if c.enabled && !reserved && full {
+            Control::no(&ruling_cap())
+        } else {
+            c
+        }
+    };
+    let supersede = {
+        let c = decide(DECIDER);
+        if c.enabled && reserved {
+            Control::no(RESERVED)
+        } else {
+            c
+        }
+    };
+    let accept = {
+        let c = decide(DECIDER_GENERAL);
+        if c.enabled && reserved {
+            Control::no(RESERVED)
+        } else if c.enabled && full {
+            Control::no(&ruling_cap())
+        } else {
+            c
+        }
+    };
+    let propose = {
+        let c = live(base(|v| v.propose, REVIEWER));
+        if c.enabled && page.proposals.len() >= LIMIT_PROPOSALS {
+            Control::no(&format!(
+                "This feature holds its most proposals, {LIMIT_PROPOSALS}."
+            ))
+        } else {
+            c
+        }
+    };
+    let comment = {
+        let c = live(base(|v| v.comment, REVIEWER));
+        if c.enabled && page.thread.len() >= LIMIT_ENTRIES {
+            Control::no(&format!(
+                "The thread holds its most, {LIMIT_ENTRIES} entries."
+            ))
+        } else {
+            c
+        }
+    };
+    Controls {
+        commit,
+        supersede,
+        accept,
+        reject: decide(DECIDER_GENERAL),
+        publish: decide(DECIDER_GENERAL),
+        resolve: decide(DECIDER_GENERAL),
+        propose,
+        comment,
+        // Closing is refused on a closed feature; reopening is the one record a closed one takes.
+        close: live(base(|v| v.close, OWNER_OR_ADMIN)),
+        reopen: base(|v| v.close, OWNER_OR_ADMIN),
+        retry: live(base(|v| v.retry, OWNER_OR_ADMIN)),
+    }
+}
+
+/// The Retry button for a ruling's write-back: None unless it failed and the viewer is the
+/// owner or an admin.
+pub fn retry_control(
+    page: &FeaturePage,
+    w: Option<&WriteBack>,
+    ctx: &ControlContext,
+) -> Option<Control> {
+    let w = w?;
+    if !matches!(w.state, WriteBackState::Failed { .. })
+        || !ctx.viewer.as_ref().is_some_and(|v| v.retry)
+    {
+        return None;
+    }
+    let c = controls(page, ctx).retry;
+    if c.enabled && w.retries >= LIMIT_RETRIES {
+        return Some(Control::no(&format!(
+            "Already retried {LIMIT_RETRIES} times."
+        )));
+    }
+    Some(c)
+}
+
+/// The write-back line for a ruling: what happened to the upstream comment, in words.
+pub fn writeback_text(w: Option<&WriteBack>) -> String {
+    match w.map(|w| (&w.state, w.retries)) {
+        None => String::new(),
+        Some((WriteBackState::Posted { .. }, _)) => "Posted to the upstream issue".into(),
+        Some((WriteBackState::Queued, _)) => "Waiting to be posted upstream".into(),
+        Some((WriteBackState::Failed { why, .. }, r)) => format!(
+            "Not posted upstream: {}{}",
+            plain(why),
+            if r > 0 {
+                format!(" (retried {r} of {LIMIT_RETRIES})")
+            } else {
+                String::new()
+            }
+        ),
+    }
+}
+
+/// The ruling that finally replaced `r`, following `superseded_by` to the current one.
+pub fn replaced_by<'a>(rulings: &'a [Ruling], r: &Ruling) -> Option<&'a Ruling> {
+    let mut at = rulings.iter().find(|x| x.n == r.n)?;
+    for _ in 0..=rulings.len() {
+        match at
+            .superseded_by
+            .and_then(|n| rulings.iter().find(|x| x.n == n))
+        {
+            Some(next) => at = next,
+            None => break,
+        }
+    }
+    (at.n != r.n).then_some(at)
+}
+
+pub struct RulingRow<'a> {
+    pub ruling: &'a Ruling,
+    pub current: bool,
+    pub replacement: Option<&'a Ruling>,
+    /// The Supersede button of a current decision.
+    pub supersede: Option<Control>,
+    pub writeback: Option<&'a WriteBack>,
+    pub retry: Option<Control>,
+}
+
+/// Every decision with its buttons, current ones first in number order, then the replaced ones.
+pub fn ruling_rows<'a>(page: &'a FeaturePage, ctx: &ControlContext) -> Vec<RulingRow<'a>> {
+    let c = controls(page, ctx);
+    let rows = page.rulings.iter().map(|ruling| {
+        let current = ruling.superseded_by.is_none();
+        let wb = page.writebacks.iter().find(|w| w.ruling == ruling.n);
+        RulingRow {
+            ruling,
+            current,
+            replacement: if current {
+                None
+            } else {
+                replaced_by(&page.rulings, ruling)
+            },
+            supersede: current.then(|| c.supersede.clone()),
+            writeback: wb,
+            retry: retry_control(page, wb, ctx),
+        }
+    });
+    let (mut cur, old): (Vec<_>, Vec<_>) = rows.partition(|r| r.current);
+    cur.extend(old);
+    cur
+}
+
+/// An open proposal as the page words its source.
+pub fn proposal_source(p: &Proposal) -> String {
+    match &p.source {
+        None => format!("proposed by {}", plain(&p.by)),
+        Some(ProposalSource::Agent { agent, item, .. }) => {
+            format!("proposed by agent {} while working {item}", plain(agent))
+        }
+        Some(ProposalSource::Upstream {
+            repo,
+            issue,
+            author,
+            marked_by,
+            ..
+        }) => format!(
+            "from a comment by {} on {repo}#{issue}{}",
+            plain(author),
+            marked_by
+                .as_ref()
+                .map(|m| format!(", marked by {}", plain(m)))
+                .unwrap_or_default()
+        ),
+    }
+}
+
+/// A flag on an upstream proposal whose source changed since it was read.
+pub fn source_flag(p: &Proposal) -> &'static str {
+    match p.source_change.as_ref().map(|c| c.state.as_str()) {
+        Some("removed") => "Source removed. The text below is the copy read.",
+        Some("edited") => "Source edited since it was read. The text below is the copy read.",
+        _ => "",
+    }
+}
+
+pub struct ProposalRow<'a> {
+    pub proposal: &'a Proposal,
+    pub open: bool,
+    pub accept: Control,
+    pub reject: Control,
+    pub source: String,
+    pub flag: &'static str,
+    pub became: Option<u32>,
+}
+
+/// Open proposals first, oldest first, then the decided ones.
+pub fn proposal_rows<'a>(page: &'a FeaturePage, ctx: &ControlContext) -> Vec<ProposalRow<'a>> {
+    let c = controls(page, ctx);
+    let rows = page.proposals.iter().map(|proposal| ProposalRow {
+        proposal,
+        open: proposal.is_open(),
+        accept: c.accept.clone(),
+        reject: c.reject.clone(),
+        source: proposal_source(proposal),
+        flag: source_flag(proposal),
+        became: proposal.accepted_as(),
+    });
+    let (mut open, decided): (Vec<_>, Vec<_>) = rows.partition(|r| r.open);
+    open.extend(decided);
+    open
+}
+
+/// Thread entries in order with replies under what they answer, as a flat list with a depth.
+pub fn thread_rows(thread: &[ThreadEntry]) -> Vec<(&ThreadEntry, u8)> {
+    let mut depth: std::collections::HashMap<u32, u8> = Default::default();
+    thread
+        .iter()
+        .map(|e| {
+            let d = e
+                .reply_to
+                .filter(|&r| r > 0)
+                .map(|r| (depth.get(&r).copied().unwrap_or(0) + 1).min(3))
+                .unwrap_or(0);
+            depth.insert(e.n, d);
+            (e, d)
+        })
+        .collect()
+}
+
+/// What a feature's work looks like: counts only, for the summary line.
+pub fn work_summary(items: &[FeatureItem], light: &FeatureLight) -> String {
+    let work: Vec<&FeatureItem> = items
+        .iter()
+        .filter(|i| {
+            !matches!(
+                i.work.as_str(),
+                "split" | "spec_update" | "rework" | "analysis"
+            )
+        })
+        .collect();
+    if work.is_empty() {
+        return "No work yet".into();
+    }
+    let done = work
+        .iter()
+        .filter(|i| !light.not_done.contains(&i.id))
+        .count();
+    format!("{done} of {} done", work.len())
+}
+
+/// The stale label an item carries: which decision made it stale and the rework that redoes it.
+pub fn stale_text(i: &FeatureItem) -> String {
+    let Some(st) = &i.stale else {
+        return String::new();
+    };
+    let by = match st.ruling {
+        Some(n) if n > 0 => format!("by D{n}"),
+        _ => "by hand".into(),
+    };
+    format!("STALE ({by}), rework {}", st.rework)
+}
+
+/// A request to the tracker: a path and its JSON body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Request {
+    pub path: String,
+    pub body: Value,
+}
+
+const PATH: &str = "/v1/work/features";
+
+fn req(path: &str, body: Value) -> Request {
+    Request {
+        path: format!("{PATH}{path}"),
+        body,
+    }
+}
+
+pub fn feature_get(feature: &str) -> Request {
+    req("/get", json!({ "feature": feature }))
+}
+
+/// The open features the caller owns, holds work under or may decide.
+pub fn feature_mine() -> Request {
+    req("/mine", json!({}))
+}
+
+/// The ids and whether the tracker cut the list short.
+pub fn parse_mine(body: &Value) -> Option<(Vec<String>, bool)> {
+    let ids = body.get("features")?.as_array()?;
+    let ids: Option<Vec<String>> = ids.iter().map(|v| v.as_str().map(str::to_string)).collect();
+    Some((ids?, body.get("truncated") == Some(&Value::Bool(true))))
+}
+
+pub fn propose_request(feature: &str, title: &str, text: &str) -> Request {
+    req(
+        "/rulings/propose",
+        json!({ "feature": feature, "title": title.trim(), "text": text.trim() }),
+    )
+}
+
+pub fn thread_request(feature: &str, question: bool, text: &str, reply_to: Option<u32>) -> Request {
+    let mut body = json!({
+        "feature": feature,
+        "kind": if question { "question" } else { "comment" },
+        "text": text.trim(),
+    });
+    if let Some(n) = reply_to.filter(|&n| n > 0) {
+        body["reply_to"] = json!(n);
+    }
+    req("/thread", body)
+}
+
+pub fn resolve_request(feature: &str, entry: u32) -> Request {
+    req(
+        "/thread/resolve",
+        json!({ "feature": feature, "entry": entry }),
+    )
+}
+
+pub fn retry_request(feature: &str, ruling: u32) -> Request {
+    req(
+        "/rulings/writeback/retry",
+        json!({ "feature": feature, "ruling": ruling }),
+    )
+}
+
+/// The tracker's words for the refusals a feature button meets, by the `why` it sends.
+fn why_text(why: &str) -> Option<String> {
+    Some(match why {
+        "rulings_moved" => {
+            "Decisions changed while you were writing. Review and commit again.".into()
+        }
+        "not_current" => {
+            "That decision was already replaced. The list shows what is current now.".into()
+        }
+        "proposal_closed" => "Someone already accepted or rejected that proposal.".into(),
+        "feature_closed" => CLOSED.into(),
+        "decider_required" => DECIDER_GENERAL.into(),
+        "reviewer_required" => REVIEWER.into(),
+        "owner_or_admin_required" => OWNER_OR_ADMIN.into(),
+        "too_many_rulings" => {
+            format!("This feature already holds {LIMIT_RULINGS} current decisions.")
+        }
+        "limit_reached" => "A limit on this feature is reached.".into(),
+        "bad_spec" => "The tracker would not take that commit or the decisions it covers.".into(),
+        "bad_affects" => "One of the items to mark stale is not one this feature has built.".into(),
+        "no_change" => "That changes nothing.".into(),
+        "bad_number" => "The decision numbers moved. Review and try again.".into(),
+        "unknown_entry" => "That entry is no longer there.".into(),
+        "triager_required" => "Only a triager or above can create a feature.".into(),
+        "admin_required" => "Only an admin can change the owner.".into(),
+        "over_ceiling" => "That is over what a feature may hold: 200 items, depth 6.".into(),
+        "budget_not_raised" => {
+            "The budget only goes up. Give a number above the current one.".into()
+        }
+        "unknown_repo" => "That repo is not one this team works in.".into(),
+        "bad_path" => {
+            "A path is plain folders and a file name: no .., no leading slash, no backslash.".into()
+        }
+        "duplicate" => "That is already there.".into(),
+        "cycle" => "That would make two items wait for each other.".into(),
+        "outside_feature" => "That item is not under this feature.".into(),
+        "unknown_doc" => "That artifact is no longer linked.".into(),
+        "feature_item" => "The feature itself cannot be linked. Pick one of its items.".into(),
+        "unknown_commit" => "That commit is not one this feature published.".into(),
+        "no_copy" => "Ingest has not stored a copy of that commit yet.".into(),
+        "not_a_feature" => "That is not a feature.".into(),
+        "missing_field" => "Something the tracker needs is missing.".into(),
+        "over_budget" => "The feature’s budget cannot pay for it.".into(),
+        "format" => "The log is at an older format. A person raises it first.".into(),
+        "too_long" => "A field is longer than the tracker takes.".into(),
+        _ => return None,
+    })
+}
+
+/// What a person reads for a refused or failed write: the plain sentence for a known `why`,
+/// then the tracker's own words.
+pub fn refusal_text(o: &Outcome) -> String {
+    match o {
+        Outcome::Ok { .. } => String::new(),
+        Outcome::Failed { reason } => plain(reason),
+        Outcome::Refused { why, reason, .. } => plain(&match why_text(why) {
+            Some(known) if !reason.contains(&known) => format!("{known} ({reason})"),
+            _ => reason.clone(),
+        }),
+    }
+}
+
+/// The outcome of a call, with a 403 that names a role read as a refusal, not a bad token.
+pub fn feature_outcome(status: Option<u16>, body: &Value, network: &str) -> Outcome {
+    let o = crate::tracker::outcome(status, body, network);
+    match o {
+        Outcome::Refused { reason, .. } if status == Some(403) => {
+            match body.get("why").and_then(Value::as_str) {
+                Some(why) => Outcome::Refused {
+                    why: why.to_string(),
+                    reason,
+                    signed_out: false,
+                },
+                None => Outcome::Refused {
+                    why: "forbidden".into(),
+                    reason,
+                    signed_out: true,
+                },
+            }
+        }
+        o => o,
+    }
+}
+
+/// Reads the tracker's page read: the viewer, the built items and the version.
+pub fn parse_tracker_page(body: &Value) -> Option<TrackerPage> {
+    let v = body.get("viewer")?;
+    let text = |k: &str| v.get(k).and_then(Value::as_str).map(plain);
+    let flag = |k: &str| v.get(k) == Some(&Value::Bool(true));
+    let viewer = Viewer {
+        person: text("person")?,
+        role: text("role")?,
+        owner: flag("owner"),
+        decide: flag("decide"),
+        comment: flag("comment"),
+        propose: flag("propose"),
+        close: flag("close"),
+        retry: flag("retry"),
+    };
+    let version = body.get("version")?.as_u64()?;
+    let built = body
+        .get("built")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter(|b| b.get("id").and_then(Value::as_str).is_some())
+                .filter_map(|b| serde_json::from_value(b.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(TrackerPage {
+        viewer,
+        built,
+        version,
+    })
+}
+
+/// What the viewer's permissions on a feature depend on in the log: who owns it and whether it is
+/// closed. When another person's record changes either, the tracker is asked again.
+pub fn viewer_stamp(page: &FeaturePage) -> String {
+    format!(
+        "{}|{}|{}",
+        page.id,
+        page.owner,
+        if page.closed.is_some() {
+            "closed"
+        } else {
+            "open"
+        }
+    )
+}
+
+/// Whether a feature needs this person: they own it, hold work under it, or the tracker said
+/// they may decide it.
+pub fn needs_person(f: &FeatureRow, viewer: &str, tied: &[String]) -> bool {
+    f.owner == viewer || f.holders.iter().any(|h| h == viewer) || tied.contains(&f.id)
+}
+
+/// A red feature on Home: its name and every reason.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightLine {
+    pub id: String,
+    pub title: String,
+    pub reasons: Vec<String>,
+}
+
+/// Home's feature lights: the viewer's red features and why, and how many others of theirs are
+/// not red.
+pub fn feature_lights(
+    rows: &[FeatureRow],
+    viewer: &str,
+    tied: &[String],
+) -> (Vec<LightLine>, usize) {
+    let mine: Vec<&FeatureRow> = rows
+        .iter()
+        .filter(|f| !f.closed && f.light.light != "closed" && needs_person(f, viewer, tied))
+        .collect();
+    let mut red: Vec<LightLine> = mine
+        .iter()
+        .filter(|f| f.light.light == "red")
+        .map(|f| {
+            let mut reasons = red_reasons(&f.light);
+            if !f.light.not_done.is_empty() {
+                reasons.push(format!(
+                    "{} of {} items not done",
+                    f.light.not_done.len(),
+                    f.light.items
+                ));
+            }
+            LightLine {
+                id: f.id.clone(),
+                title: f.name(),
+                reasons,
+            }
+        })
+        .collect();
+    red.sort_by(|a, b| a.title.cmp(&b.title).then_with(|| a.id.cmp(&b.id)));
+    let calm = mine.len() - red.len();
+    (red, calm)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COMMIT: &str = "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3";
+
+    fn fold(log: &[Value]) -> kbl_wasm::Folder {
+        let mut f = kbl_wasm::Folder::new();
+        for (i, r) in log.iter().enumerate() {
+            let mut rec = json!({"v": 30, "at_ms": 1000 + i, "by": "ana", "actor": "person"});
+            for (k, v) in r.as_object().unwrap() {
+                rec[k] = v.clone();
+            }
+            assert!(
+                f.apply(i as f64, rec.to_string().as_bytes()),
+                "record {i}: {rec}"
+            );
+        }
+        f
+    }
+
+    fn base() -> Vec<Value> {
+        vec![
+            json!({"kind": "format_raised", "to": 30, "by": "gabriel"}),
+            json!({"kind": "feature_created", "item": "f1", "title": "Retention windows", "owner": "ana", "source": "github", "repo": "GetFelix/felix", "items": 60, "max_depth": 4}),
+            json!({"kind": "spec_linked", "item": "f1", "repo": "GetFelix/felix", "path": "docs/design/retention.md"}),
+        ]
+    }
+
+    fn full() -> Vec<Value> {
+        let mut v = base();
+        v.extend([
+            json!({"kind": "spec_published", "item": "f1", "commit": COMMIT, "covers": []}),
+            json!({"kind": "ruling_committed", "item": "f1", "n": 1, "title": "Retain by byte count", "text": "A window is a byte count.", "expected_version": 1}),
+            json!({"kind": "ruling_committed", "item": "f1", "n": 2, "title": "Windows apply on rollover", "text": "Checked when a segment rolls over.", "supersedes": 1, "expected_version": 4, "by": "lee"}),
+            json!({"kind": "ruling_proposed", "item": "f1", "p": 1, "title": "Per stream", "text": "Windows per stream.", "by": "lee"}),
+            json!({"kind": "thread_entry", "item": "f1", "n": 1, "entry_kind": "question", "text": "Do we need overrides?"}),
+            json!({"kind": "thread_entry", "item": "f1", "n": 2, "entry_kind": "comment", "text": "Not for v1.", "reply_to": 1, "by": "lee"}),
+        ]);
+        v
+    }
+
+    fn page(log: &[Value]) -> FeaturePage {
+        serde_json::from_str(&fold(log).feature_json("f1")).unwrap()
+    }
+
+    fn viewer() -> Viewer {
+        Viewer {
+            person: "lee".into(),
+            role: "viewer".into(),
+            ..Default::default()
+        }
+    }
+
+    fn ctx(v: Option<Viewer>) -> ControlContext {
+        ControlContext {
+            signed_in: true,
+            checking: false,
+            viewer: v,
+        }
+    }
+
+    fn enabled(p: &FeaturePage, c: &ControlContext) -> [bool; 11] {
+        let c = controls(p, c);
+        [
+            c.commit.enabled,
+            c.supersede.enabled,
+            c.accept.enabled,
+            c.reject.enabled,
+            c.publish.enabled,
+            c.resolve.enabled,
+            c.propose.enabled,
+            c.comment.enabled,
+            c.close.enabled,
+            c.reopen.enabled,
+            c.retry.enabled,
+        ]
+    }
+
+    #[test]
+    fn a_list_row_says_the_first_reason_and_the_checklist_counts_what_holds_the_light() {
+        let mut log = base();
+        log.push(json!({"kind": "thread_entry", "item": "f1", "n": 1, "entry_kind": "question", "text": "q"}));
+        log.push(json!({"kind": "spec_published", "item": "f1", "commit": COMMIT, "covers": []}));
+        let rows: Vec<FeatureRow> = serde_json::from_str(&fold(&log).features_json()).unwrap();
+        let row = &rows[0];
+        assert_eq!(row.light.light, "red");
+        assert_eq!(light_reason(&row.light), "1 open question");
+        let list = conditions(&row.light);
+        let keys: Vec<_> = list.iter().map(|c| (c.key, c.ok)).collect();
+        assert_eq!(
+            keys,
+            [
+                ("open", true),
+                ("spec", true),
+                ("proposals", true),
+                ("questions", false),
+                ("covered", true),
+                ("stale", true),
+                ("needs", true),
+                ("work", false)
+            ]
+        );
+        let q = list.iter().find(|c| c.key == "questions").unwrap();
+        assert_eq!(q.refs, [Ref::Entry(1)]);
+        assert_eq!(q.text, "no open questions (1)");
+        let gray = FeatureLight {
+            light: "gray".into(),
+            ..row.light.clone()
+        };
+        assert_eq!(light_reason(&gray), "no spec commit published");
+    }
+
+    #[test]
+    fn rows_and_lines_say_who_where_and_what() {
+        let rows: Vec<FeatureRow> = serde_json::from_str(&fold(&full()).features_json()).unwrap();
+        assert_eq!(
+            row_meta(&rows[0]),
+            "owner ana \u{b7} GetFelix/felix \u{b7} spec @ 7c1e9a4 \u{b7} 1 decision"
+        );
+        let p = page(&full());
+        assert_eq!(page_meta(&p), "owner ana \u{b7} github:GetFelix/felix");
+        assert_eq!(
+            ruling_meta(&p.rulings[1]),
+            "committed by lee \u{b7} spec 7c1e9a4 \u{b7} replaces D1"
+        );
+        assert_eq!(
+            commit_meta(&p.published[0], 0.0),
+            "published by ana, covers no decision \u{b7} no copy fetched yet"
+        );
+        assert_eq!(entry_meta(&p.thread[0]), "#1 question \u{b7} open");
+        assert_eq!(entry_meta(&p.thread[1]), "#2 comment \u{b7} reply to #1");
+    }
+
+    #[test]
+    fn the_list_puts_what_needs_a_person_first_then_by_title() {
+        let rows: Vec<FeatureRow> = ["green", "closed", "red", "gray", "amber", "red"]
+            .iter()
+            .enumerate()
+            .map(|(i, l)| FeatureRow {
+                id: format!("f{i}"),
+                title: Some(format!("Feature {}", (b'F' - i as u8) as char)),
+                light: FeatureLight {
+                    light: (*l).into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .collect();
+        let sorted = sort_rows(&rows);
+        let order: Vec<_> = sorted.iter().map(|r| r.light.light.as_str()).collect();
+        assert_eq!(order, ["red", "red", "amber", "gray", "green", "closed"]);
+        assert_eq!(sorted[0].title.as_deref(), Some("Feature A"));
+    }
+
+    #[test]
+    fn the_page_carries_the_decisions_proposals_thread_and_chain() {
+        let p = page(&full());
+        assert_eq!(p.current, [2]);
+        assert_eq!(p.rulings[0].superseded_by, Some(2));
+        assert!(p.proposals[0].is_open());
+        let texts: Vec<_> = p.thread.iter().map(|e| e.text.clone().unwrap()).collect();
+        assert_eq!(texts, ["Do we need overrides?", "Not for v1."]);
+        assert_eq!(p.published[0].commit, COMMIT);
+        assert_eq!(p.version, 5);
+    }
+
+    #[test]
+    fn buttons_mirror_the_tracker() {
+        let p = page(&full());
+        let decide = Viewer {
+            decide: true,
+            ..viewer()
+        };
+        assert_eq!(
+            enabled(&p, &ctx(Some(decide))),
+            [
+                true, true, true, true, true, true, false, false, false, false, false
+            ]
+        );
+        let reviewer = Viewer {
+            role: "reviewer".into(),
+            comment: true,
+            propose: true,
+            ..viewer()
+        };
+        assert_eq!(
+            enabled(&p, &ctx(Some(reviewer.clone()))),
+            [
+                false, false, false, false, false, false, true, true, false, false, false
+            ]
+        );
+        assert_eq!(enabled(&p, &ctx(Some(viewer()))), [false; 11]);
+        let c = controls(&p, &ctx(Some(reviewer)));
+        assert_eq!(
+            c.commit.reason,
+            "Only the owner or a decider can commit a decision."
+        );
+        assert_eq!(c.close.reason, "Only the owner or an admin can do this.");
+        assert_eq!(
+            controls(&p, &ctx(Some(viewer()))).propose.reason,
+            "Only a reviewer or above can do this."
+        );
+        let out = ControlContext::default();
+        assert_eq!(controls(&p, &out).commit.reason, "Sign in to act.");
+        let checking = ControlContext {
+            signed_in: true,
+            checking: true,
+            viewer: None,
+        };
+        assert_eq!(
+            controls(&p, &checking).commit.reason,
+            "Checking what you may do."
+        );
+        assert!(
+            controls(&p, &ctx(None))
+                .commit
+                .reason
+                .contains("did not say")
+        );
+    }
+
+    #[test]
+    fn a_closed_feature_turns_writing_off_and_leaves_reopen_to_the_owner_or_admin() {
+        let mut log = full();
+        log.push(json!({"kind": "feature_closed", "item": "f1", "reason": "shipped"}));
+        let p = page(&log);
+        let admin = Viewer {
+            role: "admin".into(),
+            decide: true,
+            comment: true,
+            propose: true,
+            close: true,
+            retry: true,
+            ..viewer()
+        };
+        let c = controls(&p, &ctx(Some(admin)));
+        for k in [
+            &c.commit,
+            &c.supersede,
+            &c.accept,
+            &c.reject,
+            &c.publish,
+            &c.resolve,
+            &c.propose,
+            &c.comment,
+            &c.close,
+            &c.retry,
+        ] {
+            assert_eq!(
+                (k.enabled, k.reason.as_str()),
+                (false, "This feature is closed.")
+            );
+        }
+        assert!(c.reopen.enabled);
+    }
+
+    #[test]
+    fn a_reserved_number_and_the_caps_turn_buttons_off_before_the_tracker_refuses() {
+        let mut log = full();
+        log.push(json!({"kind": "proposal_accepted", "item": "f1", "p": 1, "ruling": 3}));
+        let p = page(&log);
+        assert_eq!(p.reserved, Some(1));
+        let d = ctx(Some(Viewer {
+            decide: true,
+            propose: true,
+            comment: true,
+            ..viewer()
+        }));
+        let c = controls(&p, &d);
+        assert!(c.commit.enabled && !c.supersede.enabled && !c.accept.enabled);
+        assert!(c.accept.reason.contains("waiting for its decision"));
+        let p = page(&full());
+        let fullp = FeaturePage {
+            current: (1..=40).collect(),
+            ..p.clone()
+        };
+        assert!(!controls(&fullp, &d).commit.enabled);
+        assert!(
+            controls(&fullp, &d)
+                .commit
+                .reason
+                .contains("40 current decisions")
+        );
+        assert!(controls(&fullp, &d).supersede.enabled);
+        let talked = FeaturePage {
+            thread: vec![p.thread[0].clone(); LIMIT_ENTRIES],
+            ..p.clone()
+        };
+        assert!(!controls(&talked, &d).comment.enabled);
+    }
+
+    #[test]
+    fn retry_shows_only_to_the_owner_or_an_admin_on_a_failed_write_back() {
+        let failed = |retries: u32| FeaturePage {
+            writebacks: vec![WriteBack {
+                ruling: 2,
+                state: WriteBackState::Failed {
+                    why: "no write access".into(),
+                    at: 9.0,
+                },
+                retries,
+            }],
+            ..page(&full())
+        };
+        let owner = ctx(Some(Viewer {
+            role: "reviewer".into(),
+            owner: true,
+            decide: true,
+            close: true,
+            retry: true,
+            ..viewer()
+        }));
+        let f0 = failed(0);
+        assert_eq!(
+            retry_control(&f0, f0.writebacks.first(), &owner),
+            Some(Control::on())
+        );
+        let decider = ctx(Some(Viewer {
+            decide: true,
+            ..viewer()
+        }));
+        assert_eq!(retry_control(&f0, f0.writebacks.first(), &decider), None);
+        let spent = failed(LIMIT_RETRIES);
+        let c = retry_control(&spent, spent.writebacks.first(), &owner).unwrap();
+        assert!(!c.enabled && c.reason.contains("5 times"));
+        assert_eq!(
+            writeback_text(failed(2).writebacks.first()),
+            "Not posted upstream: no write access (retried 2 of 5)"
+        );
+    }
+
+    #[test]
+    fn rows_put_current_decisions_and_open_proposals_first() {
+        let mut p = page(&full());
+        let d = ctx(Some(Viewer {
+            decide: true,
+            ..viewer()
+        }));
+        let rows = ruling_rows(&p, &d);
+        let order: Vec<_> = rows.iter().map(|r| (r.ruling.n, r.current)).collect();
+        assert_eq!(order, [(2, true), (1, false)]);
+        assert!(rows[0].supersede.as_ref().unwrap().enabled);
+        assert!(rows[1].supersede.is_none());
+        assert_eq!(rows[1].replacement.map(|r| r.n), Some(2));
+        p.proposals.push(Proposal {
+            p: 2,
+            title: "Upstream".into(),
+            text: "From GitHub.".into(),
+            by: "ingest".into(),
+            source: Some(ProposalSource::Upstream {
+                source: "github".into(),
+                repo: "o/r".into(),
+                issue: "12".into(),
+                comment: "c1".into(),
+                author: "kim".into(),
+                url: "https://github.com/o/r/issues/12#issuecomment-1".into(),
+                digest: "x".into(),
+                marked_by: Some("ana".into()),
+            }),
+            state: ProposalState::Accepted {
+                accepted: Became { ruling: 2 },
+            },
+            source_change: Some(SourceChange {
+                state: "removed".into(),
+            }),
+            ..Default::default()
+        });
+        let rows = proposal_rows(&p, &d);
+        let order: Vec<_> = rows.iter().map(|r| (r.proposal.p, r.open)).collect();
+        assert_eq!(order, [(1, true), (2, false)]);
+        assert_eq!(rows[0].source, "proposed by lee");
+        assert_eq!(
+            rows[1].source,
+            "from a comment by kim on o/r#12, marked by ana"
+        );
+        assert!(rows[1].flag.starts_with("Source removed"));
+        assert_eq!(rows[1].became, Some(2));
+    }
+
+    #[test]
+    fn a_thread_nests_replies_and_a_stale_item_names_its_decision() {
+        let p = page(&full());
+        let depths: Vec<_> = thread_rows(&p.thread)
+            .iter()
+            .map(|(e, d)| (e.n, *d))
+            .collect();
+        assert_eq!(depths, [(1, 0), (2, 1)]);
+        let item = FeatureItem {
+            id: "gh-1204".into(),
+            work: "fix".into(),
+            stale: Some(Stale {
+                rework: "gh-1210".into(),
+                ruling: Some(4),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(stale_text(&item), "STALE (by D4), rework gh-1210");
+        assert_eq!(work_summary(&p.items, &p.light), "No work yet");
+    }
+
+    #[test]
+    fn forms_count_bytes_and_send_the_route_the_tracker_takes() {
+        assert_eq!(
+            ruling_problem("", "text").as_deref(),
+            Some("Write the title.")
+        );
+        assert_eq!(
+            ruling_problem("t", "   ").as_deref(),
+            Some("Write the text.")
+        );
+        assert_eq!(ruling_problem(&"é".repeat(60), "x"), None);
+        assert!(
+            ruling_problem(&"é".repeat(61), "x")
+                .unwrap()
+                .contains("122 bytes")
+        );
+        assert_eq!(
+            propose_request("f1", " T ", " body "),
+            Request {
+                path: "/v1/work/features/rulings/propose".into(),
+                body: json!({"feature": "f1", "title": "T", "text": "body"})
+            }
+        );
+        assert_eq!(
+            thread_request("f1", true, " q ", Some(2)).body,
+            json!({"feature": "f1", "kind": "question", "text": "q", "reply_to": 2})
+        );
+        assert_eq!(commit_from(&format!(" {COMMIT} ")).as_deref(), Some(COMMIT));
+        assert_eq!(
+            commit_from(&format!(
+                "https://github.com/GetFelix/KBL/blob/{COMMIT}/docs/x.md#L3"
+            ))
+            .as_deref(),
+            Some(COMMIT)
+        );
+        assert_eq!(commit_from("7c1e9a4"), None);
+        assert_eq!(commit_from(&format!("{COMMIT}0")), None);
+    }
+
+    #[test]
+    fn a_refusal_reads_plainly_and_a_role_refusal_keeps_the_person_signed_in() {
+        let o = feature_outcome(
+            Some(409),
+            &json!({"error": "refused: not_current", "why": "not_current"}),
+            "",
+        );
+        assert_eq!(
+            refusal_text(&o),
+            "That decision was already replaced. The list shows what is current now. (refused: not_current)"
+        );
+        let role = feature_outcome(
+            Some(403),
+            &json!({"error": "forbidden: decider_required", "why": "decider_required"}),
+            "",
+        );
+        assert!(matches!(
+            role,
+            Outcome::Refused {
+                signed_out: false,
+                ..
+            }
+        ));
+        let token = feature_outcome(Some(401), &json!({"error": "unknown or missing token"}), "");
+        assert!(matches!(
+            token,
+            Outcome::Refused {
+                signed_out: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn the_trackers_page_read_gives_the_viewer_and_the_built_items() {
+        let read = parse_tracker_page(&json!({"version": 5, "built": [{"id": "gh-1", "title": "t", "work": "fix", "stage": "done", "built_on": 2}, {"nope": 1}], "viewer": {"person": "lee", "role": "reviewer", "decide": true, "comment": true, "propose": true}})).unwrap();
+        assert!(read.viewer.decide && !read.viewer.close);
+        assert_eq!(read.built.len(), 1);
+        assert_eq!(parse_tracker_page(&json!({"version": 5})), None);
+        let odd = parse_tracker_page(
+            &json!({"version": 1, "viewer": {"person": "a", "role": "viewer", "decide": "yes"}}),
+        )
+        .unwrap();
+        assert!(!odd.viewer.decide);
+        assert_eq!(
+            spec_href(Some("github"), "GetFelix/KBL", "docs/a b.md", None).as_deref(),
+            Some("https://github.com/GetFelix/KBL/blob/HEAD/docs/a%20b.md")
+        );
+        assert_eq!(spec_href(Some("ado"), "GetFelix/KBL", "x.md", None), None);
+        assert_eq!(safe_url("javascript:alert(1)"), None);
+    }
+
+    #[test]
+    fn home_lights_list_the_viewers_red_features_and_count_the_rest() {
+        let mut log = full();
+        log.push(json!({"kind": "feature_created", "item": "f2", "title": "Other", "owner": "kim", "source": "github", "repo": "GetFelix/felix", "items": 10, "max_depth": 2}));
+        let rows: Vec<FeatureRow> = serde_json::from_str(&fold(&log).features_json()).unwrap();
+        let (red, calm) = feature_lights(&rows, "ana", &[]);
+        assert_eq!(red.len(), 1);
+        assert_eq!(red[0].reasons[0], "1 open proposal");
+        assert_eq!(calm, 0);
+        let (red, calm) = feature_lights(&rows, "ana", &["f2".into()]);
+        assert_eq!((red.len(), calm), (1, 1));
+        assert_eq!(feature_lights(&rows, "zed", &[]).0.len(), 0);
+    }
+}

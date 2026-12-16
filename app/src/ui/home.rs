@@ -567,12 +567,20 @@ pub fn Home() -> Element {
                         for f in system.flags {
                             div { key: "{f.kind.name()}:{f.subject}", class: "line",
                                 span { class: "flag", span { class: "mark", "aria-hidden": "true", "▲" } "{plain(&f.text)}" }
-                                span { class: "chip",
-                                    match f.to {
-                                        FlagTo::Sources => "Sources",
-                                        FlagTo::Workers => "Workers",
-                                        FlagTo::Feature => "Feature",
-                                    }
+                                match f.to {
+                                    FlagTo::Sources => rsx! { span { class: "chip", "Sources" } },
+                                    FlagTo::Workers => rsx! { span { class: "chip", "Workers" } },
+                                    FlagTo::Feature => rsx! {
+                                        a {
+                                            class: "chip",
+                                            href: super::features::feature_href(Some(&f.subject)),
+                                            onclick: {
+                                                let id = f.subject.clone();
+                                                move |e: MouseEvent| super::features::go(store, &e, Some(id.clone()))
+                                            },
+                                            "Feature"
+                                        }
+                                    },
                                 }
                             }
                         }
@@ -619,6 +627,8 @@ pub fn Home() -> Element {
                     Rows { lines: agent_lines }
                 }
             }
+
+            super::features::FeatureLights {}
 
             section { class: "surface span-12",
                 div { class: "row head",

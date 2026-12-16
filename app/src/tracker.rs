@@ -523,6 +523,18 @@ impl Tracker {
     /// `admission/preview` and `admission/backfill`: the outcome and the body. `timed_out` is
     /// what to say when the tracker stops answering, which differs for a write.
     pub async fn post_read(&self, path: &str, body: Value, timed_out: &str) -> (Outcome, Value) {
+        self.post_with(path, body, timed_out, outcome).await
+    }
+
+    /// `post_read` with the answer read by `read`, for routes whose 403 says a role rather than
+    /// a refused token, such as the feature routes.
+    pub async fn post_with(
+        &self,
+        path: &str,
+        body: Value,
+        timed_out: &str,
+        read: fn(Option<u16>, &Value, &str) -> Outcome,
+    ) -> (Outcome, Value) {
         let r = self
             .send("POST", &route(path, self.team.as_deref()), Some(body))
             .await;
@@ -534,7 +546,7 @@ impl Tracker {
                 Value::Null,
             );
         }
-        (outcome(r.status, &r.body, &r.network), r.body)
+        (read(r.status, &r.body, &r.network), r.body)
     }
 
     /// Whether this is the built-in log's tracker, which answers nothing.

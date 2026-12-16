@@ -4,7 +4,7 @@
 //! filters by it.
 
 use crate::logic::views::{parse_query, write_query};
-use crate::model::{BlockedRow, ItemRow};
+use crate::model::{BlockedRow, FeatureSpecRow as FeatureRow, ItemRow};
 
 /// The address parameter, beside the view's: `?project=github:getfelix/kbl`.
 pub const PROJECT_PARAM: &str = "project";
@@ -80,6 +80,27 @@ pub fn scope_items(items: &[ItemRow], project: Option<&str>) -> Vec<ItemRow> {
     match project {
         None => items.to_vec(),
         Some(p) => items.iter().filter(|i| key_of(i) == p).cloned().collect(),
+    }
+}
+
+/// The project a feature belongs to, by the same key as its items: its source and repo, or
+/// Unassigned when it has no target.
+pub fn feature_project(f: &FeatureRow) -> String {
+    match (&f.source, &f.repo) {
+        (Some(s), Some(r)) => format!("{s}:{r}").to_lowercase(),
+        _ => UNASSIGNED.to_string(),
+    }
+}
+
+/// The features of `project`, or all of them with no project.
+pub fn scope_features(features: &[FeatureRow], project: Option<&str>) -> Vec<FeatureRow> {
+    match project {
+        None => features.to_vec(),
+        Some(p) => features
+            .iter()
+            .filter(|f| feature_project(f) == p)
+            .cloned()
+            .collect(),
     }
 }
 
@@ -174,6 +195,27 @@ mod tests {
             item("d", None, None, "ready"),
             item("e", None, None, "closed"),
         ]
+    }
+
+    #[test]
+    fn a_feature_is_in_the_project_of_its_target() {
+        let f = |id: &str, source: Option<&str>, repo: Option<&str>| FeatureRow {
+            id: id.into(),
+            source: source.map(str::to_string),
+            repo: repo.map(str::to_string),
+            ..Default::default()
+        };
+        let rows = [
+            f("a", Some("github"), Some("GetFelix/KBL")),
+            f("b", Some("github"), Some("GetFelix/felix")),
+            f("c", None, None),
+        ];
+        assert_eq!(feature_project(&rows[0]), "github:getfelix/kbl");
+        let ids =
+            |p| -> Vec<String> { scope_features(&rows, p).into_iter().map(|r| r.id).collect() };
+        assert_eq!(ids(Some("github:getfelix/kbl")), ["a"]);
+        assert_eq!(ids(Some(UNASSIGNED)), ["c"]);
+        assert_eq!(ids(None), ["a", "b", "c"]);
     }
 
     #[test]
