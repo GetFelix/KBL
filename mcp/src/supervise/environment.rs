@@ -199,7 +199,9 @@ pub(crate) fn check_mount_path(p: &Path, what: &str) -> Result<()> {
     let Some(s) = p.to_str() else {
         bail!("{what} {} is not UTF-8", p.display());
     };
-    if !p.is_absolute() {
+    // Container paths are POSIX paths whatever the host, so `/work/w1` is
+    // absolute on a Windows supervisor too, where `Path::is_absolute` says no.
+    if !s.starts_with('/') {
         bail!("{what} {s:?} must be an absolute path");
     }
     if s.contains([':', ',', '\0', '\n']) || s.chars().any(char::is_control) {
