@@ -154,6 +154,7 @@ pub fn in_scope(s: &Shown) -> Vec<ItemRow> {
         | View::Home
         | View::Features
         | View::Map
+        | View::Arch
         | View::Metrics
         | View::Spend
         | View::Prices
@@ -220,6 +221,7 @@ pub fn visible(s: &Shown) -> Vec<Group> {
         View::Home
             | View::Features
             | View::Map
+            | View::Arch
             | View::Metrics
             | View::Spend
             | View::Prices
@@ -281,6 +283,7 @@ pub fn swimlanes(s: &Shown) -> Option<Vec<Lane>> {
         View::Home
             | View::Features
             | View::Map
+            | View::Arch
             | View::Metrics
             | View::Spend
             | View::Prices

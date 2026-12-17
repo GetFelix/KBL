@@ -1,0 +1,617 @@
+//! The architecture map: a repo's `architecture/` files as boxes you drill into, from the system
+//! through its containers and components down to the types and methods. The tracker serves each
+//! repo's files as one tree (as `kbl-tool arch show` prints it); kbl-core cuts one level out of
+//! it (`kbl_wasm::architecture_level`); this file reads that level, keeps the map's place in the
+//! address and lays the level out. ui/arch.rs draws it.
+
+use serde::Deserialize;
+
+use crate::logic::feature_graph::geometry::{GAP_X, GAP_Y, H, PAD, W};
+use crate::logic::feature_graph::{clip, plural};
+use crate::logic::views::{parse_query, write_query};
+use crate::logic::work_map::MapMode;
+
+/// The address parameters the map owns; other views drop them.
+pub const KEYS: [&str; 4] = ["arepo", "aat", "apart", "aview"];
+
+/// Where the map is: which repo, the element it shows the inside of, the part selected in it,
+/// and whether it is drawn, listed or left to the window's width.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ArchView {
+    pub repo: Option<String>,
+    /// An element's full id; None is the system, at the top.
+    pub at: Option<String>,
+    pub part: Option<String>,
+    pub mode: MapMode,
+}
+
+pub fn decode_arch(search: &str) -> ArchView {
+    let q = parse_query(search);
+    let get = |k: &str| {
+        q.iter()
+            .find(|(key, _)| key == k)
+            .map(|(_, v)| v.as_str())
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    if get("view").as_deref() != Some("arch") {
+        return ArchView::default();
+    }
+    ArchView {
+        repo: get("arepo"),
+        at: get("aat"),
+        part: get("apart"),
+        mode: match get("aview").as_deref() {
+            Some("graph") => MapMode::Graph,
+            Some("list") => MapMode::List,
+            _ => MapMode::Auto,
+        },
+    }
+}
+
+pub fn encode_arch(search: &str, v: &ArchView) -> String {
+    let mut q = parse_query(&without_arch(search));
+    for (k, val) in [("arepo", &v.repo), ("aat", &v.at), ("apart", &v.part)] {
+        if let Some(val) = val {
+            q.push((k.into(), val.clone()));
+        }
+    }
+    match v.mode {
+        MapMode::Graph => q.push(("aview".into(), "graph".into())),
+        MapMode::List => q.push(("aview".into(), "list".into())),
+        MapMode::Auto => {}
+    }
+    write_query(&q)
+}
+
+pub fn without_arch(search: &str) -> String {
+    let mut q = parse_query(search);
+    q.retain(|(k, _)| !KEYS.contains(&k.as_str()));
+    write_query(&q)
+}
+
+/// One repo the tracker has architecture files for.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ArchRepo {
+    pub repo: String,
+    #[serde(default)]
+    pub commit: Option<String>,
+    /// How many problems the check found in its files.
+    #[serde(default)]
+    pub problems: usize,
+}
+
+/// The repos in the tracker's answer to a read with no repo.
+pub fn parse_repos(v: &serde_json::Value) -> Vec<ArchRepo> {
+    v["repos"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|r| serde_json::from_value(r.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One problem the check found in a repo's files, in words.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ArchProblem {
+    pub file: String,
+    #[serde(default)]
+    pub element: Option<String>,
+    pub message: String,
+}
+
+impl ArchProblem {
+    pub fn line(&self) -> String {
+        match &self.element {
+            Some(e) if !e.is_empty() => format!("{}, {e}: {}", self.file, self.message),
+            _ => format!("{}: {}", self.file, self.message),
+        }
+    }
+}
+
+/// A repo's tree as the tracker serves it: the commit it was read at, the tree as JSON text
+/// (what `kbl_wasm::architecture_level` reads), and what the check found wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchTree {
+    pub repo: String,
+    pub commit: Option<String>,
+    /// None when the repo has no architecture files the tracker could read.
+    pub tree: Option<String>,
+    pub problems: Vec<ArchProblem>,
+}
+
+pub fn parse_tree(v: &serde_json::Value) -> ArchTree {
+    ArchTree {
+        repo: v["repo"].as_str().unwrap_or_default().to_string(),
+        commit: v["commit"].as_str().map(str::to_string),
+        tree: Some(&v["tree"])
+            .filter(|t| t.is_object())
+            .map(|t| t.to_string()),
+        problems: v["problems"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| serde_json::from_value(p.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+/// One step of the trail from the system down.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Crumb {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    In,
+    Users,
+    Used,
+}
+
+/// One box on a level.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Part {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    #[serde(default)]
+    pub about: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub signature: Option<String>,
+    pub inside: usize,
+    pub side: Side,
+    pub col: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct LevelLink {
+    pub from: String,
+    pub to: String,
+    pub count: usize,
+    #[serde(default)]
+    pub about: Vec<String>,
+}
+
+/// What the map shows at one element: kbl-core's `Level`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Level {
+    pub at: Crumb,
+    #[serde(default)]
+    pub about: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub signature: Option<String>,
+    pub trail: Vec<Crumb>,
+    pub parts: Vec<Part>,
+    pub links: Vec<LevelLink>,
+    pub uses: Vec<Crumb>,
+    pub used_by: Vec<Crumb>,
+    pub omitted: usize,
+}
+
+/// The level at `at` (None for the top) in `tree`, or why there is none.
+pub fn level_of(tree: &str, at: Option<&str>) -> Result<Level, String> {
+    let text = kbl_wasm::architecture_level(tree, at.unwrap_or(""));
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|_| "The tree could not be read.".to_string())?;
+    match v["error"].as_str() {
+        Some("not_found") => Err("Nothing in the architecture files has that id now.".into()),
+        Some(_) => Err("The tree could not be read.".into()),
+        None => serde_json::from_value(v).map_err(|_| "The tree could not be read.".to_string()),
+    }
+}
+
+/// A kind as a word with a capital: "container" reads "Container".
+pub fn kind_label(kind: &str) -> String {
+    let mut c = kind.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+/// What the parts of an element of `kind` are called, for "Inside …" headings.
+pub fn parts_word(kind: &str) -> &'static str {
+    match kind {
+        "system" => "Containers",
+        "container" => "Components",
+        "component" | "module" => "Modules and types",
+        "interface" | "model" | "type" => "Methods",
+        _ => "Parts",
+    }
+}
+
+/// The two lines a part's box shows: its name, then its kind with what it holds or its
+/// signature.
+pub fn part_lines(p: &Part) -> (String, String) {
+    let second = if p.inside > 0 {
+        format!("{} \u{b7} {} inside", kind_label(&p.kind), p.inside)
+    } else if let Some(s) = &p.signature {
+        clip(s, 30)
+    } else {
+        kind_label(&p.kind)
+    };
+    (clip(&p.name, 26), second)
+}
+
+/// What a screen reader says for a part.
+pub fn part_text(level: &Level, p: &Part) -> String {
+    let mut out = format!("{}, {}", p.name, p.kind);
+    match p.side {
+        Side::In => {}
+        Side::Users => out.push_str(&format!(", outside {}, uses it", level.at.name)),
+        Side::Used => out.push_str(&format!(", outside {}, used by it", level.at.name)),
+    }
+    if p.inside > 0 {
+        out.push_str(&format!(", {} inside", plural(p.inside, "element")));
+    }
+    let (uses, used) = link_counts(level, &p.id);
+    if uses > 0 {
+        out.push_str(&format!(", uses {uses}"));
+    }
+    if used > 0 {
+        out.push_str(&format!(", used by {used}"));
+    }
+    out
+}
+
+/// How many boxes a part's links go to and come from on this level.
+pub fn link_counts(level: &Level, id: &str) -> (usize, usize) {
+    let out = level.links.iter().filter(|l| l.from == id).count();
+    let inn = level.links.iter().filter(|l| l.to == id).count();
+    (out, inn)
+}
+
+/// The name a link end has on this level: a part's, or the level's own element's.
+pub fn name_of<'a>(level: &'a Level, id: &'a str) -> &'a str {
+    if id == level.at.id {
+        return &level.at.name;
+    }
+    level
+        .parts
+        .iter()
+        .find(|p| p.id == id)
+        .map_or(id, |p| p.name.as_str())
+}
+
+/// A link in words: "kbl-app uses kbl-tracker: reads the log over HTTP".
+pub fn link_text(level: &Level, l: &LevelLink) -> String {
+    let mut out = format!("{} uses {}", name_of(level, &l.from), name_of(level, &l.to));
+    if !l.about.is_empty() {
+        out.push_str(": ");
+        out.push_str(&l.about.join("; "));
+    }
+    if l.count > 1 {
+        out.push_str(&format!(" ({} links)", l.count));
+    }
+    out
+}
+
+/// A box's place and size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Rect {
+    fn mid_y(&self) -> f64 {
+        self.y + self.h / 2.0
+    }
+    fn right(&self) -> f64 {
+        self.x + self.w
+    }
+}
+
+/// One drawn link.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawnLink {
+    pub from: String,
+    pub to: String,
+    pub path: String,
+}
+
+/// A level laid out: the frame around the element's own parts, a column of what uses it on the
+/// left and one of what it uses on the right.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawing {
+    pub width: f64,
+    pub height: f64,
+    pub frame: Rect,
+    pub boxes: Vec<(Part, Rect)>,
+    pub links: Vec<DrawnLink>,
+    /// The element's own signature, cut to fit, when it has no parts to draw.
+    pub signature: Option<String>,
+}
+
+/// About how wide one character of the frame's monospace signature is.
+const MONO_CHAR: f64 = 7.4;
+/// The widest a frame gets to fit a signature.
+const SIG_MAX_W: f64 = 720.0;
+
+/// The space above the frame's parts, for its title.
+pub const FRAME_TOP: f64 = 52.0;
+const FRAME_PAD: f64 = 24.0;
+const FRAME_MIN_W: f64 = 320.0;
+const FRAME_MIN_H: f64 = 96.0;
+/// The space above a side column's boxes, for its heading.
+pub const SIDE_TOP: f64 = 28.0;
+
+pub fn layout(level: &Level) -> Drawing {
+    let users: Vec<&Part> = level
+        .parts
+        .iter()
+        .filter(|p| p.side == Side::Users)
+        .collect();
+    let used: Vec<&Part> = level
+        .parts
+        .iter()
+        .filter(|p| p.side == Side::Used)
+        .collect();
+    let inside: Vec<&Part> = level.parts.iter().filter(|p| p.side == Side::In).collect();
+
+    // Parts in each column, in the order the level lists them.
+    let cols = inside.iter().map(|p| p.col + 1).max().unwrap_or(0);
+    let mut rows_in: Vec<u32> = vec![0; cols as usize];
+    let mut cells = Vec::with_capacity(inside.len());
+    for p in &inside {
+        let row = rows_in[p.col as usize];
+        rows_in[p.col as usize] += 1;
+        cells.push((*p, p.col, row));
+    }
+    let rows = rows_in.iter().copied().max().unwrap_or(0);
+
+    let left = if users.is_empty() {
+        PAD
+    } else {
+        PAD + W + GAP_X
+    };
+    let top = PAD + SIDE_TOP;
+    let span = |n: u32, size: f64, gap: f64| {
+        if n == 0 {
+            0.0
+        } else {
+            f64::from(n) * size + f64::from(n - 1) * gap
+        }
+    };
+    // A method has no parts; its frame widens for its signature instead.
+    let sig_w = match (&level.signature, inside.is_empty()) {
+        (Some(sig), true) => {
+            (sig.chars().count() as f64 * MONO_CHAR + FRAME_PAD * 2.0).min(SIG_MAX_W)
+        }
+        _ => 0.0,
+    };
+    let frame = Rect {
+        x: left,
+        y: top,
+        w: (FRAME_PAD * 2.0 + span(cols, W, GAP_X))
+            .max(FRAME_MIN_W)
+            .max(sig_w),
+        h: (FRAME_TOP + span(rows, H, GAP_Y) + FRAME_PAD).max(FRAME_MIN_H),
+    };
+
+    let mut boxes = Vec::with_capacity(level.parts.len());
+    for (p, col, row) in cells {
+        let r = Rect {
+            x: frame.x + FRAME_PAD + f64::from(col) * (W + GAP_X),
+            y: frame.y + FRAME_TOP + f64::from(row) * (H + GAP_Y),
+            w: W,
+            h: H,
+        };
+        boxes.push((p.clone(), r));
+    }
+    let side_box = |x: f64, i: usize| Rect {
+        x,
+        y: frame.y + FRAME_TOP + i as f64 * (H + GAP_Y),
+        w: W,
+        h: H,
+    };
+    for (i, p) in users.iter().enumerate() {
+        boxes.push(((*p).clone(), side_box(PAD, i)));
+    }
+    let right = frame.right() + GAP_X;
+    for (i, p) in used.iter().enumerate() {
+        boxes.push(((*p).clone(), side_box(right, i)));
+    }
+
+    let rect_of = |id: &str| -> Option<Rect> {
+        if id == level.at.id {
+            Some(frame)
+        } else {
+            boxes.iter().find(|(p, _)| p.id == id).map(|(_, r)| *r)
+        }
+    };
+    // Which edge each end leaves from, so ends on one edge can be spread along it in the order
+    // of the boxes they lead to, which keeps lines from crossing at the box.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Route {
+        Right,
+        Left,
+        Down,
+        Up,
+    }
+    let mut routes = Vec::with_capacity(level.links.len());
+    for l in &level.links {
+        let (Some(a), Some(b)) = (rect_of(&l.from), rect_of(&l.to)) else {
+            continue;
+        };
+        let route = if b.x >= a.right() {
+            Route::Right
+        } else if b.right() <= a.x {
+            Route::Left
+        } else if b.y >= a.y + a.h {
+            Route::Down
+        } else {
+            Route::Up
+        };
+        routes.push((l, a, b, route));
+    }
+    let on_frame = |id: &str| id == level.at.id;
+    // (box, edge is the right one) -> the y of each link's other end, by link.
+    let mut ports: std::collections::BTreeMap<(String, bool), Vec<(f64, usize)>> =
+        std::collections::BTreeMap::new();
+    for (i, (l, a, b, route)) in routes.iter().enumerate() {
+        let out_right = match route {
+            Route::Right => true,
+            Route::Left => false,
+            _ => continue,
+        };
+        if !on_frame(&l.from) {
+            ports
+                .entry((l.from.clone(), out_right))
+                .or_default()
+                .push((b.mid_y(), i));
+        }
+        if !on_frame(&l.to) {
+            ports
+                .entry((l.to.clone(), !out_right))
+                .or_default()
+                .push((a.mid_y(), i));
+        }
+    }
+    let mut end_y: std::collections::BTreeMap<(usize, bool), f64> =
+        std::collections::BTreeMap::new();
+    for ((id, _), mut ends) in ports {
+        let Some(r) = rect_of(&id) else { continue };
+        ends.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+        let n = ends.len() as f64;
+        for (k, (_, i)) in ends.iter().enumerate() {
+            let y = r.y + r.h * (k as f64 + 1.0) / (n + 1.0);
+            let from = routes[*i].0.from == id;
+            end_y.insert((*i, from), y);
+        }
+    }
+    let mut links = Vec::new();
+    for (i, (l, a, b, route)) in routes.iter().enumerate() {
+        let ay = end_y.get(&(i, true)).copied();
+        let by = end_y.get(&(i, false)).copied();
+        // An end on the frame meets it level with the other end.
+        let (ay, by) = match (ay, by) {
+            (Some(x), Some(y)) => (x, y),
+            (Some(x), None) => (x, x),
+            (None, Some(y)) => (y, y),
+            (None, None) => (a.mid_y(), b.mid_y()),
+        };
+        let path = match route {
+            Route::Right => curve(a.right(), ay, b.x, by),
+            Route::Left => curve(a.x, ay, b.right(), by),
+            Route::Down => format!(
+                "M{:.1} {:.1}L{:.1} {:.1}",
+                a.x + a.w / 2.0,
+                a.y + a.h,
+                b.x + b.w / 2.0,
+                b.y
+            ),
+            Route::Up => format!(
+                "M{:.1} {:.1}L{:.1} {:.1}",
+                a.x + a.w / 2.0,
+                a.y,
+                b.x + b.w / 2.0,
+                b.y + b.h
+            ),
+        };
+        links.push(DrawnLink {
+            from: l.from.clone(),
+            to: l.to.clone(),
+            path,
+        });
+    }
+
+    let side_h = |n: usize| frame.y + FRAME_TOP + span(n as u32, H, GAP_Y) + FRAME_PAD;
+    let width = if used.is_empty() {
+        frame.right() + PAD
+    } else {
+        right + W + PAD
+    };
+    let height = (frame.y + frame.h)
+        .max(side_h(users.len()))
+        .max(side_h(used.len()))
+        + PAD;
+    let signature = level
+        .signature
+        .as_deref()
+        .filter(|_| inside.is_empty())
+        .map(|sig| clip(sig, ((frame.w - FRAME_PAD * 2.0) / MONO_CHAR) as usize));
+    Drawing {
+        width,
+        height,
+        frame,
+        boxes,
+        links,
+        signature,
+    }
+}
+
+fn curve(x1: f64, y1: f64, x2: f64, y2: f64) -> String {
+    let mid = (x1 + x2) / 2.0;
+    format!("M{x1:.1} {y1:.1}C{mid:.1} {y1:.1} {mid:.1} {y2:.1} {x2:.1} {y2:.1}")
+}
+
+/// The parts a selected part is linked to, and the links themselves, by index.
+pub fn near(level: &Level, id: &str) -> (Vec<String>, Vec<usize>) {
+    let mut parts = vec![];
+    let mut links = vec![];
+    for (i, l) in level.links.iter().enumerate() {
+        if l.from == id {
+            parts.push(l.to.clone());
+            links.push(i);
+        } else if l.to == id {
+            parts.push(l.from.clone());
+            links.push(i);
+        }
+    }
+    (parts, links)
+}
+
+/// The line under the map's heading.
+pub fn summary(level: &Level) -> String {
+    let inside = level.parts.iter().filter(|p| p.side == Side::In).count();
+    let outside = level.parts.len() - inside;
+    let mut out = if inside == 0 {
+        format!("{} has no parts in the files.", level.at.name)
+    } else {
+        format!(
+            "{} holds {}",
+            level.at.name,
+            plural(inside, "part").replace("part", &singular(parts_word(&level.at.kind)))
+        )
+    };
+    if inside > 0 {
+        if outside > 0 {
+            out.push_str(&format!(
+                " and touches {} outside it",
+                plural(outside, "element")
+            ));
+        }
+        out.push('.');
+    }
+    if level.omitted > 0 {
+        out.push_str(&format!(" {} more are not drawn.", level.omitted));
+    }
+    out
+}
+
+fn singular(word: &str) -> String {
+    match word {
+        "Containers" => "container".into(),
+        "Components" => "component".into(),
+        "Methods" => "method".into(),
+        _ => "part".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

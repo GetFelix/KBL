@@ -18,6 +18,12 @@ elements:
             name: feature_graph_json
           - kind: method
             name: work_map_json
+      - kind: function
+        name: architecture_level
+        signature: "pub fn architecture_level(tree: &str, at: &str) -> String"
+        uses:
+          - to: core/architecture
+            about: Cuts one level out of a repo's tree.
   - kind: component
     id: features
     name: Feature views

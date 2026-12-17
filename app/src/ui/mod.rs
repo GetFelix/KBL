@@ -4,6 +4,7 @@
 
 mod actions;
 mod api_form;
+mod arch;
 mod charts;
 mod dialogs;
 mod doc_editor;
@@ -134,6 +135,7 @@ pub fn App() -> Element {
                     View::Sources => rsx! { sources::Sources {} },
                     View::Features => rsx! { features::Features {} },
                     View::Map => rsx! { work_map::Map {} },
+                    View::Arch => rsx! { arch::ArchMap {} },
                 }
                 if view != View::Home {
                     FlowFooter {}
@@ -223,9 +225,13 @@ fn nav_count(store: Store, v: View) -> Option<(usize, usize)> {
             0,
         )),
         View::Features => Some((s.feature_count as usize, 0)),
-        View::Map | View::Metrics | View::Spend | View::Prices | View::Workers | View::Sources => {
-            None
-        }
+        View::Map
+        | View::Arch
+        | View::Metrics
+        | View::Spend
+        | View::Prices
+        | View::Workers
+        | View::Sources => None,
     }
 }
 
@@ -243,6 +249,7 @@ fn Nav() -> Element {
             NavLink { view: View::Map }
             div { class: "nav-sec", "Plan" }
             NavLink { view: View::Features }
+            NavLink { view: View::Arch }
             div { class: "nav-sec", "Team" }
             NavLink { view: View::Metrics }
             NavLink { view: View::Spend }

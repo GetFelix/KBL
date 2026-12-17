@@ -215,6 +215,22 @@ pub fn slice_view(text: &str) -> String {
     }
 }
 
+/// One level of a repo's architecture, as the architecture map draws it:
+/// `tree` is the tree the tracker serves (as `kbl-tool arch show` prints it)
+/// and `at` an element's full id, empty for the system. Answers
+/// `kbl_core::architecture::Level` as JSON, or `{"error": "bad_tree"}` or
+/// `{"error": "not_found"}`.
+#[wasm_bindgen]
+pub fn architecture_level(tree: &str, at: &str) -> String {
+    let Ok(arch) = serde_json::from_str::<kbl_core::architecture::Architecture>(tree) else {
+        return json!({ "error": "bad_tree" }).to_string();
+    };
+    match arch.level(at) {
+        Some(level) => serde_json::to_string(&level).unwrap_or_default(),
+        None => json!({ "error": "not_found" }).to_string(),
+    }
+}
+
 /// A graph layout and what it was made from.
 struct GraphLayout {
     nodes: Vec<ItemId>,

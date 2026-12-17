@@ -15,6 +15,9 @@ elements:
         name: open_item
       - kind: function
         name: open_feature
+      - kind: function
+        name: arch_read
+        about: Reads the repos with architecture files, or one repo's tree, from the tracker.
   - kind: component
     id: board
     name: Board
@@ -56,6 +59,15 @@ elements:
           - kind: function
             name: Map
       - kind: module
+        id: arch
+        name: Architecture map
+        path: app/src/ui/arch.rs
+        uses:
+          - to: app/arch-logic
+        elements:
+          - kind: function
+            name: ArchMap
+      - kind: module
         id: features
         name: Features
         path: app/src/ui/features.rs
@@ -77,3 +89,21 @@ elements:
         name: drawn
       - kind: function
         name: around
+  - kind: component
+    id: arch-logic
+    name: Architecture map logic
+    path: app/src/logic/arch.rs
+    about: Where the map is in the address, the level read from a repo's tree, and its layout.
+    uses:
+      - to: wasm/folder/architecture_level
+    elements:
+      - kind: model
+        name: ArchView
+      - kind: model
+        name: Level
+      - kind: function
+        name: level_of
+        signature: "pub fn level_of(tree: &str, at: Option<&str>) -> Result<Level, String>"
+      - kind: function
+        name: layout
+        signature: "pub fn layout(level: &Level) -> Drawing"

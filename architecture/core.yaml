@@ -101,6 +101,14 @@ elements:
           - kind: method
             name: at_path
             signature: "pub fn at_path(&self, path: &str) -> Option<&Element>"
+          - kind: method
+            name: level
+            path: core/src/architecture/level.rs
+            signature: "pub fn level(&self, id: &str) -> Option<Level>"
+      - kind: model
+        name: Level
+        path: core/src/architecture/level.rs
+        about: One element's parts, the links between them lifted to that level, and what outside uses it or is used by it.
       - kind: function
         name: parse
         signature: "pub fn parse(files: &[(String, String)]) -> (Architecture, Vec<Problem>)"
