@@ -34,6 +34,10 @@ pub(crate) const MAX_TEXT: usize = 256 * 1024;
 pub(crate) const DOC_EVERY_SECS: u64 = 10;
 /// Saves per person per hour.
 pub(crate) const PER_HOUR: usize = 30;
+/// How long an app's start link works, once.
+pub(crate) const TICKET_SECS: u64 = 120;
+/// Where an app's start link points.
+pub(crate) const START_PATH: &str = "/v1/docs/save/start";
 
 /// A save the person asked for, waiting for GitHub to send the browser back.
 pub(crate) struct Pending {
@@ -49,6 +53,9 @@ pub(crate) struct Pending {
     pub(crate) text: String,
     pub(crate) digest: String,
     pub(crate) return_to: String,
+    /// Asked from a desktop or phone app: started by a start link, and the
+    /// GitHub account must be the person's.
+    pub(crate) app: bool,
     verifier: String,
     /// The hash of the binding cookie's value.
     binding: String,
@@ -60,6 +67,16 @@ pub(crate) struct Started {
     pub(crate) authorize_url: String,
     /// The binding cookie's value.
     pub(crate) binding: String,
+    /// For an app's save, the one-time ticket of its start link, which hands
+    /// the authorize URL and the binding cookie to the browser it is opened in.
+    pub(crate) ticket: Option<String>,
+}
+
+/// An app's save waiting for its start link to be opened.
+struct Ticket {
+    authorize_url: String,
+    binding: String,
+    until: u64,
 }
 
 /// Why a save was not started.
@@ -83,6 +100,7 @@ pub(crate) struct Ask {
     pub(crate) text: String,
     pub(crate) digest: String,
     pub(crate) return_to: String,
+    pub(crate) app: bool,
 }
 
 #[derive(Default)]
@@ -98,6 +116,8 @@ pub(crate) struct Saves {
     pub(crate) github: GitHub,
     /// By the hash of the save's `state`.
     pending: Mutex<HashMap<String, Pending>>,
+    /// By the hash of the ticket of an app's start link.
+    tickets: Mutex<HashMap<String, Ticket>>,
     /// The docs whose save this process is running, from the code exchange
     /// to the outcome. A save the fold has pending and that is not here was
     /// lost to a restart.
@@ -116,6 +136,7 @@ impl Saves {
             github: GitHub::new(&settings),
             settings,
             pending: Mutex::new(HashMap::new()),
+            tickets: Mutex::new(HashMap::new()),
             running: Mutex::new(HashSet::new()),
             limits: Mutex::new(Limits::default()),
             clock,
@@ -192,6 +213,25 @@ impl Saves {
         if pending.len() >= MAX_PENDING {
             return Err(NotStarted::Busy);
         }
+        let ticket = if ask.app {
+            let ticket = draw().map_err(busy)?;
+            let mut tickets = self.tickets.lock().expect("tickets lock");
+            tickets.retain(|_, t| t.until > now);
+            if tickets.len() >= MAX_PENDING {
+                return Err(NotStarted::Busy);
+            }
+            tickets.insert(
+                hash(&ticket),
+                Ticket {
+                    authorize_url: authorize_url.clone(),
+                    binding: binding.clone(),
+                    until: now + TICKET_SECS,
+                },
+            );
+            Some(ticket)
+        } else {
+            None
+        };
         pending.insert(
             hash(&state),
             Pending {
@@ -205,6 +245,7 @@ impl Saves {
                 text: ask.text,
                 digest: ask.digest,
                 return_to: ask.return_to,
+                app: ask.app,
                 verifier,
                 binding: hash(&binding),
                 until: now + PENDING_SECS,
@@ -213,7 +254,20 @@ impl Saves {
         Ok(Started {
             authorize_url,
             binding,
+            ticket,
         })
+    }
+
+    /// The authorize URL and binding cookie value an app's start link holds,
+    /// once and within `TICKET_SECS`.
+    pub(crate) fn redeem(&self, ticket: &str) -> Option<(String, String)> {
+        let now = self.now();
+        let t = self
+            .tickets
+            .lock()
+            .expect("tickets lock")
+            .remove(&hash(ticket))?;
+        (t.until > now).then_some((t.authorize_url, t.binding))
     }
 
     /// Takes the save `state` names, if it is in time and `binding` is the
@@ -273,6 +327,7 @@ impl Saves {
     #[cfg(test)]
     pub(crate) fn forget(&self) {
         self.pending.lock().expect("pending lock").clear();
+        self.tickets.lock().expect("tickets lock").clear();
         self.running.lock().expect("running lock").clear();
     }
 }

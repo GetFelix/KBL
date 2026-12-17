@@ -1292,12 +1292,22 @@
  ],
  "tracker/src/http/saves.rs#finish": [
   "let role = role.ok_or(SaveCode::Refused)?;",
-  "if !saves.run(&p.team, &p.feature, p.doc) {"
+  "if !saves.run(&p.team, &p.feature, p.doc) {",
+  "Ok(email) if app.teams.still_has(&p.person, &email) => Ok(()),"
+ ],
+ "tracker/src/http/saves.rs#page": [
+  "HeaderValue::from_static(\"default-src 'none'\"),"
+ ],
+ "tracker/src/http/saves.rs#run": [
+  "Ok(()) => saves.github.save(token, &job).await,"
  ],
  "tracker/src/http/saves.rs#save": [
   "if role < Role::Triager {",
   "if b.text.len() > MAX_TEXT {",
   "if let Err(e) = call.tracker().doc_save_check(&ask).await {"
+ ],
+ "tracker/src/http/saves.rs#start": [
+  "match q.ticket.as_deref().and_then(|t| saves.redeem(t)) {"
  ],
  "tracker/src/http/sources.rs#bulk": [
   "let who = match who(app, team, req.headers(), Power::TeamAdmin) {",
@@ -1367,10 +1377,15 @@
   "return Err(NotStarted::Limited(at + DOC_EVERY_SECS - now));",
   "if times.len() >= PER_HOUR {"
  ],
+ "tracker/src/saves.rs#Saves::redeem": [
+  ".remove(&hash(ticket))?;",
+  "(t.until > now).then_some((t.authorize_url, t.binding))"
+ ],
  "tracker/src/saves.rs#Saves::start": [
   "if theirs.len() >= MAX_PENDING_PER_PERSON {",
   "binding: hash(&binding),",
-  "until: now + PENDING_SECS,"
+  "until: now + PENDING_SECS,",
+  "until: now + TICKET_SECS,"
  ],
  "tracker/src/saves.rs#Saves::take": [
   ".is_some_and(|p| provider::same(&hash(b), &p.binding))",
@@ -1379,6 +1394,10 @@
  "tracker/src/saves/github.rs#GitHub::exchange": [
   "(\"code_verifier\", verifier),",
   "(\"redirect_uri\", redirect_uri),"
+ ],
+ "tracker/src/saves/github.rs#GitHub::primary_email": [
+  "e.get(\"primary\").and_then(Value::as_bool) == Some(true)",
+  "&& e.get(\"verified\").and_then(Value::as_bool) == Some(true)"
  ],
  "tracker/src/saves/github.rs#GitHub::save": [
   ".pointer(\"/permissions/push\")",

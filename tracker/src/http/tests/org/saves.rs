@@ -39,6 +39,9 @@ struct Gh {
     trees: StdMutex<Vec<Value>>,
     made_commits: StdMutex<Vec<Value>>,
     pulls: StdMutex<Vec<Value>>,
+    /// What `/user/emails` answers; null answers 403, as without the App's
+    /// email permission.
+    emails: StdMutex<Value>,
     next: AtomicU64,
 }
 
@@ -104,6 +107,16 @@ async fn serve_github() -> (Arc<Gh>, String) {
                     Json(json!({"access_token": token(), "token_type": "bearer"}))
                 },
             ),
+        )
+        .route(
+            "/user/emails",
+            get(|State(gh): State<Arc<Gh>>, headers: HeaderMap| async move {
+                let emails = gh.emails.lock().unwrap().clone();
+                if !authorized(&headers) || emails.is_null() {
+                    return gh_status(StatusCode::FORBIDDEN);
+                }
+                Json(emails).into_response()
+            }),
         )
         .route(
             "/repos/{o}/{r}",
@@ -777,4 +790,161 @@ async fn a_save_lost_to_a_restart_or_left_at_github_ends_as_expired() {
     s.now.fetch_add(10, Ordering::SeqCst);
     let to = save(&s, "tok-tri", COMMIT, "new_pr", "code-3").await;
     assert!(to.contains("saved=2"), "{to}");
+}
+
+fn app_body(f: &str) -> Value {
+    let mut body = save_body(f, COMMIT, "new_pr");
+    body["app"] = json!(true);
+    body
+}
+
+/// Opening an app's start link: the status, where it sends the browser and
+/// the binding cookie it sets.
+async fn open_link(app: &Router, start_url: &str) -> (StatusCode, String, Option<String>) {
+    let path = start_url.strip_prefix(DASHBOARD).unwrap();
+    let res = app
+        .clone()
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let to = res
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let cookie = res
+        .headers()
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    if let Some(c) = &cookie {
+        assert!(c.contains("HttpOnly") && c.contains("SameSite=Lax"), "{c}");
+        assert!(c.contains("Path=/v1/docs/save/callback"), "{c}");
+    }
+    let binding = cookie.and_then(|c| {
+        c.split(';')
+            .next()
+            .and_then(|kv| kv.strip_prefix("kbl_save="))
+            .map(str::to_owned)
+    });
+    (res.status(), to, binding)
+}
+
+/// GitHub sending the browser back to an app's save: the page's status and text.
+async fn back_to_page(app: &Router, query: &str, binding: &str) -> (StatusCode, String) {
+    let req = Request::get(format!("/v1/docs/save/callback?{query}"))
+        .header("cookie", format!("kbl_save={binding}"));
+    let res = app
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    assert!(res.headers().get("location").is_none());
+    assert_eq!(
+        res.headers()["content-security-policy"],
+        "default-src 'none'"
+    );
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+/// An app's save by tri: ask, open the link, authorize, come back.
+async fn app_save(s: &Setup, code: &str) -> (StatusCode, String) {
+    let (status, body, binding) = start(&s.o.app, "tok-tri", app_body(&s.f)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(binding.is_none(), "an app's save sets no cookie on the app");
+    let (status, to, binding) = open_link(&s.o.app, body["start_url"].as_str().unwrap()).await;
+    assert_eq!(status, StatusCode::FOUND);
+    let state = authorize(&s.gh, &to, code);
+    back_to_page(
+        &s.o.app,
+        &format!("code={code}&state={state}"),
+        &binding.unwrap(),
+    )
+    .await
+}
+
+fn tri_at(email: &str, verified: bool) -> Value {
+    json!([
+        {"email": "old@example.com", "primary": false, "verified": true},
+        {"email": email, "primary": true, "verified": verified},
+    ])
+}
+
+#[tokio::test]
+async fn an_app_save_starts_from_a_one_time_link_and_ends_on_a_page() {
+    let s = setup().await;
+    *s.gh.emails.lock().unwrap() = tri_at("Tri@Example.com", true);
+    let (status, body, binding) = start(&s.o.app, "tok-tri", app_body(&s.f)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(binding.is_none());
+    assert!(body.get("authorize_url").is_none());
+    let digest = kbl_core::artifact::ArtifactId::of(TEXT.as_bytes());
+    assert_eq!(body["digest"], digest.as_str());
+    let link = body["start_url"].as_str().unwrap().to_owned();
+    assert!(
+        link.starts_with(&format!("{DASHBOARD}/v1/docs/save/start?ticket=")),
+        "{link}"
+    );
+
+    let (status, to, binding) = open_link(&s.o.app, &link).await;
+    assert_eq!(status, StatusCode::FOUND);
+    let binding = binding.unwrap();
+    // Once only.
+    let (status, again, none) = open_link(&s.o.app, &link).await;
+    assert_eq!(status, StatusCode::GONE);
+    assert!(again.is_empty() && none.is_none());
+
+    let state = authorize(&s.gh, &to, "code-1");
+    let (status, page) =
+        back_to_page(&s.o.app, &format!("code=code-1&state={state}"), &binding).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("request 1"), "{page}");
+    let log = logged(&s.o);
+    assert!(
+        log.iter()
+            .any(|p| p.contains("doc_save_requested") && p.contains(digest.as_str()))
+    );
+    assert!(log.iter().any(|p| p.contains("doc_saved")));
+    assert_eq!(s.gh.pulls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_app_save_authorized_by_another_github_account_fails_on_the_log() {
+    let s = setup().await;
+    for (n, emails) in [
+        tri_at("someone@example.com", true),
+        tri_at("tri@example.com", false),
+        Value::Null,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        *s.gh.emails.lock().unwrap() = emails;
+        s.now.fetch_add(10, Ordering::SeqCst);
+        let (status, page) = app_save(&s, &format!("code-{n}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(page.contains("no_access"), "{page}");
+    }
+    let failed = logged(&s.o)
+        .into_iter()
+        .filter(|p| p.contains("doc_save_failed") && p.contains("no_access"))
+        .count();
+    assert_eq!(failed, 3);
+    assert!(s.gh.blobs.lock().unwrap().is_empty());
+    assert!(s.gh.pulls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_start_link_works_for_two_minutes() {
+    let s = setup().await;
+    let (_, body, _) = start(&s.o.app, "tok-tri", app_body(&s.f)).await;
+    s.now.fetch_add(120, Ordering::SeqCst);
+    let (status, _, binding) = open_link(&s.o.app, body["start_url"].as_str().unwrap()).await;
+    assert_eq!(status, StatusCode::GONE);
+    assert!(binding.is_none());
 }

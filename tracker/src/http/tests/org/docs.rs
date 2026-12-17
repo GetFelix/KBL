@@ -11,7 +11,7 @@ pub(super) const COMMIT: &str = "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3";
 pub(super) const DIGEST: &str = "b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI";
 
 /// The token file: `ops` is the org admin, and the rest get their roles from the org log.
-const TOKENS: &str = r#"{"agents":{"tok-w1":"w1"},"people":{"tok-ops":"ops","tok-lee":"lee","tok-kim":"kim","tok-pat":"pat","tok-ann":"ann","tok-rae":"rae","tok-tri":"tri","tok-viw":"viw"},"ingest":{"tok-i1":"i1"}}"#;
+const TOKENS: &str = r#"{"agents":{"tok-w1":"w1"},"people":{"tok-ops":"ops","tok-lee":"lee","tok-kim":"kim","tok-pat":"pat","tok-ann":"ann","tok-rae":"rae","tok-tri":"tri","tok-viw":"viw"},"ingest":{"tok-i1":"i1"},"emails":{"tri":"tri@example.com"}}"#;
 
 pub(super) async fn app_at_31() -> (OrgApp, String, String, String) {
     app_at_31_with(None).await

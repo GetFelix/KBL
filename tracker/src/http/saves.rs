@@ -1,8 +1,10 @@
 //! Saving a doc as a pull request (docs/design/spec-editor.md#saving-as-a-pull-request):
 //! `docs/save` keeps the text in memory and sends the browser to GitHub, and
 //! the callback, where GitHub sends it back, makes the commit and the pull
-//! request with the person's own token. Both answer 404 when saving is not
-//! configured.
+//! request with the person's own token. A save from a desktop or phone app
+//! gets a one-time start link instead, which the app opens in the system
+//! browser (docs/design/native-sign-in.md#saving). All answer 404 when saving
+//! is not configured.
 
 use axum::extract::{Query, State};
 use kbl_core::artifact::ArtifactId;
@@ -12,8 +14,9 @@ use kbl_core::work::{SaveCode, SaveMode};
 use super::auth::{add_cookie, cookie, found, no_store, read_cookie};
 use super::features::role_of;
 use super::*;
+use crate::saves::github::Failure;
 use crate::saves::github::Job;
-use crate::saves::{Ask, CALLBACK_PATH, MAX_TEXT, NotStarted, Pending, Saves};
+use crate::saves::{Ask, CALLBACK_PATH, MAX_TEXT, NotStarted, Pending, START_PATH, Saves};
 use crate::tracker::saves::SaveAsk;
 
 /// Binds a save to the browser that started it, so an authorize link sent to
@@ -46,6 +49,9 @@ pub(super) struct SaveBody {
     /// The dashboard path to come back to.
     #[serde(rename = "return")]
     return_to: Option<String>,
+    /// From a desktop or phone app: answer a start link, set no cookie.
+    #[serde(default)]
+    app: bool,
 }
 
 /// Starts a save: checks it against the fold and the limits, keeps the text
@@ -93,6 +99,7 @@ pub(super) async fn save<B: Broker>(
     }
     sweep(&saves, &call, &b.feature).await;
     let team = call.team.name().clone();
+    let digest = ArtifactId::of(b.text.as_bytes()).as_str().to_owned();
     let started = saves.start(Ask {
         team,
         feature: b.feature,
@@ -101,11 +108,19 @@ pub(super) async fn save<B: Broker>(
         org_admin,
         base: b.base,
         mode: b.mode,
-        digest: ArtifactId::of(b.text.as_bytes()).as_str().to_owned(),
+        digest: digest.clone(),
         text: b.text,
         return_to: crate::auth::safe_return(b.return_to.as_deref().unwrap_or("/")),
+        app: b.app,
     });
     match started {
+        Ok(ref s) if let Some(ticket) = &s.ticket => no_store(
+            Json(json!({
+                "start_url": format!("{}{START_PATH}?ticket={ticket}", saves.settings.public_url),
+                "digest": digest,
+            }))
+            .into_response(),
+        ),
         Ok(s) => {
             let mut res = Json(json!({ "authorize_url": s.authorize_url })).into_response();
             add_cookie(&mut res, &binding_cookie(&saves, &s.binding));
@@ -155,6 +170,33 @@ pub(super) async fn sweep<B: Broker>(saves: &Saves, call: &Call<B>, feature: &It
 }
 
 #[derive(Deserialize)]
+pub(super) struct StartQuery {
+    ticket: Option<String>,
+}
+
+/// An app's start link, opened in the system browser: once and within two
+/// minutes, sets the binding cookie on this browser and sends it to GitHub.
+pub(super) async fn start<B: Broker>(
+    State(app): State<Arc<App<B>>>,
+    Query(q): Query<StartQuery>,
+) -> Response {
+    let Some(saves) = app.teams.saves().cloned() else {
+        return save_off();
+    };
+    match q.ticket.as_deref().and_then(|t| saves.redeem(t)) {
+        Some((authorize_url, binding)) => {
+            let mut res = found(&authorize_url);
+            add_cookie(&mut res, &binding_cookie(&saves, &binding));
+            res
+        }
+        None => page(
+            StatusCode::GONE,
+            "This save link has expired or was used already. Save again from KBL.",
+        ),
+    }
+}
+
+#[derive(Deserialize)]
 pub(super) struct CallbackQuery {
     code: Option<String>,
     state: Option<String>,
@@ -162,7 +204,9 @@ pub(super) struct CallbackQuery {
 }
 
 /// Where GitHub sends the browser back. Every answer is a 302 to the
-/// dashboard, with `saved` set to the save's number or `save_error` to its code.
+/// dashboard, with `saved` set to the save's number or `save_error` to its
+/// code; an app's save ends on a page instead, and the app reads the outcome
+/// from the log.
 pub(super) async fn callback<B: Broker>(
     State(app): State<Arc<App<B>>>,
     Query(q): Query<CallbackQuery>,
@@ -178,12 +222,16 @@ pub(super) async fn callback<B: Broker>(
     let mut res = match taken {
         None => back(&saves, "/", Err(SaveCode::Expired)),
         Some((p, verifier)) => {
-            let to = p.return_to.clone();
+            let (to, from_app) = (p.return_to.clone(), p.app);
             let ended = match (q.code, q.error) {
                 (Some(code), None) => finish(&app, &saves, p, &code, &verifier).await,
                 _ => Err(SaveCode::Refused),
             };
-            back(&saves, &to, ended)
+            if from_app {
+                done_page(ended)
+            } else {
+                back(&saves, &to, ended)
+            }
         }
     };
     add_cookie(&mut res, &binding_cookie(&saves, ""));
@@ -206,6 +254,20 @@ async fn finish<B: Broker>(
         .exchange(code, verifier, &redirect_uri)
         .await
         .map_err(|f| f.code)?;
+    // A start link can be opened in anyone's browser, so for an app's save
+    // the GitHub account must be the person's own.
+    let account = if p.app {
+        match saves.github.primary_email(&token).await {
+            Ok(email) if app.teams.still_has(&p.person, &email) => Ok(()),
+            Ok(_) => Err(Failure {
+                code: SaveCode::NoAccess,
+                why: "the GitHub account that authorized the save is not the person's".into(),
+            }),
+            Err(f) => Err(f),
+        }
+    } else {
+        Ok(())
+    };
     let team = app.teams.find(&p.team).ok_or(SaveCode::Refused)?;
     let tracker = team.tracker().ok_or(SaveCode::Refused)?;
     // The grant may have gone in the minutes at GitHub.
@@ -221,7 +283,7 @@ async fn finish<B: Broker>(
     if !saves.run(&p.team, &p.feature, p.doc) {
         return Err(SaveCode::Conflict);
     }
-    let ended = run(&tracker, saves, &p, role, &token).await;
+    let ended = run(&tracker, saves, &p, role, &token, account).await;
     saves.done(&p.team, &p.feature, p.doc);
     ended
 }
@@ -232,6 +294,7 @@ async fn run<B: Broker>(
     p: &Pending,
     role: Role,
     token: &str,
+    account: Result<(), Failure>,
 ) -> Result<u32, SaveCode> {
     let ask = SaveAsk {
         person: &p.person,
@@ -263,7 +326,12 @@ async fn run<B: Broker>(
             p.person, p.feature, target.path
         ),
     };
-    let saved = saves.github.save(token, &job).await;
+    // Refused after the request is written, so the log, which an app's save
+    // follows, says how it ended.
+    let saved = match account {
+        Ok(()) => saves.github.save(token, &job).await,
+        Err(f) => Err(f),
+    };
     let outcome = match &saved {
         Ok((pr, head)) => Ok((pr.clone(), head.clone())),
         Err(f) => Err((f.code, f.why.clone())),
@@ -275,6 +343,43 @@ async fn run<B: Broker>(
         .await
         .map_err(|_| SaveCode::Expired)?;
     saved.map(|_| request).map_err(|f| f.code)
+}
+
+/// The page an app's save ends on, in the browser the start link opened.
+fn done_page(ended: Result<u32, SaveCode>) -> Response {
+    match ended {
+        Ok(request) => page(
+            StatusCode::OK,
+            &format!(
+                "Saved: request {request} is a pull request on GitHub now. You can close this tab and go back to KBL."
+            ),
+        ),
+        Err(code) => page(
+            StatusCode::OK,
+            &format!(
+                "The save did not go through ({}). You can close this tab and go back to KBL.",
+                code.as_str()
+            ),
+        ),
+    }
+}
+
+/// A plain page with one fixed sentence: no script, no input of anyone's.
+fn page(status: StatusCode, text: &str) -> Response {
+    let html = format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>KBL</title><p>{text}</p></html>"
+    );
+    let mut res = (
+        status,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        html,
+    )
+        .into_response();
+    res.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'"),
+    );
+    no_store(res)
 }
 
 /// A 302 to the dashboard's `path`, with what became of the save.
