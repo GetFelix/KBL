@@ -54,6 +54,30 @@ pub fn App() -> Element {
         s
     });
     use_context_provider(|| store);
+    // With no theme in the link, the system's setting picks one; then the root element carries
+    // it for the tokens.
+    use_hook(move || {
+        if crate::logic::theme::theme_param(&crate::net::opened_with()).is_none() {
+            let mut theme = store.theme;
+            spawn(async move {
+                let light = document::eval(
+                    "return window.matchMedia('(prefers-color-scheme: light)').matches",
+                )
+                .join::<bool>()
+                .await
+                .unwrap_or(false);
+                if light {
+                    theme.set(crate::logic::theme::Theme::Light);
+                }
+            });
+        }
+    });
+    let theme = store.theme.read().key();
+    use_effect(use_reactive!(|theme| {
+        document::eval(&format!(
+            "document.documentElement.dataset.theme = '{theme}'"
+        ));
+    }));
     let view = *store.view.read();
     rsx! {
         document::Title { "KBL" }

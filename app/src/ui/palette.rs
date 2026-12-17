@@ -178,6 +178,10 @@ pub fn run(mut store: Store, id: &str) {
     match id {
         "palette" => store.overlay.set(Overlay::Palette),
         "help" => store.overlay.set(Overlay::Help),
+        "theme" => {
+            let t = *store.theme.peek();
+            store.theme.set(t.other());
+        }
         "open" if in_list => {
             // Only a row the list shows; a selection the filters hid opens nothing.
             let id = store.selected.peek().clone();
