@@ -3,19 +3,10 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "The KBL dashboard: follows work.events through felix-gateway and folds it with the core crate as WebAssembly",
-  "scripts": {
-    "wasm": "node scripts/build-wasm.mjs",
-    "typecheck": "tsc --noEmit",
-    "test": "node --test \"test/*.test.ts\"",
-    "dev": "npm run wasm && vite",
-    "build": "npm run wasm && npm run typecheck && vite build",
-    "check": "node check/browser.mjs"
-  },
+  "description": "What the dashboard image and CI take from npm: esbuild, which dx runs on the app's script, and axe-core, which the app's browser check runs",
   "devDependencies": {
     "axe-core": "4.10.3",
-    "typescript": "5.9.3",
-    "vite": "7.2.2"
+    "esbuild": "0.25.12"
   },
   "engines": {
     "node": ">=22.18"

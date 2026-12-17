@@ -59,14 +59,18 @@ try {
     const asset = await get(url.href);
     const body = Buffer.from(await asset.arrayBuffer());
     check(asset.ok && body.length > 0, `the dashboard serves ${url.pathname}`);
+    // The app's script names its hashed wasm file and also wasm-bindgen's unhashed default,
+    // which it never asks for, so one of the names must load as wasm.
     if (/\.m?js$/.test(url.pathname)) {
-      for (const [, ref] of body.toString("utf8").matchAll(/["'`]([\w./-]+\.wasm)["'`]/g)) {
-        const wasm = new URL(ref, url);
-        if (seen.has(wasm.href)) continue;
-        seen.add(wasm.href);
-        const w = await get(wasm.href);
-        const bytes = Buffer.from(await w.arrayBuffer());
-        check(w.ok && bytes.subarray(0, 4).equals(Buffer.from([0, 0x61, 0x73, 0x6d])), `the dashboard serves ${wasm.pathname} as wasm`);
+      const named = [...body.toString("utf8").matchAll(/["'`]([\w./-]+\.wasm)["'`]/g)].map(([, ref]) => new URL(ref, url));
+      if (named.length) {
+        let served = null;
+        for (const wasm of named) {
+          const w = await get(wasm.href);
+          const bytes = Buffer.from(await w.arrayBuffer());
+          if (w.ok && bytes.subarray(0, 4).equals(Buffer.from([0, 0x61, 0x73, 0x6d]))) served = wasm;
+        }
+        check(served, `the dashboard serves the wasm ${url.pathname} loads (${named.map((u) => u.pathname).join(" or ")})`);
       }
     }
   }

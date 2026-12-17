@@ -296,7 +296,6 @@ jobs:
             docker run --rm --entrypoint kbl-ingest kbl-tracker:check --help > /dev/null
           else
             docker run --rm --entrypoint ls kbl-dashboard:check /usr/share/nginx/html/index.html
-            docker run --rm --entrypoint ls kbl-dashboard:check /usr/share/nginx/html/classic/index.html
             docker run --rm --entrypoint grep kbl-dashboard:check -q kbl-app /usr/share/nginx/html/index.html
             test "$(docker run --rm --entrypoint id kbl-dashboard:check -u)" != 0
           fi
