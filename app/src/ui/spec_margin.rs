@@ -22,18 +22,11 @@ const NO_HEADING: &str = "Add a heading first: a marker sits right under one.";
 /// Replaces UTF-16 offsets `start..end` of the text box with `text`, as typing would, so the
 /// box's own undo takes it out and its input event keeps the draft.
 fn apply_edit(start: usize, end: usize, text: &str) {
-    let t = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
-    document::eval(&format!(
-        "const b = document.getElementById('editor-text'); if (b) {{ b.focus(); b.setSelectionRange({start}, {end}); \
-         if (!document.execCommand('insertText', false, {t})) {{ b.setRangeText({t}, {start}, {end}, 'end'); \
-         b.dispatchEvent(new Event('input', {{ bubbles: true }})); }} }}"
-    ));
+    crate::dom::type_into(start, end, text);
 }
 
 fn focus_later(id: &str) {
-    document::eval(&format!(
-        "setTimeout(() => document.getElementById('{id}')?.focus({{ preventScroll: true }}), 0)"
-    ));
+    crate::dom::focus_still(id);
 }
 
 #[component]

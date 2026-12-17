@@ -120,7 +120,7 @@ pub fn QueueTriage() -> Element {
             "aria-modal": "true",
             "aria-labelledby": "triage-title",
             onmounted: move |_| {
-                document::eval("document.getElementById('triage')?.focus({ preventScroll: true })");
+                crate::dom::focus_still("triage");
             },
             h2 { id: "triage-title", class: "title", "Queue triage for existing issues" }
             {body}

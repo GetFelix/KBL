@@ -421,10 +421,7 @@ fn LinkItem(
                                     return;
                                 }
                                 rejecting.set(true);
-                                let js = format!("document.getElementById('link-reason-{q}')?.focus()");
-                                spawn(async move {
-                                    let _ = document::eval(&js).await;
-                                });
+                                crate::dom::focus(&format!("link-reason-{q}"));
                             },
                             "Reject"
                         }
@@ -448,10 +445,7 @@ fn RejectForm(feature: String, q: u32, what: String, open: Signal<bool>) -> Elem
     let mut open = open;
     let back = move || {
         open.set(false);
-        let js = format!("document.getElementById('act-link-reject-{q}')?.focus()");
-        spawn(async move {
-            let _ = document::eval(&js).await;
-        });
+        crate::dom::focus(&format!("act-link-reject-{q}"));
     };
     let mut back_esc = back;
     let mut back_btn = back;
@@ -764,7 +758,7 @@ pub(super) fn send(
 
 pub(super) fn focus(id: &'static str) {
     spawn(async move {
-        let _ = document::eval(&format!("document.getElementById('{id}')?.focus()")).await;
+        crate::dom::focus(id);
     });
 }
 

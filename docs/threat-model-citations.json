@@ -1,4 +1,12 @@
 {
+ "app/src/dom.rs#no_view_calls_eval": [
+  "!src.contains(\"document::eval\"),",
+  "!src.contains(\"document::Title\"),"
+ ],
+ "app/src/dom.rs#run": [
+  "\"{}\\nconst args = await dioxus.recv();\\nreturn await {name}(...args);\",",
+  "let _ = eval.send(Value::Array(args.to_vec()));"
+ ],
  "app/src/ui/api_form.rs#LinkIt": [
   "let off = !bad.is_empty() || !control.enabled;"
  ],
