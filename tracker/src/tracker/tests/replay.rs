@@ -225,6 +225,7 @@ async fn a_retry_for_an_earlier_attempt_does_not_end_the_agents_next_one() {
         commit: "abc123".into(),
         evidence: vec![],
         revert_check: None,
+        assumed: false,
     };
     let at = t.decide(&agent("w1"), &item("a1"), d).await.unwrap()["offset"]
         .as_u64()

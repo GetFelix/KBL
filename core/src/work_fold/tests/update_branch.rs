@@ -158,6 +158,7 @@ fn a_spent_budget_opens_no_update_and_the_status_stands() {
         max_depth: 3,
         cost_left_micros: 1_000_000,
         redos_per_item: 1,
+        asks: None,
     });
     l.tracker(conflicting());
     let s = fold(&l.0);
@@ -178,6 +179,7 @@ fn a_root_opens_at_most_16_updates() {
         max_depth: 3,
         cost_left_micros: 1_000_000,
         redos_per_item: 1,
+        asks: None,
     });
     for _ in 0..20 {
         l.tracker(conflicting());

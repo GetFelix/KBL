@@ -1161,6 +1161,7 @@ fn the_generic_budget_set_never_touches_a_feature() {
         max_depth,
         cost_left_micros: 1,
         redos_per_item: 1,
+        asks: None,
     };
     let before = fold(&l.0).budgets[&id("f1")].clone();
     l.person(set(0, 4));

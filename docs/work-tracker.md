@@ -541,7 +541,7 @@ record if the fold accepts it:
 | `POST /v1/work/close` `{item, why?}` | `closed`, with `merged`, `completed`, `dismissed` or `upstream` (default `dismissed`). Open descendants are cancelled |
 | `POST /v1/work/unlink` `{item, to}` | `unlinked` |
 | `POST /v1/work/relate` `{item, to}` / `POST /v1/work/unrelate` `{item, to}` | `related` / `unrelated`: a soft link between two items that holds neither back, shown on both. [Format 18](upgrades.md#formats); below it, refused with `format`. See [Related items](#related-items) |
-| `POST /v1/work/budget` `{root, items_left, max_depth, cost_left_micros, redos_per_item}` | `budget_set` (not for a feature root, which `features/budget` raises), the only way a budget goes up |
+| `POST /v1/work/budget` `{root, items_left, max_depth, cost_left_micros, redos_per_item, asks?}` | `budget_set` (not for a feature root, which `features/budget` raises), the only way a budget goes up |
 | `POST /v1/work/workers` `{worker, vendor?, profile?, model?, project?, environment?}` (agent token) | `worker_started`. Registers a worker named `<your name>-<suffix>` that acts for you, and returns its token once. With `project` (`{source, repo}`, [format 32](upgrades.md#formats)) the worker takes work only in that project: every `work_next` and `work_peek` it makes is held to it whatever filter it sends, a `repo` for another project is refused as `outside_project`, and `work_progress` refuses a `pr` in another repo (`pr_outside_project`). Capped by `KBL_MAX_WORKERS` per supervisor (default 8) and `KBL_MAX_TEAM_WORKERS` per team (default 32), refused with `worker_cap` past them. `environment` (`{kind: "container", image, network}`, [format 39](upgrades.md#formats)) records that the supervisor runs the worker in a container: an image pinned by digest and a network that is `none` or a plain name other than `host`; anything else is refused before a write. [Format 21](upgrades.md#formats); see [supervise](design/supervise.md#environments-format-39-built) |
 | `POST /v1/work/workers/stop` `{worker}` (agent or person token) | `worker_stopped`. The worker's token stops working and the item it holds goes back in the same call, at no cost to its tries (a stop whose release did not land is finished by the next sweep). The dashboard's Workers dialog sends it with the viewer's person token. When a supervisor is revoked, removed or given another token, the tracker stops its workers and releases their holds at no cost to the items' tries |
 | `POST /v1/work/workers/finish` `{}` (a worker's token) | `worker_finished`. The worker says it is done: it ends like a stop, and anything it holds goes back and spends a try. Refused for any other token. [Format 24](upgrades.md#formats); see [supervise](design/supervise.md#hook-workers-that-finish) |
@@ -551,6 +551,7 @@ record if the fold accepts it:
 | `POST /v1/work/prices` `{model, unit, price_micros, effective_from_ms?, expected_price?}` | `price_set`: the price of one unit of a model from now, or from a later time. See [Cost and spend](#cost-and-spend) |
 | `POST /v1/work/rules` `{source, repo, root?, text?, checks?, ci?}` (`text` is a string, `ci` maps a check to its CI check) | `rules_set`, the [standing rules](#standing-rules) for a repo or one root |
 | `POST /v1/work/scenarios` `{item, scenarios}` (person token) | `scenarios_set`: the [holdout scenarios](#holdout-scenarios) of a root or a feature, each `{name, text}`. An empty list removes them. On a feature only its deciders may set them. Format 37 |
+| `POST /v1/work/review-checks` `{source, repo, checks}` (person token) | `review_checks_set`: a repo's [review checks](#review-checks), each `{name, paths, tier?, text}`. A tier must be one of `KBL_REVIEW_TIERS`. An empty list removes them. Format 47 |
 | `POST /v1/work/lanes` `{source, repo, rules, default?}` (person token) | `lanes_set`: the [risk lanes](#risk-lanes) of a repo, each rule `{paths?, labels?, lane}`, and the lane of an unmatched path. An empty list removes them. Shadow only. Format 38 |
 | `POST /v1/work/retro` `{source, repo, threshold?, off?}` (person token) | `retro_set`: the signals a repo collects before a [retro](#retro) opens, 1 to 50, the default 5 when left out, or `off: true` to open none. Format 40 |
 | `POST /v1/work/retro/accept` `{item}` (person token) | `retro_accepted`: accepts the proposal of a finished retro. A rules or check proposal becomes the repo's rules at this record; a procedure edit is recorded. `409` with `not_ready` while an agent holds it, `stale_proposal` when the repo's rules text moved since the proposal. Format 40 |
@@ -1843,7 +1844,7 @@ flakes, and ingest re-runs a matching failure once before it counts.
 
 | Route | Does |
 |---|---|
-| `GET /v1/work/flakes` (person token) | The list: name, check, pattern, tracking issue, and `hits` |
+| `GET /v1/work/flakes` (person token) | The list: name, check, pattern, tracking issue, and `hits`. From format 48 also `suspects`: checks that flipped on unchanged code ([below](#flake-suspects)) |
 | `POST /v1/work/flakes` `{flake, check, pattern?, issue}` (person token) | `flake_set`. Adds an entry or replaces the one with that name, keeping its hits |
 | `POST /v1/work/flakes/clear` `{flake}` (person token) | `flake_cleared` |
 
@@ -1865,6 +1866,35 @@ fine-grained token) or the `actions: write` App permission. Without it the
 re-run is refused and the check goes the normal way. Only requests the
 worker already reads for an item are re-run, never one of another source's
 roots.
+
+### Flake suspects
+
+A flaky check is usually found by a person noticing it, long after it has cost
+reruns and fix attempts. From [format 48](upgrades.md#formats) the fold finds
+candidates in records it already has. A check that failed on a head commit
+(`check_failed`) and then passed on that same commit (`check_evidence`) changed
+its result with no change to the code: a flip. Each failure flips at most once,
+and a pass on a new head is a fix, not a flip.
+
+The fold keeps each repo's flips per check in `check_flips`: the count, the
+last 5 flipped heads, and the offset of the latest flip, for at most 200
+checks; past that the check that went longest without a flip is dropped. A
+check with 2 or more flips that is not on the flake list is a **suspect**.
+`GET /v1/work/flakes` lists suspects under `suspects` (source, repo, check,
+flips and heads), most recently flipped first, so a person can add the check to
+the list with its tracking issue or have it fixed.
+
+A suspect changes two things and nothing else:
+
+- A `fix_check` opened for a suspect carries `flips` on its failure, and its
+  purpose tells the agent to re-run the failed check once before changing code,
+  and to finish without a change if the re-run passes.
+- A `fix_check` whose failure later flipped uses no fix try, so a flaky check
+  does not use up a request's `auto_fix_tries` before a real failure arrives.
+
+Nothing is re-run, skipped or quarantined on the fold's own say: the flake list
+stays a person's. Taking a check off the list (`flake_cleared`) says it is
+fixed, so its flips start over in every repo.
 
 ### Failed checks become fix work
 
@@ -1942,6 +1972,31 @@ tied to a source reports only that source's branches (`wrong_source`).
 The dashboard's header shows each red default branch with its failing check,
 and counts the merges made while it was red. It shows nothing while every
 branch is green.
+
+### Failures inherited from the default branch
+
+From [format 45](upgrades.md#formats) a check that fails on a request while
+the repo's default branch is red on the same check is not the request's to
+fix. The fold looks at the repo's last `main_status` when `check_failed`
+arrives: if it is red and names that check, the failure is recorded with
+`inherited`, the `fix_main` that owns the break, and no `fix_check` opens,
+so no agent tries to repair someone else's break on the wrong branch and no
+fix try is used.
+
+- **The root waits on the default branch.** While that `fix_main` is open on
+  a red branch, the root is not in Needs you for the failure. A different
+  check red on main changes nothing: the request's failure is its own.
+- **Green brings the fix in.** When the default branch turns green, each
+  root whose open request is still red on a check it inherited from that
+  `fix_main` gets an `update_branch` (`main_green: true`, context entry
+  `main_green`), paid from its budget like a conflict's. Its agent merges the
+  default branch in so the check runs on the fix. If the check fails again on
+  the new head, main is green, so the failure is the request's and becomes
+  `fix_check` work as usual.
+- **When nothing can run.** If the root's budget cannot pay for the update,
+  or it has had its updates, the root goes to Needs you as a failed check.
+
+Below format 45 every failure opens fix work as before.
 
 ### A stalled pull request becomes update work
 
@@ -2149,6 +2204,32 @@ Only failures count toward the two tries. An agent that calls a failure a wait
 gains nothing: every wait stops in Needs you until a person acts, and questions
 stay capped at 20 per attempt.
 
+### The ask budget and assumptions
+
+From format 46 each tree has an ask budget: the questions its agents may put
+to a person, 5 unless a person sets another number. Every `question` under the
+root draws one, whichever item asks. When none is left, `work_ask` is refused
+as `asks_spent`, the claim stands, and the agent decides instead: a `decision`
+with `assumed: true`, naming the question it would have asked and what it
+assumed. The work goes on and the person sees the choice afterwards, at the
+handoff and in the review, rather than before.
+
+- `POST /v1/work/budget` takes `asks`, the questions left. Left out, the count
+  stands, so raising a budget's cost does not reset it. A root with no budget,
+  such as one made before budgets existed, asks freely.
+- The root lists the first 20 assumed decisions of its tree, with the question,
+  the choice cut to 200 bytes and the why cut to 500, and counts all of them.
+  Every one is still a decision on its path, whole in the log.
+- `work_context` answers with `assumptions` and `assumed_total` once the tree
+  has any, for whoever resumes the work and for the reviewer, whose procedure
+  checks each one.
+- The dashboard's handoff says how many assumptions the attempt made and lists
+  them, and the story marks each decision that was assumed.
+
+An agent may mark a decision assumed while it still has asks left. That is the
+point: a choice a reviewer can easily undo should not hold the work for a
+person. The budget only stops a tree that would otherwise wait on every one.
+
 Agents must ask through `work_ask`, never through their host's own chat or
 question prompt. Nobody watching the tracker sees a chat question, and a session
 `dev/agents.mjs` started runs without a terminal, so it would wait forever.
@@ -2299,6 +2380,10 @@ flowchart LR
   whether it failed with the fix reverted, and whether it passed with it
   restored. The attempt lists the decisions where both held, so the
   dashboard shows which fixes a test guards.
+- **Checks.** A repo with [review checks](#review-checks) gets one more
+  review per check the request's changed paths match, each for one concern.
+  The final review waits for them. They have a cap of their own and do not
+  count toward the 8.
 - **Verify.** A root with [holdout scenarios](#holdout-scenarios) also gets
   a verify review once CI settles green, which runs them. It has a cap of
   its own and does not count toward the 8.
@@ -2369,6 +2454,48 @@ publishing the spec is refused while a requirement names no proof or a
 scenario name is not one the feature holds
 ([spec editor](design/spec-editor.md#requirements-and-their-proof)). The
 scenario's text stays where it is; the spec carries only the name.
+
+### Review checks
+
+One reviewer reading a whole request for everything misses the things only
+one part of the code needs: a migration that locks a hot table, a frame the
+old clients cannot read, a permission check left off a new route. From
+format 47 a person can give a repo named review checks, each scoped to the
+paths it is about, and each matching request gets one reviewer per check.
+
+- **Set by a person.** `POST /v1/work/review-checks {source, repo, checks}`
+  writes `review_checks_set`. Each check is `{name, paths, tier?, text}`: a
+  name unique in the repo of at most 64 bytes, 1 to 20 globs read as in
+  [risk lanes](#risk-lanes), an optional reviewer tier, and what to look for
+  in at most 2000 bytes. A repo has at most 16. A check with no name, text or
+  glob, a repeated name, a glob that names no path or a tier that is not a
+  name is `bad_review_check`; the route also refuses a tier that is not one
+  of `KBL_REVIEW_TIERS`, since no agent could claim its reviews. The latest
+  record for a repo replaces the earlier, and an empty list removes them.
+- **Opened from the changes.** When ingest records the paths a request's
+  head changes (`pr_changes`), the fold opens a `review` child of pass
+  `check` for each check a changed path matches, with the check's tier or
+  else the request's final review's. A list upstream cut (`truncated`)
+  matches every check, since the cut paths may be the ones a check covers.
+  Each request gets a check once, so a later head adds only the checks its
+  new paths match. At most 4 open for a request and 12 for a root, in the
+  order the checks are listed. A check with no tier of its own opens when
+  the final review is proposed, if that comes later.
+- **The final waits.** The request's open final review waits on each check
+  review, as it waits on the first pass, so the verdict that can lead to a
+  merge comes after every check the request touched has been read.
+- **The brief.** The item keeps the check's name and text as they stood when
+  it opened, the first 20 matched paths, how many matched, and the version
+  of the checks. The claim reply and `work_context` carry them, and the
+  purpose tells the reviewer to read only for that concern.
+- **Findings.** As a first pass: `fix` becomes a child of the root the final
+  review waits for, `defer` a proposal, `dismiss` nothing. A check review
+  gives no verdict and completes without one. The same exclusion as any
+  review keeps the request's authors off it.
+
+| Record | Written by | Holds |
+| --- | --- | --- |
+| `review_checks_set` | A person | A repo's review checks. Format 47 |
 
 ### Check evidence on the head commit
 

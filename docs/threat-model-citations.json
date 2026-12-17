@@ -277,7 +277,20 @@
  ],
  "core/src/work_fold.rs#branch_conflict": [
   "if status.phase != PrPhase::Open || status.mergeable != Some(Mergeable::Conflicting) {",
+  "self.open_branch_update(offset, root, &status.pr, false);"
+ ],
+ "core/src/work_fold.rs#draw_ask": [
+  "return Err(Reject::AsksSpent);"
+ ],
+ "core/src/work_fold.rs#note_assumption": [
+  "if r.assumptions.len() < MAX_ASSUMPTIONS {",
+  "question: cut_chars(question, ASSUMPTION_TEXT),"
+ ],
+ "core/src/work_fold.rs#open_branch_update": [
   "if tries >= MAX_BRANCH_UPDATES || self.items.contains_key(&id) {"
+ ],
+ "core/src/work_fold.rs#main_went_green": [
+  "self.open_branch_update(offset, &root, &pr, true);"
  ],
  "core/src/work_fold.rs#can_take": [
   ".all(|n| capabilities.iter().any(|c| c.eq_ignore_ascii_case(n)))"
@@ -295,7 +308,7 @@
  "core/src/work_fold.rs#check_new_review": [
   "if rec.actor != Actor::Tracker {",
   "if reviews >= MAX_REVIEWS_PER_ROOT {",
-  "if spec.pass == ReviewPass::Verify {"
+  "if matches!(spec.pass, ReviewPass::Verify | ReviewPass::Check) {"
  ],
  "core/src/work_fold.rs#check_then": [
   "if par.depth.saturating_add(1) > max {",
@@ -410,7 +423,7 @@
   "let Some(hold) = it.hold.clone() else {",
   "WorkRecord::GaveUp { item, attempt, .. } => {",
   "self.agent_holder(item, *attempt, rec)?;",
-  "if p.questions >= MAX_QUESTIONS {",
+  "if self.path_mut(item, *attempt)?.questions >= MAX_QUESTIONS {",
   "let scope = self.may_answer(item, rec)?;",
   "if self.item(item)?.open_question != Some(*question) {",
   ".is_some_and(|a| a.options.contains(c));",
@@ -2062,5 +2075,17 @@
  ],
  "wasm/src/features.rs#MAX_GRAPH_EDGES": [
   "const MAX_GRAPH_EDGES: usize = 2000;"
+ ],
+ "tracker/src/http.rs#review_checks": [
+  "if let Err(d) = call.person() {",
+  ".find(|t| !call.tracker().is_review_tier(t))"
+ ],
+ "core/src/work_fold/review_checks.rs#State::review_checks_set": [
+  "if rec.actor != Actor::Person {",
+  "return Err(Reject::BadReviewCheck);"
+ ],
+ "core/src/work_fold/review_checks.rs#State::open_check_reviews": [
+  "if for_request >= MAX_CHECK_REVIEWS_PER_REQUEST",
+  "if matched.is_empty() && !changes.truncated {"
  ]
 }

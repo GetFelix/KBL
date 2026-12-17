@@ -1743,6 +1743,7 @@ async fn an_item_over_budget_leaves_ready_and_is_not_published_again() {
             max_depth: 3,
             cost_left_micros: 0,
             redos_per_item: 3,
+            asks: None,
         },
     )
     .await
@@ -2185,6 +2186,7 @@ async fn ingest_cannot_write_what_a_person_or_an_agent_writes() {
             max_depth: 9,
             cost_left_micros: 1,
             redos_per_item: 9,
+            asks: None,
         },
         WorkRecord::Rejected { item: item("r1") },
         WorkRecord::Closed {
@@ -2796,6 +2798,7 @@ mod features;
 mod fit_hold;
 mod fix_check;
 mod fix_main;
+mod flake_suspects;
 mod fresh_log;
 mod holdouts;
 mod metrics;
@@ -2812,6 +2815,7 @@ mod request_keys;
 mod retro;
 mod retry;
 mod review;
+mod review_checks;
 mod review_limit;
 mod selection;
 mod sweep;

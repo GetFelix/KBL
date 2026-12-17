@@ -21,6 +21,8 @@ const OUTPUT_TAIL: usize = 800;
 const MAX_FAILED: usize = 10;
 /// Files counted per attempt; edits past this still add to the line totals.
 const MAX_FILES: usize = 500;
+/// Assumed decisions listed per attempt; the rest are only counted.
+const MAX_ASSUMED: usize = 20;
 
 /// What one attempt handed off, from the records the fold accepted.
 #[derive(Default)]
@@ -35,6 +37,10 @@ struct Hand {
     failed_total: u32,
     done: Option<u64>,
     accurate: Option<bool>,
+    /// Decisions the agent marked assumed: offset, what it would have asked,
+    /// what it chose and why (format 46).
+    assumed: Vec<(u64, String, String, String)>,
+    assumed_total: u32,
 }
 
 /// Lines a unified diff hunk adds and removes, without its file headers.
@@ -272,6 +278,7 @@ impl Activity {
             | WorkRecord::Step { item, attempt, .. }
             | WorkRecord::Edit { item, attempt, .. }
             | WorkRecord::Done { item, attempt, .. }
+            | WorkRecord::Decision { item, attempt, .. }
             | WorkRecord::SummaryRated { item, attempt, .. } => (item, *attempt),
             _ => return,
         };
@@ -310,6 +317,19 @@ impl Activity {
                     Content::Artifact(_) => h.partial = true,
                 }
             }
+            WorkRecord::Decision {
+                question,
+                chosen,
+                why,
+                assumed: true,
+                ..
+            } => {
+                h.assumed_total += 1;
+                if h.assumed.len() < MAX_ASSUMED {
+                    h.assumed
+                        .push((offset, question.clone(), chosen.clone(), why.clone()));
+                }
+            }
             WorkRecord::Done { .. } => h.done = Some(offset),
             WorkRecord::SummaryRated { accurate, .. } => h.accurate = Some(*accurate),
             _ => {}
@@ -338,6 +358,10 @@ impl Activity {
                         .collect::<Vec<_>>(),
                     "failed_total": h.failed_total,
                     "accurate": h.accurate,
+                    "assumptions": h.assumed.iter()
+                        .map(|(o, q, c, w)| json!({ "offset": o, "question": q, "chosen": c, "why": w }))
+                        .collect::<Vec<_>>(),
+                    "assumed_total": h.assumed_total,
                 }),
             );
         }

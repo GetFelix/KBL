@@ -2801,3 +2801,158 @@ fn the_forty_fourth_format_holds_a_splits_plan_for_a_person() {
     let before = fold(&log[..16]);
     assert_eq!(before.needs_you(&split), Some(NeedsYou::PlanWaiting));
 }
+
+const FORMAT_45_LOG: &str = include_str!("work_format_45.jsonl");
+
+#[test]
+fn the_forty_fifth_format_leaves_a_failure_main_shares_to_the_fix_main() {
+    use kbl_core::names::ItemId;
+    use kbl_core::work::WorkKind;
+    assert_eq!(kbl_core::work::FORMAT_V45, 45);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V45) };
+    let log = entries(FORMAT_45_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let r1 = ItemId::new("r1").unwrap();
+    let kids = |s: &State, kind: WorkKind| {
+        s.items[&r1]
+            .children
+            .iter()
+            .filter(|c| s.items[*c].work == kind)
+            .count()
+    };
+    // Main was red on `test` when the request failed it: no fix, and the
+    // root waits on the fix_main, not on a person.
+    let before = fold(&log[..10]);
+    assert!(before.rejections.is_empty(), "{:?}", before.rejections);
+    let main_fix = before
+        .items
+        .values()
+        .find(|i| i.work == WorkKind::FixMain)
+        .map(|i| i.id.clone())
+        .unwrap();
+    assert_eq!(
+        before.items[&r1].check_failures[0].inherited,
+        Some(main_fix)
+    );
+    assert_eq!(kids(&before, WorkKind::FixCheck), 0);
+    assert!(before.waits_on_main(&r1));
+    assert_eq!(before.needs_you(&r1), None);
+    // Main went green: an update brings the fix in, and the failure on the
+    // new head is the request's own.
+    let s = fold(&log);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    assert_eq!(kids(&s, WorkKind::UpdateBranch), 1);
+    assert_eq!(kids(&s, WorkKind::FixCheck), 1);
+    assert_eq!(s.items[&r1].check_failures[1].inherited, None);
+}
+
+const FORMAT_46_LOG: &str = include_str!("work_format_46.jsonl");
+
+#[test]
+fn the_forty_sixth_format_bounds_asks_and_lists_assumptions_on_the_root() {
+    use kbl_core::names::ItemId;
+    assert_eq!(kbl_core::work::FORMAT_V46, 46);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V46) };
+    let log = entries(FORMAT_46_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let r1 = ItemId::new("r1").unwrap();
+    let s = fold(&log);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    // The one ask the person allowed is spent.
+    assert_eq!(s.budgets[&r1].asks_left, Some(0));
+    let r = &s.items[&r1];
+    assert_eq!(r.assumed_total, 1);
+    assert_eq!(r.assumptions[0].offset, 8);
+    assert_eq!(r.assumptions[0].chosen, "warn");
+    // Stamped below 46, the ask budget and the assumed mark are refused.
+    for (i, (_, rec)) in log.iter().enumerate() {
+        if rec.v == 46 && i > 0 {
+            let mut below = rec.clone();
+            below.v = 45;
+            assert!(below.v < below.min_format(), "{}", rec.record.kind());
+        }
+    }
+}
+
+const FORMAT_47_LOG: &str = include_str!("work_format_47.jsonl");
+
+#[test]
+fn the_forty_seventh_format_opens_a_review_per_check_a_change_covers() {
+    use kbl_core::names::ItemId;
+    use kbl_core::work::ReviewPass;
+    assert_eq!(kbl_core::work::FORMAT_V47, 47);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V47) };
+    let log = entries(FORMAT_47_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let r1 = ItemId::new("r1").unwrap();
+    let v1 = ItemId::new("v1").unwrap();
+    let s = fold(&log);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let checks: Vec<_> = s.items[&r1]
+        .children
+        .iter()
+        .filter(|c| s.items[*c].check.is_some())
+        .collect();
+    // The migration matched; nothing touched the wire protocol.
+    assert_eq!(checks.len(), 1);
+    let c = &s.items[checks[0]];
+    let brief = c.check.as_ref().unwrap();
+    assert_eq!(brief.name, "migrations");
+    assert_eq!(brief.paths, vec!["db/migrations/0042_tenant_index.sql"]);
+    assert_eq!(brief.version, 1);
+    let spec = c.review.as_ref().unwrap();
+    assert_eq!(
+        (spec.pass, spec.tier.as_str()),
+        (ReviewPass::Check, "careful")
+    );
+    assert!(s.edges.contains(&(v1, checks[0].clone())));
+    // Stamped below 47, the checks are refused.
+    let mut below = log[1].1.clone();
+    below.v = 46;
+    assert!(below.v < below.min_format());
+}
+
+const FORMAT_48_LOG: &str = include_str!("work_format_48.jsonl");
+
+#[test]
+fn the_forty_eighth_format_finds_a_flaky_check_from_its_history() {
+    use kbl_core::names::ItemId;
+    use kbl_core::work::{Target, WorkKind};
+    assert_eq!(kbl_core::work::FORMAT_V48, 48);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V48) };
+    let log = entries(FORMAT_48_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let r1 = ItemId::new("r1").unwrap();
+    let s = fold(&log);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let felix = Target {
+        source: "github".into(),
+        repo: "GetFelix/felix".into(),
+    };
+    // `test` failed and then passed on two unchanged heads: a suspect.
+    let suspects = s.flake_suspects();
+    assert_eq!(suspects.len(), 1);
+    assert_eq!((suspects[0].check.as_str(), suspects[0].flips), ("test", 2));
+    assert_eq!(suspects[0].heads, vec!["aaa111", "bbb222"]);
+    assert_eq!(s.suspect_flips(&felix, "test"), 2);
+    let failures = &s.items[&r1].check_failures;
+    assert!(failures[0].flipped && failures[1].flipped && !failures[2].flipped);
+    // The fix opened for the third failure carries the warning; the first two
+    // closed when the check went green.
+    let open: Vec<_> = s.items[&r1]
+        .children
+        .iter()
+        .map(|c| &s.items[c])
+        .filter(|c| c.work == WorkKind::FixCheck && c.closed.is_none())
+        .collect();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].fix_check.as_ref().unwrap().flips, 2);
+}

@@ -190,6 +190,24 @@ fn source_ids(state: &kbl_core::work_fold::State, record: &WorkRecord) -> Vec<St
 }
 
 /// The flake list as ingest and people read it.
+/// The checks that flipped on unchanged code often enough to be flake
+/// suspects and are not on the flake list, most recently flipped first.
+pub(crate) fn flake_suspects(state: &kbl_core::work_fold::State) -> Vec<Value> {
+    state
+        .flake_suspects()
+        .into_iter()
+        .map(|f| {
+            json!({
+                "source": f.target.source,
+                "repo": f.target.repo,
+                "check": f.check,
+                "flips": f.flips,
+                "heads": f.heads,
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn flake_list(state: &kbl_core::work_fold::State) -> Vec<Value> {
     state
         .flakes

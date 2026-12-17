@@ -154,6 +154,7 @@ fn every_record() -> Vec<WorkRecord> {
                 offset: 12,
             }],
             revert_check: None,
+            assumed: false,
         },
         WorkRecord::Step {
             item: item("r1"),
@@ -216,6 +217,7 @@ fn every_record() -> Vec<WorkRecord> {
             max_depth: 3,
             cost_left_micros: 30_000_000,
             redos_per_item: 3,
+            asks: None,
         },
         WorkRecord::RulesSet {
             target: Target {
@@ -392,6 +394,7 @@ fn every_record() -> Vec<WorkRecord> {
                 failed_without_fix: true,
                 passed_with_fix: true,
             }),
+            assumed: false,
         },
         WorkRecord::Progress {
             item: item("rv"),

@@ -555,6 +555,8 @@ struct DecideArgs {
     evidence: Option<Vec<EvidenceArg>>,
     /// For a fix: the test, and whether it failed with the fix reverted and passed with it restored.
     revert_check: Option<RevertCheckArg>,
+    /// You chose without asking a person, because the question was yours to settle or the tree's asks are spent. Say in `question` what you would have asked and in `why` what you assumed; the person sees it at handoff and the reviewer checks it.
+    assumed: Option<bool>,
     /// Your own key for this write, 1 to 64 characters of A-Z, a-z, 0-9, - and _. If a call may have landed and you did not see the answer, send it again with the same key and the same arguments: the tracker answers with the first write (`replayed: true`) instead of writing twice. The same key with other arguments is refused. Left out, a retry writes again.
     request_key: Option<String>,
 }
@@ -1263,7 +1265,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Record a decision before you act on it: the phase, what you know so far, what you chose and why, and the commit you stand on. Commit your work first: a person can fork a redo from this decision, and it starts from that commit. Answers with the decision's offset, which an edit cites."
+        description = "Record a decision before you act on it: the phase, what you know so far, what you chose and why, and the commit you stand on. Commit your work first: a person can fork a redo from this decision, and it starts from that commit. Set `assumed` when you chose something a person might have chosen differently, instead of asking: the handoff and the review list it. Answers with the decision's offset, which an edit cites."
     )]
     async fn decide(&self, Parameters(a): Parameters<DecideArgs>) -> Result<String, String> {
         check_decision(&a.phase, &a.so_far, &a.why, &a.commit)?;
@@ -1285,6 +1287,7 @@ impl Server {
                         "commit": a.commit,
                         "evidence": evidence,
                         "revert_check": a.revert_check,
+                        "assumed": a.assumed.unwrap_or(false),
                     }),
                     a.request_key.clone(),
                 ),
@@ -1332,7 +1335,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Ask a person a question you cannot settle yourself. This is the only way to ask: never ask in your host's chat or its question prompt, which nobody watching the tracker sees. Offer options when the answer is a choice; they can always type something else. Asking ends your claim without using a try, so call work_next for other work. The item waits in Needs you until they answer, then goes back to Ready with the question and the answer in its context. If your claim lapsed while you worked, you can still ask once. Answers with the question's offset."
+        description = "Ask a person a question you cannot settle yourself. This is the only way to ask: never ask in your host's chat or its question prompt, which nobody watching the tracker sees. Offer options when the answer is a choice; they can always type something else. Asking ends your claim without using a try, so call work_next for other work. The item waits in Needs you until they answer, then goes back to Ready with the question and the answer in its context. If your claim lapsed while you worked, you can still ask once. Each tree has a small ask budget, 5 unless a person sets it: past it the ask is refused as `asks_spent`, and you decide with `work_decide` and `assumed: true` and go on. Ask only what you cannot reasonably assume. Answers with the question's offset."
     )]
     async fn work_ask(&self, Parameters(a): Parameters<WorkAskArgs>) -> Result<String, String> {
         let item = self.item_or_held(a.item).await?;

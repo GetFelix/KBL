@@ -35,6 +35,7 @@ async fn holding(fake: &Fake, to: u32) -> Tracker<Fake> {
             max_depth: 3,
             cost_left_micros: 1_000_000,
             redos_per_item: 3,
+            asks: None,
         },
     )
     .await
@@ -131,6 +132,7 @@ async fn a_budget_spent_by_other_work_refuses_the_next_extension() {
             max_depth: 3,
             cost_left_micros: 0,
             redos_per_item: 3,
+            asks: None,
         },
     )
     .await

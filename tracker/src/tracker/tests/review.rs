@@ -557,6 +557,7 @@ fn decide(revert_check: Option<RevertCheck>) -> Decide {
         commit: "abc123".into(),
         evidence: vec![],
         revert_check,
+        assumed: false,
     }
 }
 
