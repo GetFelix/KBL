@@ -2758,6 +2758,64 @@ async fn a_redo_names_an_attempt_the_item_has() {
 }
 
 #[tokio::test]
+async fn only_a_person_sets_review_checks_and_only_for_a_tier_served_here() {
+    let app = app().await;
+    raise_to(&app, 47).await;
+    let check = |tier: Option<&str>| {
+        json!({
+            "source": "github",
+            "repo": "GetFelix/felix",
+            "checks": [{
+                "name": "migrations",
+                "paths": ["db/migrations/"],
+                "tier": tier,
+                "text": "Each migration rolls back.",
+            }],
+        })
+    };
+    let (status, reply) = call(&app, "/v1/work/review-checks", Some("tok-gab"), check(None)).await;
+    assert_eq!(
+        (status, reply["kind"].as_str()),
+        (StatusCode::OK, Some("review_checks_set")),
+        "{reply}"
+    );
+    let (status, _) = call(&app, "/v1/work/review-checks", Some("tok-w1"), check(None)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(
+        &app,
+        "/v1/work/review-checks",
+        Some("tok-w1"),
+        check(Some("db")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, reply) = call(
+        &app,
+        "/v1/work/review-checks",
+        Some("tok-gab"),
+        check(Some("db")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    let (status, reply) = call(
+        &app,
+        "/v1/work/review-checks",
+        Some("tok-gab"),
+        check(Some("deep")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let mut empty = check(None);
+    empty["checks"][0]["text"] = json!(" ");
+    let (status, reply) = call(&app, "/v1/work/review-checks", Some("tok-gab"), empty).await;
+    assert_eq!(
+        (status, reply["why"].as_str()),
+        (StatusCode::CONFLICT, Some("bad_review_check")),
+        "{reply}"
+    );
+}
+
+#[tokio::test]
 async fn only_a_person_tunes_and_decides_retros_and_only_an_agent_proposes() {
     let app = app().await;
     raise_to(&app, 40).await;

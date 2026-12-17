@@ -15,11 +15,11 @@ use crate::names::{AgentName, ItemId, Key};
 use crate::work::{
     Actor, Assignee, CloseWhy, DoneWhen, Evidence, FORMAT, FORMAT_V1, FORMAT_V4, FORMAT_V5,
     FORMAT_V6, FORMAT_V8, FORMAT_V13, FORMAT_V14, FORMAT_V21, FORMAT_V25, FORMAT_V27, FORMAT_V30,
-    FORMAT_V38, FORMAT_V41, FORMAT_V45, FindingVerdict, MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS,
-    MAX_BLOCK_REASON, MAX_BLOCK_RESOURCE, MAX_CHECK_BYTES, MAX_FINDING_FILE, MAX_FINDING_TITLE,
-    MAX_FINDINGS, MAX_MAIN_REPOS, MAX_MAIN_SUSPECTS, MAX_POOL_REASON, MAX_PR_REF, MAX_RELATED,
-    MAX_REVERT_TEST, MAX_REVIEWER, MAX_REVIEWS_PER_ROOT, MAX_RULE_CHECKS, MAX_RULE_SCOPES,
-    MAX_RULES_TEXT, MAX_SCENARIO, MAX_TITLE, MAX_USAGE_ENTRIES, MAX_VERDICT_WHY,
+    FORMAT_V38, FORMAT_V41, FORMAT_V45, FORMAT_V46, FindingVerdict, MAX_ASK_OPTION_LEN,
+    MAX_ASK_OPTIONS, MAX_BLOCK_REASON, MAX_BLOCK_RESOURCE, MAX_CHECK_BYTES, MAX_FINDING_FILE,
+    MAX_FINDING_TITLE, MAX_FINDINGS, MAX_MAIN_REPOS, MAX_MAIN_SUSPECTS, MAX_POOL_REASON,
+    MAX_PR_REF, MAX_RELATED, MAX_REVERT_TEST, MAX_REVIEWER, MAX_REVIEWS_PER_ROOT, MAX_RULE_CHECKS,
+    MAX_RULE_SCOPES, MAX_RULES_TEXT, MAX_SCENARIO, MAX_TITLE, MAX_USAGE_ENTRIES, MAX_VERDICT_WHY,
     MAX_WORKERS_PER_SUPERVISOR, MainState, MergeVerdict, Mergeable, NewPrerequisite, OVER_BUDGET,
     PrChecks, PrPhase, PrReview, PrSnapshot, PriceUnit, RefusalReason, ReleaseWhy, ReviewPass,
     ReviewSpec, SUPERVISOR_GONE, TIERS, Target, Then, Unclear, Usage, WORK_EVENTS, WorkKind,
@@ -32,6 +32,7 @@ use crate::work::{
     WorkerEnvironment, plain_class_value,
 };
 
+mod check_flips;
 mod code;
 mod decide;
 mod docs;
@@ -43,10 +44,12 @@ mod human_wait;
 mod lanes;
 mod projects;
 mod retro;
+mod review_checks;
 mod snapshots;
 mod trust;
 mod usage;
 mod waiting_since;
+mod work_map;
 
 pub use snapshots::{
     Anchor, FOLD_REV, Lineage, SNAPSHOT_EVERY, Saved, Snapshot, Snapshots, fold_to,
@@ -55,6 +58,7 @@ pub use snapshots::{
 #[cfg(test)]
 mod tests;
 
+pub use check_flips::CheckFlips;
 pub use code::{CodeIndex, CodeRead, CodeWork, IndexError, IndexFile, ItemCode};
 pub use decide::{
     DecideCmd, DecideNote, LoginChallengeNote, LoginMap, Verdict, challenge_digest, decide_digest,
@@ -81,14 +85,25 @@ pub use projects::{MAX_ANCESTORS, Project, ProjectCount};
 pub use retro::{
     RetroDecision, RetroNote, RetroProposal, RetroScope, RetroSignal, SignalKind, retro_count,
 };
+pub use review_checks::{CheckBrief, MAX_CHECK_PATHS, ReviewChecks};
 pub use trust::{MIN_SAMPLE, TrustStats};
 pub use usage::Reported;
 pub use waiting_since::WaitingSince;
+pub use work_map::{Lane, LaneKind, LinkKind, MAX_MAP_NODES, MapLink, MapNode, WorkMap};
 
 const DEFAULT_MAX_ITEMS: u32 = 12;
 const DEFAULT_MAX_DEPTH: u8 = 3;
 const DEFAULT_COST_MICROS: u64 = 10_000_000;
 const DEFAULT_REDOS: u8 = 3;
+/// Questions a tree may put to a person before its agents must decide and
+/// mark the choice assumed (format 46). A person's `budget_set` moves it.
+const DEFAULT_ASKS: u32 = 5;
+/// Assumed decisions a root lists for the handoff and review. More are still
+/// decisions on their paths and are counted.
+const MAX_ASSUMPTIONS: usize = 20;
+/// Bytes of an assumption's question and choice kept in the state, and of its why.
+const ASSUMPTION_TEXT: usize = 200;
+const ASSUMPTION_WHY: usize = 500;
 /// Claims one attempt may take, counting the first: a retry after a release,
 /// a lapse or a give-up is the second.
 const ATTEMPTS_ALLOWED: u32 = 2;
@@ -133,6 +148,10 @@ pub struct Budget {
     pub cost_left_micros: u64,
     /// Redos one item may take. A limit, not a pool, so it never counts down.
     pub redos_per_item: u8,
+    /// Questions the tree may still put to a person. None until the first
+    /// question from format 46, which draws from `DEFAULT_ASKS`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks_left: Option<u32>,
 }
 
 impl Budget {
@@ -143,8 +162,22 @@ impl Budget {
             max_depth: DEFAULT_MAX_DEPTH,
             cost_left_micros: DEFAULT_COST_MICROS,
             redos_per_item: DEFAULT_REDOS,
+            asks_left: None,
         }
     }
+}
+
+/// A choice an agent made without asking, kept on the root for the handoff
+/// and the review (format 46). Texts are cut to the state's bounds; the
+/// decision at `offset` holds them whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assumption {
+    pub offset: u64,
+    pub item: ItemId,
+    pub attempt: u32,
+    pub question: String,
+    pub chosen: String,
+    pub why: String,
 }
 
 /// What claims cost, summed over the reports that end or pause them (`done`,
@@ -964,6 +997,12 @@ pub struct Item {
     /// On a root: every `check_failed` ingest reported, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub check_failures: Vec<CheckFailure>,
+    /// On a root: the first assumed decisions made under it, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assumptions: Vec<Assumption>,
+    /// On a root: every assumed decision made under it, listed or not.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub assumed_total: u32,
     /// On a `fix_check` item: the failure it was opened for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix_check: Option<CheckFailure>,
@@ -1032,6 +1071,10 @@ pub struct Item {
     /// On a verify item: the head and scenarios version it runs. Format 37.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<VerifySpec>,
+    /// On a `check` review: the check it reads for and the paths that
+    /// matched. Format 47.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckBrief>,
     /// On a root: its latest verify item's results per holdout scenario.
     /// Format 37.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1096,6 +1139,9 @@ pub enum Reject {
     NotARoot,
     /// The attempt wrote as many records of this kind as it may.
     LimitReached,
+    /// A question under a root whose ask budget is spent. The agent decides,
+    /// marks the decision assumed and goes on. Format 46.
+    AsksSpent,
     /// A tier is 0 to 3.
     BadTier,
     /// An agent linked items of different trees.
@@ -1180,6 +1226,9 @@ pub enum Reject {
     /// Lane rules the fold cannot read: a rule with no path and no label, a
     /// glob that names no path, or a default with no rules.
     BadLane,
+    /// A review check with no name, text or glob, a name used twice, a glob
+    /// that names no path, or a tier that is not one. Format 47.
+    BadReviewCheck,
     /// A retro record the fold cannot take: a threshold of 0 or over the
     /// most, a proposal on an item that is not a retro, citing a signal the
     /// retro does not list or naming a procedure that is not one, or a
@@ -1340,6 +1389,13 @@ pub struct CheckFailure {
     /// `fix_main` that owns the break. No `fix_check` was opened. Format 45.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherited: Option<ItemId>,
+    /// The check later passed on this same head commit: a flip. Format 48.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flipped: bool,
+    /// The check was a flake suspect when it failed here, with this many
+    /// flips in its repo. Format 48.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub flips: u32,
 }
 
 /// A root's pull request that upstream showed conflicting with its base
@@ -1457,6 +1513,10 @@ pub struct State {
     /// The team's known flaky checks, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub flakes: BTreeMap<Key, Flake>,
+    /// Each repo's checks that failed and then passed on the same head
+    /// commit, most recently flipped last. Format 48.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub check_flips: Vec<CheckFlips>,
     /// Each followed repo's default branch, in the order first reported. Format 28.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mains: Vec<MainBranch>,
@@ -1470,6 +1530,9 @@ pub struct State {
     /// Each repo's risk lane rules, the latest record per repo. Format 38.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lanes: Vec<LaneRules>,
+    /// Each repo's review checks, the latest record per repo. Format 47.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_checks: Vec<ReviewChecks>,
     /// Each repo's retro settings and the signals it collected toward its
     /// next retro. Format 40.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2691,6 +2754,8 @@ impl State {
             red_since: None,
             flake_retried: None,
             check_failures: Vec::new(),
+            assumptions: Vec::new(),
+            assumed_total: 0,
             fix_check: None,
             fix_main: None,
             update_branch: None,
@@ -2713,6 +2778,7 @@ impl State {
             review_verdict: None,
             evidence: None,
             verify: None,
+            check: None,
             holdout_results: None,
             changes: None,
             lane_at_merge: None,
@@ -3079,6 +3145,10 @@ impl State {
                     && spec.pass == ReviewPass::Final
                 {
                     self.verify_new_head(offset, root);
+                    // Checks that matched before the final review existed
+                    // had no tier to take; they open now, and it waits on them.
+                    self.open_check_reviews(offset, root);
+                    self.final_waits_on_checks(root, &spec.pr);
                 }
             }
             WorkRecord::Triaged {
@@ -3720,11 +3790,11 @@ impl State {
                     self.agent_holder(item, *attempt, rec)?;
                 }
                 Self::check_options(options, default.as_deref())?;
-                let p = self.path_mut(item, *attempt)?;
-                if p.questions >= MAX_QUESTIONS {
+                if self.path_mut(item, *attempt)?.questions >= MAX_QUESTIONS {
                     return Err(Reject::LimitReached);
                 }
-                p.questions += 1;
+                self.draw_ask(item)?;
+                self.path_mut(item, *attempt)?.questions += 1;
                 if self.format() >= FORMAT_V14 {
                     // The item waits in Needs you, so the agent is free for other work.
                     self.park_wait(item, *attempt, rec, !late)?;
@@ -3797,9 +3867,13 @@ impl State {
                 item,
                 attempt,
                 so_far,
+                question,
+                chosen,
+                why,
                 commit,
                 evidence,
                 revert_check,
+                assumed,
                 ..
             } => {
                 self.agent_holder(item, *attempt, rec)?;
@@ -3822,6 +3896,9 @@ impl State {
                 p.decisions.push(offset);
                 if revert_check.as_ref().is_some_and(|c| c.proves()) {
                     p.proven.push(offset);
+                }
+                if *assumed {
+                    self.note_assumption(offset, item, *attempt, question, chosen, why)?;
                 }
             }
             WorkRecord::Finding {
@@ -4468,6 +4545,7 @@ impl State {
                 max_depth,
                 cost_left_micros,
                 redos_per_item,
+                asks,
             } => {
                 if rec.actor != Actor::Person {
                     return Err(Reject::ActorNotAllowed);
@@ -4483,6 +4561,7 @@ impl State {
                     max_depth: *max_depth,
                     cost_left_micros: *cost_left_micros,
                     redos_per_item: *redos_per_item,
+                    asks_left: asks.or(b.asks_left),
                 };
                 self.item_mut(root)?.over_budget = false;
             }
@@ -4826,6 +4905,9 @@ impl State {
                 threshold,
                 off,
             } => self.retro_set(offset, rec, target, *threshold, *off)?,
+            WorkRecord::ReviewChecksSet { target, checks } => {
+                self.review_checks_set(offset, rec, target, checks)?
+            }
             WorkRecord::RetroProposed {
                 item,
                 attempt,
@@ -4846,7 +4928,10 @@ impl State {
                 paths,
                 truncated,
                 labels,
-            } => self.pr_changes(offset, rec, item, [pr, head], paths, *truncated, labels)?,
+            } => {
+                self.pr_changes(offset, rec, item, [pr, head], paths, *truncated, labels)?;
+                self.open_check_reviews(offset, item);
+            }
             WorkRecord::MainStatus {
                 source,
                 repo,
@@ -5091,9 +5176,10 @@ impl State {
                 if rec.actor != Actor::Person {
                     return Err(Reject::ActorNotAllowed);
                 }
-                if self.flakes.remove(flake).is_none() {
+                let Some(gone) = self.flakes.remove(flake) else {
                     return Err(Reject::BadFlake);
-                }
+                };
+                self.forget_flips(&gone.check);
             }
             WorkRecord::FlakeRetried {
                 item,
@@ -5231,11 +5317,13 @@ impl State {
     }
 
     /// How many `fix_check` items `root` had for `check` on `pr`, open or not.
+    /// From format 48 a failure that later passed on the same head is a flip,
+    /// not a failed fix, so its `fix_check` uses no try.
     pub fn fix_check_tries(&self, root: &ItemId, pr: &str, check: &str) -> usize {
         self.items.get(root).map_or(0, |r| {
             r.check_failures
                 .iter()
-                .filter(|f| f.fix.is_some() && f.pr == pr && f.check == check)
+                .filter(|f| f.fix.is_some() && !f.flipped && f.pr == pr && f.check == check)
                 .count()
         })
     }
@@ -5336,6 +5424,7 @@ impl State {
             checks: checks.to_vec(),
             at: offset,
         });
+        self.note_flips(offset, item, pr, head, checks);
         self.review_new_head(offset, item, pr);
         self.verify_new_head(offset, item);
         Ok(())
@@ -5363,7 +5452,7 @@ impl State {
             .children
             .iter()
             .filter_map(|c| self.items.get(c)?.review.as_ref())
-            .filter(|s| s.pass != ReviewPass::Verify)
+            .filter(|s| !matches!(s.pass, ReviewPass::Verify | ReviewPass::Check))
             .collect();
         let Some(spec) = reviews
             .iter()
@@ -5473,6 +5562,10 @@ impl State {
             fix: None,
             semantic_conflict,
             inherited,
+            flipped: false,
+            flips: self
+                .repo_of(item)
+                .map_or(0, |t| self.suspect_flips(t, check)),
         };
         if open {
             let title: String = format!("Fix check {check}: {pr}")
@@ -5515,6 +5608,52 @@ impl State {
             return;
         }
         self.open_branch_update(offset, root, &status.pr, false);
+    }
+
+    /// From format 46, takes one question from the ask budget of `item`'s
+    /// root, or refuses with `AsksSpent` when none is left. A root with no
+    /// budget of its own asks freely, as before.
+    fn draw_ask(&mut self, item: &ItemId) -> Result<(), Reject> {
+        if self.format() < FORMAT_V46 {
+            return Ok(());
+        }
+        let root = self.item(item)?.root.clone();
+        let Some(b) = self.budgets.get_mut(&root) else {
+            return Ok(());
+        };
+        let left = b.asks_left.unwrap_or(DEFAULT_ASKS);
+        if left == 0 {
+            return Err(Reject::AsksSpent);
+        }
+        b.asks_left = Some(left - 1);
+        Ok(())
+    }
+
+    /// Lists an assumed decision on its root, the first `MAX_ASSUMPTIONS` of
+    /// them, and counts it.
+    fn note_assumption(
+        &mut self,
+        offset: u64,
+        item: &ItemId,
+        attempt: u32,
+        question: &str,
+        chosen: &str,
+        why: &str,
+    ) -> Result<(), Reject> {
+        let root = self.item(item)?.root.clone();
+        let r = self.item_mut(&root)?;
+        r.assumed_total = r.assumed_total.saturating_add(1);
+        if r.assumptions.len() < MAX_ASSUMPTIONS {
+            r.assumptions.push(Assumption {
+                offset,
+                item: item.clone(),
+                attempt,
+                question: cut_chars(question, ASSUMPTION_TEXT),
+                chosen: cut_chars(chosen, ASSUMPTION_TEXT),
+                why: cut_chars(why, ASSUMPTION_WHY),
+            });
+        }
+        Ok(())
     }
 
     /// Opens an `update_branch` under `root` for request `pr`, unless one is
@@ -5909,8 +6048,9 @@ impl State {
         if !valid_review_tier(&spec.tier) || spec.pr.is_empty() {
             return Err(Reject::MissingField);
         }
-        // Only the fold opens a verify item, on green evidence.
-        if spec.pass == ReviewPass::Verify {
+        // Only the fold opens a verify item, on green evidence, and a check
+        // review, on recorded changes.
+        if matches!(spec.pass, ReviewPass::Verify | ReviewPass::Check) {
             return Err(Reject::NotReview);
         }
         if spec.pr.len() > MAX_PR_REF {
@@ -5922,11 +6062,7 @@ impl State {
         let reviews = root
             .children
             .iter()
-            .filter(|c| {
-                self.items
-                    .get(*c)
-                    .is_some_and(|c| c.review.is_some() && c.verify.is_none())
-            })
+            .filter(|c| self.items.get(*c).is_some_and(counts_as_review))
             .count();
         if reviews >= MAX_REVIEWS_PER_ROOT {
             return Err(Reject::LimitReached);
@@ -6010,11 +6146,7 @@ impl State {
                     .item(&root)?
                     .children
                     .iter()
-                    .filter(|c| {
-                        self.items
-                            .get(*c)
-                            .is_some_and(|c| c.review.is_some() && c.verify.is_none())
-                    })
+                    .filter(|c| self.items.get(*c).is_some_and(counts_as_review))
                     .count();
                 if spec.pass == ReviewPass::Final
                     && self.open_final_review(&root, &spec.pr).is_none()
@@ -6691,6 +6823,14 @@ impl State {
 }
 
 /// The id of an item a record makes: the same on every replay.
+/// Whether a child counts toward [`MAX_REVIEWS_PER_ROOT`]: a first or final
+/// review. Verify items and check reviews have caps of their own.
+fn counts_as_review(it: &Item) -> bool {
+    it.review
+        .as_ref()
+        .is_some_and(|s| matches!(s.pass, ReviewPass::First | ReviewPass::Final))
+}
+
 fn derived_id(tag: &str, item: &ItemId, at: u64) -> ItemId {
     let hash = ArtifactId::of(format!("{tag}\n{item}\n{at}").as_bytes());
     ItemId::new(format!("w{}", &hash.as_str()[2..22])).expect("hash characters are valid")

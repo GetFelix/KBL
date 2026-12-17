@@ -1,0 +1,115 @@
+format: kbl-architecture/1
+in: tracker
+elements:
+  - kind: component
+    id: api
+    name: REST API
+    path: tracker/src/http.rs
+    about: Every route; each call carries a bearer token from a team's token list.
+    uses:
+      - to: tracker/writer
+      - to: tracker/auth
+      - to: tracker/architecture
+      - to: tracker/teams
+      - to: tracker/org
+      - to: tracker/saves
+      - to: tracker/config
+    elements:
+      - kind: function
+        name: router
+        signature: "pub(crate) fn router<B: Broker>(teams: Arc<Teams<B>>) -> Router"
+  - kind: component
+    id: writer
+    name: Work writer
+    path: tracker/src/tracker.rs
+    about: Folds work.events, writes every record, publishes ready work and runs the claim path.
+    uses:
+      - to: core/work-fold
+      - to: tracker/felix
+      - to: tracker/policy
+    elements:
+      - kind: type
+        name: Tracker
+        signature: "pub(crate) struct Tracker<B>(Arc<Inner<B>>)"
+  - kind: component
+    id: architecture
+    name: Architecture trees
+    path: tracker/src/tracker/architecture.rs
+    about: >-
+      Parses the architecture files ingest reads from each repo and keeps the
+      latest tree per repo for the map.
+    uses:
+      - to: core/architecture
+        about: Parses the files as kbl-tool arch does.
+      - to: tracker/felix
+        about: Stores each tree and the list of repos in the team cache.
+      - to: tracker/writer
+        about: Runs its reads and writes beside the work writer's.
+    elements:
+      - kind: function
+        name: ingest_architecture_put
+        signature: "pub(crate) async fn ingest_architecture_put(&self, source: Option<&str>, closed: Option<&BTreeSet<String>>, repo: &str, commit: &str, files: Vec<(String, String)>) -> Result<Value, Error>"
+      - kind: function
+        name: architecture_read
+        signature: "pub(crate) async fn architecture_read(&self, repo: Option<&str>) -> Result<Value, Error>"
+  - kind: component
+    id: felix
+    name: Felix connection
+    path: tracker/src/felix.rs
+    about: Signs in to Felix, creates the streams and publishes with conditions.
+    elements:
+      - kind: interface
+        name: Broker
+        signature: "pub(crate) trait Broker: Clone + Send + Sync + 'static"
+        elements:
+          - kind: method
+            name: publish
+            signature: "fn publish(&self, stream: &str, payload: Vec<u8>) -> impl Future<Output = Result<u64>> + Send"
+          - kind: method
+            name: read_from
+            signature: "fn read_from(&self, stream: &str, from: u64) -> impl Future<Output = Result<Vec<(u64, Vec<u8>)>>> + Send"
+  - kind: component
+    id: teams
+    name: Teams
+    path: tracker/src/teams.rs
+    about: The team table; each team is a whole tracker of its own.
+    uses:
+      - to: tracker/writer
+      - to: tracker/auth
+        about: Who is signed in, for a team's people.
+      - to: tracker/config
+      - to: tracker/org
+    elements:
+      - kind: type
+        name: Teams
+        signature: "pub(crate) struct Teams<B>"
+  - kind: component
+    id: auth
+    name: Sign-in
+    path: tracker/src/auth.rs
+    about: The tracker as login broker and KBL's token issuer.
+  - kind: component
+    id: org
+    name: Org writer
+    path: tracker/src/org.rs
+    about: Folds org.events and is the one place that appends to it, under a lease of its own; keeps each budget pool's shared backoff.
+    uses:
+      - to: core/org-fold
+      - to: tracker/felix
+  - kind: component
+    id: saves
+    name: Saves as pull requests
+    path: tracker/src/saves.rs
+    about: Saves a doc as a pull request through GitHub's user flow, with the person's token kept in memory only.
+    uses:
+      - to: tracker/auth
+  - kind: component
+    id: config
+    name: Token map
+    path: tracker/src/config.rs
+    about: Who may call the tracker; each agent's token maps to the name that goes on its records.
+  - kind: component
+    id: policy
+    name: Triage policy
+    path: tracker/src/policy.rs
+    about: Rules, read from a file, that let the tracker accept a finished triage on its own.

@@ -1,0 +1,13 @@
+format: kbl-architecture/1
+in: trace
+elements:
+  - kind: component
+    id: setup
+    name: Exporter setup
+    path: trace/src/setup.rs
+    about: Turns the exporter on from the standard OTEL variables.
+  - kind: component
+    id: context
+    name: Trace context
+    path: trace/src/context.rs
+    about: The W3C traceparent between services that talk over HTTP.

@@ -196,6 +196,7 @@ fn a_snapshot_read_back_keeps_the_waiting_and_human_wait_data() {
         max_depth: 3,
         cost_left_micros: 1_000_000,
         redos_per_item: 3,
+        asks: None,
     });
     propose_n(&mut l, "w1", "a", 2);
     let q = l.agent("w1", question_rec("q1"));
@@ -382,6 +383,7 @@ fn a_saved_snapshot_read_back_is_the_fold_and_fails_on_an_edit_below_it() {
         max_depth: 3,
         cost_left_micros: 1_000_000,
         redos_per_item: 3,
+        asks: None,
     });
     propose_n(&mut l, "w1", "a", 2);
     let q = l.agent("w1", question_rec("q1"));

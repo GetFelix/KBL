@@ -360,6 +360,7 @@ fn fix_findings_stop_at_the_roots_budget() {
         max_depth: 3,
         cost_left_micros: 1_000_000,
         redos_per_item: 3,
+        asks: None,
     });
     l.agent("w2", claimed("v1", 1));
     l.agent("w2", finding("v1", FindingVerdict::Fix));
@@ -764,6 +765,7 @@ fn a_revert_check_is_evidence_on_a_decision() {
         commit: "abc".into(),
         evidence: vec![],
         revert_check: check,
+        assumed: false,
     };
     let check = |failed, passed| {
         Some(RevertCheck {
@@ -1003,5 +1005,6 @@ fn a_ci_mapping_names_the_records_own_checks() {
     assert_eq!(last(&l), Some(Reject::Format));
 }
 
+mod checks;
 mod holdouts;
 mod lanes;

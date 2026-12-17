@@ -10,7 +10,8 @@ use crate::logic::activity::{
 };
 use crate::logic::card::{needs_line, stage_line, upstream_ref, upstream_url};
 use crate::logic::handoff::{
-    DIFF_NOTE, Handoff, checks_text, diff_text, failed_text, mark_text, marks, pr_url,
+    DIFF_NOTE, Handoff, assumed_text, assumption_line, checks_text, diff_text, failed_text,
+    mark_text, marks, pr_url,
 };
 use crate::logic::overlap::CardOverlaps;
 use crate::logic::stages::stage_label;
@@ -300,6 +301,7 @@ pub(super) fn HandoffBlock(item: ItemRow, ho: Handoff, place: Option<String>) ->
     let url = pr_url(item.pr.as_deref());
     let checks = checks_text(&item);
     let failed = failed_text(&ho);
+    let assumed = assumed_text(&ho);
     let diff = diff_text(&ho);
     // Ids are the panel's own, or carry the place, so one under each Needs-you row is unique.
     let prefix = place
@@ -340,6 +342,21 @@ pub(super) fn HandoffBlock(item: ItemRow, ho: Handoff, place: Option<String>) ->
                 }
                 if let Some(f) = failed {
                     li { span { class: "label", "Steps " } "{f}" }
+                }
+                if let Some(a) = assumed {
+                    li { span { class: "label", "Assumed " } "{a}" }
+                }
+            }
+            if !ho.assumptions.is_empty() {
+                ul { class: "assumptions",
+                    for a in ho.assumptions.iter() {
+                        li { key: "{a.offset}", title: "{a.why}",
+                            "{assumption_line(a)}"
+                            if !a.why.is_empty() {
+                                span { class: "muted", " because {a.why}" }
+                            }
+                        }
+                    }
                 }
             }
             if !ho.failed_steps.is_empty() {
@@ -518,6 +535,9 @@ fn StorySection(item: ItemRow, story: Story) -> Element {
                                 p { class: "chosen",
                                     strong { "{d.chosen}" }
                                     span { class: "muted", " decision {d.offset}, attempt {d.attempt}, {d.by}" }
+                                    if d.assumed {
+                                        span { class: "muted", ", assumed without asking" }
+                                    }
                                 }
                                 if !d.question.is_empty() {
                                     p { class: "muted", "{d.question}" }

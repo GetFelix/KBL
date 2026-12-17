@@ -224,6 +224,7 @@ fn a_spent_budget_records_the_failure_and_opens_no_fix() {
         max_depth: 3,
         cost_left_micros: 1_000_000,
         redos_per_item: 1,
+        asks: None,
     });
     l.tracker(failed("abc", true));
     let s = fold(&l.0);

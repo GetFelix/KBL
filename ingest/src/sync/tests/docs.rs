@@ -48,7 +48,7 @@ fn contents(rig: &Rig) -> Vec<String> {
     rig.gh
         .sent()
         .iter()
-        .filter(|r| r.url.contains("/contents/") && !r.url.ends_with("?ref=kbl-index"))
+        .filter(|r| reads_file(&r.url) && !r.url.ends_with("?ref=kbl-index"))
         .map(|r| r.url.clone())
         .collect()
 }
@@ -74,7 +74,7 @@ async fn a_linked_file_is_read_at_the_default_branch_head_and_summarised_once_pe
     assert_eq!(read.bytes, API.len() as u64);
     // The request names the head commit and is capped at the doc limit.
     let sent = rig.gh.sent();
-    let req = sent.iter().find(|r| r.url.contains("/contents/")).unwrap();
+    let req = sent.iter().find(|r| reads_file(&r.url)).unwrap();
     assert!(req.url.ends_with(&format!("?ref={HEAD}")), "{}", req.url);
     assert_eq!(req.raw, Some(MAX_DOC_BYTES));
     // The same head is not read again; a moved head is.

@@ -783,6 +783,7 @@ impl State {
                     max_depth: *max_depth,
                     cost_left_micros: DEFAULT_COST_MICROS,
                     redos_per_item: DEFAULT_REDOS,
+                    asks_left: None,
                 },
             );
             self.new_item(root);

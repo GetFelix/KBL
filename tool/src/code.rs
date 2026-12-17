@@ -43,7 +43,7 @@ pub(crate) struct EdgesArgs {
 
 /// Reads at most `max` bytes of `path`, refusing a longer file before
 /// reading it whole.
-fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>> {
+pub(crate) fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>> {
     let file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
     let mut bytes = Vec::new();
     file.take(max as u64 + 1)

@@ -277,6 +277,7 @@ fn a_spent_budget_ends_the_claim_in_needs_you_with_the_try_given_back() {
         max_depth: 3,
         cost_left_micros: 1_000_000,
         redos_per_item: 3,
+        asks: None,
     });
     l.agent("w1", claimed("r1", 1));
     let s = fold(&l.0);

@@ -368,6 +368,10 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
             post(features::code_slice::<B>),
         )
         .route(
+            "/v1/work/code/architecture",
+            post(features::architecture::<B>),
+        )
+        .route(
             "/v1/work/features/analysis/request",
             post(features::analysis_request::<B>),
         )
@@ -410,6 +414,7 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/classify", post(classify::<B>))
         .route("/v1/work/rules/read", post(rules_read::<B>))
         .route("/v1/work/lanes", post(lanes::<B>))
+        .route("/v1/work/review-checks", post(review_checks::<B>))
         .route("/v1/work/retro", post(retro_set::<B>))
         .route("/v1/work/retro/propose", post(retro_propose::<B>))
         .route("/v1/work/retro/accept", post(retro_accept::<B>))
@@ -1041,6 +1046,8 @@ struct DecideBody {
     evidence: Vec<Evidence>,
     #[serde(default)]
     revert_check: Option<RevertCheck>,
+    #[serde(default)]
+    assumed: bool,
 }
 
 #[derive(Deserialize)]
@@ -1187,6 +1194,8 @@ struct BudgetBody {
     max_depth: u8,
     cost_left_micros: u64,
     redos_per_item: u8,
+    #[serde(default)]
+    asks: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -1215,6 +1224,16 @@ struct LanesBody {
     /// The lane of a path no rule matches; `high` when left out.
     #[serde(default)]
     default: Option<kbl_core::work::Lane>,
+}
+
+/// A repo's review checks. An empty `checks` removes them. Format 47.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewChecksBody {
+    source: String,
+    repo: String,
+    #[serde(default)]
+    checks: Vec<kbl_core::work::ReviewCheck>,
 }
 
 /// A repo's retro threshold, or its retros turned off. Format 40.
@@ -1759,6 +1778,7 @@ async fn decide<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<DecideBody>) -> Re
         commit: b.commit,
         evidence: b.evidence,
         revert_check: b.revert_check,
+        assumed: b.assumed,
     };
     reply(call.keyed(rk, call.tracker().decide(&a, &b.item, d)).await)
 }
@@ -2106,6 +2126,7 @@ async fn budget<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<BudgetBody>) -> Re
         max_depth: b.max_depth,
         cost_left_micros: b.cost_left_micros,
         redos_per_item: b.redos_per_item,
+        asks: b.asks,
     };
     as_person(&call, rk, record).await
 }
@@ -2162,6 +2183,36 @@ async fn lanes<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<LanesBody>) -> Resp
         },
         rules: b.rules,
         default: b.default,
+    };
+    as_person(&call, rk, record).await
+}
+
+/// A person sets a repo's review checks: named concerns scoped by path, each
+/// read by its own reviewer on the requests whose changes it covers.
+async fn review_checks<B: Broker>(
+    call: Call<B>,
+    Keyed(b, rk): Keyed<ReviewChecksBody>,
+) -> Response {
+    if let Err(d) = call.person() {
+        return denied(d);
+    }
+    // A tier no lane serves would leave its reviews unclaimable.
+    if let Some(t) = b
+        .checks
+        .iter()
+        .filter_map(|c| c.tier.as_deref())
+        .find(|t| !call.tracker().is_review_tier(t))
+    {
+        return reply(Err(Error::Invalid(format!(
+            "{t:?} is not a reviewer tier here"
+        ))));
+    }
+    let record = WorkRecord::ReviewChecksSet {
+        target: Target {
+            source: b.source,
+            repo: b.repo,
+        },
+        checks: b.checks,
     };
     as_person(&call, rk, record).await
 }

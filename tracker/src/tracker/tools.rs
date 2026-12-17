@@ -94,6 +94,8 @@ pub(crate) struct Decide {
     pub(crate) commit: String,
     pub(crate) evidence: Vec<Evidence>,
     pub(crate) revert_check: Option<RevertCheck>,
+    /// Chosen without asking a person, to be checked at handoff.
+    pub(crate) assumed: bool,
 }
 
 /// One finding of a review, as the reviewer wrote it.
@@ -570,7 +572,7 @@ impl<B: Broker> Tracker<B> {
                     })
                 })
                 .collect();
-            return Ok(json!({
+            let mut out = json!({
                 "item": item,
                 "title": it.title,
                 "work": it.work,
@@ -581,7 +583,21 @@ impl<B: Broker> Tracker<B> {
                 "findings": findings,
                 "open_question": it.open_question,
                 "prerequisites": waited,
-            }));
+            });
+            // A check review reads the request for one concern: the check's
+            // text and the changed paths it matched.
+            if let Some(c) = &it.check {
+                out["check"] = json!(c);
+            }
+            // What agents in the tree chose without asking, for whoever picks
+            // the work up next and for the reviewer, who checks each one.
+            if let Some(r) = core.state.items.get(&it.root)
+                && r.assumed_total > 0
+            {
+                out["assumptions"] = json!(r.assumptions);
+                out["assumed_total"] = json!(r.assumed_total);
+            }
+            return Ok(out);
         }
     }
 
@@ -727,6 +743,7 @@ impl<B: Broker> Tracker<B> {
             commit: d.commit,
             evidence: d.evidence,
             revert_check: d.revert_check,
+            assumed: d.assumed,
         })
         .await
     }

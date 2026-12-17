@@ -34,6 +34,7 @@ fn held() -> Log {
         max_depth: 3,
         cost_left_micros: 1_000_000,
         redos_per_item: 1,
+        asks: None,
     });
     l
 }

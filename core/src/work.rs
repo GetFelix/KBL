@@ -466,8 +466,42 @@ pub const FORMAT_V44: u32 = 44;
 /// green an `update_branch` merges it in (docs/work-tracker.md#failures-inherited-from-the-default-branch).
 pub const FORMAT_V45: u32 = 45;
 
+/// The format of the ask budget: each root may put a bounded number of
+/// questions to a person, and past it an agent records its choice as an
+/// assumed `decision` that the handoff and the review show
+/// (docs/work-tracker.md#the-ask-budget-and-assumptions).
+pub const FORMAT_V46: u32 = 46;
+
+/// The format of review checks: a person gives a repo named checks scoped
+/// by path, and the fold opens one `check` review for each check a
+/// request's changed paths match, which the request's final review waits on
+/// (docs/work-tracker.md#review-checks).
+pub const FORMAT_V47: u32 = 47;
+
+/// Most review checks a repo may have, the longest name, glob list and text
+/// of one, and the most `check` reviews one request and one root may get.
+pub const MAX_REVIEW_CHECKS: usize = 16;
+pub const MAX_REVIEW_CHECK_NAME: usize = 64;
+pub const MAX_REVIEW_CHECK_GLOBS: usize = 20;
+pub const MAX_REVIEW_CHECK_TEXT: usize = 2000;
+pub const MAX_CHECK_REVIEWS_PER_REQUEST: usize = 4;
+pub const MAX_CHECK_REVIEWS_PER_ROOT: usize = 12;
+
+/// The format of flake detection from history: a check that failed on a
+/// head commit and then passed on the same commit counts as a flip, the fold
+/// keeps each repo's flips per check, and a check with
+/// `FLAKE_SUSPECT_FLIPS` flips that is not on the flake list is a suspect a
+/// new `fix_check` is warned about (docs/work-tracker.md#flake-suspects).
+pub const FORMAT_V48: u32 = 48;
+
+/// Flips that make a check a flake suspect, the most checks the fold keeps
+/// flips for, and the most recent flipped heads kept per check.
+pub const FLAKE_SUSPECT_FLIPS: u32 = 2;
+pub const MAX_CHECK_FLIPS: usize = 200;
+pub const MAX_FLIP_HEADS: usize = 5;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V45;
+pub const FORMAT: u32 = FORMAT_V48;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -834,6 +868,21 @@ pub enum ReviewPass {
     /// Runs a root's holdout scenarios on one head and records a result for
     /// each. Only the fold opens it, so no record carries it. Format 37.
     Verify,
+    /// Reads a request against one of its repo's review checks, the one its
+    /// changed paths matched. Only the fold opens it. Format 47.
+    Check,
+}
+
+/// One review check of a repo: a name, the paths it covers, the reviewer
+/// tier it wants (the final review's when left out) and what to look for.
+/// Format 47.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewCheck {
+    pub name: String,
+    pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    pub text: String,
 }
 
 /// One holdout acceptance scenario: a short name and what to check. Agents
@@ -1869,6 +1918,10 @@ pub enum WorkRecord {
         /// Whether a test was shown to fail without this fix and pass with it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revert_check: Option<RevertCheck>,
+        /// The agent chose without asking a person, and a person should check
+        /// the choice at handoff. Format 46.
+        #[serde(default, skip_serializing_if = "is_false")]
+        assumed: bool,
     },
     /// One finding of a review, written by the agent holding the review item.
     /// A `fix` becomes a child of the root, a `defer` a proposal.
@@ -2060,6 +2113,10 @@ pub enum WorkRecord {
         max_depth: u8,
         cost_left_micros: u64,
         redos_per_item: u8,
+        /// Questions the tree may still put to a person. Left out, the count
+        /// stands. Format 46.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asks: Option<u32>,
     },
     /// Prices one unit of a model from `effective_from_ms` (the record's own
     /// time when left out). Only a person may. Prices are never edited: a later
@@ -2265,6 +2322,13 @@ pub enum WorkRecord {
         truncated: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         labels: Vec<String>,
+    },
+    /// A person sets a repo's review checks. The latest record for a repo
+    /// replaces the earlier; an empty list removes them. Format 47.
+    ReviewChecksSet {
+        target: Target,
+        #[serde(default)]
+        checks: Vec<ReviewCheck>,
     },
     /// A person sets how many failure signals `target` collects before the
     /// fold opens a retro for it, or turns its retros off. The latest record
@@ -2805,6 +2869,7 @@ impl WorkRecord {
             WorkRecord::LanesSet { .. } => "lanes_set",
             WorkRecord::PrChanges { .. } => "pr_changes",
             WorkRecord::RetroSet { .. } => "retro_set",
+            WorkRecord::ReviewChecksSet { .. } => "review_checks_set",
             WorkRecord::RetroProposed { .. } => "retro_proposed",
             WorkRecord::RetroAccepted { .. } => "retro_accepted",
             WorkRecord::RetroRejected { .. } => "retro_rejected",
@@ -2989,6 +3054,7 @@ impl WorkRecord {
             | WorkRecord::SourceStalled { .. }
             | WorkRecord::LanesSet { .. }
             | WorkRecord::RetroSet { .. }
+            | WorkRecord::ReviewChecksSet { .. }
             | WorkRecord::ResourceLifted { .. }
             | WorkRecord::PriceSet { .. }
             | WorkRecord::FormatRaised { .. }
@@ -3119,6 +3185,17 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::ReviewChecksSet { .. }
+            | WorkRecord::Proposed {
+                review:
+                    Some(ReviewSpec {
+                        pass: ReviewPass::Check,
+                        ..
+                    }),
+                ..
+            } => FORMAT_V47,
+            WorkRecord::BudgetSet { asks: Some(_), .. }
+            | WorkRecord::Decision { assumed: true, .. } => FORMAT_V46,
             WorkRecord::UsageReported { .. } => FORMAT_V41,
             WorkRecord::DocPrRead { .. } => FORMAT_V42,
             WorkRecord::PlanApproved { .. } => FORMAT_V44,

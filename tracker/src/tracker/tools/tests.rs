@@ -48,6 +48,7 @@ fn decide_args() -> Decide {
         commit: "abc123".into(),
         evidence: vec![],
         revert_check: None,
+        assumed: false,
     }
 }
 
@@ -229,6 +230,7 @@ async fn the_budget_stops_posts_and_sends_the_root_to_needs_you() {
             max_depth: 3,
             cost_left_micros: 1_000_000,
             redos_per_item: 3,
+            asks: None,
         },
     )
     .await
@@ -264,6 +266,7 @@ async fn the_budget_stops_posts_and_sends_the_root_to_needs_you() {
             max_depth: 3,
             cost_left_micros: 1_000_000,
             redos_per_item: 3,
+            asks: None,
         },
     )
     .await
@@ -299,6 +302,7 @@ async fn eight_agents_racing_a_small_root_budget_never_pass_it() {
             max_depth: 3,
             cost_left_micros: 1_000_000,
             redos_per_item: 3,
+            asks: None,
         },
     )
     .await
@@ -1805,6 +1809,7 @@ async fn prerequisites_share_the_per_attempt_post_cap() {
             max_depth: 3,
             cost_left_micros: 1_000_000,
             redos_per_item: 3,
+            asks: None,
         },
     )
     .await
@@ -3613,6 +3618,7 @@ async fn proposals_waiting_use_up_the_root_budget_until_a_person_decides() {
             max_depth: 3,
             cost_left_micros: 1_000_000,
             redos_per_item: 3,
+            asks: None,
         },
     )
     .await
@@ -3814,6 +3820,7 @@ async fn a_deep_child_still_reaches_its_roots_issue_and_repo() {
             max_depth: 40,
             cost_left_micros: 1_000_000_000,
             redos_per_item: 1,
+            asks: None,
         },
     )
     .await
@@ -3840,4 +3847,47 @@ async fn a_deep_child_still_reaches_its_roots_issue_and_repo() {
     let got = super::nearest_target(&s.state, &item(&parent)).unwrap();
     assert_eq!(got.repo, "GetFelix/felix");
     assert_eq!(s.state.ancestry(&item(&parent)).len(), 26);
+}
+
+#[tokio::test]
+async fn past_the_ask_budget_an_agent_decides_and_the_context_lists_the_assumption() {
+    let (fake, t) = held().await;
+    let (a, a1) = (agent("w1"), item("a1"));
+    t.person_record(key("gab"), WorkRecord::FormatRaised { to: 46 })
+        .await
+        .unwrap();
+    t.person_record(
+        key("gab"),
+        WorkRecord::BudgetSet {
+            root: a1.clone(),
+            items_left: 10,
+            max_depth: 3,
+            cost_left_micros: 10_000_000,
+            redos_per_item: 3,
+            asks: Some(0),
+        },
+    )
+    .await
+    .unwrap();
+    let before = fake.log().len();
+    assert_eq!(
+        why(t
+            .ask(&a, &a1, None, text("which?"), vec![], None, Vec::new())
+            .await),
+        "asks_spent"
+    );
+    assert_eq!(fake.log().len(), before, "a spent ask writes nothing");
+    let d = Decide {
+        assumed: true,
+        ..decide_args()
+    };
+    let at = t.decide(&a, &a1, d).await.unwrap()["offset"]
+        .as_u64()
+        .unwrap();
+    let last = fake.log().pop().unwrap();
+    assert_eq!(last.v, 46, "an assumed decision is stamped at 46");
+    let ctx = t.context_read(&a, &a1).await.unwrap();
+    assert_eq!(ctx["assumed_total"], 1);
+    assert_eq!(ctx["assumptions"][0]["offset"], at);
+    assert_eq!(ctx["assumptions"][0]["chosen"], "reader");
 }

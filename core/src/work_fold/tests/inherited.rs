@@ -172,6 +172,7 @@ fn without_budget_for_the_update_the_root_goes_to_a_person() {
         max_depth: 3,
         cost_left_micros: 1_000_000,
         redos_per_item: 1,
+        asks: None,
     });
     l.tracker(main_status("m2", MainState::Red, "lint"));
     l.tracker(red());

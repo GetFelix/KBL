@@ -1,0 +1,10 @@
+{"v":47,"at_ms":1000,"by":"gabriel","actor":"person","kind":"format_raised","to":47}
+{"v":47,"at_ms":1010,"by":"gabriel","actor":"person","kind":"review_checks_set","target":{"source":"github","repo":"GetFelix/felix"},"checks":[{"name":"migrations","paths":["db/migrations/"],"text":"Check that each migration runs on a live table without a long lock and can be rolled back."},{"name":"wire","paths":["src/proto/**/*.rs"],"tier":"deep","text":"Check that old clients still read every frame the change writes."}]}
+{"at_ms":1020,"by":"ingest","actor":"tracker","kind":"imported","item":"r1","source":"github","upstream_id":"GetFelix/felix#1","title":"index reads by tenant"}
+{"at_ms":1030,"by":"gabriel","actor":"person","kind":"accepted","item":"r1"}
+{"at_ms":1040,"by":"w1","actor":"agent","kind":"claimed","item":"r1","attempt":1,"deadline_ms":1800000090000}
+{"at_ms":1050,"by":"w1","actor":"agent","kind":"progress","item":"r1","attempt":1,"note":{"text":"opened"},"pr":"GetFelix/felix#9"}
+{"at_ms":1060,"by":"w1","actor":"agent","kind":"done","item":"r1","attempt":1,"cost_micros":0}
+{"at_ms":1070,"by":"ingest","actor":"tracker","kind":"pr_status","item":"r1","status":{"pr":"GetFelix/felix#9","phase":"open","review":"unreviewed","checks":"green"}}
+{"at_ms":1080,"by":"ingest","actor":"tracker","kind":"proposed","item":"v1","parent":"r1","key":"review-final","work":"review","title":"Final review: GetFelix/felix#9","review":{"pass":"final","tier":"careful","pr":"GetFelix/felix#9"}}
+{"v":38,"at_ms":1090,"by":"ingest","actor":"tracker","kind":"pr_changes","item":"r1","pr":"GetFelix/felix#9","head":"abc123","paths":["db/migrations/0042_tenant_index.sql","src/read.rs"]}

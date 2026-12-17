@@ -9,6 +9,7 @@ use crate::testing::{Fake, Script, cut, fixture, issue, labels, ok, status};
 
 const LIST: &str = "/repos/GetFelix/felix/issues?";
 
+mod architecture;
 mod changes;
 mod code;
 mod commands;
@@ -3527,4 +3528,10 @@ async fn the_default_admit_rule_still_queues_triage_and_augment() {
     let root = &s.items[&item_id(UP)];
     assert_eq!(root.children.len(), 2);
     assert_eq!(root.triage_skipped, None);
+}
+
+/// Whether `url` reads a file's contents, not a listing of `architecture/`,
+/// which every poll may make for its repos.
+pub(super) fn reads_file(url: &str) -> bool {
+    url.contains("/contents/") && !url.contains("/contents/architecture")
 }

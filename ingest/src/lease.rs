@@ -20,8 +20,8 @@ use tokio::time::Instant;
 
 use crate::github::{Req, Res, Transport};
 use crate::source::{
-    Changes, Comment, Cursor, Decided, Fetched, FileRead, IssueRef, Links, PullRequest, Releases,
-    Source, SourceError, WriteBack,
+    Changes, Comment, Cursor, Decided, DirEntry, Fetched, FileRead, IssueRef, Links, PullRequest,
+    Releases, Source, SourceError, WriteBack,
 };
 
 const FENCE: Duration = Duration::from_millis(FENCE_MS);
@@ -866,6 +866,23 @@ impl<S: Source> Source for Fenced<S> {
         scoped(
             vec![repo.to_owned()],
             self.inner.read_index(repo, commit, max),
+        )
+        .await
+    }
+
+    async fn list_dir(
+        &self,
+        repo: &str,
+        path: &str,
+        commit: &str,
+    ) -> Result<Option<Vec<DirEntry>>, SourceError> {
+        if !self.lessee.names(repo) {
+            return Ok(None);
+        }
+        self.lessee.check(Some(repo))?;
+        scoped(
+            vec![repo.to_owned()],
+            self.inner.list_dir(repo, path, commit),
         )
         .await
     }

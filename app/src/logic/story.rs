@@ -74,6 +74,8 @@ pub struct DecisionLine {
     pub evidence: Vec<Cited>,
     pub revert_check: Option<RevertCheck>,
     pub proven: bool,
+    /// The agent chose without asking a person (format 46).
+    pub assumed: bool,
     pub edits: Vec<EditLine>,
 }
 
@@ -92,6 +94,7 @@ impl Default for DecisionLine {
             evidence: Vec::new(),
             revert_check: None,
             proven: false,
+            assumed: false,
             edits: Vec::new(),
         }
     }
