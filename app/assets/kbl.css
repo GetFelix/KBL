@@ -970,7 +970,7 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .editor-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); }
 .save-label { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: .06em; padding: 2px 8px; border-radius: var(--radius-sm); border: 1px solid var(--line-strong); }
 .save-label.save-draft { color: var(--warn); border-color: var(--warn); }
-.save-label.save-pending { color: var(--accent); border-color: var(--accent); }
+.save-label.save-pending { color: var(--accent-ink); border-color: var(--accent); }
 .save-label.save-pr { color: var(--accent-ink); background: var(--accent-soft); border-color: var(--accent); }
 .save-label.save-published { color: var(--ok); border-color: var(--ok); }
 .editor-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
@@ -1028,7 +1028,7 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .editor-box, .spec-margin, .diff-lines { font-variant-ligatures: none; }
 .margin-rulings, .margin-proposals { margin: var(--space-1) 0 0 var(--space-2); }
 .margin-ruling, .margin-proposal { margin: var(--space-1) 0; overflow-wrap: anywhere; }
-.margin-ruling strong, .margin-proposal strong { font-family: var(--font-mono); color: var(--accent); }
+.margin-ruling strong, .margin-proposal strong { font-family: var(--font-mono); color: var(--accent-ink); }
 .margin-ruling[data-current='false'] strong { color: var(--muted); }
 .margin-proposal { padding: var(--space-2); border-left: 2px solid var(--accent-2); background: var(--raised); border-radius: var(--radius-sm); }
 .margin-proposal p { margin: 0 0 var(--space-1); }
@@ -1062,7 +1062,7 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .model-form-body { margin: 0; padding: 0; border: 0; min-width: 0; }
 .model-form-body[disabled] { opacity: 0.7; }
 .mf-schema { margin: 0 0 var(--space-3); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); min-width: 0; }
-.mf-schema h4 { margin: 0 0 var(--space-2); font-size: var(--text-sm); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--accent); overflow-wrap: anywhere; }
+.mf-schema h4 { margin: 0 0 var(--space-2); font-size: var(--text-sm); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--accent-ink); overflow-wrap: anywhere; }
 .mf-schema > .note { margin: var(--space-1) 0; }
 .mf-field { margin: var(--space-2) 0; padding: var(--space-2) var(--space-3) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--raised); min-width: 0; }
 .mf-field legend { padding: 0 var(--space-1); font-family: var(--font-mono); font-weight: var(--weight-bold); overflow-wrap: anywhere; }
@@ -1083,7 +1083,7 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .table-scroll { overflow-x: auto; min-width: 0; }
 .table-scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .mf-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
-.mf-table caption { text-align: left; font-weight: var(--weight-bold); padding-bottom: var(--space-1); color: var(--accent); letter-spacing: var(--tracking-label); text-transform: uppercase; font-size: var(--text-xs); }
+.mf-table caption { text-align: left; font-weight: var(--weight-bold); padding-bottom: var(--space-1); color: var(--accent-ink); letter-spacing: var(--tracking-label); text-transform: uppercase; font-size: var(--text-xs); }
 .mf-table th, .mf-table td { text-align: left; vertical-align: top; padding: 6px 10px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .mf-table thead th { color: var(--muted); font-size: var(--text-xs); font-weight: var(--weight-medium); }
 .mf-table th[scope=row] { font-weight: var(--weight-bold); }
@@ -1092,13 +1092,13 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 @media (forced-colors: active) {
   .mf-schema, .mf-field { border: 1px solid CanvasText; }
 }
-.mf-empty h4 { margin: 0 0 var(--space-1); color: var(--accent); letter-spacing: var(--tracking-label); text-transform: uppercase; font-size: var(--text-xs); }
+.mf-empty h4 { margin: 0 0 var(--space-1); color: var(--accent-ink); letter-spacing: var(--tracking-label); text-transform: uppercase; font-size: var(--text-xs); }
 .mf-empty .note { margin: 0; }
 
 /* API form and preview (11b) */
 .af-about { margin: 0 0 var(--space-2); font-family: var(--font-mono); font-size: var(--text-sm); color: var(--muted); }
 .mf-schema h4.mono { font-family: var(--font-mono); text-transform: none; letter-spacing: normal; }
-.af-op > legend { color: var(--accent); }
+.af-op > legend { color: var(--accent-ink); }
 .af-group { margin: var(--space-3) 0 0; padding-top: var(--space-2); border-top: 1px dashed var(--line); min-width: 0; }
 .af-group h5 { margin: 0 0 var(--space-1); font-size: var(--text-xs); font-weight: var(--weight-bold); color: var(--muted); letter-spacing: var(--tracking-label); text-transform: uppercase; }
 .af-group > .note { margin: 0 0 var(--space-1); }
@@ -1106,7 +1106,7 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .af-media { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); margin: var(--space-2) 0; }
 .af-media > .mf-control { flex: 1 1 14rem; }
 .af-shown ul { font-family: var(--font-mono); font-size: var(--text-sm); }
-.af-method { font-family: var(--font-mono); font-weight: var(--weight-bold); color: var(--accent); white-space: nowrap; }
+.af-method { font-family: var(--font-mono); font-weight: var(--weight-bold); color: var(--accent-ink); white-space: nowrap; }
 .api-preview .mf-table td .plain-list { margin: 0; }
 .af-unlinked { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
 .editor-problems li .mini { margin-left: var(--space-1); }
