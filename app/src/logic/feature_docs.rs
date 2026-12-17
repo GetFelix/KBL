@@ -151,6 +151,8 @@ pub struct DocSave {
     pub by: String,
     pub state: SaveState,
     pub code: Option<String>,
+    /// The digest of the saved text, which an app's save is followed by.
+    pub digest: Option<String>,
 }
 
 /// The pull request the doc was last saved to.
@@ -406,6 +408,7 @@ fn save_of(v: Option<&Value>) -> Option<DocSave> {
         by: plain(&by),
         state,
         code: str_of(v, "code"),
+        digest: str_of(v, "digest"),
     })
 }
 

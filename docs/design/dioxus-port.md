@@ -86,7 +86,8 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
   a provider's button opens the system browser and the app waits at a listener on 127.0.0.1 for the tracker's
   one-time code, trades it with its PKCE verifier, and keeps the refresh token in the system's keychain, so a
   restart signs back in ([native-sign-in.md](native-sign-in.md)). Without a view link it follows the gateway the
-  tracker names, as the web page does. A pasted person token is kept in memory only.
+  tracker names, as the web page does. A pasted person token is kept in memory only. Save as pull request opens
+  the tracker's one-time start link in the same browser and follows the save in the log.
 - **Sign-in on phones** is still a pasted person token, kept in memory, until the `kbl://signed-in` redirect is
   wired into the phone packages.
 - **The account chip** sits with the connection chips at the top of each view: Signed in as, with Sign out, or
@@ -385,9 +386,9 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
   host, a repo path shows as code and is not followed, and an image shows its description, not the image. The
   flow preview reads the text with the page's own fold, so each bound step shows its items at their recorded
   status as the text changes, and lists the diagram, the binding problems and the source. Decision: saving is
-  off in an app window, with the reason on the button, because the save goes to GitHub and comes back to the web
-  page, which an app window cannot follow yet; it comes with the tracker change in
-  [native-sign-in.md](native-sign-in.md). Decision: drafts
+  off in the phone app, with the reason on the button, because the save goes to GitHub and back, which the phone
+  app cannot follow yet. The desktop app saves through a start link it opens in the system browser and follows the
+  save in the log (12j, [native-sign-in.md](native-sign-in.md)). Decision: drafts
   use the TypeScript page's storage key (origin, feature, person, artifact, base commit), so a draft started in
   one opens in the other, and a draft under an older base is offered with a compare link but never restored on
   its own. Decision: the draft is kept on every change and the editor has no leave guard, because leaving loses

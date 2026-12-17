@@ -283,7 +283,9 @@ pub fn origin() -> String {
     tracker_base().unwrap_or_else(|| "app".into())
 }
 
-/// Sends the browser to `url`, such as GitHub to approve a save. An app window does not go.
+/// Sends the browser to `url`, such as GitHub to approve a save. A phone app's window does not
+/// go; the desktop app opens its saves in the system browser instead.
+#[cfg(not(feature = "desktop"))]
 pub fn go(url: &str) {
     #[cfg(feature = "web")]
     if let Some(w) = web_sys::window() {

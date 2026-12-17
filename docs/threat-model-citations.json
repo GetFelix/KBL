@@ -15,6 +15,12 @@
   "if get(\"state\") != Some(state) {",
   "if path != CALLBACK_PATH {"
  ],
+ "app/src/logic/doc_editor.rs#app_save": [
+  "let start = before.ends_with(START_PATH)"
+ ],
+ "app/src/logic/doc_editor.rs#app_save_state": [
+  ".filter(|v| v.request > s.after && v.digest.as_deref() == Some(s.digest.as_str()))"
+ ],
  "app/src/native_sign_in.rs#draw": [
   "getrandom::fill(&mut v)",
   "Ok(Pkce::from_bytes(&v, &s))"

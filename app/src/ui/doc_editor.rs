@@ -3,15 +3,16 @@
 //!
 //! The tracker never holds a file, so the editor starts from a draft or from a copy the person
 //! opens from their computer. A save goes to the tracker, which sends the browser to GitHub to
-//! approve the pull request and back to the page; logic/doc_editor.rs decides what a save
-//! sends and what each refusal means.
+//! approve the pull request and back to the page. The desktop app opens a one-time start link
+//! in the system browser instead and follows the save in the log. logic/doc_editor.rs decides
+//! what a save sends and what each refusal means.
 
 use dioxus::prelude::*;
 
 use crate::app::{self, Drafts, Store};
 use crate::logic::api_form::{api_form, api_preview, api_problems, link_kind};
 use crate::logic::doc_editor::{
-    DraftStore, EDIT_MAX_BYTES, MAX_PROBLEMS, Mode, Problem, authorize_url, base_of, compare_url,
+    DraftStore, EDIT_MAX_BYTES, MAX_PROBLEMS, Mode, Problem, SaveBack, base_of, compare_url,
     decode_file, draft_key, editor_controls, find_problems, has_form, has_preview, hold_draft,
     is_markdown, keep_draft, line_of, load_draft, next_mode, next_problem, offset_of_line,
     opened_at, other_drafts, problem_count, save_control, save_label, save_refusal, save_request,
@@ -37,8 +38,8 @@ use super::markdown_view::Markdown;
 use super::model_form::{ModelForm, ModelPreview};
 use super::spec_margin::SpecMargin;
 
-/// Whether this build saves: an app window cannot come back from GitHub yet.
-const WEB: bool = cfg!(feature = "web");
+/// Whether this build saves: the phone app cannot follow a save to GitHub and back yet.
+const SAVES: bool = cfg!(any(feature = "web", feature = "desktop"));
 
 /// The byte offset of UTF-16 offset `u`, which a browser's text box counts in.
 fn byte_at_utf16(text: &str, u: usize) -> usize {
@@ -76,6 +77,106 @@ fn eval_focus(id: &str) {
 fn go_to_line(text: &str, line: usize) {
     let at = utf16_at(text, offset_of_line(text, line));
     crate::dom::go_to_line(at, line);
+}
+
+/// Opens the tracker's start link in the system browser and follows the save in the log.
+#[cfg(feature = "desktop")]
+async fn start_app_save(
+    store: Store,
+    body: &serde_json::Value,
+    row: &DocRow,
+    mut following: Signal<Option<crate::logic::doc_editor::AppSave>>,
+    mut save_msg: Signal<String>,
+    mut save_failed: Signal<bool>,
+) {
+    use crate::logic::doc_editor::{AppSaveState, app_save, app_save_words};
+    let Some(s) = app_save(body, row) else {
+        save_failed.set(true);
+        save_msg.set("The tracker answered without a start link, so nothing was saved. Your draft stays on this device.".into());
+        return;
+    };
+    if crate::native_sign_in::open_browser(s.start_url.clone())
+        .await
+        .is_err()
+    {
+        save_failed.set(true);
+        save_msg.set("KBL could not open your browser, so the save did not start. Your draft stays on this device.".into());
+        return;
+    }
+    save_msg.set(app_save_words(&AppSaveState::Waiting).0);
+    following.set(Some(s.clone()));
+    spawn(follow_app_save(
+        store,
+        row.a,
+        s,
+        following,
+        save_msg,
+        save_failed,
+    ));
+}
+
+/// Reads the doc's row again as the log moves, or every 15 seconds, until this save ends, a
+/// new one takes its place, or the tracker's wait for GitHub has passed with nothing to show.
+#[cfg(feature = "desktop")]
+async fn follow_app_save(
+    store: Store,
+    a: u32,
+    s: crate::logic::doc_editor::AppSave,
+    mut following: Signal<Option<crate::logic::doc_editor::AppSave>>,
+    mut save_msg: Signal<String>,
+    mut save_failed: Signal<bool>,
+) {
+    use crate::logic::doc_editor::{
+        APP_SAVE_EXPIRED, AppSaveState, SAVE_WAIT_MS, app_save_state, app_save_words,
+    };
+    use std::time::{Duration, Instant};
+    let head = move || store.snap.peek().as_ref().and_then(|v| v.head);
+    let (started, mut asked, mut seen) = (Instant::now(), Instant::now(), head());
+    let wait = Duration::from_millis(SAVE_WAIT_MS as u64);
+    let mut said = AppSaveState::Waiting;
+    loop {
+        net::sleep(1000).await;
+        if following.peek().as_ref() != Some(&s) {
+            return;
+        }
+        let now = head();
+        if now != seen || asked.elapsed() >= Duration::from_secs(15) {
+            (seen, asked) = (now, Instant::now());
+            app::reread_docs(store);
+        }
+        let state = store
+            .docs_read
+            .peek()
+            .page
+            .as_ref()
+            .and_then(|p| p.docs.iter().find(|d| d.a == a))
+            .map_or(AppSaveState::Waiting, |d| app_save_state(d, &s));
+        let ended = matches!(state, AppSaveState::Saved | AppSaveState::Failed(_));
+        if state != said {
+            let (words, failed) = app_save_words(&state);
+            save_failed.set(failed);
+            save_msg.set(words);
+            said = state.clone();
+        }
+        let late = match state {
+            AppSaveState::Waiting => started.elapsed() >= wait,
+            // Once GitHub let it through, the tracker ends it; the row shows how if this stops.
+            _ => started.elapsed() >= wait * 2,
+        };
+        if ended || late {
+            if late && !ended {
+                save_failed.set(said == AppSaveState::Waiting);
+                save_msg.set(if said == AppSaveState::Waiting {
+                    APP_SAVE_EXPIRED.into()
+                } else {
+                    "The tracker has not ended the save yet. The artifact's row shows how it ends."
+                        .into()
+                });
+            }
+            following.set(None);
+            return;
+        }
+    }
 }
 
 #[component]
@@ -144,6 +245,9 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
     let mut save_failed = use_signal(|| false);
     let mut busy = use_signal(|| false);
     let mut asking_discard = use_signal(|| false);
+    // The desktop app's save the editor follows in the log, until it ends or a new one starts.
+    #[cfg(feature = "desktop")]
+    let following = use_signal(|| None::<crate::logic::doc_editor::AppSave>);
     let mut announced = use_signal(|| None::<usize>);
 
     let ctx = DocsContext {
@@ -151,10 +255,10 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
         checking,
         page: Some(&page),
     };
-    let (edit, _) = editor_controls(ctx, WEB);
+    let (edit, _) = editor_controls(ctx, SAVES);
     let now = text.read().clone();
     let dirty = now != *original.read();
-    let save = save_control(ctx, WEB, &doc, &person, &now);
+    let save = save_control(ctx, SAVES, &doc, &person, &now);
     let (label_kind, label, label_detail) = save_label(&doc, dirty);
     let problems = all_problems(&now, &doc, &page.docs);
     let count = problems.len();
@@ -223,17 +327,25 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
             return;
         }
         let t = text.peek().clone();
-        let back = net::here();
-        let Some(req) = save_request(&feat, &row, &who, &t, &back) else {
+        #[cfg(not(feature = "desktop"))]
+        let here = net::here();
+        #[cfg(not(feature = "desktop"))]
+        let back = SaveBack::Page(&here);
+        #[cfg(feature = "desktop")]
+        let back = SaveBack::App;
+        let Some(req) = save_request(&feat, &row, &who, &t, back) else {
             return;
         };
         hold_draft(&mut Drafts, &k, &t);
         busy.set(true);
         save_failed.set(false);
         save_msg.set("Sending the text to the tracker.".into());
+        #[cfg(feature = "desktop")]
+        let row = row.clone();
         spawn(async move {
             match app::feature_send(store, req).await {
-                Ok(body) => match authorize_url(&body) {
+                #[cfg(not(feature = "desktop"))]
+                Ok(body) => match crate::logic::doc_editor::authorize_url(&body) {
                     Some(url) => {
                         save_msg.set(
                             "Opening GitHub to approve the save. Your draft stays in this browser."
@@ -246,6 +358,10 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
                         save_msg.set("The tracker answered without a GitHub address, so nothing was saved. Your draft stays in this browser.".into());
                     }
                 },
+                #[cfg(feature = "desktop")]
+                Ok(body) => {
+                    start_app_save(store, &body, &row, following, save_msg, save_failed).await
+                }
                 Err((why, body)) => {
                     save_failed.set(true);
                     let words = body

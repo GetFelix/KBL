@@ -2,13 +2,13 @@
 
 Status: the tracker's side is built: for sign-on, `app`, `challenge` and `state` on `/v1/auth/login`, the code at the
 callback, and `/v1/auth/app/token`, `/refresh` and `/logout`; for saves, `app: true` on `docs/save`,
-`/v1/docs/save/start` and the account check at the callback. The desktop app signs on through it; the phone app's
-sign-on and the app's saves are still to build. This is the tracker change the Dioxus app ([dioxus-port.md](dioxus-port.md)) needs before its desktop and
+`/v1/docs/save/start` and the account check at the callback. The desktop app signs on and saves through it; the phone app's
+sign-on and saves are still to build. This is the tracker change the Dioxus app ([dioxus-port.md](dioxus-port.md)) needs before its desktop and
 phone builds can sign on and save. The web build at
 `/app/` needs none of it, because it runs on the dashboard's origin and uses the cookie flows as they are.
 
-Today the desktop and phone apps sign in with a pasted person token and keep it in memory, and Save is off in an
-app window with the reason on the button. Two things in the tracker stop more:
+Before this, the desktop and phone apps signed in with a pasted person token and kept it in memory, and Save was off
+in an app window with the reason on the button. The phone app still does both. Two things in the tracker stop more:
 
 - **Sign-on ends in a cookie.** The callback of `/v1/auth/login/{provider}` sets `kbl_refresh` (HttpOnly,
   SameSite=Strict, Path=/v1/auth) and sends the browser to a return path, which `safe_return` keeps to a path on the
@@ -189,4 +189,17 @@ cannot widen them by mistake.
 - Decision: the browser's last page is the listener's own, with `default-src 'none'`, and never shows the code.
 - Decision: a sign-in's failure (the IdP refused, the email is not on the team list) comes back to the app as the
   tracker's error code and is shown with the same sentence the dashboard uses.
+- Decision: Save in the desktop app sends `app: true` and no `return`, opens the start link in the system browser and
+  says to approve the save there. It opens a link only when it is http or https, names `/v1/docs/save/start` with a
+  plain ticket and no user name, and comes with a digest of the artifact-id form; anything else is said as a failed
+  save and nothing opens.
+- Decision: the app follows the save by reading the Artifacts page again whenever the followed log moves, and every
+  15 seconds besides, rather than folding the save records itself. The page already carries the doc's last save with
+  its digest, so the editor matches it by digest and by a request number newer than the one the doc had when Save
+  was pressed, which keeps an older save of the same text from being taken for this one.
+- Decision: the app stops waiting after ten minutes with nothing in the log, the time the tracker keeps the text,
+  and says nothing was saved. Once GitHub let the save through it waits up to ten more for the tracker to end it,
+  and then points at the artifact's row. Pressing Save again starts a new save and follows that one instead.
+- Decision: the result is said in the editor with the dashboard's sentences: the saved line, or the failure's code
+  in words. The draft stays on the device either way, as on the web.
 
