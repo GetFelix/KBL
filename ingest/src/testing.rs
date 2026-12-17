@@ -1074,13 +1074,10 @@ impl Tracker for Fake {
             {
                 return Ok(Appended::Refused("no_such_slice".into()));
             }
-            // As the tracker does: a read's proofs go in only from format 43.
+            // As the tracker does: a read goes in as the log's format holds it.
             WorkRecord::DocRead {
                 summary: Some(s), ..
-            } if self.0.lock().unwrap().state.format() < kbl_core::work::FORMAT_V43 => {
-                s.proofs.clear();
-                s.unproven.clear();
-            }
+            } => s.fit_to(self.0.lock().unwrap().state.format()),
             _ => {}
         }
         let pushed = self.push("ingest-gh", Actor::Tracker, record);

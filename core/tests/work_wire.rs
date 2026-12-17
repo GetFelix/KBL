@@ -254,6 +254,7 @@ fn every_record() -> Vec<WorkRecord> {
                     url: "https://github.com/GetFelix/felix/actions/runs/1".into(),
                 }),
                 mergeable: None,
+                merged_as: None,
             },
         },
         WorkRecord::SourceStalled {
@@ -421,6 +422,7 @@ fn every_record() -> Vec<WorkRecord> {
                 checks: PrChecks::Green,
                 failing: None,
                 mergeable: None,
+                merged_as: None,
             },
         },
         WorkRecord::Proposed {

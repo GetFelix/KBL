@@ -14,12 +14,12 @@ use kbl_core::names::{AgentName, ItemId, Key};
 use kbl_core::redact::redact;
 use kbl_core::work::{
     Actor, DoneWhen, Evidence, FORMAT_V5, FORMAT_V6, FORMAT_V14, FORMAT_V18, FindingVerdict,
-    MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_HEAD,
-    MAX_REVERT_TEST, MAX_SCENARIO, MAX_VERDICT_WHY, MergeVerdict, NewPrerequisite, Phase,
-    RefusalReason, RevertCheck, Severity, Target, Then, ThreadKind, Unclear, Usage, WorkKind,
-    WorkRecord,
+    MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS, MAX_ENV, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_HEAD,
+    MAX_PR_REF, MAX_REVERT_TEST, MAX_SCENARIO, MAX_VERDICT_WHY, MergeVerdict, NewPrerequisite,
+    Phase, RefusalReason, RevertCheck, ReviewPass, Severity, Target, Then, ThreadKind, Unclear,
+    Usage, WorkKind, WorkRecord,
 };
-use kbl_core::work_fold::State;
+use kbl_core::work_fold::{State, env_ok, sha_ok};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 
@@ -589,6 +589,38 @@ impl<B: Broker> Tracker<B> {
             if let Some(c) = &it.check {
                 out["check"] = json!(c);
             }
+            // A select review reads the branches the contenders pushed; a
+            // contender learns it opens no request; a root tried by
+            // contenders starts from the branch that was picked.
+            if it
+                .review
+                .as_ref()
+                .is_some_and(|r| r.pass == ReviewPass::Select)
+            {
+                let tried: Vec<Value> = it
+                    .parent
+                    .as_ref()
+                    .map(|root| core.state.contenders_of(root))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|c| core.state.items.get(c))
+                    .map(|c| {
+                        json!({
+                            "item": c.id,
+                            "contender": c.contender,
+                            "branch": c.branch,
+                            "closed": c.closed,
+                        })
+                    })
+                    .collect();
+                out["contenders"] = json!(tried);
+            }
+            if let Some(k) = it.contender {
+                out["contender"] = json!(k);
+            }
+            if let Some(sel) = &it.selection {
+                out["selection"] = json!(sel);
+            }
             // What agents in the tree chose without asking, for whoever picks
             // the work up next and for the reviewer, who checks each one.
             if let Some(r) = core.state.items.get(&it.root)
@@ -807,6 +839,25 @@ impl<B: Broker> Tracker<B> {
                 why,
                 head,
             }
+        })
+        .await
+    }
+
+    /// Records which contender the select review the agent holds picks:
+    /// the root goes on from the branch it pushed.
+    pub(crate) async fn select(
+        &self,
+        agent: &AgentName,
+        item: &ItemId,
+        winner: ItemId,
+        why: String,
+    ) -> Result<Value, Error> {
+        bounded("why", &why, MAX_VERDICT_WHY)?;
+        self.held_write(agent, item, "selected", |attempt| WorkRecord::Selected {
+            item: item.clone(),
+            attempt,
+            winner,
+            why,
         })
         .await
     }
@@ -1671,6 +1722,25 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
             field("release", release)?;
             if release.is_empty() {
                 return Err(Error::Invalid("a release is needed".into()));
+            }
+            Ok(())
+        }
+        WorkRecord::Deployed { env, sha, .. } | WorkRecord::RolledBack { env, sha, .. } => {
+            if !env_ok(env) {
+                return Err(Error::Invalid(format!(
+                    "an environment is 1 to {MAX_ENV} letters, digits and -_./"
+                )));
+            }
+            if !sha_ok(sha) {
+                return Err(Error::Invalid("a commit is 40 lowercase hex digits".into()));
+            }
+            Ok(())
+        }
+        WorkRecord::Reverted { pr, .. } => {
+            if pr.is_empty() || pr.len() > MAX_PR_REF {
+                return Err(Error::Invalid(format!(
+                    "a reverting request is 1 to {MAX_PR_REF} bytes"
+                )));
             }
             Ok(())
         }

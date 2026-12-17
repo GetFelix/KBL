@@ -1998,6 +1998,11 @@ impl<B: Broker> Tracker<B> {
         self.0.settings.review_tiers.iter().any(|t| t == tier)
     }
 
+    /// The final review's tier: the last reviewer tier configured here.
+    pub(crate) fn final_review_tier(&self) -> Option<String> {
+        self.0.settings.review_tiers.last().cloned()
+    }
+
     fn review_lanes(&self, reviews: &[String]) -> Result<Vec<u8>, Error> {
         if reviews.len() > usize::from(REVIEW_LANES) {
             return Err(Error::Invalid(format!(
@@ -2202,6 +2207,7 @@ impl<B: Broker> Tracker<B> {
             || core.refused.get(item) == Some(&core.state.at)
             || self.review_full(&core.state, item)
             || (tier >= TIERS && core.state.worked_on(&it.root, &agent_key(agent)))
+            || core.state.contender_kept_from(item, &agent_key(agent))
         {
             return Ok(None);
         }

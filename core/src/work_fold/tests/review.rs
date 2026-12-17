@@ -103,6 +103,7 @@ fn reviewed_with(evidence_in: bool) -> Log {
             checks: PrChecks::Green,
             failing: None,
             mergeable: None,
+            merged_as: None,
         },
     });
     if evidence_in {
@@ -440,6 +441,7 @@ fn a_merge_recommendation_is_not_ready_without_green_checks_on_the_open_pr() {
                 checks,
                 failing,
                 mergeable: None,
+                merged_as: None,
             },
         });
         assert!(

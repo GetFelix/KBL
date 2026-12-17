@@ -155,6 +155,18 @@ struct WorkTriageArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct WorkSelectArgs {
+    /// Defaults to the review you hold.
+    item: Option<String>,
+    /// The contender item you pick. It must have finished with a branch.
+    winner: String,
+    /// Why this contender over the others.
+    why: String,
+    /// Your own key for this write, 1 to 64 characters of A-Z, a-z, 0-9, - and _. If a call may have landed and you did not see the answer, send it again with the same key and the same arguments: the tracker answers with the first write (`replayed: true`) instead of writing twice. The same key with other arguments is refused. Left out, a retry writes again.
+    request_key: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct WorkVerdictArgs {
     /// Defaults to the review you hold.
     item: Option<String>,
@@ -932,6 +944,27 @@ impl Server {
                 "/v1/work/verdict",
                 with_key(
                     json!({ "item": item, "verdict": a.verdict, "why": a.why, "head": a.head }),
+                    a.request_key.clone(),
+                ),
+            )
+            .await?;
+        Ok(reply.to_string())
+    }
+
+    #[tool(
+        description = "End the select review you hold by picking the contender its root goes on from: the finished contender whose branch best does what the root asks, and why. Read the contenders and their branches with work_context first. Complete the review after."
+    )]
+    async fn work_select(
+        &self,
+        Parameters(a): Parameters<WorkSelectArgs>,
+    ) -> Result<String, String> {
+        let item = self.item_or_held(a.item).await?;
+        let reply = self
+            .work()?
+            .tool(
+                "/v1/work/select",
+                with_key(
+                    json!({ "item": item, "winner": a.winner, "why": a.why }),
                     a.request_key.clone(),
                 ),
             )

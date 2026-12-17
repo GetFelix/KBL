@@ -22,6 +22,7 @@ fn status(checks: PrChecks) -> WorkRecord {
                 url: "https://ci.example/1".into(),
             }),
             mergeable: None,
+            merged_as: None,
         },
     }
 }

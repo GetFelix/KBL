@@ -257,6 +257,7 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/decide", post(decide::<B>))
         .route("/v1/work/finding", post(finding::<B>))
         .route("/v1/work/verdict", post(review_verdict::<B>))
+        .route("/v1/work/select", post(select::<B>))
         .route("/v1/work/scenarios", post(scenarios::<B>))
         .route("/v1/work/scenarios/read", post(scenarios_read::<B>))
         .route("/v1/work/scenarios/result", post(scenario_result::<B>))
@@ -415,6 +416,7 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/rules/read", post(rules_read::<B>))
         .route("/v1/work/lanes", post(lanes::<B>))
         .route("/v1/work/review-checks", post(review_checks::<B>))
+        .route("/v1/work/contenders", post(contenders::<B>))
         .route("/v1/work/retro", post(retro_set::<B>))
         .route("/v1/work/retro/propose", post(retro_propose::<B>))
         .route("/v1/work/retro/accept", post(retro_accept::<B>))
@@ -449,6 +451,7 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/agents", get(team_agents::<B>))
         .route("/v1/work/items/{item}", get(item::<B>))
         .route("/v1/work/items/{item}/history", get(history::<B>))
+        .route("/v1/work/items/{item}/provenance", get(provenance::<B>))
         .route("/v1/work/metrics/time-to-human", get(time_to_human::<B>))
         .route("/v1/work/metrics/summary-trust", get(summary_trust::<B>))
         .route("/v1/work/metrics/lanes", get(lane_metrics::<B>))
@@ -1059,6 +1062,26 @@ struct FindingBody {
     title: String,
     scenario: String,
     verdict: FindingVerdict,
+}
+
+/// A fix root to try `n` times, and the reviewer tier that picks the best.
+/// Format 51.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContendersBody {
+    item: ItemId,
+    n: u8,
+    /// Left out, the final review's tier.
+    #[serde(default)]
+    tier: Option<String>,
+}
+
+/// The contender a select review picks, and why. Format 51.
+#[derive(Deserialize)]
+struct SelectBody {
+    item: ItemId,
+    winner: ItemId,
+    why: String,
 }
 
 #[derive(Deserialize)]
@@ -2217,6 +2240,41 @@ async fn review_checks<B: Broker>(
     as_person(&call, rk, record).await
 }
 
+/// A person has a fix root tried by `n` contenders, each on its own branch,
+/// and a select review for a reviewer tier picks the one the root goes on from.
+async fn contenders<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<ContendersBody>) -> Response {
+    if let Err(d) = call.person() {
+        return denied(d);
+    }
+    // A tier no lane serves would leave the select review unclaimable.
+    let tier = match b.tier.or_else(|| call.tracker().final_review_tier()) {
+        Some(t) if call.tracker().is_review_tier(&t) => t,
+        Some(t) => {
+            return reply(Err(Error::Invalid(format!(
+                "{t:?} is not a reviewer tier here"
+            ))));
+        }
+        None => return reply(Err(Error::Invalid("no reviewer tier is set up".into()))),
+    };
+    let record = WorkRecord::ContendersSet {
+        item: b.item,
+        n: b.n,
+        tier,
+    };
+    as_person(&call, rk, record).await
+}
+
+/// The holder of a select review picks the contender its root goes on from.
+async fn select<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<SelectBody>) -> Response {
+    match call.agent() {
+        Ok(a) => reply(
+            call.keyed(rk, call.tracker().select(&a, &b.item, b.winner, b.why))
+                .await,
+        ),
+        Err(d) => denied(d),
+    }
+}
+
 /// A person sets a repo's retro threshold or turns its retros off.
 async fn retro_set<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<RetroSetBody>) -> Response {
     let record = WorkRecord::RetroSet {
@@ -2879,6 +2937,14 @@ async fn team_agents<B: Broker>(call: Call<B>) -> Response {
 async fn item<B: Broker>(call: Call<B>, Path(id): Path<ItemId>) -> Response {
     match call.person() {
         Ok(_) => reply(call.tracker().item(&id).await),
+        Err(d) => denied(d),
+    }
+}
+
+/// A merged root's provenance statement.
+async fn provenance<B: Broker>(call: Call<B>, Path(id): Path<ItemId>) -> Response {
+    match call.person() {
+        Ok(_) => reply(call.tracker().provenance(&id).await),
         Err(d) => denied(d),
     }
 }

@@ -22,6 +22,7 @@ fn status(checks: PrChecks, mergeable: Mergeable) -> WorkRecord {
                 url: "https://github.com/GetFelix/felix/actions/runs/1/job/2".into(),
             }),
             mergeable: Some(mergeable),
+            merged_as: None,
         },
     }
 }
