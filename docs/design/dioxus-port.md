@@ -444,7 +444,12 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
   compile every feature the bundles use; the bundles get their own job with the release. Decision: the job
   runs on every pull request, not only ones that touch `app/`, because `app/` builds `wasm/` and `core/` and a
   change there can break it.
-- **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
+- **Light theme (12b)**: the theme comes as `main.ts` picks it: `theme=light` or `theme=dark` in the link wins,
+  then the system's setting, and the palette's "Switch light and dark theme" flips it for the run. The root
+  element carries `data-theme`, and the tokens carry both themes, so no component changed. Decision: the
+  switch is not kept across runs, as on the web page, because the system's setting is the lasting choice and a
+  kept switch would quietly override it. Decision: no button in the top bar, because the web page has none and
+  the specimen is dark; the palette and the link are enough for the few who want light.
 
 ## Parts
 

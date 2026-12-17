@@ -40,6 +40,7 @@ pub mod spend;
 pub mod stages;
 pub mod story;
 pub mod system;
+pub mod theme;
 pub mod views;
 pub mod workers;
 pub mod writes;

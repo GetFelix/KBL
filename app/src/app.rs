@@ -71,6 +71,8 @@ pub struct Store {
     /// The page's clock, moved on every 30 s so ages stay true without a new record.
     pub now: Signal<f64>,
     pub view: Signal<View>,
+    /// Light or dark, from the link or the system, switched from the palette for the run.
+    pub theme: Signal<crate::logic::theme::Theme>,
     /// The gateway's host, shown beside the connection state.
     pub host: Signal<String>,
     /// The room whose log the page follows, for keys kept per room.
@@ -306,6 +308,7 @@ impl Store {
             conn: Signal::new(Conn::Setup),
             now: Signal::new(net::now_ms()),
             view: Signal::new(decode_view(&search)),
+            theme: Signal::new(crate::logic::theme::first_theme(&search, false)),
             host: Signal::new(String::new()),
             room: Signal::new(String::new()),
             seen: Signal::new(None),
