@@ -109,10 +109,27 @@ pub struct Places {
 /// `State.work_map` and the SCIP descriptor `work_fold/State#work_map().`
 /// all read as `["State", "work_map"]` at their end. A part's `(…)` is
 /// dropped, and so is a part with a space or nothing in it.
-fn name_parts(symbol: &str) -> Vec<&str> {
-    symbol_label(symbol)
-        .split(['/', '#', '.', ':', '`', '!'])
-        .map(|p| p.split('(').next().unwrap_or(p).trim())
+pub(super) fn name_parts(symbol: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for part in symbol_label(symbol).split(['/', '#', '.', ':', '!']) {
+        let part = part.split('(').next().unwrap_or(part);
+        // rust-analyzer names a method `impl#[State]work_map().`, or
+        // `impl#[State][Display]fmt().` for a trait's: the type it is on, then
+        // the name. The `impl` before them names nothing.
+        if part == "impl" {
+            continue;
+        }
+        if let Some(rest) = part.strip_prefix('[')
+            && let Some((owner, after)) = rest.split_once(']')
+        {
+            out.push(owner);
+            out.push(after.rsplit(']').next().unwrap_or(after));
+            continue;
+        }
+        out.push(part);
+    }
+    out.into_iter()
+        .map(|p| p.trim_matches('`').trim())
         .filter(|p| !p.is_empty() && !p.contains(char::is_whitespace))
         .collect()
 }

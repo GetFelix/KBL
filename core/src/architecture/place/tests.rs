@@ -102,6 +102,16 @@ fn a_symbol_goes_to_the_declared_element_of_its_name() {
         at("rust-analyzer cargo kbl-core 0.1.0 work_fold/State#work_map().").as_deref(),
         Some("core/work-fold/State/work_map")
     );
+    // rust-analyzer's form for a method names its type in brackets.
+    assert_eq!(
+        at("rust-analyzer cargo kbl-core 0.5.0 work_fold/work_map/impl#[State]work_map().")
+            .as_deref(),
+        Some("core/work-fold/State/work_map")
+    );
+    assert_eq!(
+        at("rust-analyzer cargo kbl-core 0.5.0 work_fold/impl#[State][Debug]apply().").as_deref(),
+        Some("core/work-fold/State/apply")
+    );
     // Two of a name: the owner picks one.
     assert_eq!(
         at("State::apply").as_deref(),
