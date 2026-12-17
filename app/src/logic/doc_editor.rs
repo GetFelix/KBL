@@ -23,21 +23,33 @@ pub fn is_markdown(kind: DocKind) -> bool {
 /// A Markdown file previews as a page and a flow as its steps in list form. A model and an
 /// API preview with their forms.
 pub fn has_preview(kind: DocKind) -> bool {
-    is_markdown(kind) || kind == DocKind::Flow
+    is_markdown(kind) || matches!(kind, DocKind::Flow | DocKind::Model)
+}
+
+/// A model has a form; other kinds are edited as text. An API's form comes in part 11b.
+pub fn has_form(kind: DocKind) -> bool {
+    kind == DocKind::Model
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Text,
+    Form,
     Preview,
 }
 
-/// The mode after `now` when the mode key is pressed.
+/// The mode after `now` when the mode key is pressed: text, then the form where there is one,
+/// then the preview where there is one.
 pub fn next_mode(now: Mode, kind: DocKind) -> Mode {
-    match now {
-        Mode::Text if has_preview(kind) => Mode::Preview,
-        _ => Mode::Text,
+    let mut order = vec![Mode::Text];
+    if has_form(kind) {
+        order.push(Mode::Form);
     }
+    if has_preview(kind) {
+        order.push(Mode::Preview);
+    }
+    let i = order.iter().position(|m| *m == now).unwrap_or(0);
+    order[(i + 1) % order.len()]
 }
 
 pub const R_READ_ONLY: &str = "Only a triager or above can edit and save an artifact.";
@@ -189,11 +201,13 @@ pub fn opened_at(d: &DocRow) -> String {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Problem {
     /// 1-based; 0 for a problem of the whole file.
     pub line: usize,
     pub message: String,
+    /// The repo path of a file the text names that is not linked to the feature.
+    pub link: Option<String>,
 }
 
 /// The 1-based line a byte offset falls on.
@@ -226,6 +240,7 @@ pub fn find_problems(text: &str, kind: DocKind, path: &str) -> Vec<Problem> {
     let size = text.len();
     if size > EDIT_MAX_BYTES {
         out.push(Problem {
+            link: None,
             line: 0,
             message: format!(
                 "The text is {} KiB. A save holds at most {} KiB.",
@@ -240,6 +255,7 @@ pub fn find_problems(text: &str, kind: DocKind, path: &str) -> Vec<Problem> {
             line += 1;
         } else if is_hidden(c) && out.len() < MAX_PROBLEMS {
             out.push(Problem {
+ link: None,
                 line,
                 message: format!(
                     "Hidden character {}. It changes how the text reads without showing. Delete it unless it belongs.",
@@ -256,6 +272,7 @@ pub fn find_problems(text: &str, kind: DocKind, path: &str) -> Vec<Problem> {
     {
         let why: String = e.to_string().chars().take(160).collect();
         out.push(Problem {
+            link: None,
             line: e.line(),
             message: format!("This is not valid JSON: {why}"),
         });
@@ -683,14 +700,17 @@ mod tests {
         );
         let probs = vec![
             Problem {
+                link: None,
                 line: 0,
                 message: String::new(),
             },
             Problem {
+                link: None,
                 line: 4,
                 message: String::new(),
             },
             Problem {
+                link: None,
                 line: 9,
                 message: String::new(),
             },
@@ -759,5 +779,15 @@ mod tests {
         assert!(failed);
         assert_eq!(rest, "");
         assert_eq!(take_save_result("?view=home"), None);
+    }
+
+    #[test]
+    fn the_mode_key_goes_text_form_preview() {
+        use DocKind::*;
+        assert_eq!(next_mode(Mode::Text, Model), Mode::Form);
+        assert_eq!(next_mode(Mode::Form, Model), Mode::Preview);
+        assert_eq!(next_mode(Mode::Preview, Model), Mode::Text);
+        assert_eq!(next_mode(Mode::Text, Spec), Mode::Preview);
+        assert_eq!(next_mode(Mode::Text, Api), Mode::Text);
     }
 }

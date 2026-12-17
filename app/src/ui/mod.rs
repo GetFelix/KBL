@@ -17,6 +17,7 @@ mod home;
 mod inbox;
 mod markdown_view;
 mod metrics;
+mod model_form;
 mod palette;
 pub mod panel;
 mod prices;
