@@ -37,7 +37,8 @@ const issue = JSON.parse(readFileSync(new URL("../ingest/fixtures/issue.json", i
 issue.url = `https://api.github.com/repos/${REPO}/issues/812`;
 issue.repository_url = `https://api.github.com/repos/${REPO}`;
 
-// GitHub as ingest reads it: the issue in every listing, no comments or links,
+// GitHub as ingest reads it: the issue in every listing, its author with write
+// access (an outside author's issue is only proposed), no comments or links,
 // and 404 for anything else (no releases, no pull requests).
 const github = createServer((req, res) => {
   const path = new URL(req.url, "http://gh").pathname;
@@ -48,6 +49,9 @@ const github = createServer((req, res) => {
   if (req.method !== "GET") return answer(404, { message: "Not Found" });
   if (path === `/repos/${REPO}/issues`) return answer(200, [issue]);
   if (path === `/repos/${REPO}/issues/812`) return answer(200, issue);
+  if (path === `/repos/${REPO}/collaborators/${issue.user.login}/permission`) {
+    return answer(200, { permission: "write" });
+  }
   if (
     path === `/repos/${REPO}/issues/comments` ||
     path === `/repos/${REPO}/issues/812/comments` ||

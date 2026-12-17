@@ -69,6 +69,9 @@ const github = createServer((req, res) => {
   if (req.method !== "GET") return answer(404, { message: "Not Found" });
   if (path === `/repos/${REPO}/issues`) return answer(200, [issue]);
   if (path === `/repos/${REPO}/issues/812`) return answer(200, issue);
+  if (path === `/repos/${REPO}/collaborators/${issue.user.login}/permission`) {
+    return answer(200, { permission: "write" });
+  }
   if (path === `/repos/${REPO}/pulls/${PR_NUMBER}`) {
     return answer(200, {
       number: PR_NUMBER,
