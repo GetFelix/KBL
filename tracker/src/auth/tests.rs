@@ -156,6 +156,7 @@ fn a_sealed_login_opens_only_unchanged_and_under_a_known_key() {
         verifier: "ve".into(),
         return_to: "/items".into(),
         until: 42,
+        app: None,
     };
     let sealed = before.seal(&login).unwrap();
     assert!(!sealed.contains("items") && !sealed.contains("entra"));
@@ -220,4 +221,31 @@ fn the_used_set_is_capped_and_never_refuses_a_fresh_state() {
     let last = format!("s{}", MAX_USED + 9);
     assert_eq!(sign_in.claim(&last, until), Err(Fail::State));
     assert_eq!(sign_in.held(), MAX_USED);
+}
+
+#[test]
+fn app_redirects_are_the_phone_scheme_or_a_loopback_listener() {
+    for ok in [
+        "kbl://signed-in",
+        "http://127.0.0.1:1/kbl/callback",
+        "http://127.0.0.1:65535/kbl/callback",
+    ] {
+        assert!(super::allowed_redirect(ok), "{ok}");
+    }
+    for bad in [
+        "kbl://signed-in/",
+        "kbl://other",
+        "http://127.0.0.1:65536/kbl/callback",
+        "http://127.0.0.1:0/kbl/callback",
+        "http://127.0.0.1:080/kbl/callback",
+        "http://127.0.0.1:+80/kbl/callback",
+        "http://127.0.0.1/kbl/callback",
+        "https://127.0.0.1:80/kbl/callback",
+        "http://[::1]:80/kbl/callback",
+        "http://127.0.0.1:80/kbl/callback?x=1",
+        "http://127.0.0.1:80/kbl/callback#x",
+        "http://127.0.0.1.evil.example:80/kbl/callback",
+    ] {
+        assert!(!super::allowed_redirect(bad), "{bad}");
+    }
 }

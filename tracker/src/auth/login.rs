@@ -30,6 +30,23 @@ pub(crate) struct Login {
     pub(crate) return_to: String,
     #[serde(rename = "u")]
     pub(crate) until: u64,
+    /// Set for a login a desktop or phone app started: the login ends at the
+    /// app with a one-time code instead of a cookie.
+    #[serde(rename = "a", default, skip_serializing_if = "Option::is_none")]
+    pub(crate) app: Option<AppLogin>,
+}
+
+/// What an app's login adds: where the one-time code goes, the app's PKCE
+/// challenge for that code, and the state the app drew. Checked by
+/// `app_login` before the IdP is asked. Docs: docs/design/native-sign-in.md.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AppLogin {
+    #[serde(rename = "r")]
+    pub(crate) redirect: String,
+    #[serde(rename = "c")]
+    pub(crate) challenge: String,
+    #[serde(rename = "s")]
+    pub(crate) state: String,
 }
 
 /// Seals with the current key, opens with the current or a previous one, so

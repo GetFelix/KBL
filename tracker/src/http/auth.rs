@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{App, bearer, denied, org_unavailable};
-use crate::auth::{Fail, SignIn};
+use crate::auth::{Back, Fail, Issued, SignIn};
 use crate::config::Caller;
 use crate::felix::Broker;
 
@@ -67,10 +67,15 @@ pub(super) async fn jwks<B: Broker>(State(app): State<Arc<App<B>>>) -> Response 
 pub(super) struct LoginQuery {
     #[serde(rename = "return")]
     return_to: Option<String>,
+    /// An app's login: where its code goes, its PKCE challenge, its state.
+    app: Option<String>,
+    challenge: Option<String>,
+    state: Option<String>,
 }
 
 /// Starts a login: a 302 to the IdP, and the cookie that holds the login and
-/// binds it to this browser.
+/// binds it to this browser. An app's login that is not of the allowed form
+/// gets a 400 and goes nowhere, since its redirect is not trusted.
 pub(super) async fn login<B: Broker>(
     State(app): State<Arc<App<B>>>,
     Path(provider): Path<String>,
@@ -79,8 +84,20 @@ pub(super) async fn login<B: Broker>(
     let Some(s) = app.teams.sign_in() else {
         return not_configured();
     };
+    let Ok(app_login) =
+        crate::auth::app_login(q.app.as_deref(), q.challenge.as_deref(), q.state.as_deref())
+    else {
+        return denied((
+            StatusCode::BAD_REQUEST,
+            "an app's sign-in needs app, challenge and state, and an allowed redirect",
+        ));
+    };
     let return_to = q.return_to.as_deref().unwrap_or("/");
-    match s.start(&provider, return_to).await {
+    let back = match &app_login {
+        Some(a) => Back::App(a.clone()),
+        None => Back::Page(crate::auth::safe_return(return_to)),
+    };
+    match s.start(&provider, return_to, app_login).await {
         Ok(started) => {
             let mut res = found(&started.location);
             add_cookie(
@@ -96,7 +113,7 @@ pub(super) async fn login<B: Broker>(
             );
             res
         }
-        Err(fail) => back_with(&crate::auth::safe_return(return_to), fail),
+        Err(fail) => back_with(&back, fail),
     }
 }
 
@@ -108,7 +125,9 @@ pub(super) struct CallbackQuery {
 }
 
 /// Where the IdP sends the browser back. Every answer is a 302 to the
-/// dashboard: with the refresh cookie on success, or with a fixed error code.
+/// dashboard, with the refresh cookie on success or a fixed error code; or,
+/// for an app's login, to the app's redirect with a one-time code or the
+/// error code, and its state.
 pub(super) async fn callback<B: Broker>(
     State(app): State<Arc<App<B>>>,
     Path(provider): Path<String>,
@@ -122,24 +141,27 @@ pub(super) async fn callback<B: Broker>(
     let secure = s.settings.secure();
     let mut res = match (q.code, q.state, q.error) {
         (_, Some(state), Some(_)) => {
-            let back = s.cancel(&provider, &state, login);
-            back_with(&back, Fail::Cancelled)
+            back_with(&s.cancel(&provider, &state, login), Fail::Cancelled)
         }
         (Some(code), Some(state), None) => match s.finish(&provider, &code, &state, login).await {
-            Ok((email, back)) => match app.teams.person_by_email(&email) {
-                Some(person) => match s.open(person, email) {
+            Ok((email, back)) => match (app.teams.person_by_email(&email), &back) {
+                (Some(person), Back::Page(path)) => match s.open(person, email) {
                     Ok(refresh) => {
-                        let mut res = found(&back);
+                        let mut res = found(path);
                         add_cookie(&mut res, &refresh_cookie(s, &refresh));
                         res
                     }
                     Err(fail) => back_with(&back, fail),
                 },
-                None => back_with(&back, Fail::UnknownPerson),
+                (Some(person), Back::App(a)) => match s.grant(person, email, &a.challenge) {
+                    Ok(code) => found(&format!("{}?code={code}&state={}", a.redirect, a.state)),
+                    Err(fail) => back_with(&back, fail),
+                },
+                (None, _) => back_with(&back, Fail::UnknownPerson),
             },
             Err((fail, back)) => back_with(&back, fail),
         },
-        _ => back_with("/", Fail::State),
+        _ => back_with(&Back::Page("/".into()), Fail::State),
     };
     add_cookie(
         &mut res,
@@ -182,17 +204,92 @@ pub(super) async fn refresh<B: Broker>(
         add_cookie(&mut res, &refresh_cookie(s, ""));
         return no_store(res);
     };
-    let mut res = Json(json!({
+    let mut res = Json(tokens(s, &issued)).into_response();
+    add_cookie(&mut res, &refresh_cookie(s, &issued.refresh));
+    no_store(res)
+}
+
+/// A refresh's answer, without the refresh token.
+fn tokens(s: &SignIn, issued: &Issued) -> serde_json::Value {
+    json!({
         "person": issued.person,
         "email": issued.email,
         "access_token": issued.access_token,
         "id_token": issued.id_token,
         "expires_in": issued.expires_in,
         "gateway": s.settings.gateway.as_ref().map(|g| json!({ "url": g.url, "room": g.room })),
-    }))
-    .into_response();
-    add_cookie(&mut res, &refresh_cookie(s, &issued.refresh));
-    no_store(res)
+    })
+}
+
+/// A refresh's answer with the refresh token in the body, for an app.
+fn app_tokens(s: &SignIn, issued: &Issued) -> Response {
+    let mut body = tokens(s, issued);
+    body["refresh_token"] = json!(issued.refresh);
+    no_store(Json(body).into_response())
+}
+
+fn not_signed_in(why: &str) -> Response {
+    no_store(super::refused(
+        StatusCode::UNAUTHORIZED,
+        "not signed in",
+        why,
+    ))
+}
+
+#[derive(Deserialize)]
+pub(super) struct AppTokenBody {
+    code: String,
+    verifier: String,
+}
+
+/// An app trades its login's one-time code and PKCE verifier for its first
+/// tokens and refresh token. Takes no cookie: what it needs is in the body.
+pub(super) async fn app_token<B: Broker>(
+    State(app): State<Arc<App<B>>>,
+    Json(b): Json<AppTokenBody>,
+) -> Response {
+    let Some(s) = app.teams.sign_in() else {
+        return not_configured();
+    };
+    match s.trade(&b.code, &b.verifier, |person, email| {
+        app.teams.still_has(person, email)
+    }) {
+        Some(issued) => app_tokens(s, &issued),
+        None => not_signed_in("code"),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct AppRefreshBody {
+    refresh_token: String,
+}
+
+/// The cookie refresh for an app: the refresh token in and out of the body.
+pub(super) async fn app_refresh<B: Broker>(
+    State(app): State<Arc<App<B>>>,
+    Json(b): Json<AppRefreshBody>,
+) -> Response {
+    let Some(s) = app.teams.sign_in() else {
+        return not_configured();
+    };
+    match s.refresh(&b.refresh_token, |person, email| {
+        app.teams.still_has(person, email)
+    }) {
+        Some(issued) => app_tokens(s, &issued),
+        None => not_signed_in("signed_out"),
+    }
+}
+
+/// Ends the session of the refresh token in the body.
+pub(super) async fn app_logout<B: Broker>(
+    State(app): State<Arc<App<B>>>,
+    Json(b): Json<AppRefreshBody>,
+) -> Response {
+    let Some(s) = app.teams.sign_in() else {
+        return not_configured();
+    };
+    s.logout(&b.refresh_token);
+    no_store(Json(json!({ "signed_out": true })).into_response())
 }
 
 /// Ends the session and clears the cookie.
@@ -256,8 +353,20 @@ pub(super) fn found(location: &str) -> Response {
     no_store(res)
 }
 
-/// A 302 to `path` with `sign_in_error` set to the failure's code.
-fn back_with(path: &str, fail: Fail) -> Response {
+/// A 302 to the dashboard path with `sign_in_error` set to the failure's
+/// code, or to the app's redirect with `error` and its state.
+fn back_with(back: &Back, fail: Fail) -> Response {
+    let path = match back {
+        Back::Page(path) => path.as_str(),
+        Back::App(a) => {
+            return found(&format!(
+                "{}?error={}&state={}",
+                a.redirect,
+                fail.code(),
+                a.state
+            ));
+        }
+    };
     let (path, fragment) = match path.split_once('#') {
         Some((p, f)) => (p, Some(f)),
         None => (path, None),

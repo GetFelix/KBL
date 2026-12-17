@@ -22,6 +22,7 @@ pub(crate) mod provider;
 pub(crate) mod settings;
 
 use jwt::Keys;
+pub(crate) use login::AppLogin;
 use login::{Login, Sealer};
 use provider::{Failed, Provider};
 pub(crate) use settings::Settings;
@@ -43,6 +44,14 @@ pub(crate) const MAX_PER_PERSON: usize = 16;
 pub(crate) const REUSE_GRACE_SECS: u64 = 5;
 /// How long an agent ID token lasts.
 pub(crate) const AGENT_TOKEN_SECS: u64 = 300;
+/// How long an app login's one-time code may wait for its trade.
+pub(crate) const APP_CODE_SECS: u64 = 60;
+/// Codes waiting for their trade; past it the one closest to expiry goes.
+/// Only a finished IdP sign-in adds one.
+pub(crate) const MAX_APP_CODES: usize = 1024;
+/// Where a phone app takes its code. Desktop apps use a loopback listener:
+/// `http://127.0.0.1:<port>/kbl/callback`.
+pub(crate) const APP_SCHEME_REDIRECT: &str = "kbl://signed-in";
 
 /// Unix seconds. Injected so tests can move time.
 pub(crate) type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -107,6 +116,34 @@ struct Session {
     until: u64,
 }
 
+/// Where a login ends: a path on the dashboard, or the app that started it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Back {
+    Page(String),
+    App(AppLogin),
+}
+
+impl Back {
+    fn of(login: &Login) -> Self {
+        match &login.app {
+            Some(app) => Back::App(app.clone()),
+            None => Back::Page(login.return_to.clone()),
+        }
+    }
+
+    fn home() -> Self {
+        Back::Page("/".into())
+    }
+}
+
+/// A one-time code an app login ended with, waiting for the app's trade.
+struct AppCode {
+    person: Key,
+    email: String,
+    challenge: String,
+    until: u64,
+}
+
 /// A started login: where to send the browser, and the sealed login cookie.
 pub(crate) struct Started {
     pub(crate) location: String,
@@ -135,6 +172,8 @@ pub(crate) struct SignIn {
     /// sign-in cannot grow it.
     used: Mutex<HashMap<String, u64>>,
     sessions: Mutex<HashMap<String, Session>>,
+    /// Hashes of app logins' one-time codes, until traded or expired.
+    codes: Mutex<HashMap<String, AppCode>>,
     /// Derives each refresh token from the one before it, so a retry with
     /// the replaced token can be given the current one without storing it.
     rotation: ring::hmac::Key,
@@ -164,6 +203,7 @@ impl SignIn {
             providers,
             used: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
+            codes: Mutex::new(HashMap::new()),
             rotation,
             clock,
         })
@@ -214,12 +254,17 @@ impl SignIn {
     /// Starts a login with `provider`: a new single-use state, nonce and PKCE
     /// verifier, sealed into the cookie that binds them to the browser. Keeps
     /// nothing on the tracker, so no number of starts can refuse a sign-in.
-    pub(crate) async fn start(&self, provider: &str, return_to: &str) -> Result<Started, Fail> {
+    /// `app`, checked by `app_login`, makes it an app's login.
+    pub(crate) async fn start(
+        &self,
+        provider: &str,
+        return_to: &str,
+        app: Option<AppLogin>,
+    ) -> Result<Started, Fail> {
         let p = self.provider(provider).ok_or(Fail::Provider)?;
         let now = self.now();
         let (state, nonce, verifier) = (draw()?, draw()?, draw()?);
-        let challenge =
-            jwt::b64(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref());
+        let challenge = challenge_of(&verifier);
         let location = p
             .authorize_url(
                 now,
@@ -238,6 +283,7 @@ impl SignIn {
                 verifier,
                 return_to: safe_return(return_to),
                 until: now + PENDING_SECS,
+                app,
             })
             .ok_or(Fail::Busy)?;
         Ok(Started { location, cookie })
@@ -258,13 +304,13 @@ impl SignIn {
         Ok(login)
     }
 
-    /// The return path of a login the IdP ended with an error. It claims no
+    /// Where a login the IdP ended with an error goes back to. It claims no
     /// state: any caller can get a sealed login from `/login`, so a cancel
     /// must not grow the used set.
-    pub(crate) fn cancel(&self, provider: &str, state: &str, cookie: Option<&str>) -> String {
+    pub(crate) fn cancel(&self, provider: &str, state: &str, cookie: Option<&str>) -> Back {
         self.opened(provider, state, cookie)
-            .map(|p| p.return_to)
-            .unwrap_or_else(|_| "/".into())
+            .map(|login| Back::of(&login))
+            .unwrap_or_else(|_| Back::home())
     }
 
     /// Marks `state` used, atomically, so of two callbacks with the same
@@ -309,11 +355,11 @@ impl SignIn {
         code: &str,
         state: &str,
         cookie: Option<&str>,
-    ) -> Result<(String, String), (Fail, String)> {
+    ) -> Result<(String, Back), (Fail, Back)> {
         let login = self
             .opened(provider, state, cookie)
-            .map_err(|f| (f, "/".to_owned()))?;
-        let back = login.return_to.clone();
+            .map_err(|f| (f, Back::home()))?;
+        let back = Back::of(&login);
         let p = self
             .provider(provider)
             .ok_or((Fail::Provider, back.clone()))?;
@@ -411,6 +457,12 @@ impl SignIn {
         let refresh = format!("{sid}.{next}");
         let (person, email) = (s.person.clone(), s.email.clone());
         drop(sessions);
+        Some(self.issue(sid, person, email, refresh))
+    }
+
+    /// Tokens for a live session `sid`, with the refresh token to hold next.
+    fn issue(&self, sid: &str, person: Key, email: String, refresh: String) -> Issued {
+        let now = self.now();
         let ttl = self.settings.access_ttl;
         let sub = format!("person:{}", person.as_str());
         let claims = |aud: &str| {
@@ -426,14 +478,77 @@ impl SignIn {
             c["name"] = json!(person.as_str());
             self.keys.sign(&c)
         });
-        Some(Issued {
+        Issued {
             person,
             email,
             access_token: self.keys.sign(&access),
             id_token,
             expires_in: ttl,
             refresh,
-        })
+        }
+    }
+
+    /// The one-time code an app login ends with, for `person` once the app
+    /// proves the verifier behind `challenge`. No session exists until then.
+    pub(crate) fn grant(
+        &self,
+        person: Key,
+        email: String,
+        challenge: &str,
+    ) -> Result<String, Fail> {
+        let now = self.now();
+        let code = draw()?;
+        let mut codes = self.codes.lock().expect("codes lock");
+        codes.retain(|_, c| c.until > now);
+        if codes.len() >= MAX_APP_CODES
+            && let Some(oldest) = codes
+                .iter()
+                .min_by_key(|(_, c)| c.until)
+                .map(|(k, _)| k.clone())
+        {
+            codes.remove(&oldest);
+        }
+        codes.insert(
+            hash(&code),
+            AppCode {
+                person,
+                email,
+                challenge: challenge.to_owned(),
+                until: now + APP_CODE_SECS,
+            },
+        );
+        Ok(code)
+    }
+
+    /// Trades an app login's code for a new session and its first tokens, if
+    /// the code is unused and in time, `verifier` is the one its challenge was
+    /// drawn from, and `still_in` still knows the person. The code is spent
+    /// whatever the answer, so a wrong verifier cannot be tried again.
+    pub(crate) fn trade(
+        &self,
+        code: &str,
+        verifier: &str,
+        still_in: impl Fn(&Key, &str) -> bool,
+    ) -> Option<Issued> {
+        let waiting = self.codes.lock().expect("codes lock").remove(&hash(code))?;
+        if waiting.until <= self.now()
+            || !verifier_ok(verifier)
+            || !provider::same(&challenge_of(verifier), &waiting.challenge)
+            || !still_in(&waiting.person, &waiting.email)
+        {
+            return None;
+        }
+        let refresh = self
+            .open(waiting.person.clone(), waiting.email.clone())
+            .ok()?;
+        let sid = refresh.split_once('.')?.0.to_owned();
+        Some(self.issue(&sid, waiting.person, waiting.email, refresh))
+    }
+
+    /// Codes waiting for their trade.
+    #[cfg(test)]
+    pub(crate) fn codes_held(&self) -> usize {
+        self.codes.lock().expect("codes lock").len()
     }
 
     /// Ends the session a refresh cookie names, if the cookie is its current
@@ -513,6 +628,66 @@ pub(crate) fn safe_return(path: &str) -> String {
         && path.len() <= 512
         && !path.chars().any(char::is_control);
     if ok { path.to_owned() } else { "/".into() }
+}
+
+/// The app login a `/login` call asks for: all three of `redirect`,
+/// `challenge` and `state`, or none for a dashboard login. Refused when only
+/// some are given or any is not of its form, so the IdP is never asked.
+pub(crate) fn app_login(
+    redirect: Option<&str>,
+    challenge: Option<&str>,
+    state: Option<&str>,
+) -> Result<Option<AppLogin>, ()> {
+    match (redirect, challenge, state) {
+        (None, None, None) => Ok(None),
+        (Some(r), Some(c), Some(s))
+            if allowed_redirect(r)
+                && c.len() == 43
+                && b64url(c)
+                && (16..=128).contains(&s.len())
+                && b64url(s) =>
+        {
+            Ok(Some(AppLogin {
+                redirect: r.to_owned(),
+                challenge: c.to_owned(),
+                state: s.to_owned(),
+            }))
+        }
+        _ => Err(()),
+    }
+}
+
+/// A redirect an app login may end at: the phone app's scheme, or a
+/// loopback listener on this device. Fixed here, never configured.
+pub(crate) fn allowed_redirect(redirect: &str) -> bool {
+    if redirect == APP_SCHEME_REDIRECT {
+        return true;
+    }
+    redirect
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|rest| rest.strip_suffix("/kbl/callback"))
+        .is_some_and(|port| {
+            !port.starts_with('0')
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok()
+        })
+}
+
+fn b64url(s: &str) -> bool {
+    s.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// A PKCE verifier as RFC 7636 draws it: 43 to 128 unreserved characters.
+fn verifier_ok(v: &str) -> bool {
+    (43..=128).contains(&v.len())
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+}
+
+/// The S256 challenge of a PKCE verifier.
+pub(crate) fn challenge_of(verifier: &str) -> String {
+    jwt::b64(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref())
 }
 
 pub(crate) fn hash(value: &str) -> String {

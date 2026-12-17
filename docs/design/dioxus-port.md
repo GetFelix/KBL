@@ -515,4 +515,6 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
 10. Docs and the spec editor.
 11. The model and API forms, the code view.
 12. Desktop and phone packages, CI jobs (12a), browser checks (12f), light theme (12b), CSP (12c),
-    serving it at `/app/` (12d) and retiring the TypeScript page.
+    serving it at `/app/` (12d), sign-on and saves in the desktop and phone apps ([native-sign-in.md](native-sign-in.md):
+    the tracker's sign-on routes (12g), the app's sign-on (12h), the tracker's saves from an app (12i), the app's
+    save (12j)) and retiring the TypeScript page.

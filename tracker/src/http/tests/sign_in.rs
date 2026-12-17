@@ -920,4 +920,266 @@ async fn without_a_sign_in_file_the_routes_are_not_there() {
         let (status, _) = get_json(&app, path, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }
+    for path in [
+        "/v1/auth/app/token",
+        "/v1/auth/app/refresh",
+        "/v1/auth/app/logout",
+    ] {
+        let body = json!({ "code": "c", "verifier": "v", "refresh_token": "r" });
+        let (status, _) = call(&app, path, None, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+const LOOPBACK: &str = "http://127.0.0.1:53111/kbl/callback";
+const VERIFIER: &str = "app-verifier-0123456789-0123456789-0123456789";
+const APP_STATE: &str = "app-state-0123456789";
+
+/// Starts an app's login with `redirect` and the challenge of `VERIFIER`.
+async fn start_app(r: &Rig, redirect: &str) -> Login {
+    let challenge = crate::auth::challenge_of(VERIFIER);
+    let res = raw(
+        &r.app,
+        Request::get(format!(
+            "/v1/auth/login/fake?app={redirect}&challenge={challenge}&state={APP_STATE}"
+        )),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+    let to = Url::parse(&location(&res)).unwrap();
+    Login {
+        query: to.query_pairs().into_owned().collect(),
+        authorize: format!("{}{}", to.origin().ascii_serialization(), to.path()),
+        binding: set_cookie(&res, "kbl_login").unwrap(),
+    }
+}
+
+/// An app's login through `fake` with `claims`: the callback's answer.
+async fn app_sign_in(r: &Rig, redirect: &str, code: &str, claims: Value) -> AxResponse {
+    let login = start_app(r, redirect).await;
+    approve(r, &login, code, claims);
+    callback(r, "fake", code, login.q("state"), Some(&login.binding)).await
+}
+
+/// The query of the redirect an app login ended at, after checking its base.
+fn at_app(res: &AxResponse, redirect: &str) -> HashMap<String, String> {
+    let to = location(res);
+    let (base, query) = to.split_once('?').unwrap();
+    assert_eq!(base, redirect);
+    Url::parse(&format!("http://x/?{query}"))
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect()
+}
+
+async fn trade(r: &Rig, code: &str, verifier: &str) -> (StatusCode, Value) {
+    call(
+        &r.app,
+        "/v1/auth/app/token",
+        None,
+        json!({ "code": code, "verifier": verifier }),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn an_app_login_ends_at_the_app_with_a_code_only_its_verifier_trades() {
+    let r = rig().await;
+    let res = app_sign_in(&r, LOOPBACK, "code-1", json!({})).await;
+    let back = at_app(&res, LOOPBACK);
+    assert_eq!(back["state"], APP_STATE);
+    assert!(
+        set_cookie(&res, "kbl_refresh").is_none(),
+        "an app login sets no refresh cookie"
+    );
+    assert_eq!(set_cookie(&res, "kbl_login").as_deref(), Some("kbl_login="));
+    assert_eq!(r.sign_in.codes_held(), 1);
+
+    // A wrong verifier spends the code: the right one cannot follow it.
+    let other = "another-verifier-0123456789-0123456789-0123";
+    let (status, body) = trade(&r, &back["code"], other).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["why"], "code");
+    let (status, _) = trade(&r, &back["code"], VERIFIER).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(r.sign_in.codes_held(), 0);
+
+    let res = app_sign_in(&r, LOOPBACK, "code-2", json!({})).await;
+    let back = at_app(&res, LOOPBACK);
+    let (status, body) = trade(&r, &back["code"], VERIFIER).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["person"], "gab");
+    assert_eq!(
+        body["gateway"],
+        json!({"url": "wss://kbl.test/ws", "room": "kbl"})
+    );
+    let access = body["access_token"].as_str().unwrap();
+    let (status, me) = get_json(&r.app, "/v1/me", Some(access)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(me["person"], "gab");
+    // Once only.
+    let (status, _) = trade(&r, &back["code"], VERIFIER).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // The refresh token rotates in the body, with the cookie's rules.
+    let first = body["refresh_token"].as_str().unwrap().to_owned();
+    let (status, body) = call(
+        &r.app,
+        "/v1/auth/app/refresh",
+        None,
+        json!({ "refresh_token": first }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let next = body["refresh_token"].as_str().unwrap().to_owned();
+    assert_ne!(next, first);
+    r.now.fetch_add(6, Ordering::SeqCst);
+    let (status, body) = call(
+        &r.app,
+        "/v1/auth/app/refresh",
+        None,
+        json!({ "refresh_token": first }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["why"], "signed_out");
+    let (status, _) = call(
+        &r.app,
+        "/v1/auth/app/refresh",
+        None,
+        json!({ "refresh_token": next }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "reuse ended the session");
+}
+
+#[tokio::test]
+async fn an_app_code_lasts_sixty_seconds() {
+    let r = rig().await;
+    let res = app_sign_in(&r, "kbl://signed-in", "code-1", json!({})).await;
+    let back = at_app(&res, "kbl://signed-in");
+    r.now.fetch_add(60, Ordering::SeqCst);
+    let (status, _) = trade(&r, &back["code"], VERIFIER).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn app_logout_ends_the_session_of_the_token_in_the_body() {
+    let r = rig().await;
+    let res = app_sign_in(&r, LOOPBACK, "code-1", json!({})).await;
+    let back = at_app(&res, LOOPBACK);
+    let (_, body) = trade(&r, &back["code"], VERIFIER).await;
+    let access = body["access_token"].as_str().unwrap().to_owned();
+    let refresh = body["refresh_token"].as_str().unwrap().to_owned();
+    // The cookie routes do not take it from a cookie for the app.
+    let res = raw(
+        &r.app,
+        Request::post("/v1/auth/app/logout")
+            .header(header::COOKIE, format!("kbl_refresh={refresh}")),
+    )
+    .await;
+    assert!(res.status().is_client_error());
+    let (status, _) = get_json(&r.app, "/v1/me", Some(&access)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = call(
+        &r.app,
+        "/v1/auth/app/logout",
+        None,
+        json!({ "refresh_token": refresh }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["signed_out"], true);
+    let (status, _) = get_json(&r.app, "/v1/me", Some(&access)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn an_app_login_with_a_bad_redirect_or_parts_missing_goes_nowhere() {
+    let r = rig().await;
+    let c = crate::auth::challenge_of(VERIFIER);
+    for query in [
+        format!("app=https://evil.example/kbl/callback&challenge={c}&state={APP_STATE}"),
+        format!("app=http://localhost:5000/kbl/callback&challenge={c}&state={APP_STATE}"),
+        format!("app=http://127.0.0.1:5000/kbl/callback/x&challenge={c}&state={APP_STATE}"),
+        format!(
+            "app=http://127.0.0.1:5000@evil.example/kbl/callback&challenge={c}&state={APP_STATE}"
+        ),
+        format!("app=http://127.0.0.1:99999/kbl/callback&challenge={c}&state={APP_STATE}"),
+        format!("app=http://127.0.0.1:/kbl/callback&challenge={c}&state={APP_STATE}"),
+        format!("app=kbl://signed-in.evil&challenge={c}&state={APP_STATE}"),
+        format!("app=kbl://signed-in&challenge=short&state={APP_STATE}"),
+        format!("app=kbl://signed-in&challenge={c}&state=short"),
+        format!("app=kbl://signed-in&challenge={c}&state=has%20space%200123456789"),
+        format!("app=kbl://signed-in&challenge={c}"),
+        format!("challenge={c}&state={APP_STATE}"),
+    ] {
+        let res = raw(&r.app, Request::get(format!("/v1/auth/login/fake?{query}"))).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{query}");
+        assert!(res.headers().get(header::LOCATION).is_none(), "{query}");
+        assert!(set_cookie(&res, "kbl_login").is_none(), "{query}");
+    }
+}
+
+#[tokio::test]
+async fn an_app_login_that_fails_tells_the_app_and_grants_nothing() {
+    let r = rig().await;
+    let res = app_sign_in(
+        &r,
+        LOOPBACK,
+        "code-1",
+        json!({ "email": "stranger@example.com" }),
+    )
+    .await;
+    let back = at_app(&res, LOOPBACK);
+    assert_eq!(back["error"], "unknown_person");
+    assert_eq!(back["state"], APP_STATE);
+    assert!(!back.contains_key("code"));
+    assert_eq!(r.sign_in.codes_held(), 0);
+
+    let login = start_app(&r, "kbl://signed-in").await;
+    let res = raw(
+        &r.app,
+        Request::get(format!(
+            "/v1/auth/callback/fake?error=access_denied&state={}",
+            login.q("state")
+        ))
+        .header(header::COOKIE, &login.binding),
+    )
+    .await;
+    let back = at_app(&res, "kbl://signed-in");
+    assert_eq!(back["error"], "cancelled");
+
+    // An unknown provider is refused before the IdP, and still told to the app.
+    let c = crate::auth::challenge_of(VERIFIER);
+    let res = raw(
+        &r.app,
+        Request::get(format!(
+            "/v1/auth/login/nope?app={LOOPBACK}&challenge={c}&state={APP_STATE}"
+        )),
+    )
+    .await;
+    assert_eq!(at_app(&res, LOOPBACK)["error"], "provider");
+}
+
+#[tokio::test]
+async fn a_person_taken_out_of_the_token_file_before_the_trade_gets_no_tokens() {
+    let r = rig().await;
+    let res = app_sign_in(&r, LOOPBACK, "code-1", json!({})).await;
+    let back = at_app(&res, LOOPBACK);
+    let without = r#"{"people":{"tok-ana":"ana"},"emails":{"ana":"ana@example.com"}}"#;
+    let teams = Teams::new(vec![team("default", Quiet::default(), without, 64).await])
+        .unwrap()
+        .with_sign_in(r.sign_in.clone());
+    let app = router(Arc::new(teams));
+    let (status, _) = call(
+        &app,
+        "/v1/auth/app/token",
+        None,
+        json!({ "code": back["code"], "verifier": VERIFIER }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

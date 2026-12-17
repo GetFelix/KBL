@@ -177,8 +177,14 @@ key, `typ: JWT`, and these claims:
   states is capped at 16,384 and pruned as its logins expire; at the cap the
   entry closest to expiry goes, so a fresh login is never refused. At most
   10,000 sessions (the oldest is ended when full),
-  16 per person (the oldest of theirs is ended). Bodies of the auth routes are
-  empty or tiny.
+  16 per person (the oldest of theirs is ended). An app login's one-time codes
+  wait at most 60 seconds, 1,024 at most (the one closest to expiry goes), and
+  only a finished IdP sign-in adds one. Bodies of the auth routes are empty or
+  tiny.
+- **From the desktop and phone apps**: the same sessions, started in the
+  system browser and traded for tokens with a one-time code and PKCE, with the
+  refresh token in the body of `POST /v1/auth/app/token`, `/app/refresh` and
+  `/app/logout` instead of a cookie ([native-sign-in.md](native-sign-in.md)).
 
 ### Why starting a login keeps no state
 
@@ -493,5 +499,5 @@ The rows are in [threat-model.md](../threat-model.md#sign-in-routes). In short:
 | `kbl-tool member add` granting the tracker-issued principal | Today the seed (dev) or an admin grants it |
 | Sessions across restarts and replicas | A shared store keyed by session id |
 | KMS or HSM signing | Behind `Keys::sign` |
-| Sign-on from the desktop and phone apps | Proposed in [native-sign-in.md](native-sign-in.md): the system browser, a one-time code traded with PKCE, the refresh token in the body |
+| Sign-on in the desktop and phone apps | The tracker's routes are built ([native-sign-in.md](native-sign-in.md)); the app's loopback listener, `kbl://` handling and keychain are next |
 | Back-channel logout and IdP session checks | A removed IdP account keeps its KBL session until the refresh token's absolute expiry (12 h) unless the person is also taken out of the token file |
