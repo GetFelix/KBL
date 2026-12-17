@@ -887,6 +887,88 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
   .graph-canvas .arrowhead { fill: CanvasText; }
 }
 
+/* The work map: lanes as bands, one per feature or repo, with the feature graph's boxes. Each
+   kind of link has its own line pattern as well as its colour, so none rests on colour alone. */
+.work-map .graph-scroll { max-height: 76vh; }
+.map-canvas .mlane-band { fill: transparent; }
+.map-canvas .mlane.alt .mlane-band { fill: var(--inset); }
+.map-canvas .mlane-edge { fill: var(--accent); opacity: 0.7; }
+.map-canvas .mlane-label { fill: var(--text); font-family: var(--font-sans); font-size: 13px; font-weight: var(--weight-bold); }
+.map-canvas .mlane-sub { fill: var(--subtle); font-family: var(--font-sans); font-size: 11px; letter-spacing: var(--tracking-label); text-transform: uppercase; }
+.map-canvas .mlane-open { fill: var(--accent-2-ink); font-family: var(--font-sans); font-size: 12px; text-decoration: underline; cursor: pointer; }
+.map-canvas .mlane-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.map-canvas .gnode.folded { cursor: pointer; }
+.map-canvas .gnode.folded .gbox { fill: transparent; stroke: var(--border-strong, var(--muted)); stroke-dasharray: 4 4; }
+.map-canvas .gnode.folded .gline1 { fill: var(--muted); }
+.map-canvas .gnode.folded:hover .gbox, .map-canvas .gnode.folded:focus-visible .gbox { stroke: var(--accent); }
+.map-canvas .edge.k-split { stroke: var(--muted); stroke-width: 2; stroke-dasharray: 1 5; stroke-linecap: round; }
+.map-canvas .edge.k-shares { stroke: var(--warn); stroke-dasharray: 7 4; }
+.map-canvas .edge.k-related { stroke: var(--magenta); stroke-dasharray: 2 6; stroke-linecap: round; }
+.map-canvas .edge.k-split.in-chain, .map-canvas .edge.k-shares.in-chain, .map-canvas .edge.k-related.in-chain { stroke-width: 2.5; opacity: 1; }
+.map-kinds { display: inline-flex; flex-wrap: wrap; gap: var(--space-3); }
+.map-kind { display: inline-flex; align-items: center; gap: var(--space-1); }
+.map-swatch { display: inline-block; width: 20px; height: 0; border-top: 2px solid var(--line-strong); }
+.map-kind.k-split .map-swatch { border-top: 2px dotted var(--muted); }
+.map-kind.k-shares .map-swatch { border-top: 2px dashed var(--warn); }
+.map-kind.k-related .map-swatch { border-top: 2px dotted var(--magenta); }
+.map-row-lane { margin-left: var(--space-2); color: var(--subtle); font-size: var(--text-xs); letter-spacing: var(--tracking-label); text-transform: uppercase; }
+.map-narrow { display: none; }
+@media (max-width: 720px) {
+  .map-wide { display: none; }
+  .map-narrow { display: block; }
+}
+@media (forced-colors: active) {
+  .map-canvas .mlane-edge { fill: CanvasText; }
+  .map-canvas .mlane-label, .map-canvas .mlane-sub { fill: CanvasText; }
+  .map-canvas .mlane-open { fill: LinkText; }
+}
+
+/* The architecture map: the element you are in is a frame holding its parts; what uses it from
+   outside stands left of the frame and what it uses right of it. Outside boxes are dashed, so the
+   inside and the outside differ by line as well as by colour. */
+.arch-map .graph-scroll { max-height: 76vh; }
+.arch-canvas .arch-frame-box { fill: var(--raised); fill-opacity: 0.35; stroke: var(--accent); stroke-width: 1.5; }
+.arch-canvas .arch-frame-title { fill: var(--text); font-family: var(--font-sans); font-size: 14px; font-weight: var(--weight-bold); }
+.arch-canvas .arch-frame-sub, .arch-canvas .arch-side { fill: var(--subtle); font-family: var(--font-sans); font-size: 11px; letter-spacing: var(--tracking-label); text-transform: uppercase; }
+.arch-canvas .arch-sig { fill: var(--muted); font-family: var(--font-mono); font-size: 12px; }
+.arch-canvas .gnode.side-users .gbox, .arch-canvas .gnode.side-used .gbox { fill: transparent; stroke-dasharray: 5 3; }
+.arch-canvas .gnode.side-users .gline2, .arch-canvas .gnode.side-used .gline2 { fill: var(--subtle); }
+.arch-crumbs ol { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); list-style: none; margin: var(--space-2) 0 0; padding: 0; font-size: var(--text-sm); }
+.arch-crumbs li + li::before { content: "/"; margin-right: var(--space-1); color: var(--subtle); }
+.arch-crumbs li[aria-current] { color: var(--text); font-weight: var(--weight-bold); }
+.arch-crumbs .btn.link-like { padding: 0 2px; min-height: 0; }
+.arch-about { max-width: 90ch; margin: var(--space-1) 0; color: var(--text); }
+.arch-repo { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--text); }
+.arch-detail { display: grid; gap: var(--space-1); max-width: 90ch; }
+.arch-detail p { margin: 0; }
+.arch-signature { margin: 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--inset); font-size: var(--text-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
+.arch-links { margin: 0; padding-left: var(--space-4); font-size: var(--text-sm); }
+.arch-detail .btn { justify-self: start; margin-top: var(--space-1); }
+.arch-row .btn.link-like { padding: 0; font-weight: var(--weight-bold); }
+.arch-row-about { display: block; color: var(--muted); }
+.arch-problems { margin-top: var(--space-3); font-size: var(--text-sm); }
+.arch-problems summary { color: var(--warn); cursor: pointer; }
+/* Open work on the map: a count on each box in the second accent, so it never reads as the
+   selection, and the boxes an item in focus sits in drawn in the same colour. */
+.arch-canvas .arch-work rect { fill: var(--accent-2); }
+.arch-canvas .arch-work text { fill: var(--bg); font-family: var(--font-mono); font-size: 11px; font-weight: var(--weight-bold); }
+.arch-canvas .gnode.holds-item .gbox { stroke: var(--accent-2-ink); stroke-width: 2; }
+.arch-focus { margin: var(--space-2) 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--accent-2); border-radius: var(--radius-sm); background: var(--accent-2-soft); max-width: 90ch; }
+.arch-focus p { margin: 0; }
+.arch-focus .btn.ghost { margin-left: var(--space-1); }
+.arch-spots { margin: var(--space-1) 0 0; padding-left: var(--space-4); font-size: var(--text-sm); }
+.arch-spots .btn.link-like, .arch-work-here .btn.link-like { padding: 0; min-height: 0; text-align: left; }
+.arch-work-here { margin-top: var(--space-2); }
+.arch-work-here .btn[aria-pressed="true"] { color: var(--accent-2-ink); font-weight: var(--weight-bold); }
+.arch-unplaced summary { color: var(--muted); }
+@media (forced-colors: active) {
+  .arch-canvas .arch-frame-box { stroke: CanvasText; fill: Canvas; }
+  .arch-canvas .arch-frame-title, .arch-canvas .arch-frame-sub, .arch-canvas .arch-side, .arch-canvas .arch-sig { fill: CanvasText; }
+  .arch-canvas .arch-work rect { fill: Highlight; }
+  .arch-canvas .arch-work text { fill: HighlightText; }
+  .arch-canvas .gnode.holds-item .gbox { stroke: Highlight; stroke-width: 3; }
+}
+
 /* 10a: the Artifacts tab. A failing read is said in words and marked by colour and a bar; the
    proposed links and the forms sit in their own panels so the list stays readable. */
 .docs > h3 { margin: 0 0 var(--space-1); }

@@ -38,6 +38,14 @@ pub(super) fn routes<B: Broker>() -> Router<Arc<App<B>>> {
             post(callgraph_put::<B>)
                 .layer(DefaultBodyLimit::max(kbl_core::callgraph::MAX_INDEX_BYTES)),
         )
+        // A repo's architecture files as JSON text: at most 4 MiB of text,
+        // which escaping can at most double.
+        .route(
+            "/v1/ingest/architecture",
+            post(architecture_put::<B>).layer(DefaultBodyLimit::max(
+                2 * kbl_core::architecture::MAX_TOTAL_BYTES + (64 << 10),
+            )),
+        )
         .route(
             "/v1/ingest/slices",
             post(slice_put::<B>).layer(DefaultBodyLimit::max(kbl_core::callgraph::MAX_SLICE_BYTES)),
@@ -376,6 +384,55 @@ async fn callgraph_put<B: Broker>(
                 &q.repo,
                 &q.commit,
                 body.to_vec(),
+            )
+            .await,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchitectureFile {
+    path: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchitectureBody {
+    repo: String,
+    commit: String,
+    files: Vec<ArchitectureFile>,
+}
+
+/// `POST /v1/ingest/architecture`: the `.yaml` files ingest read under a
+/// repo's `architecture/` at the default branch's head, each as its path
+/// under that directory and its text. The tracker parses them and keeps the
+/// tree in place of the repo's last one; no files removes it.
+async fn architecture_put<B: Broker>(
+    State(app): State<Arc<App<B>>>,
+    call: Call<B>,
+    Json(b): Json<ArchitectureBody>,
+) -> Response {
+    let w = match call.worker() {
+        Ok(w) => w,
+        Err(d) => return denied(d),
+    };
+    let closed = match call.teams.org() {
+        None => None,
+        Some(o) => match closed_to(&app, &o.org, call.team.name()) {
+            Some(c) => Some(c),
+            None => return super::org_unavailable(),
+        },
+    };
+    let files = b.files.into_iter().map(|f| (f.path, f.text)).collect();
+    reply(
+        call.tracker()
+            .ingest_architecture_put(
+                w.source.as_deref(),
+                closed.as_deref(),
+                &b.repo,
+                &b.commit,
+                files,
             )
             .await,
     )

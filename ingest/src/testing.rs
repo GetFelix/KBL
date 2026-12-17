@@ -118,6 +118,9 @@ struct Net {
     sent: Vec<Req>,
 }
 
+/// Architecture files sent to the tracker: repo, commit and files.
+pub(crate) type ArchitectureSent = (String, String, Vec<(String, String)>);
+
 /// GitHub as recorded. The last answer of a route repeats; a URL with no route gets a 404.
 #[derive(Clone, Default)]
 pub(crate) struct Script(Arc<Mutex<Net>>);
@@ -271,6 +274,8 @@ struct Inner {
     graphs: BTreeMap<String, (String, Vec<u8>)>,
     /// Slices stored, by artifact id.
     slices: BTreeMap<String, Vec<u8>>,
+    /// Architecture files sent, by repo: the commit and the files, in order.
+    architectures: Vec<ArchitectureSent>,
     /// People who hold the decider grant right now, as the org log would say.
     deciders: HashSet<String>,
     /// Commands relayed to `/v1/ingest/decide` and `/v1/ingest/logins/prove`.
@@ -310,6 +315,7 @@ impl Default for Fake {
             docs: BTreeMap::new(),
             graphs: BTreeMap::new(),
             slices: BTreeMap::new(),
+            architectures: Vec::new(),
             deciders: HashSet::new(),
             decides_sent: 0,
             ahead_ms: 0,
@@ -376,6 +382,11 @@ impl Fake {
     }
 
     /// Commands the worker relayed to the tracker.
+    /// The architecture files sent, in order: repo, commit and files.
+    pub(crate) fn architectures(&self) -> Vec<ArchitectureSent> {
+        self.0.lock().unwrap().architectures.clone()
+    }
+
     pub(crate) fn relays(&self) -> usize {
         self.0.lock().unwrap().decides_sent
     }
@@ -943,6 +954,20 @@ impl Tracker for Fake {
             symbols: graph.nodes.len() as u64,
             edges: graph.edges.len() as u64,
         })
+    }
+
+    async fn put_architecture(
+        &self,
+        repo: &str,
+        commit: &str,
+        files: &[(String, String)],
+    ) -> Result<()> {
+        self.0.lock().unwrap().architectures.push((
+            repo.to_owned(),
+            commit.to_owned(),
+            files.to_vec(),
+        ));
+        Ok(())
     }
 
     async fn put_slice(&self, bytes: &[u8]) -> Result<String> {

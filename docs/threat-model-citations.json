@@ -51,6 +51,10 @@
  "app/src/logic/app_sign_in.rs#read_phone_callback": [
   "Some(query) => read_answer(query, state),"
  ],
+ "app/src/logic/arch.rs#code_href": [
+  ".all(|s| !s.is_empty() && s != \".\" && s != \"..\");",
+  "let href = crate::logic::features::spec_href("
+ ],
  "app/src/logic/doc_editor.rs#app_save": [
   "let start = before.ends_with(START_PATH)"
  ],
@@ -157,6 +161,16 @@
  "core/src/api_form.rs#ref_ok": [
   "|| file.starts_with('/')",
   "|| first.contains(':')"
+ ],
+ "core/src/architecture.rs#file_path_ok": [
+  "&& path.split('/').count() <= MAX_PATH_SEGMENTS"
+ ],
+ "core/src/architecture.rs#parse": [
+  "if let Err(why) = screen(text) {"
+ ],
+ "core/src/architecture.rs#screen": [
+  "if s.deepest > MAX_DEPTH {",
+  "return Err(\"uses an alias (`*name`); these files hold no aliases\".into());"
  ],
  "core/src/callgraph.rs#CallGraph::new": [
   "if nodes.len() > MAX_NODES {",
@@ -841,6 +855,10 @@
   ".any(|o| o.eq_ignore_ascii_case(&format!(\"{app}[bot]\")))",
   "if own.iter().any(|o| o.eq_ignore_ascii_case(by)) {"
  ],
+ "ingest/src/github.rs#list_dir": [
+  ".take(MAX_DIR_ENTRIES)",
+  "let name = e[\"name\"].as_str().filter(|n| plain(n))?;"
+ ],
  "ingest/src/github.rs#marker_with_write": [
   ".filter(|r| r[\"created_at\"].as_str().is_some_and(|t| t >= updated_at))"
  ],
@@ -990,6 +1008,11 @@
  ],
  "ingest/src/sync.rs#write_back": [
   ".filter(|pr| self.may_write_to(&key, pr));"
+ ],
+ "ingest/src/sync/architecture.rs#Ingest::read_architecture": [
+  "if listed == MAX_DIRS {",
+  "if was == Some(listing) {",
+  "if *reads < found.len() || self.pages_left() < found.len() {"
  ],
  "ingest/src/sync/features.rs#Ingest::relay_commands": [
   "strangers.waits(c.id, real_held)",
@@ -1437,6 +1460,9 @@
  "tracker/src/http/features.rs#analysis_accept": [
   "return reply(Err(Error::Invalid(\"an accept takes no reason\".into())));"
  ],
+ "tracker/src/http/features.rs#architecture": [
+  "if let Err(res) = role_of(&call, &headers) {"
+ ],
  "tracker/src/http/features.rs#role_of": [
   "Some(o) => o.org.role_in(call.team.name(), &person),"
  ],
@@ -1712,6 +1738,16 @@
   "if !it.children.is_empty() {",
   "if s.stage(id) != Some(Stage::Triage) {",
   "if it.outside_author {"
+ ],
+ "tracker/src/tracker/architecture.rs#Tracker::architecture_read": [
+  ".ok_or_else(|| refused(\"no_such_tree\"))?,"
+ ],
+ "tracker/src/tracker/architecture.rs#Tracker::ingest_architecture_put": [
+  "return Err(refused(\"bad_commit\"));",
+  "if files.iter().any(|(p, _)| !file_path_ok(p)) {",
+  "return Err(refused(\"not_wanted\"));",
+  "return Err(refused(\"too_many_repos\"));",
+  ".io(None, self.0.broker.cursor_put(LIST, bytes, version))"
  ],
  "tracker/src/tracker/code.rs#Tracker::check_code_record": [
   "Some(meta) if meta == want => Ok(()),",

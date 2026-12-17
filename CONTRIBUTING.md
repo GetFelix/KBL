@@ -12,6 +12,7 @@
 - Tests must run without a model. Every agent role has a scripted stand-in, and CI uses it.
 - Plain TypeScript in `viewer/`, no UI framework.
 - Format with `cargo fmt` and prettier. Pin dependency versions.
+- Keep [architecture/](architecture/) current. A change that adds, moves, renames or removes a container, component, interface, model or function described there updates the files in the same pull request, and describes new parts worth knowing. `kbl-tool arch check` runs in CI and fails when a path or name there no longer matches the code. [docs/architecture.md](docs/architecture.md) has the format.
 
 ## Comments and docs
 

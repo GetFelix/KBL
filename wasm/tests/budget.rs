@@ -133,6 +133,7 @@ fn one_flow_read_over_ten_thousand_items_stays_well_under_the_hang_limit() {
 #[test]
 fn two_hundred_items_and_a_thousand_links_lay_out_inside_the_budget() {
     let mut times = Vec::new();
+    let mut map_times = Vec::new();
     for _ in 0..3 {
         let mut f = Folder::new();
         let mut at = 0u64;
@@ -180,9 +181,20 @@ fn two_hundred_items_and_a_thousand_links_lay_out_inside_the_budget() {
         times.push(ms_since(start));
         assert_eq!(g["nodes"].as_array().map(Vec::len), Some(GRAPH_ITEMS));
         assert_eq!(g["edges"].as_array().map(Vec::len), Some(GRAPH_LINKS));
+        let start = Instant::now();
+        let m: Value = serde_json::from_str(&f.work_map_json()).unwrap();
+        map_times.push(ms_since(start));
+        assert_eq!(m["nodes"].as_array().map(Vec::len), Some(GRAPH_ITEMS));
+        assert_eq!(m["links"].as_array().map(Vec::len), Some(GRAPH_LINKS));
     }
     let best = times.into_iter().fold(f64::INFINITY, f64::min);
     let limit = GRAPH_BUDGET_MS * SLOW;
     println!("graph of {GRAPH_ITEMS} items: {best:.1} ms, budget {limit} ms");
     assert!(best < limit, "{best:.1} ms over the {limit} ms budget");
+    let best = map_times.into_iter().fold(f64::INFINITY, f64::min);
+    println!("work map of {GRAPH_ITEMS} items: {best:.1} ms, budget {limit} ms");
+    assert!(
+        best < limit,
+        "work map: {best:.1} ms over the {limit} ms budget"
+    );
 }
