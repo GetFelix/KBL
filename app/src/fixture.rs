@@ -186,6 +186,36 @@ mod tests {
     use crate::logic::metrics::baselines;
 
     #[test]
+    fn the_home_fixtures_kbl_work_sits_on_kbls_architecture() {
+        let f = Fixture::home();
+        let mut b = Board::new();
+        for (n, r) in f.records.iter().enumerate() {
+            b.apply(n as u64, r).unwrap();
+        }
+        let all: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/architecture.json")).unwrap();
+        let tree = crate::logic::arch::parse_tree(&all["GetFelix/KBL"])
+            .tree
+            .unwrap();
+        let places = b.architecture_places("GetFelix/KBL", &tree).unwrap();
+        let at = |item: &str| -> Vec<String> {
+            crate::logic::arch::spots_of(&places, item)
+                .map(|p| p.spots.iter().map(|s| s.element.clone()).collect())
+                .unwrap_or_default()
+        };
+        assert_eq!(at("gh-2230"), ["app/views"]);
+        assert_eq!(at("gh-2244"), ["core/work-fold", "wasm/folder"]);
+        assert_eq!(at("gh-2207"), ["core/work-fold", "wasm/metrics"]);
+        // A directory with two components in it goes to what holds them.
+        assert_eq!(at("gh-2261"), ["app"]);
+        assert_eq!(at("gh-2263"), ["app/ui"]);
+        // KBL's other open items say nothing yet, and the felix repo's work is not here.
+        assert!(places.unplaced.iter().any(|u| u.item == "gh-2260"));
+        assert!(places.unplaced.iter().all(|u| u.why == "undeclared"));
+        assert!(at("gh-2219").is_empty() && !places.unplaced.iter().any(|u| u.item == "gh-2219"));
+    }
+
+    #[test]
     fn the_home_fixture_folds_whole_and_fills_every_section() {
         let f = Fixture::home();
         let mut b = Board::new();

@@ -51,6 +51,7 @@ mod snapshots;
 mod trust;
 mod usage;
 mod waiting_since;
+mod work_map;
 
 pub use snapshots::{
     Anchor, FOLD_REV, Lineage, SNAPSHOT_EVERY, Saved, Snapshot, Snapshots, fold_to,
@@ -92,6 +93,7 @@ pub use review_checks::{CheckBrief, MAX_CHECK_PATHS, ReviewChecks};
 pub use trust::{MIN_SAMPLE, TrustStats};
 pub use usage::Reported;
 pub use waiting_since::WaitingSince;
+pub use work_map::{Lane, LaneKind, LinkKind, MAX_MAP_NODES, MapLink, MapNode, WorkMap};
 
 const DEFAULT_MAX_ITEMS: u32 = 12;
 const DEFAULT_MAX_DEPTH: u8 = 3;

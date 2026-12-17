@@ -9,6 +9,7 @@ use crate::testing::{Fake, Script, cut, fixture, issue, labels, ok, status};
 
 const LIST: &str = "/repos/GetFelix/felix/issues?";
 
+mod architecture;
 mod changes;
 mod code;
 mod commands;
@@ -3729,4 +3730,10 @@ async fn below_the_fiftieth_format_the_merge_is_recorded_without_its_commit() {
     assert_eq!(s.items[&item].closed, Some(Closure::Merged));
     assert_eq!(s.items[&item].pr_status.clone().unwrap().merged_as, None);
     assert_eq!(rig.tracker.refused(), 1);
+}
+
+/// Whether `url` reads a file's contents, not a listing of `architecture/`,
+/// which every poll may make for its repos.
+pub(super) fn reads_file(url: &str) -> bool {
+    url.contains("/contents/") && !url.contains("/contents/architecture")
 }

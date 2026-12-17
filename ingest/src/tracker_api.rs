@@ -302,6 +302,16 @@ pub(crate) trait Tracker: Send + Sync {
         bytes: &[u8],
     ) -> impl Future<Output = Result<GraphStored>> + Send;
 
+    /// Sends the architecture files read from `repo` at `commit`, each as
+    /// its path under `architecture/` and its text, for the tracker to parse
+    /// and keep in place of the repo's last tree. No files: the repo has none.
+    fn put_architecture(
+        &self,
+        repo: &str,
+        commit: &str,
+        files: &[(String, String)],
+    ) -> impl Future<Output = Result<()>> + Send;
+
     /// Stores the slice an analysis names and returns its digest.
     fn put_slice(&self, bytes: &[u8]) -> impl Future<Output = Result<String>> + Send;
 
@@ -562,6 +572,30 @@ impl Tracker for Http {
         match (status, body["digest"].as_str()) {
             (200, Some(d)) => Ok(d.to_owned()),
             _ => bail!("could not store a doc copy: {status}: {body}"),
+        }
+    }
+
+    async fn put_architecture(
+        &self,
+        repo: &str,
+        commit: &str,
+        files: &[(String, String)],
+    ) -> Result<()> {
+        let files: Vec<Value> = files
+            .iter()
+            .map(|(path, text)| json!({ "path": path, "text": text }))
+            .collect();
+        let (status, body) = self
+            .send(
+                "/v1/ingest/architecture",
+                self.client
+                    .post(format!("{}/v1/ingest/architecture", self.base))
+                    .json(&json!({ "repo": repo, "commit": commit, "files": files })),
+            )
+            .await?;
+        match status {
+            200 => Ok(()),
+            _ => bail!("could not store the architecture of {repo}: {status}: {body}"),
         }
     }
 

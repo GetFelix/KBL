@@ -27,6 +27,7 @@
 //! - [`stored`]: the values kept in the results, leases and presence caches.
 
 pub mod api_form;
+pub mod architecture;
 pub mod artifact;
 pub mod callgraph;
 pub mod codec;
