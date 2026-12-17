@@ -222,7 +222,13 @@ pub fn Home() -> Element {
         },
     ];
     let charted: usize = slices.iter().map(|s| s.n).sum();
-    let binding = binding_stage(items, now, &base, false);
+    // While review is full the agents are paused, and the line says so.
+    let paused = {
+        let _ = (store.auth.read(), store.tracker.read());
+        app::signed_in(store).is_some()
+    } && crate::logic::header::review_full(&s.review_load, *store.review_limit.read())
+        .is_some();
+    let binding = binding_stage(items, now, &base, paused);
 
     let p85_wait = s.wait_on_person.as_ref().and_then(|w| w.p85_ms);
     let viewer = {

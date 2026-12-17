@@ -580,3 +580,22 @@ Every command the TypeScript page answered now works in the app, from its key an
 - **Dialogs keep their keys.** With a dialog over the page (a write, a feature dialog, sign-in, the leave
   question), page keys do nothing, as on the TypeScript page. Before, J could move the list under an open
   dialog, and Escape in the sign-in dialog also closed the item panel.
+
+### What 13c closes
+
+What the TypeScript page showed around every view now shows in the app too.
+
+- **The tab's title** carries the viewer's Needs you count, "(3) KBL", so the queue shows without opening
+  the tab. Signed out, or with nothing waiting, it is "KBL".
+- **Above every view**: the red main line (repository, failing check, how many merged since), the
+  review-full line while agents are paused ("review full: agents paused, 4/4: 3 in review, 1 in
+  progress"), and the sources chip, which opens to each source's state and Manage sources. Decision: the
+  review-full line only shows signed in, because the limit comes from the signed-in person's record for
+  the team; signed out the app does not know it.
+- **The flow line** sits at the foot of every view but Home, which has its own, and says so when the
+  binding stage is paused for review.
+- **Feature lights announce their changes**: when one of the viewer's features changes light, a status
+  line read by screen readers says "Retention is now red". Decision: the first reading only records what
+  was seen, so loading the page announces nothing.
+- **Needs you under a project** says how many more wait on the viewer in other projects, with Show all
+  projects.
