@@ -1,6 +1,6 @@
 # kbl-review: reviewing a pull request
 
-For `review` items. The claim's `review` says the pass (`first` or `final`), your tier and the pull
+For `review` items. The claim's `review` says the pass (`first`, `final` or `check`), your tier and the pull
 request (`pr`) you review. You did not write this change; KBL never gives a review to an author.
 
 Required result: each problem you find recorded with `work_finding`, and for a `final` review a
@@ -19,7 +19,11 @@ recommendation with `work_verdict`. Never a commit, a push or a comment on the p
    scenario that goes wrong. Choose its verdict: `fix` when the request must not merge without it,
    `defer` for real work outside this change, `dismiss` only to record something you checked and
    ruled out. One finding per problem; do not bundle.
-5. For a `first` review, complete the item. The final review waits for the fixes you asked for.
+5. For a `check` review, the claim's `check` names the one concern to read for (`check.text`) and
+   the changed paths that matched it (`check.paths`; all of the request when `check.truncated`).
+   Read the request for that concern only, starting from those paths, record what fails it as in
+   step 4, and complete the item. Leave everything else to the first and final reviews.
+   For a `first` review, complete the item. The final review waits for the fixes you asked for.
 6. For a `final` review, call `work_verdict`: `merge` only if you would merge it as it stands, with no
    fix open, or `block` with the reason. Say what you checked in the reason. Then complete the item.
 7. If the request has changed under you or you cannot read it, release the item with the reason that

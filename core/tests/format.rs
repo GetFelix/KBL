@@ -2877,3 +2877,43 @@ fn the_forty_sixth_format_bounds_asks_and_lists_assumptions_on_the_root() {
         }
     }
 }
+
+const FORMAT_47_LOG: &str = include_str!("work_format_47.jsonl");
+
+#[test]
+fn the_forty_seventh_format_opens_a_review_per_check_a_change_covers() {
+    use kbl_core::names::ItemId;
+    use kbl_core::work::ReviewPass;
+    assert_eq!(kbl_core::work::FORMAT_V47, 47);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V47) };
+    let log = entries(FORMAT_47_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let r1 = ItemId::new("r1").unwrap();
+    let v1 = ItemId::new("v1").unwrap();
+    let s = fold(&log);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let checks: Vec<_> = s.items[&r1]
+        .children
+        .iter()
+        .filter(|c| s.items[*c].check.is_some())
+        .collect();
+    // The migration matched; nothing touched the wire protocol.
+    assert_eq!(checks.len(), 1);
+    let c = &s.items[checks[0]];
+    let brief = c.check.as_ref().unwrap();
+    assert_eq!(brief.name, "migrations");
+    assert_eq!(brief.paths, vec!["db/migrations/0042_tenant_index.sql"]);
+    assert_eq!(brief.version, 1);
+    let spec = c.review.as_ref().unwrap();
+    assert_eq!(
+        (spec.pass, spec.tier.as_str()),
+        (ReviewPass::Check, "careful")
+    );
+    assert!(s.edges.contains(&(v1, checks[0].clone())));
+    // Stamped below 47, the checks are refused.
+    let mut below = log[1].1.clone();
+    below.v = 46;
+    assert!(below.v < below.min_format());
+}

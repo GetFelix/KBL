@@ -294,7 +294,7 @@
  "core/src/work_fold.rs#check_new_review": [
   "if rec.actor != Actor::Tracker {",
   "if reviews >= MAX_REVIEWS_PER_ROOT {",
-  "if spec.pass == ReviewPass::Verify {"
+  "if matches!(spec.pass, ReviewPass::Verify | ReviewPass::Check) {"
  ],
  "core/src/work_fold.rs#check_then": [
   "if par.depth.saturating_add(1) > max {",
@@ -2039,5 +2039,17 @@
  ],
  "wasm/src/features.rs#MAX_GRAPH_EDGES": [
   "const MAX_GRAPH_EDGES: usize = 2000;"
+ ],
+ "tracker/src/http.rs#review_checks": [
+  "if let Err(d) = call.person() {",
+  ".find(|t| !call.tracker().is_review_tier(t))"
+ ],
+ "core/src/work_fold/review_checks.rs#State::review_checks_set": [
+  "if rec.actor != Actor::Person {",
+  "return Err(Reject::BadReviewCheck);"
+ ],
+ "core/src/work_fold/review_checks.rs#State::open_check_reviews": [
+  "if for_request >= MAX_CHECK_REVIEWS_PER_REQUEST",
+  "if matched.is_empty() && !changes.truncated {"
  ]
 }

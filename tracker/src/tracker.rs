@@ -1988,6 +1988,12 @@ impl<B: Broker> Tracker<B> {
 
     /// The lanes of the reviewer tiers an agent asks for. Reviews are claimed
     /// only by naming their tier.
+    /// Whether `tier` is one of the reviewer tiers configured here, so a
+    /// review for it has a lane an agent can claim from.
+    pub(crate) fn is_review_tier(&self, tier: &str) -> bool {
+        self.0.settings.review_tiers.iter().any(|t| t == tier)
+    }
+
     fn review_lanes(&self, reviews: &[String]) -> Result<Vec<u8>, Error> {
         if reviews.len() > usize::from(REVIEW_LANES) {
             return Err(Error::Invalid(format!(
@@ -3977,6 +3983,9 @@ fn purpose(work: WorkKind) -> Option<&'static str> {
 /// What a verify item is for. Its scenarios are holdouts: the author never read them.
 const VERIFY_PURPOSE: &str = "Verify: run each holdout acceptance scenario against the head in verify.head of the root's pull request. Read them with work_scenarios and record passed, failed or unknown for each with work_scenario_result. Never copy a scenario's text anywhere the author can read: not into a note, a context entry, a comment or the pull request.";
 
+/// What a check review is for: one concern, the paths it matched, nothing else.
+const CHECK_PURPOSE: &str = "Review check: read the root's pull request for the one concern in check.text, starting from the changed paths in check.paths (all of the request when check.truncated). Record each problem with work_finding: fix for what this request must change, defer for what is out of its scope. Leave everything outside the check to the first and final reviews. Complete with no findings if the request meets the check.";
+
 /// What a fix whose head was green before the default branch moved adds to its purpose.
 const SEMANTIC_CONFLICT: &str = " Semantic conflict: the head was green before the default branch moved, so look first at what the default branch changed since.";
 
@@ -3994,6 +4003,9 @@ fn purpose_of(item: &kbl_core::work_fold::Item) -> Option<String> {
     }
     if item.verify.is_some() {
         return Some(VERIFY_PURPOSE.to_owned());
+    }
+    if item.check.is_some() {
+        return Some(CHECK_PURPOSE.to_owned());
     }
     let p = purpose(item.work)?;
     let semantic = item.fix_check.as_ref().is_some_and(|f| f.semantic_conflict);
@@ -4046,6 +4058,8 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
             // The head and scenarios version a verify item runs; the text is
             // read with `work_scenarios`.
             "verify": item.and_then(|i| i.verify.as_ref()),
+            // The concern a check review reads for and the paths it matched.
+            "check": item.and_then(|i| i.check.as_ref()),
             "finding": item.and_then(|i| i.finding),
             // The failed check to make pass; its log excerpt is context `check_log`.
             "fix_check": item.and_then(|i| i.fix_check.as_ref()),
