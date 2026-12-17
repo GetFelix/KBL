@@ -97,7 +97,8 @@ try {
   await page.goto(`${server.origin}/app/index.html?as=gabriel`);
   await page.waitFor(`!!document.querySelector('main.page')`, 60000);
   await settled();
-  check(await page.eval(`document.title`) === 'KBL', 'the page sets its title without eval');
+  // The title carries the viewer's Needs you count, "(3) KBL", or is "KBL" with none.
+  check(/^(\(\d+\) )?KBL$/.test(await page.eval(`document.title`)), 'the page sets its title without eval');
   check(await page.eval(`document.documentElement.dataset.theme`) === 'light', 'with no theme in the address the page follows the system theme');
 
   for (const theme of ['dark', 'light']) {
