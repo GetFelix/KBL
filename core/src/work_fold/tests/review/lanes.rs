@@ -235,6 +235,7 @@ fn a_merge_keeps_the_lane_it_merged_in() {
             checks: PrChecks::Green,
             failing: None,
             mergeable: None,
+            merged_as: None,
         },
     });
     let s = state(&l);
@@ -261,6 +262,7 @@ fn a_merge_keeps_the_lane_it_merged_in() {
             checks: PrChecks::Green,
             failing: None,
             mergeable: None,
+            merged_as: None,
         },
     });
     assert!(state(&l).items[&id("r1")].lane_at_merge.is_none());

@@ -857,6 +857,34 @@ async fn a_person_reads_items_one_item_and_its_history() {
 }
 
 #[tokio::test]
+async fn a_person_reads_a_roots_provenance_once_it_merged() {
+    let app = kept().await;
+    call(&app, "/v1/work/records", Some("tok-gab"), imported("a1")).await;
+    for path in [
+        "/v1/work/items/a1/provenance",
+        "/v1/teams/default/work/items/a1/provenance",
+    ] {
+        let (status, reply) = get_json(&app, path, Some("tok-gab")).await;
+        assert_eq!(
+            (status, reply["why"].as_str()),
+            (StatusCode::CONFLICT, Some("not_merged")),
+            "{path}: {reply}"
+        );
+    }
+    let (status, reply) = get_json(&app, "/v1/work/items/zz/provenance", Some("tok-gab")).await;
+    assert_eq!(
+        (status, reply["why"].as_str()),
+        (StatusCode::CONFLICT, Some("unknown_item"))
+    );
+    let path = "/v1/work/items/a1/provenance";
+    assert_eq!(
+        get_json(&app, path, Some("tok-w1")).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(get_json(&app, path, None).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn a_person_moves_an_item_into_needs_you_and_out_once_the_log_is_at_format_7() {
     let app = kept().await;
     call(&app, "/v1/work/records", Some("tok-gab"), imported("a1")).await;
@@ -2813,6 +2841,54 @@ async fn only_a_person_sets_review_checks_and_only_for_a_tier_served_here() {
         (StatusCode::CONFLICT, Some("bad_review_check")),
         "{reply}"
     );
+}
+
+#[tokio::test]
+async fn a_person_has_a_root_tried_by_contenders_for_a_tier_served_here() {
+    let app = app().await;
+    call(&app, "/v1/work/records", Some("tok-gab"), imported("a1")).await;
+    call(
+        &app,
+        "/v1/work/proposals/accept",
+        Some("tok-gab"),
+        json!({ "item": "a1", "tier": 1 }),
+    )
+    .await;
+    let body = json!({ "item": "a1", "n": 2 });
+    let (status, reply) = call(&app, "/v1/work/contenders", Some("tok-gab"), body.clone()).await;
+    assert_eq!(
+        (status, reply["why"].as_str()),
+        (StatusCode::CONFLICT, Some("format")),
+        "{reply}"
+    );
+    raise_to(&app, 51).await;
+    let (status, _) = call(&app, "/v1/work/contenders", Some("tok-w1"), body.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let mut db = body.clone();
+    db["tier"] = json!("db");
+    let (status, reply) = call(&app, "/v1/work/contenders", Some("tok-gab"), db).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    // Left out, the tier is the final review's.
+    let (status, reply) = call(&app, "/v1/work/contenders", Some("tok-gab"), body.clone()).await;
+    assert_eq!(
+        (status, reply["kind"].as_str()),
+        (StatusCode::OK, Some("contenders_set")),
+        "{reply}"
+    );
+    let (_, one) = get_json(&app, "/v1/work/items/a1", Some("tok-gab")).await;
+    assert_eq!(one["stage"].as_str(), Some("blocked"), "{one}");
+    let (status, reply) = call(&app, "/v1/work/contenders", Some("tok-gab"), body).await;
+    assert_eq!(
+        (status, reply["why"].as_str()),
+        (StatusCode::CONFLICT, Some("duplicate")),
+        "{reply}"
+    );
+    // Only the holder of the select review picks.
+    let pick = json!({ "item": "a1", "winner": "a1", "why": "smaller" });
+    let (status, _) = call(&app, "/v1/work/select", Some("tok-gab"), pick.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, reply) = call(&app, "/v1/work/select", Some("tok-w1"), pick).await;
+    assert_ne!(status, StatusCode::OK, "{reply}");
 }
 
 #[tokio::test]

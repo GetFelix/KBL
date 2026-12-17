@@ -12,7 +12,7 @@ use crate::logic::feature_docs::DocRow;
 use crate::logic::features::{Control, PanelMode, ReasonKind};
 use crate::logic::spec_marks::{
     MarginProposal, MarginRuling, is_spec_file, margin, margin_summary, proof_text, read_cover,
-    read_outline, readiness_text, section_at, write_in,
+    read_outline, readiness_text, section_at, shape_text, write_in,
 };
 
 use super::feature_dialogs::{self, Said};
@@ -226,11 +226,17 @@ pub(super) fn SpecMargin(
             }
             if spec {
                 p { class: "note margin-ready", id: "margin-ready",
-                    "data-ready": "{o.unproven.is_empty()}",
+                    "data-ready": "{o.unproven.is_empty() && o.unshaped.is_empty()}",
                     "{ready}"
+                }
+                if let Some(shape) = shape_text(&o) {
+                    p { class: "note margin-shape", id: "margin-shape", "{shape}" }
                 }
                 if m.top_unproven {
                     p { class: "note margin-unproven", "The text above the first heading states a requirement and names no proof." }
+                }
+                if m.top_unshaped {
+                    p { class: "note margin-unproven", "The text above the first heading has a requirement in no EARS shape." }
                 }
             }
             if !has_page {
@@ -270,7 +276,16 @@ pub(super) fn SpecMargin(
                                     code { "check:NAME" }
                                     " or "
                                     code { "scenario:\"NAME\"" }
+                                    " or "
+                                    code { "property:NAME" }
                                     " to its marker."
+                                }
+                            }
+                            if spec && s.unshaped {
+                                p { class: "note margin-unproven",
+                                    "A requirement here is in no EARS shape. Write it as "
+                                    code { "When …, the system SHALL …" }
+                                    " or another EARS shape."
                                 }
                             }
                             if spec && !s.section.proofs.is_empty() {

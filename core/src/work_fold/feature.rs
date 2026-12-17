@@ -351,6 +351,10 @@ impl State {
         if !read.summary.unproven.is_empty() {
             return Err(Reject::Unproven);
         }
+        // Only a read from format 52 lists them.
+        if !read.summary.unshaped.is_empty() {
+            return Err(Reject::Unshaped);
+        }
         let held = self
             .holdouts
             .get(id)

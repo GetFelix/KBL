@@ -841,6 +841,7 @@ pub(super) async fn seed(t: &Tracker<Fake>, id: &str, tier: u8) {
             title: format!("fix {id}"),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
     )
     .await
@@ -1716,6 +1717,7 @@ async fn a_tracker_that_lost_the_lease_serves_and_writes_nothing() {
                     title: "t".into(),
                     labels: vec![],
                     milestone: None,
+                    outside: false,
                 },
             )
             .await,
@@ -1880,6 +1882,7 @@ async fn ingest_writes_upstream_records_as_the_tracker_under_its_own_name() {
         title: "a bug".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     };
     t.ingest_record(key("ingest-gh"), imported.clone())
         .await
@@ -1892,6 +1895,7 @@ async fn ingest_writes_upstream_records_as_the_tracker_under_its_own_name() {
         title: "a bug".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     };
     let err = t.ingest_record(key("ingest-gh"), again).await.unwrap_err();
     assert!(matches!(err, Error::Refused { why } if why == "duplicate"));
@@ -1918,6 +1922,7 @@ async fn jira_and_github_roots(t: &Tracker<Fake>, pr: &str) {
             title: format!("fix {id}"),
             labels: vec![],
             milestone: None,
+            outside: false,
         })
         .await
         .unwrap();
@@ -1956,6 +1961,7 @@ fn pr_state(id: &str, pr: &str, phase: kbl_core::work::PrPhase) -> WorkRecord {
             checks: PrChecks::Green,
             failing: None,
             mergeable: None,
+            merged_as: None,
         },
     }
 }
@@ -2126,6 +2132,7 @@ async fn ingest_writing_a_context_entry_again_unchanged_logs_nothing() {
         title: "a bug".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     };
     ingest(imported).await.unwrap();
     let context = |body: &str| WorkRecord::Context {
@@ -2218,6 +2225,7 @@ async fn ingest_unlinks_only_an_edge_its_own_link_made() {
                 title: "a bug".into(),
                 labels: vec![],
                 milestone: None,
+                outside: false,
             },
         )
         .await
@@ -2273,6 +2281,7 @@ async fn ingest_cannot_touch_an_item_it_did_not_import() {
         title: "a bug".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     })
     .await
     .unwrap();
@@ -2313,6 +2322,7 @@ async fn ingest_cannot_touch_an_item_it_did_not_import() {
                 checks: kbl_core::work::PrChecks::Green,
                 failing: None,
                 mergeable: None,
+                merged_as: None,
             },
         },
         WorkRecord::Linked {
@@ -2408,6 +2418,7 @@ async fn ingest_cannot_close_as_merged_without_a_merged_status() {
             title: "a bug".into(),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
     )
     .await
@@ -2522,6 +2533,7 @@ async fn a_person_works_a_pull_request_and_marks_the_summary() {
             checks: PrChecks::Green,
             failing: None,
             mergeable: None,
+            merged_as: None,
         },
     };
     t.ingest_record(key("ingest-gh"), open(PrReview::Unreviewed))
@@ -2575,6 +2587,7 @@ async fn a_person_works_a_pull_request_and_marks_the_summary() {
                 checks: PrChecks::Green,
                 failing: None,
                 mergeable: None,
+                merged_as: None,
             },
         },
     )
@@ -2602,6 +2615,7 @@ async fn ingest_records_the_release_of_a_merged_root_once() {
             checks: kbl_core::work::PrChecks::Green,
             failing: None,
             mergeable: None,
+            merged_as: None,
         },
     };
     t.ingest_record(key("ingest-gh"), merged).await.unwrap();
@@ -2625,6 +2639,79 @@ async fn ingest_records_the_release_of_a_merged_root_once() {
         matches!(err, Error::Refused { ref why } if why == "already_shipped"),
         "{err}"
     );
+}
+
+#[tokio::test]
+async fn ingest_records_deploys_and_a_revert_only_on_a_merged_request() {
+    let fake = Fake::default();
+    let t = start(&fake).await;
+    t.person_record(
+        key("gab"),
+        WorkRecord::FormatRaised {
+            to: kbl_core::work::FORMAT_V53,
+        },
+    )
+    .await
+    .unwrap();
+    let pr = "GetFelix/felix#9";
+    fixed(&t, Some(pr)).await;
+    let sha = "1111111111111111111111111111111111111111";
+    let deployed = || WorkRecord::Deployed {
+        item: item("a1"),
+        env: "production".into(),
+        sha: sha.into(),
+    };
+    // Before upstream shows the request merged, ingest may not say it shipped.
+    let err = t
+        .ingest_record(key("ingest-gh"), deployed())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Refused { ref why } if why == "not_merged"),
+        "{err}"
+    );
+    let merged = WorkRecord::PrStatus {
+        item: item("a1"),
+        status: kbl_core::work::PrSnapshot {
+            pr: pr.into(),
+            phase: kbl_core::work::PrPhase::Merged,
+            review: kbl_core::work::PrReview::Unreviewed,
+            checks: kbl_core::work::PrChecks::Green,
+            failing: None,
+            mergeable: None,
+            merged_as: None,
+        },
+    };
+    t.ingest_record(key("ingest-gh"), merged).await.unwrap();
+    let close = WorkRecord::Closed {
+        item: item("a1"),
+        why: kbl_core::work::CloseWhy::Merged,
+    };
+    t.ingest_record(key("ingest-gh"), close).await.unwrap();
+    t.ingest_record(key("ingest-gh"), deployed()).await.unwrap();
+    // A malformed commit is refused before it reaches the log.
+    let bad = WorkRecord::RolledBack {
+        item: item("a1"),
+        env: "production".into(),
+        sha: "abc".into(),
+    };
+    assert!(matches!(
+        t.ingest_record(key("ingest-gh"), bad).await.unwrap_err(),
+        Error::Invalid(_)
+    ));
+    t.person_record(
+        key("gab"),
+        WorkRecord::Reverted {
+            item: item("a1"),
+            pr: "GetFelix/felix#12".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let read = t.item(&item("a1")).await.unwrap();
+    assert_eq!(read["item"]["deploys"][0]["env"], "production");
+    assert_eq!(read["item"]["deploys"][0]["sha"], sha);
+    assert_eq!(read["item"]["reverted"]["pr"], "GetFelix/felix#12");
 }
 
 #[tokio::test]
@@ -2663,6 +2750,7 @@ pub(super) async fn seed_in_felix(t: &Tracker<Fake>, id: &str) {
             title: format!("fix {id}"),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
     )
     .await
@@ -2851,6 +2939,7 @@ async fn no_route_writes_an_oversized_string() {
         title: title.into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     };
     // Ingest.
     for r in [
@@ -3454,6 +3543,7 @@ async fn an_append_on_a_state_that_may_miss_records_is_refused() {
         title: "t".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     };
     assert!(matches!(
         t.append(&mut core, Actor::Person, key("gab"), record).await,
@@ -3573,6 +3663,7 @@ pub(super) fn imported(id: &str) -> WorkRecord {
         title: "t".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     }
 }
 

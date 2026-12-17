@@ -763,8 +763,15 @@ impl<T: Transport> Source for Github<T> {
             checks: PrChecks::NoChecks,
             failing: None,
             mergeable: None,
+            merged_as: None,
         };
         if phase != PrPhase::Open {
+            // The commit the merge landed as, which a provenance statement names.
+            status.merged_as = (phase == PrPhase::Merged)
+                .then(|| pull["merge_commit_sha"].as_str())
+                .flatten()
+                .filter(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(str::to_owned);
             // Without the merge time no release can be placed after it.
             let merge = (phase == PrPhase::Merged)
                 .then(|| {
@@ -994,6 +1001,13 @@ impl<T: Transport> Source for Github<T> {
             _ => {}
         }
         Ok(links)
+    }
+
+    async fn author_writes(&self, repo: &str, login: &str) -> Result<Option<bool>, SourceError> {
+        if login.is_empty() {
+            return Ok(Some(false));
+        }
+        Ok(Some(self.may_write(repo, login).await?))
     }
 
     async fn proposal_thread(

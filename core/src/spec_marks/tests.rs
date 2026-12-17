@@ -283,3 +283,83 @@ fn the_summary_lists_the_proofs_and_the_unproven_sections() {
     let s = summarize(DocKind::Spec, "docs/spec.md", b"# A\nPlain text.\n").unwrap();
     assert!(s.proofs.is_empty() && s.unproven.is_empty());
 }
+
+#[test]
+fn a_requirement_sentence_is_in_an_ears_shape_or_not() {
+    let shaped = [
+        "The tracker SHALL record each claim.",
+        "the work tracker MUST NOT drop an event",
+        "When a claim lands, the tracker SHALL record it.",
+        "While the log is frozen, the tracker MUST refuse writes.",
+        "If the budget is spent, then the tracker SHALL refuse a claim.",
+        "If the budget is spent, the tracker SHALL refuse a claim.",
+        "Where a lane has rules, the tracker SHALL route by them.",
+        "While the log is open, when a claim lands, the tracker SHALL record it.",
+        "When a, b and c land, the tracker SHALL record them.",
+        "**The tracker** SHALL record each claim.",
+    ];
+    for s in shaped {
+        assert!(ears_shaped(s), "{s:?}");
+    }
+    let unshaped = [
+        "Each claim MUST name its attempt.",
+        "It is REQUIRED.",
+        "The tracker SHALL.",
+        "When a claim lands the tracker SHALL record it.",
+        "When, the tracker SHALL record it.",
+        "When the tracker MUST, the tracker SHALL record it.",
+        "Then the tracker SHALL record it.",
+        "The tracker, and the log, SHALL agree.",
+        "The one two three four five six seven eight nine ten eleven twelve thirteen SHALL x.",
+    ];
+    for s in unshaped {
+        assert!(!ears_shaped(s), "{s:?}");
+    }
+}
+
+const SHAPED: &str = "<!-- kbl: ears -->\nThe system SHALL start.\n# Claims\n<!-- kbl: check:a property:claims_are_unique -->\nWhen a claim lands,\nthe tracker SHALL record it. Each claim MUST name\nits attempt.\n\n- When an item closes, the tracker SHALL free it.\n- Items MUST stay.\n# Table\n| when | what |\n| --- | --- |\n| x | The tracker SHALL keep `a, b. c` intact. |\n# Code\n```\nIt MUST be.\n```\nThe store SHALL keep `x.y` as is.\n";
+
+#[test]
+fn a_doc_that_asks_for_ears_lists_the_sections_with_another_shape() {
+    let o = outline(SHAPED);
+    assert!(o.ears);
+    let counts: Vec<(&str, u32)> = o
+        .sections
+        .iter()
+        .map(|s| (s.slug.as_str(), s.unshaped))
+        .collect();
+    // Two in claims: a sentence that runs over lines, and a list item.
+    assert_eq!(counts, [("claims", 2), ("table", 0), ("code", 0)]);
+    assert_eq!(o.unshaped, ["claims"]);
+    // A property proof proves a section as a check does.
+    assert_eq!(
+        o.sections[0].proofs,
+        [
+            (ProofKind::Check, "a".to_owned()),
+            (ProofKind::Property, "claims_are_unique".to_owned())
+        ]
+    );
+    assert_eq!(o.unproven, [TOP, "table", "code"]);
+    // Without the ask the sections are still counted, and none is listed.
+    let o = outline(&SHAPED.replacen("<!-- kbl: ears -->\n", "", 1));
+    assert!(!o.ears);
+    assert_eq!(o.sections[0].unshaped, 2);
+    assert!(o.unshaped.is_empty());
+    let o = outline("<!-- kbl: ears -->\nRows MUST be kept.\n# A\nThe store SHALL keep rows.\n");
+    assert_eq!(o.unshaped, [TOP]);
+}
+
+#[test]
+fn the_summary_lists_the_unshaped_sections_and_an_older_log_holds_less() {
+    let mut s = summarize(DocKind::Spec, "docs/spec.md", SHAPED.as_bytes()).unwrap();
+    assert_eq!(s.unshaped, ["claims"]);
+    assert!(s.fits(DocKind::Spec));
+    let mut older = s.clone();
+    older.fit_to(crate::work::FORMAT_V51);
+    assert!(older.unshaped.is_empty());
+    // A property proof is a check CI runs too, so an older log keeps it as one.
+    assert!(older.proofs.iter().all(|p| p.kind == ProofKind::Check));
+    assert_eq!(older.proofs.len(), s.proofs.len());
+    s.fit_to(crate::work::FORMAT_V42);
+    assert!(s.proofs.is_empty() && s.unproven.is_empty() && s.unshaped.is_empty());
+}

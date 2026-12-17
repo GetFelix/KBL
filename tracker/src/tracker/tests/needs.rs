@@ -42,6 +42,7 @@ async fn root(t: &Tracker<Fake>, id: &str, needs: &[&str]) {
             title: format!("fix {id}"),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
     )
     .await

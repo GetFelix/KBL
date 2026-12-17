@@ -1483,6 +1483,7 @@ async fn import(t: &crate::tracker::Tracker<Fake>, id: &str, upstream: &str) {
             title: format!("fix {id}"),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
     )
     .await;
@@ -1746,6 +1747,7 @@ async fn an_agent_reaches_only_the_repos_its_grants_name() {
             title: "fix f3".into(),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
     )
     .await;
@@ -2017,6 +2019,7 @@ async fn an_unclear_triage_waits_in_my_queue_and_is_never_ready() {
             title: "fix u1".into(),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
     )
     .await
@@ -2765,6 +2768,7 @@ async fn a_person_adjusts_triage_s_advice_only_at_format_17_and_on_the_answer_th
             title: "fix a1".into(),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
     )
     .await
@@ -2963,6 +2967,7 @@ async fn triaging(repo: &str) -> (Fake, Tracker<Fake>) {
         title: "fix a1".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     })
     .await;
     record(WorkRecord::Proposed {
@@ -3220,6 +3225,7 @@ async fn ingest_takes_an_issue_only_for_a_prerequisite_a_person_accepted() {
         title: "gateway needs a CAS call".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     };
     let refused = |e: Error| match e {
         Error::Refused { why } => why,
@@ -3499,6 +3505,7 @@ async fn ingest_cannot_unlink_a_prerequisite_from_an_answer() {
             title: "gateway needs a CAS call".into(),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
     )
     .await

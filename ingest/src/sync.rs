@@ -474,6 +474,8 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         // Left in `waiting` until its comments are in, so a poll that stops
         // in between does one more pass.
         let was_waiting = p.state.waiting.contains(&key);
+        let outside = self.outside(&rule, issue).await?;
+        let admit = rule.mode == Mode::Admit && !outside;
         if let Some(root) = p.roots.get(&key).cloned() {
             // Imported by a poll that stopped before it saved.
             let item = root.item.clone();
@@ -481,11 +483,11 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             // may not have reached is redone. The root is tracked only once
             // they land: a saved item makes later polls follow it and skip them.
             self.context(&item, "issue", issue_text(issue)).await?;
-            self.context(&item, "intake", intake_text(&rule, issue))
+            self.context(&item, "intake", intake_text(&rule, issue, outside))
                 .await?;
             // A reopened root is back in Triage for a person to accept again,
             // and a reopen through `follow` never admits, so neither does this.
-            if rule.mode == Mode::Admit && !root.closed && root.reopened_by.is_none() {
+            if admit && !root.closed && root.reopened_by.is_none() {
                 self.admit(
                     &item,
                     &rule,
@@ -524,8 +526,19 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             title: cut_title(&issue.title),
             labels: labels.clone(),
             milestone: milestone.clone(),
+            outside,
         };
         let mut appended = self.tracker.append(&imported).await?;
+        // A log below format 49 refuses the mark. The root is still only
+        // proposed, so a person accepts it either way.
+        if matches!(&appended, Appended::Refused(why) if why == "format")
+            && let WorkRecord::Imported {
+                outside: o @ true, ..
+            } = &mut imported
+        {
+            *o = false;
+            appended = self.tracker.append(&imported).await?;
+        }
         // A log not yet raised to format 19 refuses the facts. The root is
         // imported without them, and the next poll writes them as an edit.
         let mut facts_written = true;
@@ -550,14 +563,14 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             }
         }
         self.context(&item, "issue", issue_text(issue)).await?;
-        self.context(&item, "intake", intake_text(&rule, issue))
+        self.context(&item, "intake", intake_text(&rule, issue, outside))
             .await?;
         // Before the admit: an admitted root is Ready at once, and an agent must
         // not be able to take it before its needs are on it.
         if !self.map_class(&item, &rule, issue).await? {
             facts_written = false;
         }
-        if rule.mode == Mode::Admit {
+        if admit {
             self.admit(&item, &rule, issue, true).await?;
         }
         p.roots.insert(
@@ -566,18 +579,13 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                 item: item.clone(),
                 source: self.source.name().to_owned(),
                 upstream_id: key.clone(),
-                stage: if rule.mode == Mode::Admit {
-                    "ready"
-                } else {
-                    "triage"
-                }
-                .to_owned(),
+                stage: if admit { "ready" } else { "triage" }.to_owned(),
                 closed: false,
                 closed_by_sync: false,
                 closed_by_merge: Some(false),
                 left_scope_by_sync: false,
                 reopened_by: None,
-                has_children: rule.mode == Mode::Admit && rule.triage == Triage::Run,
+                has_children: admit && rule.triage == Triage::Run,
                 pr: None,
                 claimed_at_ms: None,
                 pr_status: None,
@@ -598,6 +606,23 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         p.state.waiting.remove(&key);
         p.touched.push(key);
         Ok(())
+    }
+
+    /// Whether `issue` comes from an author with no write access to its
+    /// repo under a rule that gates on it: such an issue is only proposed,
+    /// whatever the rule's mode. A source that cannot tell gates nothing.
+    async fn outside(&self, rule: &Rule, issue: &Issue) -> Result<bool, SourceError> {
+        let own = self.source.own_logins();
+        if rule.outside_authors == Some(Mode::Admit)
+            || own.iter().any(|o| o.eq_ignore_ascii_case(&issue.author))
+        {
+            return Ok(false);
+        }
+        let writes = self
+            .source
+            .author_writes(&issue.id.repo, &issue.author)
+            .await?;
+        Ok(writes == Some(false))
     }
 
     /// Writes the type and area the rule's label maps give. The tracker
@@ -1088,7 +1113,8 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
     /// Writes `status` for `item` unless the fold already holds it (`held`),
     /// and returns the status the log holds after. A log below format 29
     /// refuses `mergeable`: the status is written without it, and the rest of
-    /// the poll leaves it out.
+    /// the poll leaves it out. One below 50 refuses `merged_as`, which is
+    /// dropped the same way.
     async fn write_status(
         &self,
         p: &mut Poll,
@@ -1107,6 +1133,11 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             match self.tracker.append(&record).await? {
                 Appended::Written => return Ok(Ok(status)),
                 Appended::Refused(why) if why == "duplicate" => return Ok(Ok(status)),
+                // Below format 50 the merge commit is refused; the merge is
+                // still recorded without it.
+                Appended::Refused(why) if why == "format" && status.merged_as.is_some() => {
+                    status.merged_as = None;
+                }
                 Appended::Refused(why) if why == "format" && status.mergeable.is_some() => {
                     p.no_mergeable = true;
                     status.mergeable = None;
@@ -2194,6 +2225,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             title: cut_title(title),
             labels: vec![],
             milestone: None,
+            outside: false,
         };
         let refused = self.tracker.append(&record).await?;
         p.state.opened.remove(item.as_str());
@@ -2476,11 +2508,14 @@ fn issue_text(issue: &Issue) -> String {
     )
 }
 
-fn intake_text(rule: &Rule, issue: &Issue) -> String {
+fn intake_text(rule: &Rule, issue: &Issue, outside: bool) -> String {
     let repo = rule
         .target_for(issue)
         .unwrap_or_else(|| "no repository is mapped for it, so it waits in Needs you".to_owned());
     let how = match rule.mode {
+        _ if outside => {
+            "proposed, waiting for a person to accept it: its author has no write access to the repo"
+        }
         Mode::Admit if rule.triage == Triage::Skip => "admitted without triage",
         Mode::Admit => "admitted",
         Mode::Propose => "proposed, waiting for a person to accept it",

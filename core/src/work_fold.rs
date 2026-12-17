@@ -34,7 +34,9 @@ use crate::work::{
 
 mod check_flips;
 mod code;
+mod contenders;
 mod decide;
+mod deploys;
 mod docs;
 mod feature;
 mod flows;
@@ -60,9 +62,11 @@ mod tests;
 
 pub use check_flips::CheckFlips;
 pub use code::{CodeIndex, CodeRead, CodeWork, IndexError, IndexFile, ItemCode};
+pub use contenders::Selection;
 pub use decide::{
     DecideCmd, DecideNote, LoginChallengeNote, LoginMap, Verdict, challenge_digest, decide_digest,
 };
+pub use deploys::{Deploy, Revert, RollBack, env_ok, sha_ok};
 pub use docs::{
     Derived, DerivedEdge, DerivedRel, Doc, DocFile, DocPr, DocReadError, DocRel, DocSave, DocSpace,
     HandEdge, ItemDoc, LinkState, Overlap, ProposedLink, QueuedLink, Rule, SaveState, UnlinkedRef,
@@ -937,6 +941,10 @@ pub struct Item {
     /// person's own `accepted` clears it. Format 25.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admitted_by: Option<String>,
+    /// The root's issue came from an author with no write access to the
+    /// repo: only a person accepts it. Format 49.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub outside_author: bool,
     /// The policy never accepts this root again: a person took its acceptance
     /// back, or reopened it. Cleared by no record. Format 25.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1075,6 +1083,25 @@ pub struct Item {
     /// matched. Format 47.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<CheckBrief>,
+    /// On a contender: which of its root's contenders it is, from 1. It
+    /// pushes a branch and opens no request. Format 51.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contender: Option<u8>,
+    /// On a root tried by contenders: the one its select review picked.
+    /// Format 51.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<Selection>,
+    /// On a merged root: the environments its merge reached, one entry each.
+    /// Format 53.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deploys: Vec<Deploy>,
+    /// On a merged root: how many times an environment went back to a commit
+    /// without its merge. Format 53.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rollbacks: u32,
+    /// On a merged root: the request that reverted it. Format 53.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverted: Option<Revert>,
     /// On a root: its latest verify item's results per holdout scenario.
     /// Format 37.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1154,7 +1181,9 @@ pub enum Reject {
     WrongPr,
     /// A text field is longer than a record keeps.
     TooLong,
-    /// Upstream sync closed an item as merged without a merged status for its request.
+    /// Upstream sync closed an item as merged without a merged status for its
+    /// request, or a deploy, rollback or revert names an item that has not
+    /// merged (format 53).
     NotMerged,
     /// Another open item already reports this pull request.
     PrInUse,
@@ -1203,6 +1232,18 @@ pub enum Reject {
     BadPool,
     /// A flake entry that is malformed, over the list's cap, or not on the list.
     BadFlake,
+    /// Only a person accepts a root whose issue came from an author with no
+    /// write access to the repo. Format 49.
+    OutsideAuthor,
+    /// A contender pushes a branch and opens no request: the root opens one
+    /// from the branch its select review picks. Format 51.
+    ContenderPr,
+    /// An agent that worked one of a root's contenders claims another: each
+    /// contender is its own try. Format 51.
+    SameContender,
+    /// A pick that is not a finished contender of the select review's root,
+    /// or a select review that picks twice. Format 51.
+    NotAContender,
     /// A `check_failed` for a check the item's last status does not show failing.
     NotFailing,
     /// A verdict on a head commit other than the one CI last settled on for
@@ -1223,6 +1264,12 @@ pub enum Reject {
     /// A spec commit whose markers name a holdout scenario the feature does
     /// not have. Format 43.
     UnknownProof,
+    /// A deploy or rollback whose environment is empty, too long or not a
+    /// plain name, or whose commit is not 40 lowercase hex digits. Format 53.
+    BadDeploy,
+    /// A spec commit that asks for the EARS shapes with a requirement in none
+    /// of them. Format 52.
+    Unshaped,
     /// Lane rules the fold cannot read: a rule with no path and no label, a
     /// glob that names no path, or a default with no rules.
     BadLane,
@@ -2123,6 +2170,7 @@ impl State {
         } else if self.held_from(id).any(|b| self.waits_on(id, b))
             || self.resuming(id)
             || self.planned(it)
+            || self.select_waiting(id)
         {
             Stage::Blocked
         } else {
@@ -2730,6 +2778,7 @@ impl State {
             accepted_by_person: false,
             triage_skipped: None,
             admitted_by: None,
+            outside_author: false,
             policy_held: false,
             person_touched: false,
             admission: None,
@@ -2779,6 +2828,11 @@ impl State {
             evidence: None,
             verify: None,
             check: None,
+            contender: None,
+            selection: None,
+            deploys: Vec::new(),
+            rollbacks: 0,
+            reverted: None,
             holdout_results: None,
             changes: None,
             lane_at_merge: None,
@@ -3095,6 +3149,7 @@ impl State {
                 title,
                 labels,
                 milestone,
+                outside,
             } => {
                 if rec.actor == Actor::Agent {
                     return Err(Reject::ActorNotAllowed);
@@ -3107,6 +3162,9 @@ impl State {
                     if self.format() < FORMAT_V6 {
                         return Err(Reject::Duplicate);
                     }
+                    // Only a prerequisite a person accepted is attached, to
+                    // the issue ingest opened for it, so the mark has no
+                    // root to gate here.
                     return self.attach_upstream(item, source, upstream_id, up);
                 }
                 self.upstream.insert(up, item.clone());
@@ -3114,6 +3172,7 @@ impl State {
                 let mut root = Self::blank(item, WorkKind::Fix, title);
                 root.labels = clean_labels(labels);
                 root.milestone = milestone.as_deref().and_then(clean_milestone);
+                root.outside_author = *outside;
                 root.target = upstream_id.split_once('#').and_then(|(repo, _)| {
                     repo.contains('/').then(|| Target {
                         source: source.clone(),
@@ -3130,6 +3189,16 @@ impl State {
                 title,
                 review,
             } => {
+                // Nothing but a person starts agent work on an outside
+                // author's issue before a person accepts it (format 49).
+                if rec.actor != Actor::Person
+                    && matches!(work, WorkKind::Triage | WorkKind::Augment)
+                    && let Some(p) = parent.as_ref().and_then(|p| self.items.get(p))
+                    && p.outside_author
+                    && !p.accepted
+                {
+                    return Err(Reject::OutsideAuthor);
+                }
                 self.propose(
                     rec,
                     item,
@@ -3250,6 +3319,11 @@ impl State {
             } => {
                 if rec.actor == Actor::Agent {
                     return Err(Reject::ActorNotAllowed);
+                }
+                // From format 49 a root whose issue came from an author with
+                // no write access waits for a person: no rule admits it.
+                if rec.actor != Actor::Person && self.item(item)?.outside_author {
+                    return Err(Reject::OutsideAuthor);
                 }
                 if let Some(rule) = admitted_by {
                     // Only the tracker's policy accepts for a rule, and only a
@@ -3539,6 +3613,9 @@ impl State {
                         return Err(Reject::SelfReview);
                     }
                 }
+                if self.contender_kept_from(item, &rec.by) {
+                    return Err(Reject::SameContender);
+                }
                 self.holders.note(&rec.by, item);
                 let it = self.item_mut(item)?;
                 it.first_claim_ms.get_or_insert(rec.at_ms);
@@ -3609,7 +3686,10 @@ impl State {
                 pr,
                 ..
             } => {
-                self.acting_on(item, *attempt, rec)?;
+                let it = self.acting_on(item, *attempt, rec)?;
+                if pr.is_some() && it.contender.is_some() {
+                    return Err(Reject::ContenderPr);
+                }
                 // One request, one item: another's request cannot be borrowed to close this one.
                 if let Some(pr) = pr
                     && self
@@ -3682,6 +3762,19 @@ impl State {
                 if it.verify.is_some() && !self.verify_complete(item) {
                     return Err(Reject::MissingField);
                 }
+                // A select review ends with its pick, a contender with the
+                // branch it pushed, which is what the review reads.
+                if it
+                    .review
+                    .as_ref()
+                    .is_some_and(|s| s.pass == ReviewPass::Select)
+                    && !self.selection_given(item)
+                {
+                    return Err(Reject::MissingField);
+                }
+                if it.contender.is_some() && it.branch.is_none() {
+                    return Err(Reject::MissingField);
+                }
                 // Check the attempt before changing anything, so a refusal leaves no trace.
                 let idx = it
                     .paths
@@ -3703,7 +3796,11 @@ impl State {
                     .as_ref()
                     .and_then(|n| n.proposal.as_ref())
                     .is_some_and(|p| p.decided.is_none());
-                if (it.work != WorkKind::Fix || it.finding.is_some()) && !deciding && !plan {
+                // A contender's branch is read, not merged: it is finished here.
+                if (it.work != WorkKind::Fix || it.finding.is_some() || it.contender.is_some())
+                    && !deciding
+                    && !plan
+                {
                     it.closed = Some(Closure::Completed);
                 }
                 self.track(item);
@@ -4908,6 +5005,22 @@ impl State {
             WorkRecord::ReviewChecksSet { target, checks } => {
                 self.review_checks_set(offset, rec, target, checks)?
             }
+            WorkRecord::ContendersSet { item, n, tier } => {
+                self.contenders_set(offset, rec, item, *n, tier)?
+            }
+            WorkRecord::Selected {
+                item,
+                attempt,
+                winner,
+                why,
+            } => self.selected(offset, rec, item, *attempt, winner, why)?,
+            WorkRecord::Deployed { item, env, sha } => {
+                self.deployed(offset, rec, item, env, sha)?
+            }
+            WorkRecord::RolledBack { item, env, sha } => {
+                self.rolled_back(offset, rec, item, env, sha)?
+            }
+            WorkRecord::Reverted { item, pr } => self.reverted(offset, rec, item, pr)?,
             WorkRecord::RetroProposed {
                 item,
                 attempt,
@@ -5452,7 +5565,12 @@ impl State {
             .children
             .iter()
             .filter_map(|c| self.items.get(c)?.review.as_ref())
-            .filter(|s| !matches!(s.pass, ReviewPass::Verify | ReviewPass::Check))
+            .filter(|s| {
+                !matches!(
+                    s.pass,
+                    ReviewPass::Verify | ReviewPass::Check | ReviewPass::Select
+                )
+            })
             .collect();
         let Some(spec) = reviews
             .iter()
@@ -6048,9 +6166,12 @@ impl State {
         if !valid_review_tier(&spec.tier) || spec.pr.is_empty() {
             return Err(Reject::MissingField);
         }
-        // Only the fold opens a verify item, on green evidence, and a check
-        // review, on recorded changes.
-        if matches!(spec.pass, ReviewPass::Verify | ReviewPass::Check) {
+        // Only the fold opens a verify item, on green evidence, a check
+        // review, on recorded changes, and a select review, on contenders.
+        if matches!(
+            spec.pass,
+            ReviewPass::Verify | ReviewPass::Check | ReviewPass::Select
+        ) {
             return Err(Reject::NotReview);
         }
         if spec.pr.len() > MAX_PR_REF {
@@ -6777,6 +6898,7 @@ impl State {
             && it.closed.is_none()
             && !it.accepted
             && !it.policy_held
+            && !it.outside_author
             && !it.person_touched
             && !it.changed_upstream
             && !it.left_scope

@@ -528,6 +528,18 @@ pub(crate) trait Source: Send + Sync {
         async { Ok(None) }
     }
 
+    /// Whether `login` may write to `repo`: Some(true) for write or admin
+    /// access, Some(false) for less, a lookup that failed, or no such user.
+    /// None when the source cannot tell, and then no root is gated on it.
+    fn author_writes(
+        &self,
+        repo: &str,
+        login: &str,
+    ) -> impl Future<Output = Result<Option<bool>, SourceError>> + Send {
+        let _ = (repo, login);
+        async { Ok(None) }
+    }
+
     /// The comments of `id` (in at most `requests` calls) and the ones marked as a ruling proposal. The
     /// marker counts only from an account with write access to the repo. A
     /// source with no marker reads as an empty, cut thread. Comments in

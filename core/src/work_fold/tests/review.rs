@@ -74,6 +74,7 @@ fn reviewed_with(evidence_in: bool) -> Log {
         title: "bug".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     });
     l.person(WorkRecord::Accepted {
         item: id("r1"),
@@ -102,6 +103,7 @@ fn reviewed_with(evidence_in: bool) -> Log {
             checks: PrChecks::Green,
             failing: None,
             mergeable: None,
+            merged_as: None,
         },
     });
     if evidence_in {
@@ -439,6 +441,7 @@ fn a_merge_recommendation_is_not_ready_without_green_checks_on_the_open_pr() {
                 checks,
                 failing,
                 mergeable: None,
+                merged_as: None,
             },
         });
         assert!(
@@ -829,6 +832,7 @@ fn spend_sums_claim_costs_per_root_reviewer_tier_and_repo() {
         title: "gap".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     });
     l.person(WorkRecord::Accepted {
         item: id("r2"),
@@ -871,6 +875,7 @@ fn spend_of_a_root_without_a_repo_counts_in_totals_but_not_by_repo() {
         title: "bug".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     });
     l.person(WorkRecord::Accepted {
         item: id("r1"),

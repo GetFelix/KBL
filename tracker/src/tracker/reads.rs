@@ -162,6 +162,16 @@ impl<B: Broker> Tracker<B> {
         }))
     }
 
+    /// A merged root's provenance: an in-toto statement for the commit its
+    /// request merged as, built from the fold (docs/work-tracker.md#provenance).
+    pub(crate) async fn provenance(&self, id: &ItemId) -> Result<Value, Error> {
+        self.begin().await?;
+        let core = self.0.core.lock().await;
+        kbl_core::provenance::statement(&core.state, id).map_err(|e| Error::Refused {
+            why: e.as_str().into(),
+        })
+    }
+
     /// The records on `work.events` about `id`, oldest first, from offset
     /// `from`: those that name it, and records that point at it (links,
     /// prerequisites, a triage answer that calls it a duplicate). A record

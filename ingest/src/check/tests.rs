@@ -107,6 +107,7 @@ async fn the_dry_run_counts_roots_the_tracker_already_has() {
             title: "t".into(),
             labels: vec![],
             milestone: None,
+            outside: false,
         })
         .await
         .unwrap();
@@ -591,6 +592,7 @@ async fn the_dry_run_skips_ingests_own_prerequisite_issues_and_other_sources_roo
             title: "t".into(),
             labels: vec![],
             milestone: None,
+            outside: false,
         })
         .await
         .unwrap();

@@ -57,6 +57,12 @@ pub struct Rule {
     #[serde(rename = "type")]
     pub issue_type: Option<String>,
     pub mode: Mode,
+    /// What an `admit` rule does with an issue whose author has no write
+    /// access to the repo. Unset or `propose`: it waits in Triage as a
+    /// proposal, and only a person accepts it. `admit` turns the gate off.
+    /// GitHub only.
+    #[serde(default)]
+    pub outside_authors: Option<Mode>,
     /// `skip` admits a match with no triage or augment item. Only with `admit`.
     #[serde(default)]
     pub triage: Triage,
@@ -198,6 +204,9 @@ pub fn check_rule(vendor: &str, r: &Rule) -> Result<(), String> {
     }
     if vendor != "ado" && (r.ado_query.is_some() || !r.area_paths.is_empty()) {
         return fail("ado_query and area_paths are for ado");
+    }
+    if vendor != "github" && r.outside_authors.is_some() {
+        return fail("outside_authors is for github, the source that reads a login's access");
     }
     if vendor == "github" && write_back {
         return fail("comment, link_pr and transitions are for jira, ado and gitlab");

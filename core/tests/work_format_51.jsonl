@@ -1,0 +1,15 @@
+{"v":51,"at_ms":1000,"by":"gabriel","actor":"person","kind":"format_raised","to":51}
+{"v":51,"at_ms":1010,"by":"ingest","actor":"tracker","kind":"imported","item":"r1","source":"github","upstream_id":"GetFelix/felix#1","title":"index reads by tenant"}
+{"v":51,"at_ms":1020,"by":"gabriel","actor":"person","kind":"accepted","item":"r1"}
+{"v":51,"at_ms":1030,"by":"gabriel","actor":"person","kind":"contenders_set","item":"r1","n":2,"tier":"opus"}
+{"v":51,"at_ms":1040,"by":"w1","actor":"agent","kind":"claimed","item":"wzh2yw4GG8SCzYSFBOI3w","attempt":1,"deadline_ms":1800000090000}
+{"v":51,"at_ms":1050,"by":"w1","actor":"agent","kind":"progress","item":"wzh2yw4GG8SCzYSFBOI3w","attempt":1,"note":{"text":"pushed"},"branch":"try-1"}
+{"v":51,"at_ms":1060,"by":"w1","actor":"agent","kind":"done","item":"wzh2yw4GG8SCzYSFBOI3w","attempt":1,"cost_micros":0}
+{"v":51,"at_ms":1070,"by":"w2","actor":"agent","kind":"claimed","item":"w8iPYCmYYBAQYNaL1XpEd","attempt":1,"deadline_ms":1800000090000}
+{"v":51,"at_ms":1080,"by":"w2","actor":"agent","kind":"progress","item":"w8iPYCmYYBAQYNaL1XpEd","attempt":1,"note":{"text":"pushed"},"branch":"try-2"}
+{"v":51,"at_ms":1090,"by":"w2","actor":"agent","kind":"done","item":"w8iPYCmYYBAQYNaL1XpEd","attempt":1,"cost_micros":0}
+{"v":51,"at_ms":1100,"by":"j1","actor":"agent","kind":"claimed","item":"wrSbZiiR31fproDARaEzK","attempt":1,"deadline_ms":1800000090000}
+{"v":51,"at_ms":1110,"by":"j1","actor":"agent","kind":"selected","item":"wrSbZiiR31fproDARaEzK","attempt":1,"winner":"w8iPYCmYYBAQYNaL1XpEd","why":"smaller, and its test covers the empty tenant"}
+{"v":51,"at_ms":1120,"by":"j1","actor":"agent","kind":"done","item":"wrSbZiiR31fproDARaEzK","attempt":1,"cost_micros":0}
+{"v":51,"at_ms":1130,"by":"w3","actor":"agent","kind":"claimed","item":"r1","attempt":1,"deadline_ms":1800000090000}
+{"v":51,"at_ms":1140,"by":"w3","actor":"agent","kind":"progress","item":"r1","attempt":1,"note":{"text":"opened from try-2"},"pr":"GetFelix/felix#9"}

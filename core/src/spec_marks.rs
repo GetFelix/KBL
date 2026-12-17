@@ -13,7 +13,15 @@
 //! with an RFC 2119 keyword in capitals (`MUST`, `SHALL`, `REQUIRED`), and a
 //! section whose requirements no proof covers, in it or in a section above
 //! it, is listed in [`Outline::unproven`]. Publishing a spec refuses while
-//! any is (docs/design/spec-editor.md#requirements-and-their-proof).
+//! any is (docs/design/spec-editor.md#requirements-and-their-proof). A
+//! marker can name a property-based test too, `property:NAME`.
+//!
+//! A doc whose marker names `ears` asks for its requirements in the EARS
+//! shapes (Mavin et al., 2009): `The <system> SHALL <response>`, with
+//! `When`, `While`, `If` or `Where` clauses before it. A section with a
+//! requirement sentence of any other shape is listed in
+//! [`Outline::unshaped`], and from format 52 publishing refuses while any is
+//! (docs/design/spec-editor.md#requirement-shape).
 //!
 //! A marker is a reference, never words: [`cover`] inserts one under a heading,
 //! or adds a number to the one already there, as a text edit. [`diff`] compares
@@ -46,6 +54,9 @@ pub struct Section {
     pub reqs: u32,
     /// What the markers from this heading to the next one name as proof.
     pub proofs: Vec<(ProofKind, String)>,
+    /// The requirement sentences from this heading to the next one in no EARS
+    /// shape, counted whether or not the doc asks for the shapes.
+    pub unshaped: u32,
     /// Where the line after the heading starts, in bytes, and whether the
     /// heading line ends in `\r\n`. None when the heading is the last line and
     /// has no line break.
@@ -72,6 +83,13 @@ pub struct Outline {
     /// The sections that state a requirement no proof covers, in their order:
     /// the summary's `unproven`. [`TOP`] for requirements above the first heading.
     pub unproven: Vec<String>,
+    /// Whether a marker names `ears`: the doc asks for its requirements in the
+    /// EARS shapes.
+    pub ears: bool,
+    /// When the doc asks for the EARS shapes, the sections with a requirement
+    /// sentence in none of them, in their order: the summary's `unshaped`.
+    /// [`TOP`] for the text above the first heading. Empty otherwise.
+    pub unshaped: Vec<String>,
     /// The rulings each marker line names, by line from 1.
     #[serde(skip)]
     marks: Vec<(usize, Vec<u32>)>,
@@ -132,6 +150,10 @@ pub fn outline(text: &str) -> Outline {
     let mut before_reqs = 0u32;
     let mut before_proofs: Vec<(ProofKind, String)> = Vec::new();
     let mut nproofs = 0usize;
+    let mut before_unshaped = 0u32;
+    // The paragraph being read, as prose, for the shape check: a requirement
+    // sentence may run over lines.
+    let mut para = String::new();
     let mut fence: Option<(char, usize)> = None;
     // The section just opened looks for its marker on its first line that is not blank.
     let mut waiting = false;
@@ -157,6 +179,7 @@ pub fn outline(text: &str) -> Outline {
                     continue;
                 }
                 None if run >= 3 && indent < 4 => {
+                    flush(&mut para, &mut out.sections, &mut before_unshaped);
                     fence = Some((c, run));
                     continue;
                 }
@@ -172,6 +195,7 @@ pub fn outline(text: &str) -> Outline {
             let level = 1 + rest.chars().take_while(|c| *c == '#').count();
             let title = &t[level..];
             if level <= 6 && (title.is_empty() || title.starts_with([' ', '\t'])) {
+                flush(&mut para, &mut out.sections, &mut before_unshaped);
                 let slug = slug(title);
                 if !slug.is_empty() && out.sections.len() < MAX_SECTIONS {
                     let mut unique = slug.clone();
@@ -189,6 +213,7 @@ pub fn outline(text: &str) -> Outline {
                         marker: false,
                         reqs: 0,
                         proofs: Vec::new(),
+                        unshaped: 0,
                         after: (l.next > l.end).then_some((l.next, l.crlf)),
                         close: None,
                     });
@@ -198,6 +223,8 @@ pub fn outline(text: &str) -> Outline {
                 continue;
             }
         }
+        read_prose(line, &mut para, &mut out.sections, &mut before_unshaped);
+        out.ears |= kbl_words(line).contains(&"ears");
         let mut named = Vec::new();
         proofs(line, &mut named);
         for p in named {
@@ -228,6 +255,7 @@ pub fn outline(text: &str) -> Outline {
             }
         }
     }
+    flush(&mut para, &mut out.sections, &mut before_unshaped);
     for (s, c) in out.sections.iter_mut().zip(own) {
         s.covers = c.into_iter().collect();
     }
@@ -248,7 +276,176 @@ pub fn outline(text: &str) -> Outline {
             out.unproven.push(s.slug.clone());
         }
     }
+    if out.ears {
+        if before_unshaped > 0 {
+            out.unshaped.push(TOP.to_owned());
+        }
+        let shapeless = out.sections.iter().filter(|s| s.unshaped > 0);
+        out.unshaped.extend(shapeless.map(|s| s.slug.clone()));
+    }
     out
+}
+
+/// Adds a line to the paragraph being read for the shape check, or ends it.
+/// A blank line ends a paragraph, a list item or a quote's list item starts
+/// one, and a table row is one paragraph a cell.
+fn read_prose(line: &str, para: &mut String, sections: &mut [Section], before: &mut u32) {
+    let text = prose(line);
+    let t = text.trim_start().trim_start_matches(['>', ' ']);
+    if t.trim().is_empty() {
+        flush(para, sections, before);
+        return;
+    }
+    if t.starts_with('|') {
+        flush(para, sections, before);
+        for cell in t.split('|') {
+            para.push_str(cell);
+            flush(para, sections, before);
+        }
+        return;
+    }
+    let (item, body) = list_item(t);
+    if item {
+        flush(para, sections, before);
+    }
+    para.push(' ');
+    para.push_str(body);
+}
+
+/// Whether a line starts a list item, and the line past its marker and any
+/// task box.
+fn list_item(t: &str) -> (bool, &str) {
+    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = if let Some(r) = t
+        .strip_prefix(['-', '*', '+'])
+        .filter(|r| r.starts_with(' '))
+    {
+        Some(r)
+    } else if (1..=9).contains(&digits) {
+        t[digits..]
+            .strip_prefix(['.', ')'])
+            .filter(|r| r.starts_with(' '))
+    } else {
+        None
+    };
+    match rest {
+        Some(r) => {
+            let r = r.trim_start();
+            let r = ["[ ] ", "[x] ", "[X] "]
+                .iter()
+                .find_map(|b| r.strip_prefix(b))
+                .unwrap_or(r);
+            (true, r)
+        }
+        None => (false, t),
+    }
+}
+
+/// Ends the paragraph being read: counts its requirement sentences in no
+/// EARS shape against the section it sits in.
+fn flush(para: &mut String, sections: &mut [Section], before: &mut u32) {
+    let n = unshaped_in(para);
+    if n > 0 {
+        match sections.last_mut() {
+            Some(s) => s.unshaped += n,
+            None => *before += n,
+        }
+    }
+    para.clear();
+}
+
+/// The requirement sentences of a paragraph of prose in no EARS shape.
+fn unshaped_in(para: &str) -> u32 {
+    let mut n = 0;
+    let mut start = 0;
+    let bytes = para.as_bytes();
+    for (i, b) in bytes.iter().enumerate() {
+        let ends = matches!(b, b'.' | b'!' | b'?' | b';')
+            && bytes.get(i + 1).is_none_or(u8::is_ascii_whitespace);
+        if ends || i + 1 == bytes.len() {
+            let s = &para[start..=i];
+            if has_keyword(s) && !ears_shaped(s) {
+                n += 1;
+            }
+            start = i + 1;
+        }
+    }
+    n
+}
+
+/// The words that open an EARS clause before the main one: an event, a
+/// state, an unwanted event and an optional feature.
+const CLAUSES: [&str; 4] = ["when", "while", "if", "where"];
+
+/// Most words between `the` and the keyword: the system's name.
+const MAX_SUBJECT: usize = 12;
+
+/// Whether a requirement sentence is in an EARS shape: up to three clauses,
+/// each `When`, `While`, `If` or `Where`, a condition and a comma (`If`'s may
+/// go on with `then`), and then `the <system> SHALL <response>`, or `MUST`,
+/// either with `NOT`. `REQUIRED` alone is in no shape.
+fn ears_shaped(sentence: &str) -> bool {
+    let plain: String = sentence
+        .chars()
+        .filter(|c| !matches!(c, '*' | '_'))
+        .collect();
+    let mut rest = plain.trim();
+    for _ in 0..=CLAUSES.len() {
+        let first = rest.split_whitespace().next().unwrap_or_default();
+        if !CLAUSES.contains(&first.to_ascii_lowercase().as_str()) {
+            break;
+        }
+        // The condition runs to the first comma the main clause or another
+        // clause follows, so a list in it may hold commas.
+        let Some((cond, after)) = rest
+            .match_indices(',')
+            .map(|(i, _)| (&rest[first.len()..i], rest[i + 1..].trim_start()))
+            .find(|(_, after)| opens_clause(after))
+        else {
+            return false;
+        };
+        if cond.trim().is_empty() || has_keyword(cond) {
+            return false;
+        }
+        rest = after;
+        if first.eq_ignore_ascii_case("if") {
+            rest = strip_word(rest, "then").unwrap_or(rest);
+        }
+    }
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    if !words.first().is_some_and(|w| w.eq_ignore_ascii_case("the")) {
+        return false;
+    }
+    let bare = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_owned();
+    let Some(k) = words
+        .iter()
+        .position(|w| matches!(bare(w).as_str(), "SHALL" | "MUST"))
+    else {
+        return false;
+    };
+    let subject = &words[1..k];
+    let mut response = &words[k + 1..];
+    if response.first().is_some_and(|w| bare(w) == "NOT") {
+        response = &response[1..];
+    }
+    (1..=MAX_SUBJECT).contains(&subject.len())
+        && !subject.iter().any(|w| w.contains(','))
+        && response.iter().any(|w| !bare(w).is_empty())
+}
+
+/// Whether text opens the main clause or another clause.
+fn opens_clause(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    let first = first.to_ascii_lowercase();
+    first == "the" || first == "then" || CLAUSES.contains(&first.as_str())
+}
+
+/// `text` past its first word when that word is `word`, in any case.
+fn strip_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    let first = text.split_whitespace().next()?;
+    first
+        .eq_ignore_ascii_case(word)
+        .then(|| text[first.len()..].trim_start())
 }
 
 /// Whether section `i` or a section it sits under names a proof.
@@ -266,6 +463,12 @@ fn proven(sections: &[Section], i: usize) -> bool {
 /// Whether a line of text states a requirement: an RFC 2119 keyword in
 /// capitals as a word of its own, outside code spans and comments.
 fn states_requirement(line: &str) -> bool {
+    has_keyword(&prose(line))
+}
+
+/// A line with its comments dropped and each code span as the word `code`, so
+/// a keyword, comma or full stop in either counts for nothing.
+fn prose(line: &str) -> String {
     let mut text = String::with_capacity(line.len());
     let mut rest = line;
     // Comments go first, since a marker may name a check that reads MUST.
@@ -281,12 +484,41 @@ fn states_requirement(line: &str) -> bool {
     }
     text.push_str(rest);
     text.split('`')
-        .step_by(2)
-        .flat_map(|t| t.split(|c: char| !c.is_alphanumeric()))
+        .enumerate()
+        .map(|(i, t)| if i % 2 == 0 { t } else { "code" })
+        .collect()
+}
+
+/// Whether prose holds an RFC 2119 keyword in capitals as a word of its own.
+fn has_keyword(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric())
         .any(|w| matches!(w, "MUST" | "SHALL" | "REQUIRED"))
 }
 
-/// The proofs a `<!-- kbl: check:NAME scenario:"NAME" -->` comment on this
+/// The words of every `<!-- kbl: ... -->` comment on this line, a quoted
+/// name as one word.
+fn kbl_words(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = line;
+    while let Some(open) = rest.find("<!--") {
+        let after = &rest[open + 4..];
+        let Some(close) = after.find("-->") else {
+            break;
+        };
+        if let Some(list) = after[..close].trim().strip_prefix("kbl:") {
+            let mut words = list.trim_start();
+            while !words.is_empty() {
+                let (word, next) = take_word(words);
+                out.push(word);
+                words = next.trim_start();
+            }
+        }
+        rest = &after[close + 3..];
+    }
+    out
+}
+
+/// The proofs a `<!-- kbl: check:NAME scenario:"NAME" property:NAME -->` comment on this
 /// line names. A name runs to the next space, or is in double quotes; one
 /// that is empty, over [`MAX_NAME`] bytes or holds a control character is
 /// left out.
@@ -304,6 +536,7 @@ fn proofs(line: &str, out: &mut Vec<(ProofKind, String)>) {
                 for (prefix, kind) in [
                     ("check:", ProofKind::Check),
                     ("scenario:", ProofKind::Scenario),
+                    ("property:", ProofKind::Property),
                 ] {
                     if let Some(name) = word.strip_prefix(prefix) {
                         let name = name

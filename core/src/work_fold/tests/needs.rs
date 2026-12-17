@@ -69,6 +69,7 @@ fn import(item: &str) -> WorkRecord {
         title: format!("bug {item}"),
         labels: vec![],
         milestone: None,
+        outside: false,
     }
 }
 

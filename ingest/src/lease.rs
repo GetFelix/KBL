@@ -797,6 +797,11 @@ impl<S: Source> Source for Fenced<S> {
         .await
     }
 
+    async fn author_writes(&self, repo: &str, login: &str) -> Result<Option<bool>, SourceError> {
+        self.lessee.check(Some(repo))?;
+        scoped(vec![repo.to_owned()], self.inner.author_writes(repo, login)).await
+    }
+
     async fn command_thread(
         &self,
         id: &IssueRef,

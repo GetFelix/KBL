@@ -12,6 +12,7 @@ fn import(item: &str, labels: &[&str], milestone: Option<&str>) -> WorkRecord {
         title: format!("bug {item}"),
         labels: labels.iter().map(|l| (*l).to_owned()).collect(),
         milestone: milestone.map(str::to_owned),
+        outside: false,
     }
 }
 

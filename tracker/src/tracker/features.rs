@@ -1488,6 +1488,7 @@ impl<B: Broker> Tracker<B> {
                             "nodes": r.summary.nodes.len(),
                             "proofs": r.summary.proofs,
                             "unproven": r.summary.unproven,
+                            "unshaped": r.summary.unshaped,
                         },
                         // Read after format 43, so publishing can go by its proofs.
                         "gated": r.gated,

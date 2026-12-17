@@ -71,6 +71,7 @@ async fn imported(t: &Tracker<Fake>, id: &str) {
             title: format!("fix {id}"),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
     )
     .await;
@@ -283,6 +284,7 @@ async fn a_log_below_the_format_gets_no_policy_acceptance() {
             title: "t".into(),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
     )
     .await;

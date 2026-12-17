@@ -73,6 +73,7 @@ async fn verifying(t: &Tracker<Fake>) -> ItemId {
                 checks: PrChecks::Green,
                 failing: None,
                 mergeable: None,
+                merged_as: None,
             },
         },
     )

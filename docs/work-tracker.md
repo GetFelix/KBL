@@ -54,6 +54,7 @@ operations as MCP tools in `kbl-mcp` for agents:
 | `decide`, `record_step`, `edit` | Record a decision, a command it ran, or a code change, on the item ([decision-replay.md](decision-replay.md#what-gets-recorded)). A fix's decision can carry a revert check |
 | `work_triage` | Answers the triage item the agent holds with a proposal for the item under triage: `tier` and `why`, a `size` (the tool's rubric: S one file, M a few files in one crate, L several crates, a format, concurrency, durability or a security boundary, XL needs design or a split; the sizes a team accepts are its vocabulary's, S, M and L by default), an optional `duplicate_of`, `depends_on`, `related` and `split`, or `unclear`. Work the item needs from another repo is posted first, with `work_post`. See [Kinds of work](#kinds-of-work) |
 | `work_finding`, `work_verdict` | Record a finding of the review the agent holds, and end a final review with a recommendation. See [Review as work](#review-as-work) |
+| `work_select` | End a select review with the contender its root goes on from. See [Best of N](#best-of-n) |
 | `work_scenarios`, `work_scenario_result` | For the holder of a verify review: read the root's holdout scenarios with their text, and record `passed`, `failed` or `unknown` for one on the verify item's head. See [Holdout scenarios](#holdout-scenarios) |
 | `work_retro_propose` | For the holder of a `retro` item: propose one change, `rules` text, a new `check` with an optional CI check, or a `procedure` edit, with `why` and the offsets of the signals it rests on. A person accepts or rejects it. See [Retro](#retro) |
 | `supervise_start`, `supervise_stop`, `supervise_status` | Run a pool of worker agents from launch profiles, top it up on a timer, and show it. Only with `KBL_SUPERVISE_CONFIG`; see [supervise](design/supervise.md) |
@@ -552,6 +553,7 @@ record if the fold accepts it:
 | `POST /v1/work/rules` `{source, repo, root?, text?, checks?, ci?}` (`text` is a string, `ci` maps a check to its CI check) | `rules_set`, the [standing rules](#standing-rules) for a repo or one root |
 | `POST /v1/work/scenarios` `{item, scenarios}` (person token) | `scenarios_set`: the [holdout scenarios](#holdout-scenarios) of a root or a feature, each `{name, text}`. An empty list removes them. On a feature only its deciders may set them. Format 37 |
 | `POST /v1/work/review-checks` `{source, repo, checks}` (person token) | `review_checks_set`: a repo's [review checks](#review-checks), each `{name, paths, tier?, text}`. A tier must be one of `KBL_REVIEW_TIERS`. An empty list removes them. Format 47 |
+| `POST /v1/work/contenders` `{item, n, tier?}` (person token) | `contenders_set`: have a fix root tried by `n` [contenders](#best-of-n), 2 to 4, and picked by a select review for `tier`, the final review's when left out. Format 51 |
 | `POST /v1/work/lanes` `{source, repo, rules, default?}` (person token) | `lanes_set`: the [risk lanes](#risk-lanes) of a repo, each rule `{paths?, labels?, lane}`, and the lane of an unmatched path. An empty list removes them. Shadow only. Format 38 |
 | `POST /v1/work/retro` `{source, repo, threshold?, off?}` (person token) | `retro_set`: the signals a repo collects before a [retro](#retro) opens, 1 to 50, the default 5 when left out, or `off: true` to open none. Format 40 |
 | `POST /v1/work/retro/accept` `{item}` (person token) | `retro_accepted`: accepts the proposal of a finished retro. A rules or check proposal becomes the repo's rules at this record; a procedure edit is recorded. `409` with `not_ready` while an agent holds it, `stale_proposal` when the repo's rules text moved since the proposal. Format 40 |
@@ -591,9 +593,10 @@ A person's token can also read the team's work. These calls write nothing:
 | `GET /v1/work/eligibility` | Why each agent that asked for work since the tracker started gets none: `{ready, paused, agents: [{agent, asked_ms, stale, project, steps: [{constraint, left}], eligible, first_unmet}], at}`. `steps` narrows the ready set one constraint at a time, in the order claims test them (`blocked`, `refused`, `assigned_elsewhere`, `review_lane`, `review_full`, then the filter's `project`, `repo`, `kinds`, `tiers`, `capabilities`, `fit`, `facets`, `excluded`); `first_unmet` is the first that leaves none, `none_ready` with nothing ready, and `claims_paused` or `revoked` ahead of any. `stale` is true when the agent last asked over ten minutes ago. Person token |
 | `GET /v1/work/agents` | The names of the team's agents an item can be assigned to, as `{agents}`: the token file's, and those added with `kbl-tool agent add` and not revoked. The dashboard's assign picker lists them |
 | `GET /v1/work/items/{item}/history` | The records about the item, oldest first, each as `{offset, record}`: every record that names it, and those that point at it (a link to it, a prerequisite that created it or waits on it, a triage answer that calls it a duplicate). One answer holds at most 500 records and reads at most 20,000; `next` is the offset to pass as `?from=` for the rest, or null at the end of the log. A `from` past the end of the log is an empty answer with `next` null. A record the fold refused carries `rejected` with the reason, as of `at`, the log offset the tracker's state has reached |
+| `GET /v1/work/items/{item}/provenance` | A merged root's [provenance statement](#provenance): an in-toto statement for the commit its request merged as. `409` with `not_merged`, `not_a_root`, `no_commit` or `unknown_item` when there is none |
 | `GET /v1/work/metrics/time-to-human` | Time to first human action over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.count`, `p50_ms` and `p90_ms` of the waits a person ended in the window, the same per reason in `by_kind` (`proposal`, `question`, `failure`, `review`, `other`), `open` (items waiting now with no person action yet) and `oldest_open_since_ms`. `truncated` is true, with `complete_since_ms`, when the oldest finished waits were dropped past the 20,000 kept, or the tracker restored its state from a snapshot, and the window reaches back before what the fold has seen. Open waits are not in the percentiles. See [Time to first human action](#time-to-first-human-action) |
 | `GET /v1/work/metrics/summary-trust` | How often the summaries people marked were marked accurate over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.rated` (attempts whose standing mark was written in the window), `accurate`, `not_accurate`, `accurate_permille` (null with nothing rated), `unrated` (finished attempts with no mark now, whatever the window), `min_sample` (10) and `undated`. A person only. See [Summary trust](#summary-trust) |
-| `GET /v1/work/metrics/lanes` | The [risk lanes](#risk-lanes) over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.lanes`, per lane, `merged` (requests merged in the window, by the lane they had), `would_merge` (those a low-lane auto-merge would have taken) and `open`; `open` lists each open root with its lane; `rules` the repos' rules. Person only |
+| `GET /v1/work/metrics/lanes` | The [risk lanes](#risk-lanes) over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.lanes`, per lane, `merged` (requests merged in the window, by the lane they had), `would_merge` (those a low-lane auto-merge would have taken), `open`, and from format 53 `deployed`, `rolled_back` and `reverted` among the merged; `open` lists each open root with its lane; `rules` the repos' rules. Person only |
 
 An unknown item answers `409` with `why: unknown_item`, like the agent calls.
 A path that is not a valid item id is a `400`.
@@ -627,7 +630,7 @@ the team's token file with no grant is `org_admin` when the tracker runs without
 | `POST /v1/work/features/code/link` `{feature, item, repo, symbol}`, `.../code/unlink` | `item_code_linked`, `item_code_unlinked`: the item changes the code symbol (a SCIP symbol, at most 256 bytes, no control characters), in a repo the team's work names (`unknown_repo`). At most 50 symbols an item and 1000 a feature (`limit_reached`). Each change moves the feature's links version, so ingest analyses the links again | A triager or above |
 | `POST /v1/work/features/code/symbols` `{feature, repo, query}` | None. At most 50 symbols of the repo's call graph in force whose full symbol or short name starts with `query` (at most 256 bytes), with the file and line of each, as `{repo, index, symbols}`; `index` is null while the repo has none. 60 searches a minute a person (`429` with `Retry-After`) | A viewer or above |
 | `POST /v1/work/features/code/slice` `{feature, repo}` | None. The stored slice of the analysis in force for the repo, as `{repo, digest, slice}`, or `slice: null` before ingest has analysed the links: the nodes out to two calls from the linked symbols, the calls between them, each code edge's call path, the linked symbols not in the graph and what was left out | Any person of the team |
-| `POST /v1/work/features/spec/publish` `{feature, commit, covers?, resplit?}` | `spec_published`: the spec is ready to build at `commit` (40 lowercase hex digits), and `covers` lists the ruling numbers it writes in (at most 40, each a ruling the feature has). The first commit after a link opens a `split` item, and from format 31 an `analysis` item too; `resplit: true` opens another split for a later commit. The answer carries `split`, the new item, or `split_refused: "over_budget"` when the budget could not pay for it. The publish still lands. From format 43 it needs ingest's read of that commit of the spec file with every requirement naming its proof, and is `409` `spec_unread`, `unproven` or `unknown_proof` otherwise ([spec editor](design/spec-editor.md#requirements-and-their-proof)) | A decider |
+| `POST /v1/work/features/spec/publish` `{feature, commit, covers?, resplit?}` | `spec_published`: the spec is ready to build at `commit` (40 lowercase hex digits), and `covers` lists the ruling numbers it writes in (at most 40, each a ruling the feature has). The first commit after a link opens a `split` item, and from format 31 an `analysis` item too; `resplit: true` opens another split for a later commit. The answer carries `split`, the new item, or `split_refused: "over_budget"` when the budget could not pay for it. The publish still lands. From format 43 it needs ingest's read of that commit of the spec file with every requirement naming its proof, and is `409` `spec_unread`, `unproven` or `unknown_proof` otherwise ([spec editor](design/spec-editor.md#requirements-and-their-proof)). From format 52 a spec that asks for the EARS shapes is `409` `unshaped` while a requirement in it is in none ([spec editor](design/spec-editor.md#requirement-shape)) | A decider |
 | `POST /v1/work/features/thread` `{feature, kind, text, reply_to?}` | `thread_entry`, numbered by the tracker. `kind` is `comment` or `question` | Reviewer or above |
 | `POST /v1/work/features/thread/resolve` `{feature, entry}` | `thread_resolved` | A decider |
 | `POST /v1/work/features/rulings/commit` `{feature, title, text, expected_version, affects?, from_proposal?}` | `ruling_committed`. `from_proposal` writes the ruling an accept reserved, when its own did not land. With a spec linked it also opens a `spec_update` item | A decider |
@@ -1363,7 +1366,7 @@ ingest closed it.
 ```
 
 A rule's `repo`, `labels_all`, `labels_any`, `labels_excluded`, `milestone`,
-`assignee` and `type` are ANDed; `mode` is `admit` or `propose`; `triage` is `run` (the default) or `skip`, which with `admit` imports a root with no triage or augment item; `cap` limits
+`assignee` and `type` are ANDed; `mode` is `admit` or `propose`; `triage` is `run` (the default) or `skip`, which with `admit` imports a root with no triage or augment item; `outside_authors` (GitHub only) is unset, which only proposes an issue whose author cannot write to the repo, or `admit`, which treats every author alike ([outside authors](#outside-authors)); `cap` limits
 open roots; `target_repo` names where agents work (default: the issue's repo).
 The first rule that matches takes the issue.
 
@@ -1441,6 +1444,12 @@ What it does with GitHub:
   its root again on the next poll and adds nothing.
 - **Admit** writes `imported`, context for the issue text and the rule, and a triage and an augment item. The root stays in Triage, so no agent is handed its fix until its triage is accepted by a person or by a [triage policy](#accepting-routine-triage-by-policy); an accept takes the tier a person picks, else triage's, else the intake rule's (`intake_tier`). With `"triage": "skip"` it writes the `accepted` (carrying the rule's name as `triage_skipped`) and no items, so the root is Ready to fix at once. **Propose**
   writes `imported` and the context, and leaves the root in Triage. With a [triage policy](#accepting-routine-triage-by-policy) the tracker accepts an admitted root itself once its triage matches a rule.
+- **Outside authors.** On GitHub, before either mode, ingest reads the
+  author's permission on the repo. An author without write or admin, or one
+  GitHub gives no answer for, is outside: the issue is imported with
+  `outside`, only proposed whatever the rule's mode, and its intake note says
+  why. A failed read stops the poll, so nothing is imported unmarked
+  ([outside authors](#outside-authors)).
 - **Cap.** A match over its rule's cap is not imported and is looked at again
   on later polls, oldest first, as roots close.
 - **Comments** become `context` entries (`gh-c<id>`) that name the author.
@@ -2497,6 +2506,48 @@ paths it is about, and each matching request gets one reviewer per check.
 | --- | --- | --- |
 | `review_checks_set` | A person | A repo's review checks. Format 47 |
 
+### Best of N
+
+A hard fix is often better tried several ways than retried one way. From
+format 51 a person can have a fix root tried by up to four agents at once,
+each on its own branch, and have a reviewer pick the one to go on from
+before any request opens.
+
+- **Set by a person.** `POST /v1/work/contenders {item, n, tier?}` writes
+  `contenders_set` on an accepted fix root nobody has claimed, with no
+  request and no open child. `n` is 2 to 4; `tier` is the reviewer tier of
+  the select review, the final review's when left out, and the route
+  refuses one that is not in `KBL_REVIEW_TIERS`. Once per root.
+- **Contenders.** The fold opens `n` `fix` children, "Contender k of n",
+  with the root's tier and class, and a `review` child of pass `select`.
+  All of them come out of the root's item budget; a tree without room is
+  `over_budget`. The root waits on the select review.
+- **One try each.** A contender pushes a branch (`work_progress` with
+  `branch`) and opens no request: a `pr` on one is `contender_pr`. It
+  cannot complete without a branch, and it closes as completed when it
+  does, since its branch is read, not merged. An agent that worked one
+  contender is never handed another (`same_contender`), so the tries are
+  independent.
+- **The pick.** The select review is Blocked until every contender has
+  closed, so a person can drop one that went nowhere. Its holder reads the
+  contenders and their branches from `work_context` and ends with
+  `work_select {winner, why}`, which writes `selected`: the winner must be a
+  contender of the same root that completed with a branch, and a root takes
+  one pick (`not_a_contender`). The review cannot complete without it, and
+  as with any review, an agent that worked the tree, any contender
+  included, never holds it.
+- **Going on.** The root keeps the pick as `selection` (winner, branch, why,
+  review, offset) and its `branch` becomes the winner's. Once the select
+  review closes the root is Ready; its holder sees `selection` in
+  `work_context`, opens the one request from that branch, and the usual
+  first pass, checks and final review read it. A merged root's
+  [provenance](#provenance) carries the selection.
+
+| Record | Written by | Holds |
+| --- | --- | --- |
+| `contenders_set` | A person | The root, `n` and the select review's tier. Format 51 |
+| `selected` | The select review's holder | The winning contender and why. Format 51 |
+
 ### Check evidence on the head commit
 
 The author of a change should not be the one who says its checks passed.
@@ -2576,12 +2627,57 @@ exactly as without lanes.
 - **Metrics.** `GET /v1/work/metrics/lanes?days=` counts, per lane, the
   requests merged in the window, those a low-lane auto-merge would have
   taken, and the open ones, and lists the open roots with their lanes and the
-  repos' rules. Reverts are not counted.
+  repos' rules. From format 53 it also counts, of the merged ones, those
+  [deployed](#deploys-and-reverts), those an environment rolled back and
+  those a later request reverted.
 
 | Record | Written by | Holds |
 | --- | --- | --- |
 | `lanes_set` | A person | A repo's rules and default lane. Format 38 |
 | `pr_changes` | The tracker, for ingest | One request's head, its paths and labels, and `truncated`. Format 38 |
+
+### Deploys and reverts
+
+From format 53 a merged root records what happened to its merge after it
+merged, so a lane's rollback and revert rates can be read beside its merge
+counts.
+
+- **Deployed.** `{"kind": "deployed", "item": ..., "env": "production", "sha": ...}`
+  says a deployment to `env` at commit `sha` carries the root's merge. The
+  environment is 1 to 64 bytes of letters, digits and `-_./`, starting with a
+  letter or digit; the commit is 40 lowercase hex digits. A root keeps one
+  entry per environment, at most 8. A second `deployed` for an environment
+  that still carries the merge is refused as `duplicate`.
+- **Rolled back.** `{"kind": "rolled_back", "item": ..., "env": ..., "sha": ...}`
+  says `env` went back to `sha`, a commit without the merge. It needs a
+  deploy to that environment (`unknown_entry` otherwise), is refused as
+  `no_change` when the environment is already rolled back and as
+  `bad_deploy` when `sha` is the deployed commit itself. A later `deployed`
+  to the same environment replaces the entry; the root's `rollbacks` count
+  keeps the rollback.
+- **Reverted.** `{"kind": "reverted", "item": ..., "pr": ...}` names the
+  request that merged and undid the root's request. It is recorded once
+  (`duplicate` after that) and never names the root's own request
+  (`no_change`).
+- **Who writes them.** A person, through `POST /v1/work/records`, or ingest
+  for a root whose reported request it saw merged (`not_merged` otherwise);
+  the pull request worker may write them on a root from any source, as it
+  does `pr_status`. The fold refuses all three from an agent and for an item
+  not closed as merged (`not_merged`), and refuses a bad environment or
+  commit as `bad_deploy`. Nothing in them is redacted: an environment name, a
+  commit and a request reference.
+- **What it shows.** The item read gives the root's `deploys` (each with
+  `env`, `sha`, the record's offset and time, and `rolled_back` once it is),
+  `rollbacks` and `reverted`. [Lane metrics](#risk-lanes) count, per lane,
+  the merged roots deployed, rolled back and reverted in the window, by the
+  time they merged. Nothing acts on these counts yet: they are the evidence a
+  low-lane auto-merge's kill switch would read.
+
+| Record | Written by | Holds |
+| --- | --- | --- |
+| `deployed` | A person, or ingest | A merged root, an environment and the deployed commit. Format 53 |
+| `rolled_back` | A person, or ingest | A merged root, an environment and the commit it went back to. Format 53 |
+| `reverted` | A person, or ingest | A merged root and the request that reverted it. Format 53 |
 
 ### Retro
 
@@ -3208,7 +3304,7 @@ Each source has one or more intake rules. A rule is the source's own filter
   item and one augment item, and its fix waits until the triage is accepted; it suits a label a person applies on purpose,
   such as `agent-ok`. `propose` puts it in Triage as a proposal that becomes a
   root only when a person accepts it; it suits broad filters such as "the 0.8
-  milestone". Add `"triage": "skip"` to an `admit` rule for issues that are already well specified, such as a curated milestone or an `agent-ok` label a person applied after writing the acceptance: the root skips triage and augment and an agent can fix it at once.
+  milestone". Add `"triage": "skip"` to an `admit` rule for issues that are already well specified, such as a curated milestone or an `agent-ok` label a person applied after writing the acceptance: the root skips triage and augment and an agent can fix it at once. On GitHub an issue from an author with no write access is only proposed under either mode unless the rule sets `"outside_authors": "admit"` ([outside authors](#outside-authors)).
 - **A cap** on the open roots the rule may have at a time, so a broad filter
   cannot flood the queue. Matches over the cap wait upstream and are picked up
   as roots close.
@@ -3220,6 +3316,73 @@ Each source has one or more intake rules. A rule is the source's own filter
 Each upstream id is imported once (`cache_put_if` absent on the id), so
 re-polls and redelivered webhooks never duplicate an item. An issue that
 matches two rules belongs to the first one listed.
+
+### Outside authors
+
+Anyone can open an issue on a public repo, and an issue's text is what a
+triage or augment agent reads first. An `admit` rule on a label is safe only
+while the label means a person read the issue. From
+[format 49](upgrades.md#formats), an issue whose author has no write access to
+its repo waits for a person before any agent reads it:
+
+- Ingest asks GitHub for the author's permission on the repo
+  (`/collaborators/<login>/permission`, cached per repo and login for the
+  worker's life). `write` or `admin` is inside; anything else, including no
+  answer, is outside. An author among `own_logins` is inside without a read.
+  A read that fails stops the poll, and the issue is looked at again next
+  time.
+- An outside issue is imported with `outside` and only proposed, whatever the
+  rule's mode: no triage or augment item, no `triage_skipped`, and the intake
+  note says the author has no write access.
+- The fold marks the root `outside_author` and refuses, until a person
+  accepts it, an `accepted` from anyone but a person (so neither ingest's
+  admit nor a [triage policy](#accepting-routine-triage-by-policy) can take
+  it) and a triage or augment item proposed by anyone but a person, with
+  `outside_author`. **Queue triage for existing issues** skips such a root
+  with that reason, so a bulk queue never sweeps one in.
+- A person who accepts it, or proposes its triage, has read it. From then on
+  it runs like any other root.
+
+The gate is on by default for GitHub rules. Set `"outside_authors": "admit"`
+on a rule to treat every author alike, for example on a private repo where
+everyone who can file an issue is trusted. The field is refused on other
+sources, which have no comparable read. A log below format 49 refuses the mark,
+so ingest imports the root without it; the root is still only proposed, but
+the tracker no longer stops a policy from accepting it.
+
+Comments on an admitted root are not gated: a comment from an outside author
+on an issue a person already let in still becomes context.
+
+### Provenance
+
+A merged change should be able to say how it was made. `GET
+/v1/work/items/{item}/provenance` gives a merged root's provenance as an
+[in-toto statement](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md)
+(`_type` `https://in-toto.io/Statement/v1`), built from the fold alone:
+
+- **Subject:** the commit the root's request merged as, as `gitCommit`, with
+  the annotation `kbl.commit: merge`. From [format 50](upgrades.md#formats)
+  ingest records it on the merged `pr_status` as `merged_as`. For a merge
+  recorded without it, the subject is the head CI last settled on for the
+  request (`kbl.commit: head`), which is what was reviewed; a squash or
+  rebase merge lands as a different commit.
+- **Predicate** (`predicateType` this section, `version` 1): the log offset it
+  was read at and the format; the root, its upstream issue, tier and class;
+  how it was let in (`accepted_by_person`, `admitted_by`, `triage_skipped`,
+  `outside_author`); the request, merge commit and release; the agents that
+  claimed any item in the tree; every item in the tree with its kind and how
+  it closed; the check evidence on the settled head; the final review's
+  verdict and each review of the request with its pass and check; the
+  contender a [select review](#best-of-n) picked, if the root was tried by
+  contenders; holdout
+  results; check failures with their fixes, flips and inherited marks; the
+  assumptions agents recorded; the rulings the work was built on; and the
+  tree's cost. Each part carries the `work.events` offset it comes from.
+
+The statement is not signed. It says only what the log says, so a reader who
+needs to trust it checks it against `work.events`. Signing it with a tracker
+key as a DSSE envelope, and publishing it beside the commit, are left for
+later.
 
 ### Accepting routine triage by policy
 

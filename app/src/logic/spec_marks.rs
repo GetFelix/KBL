@@ -28,9 +28,11 @@ pub struct OutlineSection {
     /// The lines from this heading to the next one that state a requirement: an RFC 2119
     /// keyword in capitals.
     pub reqs: u32,
-    /// What the markers from this heading to the next one name as proof: `check` or
-    /// `scenario`, and the name.
+    /// What the markers from this heading to the next one name as proof: `check`,
+    /// `scenario` or `property`, and the name.
     pub proofs: Vec<(String, String)>,
+    /// The requirement sentences from this heading to the next one in no EARS shape.
+    pub unshaped: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -44,6 +46,12 @@ pub struct Outline {
     /// The sections that state a requirement and name no proof, in them or above them, with
     /// `top` for the text above the first heading. Publishing refuses while any is listed.
     pub unproven: Vec<String>,
+    /// Whether a marker names `ears`: the text asks for its requirements in the EARS shapes.
+    pub ears: bool,
+    /// When the text asks for the EARS shapes, the sections with a requirement in none of
+    /// them, with `top` for the text above the first heading. Publishing refuses while any
+    /// is listed.
+    pub unshaped: Vec<String>,
 }
 
 /// The core's outline of `text`, with every title made plain; empty for an answer this build
@@ -57,7 +65,7 @@ pub fn read_outline(json: &str) -> Outline {
             *name = plain(name);
         }
     }
-    for u in &mut o.unproven {
+    for u in o.unproven.iter_mut().chain(&mut o.unshaped) {
         *u = plain(u);
     }
     o
@@ -126,6 +134,8 @@ pub struct MarginSection {
     pub section: OutlineSection,
     /// The section states a requirement that no proof, in it or above it, covers.
     pub unproven: bool,
+    /// The text asks for the EARS shapes and a requirement here is in none of them.
+    pub unshaped: bool,
     pub rulings: Vec<MarginRuling>,
     pub proposals: Vec<MarginProposal>,
 }
@@ -142,6 +152,9 @@ pub struct Margin {
     pub proposals: bool,
     /// The text above the first heading states a requirement and names no proof.
     pub top_unproven: bool,
+    /// The text asks for the EARS shapes and a requirement above the first heading is in
+    /// none of them.
+    pub top_unshaped: bool,
 }
 
 /// The decisions `n` replaced, newest first, following `supersedes`.
@@ -223,6 +236,7 @@ pub fn margin(
             .map(|s| MarginSection {
                 section: s.clone(),
                 unproven: o.unproven.contains(&s.slug),
+                unshaped: o.unshaped.contains(&s.slug),
                 rulings: s.covers.iter().map(|&n| margin_ruling(page, n)).collect(),
                 proposals: rows
                     .iter()
@@ -246,16 +260,19 @@ pub fn margin(
             .collect(),
         proposals: is_spec && page.is_some(),
         top_unproven: o.unproven.iter().any(|u| u == TOP),
+        top_unshaped: o.unshaped.iter().any(|u| u == TOP),
     }
 }
 
 /// What the core names the text above the first heading in [`Outline::unproven`].
 pub const TOP: &str = "top";
 
-/// A proof as a person reads it: the check's name, or the scenario's in quotes.
+/// A proof as a person reads it: the check's name, the scenario's in quotes, or the property
+/// test's.
 pub fn proof_text((kind, name): &(String, String)) -> String {
     match kind.as_str() {
         "scenario" => format!("scenario \u{201c}{name}\u{201d}"),
+        "property" => format!("property test {name}"),
         _ => format!("check {name}"),
     }
 }
@@ -280,6 +297,21 @@ pub fn readiness_text(o: &Outline) -> String {
             "{k} parts state a requirement and name no proof. Publishing refuses until they do."
         ),
     }
+}
+
+/// Whether the text's requirements are in the EARS shapes it asks for, in one sentence, or None
+/// when it does not ask for them.
+pub fn shape_text(o: &Outline) -> Option<String> {
+    if !o.ears {
+        return None;
+    }
+    Some(match o.unshaped.len() {
+        0 => "Every requirement is in an EARS shape.".into(),
+        1 => "1 part has a requirement in no EARS shape. Publishing refuses until it is.".into(),
+        k => format!(
+            "{k} parts have a requirement in no EARS shape. Publishing refuses until they are."
+        ),
+    })
 }
 
 /// Whether a linked doc is the file the feature's spec link names: only its margin places
@@ -630,6 +662,33 @@ mod tests {
         assert!(out.ends_with("None.\n\nMore.\n"));
         assert!(write_in(text, &o, "nowhere", "x").is_none());
         assert!(write_in(text, &o, "limits", "  ").is_none());
+    }
+
+    #[test]
+    fn the_margin_marks_each_section_with_a_requirement_in_no_ears_shape() {
+        let text = "<!-- kbl: ears -->\nRows MUST stay.\n# Claims\n<!-- kbl: property:claims_are_unique -->\nWhen a claim lands, the tracker SHALL record it.\n# Items\n<!-- kbl: check:a -->\nItems MUST close.\n";
+        let o = read_outline(&kbl_wasm::spec_outline(text));
+        assert!(o.ears);
+        assert_eq!(o.unshaped, [TOP, "items"]);
+        assert_eq!(o.sections[1].unshaped, 1);
+        assert_eq!(
+            proof_text(&o.sections[0].proofs[0]),
+            "property test claims_are_unique"
+        );
+        let m = margin(&o, None, &ControlContext::default(), false);
+        let flags: Vec<bool> = m.sections.iter().map(|s| s.unshaped).collect();
+        assert_eq!(flags, [false, true]);
+        assert!(m.top_unshaped);
+        assert_eq!(
+            shape_text(&o).as_deref(),
+            Some("2 parts have a requirement in no EARS shape. Publishing refuses until they are.")
+        );
+        // A text that does not ask for the shapes is not held to them.
+        let o = read_outline(&kbl_wasm::spec_outline(
+            "# A\n<!-- kbl: check:a -->\nIt MUST.\n",
+        ));
+        assert!(o.unshaped.is_empty());
+        assert_eq!(shape_text(&o), None);
     }
 
     #[test]

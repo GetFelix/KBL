@@ -1,4 +1,4 @@
-use kbl_core::work::{PrChecks, PrReview, WorkRecord, pr_branch};
+use kbl_core::work::{FORMAT_V48, FORMAT_V49, PrChecks, PrReview, WorkRecord, pr_branch};
 use kbl_core::work_fold::{Closure, NeedsYou, PrWaits, Stage};
 use serde_json::{Value, json};
 
@@ -54,6 +54,8 @@ fn admit_rule() -> Value {
 fn rig() -> Rig {
     let gh = Script::default();
     gh.on("GET", "/issues/comments?", ok(json!([])));
+    // Issue authors may write to the repo unless a test says otherwise.
+    gh.on("GET", "/permission", ok(json!({ "permission": "write" })));
     Rig {
         gh,
         tracker: Fake::default(),
@@ -198,6 +200,7 @@ fn imported_record() -> WorkRecord {
         title: "stale read".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     }
 }
 
@@ -3528,6 +3531,201 @@ async fn the_default_admit_rule_still_queues_triage_and_augment() {
     let root = &s.items[&item_id(UP)];
     assert_eq!(root.children.len(), 2);
     assert_eq!(root.triage_skipped, None);
+}
+
+/// A rig whose log is at format `to`.
+fn rig_at(to: u32) -> Rig {
+    let rig = rig();
+    rig.tracker.person(WorkRecord::FormatRaised { to });
+    rig
+}
+
+/// The intake note ingest wrote for the root.
+fn intake_note(rig: &Rig) -> String {
+    rig.tracker
+        .records()
+        .into_iter()
+        .find_map(|r| match r {
+            WorkRecord::Context { entry, text, .. } if entry.as_str() == "intake" => {
+                Some(format!("{text:?}"))
+            }
+            _ => None,
+        })
+        .expect("an intake note")
+}
+
+#[tokio::test]
+async fn an_admit_rule_only_proposes_an_issue_from_an_author_who_cannot_write() {
+    let rig = rig_at(FORMAT_V49);
+    rig.gh.on(
+        "GET",
+        "/collaborators/alice/permission",
+        ok(json!({ "permission": "read" })),
+    );
+    let ingest = rig.ingest(json!([admit_rule()]));
+    rig.list(vec![issue(812, |_| {})]);
+    ingest.poll(false).await.unwrap();
+
+    let s = rig.tracker.state();
+    let root = &s.items[&item_id(UP)];
+    assert!(root.outside_author);
+    assert!(!root.accepted);
+    assert!(root.children.is_empty());
+    assert_eq!(s.stage(&root.id), Some(Stage::Triage));
+    assert_eq!(rig.tracker.refused(), 0);
+    assert!(intake_note(&rig).contains("no write access"));
+}
+
+#[tokio::test]
+async fn an_author_with_no_answer_from_github_is_outside() {
+    // GitHub answers 404 for a login that is not a collaborator.
+    let rig = rig_at(FORMAT_V49);
+    rig.gh
+        .on("GET", "/collaborators/alice/permission", status(404, &[]));
+    let ingest = rig.ingest(json!([admit_rule()]));
+    rig.list(vec![issue(812, |_| {})]);
+    ingest.poll(false).await.unwrap();
+    assert!(rig.tracker.state().items[&item_id(UP)].outside_author);
+}
+
+#[tokio::test]
+async fn a_writer_or_an_opted_out_rule_admits_as_before() {
+    for (rule, perm) in [
+        (admit_rule(), "write"),
+        (admit_rule(), "admin"),
+        (
+            {
+                let mut r = admit_rule();
+                r["outside_authors"] = json!("admit");
+                r
+            },
+            "read",
+        ),
+    ] {
+        let rig = rig_at(FORMAT_V49);
+        rig.gh.on(
+            "GET",
+            "/collaborators/alice/permission",
+            ok(json!({ "permission": perm })),
+        );
+        let ingest = rig.ingest(json!([rule]));
+        rig.list(vec![issue(812, |_| {})]);
+        ingest.poll(false).await.unwrap();
+        let s = rig.tracker.state();
+        let root = &s.items[&item_id(UP)];
+        assert!(!root.outside_author, "{perm}");
+        assert_eq!(root.children.len(), 2, "{perm}");
+    }
+}
+
+#[tokio::test]
+async fn an_issue_from_the_bot_itself_needs_no_permission_read() {
+    let rig = rig_at(FORMAT_V49);
+    rig.gh.on(
+        "GET",
+        "/collaborators/",
+        ok(json!({ "permission": "none" })),
+    );
+    let ingest = rig.ingest(json!([admit_rule()]));
+    rig.list(vec![issue(812, |v| v["user"]["login"] = json!("kbl[bot]"))]);
+    ingest.poll(false).await.unwrap();
+    assert_eq!(rig.tracker.state().items[&item_id(UP)].children.len(), 2);
+    assert!(
+        !rig.gh.sent().iter().any(|r| r.url.contains("/permission")),
+        "{:?}",
+        rig.gh.sent()
+    );
+}
+
+#[tokio::test]
+async fn a_failed_permission_read_imports_nothing_until_it_answers() {
+    let rig = rig_at(FORMAT_V49);
+    rig.gh
+        .on("GET", "/collaborators/alice/permission", status(500, &[]));
+    let ingest = rig.ingest(json!([admit_rule()]));
+    rig.list(vec![issue(812, |_| {})]);
+    assert!(ingest.poll(false).await.is_err());
+    assert_eq!(rig.tracker.count("imported"), 0);
+    assert_eq!(rig.tracker.count("accepted"), 0);
+}
+
+#[tokio::test]
+async fn a_propose_rule_still_marks_the_author_so_no_triage_runs_first() {
+    let rig = rig_at(FORMAT_V49);
+    rig.gh.on(
+        "GET",
+        "/collaborators/alice/permission",
+        ok(json!({ "permission": "read" })),
+    );
+    let mut rule = admit_rule();
+    rule["mode"] = json!("propose");
+    let ingest = rig.ingest(json!([rule]));
+    rig.list(vec![issue(812, |_| {})]);
+    ingest.poll(false).await.unwrap();
+    let s = rig.tracker.state();
+    assert!(s.items[&item_id(UP)].outside_author);
+}
+
+#[tokio::test]
+async fn a_log_below_the_forty_ninth_format_imports_the_issue_unmarked_and_unadmitted() {
+    let rig = rig_at(FORMAT_V48);
+    rig.gh.on(
+        "GET",
+        "/collaborators/alice/permission",
+        ok(json!({ "permission": "read" })),
+    );
+    let ingest = rig.ingest(json!([admit_rule()]));
+    rig.list(vec![issue(812, |_| {})]);
+    ingest.poll(false).await.unwrap();
+    let s = rig.tracker.state();
+    let root = &s.items[&item_id(UP)];
+    assert!(!root.outside_author);
+    assert!(root.children.is_empty());
+    assert_eq!(s.stage(&root.id), Some(Stage::Triage));
+    assert_eq!(rig.tracker.count("imported"), 1);
+}
+
+const MERGED_AS: &str = "0123456789abcdef0123456789abcdef01234567";
+
+async fn merges_as(to: Option<u32>) -> (Rig, kbl_core::names::ItemId) {
+    let rig = rig();
+    if let Some(to) = to {
+        rig.tracker.person(WorkRecord::FormatRaised { to });
+    }
+    let (ingest, item) = rig.with_pr().await;
+    rig.finish(&item);
+    rig.pr(
+        pull(|p| {
+            p["state"] = json!("closed");
+            p["merged"] = json!(true);
+            p["merge_commit_sha"] = json!(MERGED_AS);
+            p["merged_at"] = json!("2027-01-15T10:00:00Z");
+        }),
+        vec![],
+        vec![],
+    );
+    ingest.poll(false).await.unwrap();
+    (rig, item)
+}
+
+#[tokio::test]
+async fn a_merge_records_the_commit_it_landed_as() {
+    let (rig, item) = merges_as(Some(kbl_core::work::FORMAT_V50)).await;
+    let s = rig.tracker.state();
+    assert_eq!(s.items[&item].closed, Some(Closure::Merged));
+    let st = s.items[&item].pr_status.clone().unwrap();
+    assert_eq!(st.merged_as.as_deref(), Some(MERGED_AS));
+    let statement = kbl_core::provenance::statement(&s, &item).unwrap();
+    assert_eq!(statement["subject"][0]["digest"]["gitCommit"], MERGED_AS);
+}
+
+#[tokio::test]
+async fn below_the_fiftieth_format_the_merge_is_recorded_without_its_commit() {
+    let (rig, item) = merges_as(Some(FORMAT_V49)).await;
+    let s = rig.tracker.state();
+    assert_eq!(s.items[&item].closed, Some(Closure::Merged));
+    assert_eq!(s.items[&item].pr_status.clone().unwrap().merged_as, None);
+    assert_eq!(rig.tracker.refused(), 1);
 }
 
 /// Whether `url` reads a file's contents, not a listing of `architecture/`,

@@ -54,6 +54,7 @@ async fn ready(t: &Tracker<Fake>, id: &str, source: &str, upstream: &str, tier: 
             title: format!("fix {id}"),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
         WorkRecord::Accepted {
             item: item(id),

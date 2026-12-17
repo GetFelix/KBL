@@ -153,6 +153,10 @@ pub struct DocSummary {
     /// The sections that state a requirement no proof covers. Format 43.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unproven: Vec<String>,
+    /// When the doc asks for the EARS shapes, the sections with a requirement
+    /// sentence in none of them. Format 52.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unshaped: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<FlowNode>,
 }
@@ -165,6 +169,9 @@ pub enum ProofKind {
     Check,
     /// A holdout scenario set on the feature, by its name.
     Scenario,
+    /// A property-based test, by its name: a check that holds over generated
+    /// inputs, not a handful of cases. Format 52.
+    Property,
 }
 
 /// One proof a spec's marker names, and the section it sits in.
@@ -206,6 +213,8 @@ impl DocSummary {
                 .all(|p| name(&p.section) && name(&p.name))
             && self.unproven.len() <= MAX_SECTIONS + 1
             && self.unproven.iter().all(name)
+            && self.unshaped.len() <= MAX_SECTIONS + 1
+            && self.unshaped.iter().all(name)
             && self.nodes.len() <= MAX_FLOW_NODES
             && self.nodes.iter().all(FlowNode::plain)
             && self
@@ -217,6 +226,25 @@ impl DocSummary {
                 == self.nodes.len()
     }
 
+    /// What of this summary a log at `format` holds: below 43 no proofs and no
+    /// unproven sections, below 52 no unshaped sections, and a property proof
+    /// as the check it also is. Ingest and the tracker cut a read to it, so
+    /// the read lands at the log's format.
+    pub fn fit_to(&mut self, format: u32) {
+        if format < crate::work::FORMAT_V43 {
+            self.proofs.clear();
+            self.unproven.clear();
+        }
+        if format < crate::work::FORMAT_V52 {
+            self.unshaped.clear();
+            for p in &mut self.proofs {
+                if p.kind == ProofKind::Property {
+                    p.kind = ProofKind::Check;
+                }
+            }
+        }
+    }
+
     /// Whether this is a summary a doc of `kind` can have, within every cap.
     /// The fold checks it on a `doc_read`, so a record that did not come from
     /// [`summarize`] cannot flood it.
@@ -226,7 +254,8 @@ impl DocSummary {
         let text = !self.sections.is_empty()
             || !self.covers.is_empty()
             || !self.proofs.is_empty()
-            || !self.unproven.is_empty();
+            || !self.unproven.is_empty()
+            || !self.unshaped.is_empty();
         let flow = !self.nodes.is_empty();
         self.within_caps()
             && match kind {
@@ -653,6 +682,7 @@ fn markdown(text: &str) -> DocSummary {
         covers: o.covers,
         proofs: o.proofs,
         unproven: o.unproven,
+        unshaped: o.unshaped,
         ..DocSummary::default()
     }
 }

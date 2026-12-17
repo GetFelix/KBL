@@ -93,6 +93,11 @@ proposed match waits for a person. The default is `"triage": "run"`.
 { "name": "curated", "repo": "GetFelix/felix", "milestone": "0.8", "mode": "admit", "triage": "skip" }
 ```
 
+On GitHub, whatever the mode, an issue whose author has no write access to the repo is only proposed: no agent
+reads it until a person accepts it, since anyone can open an issue on a public repo. Set `"outside_authors": "admit"`
+on a rule to turn this off, for example on a private repo. Ingest reads each author's permission once per worker run,
+which the token's read access to the repo covers ([outside authors](work-tracker.md#outside-authors)).
+
 The file is plain JSON, which has no comments, so the fields are explained in
 [the reference](work-tracker.md#running-the-ingest-worker). The starter holds
 no secrets: it names the environment variables that will.
