@@ -127,6 +127,30 @@ jobs:
           path: dashboard-shots
           retention-days: 14
 
+  # The Dioxus app (app/) is its own workspace: its desktop renderer needs WebKitGTK, which the
+  # root workspace does not. docs/design/dioxus-port.md.
+  app:
+    name: dioxus app (web, desktop, mobile)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: WebKitGTK and the libraries the desktop renderer links
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libxdo-dev
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: app
+      - run: cargo fmt --check
+      - run: cargo test --locked --no-default-features --features desktop
+      - run: cargo clippy --locked --no-default-features --features desktop --all-targets -- -D warnings
+      - run: cargo clippy --locked --no-default-features --features mobile -- -D warnings
+      - run: cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy --locked --target wasm32-unknown-unknown --features fixture -- -D warnings
+
   stack:
     name: dev stack
     runs-on: ubuntu-latest
