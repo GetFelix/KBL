@@ -996,6 +996,13 @@ impl<T: Transport> Source for Github<T> {
         Ok(links)
     }
 
+    async fn author_writes(&self, repo: &str, login: &str) -> Result<Option<bool>, SourceError> {
+        if login.is_empty() {
+            return Ok(Some(false));
+        }
+        Ok(Some(self.may_write(repo, login).await?))
+    }
+
     async fn proposal_thread(
         &self,
         id: &IssueRef,

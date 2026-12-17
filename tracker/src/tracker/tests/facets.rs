@@ -25,6 +25,7 @@ async fn root(t: &Tracker<Fake>, id: &str, milestone: Option<&str>, labels: &[&s
             title: format!("fix {id}"),
             labels: labels.iter().map(|l| (*l).to_owned()).collect(),
             milestone: milestone.map(str::to_owned),
+            outside: false,
         },
     )
     .await
@@ -252,6 +253,7 @@ async fn a_facet_is_refused_below_format_19() {
                 title: "t".into(),
                 labels: vec!["perf".into()],
                 milestone: None,
+                outside: false,
             },
         )
         .await

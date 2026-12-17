@@ -45,6 +45,7 @@ async fn mixed() -> (Fake, Tracker<Fake>) {
             title: other.clone(),
             labels: vec![],
             milestone: None,
+            outside: false,
         };
         t.person_record(key("gab"), imported).await.unwrap();
         for tier in [2, 1] {

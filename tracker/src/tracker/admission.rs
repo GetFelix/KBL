@@ -50,6 +50,11 @@ fn not_waiting(
     if !it.children.is_empty() {
         return Some("already_queued");
     }
+    // An outside author's issue is read by a person before any agent sees
+    // it, so a bulk queue never sweeps one in (format 49).
+    if it.outside_author {
+        return Some("outside_author");
+    }
     if s.stage(id) != Some(Stage::Triage) {
         return Some("decided");
     }

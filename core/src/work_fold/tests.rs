@@ -43,6 +43,7 @@ fn imported(item: &str) -> WorkRecord {
         title: format!("bug {item}"),
         labels: vec![],
         milestone: None,
+        outside: false,
     }
 }
 fn proposed(item: &str, parent: Option<&str>, k: &str, work: WorkKind) -> WorkRecord {
@@ -219,6 +220,7 @@ fn a_snapshot_survives_json_and_keeps_deduping() {
         title: "again".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     });
     for (o, r) in &more.0[log.len()..] {
         restored.apply(*o, r);
@@ -2941,6 +2943,7 @@ fn imported_in_felix(item: &str) -> WorkRecord {
         title: format!("bug {item}"),
         labels: vec![],
         milestone: None,
+        outside: false,
     }
 }
 fn rules(root: Option<&str>, t: Option<&str>, checks: Option<&[&str]>) -> WorkRecord {
@@ -3232,6 +3235,7 @@ mod human_wait;
 mod inbox;
 mod inherited;
 mod needs;
+mod outside;
 mod plan;
 mod policy;
 mod related;
@@ -3643,6 +3647,7 @@ fn a_link_blocks_across_repos_and_sources_and_names_the_other_repo() {
             title: item.into(),
             labels: vec![],
             milestone: None,
+            outside: false,
         });
         l.person(WorkRecord::Accepted {
             item: id(item),
@@ -3695,6 +3700,7 @@ fn a_childs_repo_is_its_roots() {
         title: "r1".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     });
     l.person(proposed("c1", Some("r1"), "k1", WorkKind::Split));
     let s = fold(&l.0);
@@ -3806,6 +3812,7 @@ fn a_gitlab_root_is_shown_with_its_repo() {
         title: "gl".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     });
     let s = fold(&l.0);
     assert_eq!(
@@ -3824,6 +3831,7 @@ fn an_ado_roots_target_still_drives_rules_but_is_not_shown_as_a_repo() {
         title: "ado".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     });
     let ado = Target {
         source: "ado".into(),
@@ -4079,6 +4087,7 @@ fn imported_from(item: &str, source: &str, upstream: &str) -> WorkRecord {
         title: format!("bug {item}"),
         labels: vec![],
         milestone: None,
+        outside: false,
     }
 }
 

@@ -23,6 +23,7 @@ fn every_record() -> Vec<WorkRecord> {
             title: "reads miss a fresh write".into(),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
         WorkRecord::Proposed {
             item: item("c1"),
@@ -363,6 +364,7 @@ fn every_record() -> Vec<WorkRecord> {
             title: "stale read".into(),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
         WorkRecord::Accepted {
             item: item("rv"),

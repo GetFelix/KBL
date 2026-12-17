@@ -320,6 +320,7 @@ async fn seed_item(t: &Tracker<Fake>, m: &mut Model) {
         title: "t".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     };
     if put(record).await.is_err() {
         return;
@@ -634,6 +635,7 @@ async fn policy_step(t: &Tracker<Fake>, fake: &Fake, m: &mut Model, rng: &mut Rn
             title: "t".into(),
             labels: vec![],
             milestone: None,
+            outside: false,
         };
         if t.person_record(key("gab"), imported).await.is_err() {
             return;

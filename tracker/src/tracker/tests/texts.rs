@@ -13,6 +13,7 @@ async fn ingest_root(t: &Tracker<Fake>) {
         title: "a bug".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     };
     t.ingest_record(key("ingest-gh"), r).await.unwrap();
 }

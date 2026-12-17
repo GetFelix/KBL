@@ -500,8 +500,14 @@ pub const FLAKE_SUSPECT_FLIPS: u32 = 2;
 pub const MAX_CHECK_FLIPS: usize = 200;
 pub const MAX_FLIP_HEADS: usize = 5;
 
+/// The format of the outside-author gate: ingest marks a root `outside`
+/// when its issue's author has no write access to the repo, and only a
+/// person may accept such a root, never ingest's admit or the tracker's
+/// triage policy (docs/work-tracker.md#outside-authors).
+pub const FORMAT_V49: u32 = 49;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V48;
+pub const FORMAT: u32 = FORMAT_V49;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -1677,6 +1683,10 @@ pub enum WorkRecord {
         /// Upstream's milestone (fix version, iteration). Format 19.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         milestone: Option<String>,
+        /// The issue's author has no write access to the repo, so only a
+        /// person may accept the root. Format 49.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        outside: bool,
     },
     /// A new item. With a live kind, an agent needs to hold `parent`; an agent's
     /// `fix` is a proposal that a person accepts. `key` makes a retry a no-op.
@@ -3185,6 +3195,7 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::Imported { outside: true, .. } => FORMAT_V49,
             WorkRecord::ReviewChecksSet { .. }
             | WorkRecord::Proposed {
                 review:

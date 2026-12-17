@@ -238,6 +238,7 @@ fn a_check_may_name_its_own_tier_and_opens_before_the_final_review() {
         title: "bug".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     });
     l.person(WorkRecord::Accepted {
         item: id("r1"),

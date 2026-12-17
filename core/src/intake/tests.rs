@@ -151,3 +151,16 @@ fn a_read_only_source_runs_no_rule_that_writes_back() {
     );
     assert!(read_only_problem(&[r]).unwrap().contains("read only"));
 }
+
+#[test]
+fn outside_authors_is_a_github_setting_that_defaults_to_proposing() {
+    let gated = rule(serde_json::json!({"name": "a", "repo": "o/r", "mode": "admit"}));
+    assert_eq!(gated.outside_authors, None);
+    let open = rule(
+        serde_json::json!({"name": "a", "repo": "o/r", "mode": "admit", "outside_authors": "admit"}),
+    );
+    assert_eq!(open.outside_authors, Some(Mode::Admit));
+    assert!(check_rules("github", std::slice::from_ref(&open)).is_ok());
+    let err = check_rules("gitlab", &[open]).unwrap_err();
+    assert!(err.contains("outside_authors is for github"), "{err}");
+}

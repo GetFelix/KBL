@@ -352,7 +352,8 @@
   "p.tries = p.tries.saturating_sub(1);"
  ],
  "core/src/work_fold.rs#policy_blocker": [
-  "if imported && triaged && finished && plain && free {"
+  "if imported && triaged && finished && plain && free {",
+  "&& !it.outside_author"
  ],
  "core/src/work_fold.rs#prerequisite": [
   ".prerequisite_holder(item, attempt, triage, rec)?",
@@ -385,6 +386,8 @@
  ],
  "core/src/work_fold.rs#step_record": [
   "if self.upstream.contains_key(&up) {",
+  "if rec.actor != Actor::Person && self.item(item)?.outside_author {",
+  "&& p.outside_author",
   "self.item_mut(item)?.proposal = Some(Proposal {",
   "if rec.actor == Actor::Agent {",
   "if tier.is_some_and(|t| t >= TIERS) {",
@@ -933,6 +936,10 @@
  ],
  "ingest/src/sync.rs#foreign_pull_requests": [
   ".any(|repo| repo.eq_ignore_ascii_case(&pr.repo));"
+ ],
+ "ingest/src/sync.rs#outside": [
+  "if rule.outside_authors == Some(Mode::Admit)",
+  "Ok(writes == Some(false))"
  ],
  "ingest/src/sync.rs#link": [
   "if links.complete {"
@@ -1671,7 +1678,8 @@
  ],
  "tracker/src/tracker/admission.rs#not_waiting": [
   "if !it.children.is_empty() {",
-  "if s.stage(id) != Some(Stage::Triage) {"
+  "if s.stage(id) != Some(Stage::Triage) {",
+  "if it.outside_author {"
  ],
  "tracker/src/tracker/code.rs#Tracker::check_code_record": [
   "Some(meta) if meta == want => Ok(()),",

@@ -841,6 +841,7 @@ pub(super) async fn seed(t: &Tracker<Fake>, id: &str, tier: u8) {
             title: format!("fix {id}"),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
     )
     .await
@@ -1716,6 +1717,7 @@ async fn a_tracker_that_lost_the_lease_serves_and_writes_nothing() {
                     title: "t".into(),
                     labels: vec![],
                     milestone: None,
+                    outside: false,
                 },
             )
             .await,
@@ -1880,6 +1882,7 @@ async fn ingest_writes_upstream_records_as_the_tracker_under_its_own_name() {
         title: "a bug".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     };
     t.ingest_record(key("ingest-gh"), imported.clone())
         .await
@@ -1892,6 +1895,7 @@ async fn ingest_writes_upstream_records_as_the_tracker_under_its_own_name() {
         title: "a bug".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     };
     let err = t.ingest_record(key("ingest-gh"), again).await.unwrap_err();
     assert!(matches!(err, Error::Refused { why } if why == "duplicate"));
@@ -1918,6 +1922,7 @@ async fn jira_and_github_roots(t: &Tracker<Fake>, pr: &str) {
             title: format!("fix {id}"),
             labels: vec![],
             milestone: None,
+            outside: false,
         })
         .await
         .unwrap();
@@ -2126,6 +2131,7 @@ async fn ingest_writing_a_context_entry_again_unchanged_logs_nothing() {
         title: "a bug".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     };
     ingest(imported).await.unwrap();
     let context = |body: &str| WorkRecord::Context {
@@ -2218,6 +2224,7 @@ async fn ingest_unlinks_only_an_edge_its_own_link_made() {
                 title: "a bug".into(),
                 labels: vec![],
                 milestone: None,
+                outside: false,
             },
         )
         .await
@@ -2273,6 +2280,7 @@ async fn ingest_cannot_touch_an_item_it_did_not_import() {
         title: "a bug".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     })
     .await
     .unwrap();
@@ -2408,6 +2416,7 @@ async fn ingest_cannot_close_as_merged_without_a_merged_status() {
             title: "a bug".into(),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
     )
     .await
@@ -2663,6 +2672,7 @@ pub(super) async fn seed_in_felix(t: &Tracker<Fake>, id: &str) {
             title: format!("fix {id}"),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
     )
     .await
@@ -2850,6 +2860,7 @@ async fn no_route_writes_an_oversized_string() {
         title: title.into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     };
     // Ingest.
     for r in [
@@ -3453,6 +3464,7 @@ async fn an_append_on_a_state_that_may_miss_records_is_refused() {
         title: "t".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     };
     assert!(matches!(
         t.append(&mut core, Actor::Person, key("gab"), record).await,
@@ -3572,6 +3584,7 @@ pub(super) fn imported(id: &str) -> WorkRecord {
         title: "t".into(),
         labels: vec![],
         milestone: None,
+        outside: false,
     }
 }
 

@@ -25,6 +25,7 @@ fn root(l: &mut Log, item: &str, repo: &str) {
         title: format!("bug {item}"),
         labels: vec![],
         milestone: None,
+        outside: false,
     });
     l.person(WorkRecord::Accepted {
         item: id(item),

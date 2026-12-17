@@ -935,6 +935,10 @@ pub struct Item {
     /// person's own `accepted` clears it. Format 25.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admitted_by: Option<String>,
+    /// The root's issue came from an author with no write access to the
+    /// repo: only a person accepts it. Format 49.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub outside_author: bool,
     /// The policy never accepts this root again: a person took its acceptance
     /// back, or reopened it. Cleared by no record. Format 25.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1201,6 +1205,9 @@ pub enum Reject {
     BadPool,
     /// A flake entry that is malformed, over the list's cap, or not on the list.
     BadFlake,
+    /// Only a person accepts a root whose issue came from an author with no
+    /// write access to the repo. Format 49.
+    OutsideAuthor,
     /// A `check_failed` for a check the item's last status does not show failing.
     NotFailing,
     /// A verdict on a head commit other than the one CI last settled on for
@@ -2728,6 +2735,7 @@ impl State {
             accepted_by_person: false,
             triage_skipped: None,
             admitted_by: None,
+            outside_author: false,
             policy_held: false,
             person_touched: false,
             admission: None,
@@ -3093,6 +3101,7 @@ impl State {
                 title,
                 labels,
                 milestone,
+                outside,
             } => {
                 if rec.actor == Actor::Agent {
                     return Err(Reject::ActorNotAllowed);
@@ -3105,6 +3114,9 @@ impl State {
                     if self.format() < FORMAT_V6 {
                         return Err(Reject::Duplicate);
                     }
+                    // Only a prerequisite a person accepted is attached, to
+                    // the issue ingest opened for it, so the mark has no
+                    // root to gate here.
                     return self.attach_upstream(item, source, upstream_id, up);
                 }
                 self.upstream.insert(up, item.clone());
@@ -3112,6 +3124,7 @@ impl State {
                 let mut root = Self::blank(item, WorkKind::Fix, title);
                 root.labels = clean_labels(labels);
                 root.milestone = milestone.as_deref().and_then(clean_milestone);
+                root.outside_author = *outside;
                 root.target = upstream_id.split_once('#').and_then(|(repo, _)| {
                     repo.contains('/').then(|| Target {
                         source: source.clone(),
@@ -3128,6 +3141,16 @@ impl State {
                 title,
                 review,
             } => {
+                // Nothing but a person starts agent work on an outside
+                // author's issue before a person accepts it (format 49).
+                if rec.actor != Actor::Person
+                    && matches!(work, WorkKind::Triage | WorkKind::Augment)
+                    && let Some(p) = parent.as_ref().and_then(|p| self.items.get(p))
+                    && p.outside_author
+                    && !p.accepted
+                {
+                    return Err(Reject::OutsideAuthor);
+                }
                 self.propose(
                     rec,
                     item,
@@ -3248,6 +3271,11 @@ impl State {
             } => {
                 if rec.actor == Actor::Agent {
                     return Err(Reject::ActorNotAllowed);
+                }
+                // From format 49 a root whose issue came from an author with
+                // no write access waits for a person: no rule admits it.
+                if rec.actor != Actor::Person && self.item(item)?.outside_author {
+                    return Err(Reject::OutsideAuthor);
                 }
                 if let Some(rule) = admitted_by {
                     // Only the tracker's policy accepts for a rule, and only a
@@ -6775,6 +6803,7 @@ impl State {
             && it.closed.is_none()
             && !it.accepted
             && !it.policy_held
+            && !it.outside_author
             && !it.person_touched
             && !it.changed_upstream
             && !it.left_scope

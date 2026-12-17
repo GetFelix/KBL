@@ -22,6 +22,7 @@ async fn imported(t: &Tracker<Fake>, id: &str, n: u32, repo: &str) {
             title: format!("issue {id}"),
             labels: vec![],
             milestone: None,
+            outside: false,
         },
     )
     .await
@@ -190,4 +191,44 @@ async fn a_backfill_queues_only_the_named_projects_waiting_roots() {
         t.admission_preview(&bad).await,
         Err(Error::Invalid(_))
     ));
+}
+
+#[tokio::test]
+async fn an_outside_authors_issue_is_never_swept_into_the_queue() {
+    let fake = Fake::default();
+    let t = start(&fake).await;
+    t.person_record(
+        key("gab"),
+        WorkRecord::FormatRaised {
+            to: kbl_core::work::FORMAT_V49,
+        },
+    )
+    .await
+    .unwrap();
+    imported(&t, "k1", 1, "GetFelix/KBL").await;
+    t.person_record(
+        key("ingest"),
+        WorkRecord::Imported {
+            item: item("k2"),
+            source: "github".into(),
+            upstream_id: "GetFelix/KBL#2".into(),
+            title: "issue k2".into(),
+            labels: vec![],
+            milestone: None,
+            outside: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(ids(&t).await, vec![item("k1")]);
+    let out = t
+        .admission_backfill(key("gab"), &kbl(), vec![item("k1"), item("k2")])
+        .await
+        .unwrap();
+    assert_eq!(out["created"].as_array().unwrap().len(), 1, "{out}");
+    assert_eq!(
+        out["skipped"],
+        json!([{ "item": "k2", "why": "outside_author" }])
+    );
+    assert!(state(&t).await.items[&item("k2")].children.is_empty());
 }

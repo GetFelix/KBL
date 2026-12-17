@@ -47,6 +47,7 @@ impl Log {
                 title: item.into(),
                 labels: vec![],
                 milestone: None,
+                outside: false,
             },
         );
         self.person(WorkRecord::Accepted {

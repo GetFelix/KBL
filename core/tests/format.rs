@@ -2956,3 +2956,31 @@ fn the_forty_eighth_format_finds_a_flaky_check_from_its_history() {
     assert_eq!(open.len(), 1);
     assert_eq!(open[0].fix_check.as_ref().unwrap().flips, 2);
 }
+
+const FORMAT_49_LOG: &str = include_str!("work_format_49.jsonl");
+
+#[test]
+fn the_forty_ninth_format_waits_for_a_person_on_an_outside_authors_issue() {
+    use kbl_core::names::ItemId;
+    assert_eq!(kbl_core::work::FORMAT_V49, 49);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V49) };
+    let log = entries(FORMAT_49_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let (r1, r2) = (ItemId::new("r1").unwrap(), ItemId::new("r2").unwrap());
+    assert!(s.items[&r1].outside_author && !s.items[&r2].outside_author);
+    // A person accepted r1, so its triage could be queued after.
+    assert!(s.items[&r1].accepted);
+    assert_eq!(s.items[&r1].children.len(), 1);
+    assert_eq!(s.stage(&r2), Some(Stage::Triage));
+    // The same record from the tracker before the person's would be refused.
+    let mut early = log[..4].to_vec();
+    early.push((4, log[5].1.clone()));
+    assert_eq!(
+        fold(&early).rejections.last().map(|r| r.why),
+        Some(Reject::OutsideAuthor)
+    );
+}

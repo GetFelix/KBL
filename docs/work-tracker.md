@@ -1363,7 +1363,7 @@ ingest closed it.
 ```
 
 A rule's `repo`, `labels_all`, `labels_any`, `labels_excluded`, `milestone`,
-`assignee` and `type` are ANDed; `mode` is `admit` or `propose`; `triage` is `run` (the default) or `skip`, which with `admit` imports a root with no triage or augment item; `cap` limits
+`assignee` and `type` are ANDed; `mode` is `admit` or `propose`; `triage` is `run` (the default) or `skip`, which with `admit` imports a root with no triage or augment item; `outside_authors` (GitHub only) is unset, which only proposes an issue whose author cannot write to the repo, or `admit`, which treats every author alike ([outside authors](#outside-authors)); `cap` limits
 open roots; `target_repo` names where agents work (default: the issue's repo).
 The first rule that matches takes the issue.
 
@@ -1441,6 +1441,12 @@ What it does with GitHub:
   its root again on the next poll and adds nothing.
 - **Admit** writes `imported`, context for the issue text and the rule, and a triage and an augment item. The root stays in Triage, so no agent is handed its fix until its triage is accepted by a person or by a [triage policy](#accepting-routine-triage-by-policy); an accept takes the tier a person picks, else triage's, else the intake rule's (`intake_tier`). With `"triage": "skip"` it writes the `accepted` (carrying the rule's name as `triage_skipped`) and no items, so the root is Ready to fix at once. **Propose**
   writes `imported` and the context, and leaves the root in Triage. With a [triage policy](#accepting-routine-triage-by-policy) the tracker accepts an admitted root itself once its triage matches a rule.
+- **Outside authors.** On GitHub, before either mode, ingest reads the
+  author's permission on the repo. An author without write or admin, or one
+  GitHub gives no answer for, is outside: the issue is imported with
+  `outside`, only proposed whatever the rule's mode, and its intake note says
+  why. A failed read stops the poll, so nothing is imported unmarked
+  ([outside authors](#outside-authors)).
 - **Cap.** A match over its rule's cap is not imported and is looked at again
   on later polls, oldest first, as roots close.
 - **Comments** become `context` entries (`gh-c<id>`) that name the author.
@@ -3208,7 +3214,7 @@ Each source has one or more intake rules. A rule is the source's own filter
   item and one augment item, and its fix waits until the triage is accepted; it suits a label a person applies on purpose,
   such as `agent-ok`. `propose` puts it in Triage as a proposal that becomes a
   root only when a person accepts it; it suits broad filters such as "the 0.8
-  milestone". Add `"triage": "skip"` to an `admit` rule for issues that are already well specified, such as a curated milestone or an `agent-ok` label a person applied after writing the acceptance: the root skips triage and augment and an agent can fix it at once.
+  milestone". Add `"triage": "skip"` to an `admit` rule for issues that are already well specified, such as a curated milestone or an `agent-ok` label a person applied after writing the acceptance: the root skips triage and augment and an agent can fix it at once. On GitHub an issue from an author with no write access is only proposed under either mode unless the rule sets `"outside_authors": "admit"` ([outside authors](#outside-authors)).
 - **A cap** on the open roots the rule may have at a time, so a broad filter
   cannot flood the queue. Matches over the cap wait upstream and are picked up
   as roots close.
@@ -3220,6 +3226,42 @@ Each source has one or more intake rules. A rule is the source's own filter
 Each upstream id is imported once (`cache_put_if` absent on the id), so
 re-polls and redelivered webhooks never duplicate an item. An issue that
 matches two rules belongs to the first one listed.
+
+### Outside authors
+
+Anyone can open an issue on a public repo, and an issue's text is what a
+triage or augment agent reads first. An `admit` rule on a label is safe only
+while the label means a person read the issue. From
+[format 49](upgrades.md#formats), an issue whose author has no write access to
+its repo waits for a person before any agent reads it:
+
+- Ingest asks GitHub for the author's permission on the repo
+  (`/collaborators/<login>/permission`, cached per repo and login for the
+  worker's life). `write` or `admin` is inside; anything else, including no
+  answer, is outside. An author among `own_logins` is inside without a read.
+  A read that fails stops the poll, and the issue is looked at again next
+  time.
+- An outside issue is imported with `outside` and only proposed, whatever the
+  rule's mode: no triage or augment item, no `triage_skipped`, and the intake
+  note says the author has no write access.
+- The fold marks the root `outside_author` and refuses, until a person
+  accepts it, an `accepted` from anyone but a person (so neither ingest's
+  admit nor a [triage policy](#accepting-routine-triage-by-policy) can take
+  it) and a triage or augment item proposed by anyone but a person, with
+  `outside_author`. **Queue triage for existing issues** skips such a root
+  with that reason, so a bulk queue never sweeps one in.
+- A person who accepts it, or proposes its triage, has read it. From then on
+  it runs like any other root.
+
+The gate is on by default for GitHub rules. Set `"outside_authors": "admit"`
+on a rule to treat every author alike, for example on a private repo where
+everyone who can file an issue is trusted. The field is refused on other
+sources, which have no comparable read. A log below format 49 refuses the mark,
+so ingest imports the root without it; the root is still only proposed, but
+the tracker no longer stops a policy from accepting it.
+
+Comments on an admitted root are not gated: a comment from an outside author
+on an issue a person already let in still becomes context.
 
 ### Accepting routine triage by policy
 

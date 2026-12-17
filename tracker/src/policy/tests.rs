@@ -42,6 +42,7 @@ fn state(tier: u8, area: Option<&str>, size: Option<&str>, needs: &[&str]) -> (S
                 title: "t".into(),
                 labels: vec![],
                 milestone: None,
+                outside: false,
             },
         ),
         (
