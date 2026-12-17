@@ -3980,7 +3980,10 @@ const VERIFY_PURPOSE: &str = "Verify: run each holdout acceptance scenario again
 /// What a fix whose head was green before the default branch moved adds to its purpose.
 const SEMANTIC_CONFLICT: &str = " Semantic conflict: the head was green before the default branch moved, so look first at what the default branch changed since.";
 
-/// `purpose` for `item`, with the semantic conflict note on a fix it applies to.
+/// What an `update_branch` opened because the default branch went green adds to its purpose.
+const MAIN_GREEN: &str = " The default branch is green again after a break this request's check inherited from it: merge it in so the check runs on the fix. If the check still fails after that, it is the request's own failure and becomes fix work.";
+
+/// `purpose` for `item`, with the semantic conflict or green-main note where it applies.
 fn purpose_of(item: &kbl_core::work_fold::Item) -> Option<String> {
     // A `split` the fold opened for a published spec reads the spec; any other split is an agent's own.
     if item.work == WorkKind::Split && item.context.keys().any(|k| k.as_str() == "published") {
@@ -3994,8 +3997,11 @@ fn purpose_of(item: &kbl_core::work_fold::Item) -> Option<String> {
     }
     let p = purpose(item.work)?;
     let semantic = item.fix_check.as_ref().is_some_and(|f| f.semantic_conflict);
+    let main_green = item.update_branch.as_ref().is_some_and(|u| u.main_green);
     Some(if semantic {
         format!("{p}{SEMANTIC_CONFLICT}")
+    } else if main_green {
+        format!("{p}{MAIN_GREEN}")
     } else {
         p.to_owned()
     })

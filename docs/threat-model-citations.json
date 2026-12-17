@@ -263,7 +263,13 @@
  ],
  "core/src/work_fold.rs#branch_conflict": [
   "if status.phase != PrPhase::Open || status.mergeable != Some(Mergeable::Conflicting) {",
+  "self.open_branch_update(offset, root, &status.pr, false);"
+ ],
+ "core/src/work_fold.rs#open_branch_update": [
   "if tries >= MAX_BRANCH_UPDATES || self.items.contains_key(&id) {"
+ ],
+ "core/src/work_fold.rs#main_went_green": [
+  "self.open_branch_update(offset, &root, &pr, true);"
  ],
  "core/src/work_fold.rs#can_take": [
   ".all(|n| capabilities.iter().any(|c| c.eq_ignore_ascii_case(n)))"

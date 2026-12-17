@@ -1943,6 +1943,31 @@ The dashboard's header shows each red default branch with its failing check,
 and counts the merges made while it was red. It shows nothing while every
 branch is green.
 
+### Failures inherited from the default branch
+
+From [format 45](upgrades.md#formats) a check that fails on a request while
+the repo's default branch is red on the same check is not the request's to
+fix. The fold looks at the repo's last `main_status` when `check_failed`
+arrives: if it is red and names that check, the failure is recorded with
+`inherited`, the `fix_main` that owns the break, and no `fix_check` opens,
+so no agent tries to repair someone else's break on the wrong branch and no
+fix try is used.
+
+- **The root waits on the default branch.** While that `fix_main` is open on
+  a red branch, the root is not in Needs you for the failure. A different
+  check red on main changes nothing: the request's failure is its own.
+- **Green brings the fix in.** When the default branch turns green, each
+  root whose open request is still red on a check it inherited from that
+  `fix_main` gets an `update_branch` (`main_green: true`, context entry
+  `main_green`), paid from its budget like a conflict's. Its agent merges the
+  default branch in so the check runs on the fix. If the check fails again on
+  the new head, main is green, so the failure is the request's and becomes
+  `fix_check` work as usual.
+- **When nothing can run.** If the root's budget cannot pay for the update,
+  or it has had its updates, the root goes to Needs you as a failed check.
+
+Below format 45 every failure opens fix work as before.
+
 ### A stalled pull request becomes update work
 
 A pull request that conflicts with its base after other merges, or that still

@@ -94,9 +94,10 @@ pub fn checks_text(i: &ItemRow) -> Option<String> {
 /// One line per failed try: the check, the short head commit and whether a fix was opened.
 pub fn try_text(t: &CheckTry, n: usize) -> String {
     let head: String = t.head.chars().take(7).collect();
-    let fix = match &t.fix {
-        Some(f) => format!(", fix {f}"),
-        None => ", no fix opened".into(),
+    let fix = match (&t.fix, &t.inherited) {
+        (Some(f), _) => format!(", fix {f}"),
+        (None, Some(m)) => format!(", red on the default branch too, waits on {m}"),
+        (None, None) => ", no fix opened".into(),
     };
     format!("Try {n}: {} on {head}{fix}", t.check)
 }
@@ -303,5 +304,33 @@ mod tests {
         assert_eq!(rows[1].2, "No log excerpt was recorded.");
         assert!(check_tries(&item()).is_empty());
         assert_eq!(count(1234, "file", "files"), "1,234 files");
+    }
+}
+
+#[cfg(test)]
+mod try_tests {
+    use super::*;
+
+    #[test]
+    fn a_try_says_whether_it_opened_a_fix_or_waits_on_the_default_branch() {
+        let t = CheckTry {
+            check: "lint".into(),
+            head: "abcdef123".into(),
+            ..CheckTry::default()
+        };
+        assert_eq!(try_text(&t, 1), "Try 1: lint on abcdef1, no fix opened");
+        let fixed = CheckTry {
+            fix: Some("w1".into()),
+            ..t.clone()
+        };
+        assert_eq!(try_text(&fixed, 2), "Try 2: lint on abcdef1, fix w1");
+        let inherited = CheckTry {
+            inherited: Some("wm".into()),
+            ..t
+        };
+        assert_eq!(
+            try_text(&inherited, 3),
+            "Try 3: lint on abcdef1, red on the default branch too, waits on wm"
+        );
     }
 }

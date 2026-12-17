@@ -2801,3 +2801,49 @@ fn the_forty_fourth_format_holds_a_splits_plan_for_a_person() {
     let before = fold(&log[..16]);
     assert_eq!(before.needs_you(&split), Some(NeedsYou::PlanWaiting));
 }
+
+const FORMAT_45_LOG: &str = include_str!("work_format_45.jsonl");
+
+#[test]
+fn the_forty_fifth_format_leaves_a_failure_main_shares_to_the_fix_main() {
+    use kbl_core::names::ItemId;
+    use kbl_core::work::WorkKind;
+    assert_eq!(kbl_core::work::FORMAT_V45, 45);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V45) };
+    let log = entries(FORMAT_45_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let r1 = ItemId::new("r1").unwrap();
+    let kids = |s: &State, kind: WorkKind| {
+        s.items[&r1]
+            .children
+            .iter()
+            .filter(|c| s.items[*c].work == kind)
+            .count()
+    };
+    // Main was red on `test` when the request failed it: no fix, and the
+    // root waits on the fix_main, not on a person.
+    let before = fold(&log[..10]);
+    assert!(before.rejections.is_empty(), "{:?}", before.rejections);
+    let main_fix = before
+        .items
+        .values()
+        .find(|i| i.work == WorkKind::FixMain)
+        .map(|i| i.id.clone())
+        .unwrap();
+    assert_eq!(
+        before.items[&r1].check_failures[0].inherited,
+        Some(main_fix)
+    );
+    assert_eq!(kids(&before, WorkKind::FixCheck), 0);
+    assert!(before.waits_on_main(&r1));
+    assert_eq!(before.needs_you(&r1), None);
+    // Main went green: an update brings the fix in, and the failure on the
+    // new head is the request's own.
+    let s = fold(&log);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    assert_eq!(kids(&s, WorkKind::UpdateBranch), 1);
+    assert_eq!(kids(&s, WorkKind::FixCheck), 1);
+    assert_eq!(s.items[&r1].check_failures[1].inherited, None);
+}

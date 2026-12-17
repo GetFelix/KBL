@@ -136,6 +136,9 @@ pub struct CheckTry {
     pub fix: Option<String>,
     #[serde(default)]
     pub semantic_conflict: Option<bool>,
+    /// The `fix_main` it waits on: the default branch fails the same check.
+    #[serde(default)]
+    pub inherited: Option<String>,
     #[serde(default)]
     pub log: Option<String>,
 }

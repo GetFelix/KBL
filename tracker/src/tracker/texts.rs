@@ -165,6 +165,15 @@ pub(super) fn text_of(record: &WorkRecord) -> Option<Content> {
             url.as_deref().unwrap_or_default(),
             log.as_deref().unwrap_or_default()
         ))),
+        // What an `update_branch` the green opened reads as context `main_green`.
+        WorkRecord::MainStatus {
+            repo,
+            head,
+            check: None,
+            ..
+        } => Some(Content::Text(format!(
+            "The default branch of {repo} is green again at {head}."
+        ))),
         _ => None,
     }
 }

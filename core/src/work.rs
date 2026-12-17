@@ -460,8 +460,14 @@ pub const FORMAT_V43: u32 = 43;
 /// (docs/design/feature-spaces.md#approving-the-plan).
 pub const FORMAT_V44: u32 = 44;
 
+/// The format of inherited failures: a check that fails on a pull request
+/// while its repo's default branch is red on the same check opens no
+/// `fix_check`; the root waits on the `fix_main`, and when the branch goes
+/// green an `update_branch` merges it in (docs/work-tracker.md#failures-inherited-from-the-default-branch).
+pub const FORMAT_V45: u32 = 45;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V44;
+pub const FORMAT: u32 = FORMAT_V45;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;

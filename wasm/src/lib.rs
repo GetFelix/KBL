@@ -405,7 +405,8 @@ impl Folder {
     /// describe itself; `semantic_conflict` marks a `fix_check` whose head was green
     /// before the default branch moved. `hold_deadline_ms` is when the hold lapses
     /// unless the holder renews it. `check_tries` lists a root's failed checks, oldest first,
-    /// as `{offset, check, head, url, fix, semantic_conflict, log}`: the fix item it opened and the log excerpt.
+    /// as `{offset, check, head, url, fix, semantic_conflict, inherited, log}`: the fix item it opened, the `fix_main`
+    /// it waits on when the default branch failed the same check (format 45), and the log excerpt.
     /// `pr_review` is upstream's review state of the open request (`unreviewed`, `requested`,
     /// `approved`, `changes_requested`), and `pr_waits` is `ci_green_no_reviewer` or
     /// `approved_not_merged` where the board words the request specially (`State::pr_waits`).
@@ -978,6 +979,7 @@ impl Folder {
                     "url": f.url,
                     "fix": f.fix,
                     "semantic_conflict": f.semantic_conflict,
+                    "inherited": f.inherited,
                     "log": self.check_logs.get(&f.offset),
                 })
             })

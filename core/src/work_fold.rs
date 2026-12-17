@@ -15,15 +15,15 @@ use crate::names::{AgentName, ItemId, Key};
 use crate::work::{
     Actor, Assignee, CloseWhy, DoneWhen, Evidence, FORMAT, FORMAT_V1, FORMAT_V4, FORMAT_V5,
     FORMAT_V6, FORMAT_V8, FORMAT_V13, FORMAT_V14, FORMAT_V21, FORMAT_V25, FORMAT_V27, FORMAT_V30,
-    FORMAT_V38, FORMAT_V41, FindingVerdict, MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS, MAX_BLOCK_REASON,
-    MAX_BLOCK_RESOURCE, MAX_CHECK_BYTES, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_FINDINGS,
-    MAX_MAIN_REPOS, MAX_MAIN_SUSPECTS, MAX_POOL_REASON, MAX_PR_REF, MAX_RELATED, MAX_REVERT_TEST,
-    MAX_REVIEWER, MAX_REVIEWS_PER_ROOT, MAX_RULE_CHECKS, MAX_RULE_SCOPES, MAX_RULES_TEXT,
-    MAX_SCENARIO, MAX_TITLE, MAX_USAGE_ENTRIES, MAX_VERDICT_WHY, MAX_WORKERS_PER_SUPERVISOR,
-    MainState, MergeVerdict, Mergeable, NewPrerequisite, OVER_BUDGET, PrChecks, PrPhase, PrReview,
-    PrSnapshot, PriceUnit, RefusalReason, ReleaseWhy, ReviewPass, ReviewSpec, SUPERVISOR_GONE,
-    TIERS, Target, Then, Unclear, Usage, WORK_EVENTS, WorkKind, WorkLogged, WorkRecord,
-    valid_review_tier,
+    FORMAT_V38, FORMAT_V41, FORMAT_V45, FindingVerdict, MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS,
+    MAX_BLOCK_REASON, MAX_BLOCK_RESOURCE, MAX_CHECK_BYTES, MAX_FINDING_FILE, MAX_FINDING_TITLE,
+    MAX_FINDINGS, MAX_MAIN_REPOS, MAX_MAIN_SUSPECTS, MAX_POOL_REASON, MAX_PR_REF, MAX_RELATED,
+    MAX_REVERT_TEST, MAX_REVIEWER, MAX_REVIEWS_PER_ROOT, MAX_RULE_CHECKS, MAX_RULE_SCOPES,
+    MAX_RULES_TEXT, MAX_SCENARIO, MAX_TITLE, MAX_USAGE_ENTRIES, MAX_VERDICT_WHY,
+    MAX_WORKERS_PER_SUPERVISOR, MainState, MergeVerdict, Mergeable, NewPrerequisite, OVER_BUDGET,
+    PrChecks, PrPhase, PrReview, PrSnapshot, PriceUnit, RefusalReason, ReleaseWhy, ReviewPass,
+    ReviewSpec, SUPERVISOR_GONE, TIERS, Target, Then, Unclear, Usage, WORK_EVENTS, WorkKind,
+    WorkLogged, WorkRecord, valid_review_tier,
 };
 use crate::work::{
     CheckResult, CheckRun, ClassDim, DEFAULT_SIZES, MAX_BRANCH_UPDATES, MAX_CHECK_LOG,
@@ -1336,6 +1336,10 @@ pub struct CheckFailure {
     /// changed first. Format 29.
     #[serde(default, skip_serializing_if = "is_false")]
     pub semantic_conflict: bool,
+    /// The default branch was red on the same check when it failed: the
+    /// `fix_main` that owns the break. No `fix_check` was opened. Format 45.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited: Option<ItemId>,
 }
 
 /// A root's pull request that upstream showed conflicting with its base
@@ -1345,6 +1349,11 @@ pub struct CheckFailure {
 pub struct BranchConflict {
     pub pr: String,
     pub offset: u64,
+    /// Opened because the default branch went green after the request's
+    /// failure was inherited from it, not for a conflict: `offset` is that
+    /// `main_status`. Format 45.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub main_green: bool,
 }
 
 /// A repo's default branch as the last `main_status` for it said. Format 28.
@@ -2130,6 +2139,7 @@ impl State {
                 .as_ref()
                 .is_some_and(|s| s.phase == PrPhase::Open && s.checks == PrChecks::Red)
             && !self.fixing_check(id)
+            && !self.waits_on_main(id)
         {
             return Some(NeedsYou::CheckFailed);
         }
@@ -5433,9 +5443,12 @@ impl State {
         let n = it.check_failures.len() + 1;
         let (depth, tier) = (it.depth.saturating_add(1), it.tier);
         let id = fix_check_id(item, pr, check, head);
+        // From format 45 a check the default branch fails too is not this
+        // request's to fix: it waits on the `fix_main` that owns the break.
+        let inherited = self.inherited_from_main(item, check);
         // One fix at a time per check. Checked before anything changes, so a
         // refused record leaves no trace.
-        let want = fix && !self.fix_check_open(item, pr, check);
+        let want = fix && inherited.is_none() && !self.fix_check_open(item, pr, check);
         if want && self.items.contains_key(&id) {
             return Err(Reject::Duplicate);
         }
@@ -5459,6 +5472,7 @@ impl State {
             offset,
             fix: None,
             semantic_conflict,
+            inherited,
         };
         if open {
             let title: String = format!("Fix check {check}: {pr}")
@@ -5500,9 +5514,17 @@ impl State {
         if status.phase != PrPhase::Open || status.mergeable != Some(Mergeable::Conflicting) {
             return;
         }
+        self.open_branch_update(offset, root, &status.pr, false);
+    }
+
+    /// Opens an `update_branch` under `root` for request `pr`, unless one is
+    /// open for it, the root has had `MAX_BRANCH_UPDATES`, or its budget
+    /// cannot pay. `main_green` marks one opened because the default branch a
+    /// failure was inherited from went green (format 45).
+    fn open_branch_update(&mut self, offset: u64, root: &ItemId, pr: &str, main_green: bool) {
         if self
             .open_branch_updates(root)
-            .any(|c| c.update_branch.as_ref().is_some_and(|u| u.pr == status.pr))
+            .any(|c| c.update_branch.as_ref().is_some_and(|u| u.pr == pr))
         {
             return;
         }
@@ -5516,7 +5538,7 @@ impl State {
             .filter(|c| c.update_branch.is_some())
             .count();
         let (depth, tier) = (r.depth.saturating_add(1), r.tier);
-        let id = update_branch_id(root, &status.pr, offset);
+        let id = update_branch_id(root, pr, offset);
         if tries >= MAX_BRANCH_UPDATES || self.items.contains_key(&id) {
             return;
         }
@@ -5530,22 +5552,105 @@ impl State {
         if !pays {
             return;
         }
-        let title: String = format!("Update branch: {}", status.pr)
-            .chars()
-            .take(200)
-            .collect();
+        let title: String = format!("Update branch: {pr}").chars().take(200).collect();
         let mut u = Self::blank(&id, WorkKind::UpdateBranch, &title);
         u.parent = Some(root.clone());
         u.root = root.clone();
         u.depth = depth;
         u.accepted = true;
         u.tier = tier;
-        u.context.insert(branch_conflict_entry(), offset);
+        let entry = if main_green {
+            main_green_entry()
+        } else {
+            branch_conflict_entry()
+        };
+        u.context.insert(entry, offset);
         u.update_branch = Some(BranchConflict {
-            pr: status.pr.clone(),
+            pr: pr.to_owned(),
             offset,
+            main_green,
         });
         self.new_item(u);
+    }
+
+    /// From format 45, the open `fix_main` of `item`'s repo when its default
+    /// branch is red on `check`: a failure of that check on the item's
+    /// request is the branch's, not the request's.
+    fn inherited_from_main(&self, item: &ItemId, check: &str) -> Option<ItemId> {
+        if self.format() < FORMAT_V45 {
+            return None;
+        }
+        let target = self.repo_of(item)?;
+        let main = self.mains.iter().find(|m| {
+            m.source == target.source && m.repo == target.repo && m.state == MainState::Red
+        })?;
+        if main.check.as_deref() != Some(check) {
+            return None;
+        }
+        self.open_fix_main(main).map(|f| f.id.clone())
+    }
+
+    /// Whether `root`'s red request waits on its default branch rather than
+    /// on a person: the failing check's last failure was inherited (format
+    /// 45), and either that `fix_main` is still open on a red branch or an
+    /// `update_branch` the branch's green opened is still open.
+    pub fn waits_on_main(&self, root: &ItemId) -> bool {
+        let Some(r) = self.items.get(root) else {
+            return false;
+        };
+        let Some((pr, name)) = r
+            .pr_status
+            .as_ref()
+            .filter(|s| s.phase == PrPhase::Open)
+            .and_then(|s| Some((s.pr.as_str(), s.failing.as_ref()?.name.as_str())))
+        else {
+            return false;
+        };
+        let Some(fix) = r
+            .check_failures
+            .iter()
+            .rev()
+            .find(|f| f.pr == pr && f.check == name)
+            .and_then(|f| f.inherited.as_ref())
+        else {
+            return false;
+        };
+        let red = self.mains.iter().any(|m| {
+            m.state == MainState::Red
+                && m.fix.as_ref() == Some(fix)
+                && self.items.get(fix).is_some_and(|f| f.closed.is_none())
+        });
+        red || self.open_branch_updates(root).any(|c| {
+            c.update_branch
+                .as_ref()
+                .is_some_and(|u| u.main_green && u.pr == pr)
+        })
+    }
+
+    /// When a default branch goes green, opens an `update_branch` on each
+    /// root whose open request is still red on a check it inherited from that
+    /// branch's `fix_main`, so the fix is merged in and the check runs again.
+    fn main_went_green(&mut self, offset: u64, fix: &ItemId) {
+        let waiting: Vec<(ItemId, String)> = self
+            .items
+            .values()
+            .filter_map(|r| {
+                let s = r.pr_status.as_ref()?;
+                if s.phase != PrPhase::Open || s.checks != PrChecks::Red {
+                    return None;
+                }
+                let name = &s.failing.as_ref()?.name;
+                let last = r
+                    .check_failures
+                    .iter()
+                    .rev()
+                    .find(|f| f.pr == s.pr && f.check == *name)?;
+                (last.inherited.as_ref() == Some(fix)).then(|| (r.id.clone(), s.pr.clone()))
+            })
+            .collect();
+        for (root, pr) in waiting {
+            self.open_branch_update(offset, &root, &pr, true);
+        }
     }
 
     /// Closes the open `update_branch` items no agent holds whose conflict
@@ -5690,10 +5795,14 @@ impl State {
         match state {
             MainState::Green => {
                 m.merged.clear();
+                let fix = m.fix.clone();
                 if let Some(id) = open
                     && self.items.get(&id).is_some_and(|f| f.hold.is_none())
                 {
                     self.close(&id, Closure::Completed);
+                }
+                if let Some(fix) = fix {
+                    self.main_went_green(offset, &fix);
                 }
             }
             MainState::Red if open.is_some() => {}
@@ -6616,6 +6725,12 @@ fn update_branch_id(root: &ItemId, pr: &str, at: u64) -> ItemId {
 /// The context entry that points an `update_branch` at the status that showed the conflict.
 fn branch_conflict_entry() -> Key {
     Key::new("branch_conflict").expect("a valid key")
+}
+
+/// The context entry that points an `update_branch` at the green
+/// `main_status` that opened it (format 45).
+fn main_green_entry() -> Key {
+    Key::new("main_green").expect("a valid key")
 }
 
 /// The id of the `fix_check` for a failure: the same however often it is reported.
