@@ -639,6 +639,12 @@ wasm-bindgen build that fed it are removed, and the image builds only the app.
 - **The quick start builds the app.** `dev/compose.yml` no longer leaves it out. The quick start's check reads
   the page's script and wasm the way it did; `dx`'s script also names wasm-bindgen's default wasm file, which it
   never loads, so the check requires one named wasm file per script to load rather than all of them.
+- **dx comes from the Dioxus release.** Building `dx` from crates.io took about ten minutes of the image build,
+  and with the app in every quick start that put the quick start at 928 s, over its 900 s budget. The image now
+  takes `dx` from the Dioxus release tarball for its platform. Decision: pin each tarball by its sha256, as
+  binaryen is, because the release publishes no checksums of its own, so the pins are the hashes of the
+  tarballs as first downloaded and a changed file fails the build. The binaries need glibc 2.35, and the build
+  stage (Debian bookworm) has 2.36. CI's own jobs still build `dx` from crates.io, where its time is cached.
 - **CI.** The `dashboard` job is gone; the `app` and `app-browser` jobs are the page's checks, and `ci-ok` waits
   on them. The release job checks that `/` is the app's page.
 - **Tests moved, not dropped.** The budget on a 10,000-item log is `wasm/tests/budget.rs`, run with

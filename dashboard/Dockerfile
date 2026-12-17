@@ -26,12 +26,16 @@ RUN set -eu; \
     rm /tmp/rustup-init
 ENV PATH=/root/.cargo/bin:$PATH
 # The page is the Dioxus app (app/, docs/design/dioxus-port.md). dx builds with NO_DOWNLOADS, so
-# every tool it runs comes from here: dx itself and wasm-bindgen-cli from crates.io at locked
-# versions, wasm-opt from binaryen's release checked against its published sha256, and esbuild
-# from this directory's package-lock. The tools are installed before the source is copied, so a
+# every tool it runs comes from here: dx from the Dioxus release, wasm-bindgen-cli from crates.io
+# at a locked version, wasm-opt from binaryen's release checked against its published sha256,
+# and esbuild from this directory's package-lock. The Dioxus release publishes no checksums, so
+# the dx tarballs are pinned to the sha256 of the files as first downloaded; building dx from
+# crates.io instead takes about ten minutes, most of the quick start's budget. The tools are installed before the source is copied, so a
 # change to the source rebuilds only the app. DX_TELEMETRY_ENABLED=0 keeps dx from reporting the
 # build.
 ARG DIOXUS_CLI_VERSION=0.7.12
+ARG DIOXUS_CLI_SHA256_X86_64=3b69ca89fee16282f3486a87e5f0fa6e2eb3e44f4fc72f0ac38dae5b86a20dcb
+ARG DIOXUS_CLI_SHA256_AARCH64=4e624bfa5aa01814b184d84c940fa9853f53fb09f858a16375b47de2c80c5037
 ARG BINARYEN_VERSION=129
 ARG BINARYEN_SHA256_X86_64=50b9fa62b9abea752da92ec57e0c555fee578760cd237c40107957715d2976ba
 ARG BINARYEN_SHA256_AARCH64=81d46b86b10876ab615eec67e09fcc5615115a7b189cfe3d466725ee36c46ac2
@@ -45,7 +49,16 @@ RUN set -eu; \
     echo "${sha}  /tmp/binaryen.tar.gz" | sha256sum -c -; \
     tar -xzf /tmp/binaryen.tar.gz -C /opt; \
     rm /tmp/binaryen.tar.gz
-RUN cargo install dioxus-cli --locked --version "$DIOXUS_CLI_VERSION"
+RUN set -eu; \
+    case "$(uname -m)" in \
+      x86_64) arch=x86_64; sha="$DIOXUS_CLI_SHA256_X86_64" ;; \
+      aarch64) arch=aarch64; sha="$DIOXUS_CLI_SHA256_AARCH64" ;; \
+      *) echo "unsupported platform $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/dx.tar.gz "https://github.com/DioxusLabs/dioxus/releases/download/v${DIOXUS_CLI_VERSION}/dx-${arch}-unknown-linux-gnu.tar.gz"; \
+    echo "${sha}  /tmp/dx.tar.gz" | sha256sum -c -; \
+    tar --no-same-owner -xzf /tmp/dx.tar.gz -C /root/.cargo/bin dx; \
+    rm /tmp/dx.tar.gz
 # The CLI must match the wasm-bindgen crate in the app's Cargo.lock exactly.
 COPY app/Cargo.lock /tmp/app-Cargo.lock
 RUN cargo install wasm-bindgen-cli --locked --version "$(grep -A1 '^name = "wasm-bindgen"$' /tmp/app-Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"
