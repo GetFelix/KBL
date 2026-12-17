@@ -1472,7 +1472,11 @@ impl<B: Broker> Tracker<B> {
                             "sections": r.summary.sections.len(),
                             "covers": r.summary.covers,
                             "nodes": r.summary.nodes.len(),
+                            "proofs": r.summary.proofs,
+                            "unproven": r.summary.unproven,
                         },
+                        // Read after format 43, so publishing can go by its proofs.
+                        "gated": r.gated,
                     })
                 });
                 json!({

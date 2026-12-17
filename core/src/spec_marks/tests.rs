@@ -228,3 +228,58 @@ fn a_diff_past_the_edit_bound_says_so() {
     assert!(d.too_large);
     assert!(d.hunks.is_empty());
 }
+
+const PROVEN: &str = "Intro: the store MUST keep a copy.\n# Retention\n<!-- kbl: D1 scenario:\"Old orders D5 go\" -->\nOrders MUST be kept 90 days.\n## Limits\nA list SHALL hold 50 rows.\n# Export\nExports MUST be `MUST`-free.\n<!-- kbl: check:dev/check-export.mjs -->\n# Notes\nUse `MUST` in code and <!-- MUST --> in comments; must is not a requirement.\n```\nIt MUST not count in a fence.\n```\n";
+
+#[test]
+fn a_section_names_its_proof_and_its_subsections_inherit_it() {
+    let o = outline(PROVEN);
+    let reqs: Vec<(&str, u32)> = o
+        .sections
+        .iter()
+        .map(|s| (s.slug.as_str(), s.reqs))
+        .collect();
+    assert_eq!(
+        reqs,
+        [("retention", 1), ("limits", 1), ("export", 1), ("notes", 0)]
+    );
+    assert_eq!(
+        o.proofs,
+        [
+            SpecProof {
+                section: "retention".into(),
+                kind: ProofKind::Scenario,
+                name: "Old orders D5 go".into()
+            },
+            SpecProof {
+                section: "export".into(),
+                kind: ProofKind::Check,
+                name: "dev/check-export.mjs".into()
+            },
+        ]
+    );
+    // The text above the first heading states a requirement and names no proof.
+    assert_eq!(o.unproven, [TOP]);
+    // A quoted scenario name is one word: its `D5` names no ruling.
+    assert_eq!(o.sections[0].covers, [1]);
+    assert_eq!(o.covers, [1]);
+}
+
+#[test]
+fn a_requirement_with_no_proof_above_it_is_unproven() {
+    let o =
+        outline("# A\n<!-- kbl: check:a -->\n## B\nIt MUST hold.\n# C\n## D\nIt is REQUIRED.\n");
+    assert_eq!(o.unproven, ["d"]);
+    let o = outline("# A\n## B\n<!-- kbl: scenario: -->\nIt MUST hold.\n");
+    assert!(o.proofs.is_empty(), "an empty name is no proof");
+    assert_eq!(o.unproven, ["b"]);
+}
+
+#[test]
+fn the_summary_lists_the_proofs_and_the_unproven_sections() {
+    let s = summarize(DocKind::Spec, "docs/spec.md", PROVEN.as_bytes()).unwrap();
+    assert_eq!(s.proofs.len(), 2);
+    assert_eq!(s.unproven, [TOP]);
+    let s = summarize(DocKind::Spec, "docs/spec.md", b"# A\nPlain text.\n").unwrap();
+    assert!(s.proofs.is_empty() && s.unproven.is_empty());
+}

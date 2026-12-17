@@ -1046,6 +1046,9 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .margin-section.margin-here { border-left: 2px solid var(--accent); padding-left: var(--space-2); background: var(--accent-soft); border-radius: var(--radius-sm); }
 .margin-section.margin-here[data-level='3'], .margin-section.margin-here[data-level='4'], .margin-section.margin-here[data-level='5'], .margin-section.margin-here[data-level='6'] { padding-left: var(--space-4); }
 .margin-caret { color: var(--text); }
+.margin-unproven { color: var(--warn); }
+.margin-ready[data-ready='false'] { color: var(--warn); }
+.margin-proofs { overflow-wrap: anywhere; }
 .spec-tab .editor { margin-top: 0; }
 .propose-fold { margin-top: var(--space-3); }
 .propose-fold > summary { list-style: none; cursor: pointer; display: inline-flex; }

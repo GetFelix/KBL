@@ -41,6 +41,8 @@ pub const MAX_DEFS: usize = 200;
 pub const MAX_MODEL_REFS: usize = 200;
 /// Most heading slugs in a Markdown summary.
 pub const MAX_SECTIONS: usize = 200;
+/// Most proofs a Markdown summary names.
+pub const MAX_PROOFS: usize = 200;
 /// Most ruling numbers a Markdown summary covers.
 pub const MAX_COVERS: usize = 200;
 /// Longest reference, a repo-relative path and a pointer, in bytes.
@@ -144,8 +146,34 @@ pub struct DocSummary {
     pub sections: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covers: Vec<u32>,
+    /// What the `kbl` markers name as proof of each section's requirements.
+    /// Format 43.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proofs: Vec<SpecProof>,
+    /// The sections that state a requirement no proof covers. Format 43.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unproven: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<FlowNode>,
+}
+
+/// How a section's requirements are proved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProofKind {
+    /// A check CI runs, by its command or check name.
+    Check,
+    /// A holdout scenario set on the feature, by its name.
+    Scenario,
+}
+
+/// One proof a spec's marker names, and the section it sits in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpecProof {
+    pub section: String,
+    pub kind: ProofKind,
+    pub name: String,
 }
 
 impl DocSummary {
@@ -171,6 +199,13 @@ impl DocSummary {
             && self.sections.iter().all(name)
             && self.sections.iter().collect::<BTreeSet<_>>().len() == self.sections.len()
             && self.covers.len() <= MAX_COVERS
+            && self.proofs.len() <= MAX_PROOFS
+            && self
+                .proofs
+                .iter()
+                .all(|p| name(&p.section) && name(&p.name))
+            && self.unproven.len() <= MAX_SECTIONS + 1
+            && self.unproven.iter().all(name)
             && self.nodes.len() <= MAX_FLOW_NODES
             && self.nodes.iter().all(FlowNode::plain)
             && self
@@ -188,7 +223,10 @@ impl DocSummary {
     pub fn fits(&self, kind: DocKind) -> bool {
         let ops = !self.ops.is_empty();
         let model = !self.defs.is_empty() || !self.refs.is_empty();
-        let text = !self.sections.is_empty() || !self.covers.is_empty();
+        let text = !self.sections.is_empty()
+            || !self.covers.is_empty()
+            || !self.proofs.is_empty()
+            || !self.unproven.is_empty();
         let flow = !self.nodes.is_empty();
         self.within_caps()
             && match kind {
@@ -604,7 +642,8 @@ fn model(path: &str, root: &Value) -> Result<DocSummary, ReadCode> {
 
 // ---- markdown ----------------------------------------------------------
 
-/// Heading slugs and the rulings the `<!-- kbl: D3 D5 -->` markers name, read
+/// Heading slugs, the rulings the `<!-- kbl: D3 D5 -->` markers name, and the
+/// proofs they name and the sections that state a requirement none covers, read
 /// by the same outline the editor's margin draws
 /// ([`crate::spec_marks::outline`]), so the two cannot disagree.
 fn markdown(text: &str) -> DocSummary {
@@ -612,6 +651,8 @@ fn markdown(text: &str) -> DocSummary {
     DocSummary {
         sections: o.sections.into_iter().map(|s| s.slug).collect(),
         covers: o.covers,
+        proofs: o.proofs,
+        unproven: o.unproven,
         ..DocSummary::default()
     }
 }

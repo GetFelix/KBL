@@ -413,6 +413,16 @@ impl<B: Broker> Tracker<B> {
                     *p = u32::try_from(f.proposals.len() + 1).unwrap_or(u32::MAX);
                 }
             }
+            // A doc read's proofs and unproven sections are format 43. On an older
+            // log the read goes in without them, so it lands at the log's format.
+            if core.state.format() < kbl_core::work::FORMAT_V43
+                && let WorkRecord::DocRead {
+                    summary: Some(s), ..
+                } = &mut record
+            {
+                s.proofs.clear();
+                s.unproven.clear();
+            }
             if !Self::code_index_source_ok(&core.state, &record, source) {
                 return Err(refused("wrong_source"));
             }
@@ -870,6 +880,7 @@ impl<B: Broker> Tracker<B> {
                 .map(|m| m.user_id)
                 .collect();
             let prs = core.state.format() >= kbl_core::work::FORMAT_V42;
+            let gated = core.state.format() >= kbl_core::work::FORMAT_V43;
             // The files to read at the default branch: where each was last read, so
             // ingest reads again only when the branch has moved.
             let docs: Vec<Value> = f
@@ -883,7 +894,9 @@ impl<B: Broker> Tracker<B> {
                         "kind": d.kind,
                         "repo": d.repo,
                         "path": d.path,
-                        "read_commit": d.read.as_ref().map(|r| &r.commit),
+                        // A read from before format 43 says nothing about proofs, so
+                        // after the raise ingest reads the file once more.
+                        "read_commit": d.read.as_ref().filter(|r| r.gated || !gated).map(|r| &r.commit),
                         "error_commit": d.read_error.as_ref().filter(|_| d.read_failing()).and_then(|e| e.commit.as_ref()),
                         // The pull request the doc was last saved to, while it may still
                         // change: a merge or a close is final. Only on a log that takes

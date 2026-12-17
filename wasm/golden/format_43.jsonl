@@ -1,0 +1,17 @@
+{"v":42,"at_ms":1000,"by":"ana","actor":"person","kind":"format_raised","to":42}
+{"v":30,"at_ms":1010,"by":"ana","actor":"person","kind":"feature_created","item":"f1","title":"Order retention","owner":"ana","source":"github","repo":"GetFelix/felix","items":60,"max_depth":4}
+{"v":30,"at_ms":1020,"by":"ana","actor":"person","kind":"spec_linked","item":"f1","repo":"GetFelix/felix","path":"docs/orders.md"}
+{"v":31,"at_ms":1030,"by":"ana","actor":"person","kind":"doc_linked","item":"f1","a":1,"doc_kind":"spec","repo":"GetFelix/felix","path":"docs/orders.md","title":"Order retention spec"}
+{"v":37,"at_ms":1040,"by":"ana","actor":"person","kind":"scenarios_set","item":"f1","scenarios":[{"name":"keep-90","text":"An order placed 89 days ago is still listed; one placed 91 days ago is gone"}]}
+{"v":43,"at_ms":1050,"by":"tracker","actor":"tracker","kind":"doc_read","item":"f1","a":1,"commit":"7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3","digest":"b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI","bytes":10,"summary":{"sections":["retention"],"proofs":[{"section":"retention","kind":"scenario","name":"keep-90"}]}}
+{"v":31,"at_ms":1060,"by":"tracker","actor":"tracker","kind":"doc_read","item":"f1","a":1,"commit":"7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3","digest":"b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI","bytes":10,"summary":{"sections":["retention"]}}
+{"v":30,"at_ms":1070,"by":"ana","actor":"person","kind":"spec_published","item":"f1","commit":"7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3"}
+{"v":43,"at_ms":1080,"by":"ana","actor":"person","kind":"format_raised","to":43}
+{"v":30,"at_ms":1090,"by":"ana","actor":"person","kind":"spec_published","item":"f1","commit":"7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3","covers":[],"resplit":true}
+{"v":43,"at_ms":1100,"by":"tracker","actor":"tracker","kind":"doc_read","item":"f1","a":1,"commit":"8d2f0b5c3e4a516273849506b7c8d9e0f1a2b3c4","digest":"b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI","bytes":10,"summary":{"sections":["retention"],"unproven":["retention"]}}
+{"v":30,"at_ms":1110,"by":"ana","actor":"person","kind":"spec_published","item":"f1","commit":"8d2f0b5c3e4a516273849506b7c8d9e0f1a2b3c4"}
+{"v":43,"at_ms":1120,"by":"tracker","actor":"tracker","kind":"doc_read","item":"f1","a":1,"commit":"9e3a1c6d4f5b627384950617c8d9e0f1a2b3c4d5","digest":"b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI","bytes":10,"summary":{"sections":["retention"],"proofs":[{"section":"retention","kind":"scenario","name":"keep-30"}]}}
+{"v":30,"at_ms":1130,"by":"ana","actor":"person","kind":"spec_published","item":"f1","commit":"9e3a1c6d4f5b627384950617c8d9e0f1a2b3c4d5"}
+{"v":43,"at_ms":1140,"by":"tracker","actor":"tracker","kind":"doc_read","item":"f1","a":1,"commit":"af4b2d7e5a6c738495a6b7c8d9e0f1a2b3c4d5e6","digest":"b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI","bytes":10,"summary":{"sections":["retention"],"proofs":[{"section":"retention","kind":"scenario","name":"keep-90"},{"section":"retention","kind":"check","name":"orders-retention"}]}}
+{"v":30,"at_ms":1150,"by":"ana","actor":"person","kind":"spec_published","item":"f1","commit":"af4b2d7e5a6c738495a6b7c8d9e0f1a2b3c4d5e6"}
+{"v":30,"at_ms":1160,"by":"ana","actor":"person","kind":"spec_published","item":"f1","commit":"9e3a1c6d4f5b627384950617c8d9e0f1a2b3c4d5"}

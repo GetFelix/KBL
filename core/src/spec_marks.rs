@@ -7,6 +7,14 @@
 //! is built from the same outline ([`crate::doc_read::summarize`]), so the
 //! margin the editor draws and the `covers` the fold reads cannot disagree.
 //!
+//! A marker can also name what proves the section's requirements: a check,
+//! `check:dev/check-bound-workers.mjs`, or a holdout scenario,
+//! `scenario:"Empty queue never claims"`. A requirement is a line of text
+//! with an RFC 2119 keyword in capitals (`MUST`, `SHALL`, `REQUIRED`), and a
+//! section whose requirements no proof covers, in it or in a section above
+//! it, is listed in [`Outline::unproven`]. Publishing a spec refuses while
+//! any is (docs/design/spec-editor.md#requirements-and-their-proof).
+//!
 //! A marker is a reference, never words: [`cover`] inserts one under a heading,
 //! or adds a number to the one already there, as a text edit. [`diff`] compares
 //! two versions of a doc line by line and says which rulings each change brings
@@ -16,7 +24,9 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde::Serialize;
 
-use crate::doc_read::{MAX_COVERS, MAX_DOC_BYTES, MAX_NAME, MAX_SECTIONS};
+use crate::doc_read::{
+    MAX_COVERS, MAX_DOC_BYTES, MAX_NAME, MAX_PROOFS, MAX_SECTIONS, ProofKind, SpecProof,
+};
 use crate::model_form::TextEdit;
 
 /// A heading of a Markdown doc and the rulings its markers name.
@@ -32,6 +42,10 @@ pub struct Section {
     pub covers: Vec<u32>,
     /// Whether a marker line sits right under the heading, past blank lines.
     pub marker: bool,
+    /// The lines from this heading to the next one that state a requirement.
+    pub reqs: u32,
+    /// What the markers from this heading to the next one name as proof.
+    pub proofs: Vec<(ProofKind, String)>,
     /// Where the line after the heading starts, in bytes, and whether the
     /// heading line ends in `\r\n`. None when the heading is the last line and
     /// has no line break.
@@ -52,10 +66,19 @@ pub struct Outline {
     pub before: Vec<u32>,
     /// Every ruling the markers name, at most [`MAX_COVERS`]: the summary's `covers`.
     pub covers: Vec<u32>,
+    /// Every proof the markers name, by section, at most [`MAX_PROOFS`]: the
+    /// summary's `proofs`. Above the first heading the section is [`TOP`].
+    pub proofs: Vec<SpecProof>,
+    /// The sections that state a requirement no proof covers, in their order:
+    /// the summary's `unproven`. [`TOP`] for requirements above the first heading.
+    pub unproven: Vec<String>,
     /// The rulings each marker line names, by line from 1.
     #[serde(skip)]
     marks: Vec<(usize, Vec<u32>)>,
 }
+
+/// The name the text above the first heading goes by in `proofs` and `unproven`.
+pub const TOP: &str = "top";
 
 /// One line of the text: where it starts and ends (before its line break),
 /// where the next starts, and whether it ends in `\r\n`.
@@ -106,6 +129,9 @@ pub fn outline(text: &str) -> Outline {
     let mut own: Vec<BTreeSet<u32>> = Vec::new();
     let mut before = BTreeSet::new();
     let mut covers = BTreeSet::new();
+    let mut before_reqs = 0u32;
+    let mut before_proofs: Vec<(ProofKind, String)> = Vec::new();
+    let mut nproofs = 0usize;
     let mut fence: Option<(char, usize)> = None;
     // The section just opened looks for its marker on its first line that is not blank.
     let mut waiting = false;
@@ -161,6 +187,8 @@ pub fn outline(text: &str) -> Outline {
                         line: i + 1,
                         covers: Vec::new(),
                         marker: false,
+                        reqs: 0,
+                        proofs: Vec::new(),
                         after: (l.next > l.end).then_some((l.next, l.crlf)),
                         close: None,
                     });
@@ -168,6 +196,24 @@ pub fn outline(text: &str) -> Outline {
                     waiting = true;
                 }
                 continue;
+            }
+        }
+        let mut named = Vec::new();
+        proofs(line, &mut named);
+        for p in named {
+            let at = match out.sections.last_mut() {
+                Some(s) => &mut s.proofs,
+                None => &mut before_proofs,
+            };
+            if nproofs < MAX_PROOFS && !at.contains(&p) {
+                at.push(p);
+                nproofs += 1;
+            }
+        }
+        if states_requirement(line) {
+            match out.sections.last_mut() {
+                Some(s) => s.reqs += 1,
+                None => before_reqs += 1,
             }
         }
         if covers.len() < MAX_COVERS {
@@ -187,7 +233,111 @@ pub fn outline(text: &str) -> Outline {
     }
     out.before = before.into_iter().collect();
     out.covers = covers.into_iter().take(MAX_COVERS).collect();
+    let row = |section: &str, (kind, name): &(ProofKind, String)| SpecProof {
+        section: section.to_owned(),
+        kind: *kind,
+        name: name.clone(),
+    };
+    out.proofs = before_proofs.iter().map(|p| row(TOP, p)).collect();
+    if before_reqs > 0 && before_proofs.is_empty() {
+        out.unproven.push(TOP.to_owned());
+    }
+    for (i, s) in out.sections.iter().enumerate() {
+        out.proofs.extend(s.proofs.iter().map(|p| row(&s.slug, p)));
+        if s.reqs > 0 && !proven(&out.sections, i) && !out.unproven.contains(&s.slug) {
+            out.unproven.push(s.slug.clone());
+        }
+    }
     out
+}
+
+/// Whether section `i` or a section it sits under names a proof.
+fn proven(sections: &[Section], i: usize) -> bool {
+    let mut level = u8::MAX;
+    sections[..=i].iter().rev().any(|s| {
+        if s.level >= level {
+            return false;
+        }
+        level = s.level;
+        !s.proofs.is_empty()
+    })
+}
+
+/// Whether a line of text states a requirement: an RFC 2119 keyword in
+/// capitals as a word of its own, outside code spans and comments.
+fn states_requirement(line: &str) -> bool {
+    let mut text = String::with_capacity(line.len());
+    let mut rest = line;
+    // Comments go first, since a marker may name a check that reads MUST.
+    while let Some(open) = rest.find("<!--") {
+        text.push_str(&rest[..open]);
+        match rest[open + 4..].find("-->") {
+            Some(close) => rest = &rest[open + 4 + close + 3..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    text.push_str(rest);
+    text.split('`')
+        .step_by(2)
+        .flat_map(|t| t.split(|c: char| !c.is_alphanumeric()))
+        .any(|w| matches!(w, "MUST" | "SHALL" | "REQUIRED"))
+}
+
+/// The proofs a `<!-- kbl: check:NAME scenario:"NAME" -->` comment on this
+/// line names. A name runs to the next space, or is in double quotes; one
+/// that is empty, over [`MAX_NAME`] bytes or holds a control character is
+/// left out.
+fn proofs(line: &str, out: &mut Vec<(ProofKind, String)>) {
+    let mut rest = line;
+    while let Some(open) = rest.find("<!--") {
+        let after = &rest[open + 4..];
+        let Some(close) = after.find("-->") else {
+            break;
+        };
+        if let Some(list) = after[..close].trim().strip_prefix("kbl:") {
+            let mut words = list.trim_start();
+            while !words.is_empty() {
+                let (word, next) = take_word(words);
+                for (prefix, kind) in [
+                    ("check:", ProofKind::Check),
+                    ("scenario:", ProofKind::Scenario),
+                ] {
+                    if let Some(name) = word.strip_prefix(prefix) {
+                        let name = name
+                            .strip_prefix('"')
+                            .and_then(|n| n.strip_suffix('"'))
+                            .unwrap_or(name)
+                            .trim();
+                        if !name.is_empty()
+                            && name.len() <= MAX_NAME
+                            && !name.chars().any(char::is_control)
+                        {
+                            out.push((kind, name.to_owned()));
+                        }
+                    }
+                }
+                words = next.trim_start();
+            }
+        }
+        rest = &after[close + 3..];
+    }
+}
+
+/// The first word of `s` and what follows it. A word runs to the next space,
+/// except that a double quote runs to the next one.
+fn take_word(s: &str) -> (&str, &str) {
+    let mut quoted = false;
+    for (i, c) in s.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => return (&s[..i], &s[i..]),
+            _ => {}
+        }
+    }
+    (s, "")
 }
 
 /// Where the `-->` of a line that is one `kbl` marker and nothing else starts.
@@ -209,12 +359,17 @@ fn marker(line: &str, out: &mut BTreeSet<u32>) {
             break;
         };
         if let Some(list) = after[..close].trim().strip_prefix("kbl:") {
-            for word in list.split_whitespace() {
+            // Word by word as the proofs are read, so a quoted scenario name
+            // that holds `D5` names no ruling.
+            let mut words = list.trim_start();
+            while !words.is_empty() {
+                let (word, next) = take_word(words);
                 if let Some(n) = word.strip_prefix('D').and_then(|n| n.parse::<u32>().ok())
                     && n > 0
                 {
                     out.insert(n);
                 }
+                words = next.trim_start();
             }
         }
         rest = &after[close + 3..];
