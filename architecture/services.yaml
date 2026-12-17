@@ -17,6 +17,7 @@ elements:
     elements:
       - kind: function
         name: router
+        signature: "pub(crate) fn router<B: Broker>(teams: Arc<Teams<B>>) -> Router"
   - kind: component
     id: writer
     name: Work writer
@@ -29,6 +30,7 @@ elements:
     elements:
       - kind: type
         name: Tracker
+        signature: "pub(crate) struct Tracker<B>(Arc<Inner<B>>)"
   - kind: component
     id: architecture
     name: Architecture trees
@@ -46,8 +48,10 @@ elements:
     elements:
       - kind: function
         name: ingest_architecture_put
+        signature: "pub(crate) async fn ingest_architecture_put(&self, source: Option<&str>, closed: Option<&BTreeSet<String>>, repo: &str, commit: &str, files: Vec<(String, String)>) -> Result<Value, Error>"
       - kind: function
         name: architecture_read
+        signature: "pub(crate) async fn architecture_read(&self, repo: Option<&str>) -> Result<Value, Error>"
   - kind: component
     id: felix
     name: Felix connection
@@ -56,11 +60,14 @@ elements:
     elements:
       - kind: interface
         name: Broker
+        signature: "pub(crate) trait Broker: Clone + Send + Sync + 'static"
         elements:
           - kind: method
             name: publish
+            signature: "fn publish(&self, stream: &str, payload: Vec<u8>) -> impl Future<Output = Result<u64>> + Send"
           - kind: method
             name: read_from
+            signature: "fn read_from(&self, stream: &str, from: u64) -> impl Future<Output = Result<Vec<(u64, Vec<u8>)>>> + Send"
   - kind: component
     id: teams
     name: Teams
@@ -75,6 +82,7 @@ elements:
     elements:
       - kind: type
         name: Teams
+        signature: "pub(crate) struct Teams<B>"
   - kind: component
     id: auth
     name: Sign-in

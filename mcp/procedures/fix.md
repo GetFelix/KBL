@@ -12,7 +12,9 @@ Required result: a pull request that meets the item and the rules, linked with `
 6. If the repository keeps an `architecture/` directory, keep it true in the same change: add, move
    or remove the parts, types, methods and `uses` links your change adds, moves or removes. Run
    `kbl-tool arch check`, and `kbl-tool arch calls` where you can index the code; its list of calls
-   with no link and files no part describes is what to add.
+   with no link and files no part describes is what to add. When you change a declared type's or
+   method's signature, change its `signature` too; declare a type `arch calls` names as one other
+   parts call into when your change adds it or its callers.
 7. Run the checks the rules name and the repository's own checks. Fix what fails; do not skip them.
 8. Review your diff against the item and the rules, then open the pull request with what you ran
    and what it showed, and report it with `work_progress`.

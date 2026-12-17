@@ -14,13 +14,17 @@ elements:
     elements:
       - kind: model
         name: Folder
+        signature: "pub struct Folder"
         elements:
           - kind: method
             name: apply
+            signature: "pub fn apply(&mut self, offset: f64, payload: &[u8]) -> bool"
           - kind: method
             name: feature_graph_json
+            signature: "pub fn feature_graph_json(&self, id: &str) -> String"
           - kind: method
             name: work_map_json
+            signature: "pub fn work_map_json(&self) -> String"
           - kind: method
             name: architecture_places_json
             signature: "pub fn architecture_places_json(&self, repo: &str, tree: &str) -> String"

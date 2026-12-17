@@ -11,6 +11,15 @@ elements:
     name: Felix setup
     path: tool/src/felix.rs
     about: Signs in, creates a run's resources through the control plane and uses the broker for the rest.
+    elements:
+      - kind: model
+        name: Session
+        about: A signed-in session with a KBL tracker, for the tool's commands.
+        signature: "pub(crate) struct Session"
+      - kind: model
+        name: Broker
+        about: A connection to a Felix broker in one tenant and namespace.
+        signature: "pub(crate) struct Broker"
   - kind: component
     id: teams
     name: Orgs and teams

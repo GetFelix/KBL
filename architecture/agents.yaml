@@ -15,6 +15,7 @@ elements:
     elements:
       - kind: type
         name: Server
+        signature: "pub(crate) struct Server"
   - kind: component
     id: work
     name: Work tools
@@ -64,6 +65,11 @@ elements:
     name: Work procedures
     path: mcp/src/procedures.rs
     about: The skills every worker carries and the procedure for each kind of work.
+    elements:
+      - kind: model
+        name: Library
+        about: The worker procedures, by the item kind and pass they serve.
+        signature: "pub(crate) struct Library"
   - kind: component
     id: keepalive
     name: Claim keepalive
