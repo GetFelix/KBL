@@ -1844,7 +1844,7 @@ flakes, and ingest re-runs a matching failure once before it counts.
 
 | Route | Does |
 |---|---|
-| `GET /v1/work/flakes` (person token) | The list: name, check, pattern, tracking issue, and `hits` |
+| `GET /v1/work/flakes` (person token) | The list: name, check, pattern, tracking issue, and `hits`. From format 48 also `suspects`: checks that flipped on unchanged code ([below](#flake-suspects)) |
 | `POST /v1/work/flakes` `{flake, check, pattern?, issue}` (person token) | `flake_set`. Adds an entry or replaces the one with that name, keeping its hits |
 | `POST /v1/work/flakes/clear` `{flake}` (person token) | `flake_cleared` |
 
@@ -1866,6 +1866,35 @@ fine-grained token) or the `actions: write` App permission. Without it the
 re-run is refused and the check goes the normal way. Only requests the
 worker already reads for an item are re-run, never one of another source's
 roots.
+
+### Flake suspects
+
+A flaky check is usually found by a person noticing it, long after it has cost
+reruns and fix attempts. From [format 48](upgrades.md#formats) the fold finds
+candidates in records it already has. A check that failed on a head commit
+(`check_failed`) and then passed on that same commit (`check_evidence`) changed
+its result with no change to the code: a flip. Each failure flips at most once,
+and a pass on a new head is a fix, not a flip.
+
+The fold keeps each repo's flips per check in `check_flips`: the count, the
+last 5 flipped heads, and the offset of the latest flip, for at most 200
+checks; past that the check that went longest without a flip is dropped. A
+check with 2 or more flips that is not on the flake list is a **suspect**.
+`GET /v1/work/flakes` lists suspects under `suspects` (source, repo, check,
+flips and heads), most recently flipped first, so a person can add the check to
+the list with its tracking issue or have it fixed.
+
+A suspect changes two things and nothing else:
+
+- A `fix_check` opened for a suspect carries `flips` on its failure, and its
+  purpose tells the agent to re-run the failed check once before changing code,
+  and to finish without a change if the re-run passes.
+- A `fix_check` whose failure later flipped uses no fix try, so a flaky check
+  does not use up a request's `auto_fix_tries` before a real failure arrives.
+
+Nothing is re-run, skipped or quarantined on the fold's own say: the flake list
+stays a person's. Taking a check off the list (`flake_cleared`) says it is
+fixed, so its flips start over in every repo.
 
 ### Failed checks become fix work
 

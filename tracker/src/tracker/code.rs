@@ -102,7 +102,7 @@ fn slice_pairs(s: &Slice) -> Vec<(&ItemId, &ItemId)> {
 impl<B: Broker> Tracker<B> {
     /// Stores `bytes` under `prefix` by their digest, in parts over 1 MiB.
     /// The same bytes twice store once.
-    async fn put_blob(
+    pub(super) async fn put_blob(
         &self,
         prefix: fn(&str) -> String,
         bytes: Vec<u8>,
@@ -136,7 +136,7 @@ impl<B: Broker> Tracker<B> {
 
     /// The bytes stored under `prefix` for `digest`, joined from their parts,
     /// or none when missing, over `max` or not the bytes of the digest.
-    async fn get_blob(
+    pub(super) async fn get_blob(
         &self,
         prefix: fn(&str) -> String,
         digest: &str,

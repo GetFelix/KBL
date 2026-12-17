@@ -74,7 +74,7 @@ fn index_reads(rig: &Rig) -> Vec<String> {
     rig.gh
         .sent()
         .iter()
-        .filter(|r| r.url.contains("/contents/"))
+        .filter(|r| reads_file(&r.url))
         .map(|r| r.url.clone())
         .collect()
 }
@@ -115,7 +115,7 @@ async fn ingest_writes_the_very_record_kbl_tool_code_edges_prints_for_the_same_f
     assert!(state.code_work(&id("f1"))[0].analysed);
     // The one file request is for the head's file on the index branch, capped.
     let sent = rig.gh.sent();
-    let req = sent.iter().find(|r| r.url.contains("/contents/")).unwrap();
+    let req = sent.iter().find(|r| reads_file(&r.url)).unwrap();
     assert!(
         req.url.ends_with(&format!(
             "/repos/{REPO}/contents/index/{COMMIT}.json?ref=kbl-index"

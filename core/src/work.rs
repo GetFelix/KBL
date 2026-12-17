@@ -487,8 +487,21 @@ pub const MAX_REVIEW_CHECK_TEXT: usize = 2000;
 pub const MAX_CHECK_REVIEWS_PER_REQUEST: usize = 4;
 pub const MAX_CHECK_REVIEWS_PER_ROOT: usize = 12;
 
+/// The format of flake detection from history: a check that failed on a
+/// head commit and then passed on the same commit counts as a flip, the fold
+/// keeps each repo's flips per check, and a check with
+/// `FLAKE_SUSPECT_FLIPS` flips that is not on the flake list is a suspect a
+/// new `fix_check` is warned about (docs/work-tracker.md#flake-suspects).
+pub const FORMAT_V48: u32 = 48;
+
+/// Flips that make a check a flake suspect, the most checks the fold keeps
+/// flips for, and the most recent flipped heads kept per check.
+pub const FLAKE_SUSPECT_FLIPS: u32 = 2;
+pub const MAX_CHECK_FLIPS: usize = 200;
+pub const MAX_FLIP_HEADS: usize = 5;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V47;
+pub const FORMAT: u32 = FORMAT_V48;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;

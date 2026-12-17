@@ -2917,3 +2917,42 @@ fn the_forty_seventh_format_opens_a_review_per_check_a_change_covers() {
     below.v = 46;
     assert!(below.v < below.min_format());
 }
+
+const FORMAT_48_LOG: &str = include_str!("work_format_48.jsonl");
+
+#[test]
+fn the_forty_eighth_format_finds_a_flaky_check_from_its_history() {
+    use kbl_core::names::ItemId;
+    use kbl_core::work::{Target, WorkKind};
+    assert_eq!(kbl_core::work::FORMAT_V48, 48);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V48) };
+    let log = entries(FORMAT_48_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let r1 = ItemId::new("r1").unwrap();
+    let s = fold(&log);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let felix = Target {
+        source: "github".into(),
+        repo: "GetFelix/felix".into(),
+    };
+    // `test` failed and then passed on two unchanged heads: a suspect.
+    let suspects = s.flake_suspects();
+    assert_eq!(suspects.len(), 1);
+    assert_eq!((suspects[0].check.as_str(), suspects[0].flips), ("test", 2));
+    assert_eq!(suspects[0].heads, vec!["aaa111", "bbb222"]);
+    assert_eq!(s.suspect_flips(&felix, "test"), 2);
+    let failures = &s.items[&r1].check_failures;
+    assert!(failures[0].flipped && failures[1].flipped && !failures[2].flipped);
+    // The fix opened for the third failure carries the warning; the first two
+    // closed when the check went green.
+    let open: Vec<_> = s.items[&r1]
+        .children
+        .iter()
+        .map(|c| &s.items[c])
+        .filter(|c| c.work == WorkKind::FixCheck && c.closed.is_none())
+        .collect();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].fix_check.as_ref().unwrap().flips, 2);
+}

@@ -37,6 +37,7 @@ use self::selection::Filter;
 use crate::felix::{Broker, ConditionalWrite, ExtendError, holder_token};
 
 mod admission;
+mod architecture;
 pub(crate) mod code;
 mod doc_metrics;
 mod eligibility;
@@ -843,6 +844,8 @@ struct Inner<B> {
     parked: AtomicBool,
     /// Parsed call graphs for symbol search, and each person's searches.
     code: StdMutex<code::CodeCache>,
+    /// One change to the list of repos' architecture trees at a time.
+    architecture: Mutex<()>,
 }
 
 pub(crate) struct Tracker<B>(Arc<Inner<B>>);
@@ -880,6 +883,7 @@ impl<B: Broker> Tracker<B> {
             seen: StdMutex::new((Instant::now(), HashMap::new())),
             workers: StdMutex::default(),
             code: StdMutex::default(),
+            architecture: Mutex::new(()),
         }));
         // Read once before taking the lease: a build that cannot read the log
         // must not hold the lease and keep a build that can from starting.
@@ -3989,6 +3993,9 @@ const CHECK_PURPOSE: &str = "Review check: read the root's pull request for the 
 /// What a fix whose head was green before the default branch moved adds to its purpose.
 const SEMANTIC_CONFLICT: &str = " Semantic conflict: the head was green before the default branch moved, so look first at what the default branch changed since.";
 
+/// What a `fix_check` for a flake suspect adds to its purpose (format 48).
+const FLAKE_SUSPECT: &str = " Flake suspect: this check has failed and then passed on the same commit before. Re-run the failed check once before changing code. If it passes, write that in a progress note and finish without a change; if it fails again, fix it as usual.";
+
 /// What an `update_branch` opened because the default branch went green adds to its purpose.
 const MAIN_GREEN: &str = " The default branch is green again after a break this request's check inherited from it: merge it in so the check runs on the fix. If the check still fails after that, it is the request's own failure and becomes fix work.";
 
@@ -4010,13 +4017,18 @@ fn purpose_of(item: &kbl_core::work_fold::Item) -> Option<String> {
     let p = purpose(item.work)?;
     let semantic = item.fix_check.as_ref().is_some_and(|f| f.semantic_conflict);
     let main_green = item.update_branch.as_ref().is_some_and(|u| u.main_green);
-    Some(if semantic {
+    let suspect = item.fix_check.as_ref().is_some_and(|f| f.flips > 0);
+    let mut out = if semantic {
         format!("{p}{SEMANTIC_CONFLICT}")
     } else if main_green {
         format!("{p}{MAIN_GREEN}")
     } else {
         p.to_owned()
-    })
+    };
+    if suspect {
+        out.push_str(FLAKE_SUSPECT);
+    }
+    Some(out)
 }
 
 fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
