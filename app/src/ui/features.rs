@@ -12,12 +12,13 @@ use super::panel::ItemLink;
 use crate::app::{self, Auth, Conn, EditKind, FeatureDialog, Store, ViewerRead};
 use crate::logic::feature_forms::{create_notice, form_controls, request_key};
 use crate::logic::features::{
-    Control, ControlContext, FeaturePage, LIMIT_RULING, LIMIT_THREAD, LIMIT_TITLE, PanelMode,
-    ReasonKind, Ref, SIGNED_OUT, WriteBackState, bytes_left_text, commit_meta, conditions,
-    controls, entry_meta, field_problem, light_glyph, light_reason, light_word, page_meta,
-    proposal_rows, propose_request, publish_control, reserved_proposal, resolve_request,
-    retry_request, row_meta, ruling_meta, ruling_problem, ruling_rows, safe_url, short_commit,
-    sort_rows, spec_href, stale_text, thread_request, thread_rows, unpublished_read, work_summary,
+    Control, ControlContext, FeaturePage, LIMIT_RULING, LIMIT_THREAD, LIMIT_TITLE, PagePlan,
+    PanelMode, ReasonKind, Ref, SIGNED_OUT, WriteBackState, approve_control, approve_plan_request,
+    bytes_left_text, commit_meta, conditions, controls, entry_meta, field_problem, light_glyph,
+    light_reason, light_word, page_meta, plan_after, plan_summary, proposal_rows, propose_request,
+    publish_control, reserved_proposal, resolve_request, retry_request, row_meta, ruling_meta,
+    ruling_problem, ruling_rows, safe_url, short_commit, sort_rows, spec_href, stale_text,
+    thread_request, thread_rows, unpublished_read, work_summary,
 };
 use crate::logic::plain::plain;
 use crate::logic::plural;
@@ -329,6 +330,9 @@ fn FeatureView(id: String) -> Element {
             div { class: "feature-cols",
                 div { class: "feature-main",
                     Conditions { page: page.clone() }
+                    for plan in page.plans.iter() {
+                        Plan { key: "{plan.split}", feature: page.id.clone(), plan: plan.clone(), control: controls(&page, &ctx).approve }
+                    }
                     Decisions { page: page.clone(), ctx: ctx.clone() }
                     Proposals { page: page.clone(), ctx: ctx.clone() }
                     Thread { page: page.clone(), ctx: ctx.clone() }
@@ -1011,6 +1015,59 @@ fn CommentForm(feature: String, control: Control, reply: Signal<Option<u32>>) ->
                 }
             }
             p { class: "field-error", id: "feature-comment-error", role: "alert", "{problem}" }
+            Status { sending }
+        }
+    }
+}
+
+/// A split's plan before anything in it runs: its items in order, what each waits on, and the
+/// budget after them, with the decider's Approve (docs/work-tracker.md#approving-the-plan).
+#[component]
+fn Plan(feature: String, plan: PagePlan, control: Control) -> Element {
+    let store: Store = use_context();
+    let sending = Sending::new();
+    let control = approve_control(&control, &plan);
+    let busy = *sending.busy.read();
+    let dom = format!("feature-plan-{}", plan.split);
+    rsx! {
+        section { class: "surface", aria_labelledby: "{dom}-title",
+            h3 { class: "title", id: "{dom}-title", "Plan to approve " span { class: "count", "{plan.items.len()}" } }
+            p { class: "note", dir: "auto", "{plain(&plan.title)}: {plan_summary(&plan)}" }
+            if !plan.items.is_empty() {
+                ol { class: "feature-items",
+                    for i in plan.items.iter() {
+                        li { key: "{i.id}", class: "feature-item",
+                            div { class: "feature-item-head",
+                                ItemLink { id: i.id.clone(), label: (!i.title.trim().is_empty()).then(|| plain(&i.title)) }
+                            }
+                            span { class: "ruling-meta", "{i.work.replace('_', \" \")} \u{b7} {plan_after(&plan, i)}" }
+                        }
+                    }
+                }
+            }
+            p { class: "hint",
+                "Nothing in it runs until it is approved. To plan again, close the split item and publish the spec again with a new split."
+            }
+            div { class: "btns",
+                Act {
+                    id: format!("{dom}-approve"),
+                    label: "Approve the plan".to_string(),
+                    control: control.clone(),
+                    busy,
+                    primary: true,
+                    onclick: {
+                        let (feature, split) = (feature.clone(), plan.split.clone());
+                        move |_| sending.send(
+                            store,
+                            approve_plan_request(&feature, &split),
+                            "Approving the plan",
+                            "Approved. Its items start as their order allows.".into(),
+                            || {},
+                        )
+                    },
+                }
+            }
+            Why { control }
             Status { sending }
         }
     }

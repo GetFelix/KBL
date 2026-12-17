@@ -258,6 +258,36 @@ pub struct FeatureItem {
     pub built_on: Option<u32>,
 }
 
+/// A split's plan waiting for approval: the items its agent posted, in order, each with what
+/// it runs after, and the feature's budget after them (format 44).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PagePlan {
+    pub split: String,
+    pub title: String,
+    /// The agent has finished: the plan waits on a decider. False while it is still posting.
+    pub waiting: bool,
+    pub items: Vec<PlanItem>,
+    pub budget: Option<PlanBudget>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PlanItem {
+    pub id: String,
+    pub title: String,
+    pub work: String,
+    pub after: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PlanBudget {
+    pub items_left: u32,
+    pub max_depth: u8,
+    pub cost_left_micros: f64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct PageSpec {
@@ -308,6 +338,8 @@ pub struct FeaturePage {
     /// soon as a record lands.
     #[serde(deserialize_with = "flow_rows")]
     pub flows: Vec<crate::logic::flow::FlowOverlay>,
+    /// Each split's plan that waits for a decider to approve it, oldest first.
+    pub plans: Vec<PagePlan>,
 }
 
 fn flow_rows<'de, D: serde::Deserializer<'de>>(
@@ -936,6 +968,8 @@ pub struct Controls {
     pub close: Control,
     pub reopen: Control,
     pub retry: Control,
+    /// Starts the work a split planned.
+    pub approve: Control,
 }
 
 /// Whether each button is enabled, from the checks the tracker's routes run. The fold's own
@@ -1022,7 +1056,65 @@ pub fn controls(page: &FeaturePage, ctx: &ControlContext) -> Controls {
         close: live(base(|v| v.close, OWNER_OR_ADMIN)),
         reopen: base(|v| v.close, OWNER_OR_ADMIN),
         retry: live(base(|v| v.retry, OWNER_OR_ADMIN)),
+        approve: decide(DECIDER_GENERAL),
     }
+}
+
+/// The Approve button for one plan: off, with the reason, while its agent is still posting it.
+pub fn approve_control(c: &Control, plan: &PagePlan) -> Control {
+    if c.enabled && !plan.waiting {
+        Control::no("The agent is still writing this plan. It can be approved once it finishes.")
+    } else {
+        c.clone()
+    }
+}
+
+/// What a plan holds, in a line: how many items, and what the budget has left after them.
+pub fn plan_summary(p: &PagePlan) -> String {
+    let n = p.items.len();
+    let items = match n {
+        0 => "No items yet".to_string(),
+        1 => "1 item".to_string(),
+        n => format!("{n} items"),
+    };
+    let state = if p.waiting {
+        "waiting for approval"
+    } else {
+        "the agent is still writing it"
+    };
+    match &p.budget {
+        Some(b) => format!(
+            "{items}, {state}. The budget has {} items and {} left after them.",
+            b.items_left,
+            crate::logic::numbers::dollars(b.cost_left_micros)
+        ),
+        None => format!("{items}, {state}."),
+    }
+}
+
+/// What a planned item runs after, by the titles of the plan's items where it names them.
+pub fn plan_after(p: &PagePlan, i: &PlanItem) -> String {
+    if i.after.is_empty() {
+        return "Can start first".into();
+    }
+    let name = |id: &String| {
+        p.items
+            .iter()
+            .find(|o| o.id == *id)
+            .map_or_else(|| plain(id), |o| plain(&o.title))
+    };
+    format!(
+        "After {}",
+        i.after.iter().map(name).collect::<Vec<_>>().join(", ")
+    )
+}
+
+/// The approve request for the plan of `split`.
+pub fn approve_plan_request(feature: &str, split: &str) -> Request {
+    req(
+        "/plan/approve",
+        json!({ "feature": feature, "split": split }),
+    )
 }
 
 /// The Retry button for a ruling's write-back: None unless it failed and the viewer is the
@@ -1337,6 +1429,7 @@ fn why_text(why: &str) -> Option<String> {
         "spec_unread" => "Ingest has not read that commit of the spec since the readiness gate came in. Publish the commit it read last, or wait for it to read this one.".into(),
         "unproven" => "A section of the spec states a requirement and names no proof. Name a check or a holdout scenario in its kbl marker.".into(),
         "unknown_proof" => "The spec names a holdout scenario this feature does not have. Add the scenario or fix the name.".into(),
+        "no_plan" => "That is not a plan waiting for approval. Read the page again.".into(),
         _ => return None,
     })
 }
@@ -2424,6 +2517,64 @@ mod tests {
         let (red, calm) = feature_lights(&rows, "ana", &["f2".into()]);
         assert_eq!((red.len(), calm), (1, 1));
         assert_eq!(feature_lights(&rows, "zed", &[]).0.len(), 0);
+    }
+
+    /// The format 44 corpus up to `n` records: a split's agent posts two items and finishes.
+    fn planned(n: usize) -> FeaturePage {
+        let log = include_str!("../../../core/tests/work_format_44.jsonl");
+        let mut f = kbl_wasm::Folder::new();
+        for (i, line) in log.lines().take(n).enumerate() {
+            f.apply(i as f64, line.as_bytes());
+        }
+        serde_json::from_str(&f.feature_json("f1")).unwrap()
+    }
+
+    #[test]
+    fn a_finished_plan_shows_its_items_in_order_and_a_decider_approves_it() {
+        let p = planned(16);
+        assert_eq!(p.plans.len(), 1);
+        let plan = &p.plans[0];
+        assert!(plan.waiting);
+        assert_eq!(
+            plan_summary(plan),
+            "2 items, waiting for approval. The budget has 55 items and $10.00 left after them."
+        );
+        assert_eq!(plan_after(plan, &plan.items[0]), "Can start first");
+        assert_eq!(
+            plan_after(plan, &plan.items[1]),
+            "After Keep orders 90 days"
+        );
+        let decider = Viewer {
+            decide: true,
+            ..viewer()
+        };
+        assert!(approve_control(&controls(&p, &ctx(Some(decider))).approve, plan).enabled);
+        assert!(!approve_control(&controls(&p, &ctx(Some(viewer()))).approve, plan).enabled);
+        let r = approve_plan_request("f1", &plan.split);
+        assert_eq!(r.path, "/v1/work/features/plan/approve");
+        assert_eq!(r.body, json!({"feature": "f1", "split": plan.split}));
+        let split = p.items.iter().find(|i| i.id == plan.split).unwrap();
+        assert_eq!(split.needs.as_deref(), Some("plan_waiting"));
+        assert_eq!(
+            crate::logic::card::needs_text(split.needs.as_deref()),
+            "Its plan waits for approval"
+        );
+    }
+
+    #[test]
+    fn a_plan_still_being_written_cannot_be_approved_and_an_approved_one_leaves_the_page() {
+        let p = planned(13);
+        let plan = &p.plans[0];
+        assert!(!plan.waiting);
+        assert!(plan_summary(plan).starts_with("2 items, the agent is still writing it."));
+        let decider = Viewer {
+            decide: true,
+            ..viewer()
+        };
+        let c = approve_control(&controls(&p, &ctx(Some(decider))).approve, plan);
+        assert!(!c.enabled);
+        assert!(c.reason.contains("still writing"));
+        assert!(planned(17).plans.is_empty());
     }
 
     #[test]

@@ -63,6 +63,10 @@ pub(crate) enum FeatureAct {
         covers: Vec<u32>,
         resplit: bool,
     },
+    /// Approves the plan a gated `split` posted: its items start (format 44).
+    ApprovePlan {
+        split: ItemId,
+    },
     Thread {
         kind: ThreadKind,
         text: String,
@@ -191,6 +195,7 @@ impl FeatureAct {
             Self::Owner { .. } => "owner",
             Self::LinkSpec { .. } => "link_spec",
             Self::Publish { .. } => "publish",
+            Self::ApprovePlan { .. } => "approve_plan",
             Self::Thread { .. } => "thread",
             Self::Resolve { .. } => "resolve",
             Self::Commit {
@@ -349,6 +354,8 @@ fn allowed(
         ),
         FeatureAct::LinkSpec { .. }
         | FeatureAct::Publish { .. }
+        // Starting the work a split planned is the decider's call, like the publish that asked for it.
+        | FeatureAct::ApprovePlan { .. }
         | FeatureAct::Resolve { .. }
         | FeatureAct::Commit { .. }
         | FeatureAct::Stale { .. }
@@ -400,6 +407,9 @@ fn records_for(
                 resplit,
             };
             (vec![rec], json!({}))
+        }
+        FeatureAct::ApprovePlan { split } => {
+            (vec![WorkRecord::PlanApproved { item, split }], json!({}))
         }
         FeatureAct::Thread {
             kind,
@@ -1208,10 +1218,11 @@ impl<B: Broker> Tracker<B> {
     }
 
     /// A feature's page: owner, spec, published commits, thread with texts,
-    /// every ruling, proposals, the ruling set's version and the light.
+    /// every ruling, proposals, the ruling set's version, the plans waiting
+    /// for approval and the light.
     pub(crate) async fn feature_get(&self, feature: &ItemId) -> Result<Value, Error> {
         self.begin().await?;
-        let (f, light, title, built, mut texts, missing) = {
+        let (f, light, title, built, plans, mut texts, missing) = {
             let mut core = self.0.core.lock().await;
             let s = &core.state;
             let f = s
@@ -1224,6 +1235,7 @@ impl<B: Broker> Tracker<B> {
             let light = s.feature_light(feature);
             let title = s.items.get(feature).map(|i| i.title.clone());
             let built = built_panel(s, feature, &f);
+            let plans = s.plans(feature);
             let mut texts = HashMap::new();
             let mut missing = Vec::new();
             for e in &f.thread {
@@ -1234,7 +1246,7 @@ impl<B: Broker> Tracker<B> {
                     None => missing.push(e.at),
                 }
             }
-            (f, light, title, built, texts, missing)
+            (f, light, title, built, plans, texts, missing)
         };
         if !missing.is_empty() {
             for (o, read) in self.read_texts(&missing).await? {
@@ -1280,6 +1292,8 @@ impl<B: Broker> Tracker<B> {
             "open_proposals": proposals_open,
             "version": f.version,
             "built": built,
+            // Each split's plan that waits for a decider's approval (format 44).
+            "plans": plans,
             "closed": f.closed,
             "light": light,
         }))

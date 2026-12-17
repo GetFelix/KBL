@@ -135,6 +135,9 @@
  "core/src/work.rs#network_name_ok": [
   "&& network != \"host\""
  ],
+ "core/src/work_fold.rs#State::planned": [
+  ".is_some_and(|p| p.gated && p.closed.is_none())"
+ ],
  "core/src/work_fold.rs#agent_may_link": [
   "if self.item(item)?.root != self.item(to)?.root {",
   "self.agent_scope(item, &rec.by, true)"
@@ -475,7 +478,9 @@
   "|| people().filter(open).count() >= MAX_OPEN_PERSON_PROPOSALS",
   "|| people().filter(open).filter(mine).count() >= MAX_OPEN_PER_PERSON",
   "if first && self.format() >= FORMAT_V31 && self.open_analysis(id).is_none() {",
-  "self.publish_ready(id, f, commit)?;"
+  "self.publish_ready(id, f, commit)?;",
+  "if s.work != WorkKind::Split || !s.gated {",
+  "if !self.plan_waiting(split, s) {"
  ],
  "core/src/work_fold/feature.rs#State::is_stale": [
   ".is_some_and(|r| !self.finished(r))"

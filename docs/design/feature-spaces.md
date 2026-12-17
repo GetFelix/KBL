@@ -67,6 +67,7 @@ that does not know the format refuses to start on the log, as for every other fo
 | `spec_published` | `commit` (40 lowercase hex), `covers` (ruling numbers, at most 40), `resplit` (a flag, default false). The publisher is the record's `by`. The `digest` of the file comes later, in ingest's `spec_fetched` | Owner or decider |
 | `thread_entry` | `n`, `entry_kind` (`comment` or `question` from a person, `finding` from an agent), `text` (at most 4 KiB), `reply_to`. The author is the record's `by` | A reviewer or above. An agent holding an item under the feature may write `finding` entries, at most 5 an attempt |
 | `thread_resolved` | `entry` | Owner or decider |
+| `plan_approved` | `split` (a gated `split` item of the feature). Format 44 ([Approving the plan](#approving-the-plan)) | Owner or decider |
 | `ruling_committed` | `n`, `title` (at most 120 bytes), `text` (at most 2 KiB), `supersedes` (a ruling number or none), `from_proposal` (a proposal or none), `expected_version`; `affects` (items, at most 100) comes with step 5. The committer is the record's `by`, and the fold keeps the newest published commit at that point as the ruling's `spec_commit` | A person who is the owner or a decider |
 | `ruling_proposed` | `p`, `title`, `text`, and `source` (see below) for an agent's or an upstream proposal. The proposer is the record's `by`; a person's proposal has no `source` | An agent holding an item under the feature, a person, or ingest |
 | `spec_fetched` | `commit`, `digest` (an artifact id of the file's bytes) | Ingest only |
@@ -101,6 +102,7 @@ Each route runs the permission check before the append, so a refused call writes
 | `POST /v1/work/features/owner` `{feature, owner}` | `feature_owner_set` | Admin |
 | `POST /v1/work/features/spec/link` `{feature, repo, path}` | `spec_linked` | Owner, decider |
 | `POST /v1/work/features/spec/publish` `{feature, commit, covers?}` | `spec_published` | Owner, decider |
+| `POST /v1/work/features/plan/approve` `{feature, split}` | `plan_approved` | Owner, decider |
 | `POST /v1/work/features/thread` `{feature, kind, text, reply_to?}` | `thread_entry` | Reviewer or above |
 | `POST /v1/work/features/thread/resolve` `{feature, entry}` | `thread_resolved` | Owner, decider |
 | `POST /v1/work/features/rulings/commit` `{feature, title, text, expected_version, affects?, from_proposal?}` | `ruling_committed` | Owner, decider |
@@ -258,6 +260,8 @@ person-only record: an agent can neither publish nor move the published commit.
   and the owner raises the budget and publishes with `resplit`. A feature keeps its newest 200 published commits. The
   oldest leaves and what it covered stays covered, so the cap cannot leave a ruling uncovered.
 - The same commit sent again with no new cover and no `resplit` is refused as `no_change`.
+- From format 44 the `split` a publish opens is gated: what its agent posts is a plan, and none of it runs until a
+  person approves it ([Approving the plan](#approving-the-plan)).
 - When ingest has a connection to the spec's repo, it fetches the file at the commit, up to 256 KiB, stores it in the
   artifact cache by content hash, and records the hash as `digest`. The page shows that copy, so it shows exactly the
   bytes of the commit even if the branch moves or the file is later deleted. A fetch that fails leaves `digest` empty and
@@ -265,6 +269,28 @@ person-only record: an agent can neither publish nor move the published commit.
   cache through the tracker, which holds the only Felix connection, under the same content hash an artifact has, and a
   `spec_fetched` may name only a copy stored there. Only a repo the worker's rules name is read, and the path must be
   plain segments.
+
+### Approving the plan
+
+A split fans one spec out into many items, and each one costs an agent's time. From format 44 a person sees the whole
+cut, its order and what is left of the budget before any of it starts.
+
+- The `split` item a publish opens is marked gated. The items its agent posts under it are live, counted against the
+  budget and linked in order as before, but they are Blocked while the split is open, so no agent and no person can
+  claim one.
+- When the agent has posted the plan it completes the split as usual. A gated split may complete while the items it
+  posted are open, as long as none has been started; it does not close, and it waits in Needs you as `plan_waiting`,
+  which turns the feature's light red.
+- The page shows the plan as one card: the items in the order they were posted, what each runs after, and the budget
+  left after them. The owner or a decider approves it with `plan/approve`, which writes `plan_approved`. The split closes
+  as completed, and its items become Ready as their order allows.
+- To reject the plan, close the split item. Closing cancels everything under it, as for any item, and the person
+  publishes again with `resplit` to have it cut again.
+- `plan_approved` is a person's record: an agent or ingest token gets 403, and the generic records route refuses it
+  unless the caller is an org admin. The fold refuses it for an item that is not a gated split of the feature
+  (`outside_feature`, `no_plan`), a split already closed (`closed`), and one whose agent has not finished (`not_ready`).
+- A split opened before the raise is not gated and runs as before. A split an agent posts as a child is never gated:
+  only the one a publish opens is.
 
 ## Updating the spec after a decision
 

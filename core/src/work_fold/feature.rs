@@ -18,14 +18,15 @@ use super::{Budget, Closure, DEFAULT_COST_MICROS, DEFAULT_REDOS, Item, Reject, S
 use crate::artifact::ArtifactId;
 use crate::names::{ItemId, Key};
 use crate::work::{
-    Actor, FORMAT_V31, FORMAT_V43, MAX_AFFECTS, MAX_COMMIT, MAX_COVERS, MAX_FEATURE_DEPTH,
-    MAX_FEATURE_FIELD, MAX_FEATURE_ITEMS, MAX_FEATURE_REASON, MAX_FINDINGS_PER_AGENT,
-    MAX_OPEN_AGENT_PROPOSALS, MAX_OPEN_PER_AGENT, MAX_OPEN_PER_PERSON, MAX_OPEN_PERSON_PROPOSALS,
-    MAX_OPEN_UPSTREAM_PROPOSALS, MAX_PROPOSALS, MAX_PROPOSALS_PER_AGENT, MAX_PROPOSALS_PER_PERSON,
-    MAX_PUBLISHED, MAX_RULING_TEXT, MAX_RULING_TITLE, MAX_RULINGS, MAX_THREAD_ENTRIES,
-    MAX_THREAD_FINDINGS, MAX_THREAD_FINDINGS_PER_ATTEMPT, MAX_THREAD_TEXT, MAX_TITLE,
-    MAX_UPSTREAM_NAME, MAX_UPSTREAM_PROPOSALS_PER_MARKER, MAX_UPSTREAM_URL, MAX_WRITEBACK_RETRIES,
-    Source, SourceChange, Target, ThreadKind, WorkKind, WorkLogged, WorkRecord,
+    Actor, FORMAT_V31, FORMAT_V43, FORMAT_V44, MAX_AFFECTS, MAX_COMMIT, MAX_COVERS,
+    MAX_FEATURE_DEPTH, MAX_FEATURE_FIELD, MAX_FEATURE_ITEMS, MAX_FEATURE_REASON,
+    MAX_FINDINGS_PER_AGENT, MAX_OPEN_AGENT_PROPOSALS, MAX_OPEN_PER_AGENT, MAX_OPEN_PER_PERSON,
+    MAX_OPEN_PERSON_PROPOSALS, MAX_OPEN_UPSTREAM_PROPOSALS, MAX_PROPOSALS, MAX_PROPOSALS_PER_AGENT,
+    MAX_PROPOSALS_PER_PERSON, MAX_PUBLISHED, MAX_RULING_TEXT, MAX_RULING_TITLE, MAX_RULINGS,
+    MAX_THREAD_ENTRIES, MAX_THREAD_FINDINGS, MAX_THREAD_FINDINGS_PER_ATTEMPT, MAX_THREAD_TEXT,
+    MAX_TITLE, MAX_UPSTREAM_NAME, MAX_UPSTREAM_PROPOSALS_PER_MARKER, MAX_UPSTREAM_URL,
+    MAX_WRITEBACK_RETRIES, Source, SourceChange, Target, ThreadKind, WorkKind, WorkLogged,
+    WorkRecord,
 };
 
 /// A feature as its records left it.
@@ -920,6 +921,25 @@ impl State {
                     self.open_feature_item(id, WorkKind::Analysis, &title, offset, entries);
                 }
             }
+            WorkRecord::PlanApproved { split, .. } => {
+                let s = self.items.get(split).ok_or(Reject::UnknownItem)?;
+                if s.root != *id {
+                    return Err(Reject::OutsideFeature);
+                }
+                if s.work != WorkKind::Split || !s.gated {
+                    return Err(Reject::NoPlan);
+                }
+                if s.closed.is_some() {
+                    return Err(Reject::Closed);
+                }
+                // Only a finished plan is approved: the agent first posts it and says done.
+                if !self.plan_waiting(split, s) {
+                    return Err(Reject::NotReady);
+                }
+                // The split ends here, and only it: its children become live work.
+                self.item_mut(split)?.closed = Some(Closure::Completed);
+                self.track(split);
+            }
             WorkRecord::ThreadEntry {
                 n,
                 entry_kind,
@@ -1338,10 +1358,43 @@ impl State {
         it.root = id.clone();
         it.depth = 1;
         it.accepted = true;
+        // From format 44 what a split posts is a plan a person approves first.
+        it.gated = work == WorkKind::Split && self.format() >= FORMAT_V44;
         for (key, at) in entries {
             it.context.insert(Key::new(key).expect("a valid key"), at);
         }
         self.new_item(it);
+    }
+
+    /// The plans of feature `id` nobody has approved yet: one for each open
+    /// gated `split` directly under it, oldest first. Format 44.
+    pub fn plans(&self, id: &ItemId) -> Vec<Plan> {
+        let Some(root) = self.items.get(id) else {
+            return Vec::new();
+        };
+        let budget = self.budgets.get(id).map(BudgetLeft::from);
+        root.children
+            .iter()
+            .filter_map(|c| self.items.get(c))
+            .filter(|s| s.work == WorkKind::Split && s.gated && s.closed.is_none())
+            .map(|s| Plan {
+                split: s.id.clone(),
+                title: s.title.clone(),
+                waiting: self.plan_waiting(&s.id, s),
+                items: self
+                    .open_children(&s.id)
+                    .into_iter()
+                    .filter_map(|c| self.items.get(c))
+                    .map(|i| PlanItem {
+                        id: i.id.clone(),
+                        title: i.title.clone(),
+                        work: i.work,
+                        after: self.held_from(&i.id).cloned().collect(),
+                    })
+                    .collect(),
+                budget: budget.clone(),
+            })
+            .collect()
     }
 
     /// The `split` item the publish at `offset` opened, if the budget paid for it.
@@ -1569,6 +1622,30 @@ pub enum PublishSplit {
 impl PublishSplit {
     /// The `split_refused` a publish answers with when the budget cannot pay.
     pub const REFUSED: &'static str = "over_budget";
+}
+
+/// A gated split's plan as the feature page shows it: the items its agent
+/// posted, in the order it posted them, each with the items it waits on, and
+/// the feature's budget after them. Format 44.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Plan {
+    pub split: ItemId,
+    pub title: String,
+    /// The agent has finished and the plan waits on a person to approve it or
+    /// close the split; false while the agent is still posting it.
+    pub waiting: bool,
+    pub items: Vec<PlanItem>,
+    pub budget: Option<BudgetLeft>,
+}
+
+/// One item of a [`Plan`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlanItem {
+    pub id: ItemId,
+    pub title: String,
+    pub work: WorkKind,
+    /// What it waits on, by hard link or derived edge: it runs after these.
+    pub after: Vec<ItemId>,
 }
 
 /// A feature's work budget as the split preview shows it.

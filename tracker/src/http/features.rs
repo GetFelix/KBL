@@ -291,6 +291,23 @@ pub(super) async fn publish<B: Broker>(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct ApprovePlanBody {
+    feature: ItemId,
+    /// The gated `split` item whose plan starts.
+    split: ItemId,
+}
+
+pub(super) async fn approve_plan<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Keyed(b, rk): Keyed<ApprovePlanBody>,
+) -> Response {
+    let approve = FeatureAct::ApprovePlan { split: b.split };
+    act(&call, &headers, rk, b.feature, approve).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ThreadBody {
     feature: ItemId,
     kind: ThreadKind,

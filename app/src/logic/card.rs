@@ -211,6 +211,7 @@ pub fn needs_text(needs: Option<&str>) -> String {
         "flagged" => "A person moved it here",
         "merge_disputed" => "Marked merged, but upstream shows it open",
         "taken" => "Taken by a person",
+        "plan_waiting" => "Its plan waits for approval",
         other => return other.replace('_', " "),
     }
     .to_string()

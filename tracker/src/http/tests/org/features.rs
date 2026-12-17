@@ -15,6 +15,7 @@ fn feature_records() -> Vec<Value> {
         json!({"kind": "feature_owner_set", "item": F, "owner": "lee"}),
         json!({"kind": "spec_linked", "item": F, "repo": "o/r", "path": "docs/spec.md"}),
         json!({"kind": "spec_published", "item": F, "commit": commit, "covers": [1]}),
+        json!({"kind": "plan_approved", "item": F, "split": "s1"}),
         json!({"kind": "thread_entry", "item": F, "n": 1, "entry_kind": "question", "text": "q"}),
         json!({"kind": "thread_resolved", "item": F, "entry": 1}),
         json!({"kind": "ruling_committed", "item": F, "n": 1, "title": "D1", "text": "d", "expected_version": 0}),
@@ -337,9 +338,10 @@ async fn without_an_org_log_a_token_file_person_decides() {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
-const DECIDING: [&str; 8] = [
+const DECIDING: [&str; 9] = [
     "/v1/work/features/spec/link",
     "/v1/work/features/spec/publish",
+    "/v1/work/features/plan/approve",
     "/v1/work/features/thread/resolve",
     "/v1/work/features/rulings/commit",
     "/v1/work/features/rulings/supersede",
@@ -355,6 +357,7 @@ fn deciding_body(path: &str, f: &str, v: u64) -> Value {
         "/v1/work/features/spec/publish" => {
             json!({"feature": f, "commit": "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3"})
         }
+        "/v1/work/features/plan/approve" => json!({"feature": f, "split": "s1"}),
         "/v1/work/features/thread/resolve" => json!({"feature": f, "entry": 1}),
         "/v1/work/features/rulings/commit" => {
             json!({"feature": f, "title": "D", "text": "t", "expected_version": v})
@@ -792,6 +795,7 @@ async fn an_agent_token_decides_nothing_on_any_feature_route() {
     let routes = [
         "/v1/work/features/spec/link",
         "/v1/work/features/spec/publish",
+        "/v1/work/features/plan/approve",
         "/v1/work/features/thread/resolve",
         "/v1/work/features/rulings/commit",
         "/v1/work/features/rulings/supersede",
