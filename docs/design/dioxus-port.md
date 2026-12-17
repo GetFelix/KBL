@@ -493,6 +493,11 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
   template, because `dx`'s debug template adds an inline script and an inline style the policy refuses, so a
   debug build now serves the same page as a release. The page's `main` element no longer has `id="main"`,
   which every renderer's mount point already uses.
+  The first run found two things, both fixed in 12f. Text in the docs' forms and preview margins was set in
+  `--accent`, the fill colour, which reads at 2.6:1 on the dark raised surface; it now uses `--accent-ink`, the
+  token for the brand colour as text (6.8:1 or better on every dark surface, 7:1 on light). And the fixture
+  build asked `/v1/auth/providers` on every load, a 404 with no tracker behind it; with no view link the
+  fixture skips sign-on.
 
 ## Parts
 

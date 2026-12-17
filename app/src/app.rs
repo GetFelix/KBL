@@ -869,7 +869,11 @@ pub fn start(mut store: Store) {
             sign_in_person(store, token).await;
         });
     }
-    spawn(start_sso(store, view_link, stream.clone()));
+    // The built-in fixture has no tracker behind it, so there is no sign-on to ask about.
+    let fixture_only = cfg!(feature = "fixture") && matches!(pick, Pick::None);
+    if !fixture_only {
+        spawn(start_sso(store, view_link, stream.clone()));
+    }
     spawn(watch_eligibility(store));
     match pick {
         #[cfg(feature = "fixture")]
