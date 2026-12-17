@@ -5,6 +5,8 @@ pub mod activity;
 pub mod admission;
 pub mod advice;
 pub mod api_form;
+#[cfg(feature = "desktop")]
+pub mod app_sign_in;
 pub mod card;
 pub mod charts;
 pub mod code;

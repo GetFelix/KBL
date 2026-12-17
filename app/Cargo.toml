@@ -15,7 +15,9 @@ publish = false
 [features]
 default = ["web"]
 web = ["dioxus/web", "dep:web-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:gloo-timers"]
-desktop = ["dioxus/desktop", "native"]
+# Sign-on through the system browser: a loopback listener, PKCE, and the refresh token in the
+# system's keychain.
+desktop = ["dioxus/desktop", "native", "tokio/net", "tokio/io-util", "dep:keyring", "dep:opener", "dep:sha2", "dep:getrandom"]
 mobile = ["dioxus/mobile", "native"]
 # The socket and timers of a native build, shared by desktop and phones.
 native = ["dep:tokio", "dep:tokio-tungstenite", "dep:reqwest"]
@@ -38,4 +40,10 @@ wasm-bindgen-futures = { version = "0.4", optional = true }
 gloo-timers = { version = "0.3", optional = true, features = ["futures"] }
 tokio = { version = "1", optional = true, features = ["rt", "time"] }
 tokio-tungstenite = { version = "0.28", optional = true, features = ["rustls-tls-webpki-roots"] }
+# Desktop sign-on: Keychain on macOS, Credential Manager on Windows, Secret Service (pure-Rust
+# D-Bus, no system library) elsewhere; and the system browser.
+keyring = { version = "=4.2.0", optional = true }
+opener = { version = "=0.9.0", optional = true }
+sha2 = { version = "=0.10.9", optional = true }
+getrandom = { version = "=0.3.4", optional = true }
 reqwest = { version = "0.12", optional = true, default-features = false, features = ["rustls-tls-webpki-roots"] }
