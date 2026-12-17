@@ -125,6 +125,41 @@ impl GitHub {
             .ok_or_else(refused)
     }
 
+    /// The primary email of the account the token is for, when GitHub says
+    /// it is verified. A refusal (the App lacks the email permission, say)
+    /// is `no_access`: the account cannot be shown to be the person's.
+    pub(crate) async fn primary_email(&self, token: &str) -> Result<String, Failure> {
+        let unknown = || {
+            fail(
+                SaveCode::NoAccess,
+                "GitHub did not show a verified email for the account that authorized the save",
+            )
+        };
+        let res = self
+            .http
+            .get(format!("{}/user/emails", self.api_url))
+            .bearer_auth(token)
+            .header("accept", "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(|_| unknown())?;
+        if !res.status().is_success() {
+            return Err(unknown());
+        }
+        let emails = read_json(res).await.map_err(|_| unknown())?;
+        emails
+            .as_array()
+            .and_then(|all| {
+                all.iter().find(|e| {
+                    e.get("primary").and_then(Value::as_bool) == Some(true)
+                        && e.get("verified").and_then(Value::as_bool) == Some(true)
+                })
+            })
+            .and_then(|e| e.get("email").and_then(Value::as_str))
+            .map(str::to_owned)
+            .ok_or_else(unknown)
+    }
+
     /// Commits `job.text` to the doc's path on top of `job.base`, on the
     /// doc's branch, and opens the pull request or finds the open one.
     /// Answers the pull request's URL and the branch's new head.

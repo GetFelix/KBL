@@ -400,6 +400,11 @@ sequenceDiagram
 - **Merging is not done by KBL.** A person reviews and merges the pull request in the source like any other change.
   Once merged, ingest reads the doc at the new default-branch commit and the derived links follow.
 
+From the desktop and phone apps, `docs/save` takes `app: true` and answers a one-time start link and the text's
+`digest` instead of the authorize URL. The app opens the link in the system browser, which gets the binding cookie and
+goes on to GitHub; the callback then also checks that the GitHub account is the person's, and ends on a page. The app
+follows `doc_save_requested` with that digest on `work.events` ([native-sign-in.md](native-sign-in.md#saving)).
+
 The App's Contents permission has to rise from read to write for this, and so does Pull requests. That also raises the
 reach of the installation token ingest uses, so ingest asks for installation tokens with `permissions` narrowed to
 what it uses (Contents read), as GitHub lets it do per token. Only the person's user token, held by the tracker for one

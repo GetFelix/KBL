@@ -1,8 +1,8 @@
 # Sign-in and saves from the desktop and phone apps
 
-Status: the tracker's side of sign-on is built (`app`, `challenge` and `state` on `/v1/auth/login`, the code at the
-callback, and `/v1/auth/app/token`, `/refresh` and `/logout`). The app's side of sign-on and everything under Saving
-are proposed. This is the tracker change the Dioxus app ([dioxus-port.md](dioxus-port.md)) needs before its desktop and
+Status: the tracker's side is built: for sign-on, `app`, `challenge` and `state` on `/v1/auth/login`, the code at the
+callback, and `/v1/auth/app/token`, `/refresh` and `/logout`; for saves, `app: true` on `docs/save`,
+`/v1/docs/save/start` and the account check at the callback. The app's side of both is proposed. This is the tracker change the Dioxus app ([dioxus-port.md](dioxus-port.md)) needs before its desktop and
 phone builds can sign on and save. The web build at
 `/app/` needs none of it, because it runs on the dashboard's origin and uses the cookie flows as they are.
 
@@ -41,8 +41,9 @@ app window with the reason on the button. Two things in the tracker stop more:
   GitHub's URL. Opening it in the system browser sets the binding cookie there and goes on to GitHub, so GitHub's
   callback comes back to the browser that holds the cookie, as it does now.
 - **The app learns how the save ended from the log.** It already follows `work.events`, and `doc_saved` or
-  `doc_save_failed` carry the request number the app was given, so the browser's last page only has to say the save
-  is done and the person can go back to KBL. A `kbl://saved` redirect is a convenience on phones, never the channel.
+  `doc_save_failed` end the request that `doc_save_requested` opened, so the browser's last page only has to say the
+  save is done and the person can go back to KBL. A `kbl://saved` redirect is a convenience on phones, never the
+  channel.
 - **The session starts at the trade, not at the callback.** The callback keeps the code's hash with the person, their
   email and the challenge, and `POST /v1/auth/app/token` opens the session. A code that is never traded leaves no
   session behind, and the trade checks the token file again, so a person removed in the minute between is refused.
@@ -57,6 +58,17 @@ app window with the reason on the button. Two things in the tracker stop more:
 - **`kbl://signed-in` to start with on phones.** A claimed https link needs a domain that serves
   `apple-app-site-association` and `assetlinks.json`; until a deployment has one, the custom scheme is safe enough
   because the code is useless without the verifier.
+- **The app finds its save by the text's digest.** The request number is drawn only when the callback writes
+  `doc_save_requested`, after the person is back from GitHub, so `docs/save` answers the start link and the digest of
+  the text, and the app follows the person's `doc_save_requested` for that doc and digest, then `doc_saved` or
+  `doc_save_failed` for its request.
+- **A refused account fails on the log.** The account check runs after `doc_save_requested` is written and before
+  anything goes to GitHub, so the app sees `doc_save_failed` `no_access`. What fails before that (GitHub refuses the
+  code, the person cancels at GitHub, the role is gone) is said only on the browser's page, as for the dashboard,
+  and the app stops waiting when the ten minutes a save may wait are over.
+- **No email permission, no save from an app.** If GitHub does not show the account's primary verified email (the App
+  lacks the Email addresses permission, say), the save fails as `no_access` with that reason. Saves from the
+  dashboard do not need it.
 - **The GitHub account must be the person's.** With a start link, the cookie no longer proves that the browser at
   GitHub is the person's own. For a save started from the app, the callback reads the GitHub user and refuses the save
   (`doc_save_failed`, `no_access`) unless its primary verified email maps to the person who asked, by the same rule
@@ -104,7 +116,7 @@ sequenceDiagram
   participant L as work.events
   A->>T: POST .../docs/save {doc, base, text, mode, app: true}
   Note over T: the usual checks and limits; text kept in memory (10 min); no binding cookie yet
-  T-->>A: request number and start link /v1/docs/save/start?ticket=<one-time>
+  T-->>A: start link /v1/docs/save/start?ticket=<one-time> and the text's digest
   A->>B: open the start link
   B->>T: GET /v1/docs/save/start?ticket
   Note over T: ticket unused and under 2 min: set the binding cookie, mark the save as from the app
@@ -116,7 +128,7 @@ sequenceDiagram
   Note over T: the GitHub user's verified email must map to the person who asked
   T->>L: doc_save_requested, then doc_saved or doc_save_failed
   T-->>B: a page that says the save is done (or kbl://saved on a phone)
-  L-->>A: the app sees doc_saved or doc_save_failed for its request
+  L-->>A: the app sees doc_save_requested with its digest, then doc_saved or doc_save_failed
 ```
 
 ## What changes in the tracker
@@ -127,7 +139,7 @@ sequenceDiagram
 | `GET /v1/auth/callback/{provider}` | For an app login, sets no cookie and redirects to the sealed redirect with a one-time code, kept as its hash for 60 seconds with the person, their email and the challenge; or with `error` and `state` when the sign-in failed |
 | `POST /v1/auth/app/token` | New. `{code, verifier}`. Refused unless the code is unused, unexpired, its challenge matches and the token file still has the person. Opens the session and answers the refresh answer's fields plus `refresh_token` |
 | `POST /v1/auth/app/refresh`, `POST /v1/auth/app/logout` | New. The cookie routes' behaviour with the token in the body |
-| `POST /v1/work/features/docs/save` | Takes `app: true`, answers a start link instead of GitHub's URL, and sets no cookie |
+| `POST /v1/work/features/docs/save` | Takes `app: true`, answers a start link and the text's `digest` instead of GitHub's URL, and sets no cookie |
 | `GET /v1/docs/save/start` | New. Takes a ticket once within 2 minutes, sets the binding cookie and redirects to GitHub |
 | `GET /v1/docs/save/callback` | For a save from the app, checks the GitHub user's verified email against the person, and ends on a page rather than a dashboard path |
 
@@ -152,7 +164,3 @@ cannot widen them by mistake.
 - Save in an app window opens the start link and shows the request as waiting until the log answers.
 - New crates: one for the keychain and one to open the system browser. Both wait for review with this page.
 
-## Open questions
-
-- Does the GitHub App used for saves have the Email addresses permission in every deployment? Without it the callback
-  cannot check the account, and an app save would have to be refused.

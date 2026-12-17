@@ -1,0 +1,1 @@
+A desktop or phone app can save a doc as a pull request: `docs/save` with `app: true` answers a one-time start link, valid for 2 minutes, that the app opens in the system browser. The save goes through only if the GitHub account that authorizes it has the person's email as its primary verified address, and ends on a plain page; the app follows the outcome on `work.events`.
