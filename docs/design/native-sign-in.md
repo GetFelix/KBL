@@ -1,0 +1,144 @@
+# Sign-in and saves from the desktop and phone apps
+
+Status: proposed. Nothing on this page is built; it is the tracker change the Dioxus app
+([dioxus-port.md](dioxus-port.md)) needs before its desktop and phone builds can sign on and save. The web build at
+`/app/` needs none of it, because it runs on the dashboard's origin and uses the cookie flows as they are.
+
+Today the desktop and phone apps sign in with a pasted person token and keep it in memory, and Save is off in an
+app window with the reason on the button. Two things in the tracker stop more:
+
+- **Sign-on ends in a cookie.** The callback of `/v1/auth/login/{provider}` sets `kbl_refresh` (HttpOnly,
+  SameSite=Strict, Path=/v1/auth) and sends the browser to a return path, which `safe_return` keeps to a path on the
+  dashboard's origin ([sign-in.md](sign-in.md#flow)). An app's HTTP client is not that browser, so the cookie never
+  reaches it.
+- **A save is bound to the browser that asked.** `POST .../docs/save` sets a binding cookie on the caller and answers
+  GitHub's authorize URL; GitHub's callback must arrive with that cookie
+  ([spec-editor.md](spec-editor.md#saving-as-a-pull-request)). An app that asks and then opens the system browser
+  sends GitHub's callback from a browser without the cookie, and the tracker refuses it.
+
+## Decisions
+
+- **The system browser, never a webview in the app.** Sign-on and GitHub's authorization open in the browser the
+  person already uses, as RFC 8252 (OAuth 2.0 for native apps) asks, because a webview in the app can read what is
+  typed into it, and the person's IdP and GitHub sessions are in their own browser.
+- **The app gets a one-time code, not tokens, in the redirect.** The tracker answers the app's redirect with a code
+  that lives 60 seconds and works once, and the app trades it for tokens over a direct call with a PKCE verifier only
+  it holds. A redirect can be seen by other apps on the device (a custom scheme can be claimed twice); a code without
+  the verifier is worth nothing.
+- **Redirects the tracker allows.** On a desktop, `http://127.0.0.1:<port>/kbl/callback` with any port, where the app
+  listens for one request, because RFC 8252 section 7.3 makes loopback the reliable choice and a fixed port could be
+  taken. On a phone, `kbl://signed-in`, and later an https link the app claims, which only that app can receive. Any
+  other redirect is refused before the IdP is asked.
+- **The refresh token goes in the body, and the app keeps it in the system's keychain.** Keychain on macOS and iOS,
+  Credential Manager on Windows, Secret Service on Linux, Keystore on Android. The app's access and gateway tokens stay
+  in memory, as on the web. Rotation, the 5 second grace for a retry, reuse ending the session, the 12 hour absolute
+  life and the caps on sessions are the cookie's rules unchanged ([sign-in.md](sign-in.md#tokens)).
+- **The app's routes take no cookie.** They read the token from the body, so a page in a browser cannot make them act
+  for anyone, and they need no `x-kbl-auth` header. The cookie routes stay as they are.
+- **A save from the app starts in the browser.** The app asks for the save and gets a one-time start link instead of
+  GitHub's URL. Opening it in the system browser sets the binding cookie there and goes on to GitHub, so GitHub's
+  callback comes back to the browser that holds the cookie, as it does now.
+- **The app learns how the save ended from the log.** It already follows `work.events`, and `doc_saved` or
+  `doc_save_failed` carry the request number the app was given, so the browser's last page only has to say the save
+  is done and the person can go back to KBL. A `kbl://saved` redirect is a convenience on phones, never the channel.
+- **The GitHub account must be the person's.** With a start link, the cookie no longer proves that the browser at
+  GitHub is the person's own. For a save started from the app, the callback reads the GitHub user and refuses the save
+  (`doc_save_failed`, `no_access`) unless its primary verified email maps to the person who asked, by the same rule
+  the GitHub sign-in provider uses. A leaked start link then cannot get someone else's GitHub account to commit the
+  person's text.
+
+## Sign-on
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant A as App (desktop or phone)
+  participant B as System browser
+  participant T as Tracker /v1/auth
+  participant I as IdP
+  A->>A: draw verifier V, challenge S256(V), app state s
+  A->>B: open /v1/auth/login/{provider}?app=<redirect>&challenge=<c>&state=<s>
+  B->>T: GET /v1/auth/login/{provider}?app=...
+  Note over T: redirect allowed? seal redirect, challenge and s into kbl_login with the usual state, nonce, PKCE
+  T-->>B: 302 to the IdP, Set-Cookie kbl_login
+  B->>I: sign in
+  I-->>B: 302 /v1/auth/callback/{provider}
+  B->>T: callback (kbl_login)
+  Note over T: the usual checks; the session is created with no refresh cookie
+  T-->>B: 302 <redirect>?code=<one-time>&state=<s>
+  B->>A: the redirect reaches the app (loopback listener or kbl://)
+  A->>T: POST /v1/auth/app/token {code, verifier}
+  Note over T: code unused, under 60 s, and S256(verifier) is the sealed challenge
+  T-->>A: access_token, id_token, expires_in, person, gateway, refresh_token
+  A->>T: POST /v1/auth/app/refresh {refresh_token} before expiry
+  A->>T: POST /v1/auth/app/logout {refresh_token}
+```
+
+The app checks that `state` is the one it drew before it trades the code. The loopback listener answers one request
+on `127.0.0.1` only, shows a page that says the person can close the tab, and stops.
+
+## Saving
+
+```mermaid
+sequenceDiagram
+  participant A as App
+  participant B as System browser
+  participant T as Tracker
+  participant G as GitHub
+  participant L as work.events
+  A->>T: POST .../docs/save {doc, base, text, mode, app: true}
+  Note over T: the usual checks and limits; text kept in memory (10 min); no binding cookie yet
+  T-->>A: request number and start link /v1/docs/save/start?ticket=<one-time>
+  A->>B: open the start link
+  B->>T: GET /v1/docs/save/start?ticket
+  Note over T: ticket unused and under 2 min: set the binding cookie, mark the save as from the app
+  T-->>B: 302 to GitHub's authorize URL
+  B->>G: authorize
+  G-->>B: 302 /v1/docs/save/callback
+  B->>T: callback (binding cookie)
+  T->>G: trade the code; GET /user and its emails
+  Note over T: the GitHub user's verified email must map to the person who asked
+  T->>L: doc_save_requested, then doc_saved or doc_save_failed
+  T-->>B: a page that says the save is done (or kbl://saved on a phone)
+  L-->>A: the app sees doc_saved or doc_save_failed for its request
+```
+
+## What changes in the tracker
+
+| Route | Change |
+|---|---|
+| `GET /v1/auth/login/{provider}` | Takes `app`, `challenge` and `state` together or not at all. `app` must be an allowed redirect and `challenge` 43 base64url characters; they are sealed into `kbl_login` like the return path, so starting a login still keeps no state |
+| `GET /v1/auth/callback/{provider}` | For an app login, creates the session without a cookie and redirects to the sealed redirect with a one-time code, kept as its hash for 60 seconds, bound to the session and the challenge |
+| `POST /v1/auth/app/token` | New. `{code, verifier}`. Refused unless the code is unused, unexpired and its challenge matches. Answers the refresh answer's fields plus `refresh_token` |
+| `POST /v1/auth/app/refresh`, `POST /v1/auth/app/logout` | New. The cookie routes' behaviour with the token in the body |
+| `POST /v1/work/features/docs/save` | Takes `app: true`, answers a start link instead of GitHub's URL, and sets no cookie |
+| `GET /v1/docs/save/start` | New. Takes a ticket once within 2 minutes, sets the binding cookie and redirects to GitHub |
+| `GET /v1/docs/save/callback` | For a save from the app, checks the GitHub user's verified email against the person, and ends on a page rather than a dashboard path |
+
+The sign-in file gains no setting: the allowed redirects are fixed by the tracker, not configured, so a deployment
+cannot widen them by mistake.
+
+## Threats
+
+| Threat | What stops it |
+|---|---|
+| Another app on the device receives the redirect | The code needs the verifier, which never leaves the app; the code works once, for 60 seconds |
+| A page makes a browser start an app login aimed at an attacker's listener | The redirect must be `127.0.0.1` on the same device or `kbl://`; nothing goes to another host |
+| A page signs the person's app in as the attacker (login fixation) | The app refuses a redirect whose `state` it did not draw; the login cookie is still bound to the browser that started |
+| A stolen refresh token | The keychain holds it, out of other apps' reach; rotation ends the session on reuse; logout and removal from the token file end it as on the web |
+| A leaked save start link | It works once, for 2 minutes, and the save is refused unless the GitHub account that authorizes belongs to the person who asked |
+| A tracker restart mid-flow | As today: sessions and saves in memory are lost, the code or ticket stops working and the person starts again |
+
+## In the app
+
+- Sign in on desktop and phone opens the system browser with the flow above and stores the refresh token in the
+  keychain, so a restart does not ask again. Sign out calls the logout route and deletes it.
+- Save in an app window opens the start link and shows the request as waiting until the log answers.
+- New crates: one for the keychain and one to open the system browser. Both wait for review with this page.
+
+## Open questions
+
+- Phones: a claimed https link needs a domain the deployment serves `apple-app-site-association` and `assetlinks.json`
+  from. `kbl://` works without one; is it enough to start with?
+- Does the GitHub App used for saves have the Email addresses permission in every deployment? Without it the callback
+  cannot check the account, and an app save would have to be refused.

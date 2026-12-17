@@ -83,8 +83,9 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
   is the whole form when the tracker has no sign-on. The page keeps the person token in this tab only, as the
   TypeScript page does.
 - **Sign-in on the desktop and phones** is a pasted person token, sent only to the tracker that `tracker=` in the
-  link names. A native app cannot hold the tracker's sign-on cookie, so sign-on there waits for the packaging
-  part. The app keeps the token in memory, so it asks again after a restart.
+  link names. A native app cannot hold the tracker's sign-on cookie, so sign-on there waits for the tracker
+  change proposed in [native-sign-in.md](native-sign-in.md). The app keeps the token in memory, so it asks
+  again after a restart.
 - **The account chip** sits with the connection chips at the top of each view: Signed in as, with Sign out, or
   Sign in where a tracker can be reached. Signed in as someone outside the link's team, the app says so rather
   than showing another team's work.
@@ -382,7 +383,8 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
   flow preview reads the text with the page's own fold, so each bound step shows its items at their recorded
   status as the text changes, and lists the diagram, the binding problems and the source. Decision: saving is
   off in an app window, with the reason on the button, because the save goes to GitHub and comes back to the web
-  page, which an app window cannot follow yet; it comes with the `kbl://` return in part 12. Decision: drafts
+  page, which an app window cannot follow yet; it comes with the tracker change in
+  [native-sign-in.md](native-sign-in.md). Decision: drafts
   use the TypeScript page's storage key (origin, feature, person, artifact, base commit), so a draft started in
   one opens in the other, and a draft under an older base is offered with a compare link but never restored on
   its own. Decision: the draft is kept on every change and the editor has no leave guard, because leaving loses
