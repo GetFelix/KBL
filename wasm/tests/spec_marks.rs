@@ -170,6 +170,6 @@ fn the_feature_page_carries_the_markers_of_the_spec_file_as_ingest_read_them() {
     assert_eq!(parse(f.state_json())["rejections"], json!([]));
     assert_eq!(
         parse(f.feature_json("f1"))["spec_read"],
-        json!({"commit": "c".repeat(40), "covers": [1, 2], "proofs": [], "unproven": [], "gated": false})
+        json!({"commit": "c".repeat(40), "covers": [1, 2], "proofs": [], "unproven": [], "unshaped": [], "gated": false})
     );
 }

@@ -1247,6 +1247,9 @@ pub enum Reject {
     /// A spec commit whose markers name a holdout scenario the feature does
     /// not have. Format 43.
     UnknownProof,
+    /// A spec commit that asks for the EARS shapes with a requirement in none
+    /// of them. Format 52.
+    Unshaped,
     /// Lane rules the fold cannot read: a rule with no path and no label, a
     /// glob that names no path, or a default with no rules.
     BadLane,

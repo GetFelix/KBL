@@ -167,13 +167,19 @@
   "if bytes.len() > MAX_INDEX_BYTES {",
   "if commit.is_some_and(|c| c != wire.commit) {"
  ],
+ "core/src/doc_read.rs#DocSummary::fit_to": [
+  "if format < crate::work::FORMAT_V52 {",
+  "self.unshaped.clear();",
+  "p.kind = ProofKind::Check;"
+ ],
  "core/src/doc_read.rs#DocSummary::fits": [
   "DocKind::Flow => !ops && !model && !text,"
  ],
  "core/src/doc_read.rs#DocSummary::within_caps": [
   "&& self.nodes.len() <= MAX_FLOW_NODES",
   "&& self.nodes.iter().all(FlowNode::plain)",
-  "&& self.proofs.len() <= MAX_PROOFS"
+  "&& self.proofs.len() <= MAX_PROOFS",
+  "&& self.unshaped.len() <= MAX_SECTIONS + 1"
  ],
  "core/src/flow.rs#Reader::label": [
   "self.flag(Feature::Html, line);"
@@ -652,6 +658,7 @@
  "core/src/work_fold/feature.rs#State::publish_ready": [
   ".find(|r| r.commit == commit && r.gated)",
   "return Err(Reject::Unproven);",
+  "return Err(Reject::Unshaped);",
   "return Err(Reject::UnknownProof);"
  ],
  "core/src/work_fold/feature.rs#State::published_split": [
@@ -1868,7 +1875,7 @@
   "if let WorkRecord::Shipped { item, .. } = &record {",
   "let ours = core.recall.ingest_edges.contains(&edge);",
   "TextRead::Text(old) if old == text => {",
-  "if core.state.format() < kbl_core::work::FORMAT_V43"
+  "s.fit_to(core.state.format());"
  ],
  "tracker/src/tracker/ingest.rs#ingest_roots": [
   ".filter(|(source, _, _)| only.is_none_or(|o| o == *source))"

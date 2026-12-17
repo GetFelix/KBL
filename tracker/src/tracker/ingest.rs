@@ -431,15 +431,14 @@ impl<B: Broker> Tracker<B> {
                     *p = u32::try_from(f.proposals.len() + 1).unwrap_or(u32::MAX);
                 }
             }
-            // A doc read's proofs and unproven sections are format 43. On an older
-            // log the read goes in without them, so it lands at the log's format.
-            if core.state.format() < kbl_core::work::FORMAT_V43
-                && let WorkRecord::DocRead {
-                    summary: Some(s), ..
-                } = &mut record
+            // A doc read's proofs and unproven sections are format 43, its
+            // unshaped sections and property proofs 52. On an older log the read
+            // goes in without them, so it lands at the log's format.
+            if let WorkRecord::DocRead {
+                summary: Some(s), ..
+            } = &mut record
             {
-                s.proofs.clear();
-                s.unproven.clear();
+                s.fit_to(core.state.format());
             }
             if !Self::code_index_source_ok(&core.state, &record, source) {
                 return Err(refused("wrong_source"));

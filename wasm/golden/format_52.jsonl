@@ -1,0 +1,12 @@
+{"v":51,"at_ms":1000,"by":"ana","actor":"person","kind":"format_raised","to":51}
+{"v":30,"at_ms":1010,"by":"ana","actor":"person","kind":"feature_created","item":"f1","title":"Claim records","owner":"ana","source":"github","repo":"GetFelix/felix","items":60,"max_depth":4}
+{"v":30,"at_ms":1020,"by":"ana","actor":"person","kind":"spec_linked","item":"f1","repo":"GetFelix/felix","path":"docs/claims.md"}
+{"v":31,"at_ms":1030,"by":"ana","actor":"person","kind":"doc_linked","item":"f1","a":1,"doc_kind":"spec","repo":"GetFelix/felix","path":"docs/claims.md","title":"Claim records spec"}
+{"v":52,"at_ms":1040,"by":"tracker","actor":"tracker","kind":"doc_read","item":"f1","a":1,"commit":"1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d","digest":"b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI","bytes":10,"summary":{"sections":["claims"],"proofs":[{"section":"claims","kind":"check","name":"claims-check"}],"unshaped":["claims"]}}
+{"v":51,"at_ms":1050,"by":"tracker","actor":"tracker","kind":"doc_read","item":"f1","a":1,"commit":"1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d","digest":"b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI","bytes":10,"summary":{"sections":["claims"],"proofs":[{"section":"claims","kind":"check","name":"claims-check"}]}}
+{"v":30,"at_ms":1060,"by":"ana","actor":"person","kind":"spec_published","item":"f1","commit":"1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d"}
+{"v":52,"at_ms":1070,"by":"ana","actor":"person","kind":"format_raised","to":52}
+{"v":52,"at_ms":1080,"by":"tracker","actor":"tracker","kind":"doc_read","item":"f1","a":1,"commit":"2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e","digest":"b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI","bytes":10,"summary":{"sections":["claims"],"proofs":[{"section":"claims","kind":"property","name":"claims_are_unique"}],"unshaped":["claims"]}}
+{"v":30,"at_ms":1090,"by":"ana","actor":"person","kind":"spec_published","item":"f1","commit":"2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e"}
+{"v":52,"at_ms":1100,"by":"tracker","actor":"tracker","kind":"doc_read","item":"f1","a":1,"commit":"3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f","digest":"b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI","bytes":10,"summary":{"sections":["claims"],"proofs":[{"section":"claims","kind":"property","name":"claims_are_unique"}]}}
+{"v":30,"at_ms":1110,"by":"ana","actor":"person","kind":"spec_published","item":"f1","commit":"3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f"}

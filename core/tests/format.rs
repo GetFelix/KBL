@@ -3028,3 +3028,41 @@ fn the_fifty_first_format_tries_a_root_by_contenders_and_goes_on_from_the_pick()
     assert_eq!((&sel.winner, sel.branch.as_str()), (tried[1], "try-2"));
     assert_eq!(s.items[&r1].pr.as_deref(), Some("GetFelix/felix#9"));
 }
+
+/// The fifty-second format reads the requirement shape. A read that lists
+/// unshaped sections is refused before the raise, and a spec publishes as
+/// before. After it a read may list the sections of a doc that asks for the
+/// EARS shapes whose requirements are in none, and name a property-based test
+/// as a proof; a commit with an unshaped section does not publish. Its folded
+/// state is pinned in `wasm/golden/format_52.state.json`.
+const FORMAT_52_LOG: &str = include_str!("work_format_52.jsonl");
+
+#[test]
+fn the_fifty_second_format_gates_publish_on_the_requirement_shape() {
+    use kbl_core::doc_read::ProofKind;
+    use kbl_core::names::ItemId;
+    assert_eq!(kbl_core::work::FORMAT_V52, 52);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V52) };
+    let log = entries(FORMAT_52_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    assert_eq!(
+        s.rejections
+            .iter()
+            .map(|r| (r.offset, r.why))
+            .collect::<Vec<_>>(),
+        [(4, Reject::Format), (9, Reject::Unshaped)]
+    );
+    let f1 = ItemId::new("f1").unwrap();
+    let published: Vec<_> = s.features[&f1]
+        .published
+        .iter()
+        .map(|c| &c.commit[..4])
+        .collect();
+    assert_eq!(published, ["1a2b", "3c4d"]);
+    let read = s.features[&f1].docs.docs[&1].read.clone().unwrap();
+    assert_eq!(read.summary.proofs[0].kind, ProofKind::Property);
+    assert!(read.summary.unshaped.is_empty());
+}

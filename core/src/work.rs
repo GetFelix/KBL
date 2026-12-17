@@ -516,8 +516,14 @@ pub const FORMAT_V50: u32 = 50;
 /// the root goes on from (docs/work-tracker.md#best-of-n).
 pub const FORMAT_V51: u32 = 51;
 
+/// The format of the requirement shape: a spec read may list the sections
+/// whose requirements are in no EARS shape, for a doc that asks for them, and
+/// name a property-based test as a proof; a spec with an unshaped section
+/// publishes no more (docs/design/spec-editor.md#requirement-shape).
+pub const FORMAT_V52: u32 = 52;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V51;
+pub const FORMAT: u32 = FORMAT_V52;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -3240,6 +3246,15 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::DocRead {
+                summary: Some(s), ..
+            } if !s.unshaped.is_empty()
+                || s.proofs
+                    .iter()
+                    .any(|p| p.kind == crate::doc_read::ProofKind::Property) =>
+            {
+                FORMAT_V52
+            }
             WorkRecord::ContendersSet { .. } | WorkRecord::Selected { .. } => FORMAT_V51,
             WorkRecord::PrStatus { status, .. } if status.merged_as.is_some() => FORMAT_V50,
             WorkRecord::Imported { outside: true, .. } => FORMAT_V49,
