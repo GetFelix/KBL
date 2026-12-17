@@ -158,6 +158,14 @@ pub fn on_key(mut store: Store, e: KeyboardEvent) {
     run(store, id);
 }
 
+/// Whether a doc editor is on the page: an artifact opened on the Artifacts tab, or the spec on
+/// the Spec tab.
+fn editor_open(store: Store) -> bool {
+    store.editing.peek().is_some()
+        || (on_feature_page(store)
+            && store.graph.peek().tab == crate::logic::feature_graph::FeatureTab::Spec)
+}
+
 /// Carries out a command, from a key or the palette.
 pub fn run(mut store: Store, id: &str) {
     let view = *store.view.peek();
@@ -167,7 +175,7 @@ pub fn run(mut store: Store, id: &str) {
         if let Some(c) = EDITOR
             .iter()
             .find(|c| **c == id)
-            .filter(|_| store.editing.peek().is_some())
+            .filter(|_| editor_open(store))
         {
             store.editor_command.set(Some(c));
         }
@@ -222,7 +230,7 @@ pub fn run(mut store: Store, id: &str) {
             );
         }
         // The editor says why the section is not there.
-        "flowcharts" if on_feature_page(store) && store.editing.peek().is_some() => {
+        "flowcharts" if on_feature_page(store) && editor_open(store) => {
             store.editor_command.set(Some("flowcharts"));
         }
         "linkProposals" | "flowcharts" if on_feature_page(store) => {
@@ -460,7 +468,7 @@ fn entries(store: Store) -> Vec<Entry> {
         .iter()
         .filter(|c| c.id != "palette" && HANDLED.contains(&c.id))
         .filter(|c| !FEATURE_PAGE.contains(&c.id) || on_feature_page(store))
-        .filter(|c| !EDITOR.contains(&c.id) || store.editing.peek().is_some())
+        .filter(|c| !EDITOR.contains(&c.id) || editor_open(store))
         .map(|c| Entry {
             key: format!("cmd:{}", c.id),
             label: c.label.to_string(),

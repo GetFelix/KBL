@@ -199,6 +199,8 @@ pub struct FeatureGraph {
 pub enum FeatureTab {
     #[default]
     Overview,
+    /// The spec file open in the editor, with its outline and decisions beside it.
+    Spec,
     Graph,
     Artifacts,
 }
@@ -736,6 +738,7 @@ pub fn decode_graph(search: &str) -> GraphView {
         tab: match get("tab") {
             Some("graph") => FeatureTab::Graph,
             Some("artifacts") => FeatureTab::Artifacts,
+            Some("spec") => FeatureTab::Spec,
             _ => FeatureTab::Overview,
         },
         mode: if get("gview") == Some("list") {
@@ -757,14 +760,15 @@ pub fn without_graph(search: &str) -> String {
     write_query(&q)
 }
 
-/// Writes the graph tab into `search`, keeping every other parameter. Only the open graph or
-/// artifacts tab of a feature names itself.
+/// Writes the graph tab into `search`, keeping every other parameter. Only the open spec, graph
+/// or artifacts tab of a feature names itself.
 pub fn encode_graph(search: &str, v: &GraphView, feature: Option<&str>) -> String {
     let mut q = parse_query(&without_graph(search));
     let mut set = |k: &str, val: &str| q.push((k.into(), val.into()));
     if feature.is_some() {
         match v.tab {
             FeatureTab::Artifacts => set("tab", "artifacts"),
+            FeatureTab::Spec => set("tab", "spec"),
             FeatureTab::Graph => {
                 set("tab", "graph");
                 if v.mode == GraphMode::List {
@@ -1335,6 +1339,15 @@ mod tests {
             encode_graph("feature=f1", &GraphView::default(), Some("f1")),
             "feature=f1"
         );
+        let spec = GraphView {
+            tab: FeatureTab::Spec,
+            ..GraphView::default()
+        };
+        assert_eq!(
+            encode_graph("feature=f1", &spec, Some("f1")),
+            "feature=f1&tab=spec"
+        );
+        assert_eq!(decode_graph("?feature=f1&tab=spec"), spec);
     }
 
     #[test]

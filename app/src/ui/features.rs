@@ -262,6 +262,7 @@ fn FeatureView(id: String) -> Element {
     let tab = store.graph.read().tab;
     let graph_tab = tab == crate::logic::feature_graph::FeatureTab::Graph;
     let docs_tab = tab == crate::logic::feature_graph::FeatureTab::Artifacts;
+    let spec_tab = tab == crate::logic::feature_graph::FeatureTab::Spec;
     rsx! {
         Top { title: "Features".to_string(), sub: "One feature: what holds its light, its decisions, proposals and thread.".to_string() }
         div { class: "feature-page",
@@ -322,6 +323,8 @@ fn FeatureView(id: String) -> Element {
                 super::feature_graph::GraphTab { id: page.id.clone() }
             } else if docs_tab {
                 super::feature_docs::ArtifactsTab { id: page.id.clone() }
+            } else if spec_tab {
+                super::feature_docs::ArtifactsTab { id: page.id.clone(), spec: true }
             } else {
             div { class: "feature-cols",
                 div { class: "feature-main",
@@ -359,6 +362,7 @@ fn ref_dom(r: &Ref) -> String {
 #[component]
 fn Conditions(page: FeaturePage) -> Element {
     let list = conditions(&page.light);
+    let items = page.items.clone();
     rsx! {
         section { class: "surface", aria_labelledby: "feature-light-title",
             h3 { class: "title", id: "feature-light-title", "Light" }
@@ -376,11 +380,12 @@ fn Conditions(page: FeaturePage) -> Element {
                                         button {
                                             r#type: "button",
                                             class: "ref",
+                                            title: "{r.label()}",
                                             onclick: {
                                                 let dom = ref_dom(r);
                                                 move |_| focus_record(dom.clone())
                                             },
-                                            "{r.label()}"
+                                            "{r.label_in(&items)}"
                                         }
                                     }
                                 }
@@ -734,7 +739,11 @@ fn Proposals(page: FeaturePage, ctx: ControlContext) -> Element {
                     }
                 }
             }
-            ProposeForm { feature: page.id.clone(), control: c.propose }
+            // Folded: most visits read the proposals, and an open form pushed them down.
+            details { class: "propose-fold", id: "propose-fold",
+                summary { class: "btn small", "Propose a decision…" }
+                ProposeForm { feature: page.id.clone(), control: c.propose }
+            }
         }
     }
 }
@@ -788,7 +797,7 @@ fn ProposeForm(feature: String, control: Control) -> Element {
                     submit(feature.clone());
                 }
             },
-            h4 { class: "sub-title", id: "propose-heading", "Propose a decision" }
+            h4 { class: "sub-title sr-only", id: "propose-heading", "Propose a decision" }
             p { class: "note", "A proposal commits nothing. The owner or a decider accepts or rejects it." }
             div { class: "field",
                 label { class: "field-label", r#for: "propose-title", "Title" }
@@ -1021,8 +1030,7 @@ fn Work(page: FeaturePage) -> Element {
                     for i in page.items.iter() {
                         li { key: "{i.id}", class: "feature-item", id: "feature-item-{i.id}", tabindex: "-1",
                             div { class: "feature-item-head",
-                                ItemLink { id: i.id.clone() }
-                                span { dir: "auto", "{plain(&i.title)}" }
+                                ItemLink { id: i.id.clone(), label: (!i.title.trim().is_empty()).then(|| plain(&i.title)) }
                             }
                             span { class: "ruling-meta",
                                 "{i.work.replace('_', \" \")} \u{b7} "
@@ -1098,6 +1106,18 @@ fn Spec(page: FeaturePage, ctx: ControlContext) -> Element {
                         if let Some(url) = link {
                             " "
                             a { href: "{url}", target: "_blank", rel: "noopener", "Open on GitHub" }
+                        }
+                    }
+                    div { class: "btns",
+                        button {
+                            class: "btn small",
+                            r#type: "button",
+                            id: "feature-edit-spec",
+                            onclick: move |_| app::set_graph(store, crate::logic::feature_graph::GraphView {
+                                tab: crate::logic::feature_graph::FeatureTab::Spec,
+                                ..Default::default()
+                            }),
+                            "Edit the spec"
                         }
                     }
                 },

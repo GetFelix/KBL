@@ -279,6 +279,18 @@ editor.
 The header names the commit. A save goes on top of the person's own open pull request when there is one, and
 otherwise on that commit.
 
+**The Spec tab.** The feature page has a Spec tab between Overview and Graph (`?feature=<id>&tab=spec`), and the
+Overview's Spec card has "Edit the spec", which opens it. The tab is the spec file's editor with its margin beside it,
+so a decision and the text it belongs in are on one screen. Other artifacts still open from the Artifacts tab. A spec
+that is not linked as an artifact yet shows why, with the link action, since the editor saves only a linked file.
+
+**The margin follows the caret.** The section the caret is in is marked in the margin and named at its top, and Cover
+writes under it unless the person picks another section; moving the caret to another section drops the pick. In the
+spec file each open proposal also offers **Accept and write it here**: it opens the feature page's own decision panel,
+and once the tracker has committed the decision, its text goes at the end of the proposal's section (or the caret's,
+when the proposal names none in this text) with a blank line around it, and its number goes into that section's
+marker. Each is one edit in the text box's history, so Undo takes it out, and nothing is saved until the person saves.
+
 **Three modes over one buffer.** *Text* is the file. *Form* is a structured editor for `api` and `model` docs (see
 [Structured forms](#structured-forms)). *Preview* is a rendered view and sits beside Text or Form when the screen is
 wide. The text buffer is the single truth. A form change is a text edit applied to the buffer, so one undo history

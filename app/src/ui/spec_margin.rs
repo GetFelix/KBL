@@ -12,6 +12,7 @@ use crate::logic::feature_docs::DocRow;
 use crate::logic::features::{Control, PanelMode, ReasonKind};
 use crate::logic::spec_marks::{
     MarginProposal, MarginRuling, is_spec_file, margin, margin_summary, read_cover, read_outline,
+    section_at, write_in,
 };
 
 use super::feature_dialogs::{self, Said};
@@ -36,8 +37,12 @@ pub(super) fn SpecMargin(
     text: String,
     edit: Control,
     on_go: EventHandler<usize>,
+    /// The caret's line, from 1: the section it is in leads the margin and is where Cover
+    /// writes unless the person picks another.
+    #[props(default = 1)]
+    caret: usize,
 ) -> Element {
-    let store: Store = use_context();
+    let mut store: Store = use_context();
     let Said(mut said) = use_context();
     let page = app::feature_page(store, &feature);
     let ctx = match &page {
@@ -52,13 +57,24 @@ pub(super) fn SpecMargin(
     let spec = is_spec_file(page.as_ref(), &doc.repo, &doc.path);
     let m = margin(&o, page.as_ref(), &ctx, spec);
     let summary = margin_summary(&m);
-    // The section Cover writes under: the person's pick, or the first section.
+    // The section Cover writes under: the person's pick, else the one the caret is in, else
+    // the first. Moving the caret to another section drops the pick.
     let mut target = use_signal(String::new);
+    let here = section_at(&o, caret).cloned();
+    let here_slug = here.as_ref().map(|s| s.slug.clone()).unwrap_or_default();
+    use_effect(use_reactive!(|here_slug| {
+        let _ = &here_slug;
+        if !target.peek().is_empty() {
+            target.set(String::new());
+        }
+    }));
     let slugs: Vec<String> = o.sections.iter().map(|s| s.slug.clone()).collect();
     let picked = {
         let t = target.read();
         if slugs.contains(&t) {
             t.clone()
+        } else if !here_slug.is_empty() {
+            here_slug.clone()
         } else {
             slugs.first().cloned().unwrap_or_default()
         }
@@ -79,19 +95,13 @@ pub(super) fn SpecMargin(
 
     let cover = {
         let (text, sections, cover_ok) = (text.clone(), o.sections.clone(), cover_ok.clone());
+        let slug = picked.clone();
         use_callback(move |n: u32| {
             if !cover_ok.enabled {
                 said.set(cover_ok.reason.clone());
                 return;
             }
-            let slug = {
-                let t = target.peek();
-                if sections.iter().any(|s| s.slug == *t) {
-                    t.clone()
-                } else {
-                    sections.first().map(|s| s.slug.clone()).unwrap_or_default()
-                }
-            };
+            let slug = slug.clone();
             let Some((i, s)) = sections.iter().enumerate().find(|(_, s)| s.slug == slug) else {
                 said.set("Pick a section to cover it in.".into());
                 return;
@@ -112,9 +122,65 @@ pub(super) fn SpecMargin(
         })
     };
 
+    // A decision accepted with "Accept and write it here": its text goes at the end of the
+    // proposal's section, or the caret's, then its number into that section's marker. Each is
+    // one step of the text box's undo history.
+    let written = store.written.read().clone();
+    {
+        let (text, o, feature, here_slug) =
+            (text.clone(), o.clone(), feature.clone(), here_slug.clone());
+        use_effect(use_reactive!(|written| {
+            let Some(w) = written.filter(|w| w.feature == feature) else {
+                return;
+            };
+            store.written.set(None);
+            let slug = w
+                .section
+                .clone()
+                .filter(|s| o.sections.iter().any(|x| x.slug == *s))
+                .unwrap_or_else(|| here_slug.clone());
+            let Some(title) = o
+                .sections
+                .iter()
+                .find(|s| s.slug == slug)
+                .map(|s| s.title.clone())
+            else {
+                said.set(format!(
+                    "D{} is committed. Add a heading to write it under, then cover it here.",
+                    w.ruling
+                ));
+                return;
+            };
+            let Some(body) = write_in(&text, &o, &slug, &w.text) else {
+                return;
+            };
+            // The marker sits above the body, so its offsets are the same before and after.
+            let cover = read_cover(&kbl_wasm::spec_cover(&text, &slug, w.ruling));
+            apply_edit(body.start, body.end, &body.text);
+            match cover {
+                Ok(e) => {
+                    apply_edit(e.start, e.end, &e.text);
+                    said.set(format!(
+                        "D{} is written under {title} and named in its marker. Save to open a pull request; Undo takes it out.",
+                        w.ruling
+                    ));
+                }
+                Err(why) => said.set(format!(
+                    "D{} is written under {title}. Its marker could not be added: {why}",
+                    w.ruling
+                )),
+            }
+        }));
+    }
+
     let page_c = page.clone();
-    let decide = use_callback(move |(p, accept): (u32, bool)| {
+    let feature_c = feature.clone();
+    let write_ok = spec && edit.enabled;
+    let decide = use_callback(move |(p, accept, write): (u32, bool, bool)| {
         let Some(page) = &page_c else { return };
+        if write {
+            store.write_here.set(Some((feature_c.clone(), p)));
+        }
         let d = if accept {
             FeatureDialog::Panel {
                 mode: PanelMode::Accept,
@@ -154,6 +220,9 @@ pub(super) fn SpecMargin(
                     ". It does not show when the file is rendered."
                 }
             }
+            if let Some(h) = &here {
+                p { class: "note margin-caret", "At the caret: " span { dir: "auto", "{h.title}" } }
+            }
             if !has_page {
                 p { class: "note", "The feature page is not read yet, so the margin lists the markers alone." }
             }
@@ -172,7 +241,8 @@ pub(super) fn SpecMargin(
                     for (i, s) in m.sections.iter().cloned().enumerate() {
                         li {
                             key: "{s.section.slug}",
-                            class: "margin-section",
+                            class: if s.section.slug == here_slug { "margin-section margin-here" } else { "margin-section" },
+                            "aria-current": (s.section.slug == here_slug).then_some("location"),
                             "data-level": "{s.section.level}",
                             button {
                                 class: "btn small ghost margin-goto",
@@ -196,7 +266,7 @@ pub(super) fn SpecMargin(
                             if !s.proposals.is_empty() {
                                 ul { class: "plain-list margin-proposals", aria_label: "Proposals at {s.section.title}",
                                     for p in s.proposals.iter().cloned() {
-                                        ProposalLine { key: "{p.p}", p, named: None, decide }
+                                        ProposalLine { key: "{p.p}", p, named: None, decide, write: write_ok }
                                     }
                                 }
                             }
@@ -262,7 +332,7 @@ pub(super) fn SpecMargin(
                     } else {
                         ul { class: "plain-list margin-proposals",
                             for p in m.unplaced.iter().cloned() {
-                                ProposalLine { key: "{p.p}", named: p.section.clone(), p, decide }
+                                ProposalLine { key: "{p.p}", named: p.section.clone(), p, decide, write: write_ok }
                             }
                         }
                     }
@@ -299,7 +369,9 @@ fn RulingLine(r: MarginRuling) -> Element {
 fn ProposalLine(
     p: MarginProposal,
     named: Option<String>,
-    decide: Callback<(u32, bool)>,
+    decide: Callback<(u32, bool, bool)>,
+    /// Whether this is the spec open for editing, so an accepted decision can be written in.
+    write: bool,
 ) -> Element {
     let Said(mut said) = use_context();
     let n = p.p;
@@ -310,6 +382,7 @@ fn ProposalLine(
         format!("margin-accept-why-{n}")
     };
     let (accept, reject) = (p.accept.clone(), p.reject.clone());
+    let accept_w = accept.clone();
     rsx! {
         li { class: "margin-proposal", "data-proposal": "{n}",
             p { strong { "P{n}" } " " span { dir: "auto", "{p.title}" } }
@@ -330,7 +403,7 @@ fn ProposalLine(
                     aria_label: "Accept P{n}",
                     "aria-disabled": (!accept.enabled).then_some("true"),
                     "aria-describedby": (!accept.enabled).then(|| format!("margin-accept-why-{n}")),
-                    onclick: move |_| if accept.enabled { decide.call((n, true)) } else { said.set(accept.reason.clone()) },
+                    onclick: move |_| if accept.enabled { decide.call((n, true, false)) } else { said.set(accept.reason.clone()) },
                     "Accept"
                 }
                 button {
@@ -340,8 +413,20 @@ fn ProposalLine(
                     aria_label: "Reject P{n}",
                     "aria-disabled": (!reject.enabled).then_some("true"),
                     "aria-describedby": (!reject.enabled).then_some(reject_why),
-                    onclick: move |_| if reject.enabled { decide.call((n, false)) } else { said.set(reject.reason.clone()) },
+                    onclick: move |_| if reject.enabled { decide.call((n, false, false)) } else { said.set(reject.reason.clone()) },
                     "Reject"
+                }
+                if write {
+                    button {
+                        class: "btn small",
+                        r#type: "button",
+                        id: "accept-write-{n}",
+                        aria_label: "Accept P{n} and write it here",
+                        "aria-disabled": (!accept_w.enabled).then_some("true"),
+                        "aria-describedby": (!accept_w.enabled).then(|| format!("margin-accept-why-{n}")),
+                        onclick: move |_| if accept_w.enabled { decide.call((n, true, true)) } else { said.set(accept_w.reason.clone()) },
+                        "Accept and write it here"
+                    }
                 }
             }
             if !p.accept.enabled {
