@@ -190,6 +190,11 @@ impl Board {
         crate::logic::feature_graph::parse_graph(&self.folder.feature_graph_json(id))
     }
 
+    /// Every open item on one graph, laid out by the fold.
+    pub fn work_map(&self) -> Option<crate::logic::work_map::WorkMap> {
+        crate::logic::work_map::parse_map(&self.folder.work_map_json())
+    }
+
     /// How many times the fold has laid a graph out, so a test can see a status change lays out
     /// nothing.
     #[cfg(test)]

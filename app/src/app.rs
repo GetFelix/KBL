@@ -178,6 +178,8 @@ pub struct Store {
     /// The feature page's tab, and the graph tab's form, filters and selection, as the address
     /// has them.
     pub graph: Signal<crate::logic::feature_graph::GraphView>,
+    /// The work map's form, filters and selection, as the address has them.
+    pub map: Signal<crate::logic::work_map::MapView>,
 }
 
 /// A feature page's dialog: the commit panel, publishing a spec commit, or a reason for
@@ -447,6 +449,7 @@ impl Store {
             create_right: Signal::new(None),
             feature_said: Signal::new(String::new()),
             graph: Signal::new(crate::logic::feature_graph::decode_graph(&search)),
+            map: Signal::new(crate::logic::work_map::decode_map(&search)),
             activity: Signal::new(Rc::new(Activities::new())),
             fold: Signal::new(None),
             writes: Signal::new(Writes::default()),
@@ -1378,6 +1381,11 @@ pub fn show_spec(mut store: Store, spec: ViewSpec, push: bool) {
         store.feature_dialog.set(FeatureDialog::None);
     }
     let search = encode_spec(&net::current_search(), &spec);
+    // The map's filters belong to the map; it keeps them only while it stays open.
+    let map = crate::logic::work_map::decode_map(&search);
+    if *store.map.peek() != map {
+        store.map.set(map);
+    }
     store.view.set(spec.view);
     store.spec.set(spec);
     settle(store);
@@ -1515,6 +1523,10 @@ pub fn follow_history(mut store: Store) {
             let graph = crate::logic::feature_graph::decode_graph(&search);
             if *store.graph.peek() != graph {
                 store.graph.set(graph);
+            }
+            let map = crate::logic::work_map::decode_map(&search);
+            if *store.map.peek() != map {
+                store.map.set(map);
             }
             let open = decode_item(&search);
             if *store.open.peek() != open {
@@ -2448,6 +2460,27 @@ pub fn set_graph(mut store: Store, v: crate::logic::feature_graph::GraphView) {
     let push = was.tab != v.tab || was.mode != v.mode;
     store.graph.set(v);
     net::set_address(&search, push);
+}
+
+/// Changes the work map's form, filters or selection, and keeps it in the address. A new form
+/// makes a history entry; a filter or a selection does not.
+pub fn set_map(mut store: Store, v: crate::logic::work_map::MapView) {
+    let was = store.map.peek().clone();
+    if was == v {
+        return;
+    }
+    let search = crate::logic::work_map::encode_map(&net::current_search(), &v);
+    let push = was.mode != v.mode;
+    store.map.set(v);
+    net::set_address(&search, push);
+}
+
+/// Every open item on one graph, as the log lays it out now. Reading the snapshot ties the map
+/// to new records; the fold lays it out again only after one.
+pub fn work_map(store: Store) -> Option<crate::logic::work_map::WorkMap> {
+    let _ = store.snap.read();
+    let fold = store.fold.peek().clone()?;
+    fold.borrow().work_map()
 }
 
 /// Feature `id`'s dependency graph as the log lays it out now. Reading the snapshot ties the
