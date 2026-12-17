@@ -156,6 +156,16 @@ pub struct LaneCount {
     pub would_merge: u64,
     /// Open requests in this lane now, whatever the window.
     pub open: u64,
+    /// Of those merged, the ones deployed to at least one environment, the
+    /// ones an environment rolled back, and the ones a later request
+    /// reverted (format 53). The last two over `merged` are the lane's
+    /// rollback and revert rates.
+    #[serde(default)]
+    pub deployed: u64,
+    #[serde(default)]
+    pub rolled_back: u64,
+    #[serde(default)]
+    pub reverted: u64,
 }
 
 /// The shadow record of the lanes over a window: one count per lane.
@@ -358,6 +368,9 @@ impl State {
                 merged: 0,
                 would_merge: 0,
                 open: 0,
+                deployed: 0,
+                rolled_back: 0,
+                reverted: 0,
             })
             .collect();
         // `Lane::ALL` is in the enum's order, so a lane is its own index.
@@ -368,6 +381,9 @@ impl State {
                 let c = &mut lanes[o.lane as usize];
                 c.merged += 1;
                 c.would_merge += u64::from(o.would_merge);
+                c.deployed += u64::from(!it.deploys.is_empty());
+                c.rolled_back += u64::from(it.rollbacks > 0);
+                c.reverted += u64::from(it.reverted.is_some());
             }
             if it.closed.is_none()
                 && let Some(v) = self.lane(&it.id)
