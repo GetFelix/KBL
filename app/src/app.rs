@@ -2483,6 +2483,18 @@ pub async fn feature_send(
     };
     #[cfg(feature = "fixture")]
     if t.is_fixture() {
+        // The built-in log keeps the stored copies of its published commits by hand.
+        if r.path == "/v1/work/features/spec/copy" {
+            const PAGES: &str = include_str!("../fixtures/docs.json");
+            let all: serde_json::Value = serde_json::from_str(PAGES).unwrap_or_default();
+            let (f, c) = (
+                r.body["feature"].as_str().unwrap_or_default(),
+                r.body["commit"].as_str().unwrap_or_default(),
+            );
+            if let Some(text) = all[f]["copies"][c].as_str() {
+                return Ok(serde_json::json!({ "commit": c, "text": text }));
+            }
+        }
         return Err((
             "The built-in log has no tracker, so nothing was sent.".into(),
             serde_json::Value::Null,

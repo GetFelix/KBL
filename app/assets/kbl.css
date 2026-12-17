@@ -1008,3 +1008,51 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .md li > p { margin: 0; }
 .md li + li { margin-top: 2px; }
 .editor-text .hint { margin: 0; white-space: normal; overflow-wrap: anywhere; }
+
+/* 10d: the decisions margin beside a Markdown text, and the compare of two published commits.
+   Replaced decisions are struck through and also say "(replaced)"; diff lines carry + and −
+   and words, never colour alone. */
+.editor-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); align-items: start; }
+.editor-main:has(> .spec-margin) { grid-template-columns: minmax(0, 1fr) minmax(15rem, 22rem); }
+@media (max-width: 900px) { .editor-main:has(> .spec-margin) { grid-template-columns: minmax(0, 1fr); } }
+.editor-pane { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); min-width: 0; }
+.spec-margin { padding: var(--space-2) var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-md); background: var(--inset); max-height: 44rem; overflow: auto; font-size: var(--text-sm); min-width: 0; }
+.spec-margin h4 { margin: 0 0 var(--space-1); font-size: var(--text-sm); text-transform: uppercase; letter-spacing: var(--tracking-label); color: var(--muted); }
+.spec-margin h4:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.spec-margin h5 { margin: var(--space-3) 0 var(--space-1); font-size: var(--text-sm); }
+.spec-margin .note { margin: var(--space-1) 0; overflow-wrap: anywhere; }
+.margin-sections { gap: 0; }
+.margin-section { margin: var(--space-1) 0; padding-top: var(--space-1); border-top: 1px solid var(--line); }
+.margin-section[data-level='3'], .margin-section[data-level='4'], .margin-section[data-level='5'], .margin-section[data-level='6'] { padding-left: var(--space-3); }
+.margin-goto { text-align: left; overflow-wrap: anywhere; height: auto; min-height: var(--control-sm); gap: var(--space-2); flex-wrap: wrap; justify-content: flex-start; }
+.editor-box, .spec-margin, .diff-lines { font-variant-ligatures: none; }
+.margin-rulings, .margin-proposals { margin: var(--space-1) 0 0 var(--space-2); }
+.margin-ruling, .margin-proposal { margin: var(--space-1) 0; overflow-wrap: anywhere; }
+.margin-ruling strong, .margin-proposal strong { font-family: var(--font-mono); color: var(--accent); }
+.margin-ruling[data-current='false'] strong { color: var(--muted); }
+.margin-proposal { padding: var(--space-2); border-left: 2px solid var(--accent-2); background: var(--raised); border-radius: var(--radius-sm); }
+.margin-proposal p { margin: 0 0 var(--space-1); }
+.margin-flag { font-weight: var(--weight-bold); color: var(--warn); }
+.margin-flagged .field { display: flex; flex-direction: column; gap: var(--space-1); margin: var(--space-1) 0; }
+.margin-flagged select, .spec-diff-pick select { min-height: var(--target-min); max-width: 100%; padding: 0 8px; border-radius: var(--radius-md); border: 1px solid var(--line-strong); background: var(--raised); color: var(--text); font: inherit; font-size: var(--text-sm); }
+.spec-diff { margin-top: var(--space-3); padding-top: var(--space-2); border-top: 1px solid var(--line); }
+.spec-diff h4 { margin: 0 0 var(--space-1); font-size: var(--text-sm); }
+.spec-diff-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
+.spec-hunks { gap: var(--space-2); grid-template-columns: minmax(0, 1fr); }
+.spec-hunk { min-width: 0; }
+.spec-diff, .spec-diff-out { min-width: 0; max-width: 100%; }
+.spec-hunk h5 { margin: 0 0 var(--space-1); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.diff-lines { margin: 0; gap: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: auto; max-height: 30rem; font-family: var(--font-mono); font-size: var(--text-xs); background: var(--inset); }
+.diff-line { display: flex; gap: var(--space-2); padding: 0 var(--space-2); white-space: pre; }
+.diff-line code { white-space: pre; font-size: inherit; }
+.diff-num { min-width: 3ch; text-align: right; color: var(--muted); }
+.diff-sign { width: 1ch; font-weight: var(--weight-bold); }
+.diff-line[data-change='added'] { background: var(--accent-soft); }
+.diff-line[data-change='added'] .diff-sign { color: var(--ok); }
+.diff-line[data-change='removed'] { text-decoration: line-through; color: var(--muted); }
+.diff-line[data-change='removed'] .diff-sign { color: var(--danger); }
+@media (forced-colors: active) {
+  .spec-margin, .margin-proposal, .diff-lines { border: 1px solid CanvasText; }
+  .diff-line[data-change='added'] { outline: 1px solid Highlight; }
+}
+.marker-example { white-space: nowrap; font-size: var(--text-xs); }

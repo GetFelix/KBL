@@ -11,9 +11,9 @@ use dioxus::prelude::*;
 use crate::app::{self, Drafts, Store};
 use crate::logic::doc_editor::{
     DraftStore, EDIT_MAX_BYTES, Mode, Problem, authorize_url, base_of, compare_url, decode_file,
-    draft_key, editor_controls, find_problems, has_preview, hold_draft, keep_draft, line_of,
-    load_draft, next_mode, next_problem, offset_of_line, opened_at, other_drafts, problem_count,
-    save_control, save_label, save_refusal, save_request, utf16_at,
+    draft_key, editor_controls, find_problems, has_preview, hold_draft, is_markdown, keep_draft,
+    line_of, load_draft, next_mode, next_problem, offset_of_line, opened_at, other_drafts,
+    problem_count, save_control, save_label, save_refusal, save_request, utf16_at,
 };
 use crate::logic::feature_docs::{DocKind, DocRow, DocsContext, DocsPage, save_state};
 use crate::logic::flow::{
@@ -25,6 +25,7 @@ use crate::net;
 use super::feature_dialogs::{Said, typing};
 use super::feature_flows::StepList;
 use super::markdown_view::Markdown;
+use super::spec_margin::SpecMargin;
 
 /// Whether this build saves: an app window cannot come back from GitHub yet.
 const WEB: bool = cfg!(feature = "web");
@@ -463,6 +464,8 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
             if !file_err.read().is_empty() {
                 p { class: "field-error", role: "alert", "{file_err}" }
             }
+            div { class: "editor-main",
+            div { class: "editor-pane",
             div { class: "editor-text", hidden: mode() != Mode::Text,
                 label { class: "field-label", r#for: "editor-text", "Text of {doc.path}" }
                 textarea {
@@ -489,6 +492,23 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
                         Markdown { text: now.clone() }
                     }
                 }
+            }
+            }
+            if is_markdown(kind) {
+                SpecMargin {
+                    feature: feature.clone(),
+                    doc: doc.clone(),
+                    text: now.clone(),
+                    edit: edit.clone(),
+                    on_go: {
+                        let t = now.clone();
+                        move |line: usize| {
+                            mode.set(Mode::Text);
+                            go_to_line(&t, line);
+                        }
+                    },
+                }
+            }
             }
             Problems { problems, text: now.clone(), mode }
             div { class: "editor-save",

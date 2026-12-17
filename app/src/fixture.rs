@@ -214,6 +214,9 @@ mod tests {
         assert_eq!(graph.nodes.len(), 10);
         assert!(!graph.critical.is_empty());
         assert_eq!(views.light.uncovered, [2]);
+        // Ingest stored a copy of both published commits, so the spec can be compared.
+        assert_eq!(views.published.len(), 2);
+        assert!(views.published.iter().all(|c| c.digest.is_some()));
         // The flow doc binds four steps: two whose files items change, one no item changes and
         // one whose file is not linked.
         let flow = &views.flows[0];
