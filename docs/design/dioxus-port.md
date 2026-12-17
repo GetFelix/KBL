@@ -51,7 +51,7 @@ together.
   KBL's components, built from the tokens and nothing else.
 
 `app/` is its own Cargo workspace: the desktop renderer pulls in WebKitGTK and about 400 crates the rest of KBL
-does not need, so `cargo test` at the root stays as it was. It gets its own CI job in the packaging part.
+does not need, so `cargo test` at the root stays as it was. CI checks it in its own job, `dioxus app` (12a).
 
 ## Design calls
 
@@ -437,6 +437,13 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   when the person may not link and says why beside it, because a missing button gives no reason. Decision:
   a schema that already has fields of its own offers only a type, not a swap to a model, because the core
   refuses to drop the fields and a choice that is always refused is noise.
+- **CI (12a)**: the `dioxus app` job installs WebKitGTK, then runs `cargo fmt --check`, the tests with the
+  desktop renderer, and clippy with warnings as errors for desktop (all targets), mobile, the web build and
+  the web build with fixtures, all with `--locked` against `app/Cargo.lock`. Decision: CI checks with cargo
+  and not with `dx build`, because `dx` fetches its own tools at build time and the four clippy runs already
+  compile every feature the bundles use; the bundles get their own job with the release. Decision: the job
+  runs on every pull request, not only ones that touch `app/`, because `app/` builds `wasm/` and `core/` and a
+  change there can break it.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts
