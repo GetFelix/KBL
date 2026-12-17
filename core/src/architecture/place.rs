@@ -16,7 +16,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use super::{Architecture, Element};
-use crate::callgraph::symbol_label;
 use crate::names::ItemId;
 use crate::overlap::{WHOLE_REPO, files_offset, parse_files};
 use crate::work_fold::{Stage, State};
@@ -109,9 +108,26 @@ pub struct Places {
 /// `State.work_map` and the SCIP descriptor `work_fold/State#work_map().`
 /// all read as `["State", "work_map"]` at their end. A part's `(…)` is
 /// dropped, and so is a part with a space or nothing in it.
+/// A SCIP symbol's descriptors: what follows its scheme, manager, package
+/// and version (`work_fold/State#work_map().` in `rust-analyzer cargo
+/// kbl-core 0.5.0 work_fold/State#work_map().`). A descriptor can hold a
+/// space inside backticks, so the split is on the first four spaces. A plain
+/// name is its own descriptor.
+pub(super) fn descriptors(symbol: &str) -> &str {
+    let s = symbol.trim();
+    if s.starts_with("local ") {
+        return s;
+    }
+    let mut it = s.splitn(5, ' ');
+    match (it.next(), it.next(), it.next(), it.next(), it.next()) {
+        (Some(_), Some(_), Some(_), Some(_), Some(rest)) => rest,
+        _ => s,
+    }
+}
+
 pub(super) fn name_parts(symbol: &str) -> Vec<&str> {
     let mut out = Vec::new();
-    for part in symbol_label(symbol).split(['/', '#', '.', ':', '!']) {
+    for part in descriptors(symbol).split(['/', '#', '.', ':', '!']) {
         let part = part.split('(').next().unwrap_or(part);
         // rust-analyzer names a method `impl#[State]work_map().`, or
         // `impl#[State][Display]fmt().` for a trait's: the type it is on, then
@@ -122,7 +138,9 @@ pub(super) fn name_parts(symbol: &str) -> Vec<&str> {
         if let Some(rest) = part.strip_prefix('[')
             && let Some((owner, after)) = rest.split_once(']')
         {
-            out.push(owner);
+            // `Sync<S, T>` is the type Sync.
+            let owner = owner.trim_matches('`');
+            out.push(owner.split('<').next().unwrap_or(owner));
             out.push(after.rsplit(']').next().unwrap_or(after));
             continue;
         }

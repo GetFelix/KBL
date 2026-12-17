@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
-use kbl_core::architecture::{self, Architecture, Found, Problem};
+use kbl_core::architecture::{self, Architecture, Calls, Found, Problem};
+use kbl_core::callgraph::{self, scip};
 
 #[derive(Subcommand)]
 pub(crate) enum ArchCommand {
@@ -20,6 +21,30 @@ pub(crate) enum ArchCommand {
     Check(RootArgs),
     /// Print the files as one tree in JSON.
     Show(RootArgs),
+    /// Hold the files against the repo's call graph: calls between parts
+    /// with no `uses` for them, `uses` no call backs, and files with code no
+    /// part describes.
+    Calls(CallsArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct CallsArgs {
+    /// The repo's root; `architecture/` is read from under it.
+    #[arg(long, default_value = ".")]
+    root: PathBuf,
+    /// The call-graph file `code-index` writes, as on the `kbl-index` branch.
+    #[arg(long, conflicts_with = "scip", required_unless_present = "scip")]
+    index: Option<PathBuf>,
+    /// A SCIP index of the checkout, such as `index.scip` from
+    /// `rust-analyzer scip .`, read in place of a call-graph file.
+    #[arg(long)]
+    scip: Option<PathBuf>,
+    /// Print the report as JSON.
+    #[arg(long)]
+    json: bool,
+    /// Fail when a call has no link or a file with code has no part.
+    #[arg(long)]
+    strict: bool,
 }
 
 #[derive(Args)]
@@ -59,6 +84,120 @@ pub(crate) fn run(command: ArchCommand) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&arch)?);
             Ok(())
         }
+        ArchCommand::Calls(args) => run_calls(args),
+    }
+}
+
+/// Most lines of each list `arch calls` prints; `--json` has them all.
+const MAX_LINES: usize = 40;
+
+fn run_calls(args: CallsArgs) -> Result<()> {
+    let (arch, problems) = architecture::parse(&read_files(&args.root)?);
+    for p in &problems {
+        eprintln!("{}", line(p));
+    }
+    let graph = match (&args.index, &args.scip) {
+        (Some(path), _) => {
+            let bytes = crate::code::read_bounded(path, callgraph::MAX_INDEX_BYTES)?;
+            callgraph::parse(&bytes, None)
+                .map_err(|c| anyhow::anyhow!("{} is refused: {}", path.display(), c.as_str()))?
+        }
+        (None, Some(path)) => {
+            let bytes = crate::code::read_bounded(path, scip::MAX_SCIP_BYTES)?;
+            let docs = scip::read(&bytes).context("read the SCIP index")?;
+            scip::to_callgraph(&docs, &"0".repeat(40))
+                .context("build the call graph")?
+                .0
+        }
+        (None, None) => bail!("give --index or --scip"),
+    };
+    let report = arch.calls(&graph);
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", calls_text(&report));
+    }
+    if args.strict && !report.agree() {
+        bail!(
+            "{} links and {} files to add to {}/",
+            report.unlinked.len(),
+            report.undescribed.len(),
+            architecture::DIR
+        );
+    }
+    Ok(())
+}
+
+/// The report as a person reads it: what to add first, then what may be
+/// stale.
+pub(crate) fn calls_text(r: &Calls) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let name = |id: &str| {
+        if id.is_empty() {
+            "the system".to_owned()
+        } else {
+            id.to_owned()
+        }
+    };
+    let _ = writeln!(
+        out,
+        "{} calls, {} of them between parts.",
+        r.calls, r.between
+    );
+    if !r.unlinked.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nCalls with no `uses` in {}/ (add one to the caller):",
+            architecture::DIR
+        );
+        for u in r.unlinked.iter().take(MAX_LINES) {
+            let (a, b) = &u.examples[0];
+            let _ = writeln!(
+                out,
+                "  {} -> {}: {} call{}, such as {a} -> {b}",
+                name(&u.from),
+                name(&u.to),
+                u.calls,
+                if u.calls == 1 { "" } else { "s" }
+            );
+        }
+        more(&mut out, r.unlinked.len());
+    }
+    if !r.undescribed.is_empty() {
+        let _ = writeln!(out, "\nFiles with code no part describes:");
+        for d in r.undescribed.iter().take(MAX_LINES) {
+            let held = match &d.held_by {
+                Some(id) => format!("only {} holds it", name(id)),
+                None => "nothing holds it".to_owned(),
+            };
+            let _ = writeln!(out, "  {}: {} symbols; {held}", d.file, d.symbols);
+        }
+        more(&mut out, r.undescribed.len());
+    }
+    if !r.unbacked.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n`uses` no call backs (stale, or a call the index cannot see, such as HTTP):"
+        );
+        for u in r.unbacked.iter().take(MAX_LINES) {
+            let _ = writeln!(out, "  {} -> {}", name(&u.from), name(&u.to));
+        }
+        more(&mut out, r.unbacked.len());
+    }
+    if r.agree() {
+        let _ = writeln!(
+            out,
+            "Every call between parts has a link, and every file with code a part."
+        );
+    }
+    out
+}
+
+fn more(out: &mut String, n: usize) {
+    use std::fmt::Write as _;
+    if n > MAX_LINES {
+        let _ = writeln!(out, "  and {} more; --json lists them all", n - MAX_LINES);
     }
 }
 

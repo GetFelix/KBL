@@ -112,6 +112,11 @@ fn a_symbol_goes_to_the_declared_element_of_its_name() {
         at("rust-analyzer cargo kbl-core 0.5.0 work_fold/impl#[State][Debug]apply().").as_deref(),
         Some("core/work-fold/State/apply")
     );
+    // A generic owner in backticks is read by its name.
+    assert_eq!(
+        at("rust-analyzer cargo kbl-core 0.5.0 work_fold/impl#[`State<B, C>`]apply().").as_deref(),
+        Some("core/work-fold/State/apply")
+    );
     // Two of a name: the owner picks one.
     assert_eq!(
         at("State::apply").as_deref(),
