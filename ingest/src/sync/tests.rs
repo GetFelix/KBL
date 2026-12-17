@@ -9,6 +9,7 @@ use crate::testing::{Fake, Script, cut, fixture, issue, labels, ok, status};
 
 const LIST: &str = "/repos/GetFelix/felix/issues?";
 
+mod architecture;
 mod changes;
 mod code;
 mod commands;
@@ -3682,4 +3683,10 @@ async fn a_log_below_the_forty_ninth_format_imports_the_issue_unmarked_and_unadm
     assert!(root.children.is_empty());
     assert_eq!(s.stage(&root.id), Some(Stage::Triage));
     assert_eq!(rig.tracker.count("imported"), 1);
+}
+
+/// Whether `url` reads a file's contents, not a listing of `architecture/`,
+/// which every poll may make for its repos.
+pub(super) fn reads_file(url: &str) -> bool {
+    url.contains("/contents/") && !url.contains("/contents/architecture")
 }

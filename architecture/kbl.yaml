@@ -1,0 +1,104 @@
+# KBL's architecture, kept with the code. Workers update these files in the
+# same change as the code they describe; `kbl-tool arch check` runs in CI and
+# fails when a path or name here no longer matches the repo.
+# Format: docs/architecture.md.
+format: kbl-architecture/1
+name: KBL
+about: >-
+  Work tracking for teams of people and agents building software together.
+  Every change to the work is a record on a Felix log; each program folds the
+  log the same way.
+elements:
+  - kind: container
+    id: core
+    name: kbl-core
+    path: core/
+    about: >-
+      Record formats, the folds of the work and org logs, and every rule the
+      other crates share. Pure Rust with no I/O, so the same code runs in the
+      services and, through kbl-wasm, in the browser.
+
+  - kind: container
+    id: wasm
+    name: kbl-wasm
+    path: wasm/
+    about: The work fold from kbl-core as WebAssembly, and the views the app reads from it as JSON.
+    uses:
+      - to: core
+        about: Folds records with the core's rules.
+
+  - kind: container
+    id: app
+    name: kbl-app
+    path: app/
+    about: >-
+      The Dioxus app for the web, desktop and phones: the board, items,
+      features and their specs, metrics and the work map.
+    uses:
+      - to: wasm
+        about: Reads the folded state as JSON views.
+      - to: tracker
+        about: Reads the log and writes through the REST API.
+
+  - kind: container
+    id: tracker
+    name: kbl-tracker
+    path: tracker/
+    about: >-
+      The work tracker: the only writer of work.events and the ready streams,
+      the claim path for agents, sign-in, and the REST API.
+    uses:
+      - to: core
+        about: Checks and folds every record it writes.
+      - to: metrics
+      - to: trace
+
+  - kind: container
+    id: ingest
+    name: kbl-ingest
+    path: ingest/
+    about: >-
+      Pulls issues and pull requests from GitHub, GitLab, Jira and Azure
+      DevOps into the tracker and keeps them in step.
+    uses:
+      - to: tracker
+        about: Writes what changed upstream through the tracker's API.
+      - to: core
+      - to: metrics
+      - to: trace
+
+  - kind: container
+    id: mcp
+    name: kbl-mcp
+    path: mcp/
+    about: The MCP server that gives one agent its tools for claiming, doing and handing back work.
+    uses:
+      - to: tracker
+        about: Claims, extends and finishes work.
+      - to: core
+      - to: metrics
+      - to: trace
+
+  - kind: container
+    id: tool
+    name: kbl-tool
+    path: tool/
+    about: >-
+      The operator's command line: sets up orgs, teams and runs on Felix,
+      backs up logs, and turns indexes and these architecture files into
+      what KBL reads.
+    uses:
+      - to: core
+      - to: wasm
+
+  - kind: container
+    id: metrics
+    name: kbl-metrics
+    path: metrics/
+    about: Prometheus exposition shared by the services; one recorder, one /metrics listener.
+
+  - kind: container
+    id: trace
+    name: kbl-trace
+    path: trace/
+    about: OpenTelemetry traces shared by the services, off unless configured.

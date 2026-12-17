@@ -19,7 +19,7 @@ use kbl_core::work::{
 };
 
 use crate::source::{
-    ChangedPaths, Changes, Closed, Comment, Cursor, Decided, Failure, Fetched, FileRead,
+    ChangedPaths, Changes, Closed, Comment, Cursor, Decided, DirEntry, Failure, Fetched, FileRead,
     HeadLabels, Issue, IssueRef, Links, MainRun, Marked, PullRequest, Release, Releases, Source,
     SourceError, Thread, WriteBack,
 };
@@ -1153,6 +1153,64 @@ impl<T: Transport> Source for Github<T> {
         })
     }
 
+    async fn list_dir(
+        &self,
+        repo: &str,
+        path: &str,
+        commit: &str,
+    ) -> Result<Option<Vec<DirEntry>>, SourceError> {
+        let plain = |p: &str| {
+            !p.is_empty()
+                && p != "."
+                && p != ".."
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        };
+        let in_repo = repo
+            .split_once('/')
+            .is_some_and(|(o, n)| plain(o) && plain(n));
+        let segments: Vec<&str> = path.split('/').collect();
+        let sha =
+            |c: &str| c.len() == 40 && c.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if !(in_repo && segments.iter().all(|s| plain(s)) && sha(commit)) {
+            return Ok(None);
+        }
+        let encoded: Vec<String> = segments.iter().map(|s| percent_encode(s)).collect();
+        let res = self
+            .call(Req::get(format!(
+                "{}/repos/{repo}/contents/{}?ref={commit}",
+                self.api,
+                encoded.join("/")
+            )))
+            .await?;
+        // A file answers with an object, a directory with a list.
+        let Some(listed) = res.body.as_array().filter(|_| res.status == 200) else {
+            return Ok(None);
+        };
+        // GitHub lists at most 1000 entries of a directory.
+        Ok(Some(
+            listed
+                .iter()
+                .take(MAX_DIR_ENTRIES)
+                .filter_map(|e| {
+                    let name = e["name"].as_str().filter(|n| plain(n))?;
+                    let dir = match e["type"].as_str()? {
+                        "file" => false,
+                        "dir" => true,
+                        // A symlink or a submodule names something outside.
+                        _ => return None,
+                    };
+                    let id = e["sha"].as_str().filter(|s| sha(s))?;
+                    Some(DirEntry {
+                        name: name.to_owned(),
+                        dir,
+                        id: id.to_owned(),
+                    })
+                })
+                .collect(),
+        ))
+    }
+
     async fn default_head(&self, repo: &str) -> Result<Option<String>, SourceError> {
         let res = self
             .call(Req::get(format!("{}/repos/{repo}", self.api)))
@@ -1860,6 +1918,9 @@ impl<T: Transport> Github<T> {
         })
     }
 }
+
+/// The most entries of one directory [`Github::list_dir`] takes.
+const MAX_DIR_ENTRIES: usize = 1000;
 
 /// `s` with everything but letters, digits and `-._~` as `%XX`.
 fn percent_encode(s: &str) -> String {

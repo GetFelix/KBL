@@ -33,6 +33,7 @@ use crate::source::{
 use crate::state::{Awaiting, Rerun, State, Tracked};
 use crate::tracker_api::{Appended, Flake, Prerequisite, Root, Tracker};
 
+mod architecture;
 mod features;
 
 /// Longest comment or body kept in a record, in bytes. Longer text is cut
@@ -90,6 +91,12 @@ pub(crate) struct Ingest<S, T> {
     /// The call graph this run read last, by digest, for the analyses that
     /// follow its read. One graph at a time: a file can be 16 MiB.
     code_graph: Mutex<Option<(String, std::sync::Arc<kbl_core::callgraph::CallGraph>)>>,
+    /// Per repo, the head whose architecture files this run last read and
+    /// what the listing held (none: no `architecture/`), so files that did
+    /// not change are not read or sent again. Only a cache.
+    arch_read: Mutex<HashMap<String, (String, Option<u64>)>>,
+    /// The repo whose architecture is looked at next, round the list.
+    arch_next: AtomicUsize,
 }
 
 /// What one poll knows about the tracker's side, kept current as it writes.
@@ -139,6 +146,8 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             reads: Mutex::default(),
             code_tried: Mutex::default(),
             code_graph: Mutex::default(),
+            arch_read: Mutex::default(),
+            arch_next: AtomicUsize::new(0),
         }
     }
 

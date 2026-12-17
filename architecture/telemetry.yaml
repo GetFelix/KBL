@@ -1,0 +1,13 @@
+format: kbl-architecture/1
+in: metrics
+elements:
+  - kind: component
+    id: process
+    name: Process metrics
+    path: metrics/src/process.rs
+    about: Start time, uptime, build info, and memory, CPU and open files on Linux.
+  - kind: component
+    id: serve
+    name: Metrics listener
+    path: metrics/src/serve.rs
+    about: The /metrics listener, on its own port apart from any API.

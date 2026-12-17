@@ -1,0 +1,262 @@
+use super::*;
+
+const FIXTURE: &str = include_str!("../../../fixtures/architecture.json");
+
+fn kbl_tree() -> String {
+    let all: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+    parse_tree(&all["GetFelix/KBL"]).tree.unwrap()
+}
+
+#[test]
+fn the_address_keeps_the_maps_place_and_other_views_drop_it() {
+    let v = ArchView {
+        repo: Some("GetFelix/KBL".into()),
+        at: Some("core/work-fold".into()),
+        part: Some("core/work-fold/State".into()),
+        mode: MapMode::List,
+        item: Some("42".into()),
+    };
+    let search = encode_arch("view=arch&q=x", &v);
+    assert_eq!(decode_arch(&search), v);
+    assert!(search.contains("q=x"));
+    // Only the architecture view reads them.
+    assert_eq!(
+        decode_arch(&search.replace("view=arch", "view=map")),
+        ArchView::default()
+    );
+    assert_eq!(without_arch(&search), "view=arch&q=x");
+    // The top of the default repo is the bare view.
+    assert_eq!(encode_arch("view=arch", &ArchView::default()), "view=arch");
+}
+
+#[test]
+fn the_top_of_kbls_own_files_is_its_containers_with_the_app_left_of_the_core() {
+    let top = level_of(&kbl_tree(), None).unwrap();
+    assert_eq!(top.at.name, "KBL");
+    assert!(top.trail.is_empty());
+    assert!(top.parts.iter().all(|p| p.side == Side::In));
+    let d = layout(&top);
+    let x = |id: &str| d.boxes.iter().find(|(p, _)| p.id == id).unwrap().1.x;
+    assert!(x("app") < x("tracker") && x("tracker") < x("core"));
+    // Every box sits inside the frame, and every link is drawn.
+    for (_, r) in &d.boxes {
+        assert!(r.x >= d.frame.x && r.x + r.w <= d.frame.x + d.frame.w);
+        assert!(r.y >= d.frame.y && r.y + r.h <= d.frame.y + d.frame.h);
+    }
+    assert_eq!(d.links.len(), top.links.len());
+    assert!(d.width >= d.frame.x + d.frame.w && d.height >= d.frame.y + d.frame.h);
+    assert!(
+        summary(&top).starts_with("KBL holds 9 containers"),
+        "{}",
+        summary(&top)
+    );
+}
+
+#[test]
+fn a_component_shows_what_uses_it_on_the_left_and_what_it_uses_on_the_right() {
+    let lvl = level_of(&kbl_tree(), Some("core/work-fold")).unwrap();
+    assert_eq!(
+        lvl.trail
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["KBL", "kbl-core"]
+    );
+    let d = layout(&lvl);
+    let at = |side: Side| {
+        d.boxes
+            .iter()
+            .filter(|(p, _)| p.side == side)
+            .map(|(_, r)| r.x)
+            .collect::<Vec<_>>()
+    };
+    let (users, used) = (at(Side::Users), at(Side::Used));
+    assert!(!used.is_empty(), "work-fold uses core/graph");
+    assert!(users.iter().all(|x| *x + W <= d.frame.x));
+    assert!(used.iter().all(|x| *x >= d.frame.x + d.frame.w));
+    let graph = lvl.parts.iter().find(|p| p.id == "core/graph").unwrap();
+    assert!(part_text(&lvl, graph).contains("used by it"));
+    let (parts, links) = near(&lvl, "core/graph");
+    assert!(!parts.is_empty() && parts.len() == links.len());
+}
+
+#[test]
+fn a_method_has_no_parts_but_keeps_its_signature_and_links() {
+    let tree = kbl_tree();
+    let lvl = level_of(&tree, Some("core/work-fold/State/work_map")).unwrap();
+    assert!(lvl.parts.iter().all(|p| p.side != Side::In));
+    assert!(lvl.signature.is_some());
+    assert!(summary(&lvl).contains("has no parts"));
+    let d = layout(&lvl);
+    assert!(d.frame.w >= 320.0);
+    assert_eq!(
+        level_of(&tree, Some("nope")).unwrap_err(),
+        "Nothing in the architecture files has that id now."
+    );
+    assert_eq!(
+        level_of("{", None).unwrap_err(),
+        "The tree could not be read."
+    );
+}
+
+#[test]
+fn parts_read_as_their_kind_and_what_they_hold() {
+    let lvl = level_of(&kbl_tree(), Some("core")).unwrap();
+    let fold = lvl.parts.iter().find(|p| p.id == "core/work-fold").unwrap();
+    let (l1, l2) = part_lines(fold);
+    assert_eq!(l1, fold.name);
+    assert!(l2.starts_with("Component \u{b7} "), "{l2}");
+    assert_eq!(kind_label("interface"), "Interface");
+    assert_eq!(parts_word("container"), "Components");
+    let link = lvl.links.iter().find(|l| l.from == "tracker").unwrap();
+    assert!(link_text(&lvl, link).starts_with("kbl-tracker uses kbl-core"));
+}
+
+#[test]
+fn the_trackers_answers_read_as_repos_and_a_tree() {
+    let repos = parse_repos(&serde_json::json!({
+        "repos": [{ "repo": "GetFelix/KBL", "commit": "abc", "problems": 2 }, { "nope": 1 }]
+    }));
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0].problems, 2);
+    let t = parse_tree(&serde_json::json!({
+        "repo": "GetFelix/KBL", "commit": "abc", "tree": null,
+        "problems": [{ "file": "architecture/core.yaml", "element": "core/x", "message": "core/x.rs is not in the repo" }]
+    }));
+    assert!(t.tree.is_none());
+    assert_eq!(
+        t.problems[0].line(),
+        "architecture/core.yaml, core/x: core/x.rs is not in the repo"
+    );
+}
+
+#[test]
+fn a_box_links_to_its_code_on_github_at_the_commit_read() {
+    let c = "ec12fcb5e1109641dee37beb69ffd142f78bdef0";
+    let t = parse_tree(&serde_json::json!({
+        "repo": "GetFelix/KBL", "source": "github", "commit": c, "tree": null
+    }));
+    assert_eq!(
+        code_href(&t, "core/src/work_fold.rs").as_deref(),
+        Some(format!("https://github.com/GetFelix/KBL/blob/{c}/core/src/work_fold.rs").as_str())
+    );
+    assert_eq!(
+        code_href(&t, "core/").as_deref(),
+        Some(format!("https://github.com/GetFelix/KBL/tree/{c}/core").as_str())
+    );
+    // Odd names are encoded; a path out of the repo, the whole repo and
+    // another source get no link.
+    assert!(
+        code_href(&t, "docs/a b.md")
+            .unwrap()
+            .ends_with("/docs/a%20b.md")
+    );
+    for bad in ["../x", "/etc/passwd", "a//b", "./", ""] {
+        assert_eq!(code_href(&t, bad), None, "{bad}");
+    }
+    let gitlab = ArchTree {
+        source: Some("gitlab".into()),
+        ..t.clone()
+    };
+    assert_eq!(code_href(&gitlab, "core/"), None);
+    let unread = ArchTree { commit: None, ..t };
+    assert_eq!(code_href(&unread, "core/"), None);
+}
+
+#[test]
+fn a_methods_frame_widens_for_its_signature_and_cuts_a_long_one() {
+    let lvl = level_of(&kbl_tree(), Some("core/work-fold/State/work_map")).unwrap();
+    let d = layout(&lvl);
+    let sig = d.signature.clone().unwrap();
+    assert_eq!(&sig, lvl.signature.as_ref().unwrap());
+    assert!(d.frame.w >= sig.chars().count() as f64 * 7.4);
+    let mut long = lvl.clone();
+    long.signature = Some("x".repeat(400));
+    let d = layout(&long);
+    assert!(d.frame.w <= 720.0);
+    assert!(d.signature.unwrap().ends_with('\u{2026}'));
+    // A level with parts draws them, not its signature.
+    let top = level_of(&kbl_tree(), Some("core")).unwrap();
+    assert!(layout(&top).signature.is_none());
+}
+
+const PLACES: &str = r#"{
+  "placed": [
+    {"item": "7", "title": "Lay out the map", "stage": "ready",
+     "spots": [{"element": "core/graph", "by": "files", "from": ["core/src/graph.rs"]}]},
+    {"item": "9", "title": "Place work", "stage": "in_progress",
+     "spots": [
+       {"element": "app/ui", "by": "files", "from": ["app/src/ui/arch.rs"]},
+       {"element": "core/work-fold/State/work_map", "by": "code", "from": ["State::work_map"]}
+     ]}
+  ],
+  "unplaced": [{"item": "11", "title": "Docs", "why": "outside", "from": ["docs/x.md"]}],
+  "omitted": 0
+}"#;
+
+#[test]
+fn open_work_is_counted_in_every_box_that_holds_its_places() {
+    let places = parse_places(PLACES).unwrap();
+    let ids = |list: Vec<&Placed>| list.into_iter().map(|p| p.item.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(work_in(&places, "")), ["7", "9"]);
+    assert_eq!(ids(work_in(&places, "core")), ["7", "9"]);
+    assert_eq!(ids(work_in(&places, "core/work-fold")), ["9"]);
+    assert_eq!(ids(work_in(&places, "app")), ["9"]);
+    // A name that only starts the same is another element.
+    assert_eq!(ids(work_in(&places, "core/work")), Vec::<String>::new());
+    assert!(work_in(&places, "tracker").is_empty());
+
+    let top = level_of(&kbl_tree(), None).unwrap();
+    let mut holding = parts_holding(&top, &places, "9");
+    holding.sort();
+    assert_eq!(holding, ["app", "core"]);
+    assert!(parts_holding(&top, &places, "unknown").is_empty());
+
+    assert_eq!(
+        spot_reason(&places.placed[1].spots[1]),
+        "linked to State::work_map"
+    );
+    assert_eq!(
+        spot_reason(&places.placed[0].spots[0]),
+        "files name core/src/graph.rs"
+    );
+    assert_eq!(
+        unplaced_reason(&places.unplaced[0]),
+        "Nothing in the files holds docs/x.md."
+    );
+    assert_eq!(work_badge(0), None);
+    assert_eq!(work_badge(3).as_deref(), Some("3"));
+    assert_eq!(work_badge(120).as_deref(), Some("99+"));
+    assert!(parse_places(r#"{"error": "bad_tree"}"#).is_err());
+}
+
+#[test]
+fn a_link_that_would_cross_boxes_runs_along_the_gap_between_rows() {
+    let lvl = level_of(&kbl_tree(), Some("ingest")).unwrap();
+    let d = layout(&lvl);
+    let inner: Vec<&Rect> = d
+        .boxes
+        .iter()
+        .filter(|(p, _)| p.id.starts_with("ingest/"))
+        .map(|(_, r)| r)
+        .collect();
+    let mut routed = 0;
+    for l in &d.links {
+        // A routed link has one straight run: `… {ax} {y}L{bx} {y}C…`.
+        let Some((head, tail)) = l.path.split_once('L').filter(|_| l.path.contains('C')) else {
+            continue;
+        };
+        routed += 1;
+        let num = |s: &str| s.parse::<f64>().unwrap();
+        let mut start = head.rsplit('C').next().unwrap().split(' ').rev();
+        let y = num(start.next().unwrap());
+        let ax = num(start.next().unwrap());
+        let bx = num(tail.split(['C', ' ']).next().unwrap());
+        let (lo, hi) = (ax.min(bx), ax.max(bx));
+        for r in &inner {
+            let crosses = r.x < hi && r.x + r.w > lo && r.y < y && r.y + r.h > y;
+            assert!(!crosses, "{} → {} runs through a box", l.from, l.to);
+        }
+    }
+    assert!(routed > 0, "ingest has links that need routing");
+}
