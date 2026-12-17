@@ -3,8 +3,8 @@
 //!
 //! The editor starts from the copy of the file ingest stored when it last read it, from a draft
 //! kept on this device, or from a copy the person opens from their computer. A save goes to the tracker, which sends the browser to GitHub to
-//! approve the pull request and back to the page. The desktop app opens a one-time start link
-//! in the system browser instead and follows the save in the log. logic/doc_editor.rs decides
+//! approve the pull request and back to the page. The desktop and phone apps open a one-time
+//! start link in the system browser instead and follow the save in the log. logic/doc_editor.rs decides
 //! what a save sends and what each refusal means.
 
 use dioxus::prelude::*;
@@ -39,8 +39,9 @@ use super::markdown_view::Markdown;
 use super::model_form::{ModelForm, ModelPreview};
 use super::spec_margin::SpecMargin;
 
-/// Whether this build saves: the phone app cannot follow a save to GitHub and back yet.
-const SAVES: bool = cfg!(any(feature = "web", feature = "desktop"));
+/// Whether this build saves: the web page, and the desktop and phone apps through the system
+/// browser.
+const SAVES: bool = cfg!(any(feature = "web", feature = "native"));
 
 /// The byte offset of UTF-16 offset `u`, which a browser's text box counts in.
 fn byte_at_utf16(text: &str, u: usize) -> usize {
@@ -81,7 +82,7 @@ fn go_to_line(text: &str, line: usize) {
 }
 
 /// Opens the tracker's start link in the system browser and follows the save in the log.
-#[cfg(feature = "desktop")]
+#[cfg(feature = "native")]
 async fn start_app_save(
     store: Store,
     body: &serde_json::Value,
@@ -118,7 +119,7 @@ async fn start_app_save(
 
 /// Reads the doc's row again as the log moves, or every 15 seconds, until this save ends, a
 /// new one takes its place, or the tracker's wait for GitHub has passed with nothing to show.
-#[cfg(feature = "desktop")]
+#[cfg(feature = "native")]
 async fn follow_app_save(
     store: Store,
     a: u32,
@@ -308,8 +309,9 @@ pub(super) fn Editor(
     let mut save_failed = use_signal(|| false);
     let mut busy = use_signal(|| false);
     let mut asking_discard = use_signal(|| false);
-    // The desktop app's save the editor follows in the log, until it ends or a new one starts.
-    #[cfg(feature = "desktop")]
+    // The desktop or phone app's save the editor follows in the log, until it ends or a new one
+    // starts.
+    #[cfg(feature = "native")]
     let following = use_signal(|| None::<crate::logic::doc_editor::AppSave>);
     let mut announced = use_signal(|| None::<usize>);
 
@@ -390,11 +392,11 @@ pub(super) fn Editor(
             return;
         }
         let t = text.peek().clone();
-        #[cfg(not(feature = "desktop"))]
+        #[cfg(not(feature = "native"))]
         let here = net::here();
-        #[cfg(not(feature = "desktop"))]
+        #[cfg(not(feature = "native"))]
         let back = SaveBack::Page(&here);
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "native")]
         let back = SaveBack::App;
         let Some(req) = save_request(&feat, &row, &who, &t, back) else {
             return;
@@ -403,11 +405,11 @@ pub(super) fn Editor(
         busy.set(true);
         save_failed.set(false);
         save_msg.set("Sending the text to the tracker.".into());
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "native")]
         let row = row.clone();
         spawn(async move {
             match app::feature_send(store, req).await {
-                #[cfg(not(feature = "desktop"))]
+                #[cfg(not(feature = "native"))]
                 Ok(body) => match crate::logic::doc_editor::authorize_url(&body) {
                     Some(url) => {
                         save_msg.set(
@@ -421,7 +423,7 @@ pub(super) fn Editor(
                         save_msg.set("The tracker answered without a GitHub address, so nothing was saved. Your draft stays in this browser.".into());
                     }
                 },
-                #[cfg(feature = "desktop")]
+                #[cfg(feature = "native")]
                 Ok(body) => {
                     start_app_save(store, &body, &row, following, save_msg, save_failed).await
                 }

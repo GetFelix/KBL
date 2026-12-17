@@ -5,7 +5,7 @@
 use dioxus::prelude::*;
 
 use crate::app::{self, Auth, Store};
-#[cfg(not(feature = "desktop"))]
+#[cfg(not(feature = "native"))]
 use crate::logic::signin::login_url;
 use crate::net;
 
@@ -156,18 +156,18 @@ fn SignInForm(on_done: EventHandler<()>) -> Element {
             None if reachable => paste,
             None => rsx! {
                 p { class: "note",
-                    "This app has no tracker to sign in to. Add tracker=https://… to the link in KBL_LINK, beside the gateway and room."
+                    "This app has no tracker to sign in to. Add tracker=https://… to the link in KBL_LINK, or to the kbl://open link on a phone, beside the gateway and room."
                 }
             },
         }
     }
 }
 
-/// A provider's sign-in. The web page goes to the tracker's login in this tab; the desktop app
-/// opens it in the system browser and waits for it to come back.
+/// A provider's sign-in. The web page goes to the tracker's login in this tab; the desktop and
+/// phone apps open it in the system browser and wait for it to come back.
 #[component]
 fn ProviderButton(name: String, label: String, back: String) -> Element {
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "native")]
     {
         let store: Store = use_context();
         let _ = back;
@@ -182,15 +182,15 @@ fn ProviderButton(name: String, label: String, back: String) -> Element {
             }
         }
     }
-    #[cfg(not(feature = "desktop"))]
+    #[cfg(not(feature = "native"))]
     rsx! {
         a { class: "btn primary", href: login_url(&name, &back), "Sign in with {label}" }
     }
 }
 
-/// Stops a desktop sign-on's wait for the browser.
+/// Stops a desktop or phone sign-on's wait for the browser.
 fn stop_waiting() {
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "native")]
     app::cancel_sign_in_app();
 }
 

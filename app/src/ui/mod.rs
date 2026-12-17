@@ -21,6 +21,8 @@ mod metrics;
 mod model_form;
 mod palette;
 pub mod panel;
+#[cfg(all(feature = "mobile", not(feature = "desktop")))]
+pub mod phone;
 mod prices;
 mod signin;
 mod sources;
@@ -396,7 +398,7 @@ pub fn NoLog(conn: Conn) -> Element {
         _ => (
             "Open KBL from a view link",
             format!(
-                "A view link names the gateway, the room and a token: ?gateway={DEFAULT_GATEWAY}&room=…&token=…, as in docs/deploy.md. On desktop, put the whole link in KBL_LINK."
+                "A view link names the gateway, the room and a token: ?gateway={DEFAULT_GATEWAY}&room=…&token=…, as in docs/deploy.md. On desktop, put the whole link in KBL_LINK; on a phone, open it as kbl://open?gateway=…&room=…&token=…."
             ),
         ),
     };

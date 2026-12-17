@@ -61,8 +61,9 @@ pub const R_EMPTY: &str =
 pub const R_TOO_LARGE: &str = "The text is over 256 KiB, the most a save holds.";
 pub const R_PENDING: &str =
     "A save of this artifact is under way. Wait for it to end, then save again.";
-/// Saving goes to GitHub and back, which the phone app cannot follow yet.
-pub const R_APP: &str = "Saving as a pull request goes to GitHub and back, which the phone app cannot follow yet, so it works in the browser and the desktop app for now. Your draft stays on this device.";
+/// Why Save is off in a build that cannot save (one with neither the web nor an app renderer).
+pub const R_APP: &str =
+    "This build of KBL cannot save as a pull request. Your draft stays on this device.";
 
 /// Why Save is off, by the tracker's `save_off`.
 pub fn save_off_text(code: &str) -> &'static str {

@@ -11,9 +11,15 @@
   "\"{}\\nconst args = await dioxus.recv();\\nreturn await {name}(...args);\",",
   "let _ = eval.send(Value::Array(args.to_vec()));"
  ],
- "app/src/logic/app_sign_in.rs#read_callback": [
-  "if get(\"state\") != Some(state) {",
-  "if path != CALLBACK_PATH {"
+ "app/src/logic/app_sign_in.rs#read_answer": [
+  "if get(\"state\") != Some(state) {"
+ ],
+ "app/src/logic/app_sign_in.rs#read_open_link": [
+  "if url.len() > OPEN_MAX {",
+  "if tracker.is_none() && room.is_none() {"
+ ],
+ "app/src/logic/app_sign_in.rs#read_phone_callback": [
+  "Some(query) => read_answer(query, state),"
  ],
  "app/src/logic/doc_editor.rs#app_save": [
   "let start = before.ends_with(START_PATH)"
@@ -28,12 +34,30 @@
  "app/src/native_sign_in.rs#keep": [
   "if let Err(e) = keyring::Entry::new(SERVICE, &tracker).and_then(|e| e.set_password(&token))"
  ],
- "app/src/native_sign_in.rs#wait": [
-  "Callback::NotOurs => {}",
+ "app/src/native_sign_in.rs#until_done": [
   "match tokio::time::timeout(std::time::Duration::from_millis(WAIT_MS), take).await {"
+ ],
+ "app/src/native_sign_in.rs#wait_link": [
+  "while let Some(url) = crate::phone::take(PHONE_REDIRECT) {",
+  "match read_phone_callback(&url, &state) {"
+ ],
+ "app/src/native_sign_in.rs#wait_loopback": [
+  "Callback::NotOurs => {}",
+  "until_done(take, cancel).await"
+ ],
+ "app/src/phone.rs#opened": [
+  "if !(url.starts_with(PHONE_REDIRECT) || url.starts_with(OPEN_LINK)) {",
+  "if inbox.len() >= INBOX_MAX {"
+ ],
+ "app/src/phone.rs#set_link": [
+  "keep_secret(LINK_SERVICE, LINK_ACCOUNT, query);"
  ],
  "app/src/ui/api_form.rs#LinkIt": [
   "let off = !bad.is_empty() || !control.enabled;"
+ ],
+ "app/src/ui/phone.rs#OpenBoard": [
+  "h2 { id: \"open-board-title\", class: \"title\", \"Open this board?\" }",
+  "button { class: \"btn primary\", r#type: \"button\", onclick: move |_| on_open.call(()), \"Open board\" }"
  ],
  "core/src/api_form.rs#edit": [
   "if parse(syntax, &apply(text, &out)).is_err() {"

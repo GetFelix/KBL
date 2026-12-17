@@ -47,6 +47,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "android-native-keyring-store"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e7549eeb03c580838eb31a569a6784b55e81411c04e33de4e2756369c04f8f9"
+dependencies = [
+ "base64 0.22.1",
+ "jni 0.21.1",
+ "keyring-core",
+ "log",
+ "ndk-context",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3097,15 +3115,20 @@ dependencies = [
 name = "kbl-app"
 version = "0.5.0"
 dependencies = [
+ "android-native-keyring-store",
+ "apple-native-keyring-store",
  "base64 0.22.1",
  "dioxus",
  "futures-channel",
  "futures-util",
  "getrandom 0.3.4",
  "gloo-timers",
+ "jni 0.21.1",
  "js-sys",
  "kbl-wasm",
  "keyring",
+ "keyring-core",
+ "ndk-context",
  "opener",
  "reqwest",
  "serde",
@@ -3116,6 +3139,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "webbrowser",
 ]
 
 [[package]]

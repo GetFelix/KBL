@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::logic::moving::Eligibility;
 use crate::logic::signin::Signed;
-#[cfg(not(feature = "desktop"))]
+#[cfg(not(feature = "native"))]
 use crate::logic::signin::parse_signed;
 #[cfg(feature = "web")]
 use crate::logic::signin::{Offer, parse_offer};
@@ -477,10 +477,10 @@ impl Tracker {
 }
 
 /// Marks a call as the page's own, which the tracker asks of refresh and sign-out (CSRF).
-#[cfg(not(feature = "desktop"))]
+#[cfg(not(feature = "native"))]
 const AUTH_MARK: bool = true;
 
-#[cfg(not(feature = "desktop"))]
+#[cfg(not(feature = "native"))]
 async fn auth_call(method: &'static str, path: &str) -> Result<(u16, Value), String> {
     let (status, text) = net::http(Http {
         method,
@@ -513,7 +513,7 @@ pub enum Refresh {
     Failed,
 }
 
-#[cfg(not(feature = "desktop"))]
+#[cfg(not(feature = "native"))]
 pub async fn refresh() -> Refresh {
     match auth_call("POST", "/v1/auth/refresh").await {
         Ok((401, _)) => Refresh::SignedOut,
@@ -522,14 +522,14 @@ pub async fn refresh() -> Refresh {
     }
 }
 
-#[cfg(not(feature = "desktop"))]
+#[cfg(not(feature = "native"))]
 pub async fn logout() -> bool {
     matches!(auth_call("POST", "/v1/auth/logout").await, Ok((200, _)))
 }
 
 /// The desktop app's sign-on routes, which take the refresh token in the body instead of a
 /// cookie and answer the next one there (docs/design/native-sign-in.md).
-#[cfg(feature = "desktop")]
+#[cfg(feature = "native")]
 pub mod app {
     use serde_json::{Value, json};
 

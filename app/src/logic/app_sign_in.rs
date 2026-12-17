@@ -1,7 +1,9 @@
-//! Sign-on from the desktop app through the system browser (docs/design/native-sign-in.md):
-//! the PKCE verifier and state the app draws, the login address it opens, the one request its
-//! loopback listener takes, and the tracker's answer to a trade. Pure: the listener, the browser
-//! and the keychain are in `native_sign_in.rs`.
+//! Sign-on from the desktop and phone apps through the system browser
+//! (docs/design/native-sign-in.md): the PKCE verifier and state the app draws, the login address
+//! it opens, the one request the desktop's loopback listener takes or the `kbl://signed-in` link a
+//! phone is handed, the `kbl://open` link that gives a phone its board, and the tracker's answer
+//! to a trade. Pure: the listener, the browser, the links and the keychain are in
+//! `native_sign_in.rs` and `phone.rs`.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -12,6 +14,13 @@ use super::signin::{Signed, encode_component, parse_signed, sign_in_error};
 
 /// The path the loopback listener answers, as the tracker allows it.
 pub const CALLBACK_PATH: &str = "/kbl/callback";
+/// The redirect a phone asks for: the app's own URL scheme, the one other redirect the tracker
+/// allows.
+pub const PHONE_REDIRECT: &str = "kbl://signed-in";
+/// The start of a link that opens a board in the phone app; a view link's query follows it.
+pub const OPEN_LINK: &str = "kbl://open";
+/// The longest `kbl://open` link the app reads. A view link is a few hundred characters.
+const OPEN_MAX: usize = 4096;
 
 /// One sign-on's secrets: the verifier never leaves the app; the challenge and state go to the
 /// tracker and come back.
@@ -79,6 +88,20 @@ pub fn read_callback(head: &str, state: &str) -> Callback {
     if path != CALLBACK_PATH {
         return Callback::NotOurs;
     }
+    read_answer(query, state)
+}
+
+/// Reads a link the phone app is handed: `kbl://signed-in?code=…&state=…`, or `?error=`. Any other
+/// link, or another state, is not this sign-in's.
+pub fn read_phone_callback(url: &str, state: &str) -> Callback {
+    match link_query(url, PHONE_REDIRECT) {
+        Some(query) => read_answer(query, state),
+        None => Callback::NotOurs,
+    }
+}
+
+/// The tracker's code or error, when the query carries this sign-on's state.
+fn read_answer(query: &str, state: &str) -> Callback {
     let q = super::views::parse_query(query);
     let get = |k: &str| q.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
     if get("state") != Some(state) {
@@ -89,6 +112,62 @@ pub fn read_callback(head: &str, state: &str) -> Callback {
         (None, Some(e)) => Callback::Failed(sign_in_error(e)),
         _ => Callback::NotOurs,
     }
+}
+
+/// The query of `url` when it is `base`, optionally a slash, then `?` and the query; without its
+/// fragment.
+fn link_query<'a>(url: &'a str, base: &str) -> Option<&'a str> {
+    let rest = url.strip_prefix(base)?;
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    let query = rest.strip_prefix('?')?;
+    Some(query.split('#').next().unwrap_or(query))
+}
+
+/// A board the phone app was asked to open, as the person is shown it before it opens.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenLink {
+    /// The view link's query, as `KBL_LINK` carries it on desktop.
+    pub query: String,
+    /// The tracker's host, when the link names one.
+    pub tracker: Option<String>,
+    /// The gateway's host, when the link names one; else the default gateway.
+    pub gateway: Option<String>,
+    pub room: Option<String>,
+}
+
+/// Reads `kbl://open?gateway=…&room=…&token=…&tracker=…`. A link that names neither a tracker nor
+/// a room opens nothing, and neither does one too long to be a view link.
+pub fn read_open_link(url: &str) -> Option<OpenLink> {
+    if url.len() > OPEN_MAX {
+        return None;
+    }
+    let query = link_query(url, OPEN_LINK)?;
+    let q = super::views::parse_query(query);
+    let get = |k: &str| {
+        q.iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.clone())
+            .filter(|v| !v.is_empty())
+    };
+    let tracker = get("tracker").and_then(|t| host_of(&t));
+    let room = get("room");
+    if tracker.is_none() && room.is_none() {
+        return None;
+    }
+    Some(OpenLink {
+        query: query.to_string(),
+        tracker,
+        gateway: get("gateway").and_then(|g| host_of(&g)),
+        room,
+    })
+}
+
+/// The host of `scheme://host[:port]/…`, without any user name: what a person can check.
+fn host_of(url: &str) -> Option<String> {
+    let (_, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    (!host.is_empty()).then(|| host.to_string())
 }
 
 /// The page the browser shows after the listener's one request.
@@ -210,6 +289,55 @@ mod tests {
             Callback::NotOurs
         );
         assert_eq!(read_callback("", &s), Callback::NotOurs);
+    }
+
+    #[test]
+    fn a_phone_takes_only_its_own_signed_in_link() {
+        let s = pkce().state;
+        assert_eq!(
+            read_phone_callback(&format!("kbl://signed-in?code=abc&state={s}"), &s),
+            Callback::Code("abc".into())
+        );
+        assert_eq!(
+            read_phone_callback(&format!("kbl://signed-in/?code=abc&state={s}#x"), &s),
+            Callback::Code("abc".into())
+        );
+        assert_eq!(
+            read_phone_callback(&format!("kbl://signed-in?error=domain&state={s}"), &s),
+            Callback::Failed(sign_in_error("domain"))
+        );
+        // Another state, another link, a look-alike host, or no state: not this sign-in's.
+        for url in [
+            "kbl://signed-in?code=abc&state=other".to_string(),
+            format!("kbl://open?code=abc&state={s}"),
+            format!("kbl://signed-in.example?code=abc&state={s}"),
+            format!("https://signed-in?code=abc&state={s}"),
+            "kbl://signed-in?code=abc".to_string(),
+        ] {
+            assert_eq!(read_phone_callback(&url, &s), Callback::NotOurs, "{url}");
+        }
+    }
+
+    #[test]
+    fn an_open_link_names_the_board_it_opens() {
+        let o = read_open_link(
+            "kbl://open?gateway=wss%3A%2F%2Fgw.example%2Fv1&room=team&token=t&tracker=https%3A%2F%2Fana%40kbl.example%3A8443",
+        )
+        .unwrap();
+        assert_eq!(o.tracker.as_deref(), Some("kbl.example:8443"));
+        assert_eq!(o.gateway.as_deref(), Some("gw.example"));
+        assert_eq!(o.room.as_deref(), Some("team"));
+        assert!(o.query.starts_with("gateway=") && o.query.ends_with("8443"));
+        let t = read_open_link("kbl://open/?tracker=https%3A%2F%2Fkbl.example").unwrap();
+        assert_eq!((t.tracker.as_deref(), t.room), (Some("kbl.example"), None));
+        // Nothing to open, another link, or far too long.
+        assert_eq!(read_open_link("kbl://open?theme=light"), None);
+        assert_eq!(read_open_link("kbl://open"), None);
+        assert_eq!(read_open_link("kbl://signed-in?room=team"), None);
+        assert_eq!(
+            read_open_link(&format!("kbl://open?room={}", "r".repeat(5000))),
+            None
+        );
     }
 
     #[test]
