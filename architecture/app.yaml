@@ -18,6 +18,9 @@ elements:
       - kind: function
         name: arch_read
         about: Reads the repos with architecture files, or one repo's tree, from the tracker.
+        uses:
+          - to: tracker/api
+            about: POST /v1/work/code/architecture
   - kind: component
     id: board
     name: Board

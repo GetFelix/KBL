@@ -113,6 +113,12 @@ elements:
         name: parse
         signature: "pub fn parse(files: &[(String, String)]) -> (Architecture, Vec<Problem>)"
       - kind: function
+        name: screen
+        about: Refuses a file with an alias or deep nesting before it is loaded.
+      - kind: function
+        name: file_path_ok
+        signature: "pub fn file_path_ok(path: &str) -> bool"
+      - kind: function
         name: check
         signature: "pub fn check(arch: &Architecture, look: &mut dyn FnMut(&str) -> Found) -> Vec<Problem>"
 

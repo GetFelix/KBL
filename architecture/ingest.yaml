@@ -11,6 +11,7 @@ elements:
     uses:
       - to: ingest/source
       - to: ingest/rules
+      - to: ingest/architecture
     elements:
       - kind: type
         name: Ingest
@@ -32,6 +33,22 @@ elements:
             name: fetch
           - kind: method
             name: write_back
+          - kind: method
+            name: list_dir
+  - kind: component
+    id: architecture
+    name: Architecture reads
+    path: ingest/src/sync/architecture.rs
+    about: >-
+      Reads each repo's architecture files at the default branch's head and
+      sends them to the tracker when they change.
+    uses:
+      - to: ingest/source
+      - to: tracker/api
+        about: POST /v1/ingest/architecture
+    elements:
+      - kind: function
+        name: read_architecture
   - kind: component
     id: github
     name: GitHub adapter

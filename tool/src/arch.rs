@@ -91,6 +91,13 @@ pub(crate) fn read_files(root: &Path) -> Result<Vec<(String, String)>> {
                 .unwrap_or(&path)
                 .to_string_lossy()
                 .replace('\\', "/");
+            if !architecture::file_path_ok(&name) {
+                bail!(
+                    "{}/{name}: a file here is named with letters, digits, `.`, `_` and `-`, at most {} directories deep, so ingest reads it",
+                    architecture::DIR,
+                    architecture::MAX_PATH_SEGMENTS - 1
+                );
+            }
             let text = read_text(&path, architecture::MAX_FILE_BYTES)?.with_context(|| {
                 format!(
                     "{} is over {} bytes or not UTF-8",
