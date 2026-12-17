@@ -36,6 +36,7 @@ mod check_flips;
 mod code;
 mod contenders;
 mod decide;
+mod deploys;
 mod docs;
 mod feature;
 mod flows;
@@ -65,6 +66,7 @@ pub use contenders::Selection;
 pub use decide::{
     DecideCmd, DecideNote, LoginChallengeNote, LoginMap, Verdict, challenge_digest, decide_digest,
 };
+pub use deploys::{Deploy, Revert, RollBack, env_ok, sha_ok};
 pub use docs::{
     Derived, DerivedEdge, DerivedRel, Doc, DocFile, DocPr, DocReadError, DocRel, DocSave, DocSpace,
     HandEdge, ItemDoc, LinkState, Overlap, ProposedLink, QueuedLink, Rule, SaveState, UnlinkedRef,
@@ -1089,6 +1091,17 @@ pub struct Item {
     /// Format 51.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<Selection>,
+    /// On a merged root: the environments its merge reached, one entry each.
+    /// Format 53.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deploys: Vec<Deploy>,
+    /// On a merged root: how many times an environment went back to a commit
+    /// without its merge. Format 53.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rollbacks: u32,
+    /// On a merged root: the request that reverted it. Format 53.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverted: Option<Revert>,
     /// On a root: its latest verify item's results per holdout scenario.
     /// Format 37.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1168,7 +1181,9 @@ pub enum Reject {
     WrongPr,
     /// A text field is longer than a record keeps.
     TooLong,
-    /// Upstream sync closed an item as merged without a merged status for its request.
+    /// Upstream sync closed an item as merged without a merged status for its
+    /// request, or a deploy, rollback or revert names an item that has not
+    /// merged (format 53).
     NotMerged,
     /// Another open item already reports this pull request.
     PrInUse,
@@ -1249,6 +1264,12 @@ pub enum Reject {
     /// A spec commit whose markers name a holdout scenario the feature does
     /// not have. Format 43.
     UnknownProof,
+    /// A deploy or rollback whose environment is empty, too long or not a
+    /// plain name, or whose commit is not 40 lowercase hex digits. Format 53.
+    BadDeploy,
+    /// A spec commit that asks for the EARS shapes with a requirement in none
+    /// of them. Format 52.
+    Unshaped,
     /// Lane rules the fold cannot read: a rule with no path and no label, a
     /// glob that names no path, or a default with no rules.
     BadLane,
@@ -2809,6 +2830,9 @@ impl State {
             check: None,
             contender: None,
             selection: None,
+            deploys: Vec::new(),
+            rollbacks: 0,
+            reverted: None,
             holdout_results: None,
             changes: None,
             lane_at_merge: None,
@@ -4990,6 +5014,13 @@ impl State {
                 winner,
                 why,
             } => self.selected(offset, rec, item, *attempt, winner, why)?,
+            WorkRecord::Deployed { item, env, sha } => {
+                self.deployed(offset, rec, item, env, sha)?
+            }
+            WorkRecord::RolledBack { item, env, sha } => {
+                self.rolled_back(offset, rec, item, env, sha)?
+            }
+            WorkRecord::Reverted { item, pr } => self.reverted(offset, rec, item, pr)?,
             WorkRecord::RetroProposed {
                 item,
                 attempt,

@@ -516,8 +516,25 @@ pub const FORMAT_V50: u32 = 50;
 /// the root goes on from (docs/work-tracker.md#best-of-n).
 pub const FORMAT_V51: u32 = 51;
 
+/// The format of the requirement shape: a spec read may list the sections
+/// whose requirements are in no EARS shape, for a doc that asks for them, and
+/// name a property-based test as a proof; a spec with an unshaped section
+/// publishes no more (docs/design/spec-editor.md#requirement-shape).
+pub const FORMAT_V52: u32 = 52;
+
+/// The format of deploy evidence: a merged root may record that its merge
+/// reached an environment, that the environment went back to a commit
+/// without it, and that a later request reverted it
+/// (docs/work-tracker.md#deploys-and-reverts).
+pub const FORMAT_V53: u32 = 53;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V51;
+pub const FORMAT: u32 = FORMAT_V53;
+
+/// The longest environment name a deploy record takes.
+pub const MAX_ENV: usize = 64;
+/// Most environments a merged root keeps a deploy for.
+pub const MAX_DEPLOY_ENVS: usize = 8;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -1997,6 +2014,24 @@ pub enum WorkRecord {
         winner: ItemId,
         why: String,
     },
+    /// A deployment to `env` at commit `sha` carries a merged root's merge.
+    /// Ingest writes it from the source's deployments, or a person by hand.
+    /// Format 53.
+    Deployed {
+        item: ItemId,
+        env: String,
+        sha: String,
+    },
+    /// `env`, where the root was deployed, went back to commit `sha`, which
+    /// does not carry the root's merge. Format 53.
+    RolledBack {
+        item: ItemId,
+        env: String,
+        sha: String,
+    },
+    /// The request `pr` merged and undid the root's merged request.
+    /// Format 53.
+    Reverted { item: ItemId, pr: String },
     Step {
         item: ItemId,
         attempt: u32,
@@ -2876,6 +2911,9 @@ impl WorkRecord {
             WorkRecord::ReviewVerdict { .. } => "review_verdict",
             WorkRecord::ContendersSet { .. } => "contenders_set",
             WorkRecord::Selected { .. } => "selected",
+            WorkRecord::Deployed { .. } => "deployed",
+            WorkRecord::RolledBack { .. } => "rolled_back",
+            WorkRecord::Reverted { .. } => "reverted",
             WorkRecord::Step { .. } => "step",
             WorkRecord::Edit { .. } => "edit",
             WorkRecord::HumanInput { .. } => "human_input",
@@ -3016,6 +3054,9 @@ impl WorkRecord {
             | WorkRecord::ReviewVerdict { item, .. }
             | WorkRecord::ContendersSet { item, .. }
             | WorkRecord::Selected { item, .. }
+            | WorkRecord::Deployed { item, .. }
+            | WorkRecord::RolledBack { item, .. }
+            | WorkRecord::Reverted { item, .. }
             | WorkRecord::Step { item, .. }
             | WorkRecord::Edit { item, .. }
             | WorkRecord::HumanInput { item, .. }
@@ -3240,6 +3281,18 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::Deployed { .. }
+            | WorkRecord::RolledBack { .. }
+            | WorkRecord::Reverted { .. } => FORMAT_V53,
+            WorkRecord::DocRead {
+                summary: Some(s), ..
+            } if !s.unshaped.is_empty()
+                || s.proofs
+                    .iter()
+                    .any(|p| p.kind == crate::doc_read::ProofKind::Property) =>
+            {
+                FORMAT_V52
+            }
             WorkRecord::ContendersSet { .. } | WorkRecord::Selected { .. } => FORMAT_V51,
             WorkRecord::PrStatus { status, .. } if status.merged_as.is_some() => FORMAT_V50,
             WorkRecord::Imported { outside: true, .. } => FORMAT_V49,

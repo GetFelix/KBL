@@ -14,12 +14,12 @@ use kbl_core::names::{AgentName, ItemId, Key};
 use kbl_core::redact::redact;
 use kbl_core::work::{
     Actor, DoneWhen, Evidence, FORMAT_V5, FORMAT_V6, FORMAT_V14, FORMAT_V18, FindingVerdict,
-    MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_HEAD,
-    MAX_REVERT_TEST, MAX_SCENARIO, MAX_VERDICT_WHY, MergeVerdict, NewPrerequisite, Phase,
-    RefusalReason, RevertCheck, ReviewPass, Severity, Target, Then, ThreadKind, Unclear, Usage,
-    WorkKind, WorkRecord,
+    MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS, MAX_ENV, MAX_FINDING_FILE, MAX_FINDING_TITLE, MAX_HEAD,
+    MAX_PR_REF, MAX_REVERT_TEST, MAX_SCENARIO, MAX_VERDICT_WHY, MergeVerdict, NewPrerequisite,
+    Phase, RefusalReason, RevertCheck, ReviewPass, Severity, Target, Then, ThreadKind, Unclear,
+    Usage, WorkKind, WorkRecord,
 };
-use kbl_core::work_fold::State;
+use kbl_core::work_fold::{State, env_ok, sha_ok};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 
@@ -1722,6 +1722,25 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
             field("release", release)?;
             if release.is_empty() {
                 return Err(Error::Invalid("a release is needed".into()));
+            }
+            Ok(())
+        }
+        WorkRecord::Deployed { env, sha, .. } | WorkRecord::RolledBack { env, sha, .. } => {
+            if !env_ok(env) {
+                return Err(Error::Invalid(format!(
+                    "an environment is 1 to {MAX_ENV} letters, digits and -_./"
+                )));
+            }
+            if !sha_ok(sha) {
+                return Err(Error::Invalid("a commit is 40 lowercase hex digits".into()));
+            }
+            Ok(())
+        }
+        WorkRecord::Reverted { pr, .. } => {
+            if pr.is_empty() || pr.len() > MAX_PR_REF {
+                return Err(Error::Invalid(format!(
+                    "a reverting request is 1 to {MAX_PR_REF} bytes"
+                )));
             }
             Ok(())
         }

@@ -528,7 +528,7 @@ fn Publish(page: FeaturePage) -> Element {
                         }
                         if let Some(line) = read_readiness(&r) {
                             p {
-                                class: if r.unproven.is_empty() { "note" } else { "note margin-unproven" },
+                                class: if r.unproven.is_empty() && r.unshaped.is_empty() { "note" } else { "note margin-unproven" },
                                 id: "publish-ready",
                                 "{line}"
                             }
