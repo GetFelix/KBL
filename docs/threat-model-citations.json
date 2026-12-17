@@ -1,4 +1,7 @@
 {
+ "app/src/ui/api_form.rs#LinkIt": [
+  "let off = !bad.is_empty() || !control.enabled;"
+ ],
  "core/src/api_form.rs#edit": [
   "if parse(syntax, &apply(text, &out)).is_err() {"
  ],
