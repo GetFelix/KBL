@@ -1,7 +1,7 @@
 // A work.events log for Home's screenshots and the app's own checks: two weeks of work on a
 // few repos, so every stage has enough finished stays for its p50 and p85, with agents at work,
 // a red default branch, a root blocker, items that look stuck and some that wait on people.
-// Record shapes follow wasm/golden/every_record.jsonl and dashboard/check/fixture.mjs.
+// Record shapes follow wasm/golden/every_record.jsonl.
 // The clock is pinned: `now_ms` is what the app's fixture source reads as now.
 //
 //   node app/fixtures/make-home.mjs > app/fixtures/home.json

@@ -6,8 +6,9 @@ WebAssembly, and lists every item grouped by stage, with a detail panel, search 
 Blocked view (sidebar, palette or `?view=blocked`) lists only the items a link holds back, each with what it waits on
 and, when that blocker is in a different repo or source, where it lives
 ([links across repos](../docs/work-tracker.md#links-across-repos-and-sources)). The page
-is plain TypeScript built with Vite. The fold already holds the state, so there is no UI framework; a small store
-in `src/state.ts` holds only what the view adds (selection, search, open dialogs).
+is the Dioxus app in [`app/`](../app) ([dioxus-port.md](../docs/design/dioxus-port.md)), the same code that runs as the
+desktop and phone apps. This directory holds what serves it: the image, its nginx config and its
+Content-Security-Policy script.
 
 The page opens on **Home**, the place to start a session. A flow strip shows each stage with its count and how
 old its oldest item is against that stage's p50 and p85; the slowest stage (the one the footer names on All work)
@@ -150,25 +151,22 @@ follows and the plan for later views are in [docs/design/dashboard-ux.md](../doc
 
 ## Run it
 
-You need Node 22.18 or later, Rust with the `wasm32-unknown-unknown` target, and a `wasm-bindgen` CLI at the
-version in `Cargo.lock` (`npm run wasm` says which if it differs).
+You need Rust with the `wasm32-unknown-unknown` target and `dx`, the Dioxus CLI.
 
 ```bash
 rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version <version in Cargo.lock> --locked
-cd dashboard
-npm ci
-npm run dev     # builds the WebAssembly, then starts Vite
-npm test        # the fold against the golden logs, and the read-then-follow join
-npm run build   # typecheck and production build into dist/
-npm run check   # after build: keyboard flows and axe-core in headless Chrome (set CHROME if it is not found)
+cargo install dioxus-cli@0.7.12 --locked
+cd app
+dx serve --platform web --features fixture   # the page over a built-in log
+dx serve --platform web                      # the page; open it with a view link, below
+cargo test --locked --no-default-features --features desktop
 ```
 
-`npm run check` drives `dist/` against a fake gateway (`check/fixture.mjs`) and fails on a broken flow or a
-serious or critical axe-core violation. It also checks landmarks, live regions, Tab order with a visible focus
-indicator, and a performance budget on a 10,000-item log (`check/budget.mjs`). `npm test` holds the colour tokens to
-WCAG contrast in both themes and the fold of 10,000 items to its budget. Details in
-[docs/design/dashboard-ux.md](../docs/design/dashboard-ux.md#wcag-22-aa). `node check/browser.mjs <dir>` also writes screenshots to `<dir>`.
+`node app/check/browser.mjs <dx web public dir> [screenshot-dir]` opens a fixture build in headless Chrome under the
+image's policy and fails on a refusal, a page error, an id used twice or a serious or critical axe-core violation,
+in both themes; it needs `npm ci` here first, for axe-core. The colour tokens are held to WCAG contrast in both
+themes by `app/src/contrast.rs`, and the fold of 10,000 items to its budget by `wasm/tests/budget.rs`. Details in
+[docs/design/dashboard-ux.md](../docs/design/dashboard-ux.md#wcag-22-aa).
 
 The gateway needs a scope that gives the page `subscribe` on `work.events`. `read` is a gateway feature the page
 asks for in `join`, not a scope action: a `read` of a stream needs `subscribe` on it, so one grant covers both.
@@ -186,14 +184,14 @@ actions = ["subscribe"]
 Open the page with the gateway, the scope's value and an ID token in the query string:
 
 ```
-http://localhost:5173/?gateway=ws://127.0.0.1:8787/ws&room=kbl&token=<ID token>
+http://localhost:8080/?gateway=ws://127.0.0.1:8787/ws&room=kbl&token=<ID token>
 ```
 
 `stream=<alias>` names a different alias than `events`.
 
 The token is read once and then removed from the address with `history.replaceState`. This tab keeps the
 session (gateway, room, token) in `sessionStorage` so a reload does not lose it. The first GET still carries the
-token in the URL, so it reaches the dev server's access log.
+token in the URL, so it reaches the web server's access log.
 
 Where the token goes is fixed by the link that carried it:
 
@@ -211,13 +209,11 @@ The image serves the page with a Content-Security-Policy that `kbl-csp.sh` write
 its own origin, the gateway in the sign-in file (`KBL_SIGN_IN_FILE`, default `/run/kbl/sign-in.json`) and the origins
 in `KBL_GATEWAY_ORIGINS`, space separated, such as `wss://views.example.com` for view links to another gateway. With
 neither, it may connect to any `wss:` gateway and to `ws:` on this machine. A value that is not a `ws`, `wss`, `http`
-or `https` origin stops the container. The Helm chart takes the list as `dashboard.gatewayOrigins`. `npm run check`
-serves `dist/` under the same policy and fails on anything it blocks, and `check/csp.test.mjs` tests the script.
+or `https` origin stops the container. The Helm chart takes the list as `dashboard.gatewayOrigins`. The browser check
+serves the app under the same policy and fails on anything it blocks, and `check/csp.test.mjs` tests the script.
 
-The image serves the Dioxus port of this page (`app/`, [dioxus-port.md](../docs/design/dioxus-port.md)) at `/`,
-and this page at `/classic/` for one release, both under the same policy and calling the same `/v1` routes. An old
-`/app/` link is sent to `/` with its view. The build arg `KBL_APP=0` leaves the app out and serves this page at `/`;
-`dev/compose.yml` does so unless `KBL_APP=1` is set, to keep the quick start's cold build short.
+The image builds the app with `dx` and serves it at `/`. A link to `/app/`, where the app was while it was ported,
+or to `/classic/`, where the TypeScript page it replaced was for one release, is sent to `/` with its view.
 
 An expired or rejected token (`signed_out`, `forbidden`) or an error a retry cannot fix (`trimmed`, `bad_request`,
 `past_end`) stops the page with a message, and for a token it adds that a new sign-in link fixes it. A record of
@@ -229,14 +225,15 @@ delay up to 30 s.
 
 Writes go to the tracker's person routes ([the dashboard's actions](../docs/work-tracker.md#running-the-tracker)) with your own
 person token, so the page can do exactly what that token can and nothing more. Sign in (in the sidebar, the panel, the bulk
-bar or the palette) asks for the token, checks it with `GET /v1/me`, and keeps it in memory for this tab only:
-not in the address or local storage, so a reload asks again. The sidebar names who you are signed in as, and
+bar or the palette) asks for the token, checks it with `GET /v1/me`, and keeps it for this tab only, in its session storage:
+not in the address or local storage, so a reload keeps it and a new tab asks again. The desktop and phone apps
+keep none, so each start asks again. The sidebar names who you are signed in as, and
 Sign out there forgets the token, and every artifact draft this browser keeps. Drafts are kept in local storage, so
 they survive closing the tab; on a shared device, sign out when you are done.
 
-The page calls only `/v1/...` at its own origin, never a tracker address from the link, so serve `dist/` behind
-the same host as the tracker. In development, `KBL_TRACKER_URL=http://127.0.0.1:8080 npm run dev` forwards `/v1`
-to the tracker. A person token in several teams needs `&team=<team>` in the address, which picks the
+The page calls only `/v1/...` at its own origin, never a tracker address from the link, so serve the image behind
+the same host as the tracker; its nginx forwards `/v1` to the tracker. `dx serve` has no tracker behind it, so
+writes need the image, as `dev/compose.yml` runs it. A person token in several teams needs `&team=<team>` in the address, which picks the
 `/v1/teams/<team>/` routes.
 
 | Action | Where | Route | Undo |
@@ -339,7 +336,7 @@ in the status line.
 | `R` | Redo the open item from a decision: the one focused in the story, else the last decision of the newest attempt |
 | `Ctrl+Z` (`Cmd+Z` on a Mac) | Undo the last tier change (in a text field, the field's own undo) |
 
-Single-letter keys do nothing while you type in a field. `src/keys.ts` is the one list: the key handler, the
+Single-letter keys do nothing while you type in a field. `app/src/logic/keys.rs` is the one list: the key handler, the
 palette and the `?` overlay all read it. Theme and density are in the palette
 only. Spend is in the palette and the sidebar. Clear filters and Save view are buttons above the work as well as palette commands, and the palette also
 has one entry per filter value and per saved view.
@@ -423,7 +420,7 @@ has one entry per filter value and per saved view.
   control. Filters: status, blocked only and critical path only. Over 80 items the finished ones fold into one cell
   per run with a count, and Enter on it shows them again. The layout, critical path, chains and ready order are
   computed in `kbl-core` (`core/src/graph.rs`) and read through `feature_graph_json`, so the tests and
-  `check/budget.mjs` (200 items and 1000 links under 50 ms) run the code the page runs. A status change restyles
+  `wasm/tests/budget.rs` (200 items and 1000 links within its budget) run the code the page runs. A status change restyles
   nodes and lays nothing out again. Only today's `depends_on` links exist: derived and proposed links, the document
   layer and the code layer come with later steps of the [spec editor](../docs/design/spec-editor.md).
 - **Phones.** Below 720 px the sidebar is a drawer behind the Menu button. While it is open the page behind it
@@ -431,34 +428,11 @@ has one entry per filter value and per saved view.
 
 ## Files
 
-- `src/follow.ts`: the read-then-subscribe join, written against a small `Transport` so tests can fake the gateway.
-- `src/gateway.ts`: the WebSocket transport and the `join` handshake.
-- `src/fold.ts`: the shape of the WebAssembly fold, and how a blocked row names its blockers.
-- `src/main.ts`: starts the page, runs the gateway loop and dispatches keys.
-- `src/state.ts`: the view state, its reducer and the address round-trip (`?view=`, `?layout=`, `?item=`, `?q=`, `?project=`, filters).
-- `src/admission.ts`: Queue triage for existing issues: the preview and the result read, and each said in a line.
-  Pure; tested in `test/admission.test.ts`.
-- `src/pools.ts`: Start agents: the tracker's pool list read, each supervisor's state in words, and a request's id
-  and count. Pure; tested in `test/pools.test.ts`.
-- `src/moving.ts`: Why nothing is moving: the chain from source to worker diagnosed row by row, and the tracker's
-  eligibility answer read. Pure; tested in `test/moving.test.ts`, one fixture per row.
-- `src/projects.ts`: the project scope: the Projects list, which items, Blocked rows and features are in scope, and
-  the scope in the address. Tested in `test/projects.test.ts`.
-- `src/decisions.ts`: the decision inbox's facts (owner, age, overdue, what an item holds back, the recommendation), the
-  answers on their way to a worker, a duplicate answer's recorded one, and what waits in other projects. Pure.
-- `src/ui/inbox-extras.ts`: Answered and the other-projects line under Needs you.
-- `src/writes.ts`: what each item allows, the request for each write, how the tracker's answer reads, undo,
-  and the write list. `src/tracker.ts`: the REST client. Both pure, tested in `test/writes.test.ts`.
-- `src/views.ts`: filters, the view in the address, and saved views. `src/group-by.ts`: the table of Group by keys.
-- `src/home.ts`: what Home shows (flow segments, the top of the queue, what's next, the team's waits, the agents
-  now, root blockers, red mains and the system strip, the aging points, the cumulative flow and the feature lights), pure and tested in `test/home.test.ts`. `src/ui/home-view.ts` draws it.
-  `src/seen.ts`: the last-seen mark and the "Since you were last here" diff, tested in `test/seen.test.ts`.
-- `src/feature-graph.ts`: the dependency graph's statuses, filters, fold of finished work, list form and address; `src/ui/graph-view.ts` draws it. Pure part tested in `test/feature-graph.test.ts`.
-- `src/keys.ts`, `src/palette.ts`, `src/list.ts`: the shortcut registry, palette ranking and stage grouping.
-  All pure, tested in `test/`.
-- `src/ui/`: the views (shell, Home, filter bar, list, board, panel, palette, shortcuts, saved-view dialog, status line), `tokens.css` for colour, space and
-  type, and `app.css`.
-- `check/`: the headless Chrome check and its fixture log.
+- `Dockerfile`: builds the app with `dx` and serves it with nginx. The build context is the repository root.
+- `nginx.conf.template`: the page at `/`, the `/v1` proxy to the tracker, and the old `/app/` and `/classic/` paths.
+- `kbl-csp.sh`: writes the page's Content-Security-Policy at start; `check/csp.test.mjs` tests it.
+- `package.json`: esbuild, which `dx` runs to bundle the app's script, and axe-core for the browser check.
+- `../app`: the page. `app/src/follow.rs` is the read-then-subscribe join, `app/src/logic/` what each view decides
+  (pure and tested), `app/src/ui/` the views, and `app/assets/` the tokens and styles.
 - `../wasm`: the Rust crate that wraps `core`'s fold for the page.
-- `../wasm/golden`: logs and the state the native fold gives for each. The wasm fold must match them in
-  `test/fold.test.ts`, and the native one in `wasm/tests/golden.rs`.
+- `../wasm/golden`: logs and the state the native fold gives for each, checked in `wasm/tests/golden.rs`.

@@ -135,11 +135,10 @@ the same repository should not make two projects.
 | Workers and costs | Attribute idle workers to their launch project and attempt usage to the item's project, not the currently visible tab. |
 | Missing or ambiguous target | Show under **Unassigned** in the global view. Never infer a target from the last selected project. |
 
-The current [shell](../../dashboard/src/ui/shell.ts) opens sidebar views with cleared filters, and
-[view encoding](../../dashboard/src/views.ts) treats Home differently from lists. A repo facet alone
-will therefore not preserve project context. Add a separate scope to `ViewState` and `AddressState`
-in [state.ts](../../dashboard/src/state.ts). A proposed address within a team is
-`?project=github%3AGetFelix%2FKBL&view=inbox`. Preserve scope through Home, saved views, refresh,
+The TypeScript page's shell opened sidebar views with cleared filters, and its view encoding treated
+Home differently from lists, so a repo facet alone did not preserve project context. The app keeps a
+separate project scope in the address ([view encoding](../../app/src/logic/views.rs),
+[projects](../../app/src/logic/projects.rs)), as in `?project=github%3AGetFelix%2FKBL&view=inbox`. Preserve scope through Home, saved views, refresh,
 browser history and links copied to another tab. A saved filter can narrow scope, never widen it.
 
 Apply scope before computing counts, facets, grouping, search results and bulk-action targets. Keep
@@ -151,7 +150,7 @@ the global view.
 
 ### From Start agents to a running worker
 
-The [Workers dialog](../../dashboard/src/ui/workers-view.ts) groups workers by supervisor and exposes
+The [Workers page](../../app/src/ui/workers.rs) groups workers by supervisor and exposes
 stop controls. The [MCP supervisor](../../mcp/src/supervise.rs) owns one `Mutex<Pool>`; `start` sets
 that pool's target, filter, profile and model before topping it up. Calling it again with Felix is not
 the same as creating an independent Felix pool. A project switch must never retarget a running pool.
@@ -272,7 +271,7 @@ pause replacement launches instead of spending the item's retry budget on identi
    inherited issue, intake, target and previous answers. Check that the target is `github / GetFelix/KBL`
    and the worktree matches. If the item is already in progress, locate the recorded branch or PR first.
 2. Read [CONTRIBUTING.md](../../CONTRIBUTING.md), the claim's rules and the acceptance criteria. Inspect
-   [sources-view.ts](../../dashboard/src/ui/sources-view.ts) and the rule handling before deciding whether
+   [the sources page](../../app/src/ui/sources.rs) and the rule handling before deciding whether
    the change is presentation-only or needs tracker changes.
 3. Use `work_progress` to record the plan and branch. If the issue doesn't say whether old imports
    should be admitted automatically, ask through KBL before changing their state. Include the number
@@ -364,7 +363,7 @@ the dashboard. If a reason isn't available, say which signal is missing instead 
 ## 5. Validate the spec and design experience
 
 The editor hasn't been evaluated hands-on in this assessment. Exercise the existing
-[editor](../../dashboard/src/doc-editor.ts) and [publishing design](spec-editor.md) before deciding
+[editor](../../app/src/logic/doc_editor.rs) and [publishing design](spec-editor.md) before deciding
 whether anything needs rewriting. Evaluate them as part of a complete engineering workflow:
 
 ```text
@@ -385,10 +384,10 @@ Use an actual feature instead of evaluating the editor against a sample document
 design in the KBL repository. Give the spec a testable requirement: **A KBL worker with an empty queue
 must not claim a ready Felix item.** In the design, describe the worker binding and restart behavior.
 Link the implementation and regression-test items to the relevant sections using the existing
-[document relationships](../../dashboard/src/feature-docs.ts).
+[document relationships](../../app/src/logic/feature_docs.rs).
 
 1. Edit Markdown, preview it, navigate away and return. Reload the tab and verify the same draft
-   returns for the same person, document and base commit. The [current draft](../../dashboard/src/doc-editor.ts)
+   returns for the same person, document and base commit. The [current draft](../../app/src/logic/doc_editor.rs)
    uses `sessionStorage`; closing the tab is not durable recovery. Warn before loss and make it clear
    whether the text exists only in this tab.
 2. Save to a new PR, edit again and update that PR. Label **Draft in this tab**, **Save pending**,
@@ -470,12 +469,12 @@ Don't hand the backlog to unattended workers until the claim, escalation and res
 
 | Change | Starting points | Evidence required to move on |
 |---|---|---|
-| Establish a baseline | [Quickstart](../../README.md#quick-start), [source form](../../dashboard/src/ui/sources-view.ts) | Record time, manual steps and first failure from import to claim. Repeat with a durable restart. |
-| Scope dashboard reads and actions | [State](../../dashboard/src/state.ts), [views](../../dashboard/src/views.ts), [shell](../../dashboard/src/ui/shell.ts), [Home](../../dashboard/src/home.ts) | In a two-repo fixture, clear filters, reload, navigate back and switch during a bulk selection. No stale count or action crosses projects. |
+| Establish a baseline | [Quickstart](../../README.md#quick-start), [source form](../../app/src/ui/sources.rs) | Record time, manual steps and first failure from import to claim. Repeat with a durable restart. |
+| Scope dashboard reads and actions | [State](../../app/src/app.rs), [views](../../app/src/logic/views.rs), [shell](../../app/src/ui/mod.rs), [Home](../../app/src/ui/home.rs) | In a two-repo fixture, clear filters, reload, navigate back and switch during a bulk selection. No stale count or action crosses projects. |
 | Bind supervisor and claims | [Supervisor tests](../../mcp/src/supervise/tests.rs), [MCP work tests](../../mcp/src/work/tests.rs), [claim checks](../../dev/check-tracker-claims.mjs) | Give Felix the highest priority item. Drain KBL, restart a worker with a hold and stop the KBL pool. Felix remains independent throughout. |
 | Deliver the first skills | [Work client](../../mcp/src/work.rs), [supervisor check](../../dev/check-supervise.mjs) | A fresh worker follows repository rules without a custom prompt, reports progress and parks an ambiguous task through KBL. |
-| Close the decision loop | [Inbox](../../dashboard/src/inbox.ts), [actions](../../dashboard/src/ui/inbox-actions.ts), [work checks](../../dev/check-tracker-work.mjs) | Kill the asking worker, answer in one of two tabs and verify one accepted answer reaches the replacement worker. |
-| Deliver from a spec | [Editor UI](../../dashboard/src/ui/doc-editor-view.ts), [spec editor check](../../dev/check-spec-editor.mjs) | Complete the walkthrough in section 5, including a conflicting save and a changed requirement. |
+| Close the decision loop | [Needs you](../../app/src/ui/inbox.rs), [actions](../../app/src/ui/actions.rs), [work checks](../../dev/check-tracker-work.mjs) | Kill the asking worker, answer in one of two tabs and verify one accepted answer reaches the replacement worker. |
+| Deliver from a spec | [Editor UI](../../app/src/ui/doc_editor.rs), [spec editor check](../../dev/check-spec-editor.mjs) | Complete the walkthrough in section 5, including a conflicting save and a changed requirement. |
 
 These are proposed extensions to existing checks, not claims that those checks already prove the
 milestone. Re-estimate after the first restart and two-pool trials. Durable bootstrap and the

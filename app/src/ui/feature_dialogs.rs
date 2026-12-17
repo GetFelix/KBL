@@ -1,4 +1,4 @@
-//! A feature page's dialogs, from `dashboard/src/ui/feature-dialogs.ts`: the commit panel
+//! A feature page's dialogs, from the TypeScript page's `feature-dialogs.ts`: the commit panel
 //! (commit, supersede, accept, and writing the decision for an accepted proposal), publishing a
 //! spec commit with what it would do, and the reason box for reject, close and reopen. Each
 //! sends its own request with the viewer's token, shows the tracker's refusal in place and keeps

@@ -1,5 +1,5 @@
 //! What a person can do to an item, the tracker request for each, how its answer reads, and
-//! which writes can be undone. From `dashboard/src/writes.ts`, with no UI: `app` sends the
+//! which writes can be undone. From the TypeScript page's `writes.ts`, with no UI: `app` sends the
 //! requests and the panel shows the results. Every write is one of the tracker's person routes,
 //! sent with the viewer's own token, so the app can never do more than the person could with
 //! curl.

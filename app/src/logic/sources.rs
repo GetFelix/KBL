@@ -1,6 +1,6 @@
 //! The Sources page's logic, kept free of the DOM: reading the tracker's sources, connections,
 //! templates and dry runs, each source's status from the fold, filtering, and the words of a bulk
-//! confirm or a refusal. A port of `dashboard/src/sources.ts` and `sources-access.ts`; the rules
+//! confirm or a refusal. A port of the TypeScript page's `sources.ts` and `sources-access.ts`; the rules
 //! form lives in `sources_form.rs`. Rule checks run in core (`kbl_wasm::check_source_rules`), so
 //! the page refuses what the tracker refuses, in the same words.
 

@@ -1,5 +1,5 @@
 //! A person's adjustment of triage's advice on a proposal: what it waits on and how it should be
-//! split. From `dashboard/src/advice.ts`. Pure: the Needs-you strip draws the form and `app`
+//! split. From the TypeScript page's `advice.ts`. Pure: the Needs-you strip draws the form and `app`
 //! sends the write.
 
 use crate::model::{ItemRow, Proposal};

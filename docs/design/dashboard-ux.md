@@ -1,6 +1,6 @@
 # Dashboard UX
 
-The dashboard in `dashboard/` is the page a person keeps open to see where the work is. Its bar is set in
+The dashboard is the page a person keeps open to see where the work is. It is the Dioxus app in `app/`, served by the image built from `dashboard/` ([dioxus-port.md](dioxus-port.md)); the TypeScript page this file first described was removed once the app replaced it. Its bar is set in
 [work-tracker.md](../work-tracker.md#the-dashboard) and the style frame `prototype/intake-frame.html`: it should
 feel like Linear, Jira or GitHub Projects, so nobody has to learn a new model. This page records what was wrong
 with the first page, the conventions the dashboard follows now, the checklists it is held to, and the plan for
@@ -22,8 +22,8 @@ Phase 3: [Needs you](img/inbox-dark.png), [sign in](img/sign-in-dark.png), [answ
 
 More shots: [palette](img/palette-dark.png), [shortcuts](img/shortcuts-light.png), [panel](img/panel-dark.png),
 [overlap](img/overlap-dark.png), [loading](img/loading-dark.png), [no match](img/empty-search-dark.png), [stopped](img/error-dark.png), [cannot reach the gateway](img/unreachable-dark.png),
-[phone](img/phone-dark.png), [light list](img/list-light.png). `node dashboard/check/browser.mjs <dir>`
-regenerates the "after" set.
+[phone](img/phone-dark.png), [light list](img/list-light.png). These shots are of the TypeScript page;
+`node app/check/browser.mjs <built dir> <dir>` saves a shot of every view of the app in both themes.
 
 ## What was wrong, worst first
 
@@ -37,8 +37,8 @@ regenerates the "after" set.
 
 Worse than all of these, the built page never got past "Reading history". Rollup decided the transport's
 `onMessage` was the empty default it was declared with and dropped the call, so no record reached the fold.
-`npm run dev` was fine, which is why nobody saw it. `test/gateway.test.ts` now bundles `gateway.ts` the way the
-page does and checks a message gets through, and CI runs the page itself in Chrome (`npm run check`).
+`npm run dev` was fine, which is why nobody saw it. From then on CI ran the built page itself in Chrome, and it
+still does for the app: `app/check/browser.mjs` opens the release-shaped web build on every pull request.
 
 ## Conventions
 
@@ -215,9 +215,9 @@ tab is today, where it is plainer than the design:
 The palette has every editor command ("Save artifact as pull request", "Show problems", "Discard draft", "Link
 artifact") and the tab's views ("Show proposed links", "Show flowcharts"). The browser check runs axe, in both themes, on the
 tab, the editor's text and preview, its leave guard, the margin, the proposed links, the flowcharts, a flow's
-preview, the code section and the slice, and checks that Esc and Tab leave the text box; `node dashboard/check/browser.mjs <dir>` writes the
-shots `artifacts-*`, `editor-model-*`, `editor-api-*`, `editor-preview-*`, `editor-margin-*`, `flowcharts-*`,
-`editor-flow-*`, `code-*` and `code-slice-*` for both themes.
+preview, the code section and the slice, and checks that Esc and Tab leave the text box. That was the TypeScript
+page's check; the app's (`app/check/browser.mjs`) runs axe on every view and every doc form of its fixture in both
+themes, and saves a shot of each.
 
 ## Nielsen's heuristics
 
@@ -236,37 +236,33 @@ shots `artifacts-*`, `editor-model-*`, `editor-api-*`, `editor-preview-*`, `edit
 
 ## WCAG 2.2 AA
 
-`npm run check` runs axe-core (WCAG 2.0 to 2.2 A/AA rules and best practice) on the list, palette, shortcuts,
-no-match, setup, stopped and phone views, in both themes, and on the board in both themes and both densities,
-the filtered list, the save dialog and the phone menu, and on every write state: the Needs you view, signed
-out, the sign-in error, the answer form, a write pending, a refusal, a tier set, the bulk bar and the confirm
-dialog, and on the story panel. It fails CI on a serious or critical violation.
+`app/check/browser.mjs` runs axe-core (WCAG 2.0 to 2.2 A/AA rules and best practice) on every view and every doc
+form of the app's fixture, in both themes, under the image's own Content-Security-Policy. It fails CI on a serious
+or critical violation, a policy refusal, a page error or an id used twice.
 
-Four more checks run in CI beside axe:
-
-- **Contrast tokens** (`dashboard/test/contrast.test.ts`, part of `npm test`) computes the contrast of every text
-  colour on every surface and of the focus ring and control edges, from `tokens.css`, in both themes. Text must reach
-  4.5:1 and edges and the ring 3:1. It is exact where axe samples rendered pixels, and a translucent edge is
+- **Contrast tokens** (`app/src/contrast.rs`, part of `cargo test`) computes the contrast of every text colour on
+  every surface and of the focus ring and control edges, from `app/assets/tokens.css`, in both themes. Text must
+  reach 4.5:1 and edges and the ring 3:1. It is exact where axe samples rendered pixels, and a translucent edge is
   composited over its surface first.
-- **Landmarks and live regions** (browser check): one `main`, one `h1`, every `nav` named, and the connection status
-  and announcer present as polite live regions.
-- **Keyboard** (browser check): Tab walks the page, and every stop must be on screen and draw a focus indicator.
 - **Performance budget**, below.
+
+The TypeScript page's browser check also walked the page with Tab, checked that every stop was on screen with a
+focus indicator, and checked its landmarks and live regions. The app's check does not do those yet.
 
 ### Performance budget
 
-A fixture log of 10,000 items (about 38,500 records, `bigLog` in `dashboard/check/fixture.mjs`) is folded two ways. The
-numbers live in `dashboard/check/budget.mjs`, and CI fails when one is over.
+A log of 10,000 items is folded by the crate the app folds with (`wasm/tests/budget.rs`, part of
+`cargo test --workspace`), and CI fails when a measure is over.
 
-| Measure | Where | Budget |
-| --- | --- | --- |
-| Fold of 10,000 items plus reading them back, wasm in node | `npm test` (`test/budget.test.ts`) | Per-record cost under 4x that of a 1000-item fold; 10 s hang bound |
-| Time spent in `fold.apply` while the page loads the log | `npm run check` | 1000 ms (220 to 290 ms on a CI runner) |
-| First useful paint: the first list row on screen | `npm run check` | 3000 ms (about 900 ms on a CI runner) |
-| Live with the whole log | `npm run check` | 6000 ms (about 1600 ms on a CI runner) |
+| Measure | Budget |
+| --- | --- |
+| Fold of 10,000 items plus reading them back | Per-record cost under 4x that of a 1000-item fold |
+| The flow of 10,000 items as JSON | 250 ms |
+| Layout of 200 items and 1000 links | 150 ms |
 
-Budgets are a measured baseline plus margin for a shared CI runner. The browser check prints its numbers on a
-`perf:` line, so a budget can be tightened from a run. Raising one needs a reason in the change that does it.
+A debug build gets six times each time budget. The TypeScript page's browser check also timed the fold while the
+page loaded, the first list row on screen and going live with the whole log; the app's check does not time the
+page yet.
 
 | Criterion | Status |
 | --- | --- |

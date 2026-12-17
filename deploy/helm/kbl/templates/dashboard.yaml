@@ -25,12 +25,9 @@ data:
       # A redirect keeps the address the browser used, not nginx's own port.
       absolute_redirect off;
 
-      # The page is the Dioxus app; the TypeScript page it replaces is at /classic/ for one
-      # release. The app was at /app/ while the port ran: an old link keeps its view.
-      location /classic/ {
-        try_files $uri /classic/index.html =404;
-      }
-      location ~ ^/app(/|$) {
+      # The page is the Dioxus app. It was at /app/ while the port ran, and the TypeScript
+      # page it replaced was at /classic/ for one release: an old link to either keeps its view.
+      location ~ ^/(app|classic)(/|$) {
         return 301 /$is_args$args;
       }
 

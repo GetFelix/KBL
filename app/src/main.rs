@@ -1,13 +1,15 @@
 //! KBL's interface in Dioxus: the same page on the web, desktop and phones, drawn from the
-//! same fold the TypeScript dashboard reads (kbl-wasm), in the GetFelix design language.
+//! tracker's own fold (kbl-wasm), in the GetFelix design language.
 
 mod app;
 mod board;
+#[cfg(test)]
+mod contrast;
 mod dom;
 #[cfg(any(test, feature = "fixture"))]
 mod fixture;
 mod follow;
-// Ported whole from the TypeScript page; later parts of the port use the rest.
+// Ported whole from the TypeScript page; some of it no view uses yet.
 #[allow(dead_code)]
 mod logic;
 #[allow(dead_code)]

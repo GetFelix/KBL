@@ -1,4 +1,4 @@
-//! What the artifact editor decides without a page (`dashboard/src/doc-editor.ts`,
+//! What the artifact editor decides without a page (the TypeScript page's `doc-editor.ts`,
 //! docs/design/spec-editor.md#the-editor): who may edit and save, the bounds on the text, the
 //! problems list, the draft kept on this device, and the words for a save. The text goes to
 //! the tracker only when the person saves; until then, and after, the draft lives in this

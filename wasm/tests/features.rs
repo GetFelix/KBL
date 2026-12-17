@@ -1,10 +1,9 @@
 //! The light the page shows is the light the tracker computes. The tracker
 //! answers its page with `State::feature_light`; the page's WebAssembly build
 //! must give the same bytes for every feature on every golden log, after each
-//! record and not only at the end. The node test in
-//! `dashboard/test/features.test.ts` checks the compiled build against
-//! `golden/format_30.lights.json`, which the native fold writes here:
-//! `WRITE_GOLDEN=1 cargo test -p kbl-wasm --test features`.
+//! record and not only at the end. The app calls this crate's `Folder`, so these
+//! tests are the page's. `golden/format_30.lights.json` pins the lights; the
+//! native fold writes it here: `WRITE_GOLDEN=1 cargo test -p kbl-wasm --test features`.
 
 use std::collections::BTreeMap;
 

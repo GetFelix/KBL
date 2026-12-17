@@ -1,6 +1,6 @@
 //! What claims cost, for the Spend page, and every model's prices, for the Prices page. The
 //! numbers are the fold's `spend` and nothing is estimated here. Ported from
-//! `dashboard/src/spend.ts`.
+//! the TypeScript page's `spend.ts`.
 
 use std::collections::{BTreeMap, BTreeSet};
 

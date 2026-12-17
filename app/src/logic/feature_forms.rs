@@ -1,4 +1,4 @@
-//! The forms that create a feature and change one, from `dashboard/src/feature-forms.ts`: what
+//! The forms that create a feature and change one, from the TypeScript page's `feature-forms.ts`: what
 //! each field takes, the request each sends, and who may. The limits are the tracker's
 //! (core/src/work.rs), so a form refuses what the fold would.
 

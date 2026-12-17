@@ -1,6 +1,6 @@
 //! Group by: the fields an item row already has, as a table. A key adds one entry here and the
 //! list, the address, saved views, the toolbar and the palette all pick it up. From
-//! `dashboard/src/group-by.ts`.
+//! the TypeScript page's `group-by.ts`.
 
 use std::cmp::Ordering;
 

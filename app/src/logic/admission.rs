@@ -1,5 +1,5 @@
 //! Queue triage for existing issues (docs/design/kbl-builds-kbl.md, "First-run experience";
-//! #596). From `dashboard/src/admission.ts`. Under `propose` an imported issue waits in Triage for
+//! #596). From the TypeScript page's `admission.ts`. Under `propose` an imported issue waits in Triage for
 //! a person and no agent work is queued, and changing the rule later re-reads nothing. The
 //! tracker previews a project's waiting roots and gives each the triage and augment items
 //! `admit` would have, with the same ids, rechecking each on write.

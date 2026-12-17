@@ -2,7 +2,7 @@
 //! open the same view here: a bare address is Home, `?view=inbox` is Needs you, and an address
 //! that asks the list for something (a search, a filter, a layout or a grouping) opens All work.
 //! Filters only offer values the log recorded, so a facet nobody recorded has nothing to pick
-//! and is not shown. From `dashboard/src/views.ts`.
+//! and is not shown. From the TypeScript page's `views.ts`.
 
 use std::collections::BTreeMap;
 

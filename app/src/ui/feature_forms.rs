@@ -1,4 +1,4 @@
-//! The forms that make a feature and change one, from `dashboard/src/ui/feature-form-dialogs.ts`:
+//! The forms that make a feature and change one, from the TypeScript page's `feature-form-dialogs.ts`:
 //! New feature on the list, and Link spec, Change owner and Raise budget on a feature page. Each
 //! checks its fields with `logic::feature_forms`, sends with the viewer's token, puts a problem
 //! next to the field it is about and keeps what was typed.

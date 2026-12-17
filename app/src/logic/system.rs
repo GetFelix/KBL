@@ -1,5 +1,5 @@
 //! The System card: where each source, agent token and published spec stand, from recorded
-//! timestamps only. From `systemHealth` in `dashboard/src/home.ts`. Home reads feature rows only
+//! timestamps only. From `systemHealth` in the TypeScript page's `home.ts`. Home reads feature rows only
 //! for a signed-in person, as the TypeScript page does.
 
 use super::metrics::dur;

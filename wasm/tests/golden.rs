@@ -1,8 +1,7 @@
 //! The fold the page runs must give the state the tracker's fold gives, on the
-//! logs the core tests already pin. The page's WebAssembly build is checked
-//! against the same `.state.json` files by `dashboard/test/fold.test.ts`, so a
-//! change to the fold shows up in both until the files are regenerated:
-//! `WRITE_GOLDEN=1 cargo test -p kbl-wasm --test golden`.
+//! logs the core tests already pin. The app folds with this crate's `Folder`, so
+//! a change to the fold shows up here against the `.state.json` files until they
+//! are regenerated: `WRITE_GOLDEN=1 cargo test -p kbl-wasm --test golden`.
 
 use kbl_core::codec::Codec;
 use kbl_core::work::{WorkLogged, WorkRecord};

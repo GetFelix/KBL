@@ -1,6 +1,6 @@
 //! The write dialogs: the confirm step before a write that cannot be undone (WCAG 3.3.4: the
 //! person reviews what will be written, and can cancel), and the block, assign, needs and redo
-//! dialogs. From `dashboard/src/ui/write-dialogs.ts`. Each checks the item again as it is now
+//! dialogs. From the TypeScript page's `write-dialogs.ts`. Each checks the item again as it is now
 //! when it opens and when it sends.
 
 use dioxus::prelude::*;

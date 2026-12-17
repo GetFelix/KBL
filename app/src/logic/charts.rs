@@ -1,5 +1,5 @@
 //! Home's two charts and their axes: the aging work in progress and the cumulative flow, from
-//! `dashboard/src/home.ts`. Pure: the view draws what these return, and the words a screen
+//! the TypeScript page's `home.ts`. Pure: the view draws what these return, and the words a screen
 //! reader hears come from here too.
 
 use std::collections::BTreeMap;

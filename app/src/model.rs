@@ -1,5 +1,5 @@
 //! The rows the fold answers with, as the page reads them. Each mirrors a type in
-//! `dashboard/src/fold.ts` and is filled from the same JSON the TypeScript page parses, so
+//! the TypeScript page's `fold.ts` and is filled from the same JSON the TypeScript page parses, so
 //! both pages read one contract. A field this build does not know is ignored; a field an
 //! older fold leaves out takes its default.
 
@@ -49,7 +49,7 @@ pub struct Blocker {
     pub awaiting_release: bool,
 }
 
-/// An open item a link holds back, with what holds it. See `BlockedRow` in `dashboard/src/fold.ts`.
+/// An open item a link holds back, with what holds it. See `BlockedRow` in the TypeScript page's `fold.ts`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct BlockedRow {
@@ -140,7 +140,7 @@ pub struct CheckTry {
     pub log: Option<String>,
 }
 
-/// One item as the fold's `items_json` has it. See `ItemRow` in `dashboard/src/fold.ts`.
+/// One item as the fold's `items_json` has it. See `ItemRow` in the TypeScript page's `fold.ts`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ItemRow {
@@ -229,7 +229,7 @@ pub struct WorkerHold {
     pub attempt: u32,
 }
 
-/// One delegated worker, as `workers_json` has it. See `dashboard/src/workers.ts`.
+/// One delegated worker, as `workers_json` has it. See the TypeScript page's `workers.ts`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct WorkerRow {

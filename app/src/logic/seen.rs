@@ -1,6 +1,6 @@
 //! "Since you were last here": what moved between a viewer's last-seen mark and now. The mark is
 //! the log offset plus a one-line state per root item, kept on the viewer's machine only, so the
-//! diff is a fold over recorded fields and never leaves it. Ported from `dashboard/src/seen.ts`.
+//! diff is a fold over recorded fields and never leaves it. Ported from the TypeScript page's `seen.ts`.
 
 use std::collections::BTreeMap;
 

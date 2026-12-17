@@ -113,7 +113,7 @@ pub fn forget() {
 
 const PERSON_KEY: &str = "kbl.session.person";
 
-/// The tab's person token, kept as the TypeScript page keeps it: in this tab only, never in the
+/// The tab's person token, kept in this tab only, never in the
 /// address or the store. Desktop and phone apps keep none, so each start asks again.
 pub fn load_person() -> Option<String> {
     #[cfg(feature = "web")]

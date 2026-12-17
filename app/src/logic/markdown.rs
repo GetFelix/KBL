@@ -1,4 +1,4 @@
-//! Markdown from a repo file, as a list of typed nodes (`dashboard/src/doc-markdown.ts`). The
+//! Markdown from a repo file, as a list of typed nodes (the TypeScript page's `doc-markdown.ts`). The
 //! page builds elements from these, so there is no HTML string to sanitize and raw HTML in a
 //! file shows as the text it is (docs/design/spec-editor.md#rendering-libraries). Every loop is
 //! linear in the input or capped, and nothing here panics on any text.

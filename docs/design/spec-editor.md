@@ -245,11 +245,11 @@ the caps above, a few thousand edges. The bounds that keep it responsive:
 
 | Measure | Bound |
 |---|---|
-| Layout of 200 items and 1000 edges, in wasm | Under 50 ms on a developer machine and under 150 ms on a CI runner. `dashboard/check/budget.mjs` fails over it |
+| Layout of 200 items and 1000 edges, in wasm | Under 50 ms on a developer machine and under 150 ms on a CI runner. `wasm/tests/budget.rs` fails over it |
 | Re-layout on a status change | None. A status change restyles the node. Only a change to the nodes or edges lays out again, and it starts from the previous column order so nodes do not jump |
 | Nodes drawn | Over 80 visible, finished subtrees collapse to one node with a count. A click expands them |
 | Edges drawn | At most 2000. Over that the view says how many it left out and the list still has all of them |
-| Rendering | SVG built with `createElementNS`, one element per node and edge, updated in place by item id |
+| Rendering | SVG elements built by Dioxus, one per node and edge, updated in place by item id |
 
 If the layout budget is missed, the same function moves into a worker. It takes and returns plain structures, so it can
 move without a rewrite.
@@ -393,13 +393,13 @@ choice is kept beside it.
 
 | Need | Built | Planned, not built |
 |---|---|---|
-| Markdown | A bounded in-tree parser in the dashboard (`dashboard/src/doc-markdown.ts`) that returns a typed node list, not HTML. The page builds elements with `createElement` and `textContent`, so there is no HTML string to sanitize and no `innerHTML`. Raw HTML in a doc is shown as text. The summary ingest writes reads Markdown with the core's own outline (`kbl_core::spec_marks`) | `pulldown-cmark` in the wasm build |
+| Markdown | A bounded in-tree parser in the dashboard (`app/src/logic/markdown.rs`) that returns a typed node list, not HTML. The page builds Dioxus elements and text nodes from it, so there is no HTML string to sanitize and no `innerHTML`. Raw HTML in a doc is shown as text. The summary ingest writes reads Markdown with the core's own outline (`kbl_core::spec_marks`) | `pulldown-cmark` in the wasm build |
 | Text editor | A native `textarea`: its own undo history (form changes are typed into it), input methods, selection and accessibility, under the same CSP with no spike | CodeMirror 6 in a lazily loaded chunk |
 | YAML and JSON with spans | `yaml-rust2` events placed by line and column, and an in-tree JSON scanner with spans (`core/src/model_form/spans.rs`), in one crate that ingest and the wasm share | A YAML parser such as `saphyr` |
 | Diff and merge | An in-tree line diff for the spec commit diff (`kbl_core::spec_marks::diff`). No three-way merge: a moved head is a `conflict` and the draft stays in the tab | `similar` with an in-tree three-way merge and a conflict view |
 | Graph layout | In-tree layered layout in `kbl-core`, held to its time bound by `check/budget.mjs` | As built |
 | Mermaid | Not drawn. An in-tree reader (`kbl_core::flow::read`) lists a diagram's nodes, edges and messages as text, and the `%% kbl` bindings are read by the summary function, so flows have a list form and a live overlay with no library | The Mermaid library in a lazy chunk with `securityLevel: 'strict'`, or SVG rendered in CI |
-| SVG output | `createElementNS` with presentation classes from the stylesheet, for the dependency graph, a model's reference graph and the call-graph slice | As built |
+| SVG output | SVG elements built by Dioxus, with presentation classes from the stylesheet, for the dependency graph, a model's reference graph and the call-graph slice | As built |
 
 Net new browser dependencies: none. The wasm grows with the summary, form and flow code only.
 
@@ -798,7 +798,7 @@ Where step 4 differs from the text above, the code is the source:
   design's own bar (no new dependency without the lockfile PR) cannot be met in this step. A textarea gives one undo
   history, input methods and a text selection for free, and passes the same CSP with no spike needed. A rich editor
   can replace it behind the same buffer later.
-- Markdown preview is a bounded parser in `dashboard/src/doc-markdown.ts` that returns a typed node list, with the
+- Markdown preview is a bounded parser in `app/src/logic/markdown.rs` that returns a typed node list, with the
   rules of the Markdown row in [Threats](#threats). It is not `pulldown-cmark` in wasm, because the step adds no
   Rust dependency to the wasm build. It keeps the property that matters: no HTML string exists.
 - No route returns a doc's text, so the editor cannot open the repo's version. The buffer starts from a draft kept in

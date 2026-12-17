@@ -420,4 +420,34 @@ mod tests {
             }
         }
     }
+
+    /// No view parses a string as HTML: an upstream title or a doc's text is always a text node.
+    /// Dioxus sets text as text, so the only ways in are its raw HTML attribute and the DOM's own
+    /// parsers, which neither the views nor dom.js use.
+    #[test]
+    fn no_view_parses_html() {
+        let root = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        let mut dirs = vec![root];
+        let banned = [
+            ["dangerous", "_inner_html"].concat(),
+            ["inner", "HTML"].concat(),
+            ["outer", "HTML"].concat(),
+            ["insertAdjacent", "HTML"].concat(),
+            ["DOM", "Parser"].concat(),
+            ["createContextual", "Fragment"].concat(),
+        ];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).expect("src") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let src = std::fs::read_to_string(&path).expect("read");
+                for b in &banned {
+                    assert!(!src.contains(b.as_str()), "{path:?} uses {b}");
+                }
+            }
+        }
+    }
 }

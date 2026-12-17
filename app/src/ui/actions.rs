@@ -1,5 +1,5 @@
 //! The open item's actions in the panel, and the activity line that says what the last writes
-//! did, and the bar of bulk actions for the marked rows. From `dashboard/src/ui/item-actions.ts`
+//! did, and the bar of bulk actions for the marked rows. From the TypeScript page's `item-actions.ts`
 //! and `bulk-bar.ts`. What a
 //! write sends and when it is allowed lives in `logic::writes`; this module lays it out.
 
