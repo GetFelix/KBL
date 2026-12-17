@@ -124,6 +124,8 @@ impl ArchProblem {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArchTree {
     pub repo: String,
+    /// The source ingest read the repo from, such as `github`.
+    pub source: Option<String>,
     pub commit: Option<String>,
     /// None when the repo has no architecture files the tracker could read.
     pub tree: Option<String>,
@@ -133,6 +135,7 @@ pub struct ArchTree {
 pub fn parse_tree(v: &serde_json::Value) -> ArchTree {
     ArchTree {
         repo: v["repo"].as_str().unwrap_or_default().to_string(),
+        source: v["source"].as_str().map(str::to_string),
         commit: v["commit"].as_str().map(str::to_string),
         tree: Some(&v["tree"])
             .filter(|t| t.is_object())
@@ -146,6 +149,34 @@ pub fn parse_tree(v: &serde_json::Value) -> ArchTree {
             })
             .unwrap_or_default(),
     }
+}
+
+/// Where an element's code is on GitHub at the commit the files were read
+/// at: a file's page, or a directory's. None for another source, no commit,
+/// or a path that leaves the repo.
+pub fn code_href(t: &ArchTree, path: &str) -> Option<String> {
+    let commit = t.commit.as_deref()?;
+    let clean = !path.is_empty()
+        && path != "./"
+        && !path.starts_with('/')
+        && path
+            .trim_end_matches('/')
+            .split('/')
+            .all(|s| !s.is_empty() && s != "." && s != "..");
+    if !clean || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let href = crate::logic::features::spec_href(
+        t.source.as_deref(),
+        &t.repo,
+        path.trim_end_matches('/'),
+        Some(commit),
+    )?;
+    Some(if path.ends_with('/') {
+        href.replacen("/blob/", "/tree/", 1)
+    } else {
+        href
+    })
 }
 
 /// One step of the trail from the system down.

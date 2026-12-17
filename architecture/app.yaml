@@ -11,16 +11,21 @@ elements:
     elements:
       - kind: model
         name: Store
+        signature: "pub struct Store"
       - kind: function
         name: open_item
+        signature: "pub fn open_item(mut store: Store, id: Option<String>)"
       - kind: function
         name: open_feature
+        signature: "pub fn open_feature(store: Store, id: Option<String>)"
       - kind: function
         name: show_arch
         about: Opens the architecture map at an element, with an item marked.
+        signature: "pub fn show_arch(mut store: Store, v: crate::logic::arch::ArchView)"
       - kind: function
         name: arch_read
         about: Reads the repos with architecture files, or one repo's tree, from the tracker.
+        signature: "pub async fn arch_read(store: Store, repo: Option<String>) -> Result<serde_json::Value, String>"
         uses:
           - to: tracker/api
             about: POST /v1/work/code/architecture
@@ -39,10 +44,13 @@ elements:
     elements:
       - kind: type
         name: View
+        signature: "pub enum View"
       - kind: function
         name: decode_view
+        signature: "pub fn decode_view(search: &str) -> View"
       - kind: function
         name: encode_spec
+        signature: "pub fn encode_spec(search: &str, v: &ViewSpec) -> String"
   - kind: component
     id: ui
     name: Interface
@@ -55,6 +63,7 @@ elements:
       - kind: function
         name: App
         path: app/src/ui/mod.rs
+        signature: "pub fn App() -> Element"
       - kind: module
         id: work-map
         name: Work map
@@ -66,6 +75,7 @@ elements:
         elements:
           - kind: function
             name: Map
+            signature: "pub fn Map() -> Element"
       - kind: module
         id: arch
         name: Architecture map
@@ -75,6 +85,7 @@ elements:
         elements:
           - kind: function
             name: ArchMap
+            signature: "pub fn ArchMap() -> Element"
       - kind: module
         id: features
         name: Features
@@ -82,6 +93,7 @@ elements:
         elements:
           - kind: function
             name: Features
+            signature: "pub fn Features() -> Element"
   - kind: component
     id: work-map-logic
     name: Work map logic
@@ -93,10 +105,13 @@ elements:
     elements:
       - kind: model
         name: MapView
+        signature: "pub struct MapView"
       - kind: function
         name: drawn
+        signature: "pub fn drawn(m: &WorkMap, keep: &[&MapNode], hidden: &BTreeSet<LinkKind>, opened: &BTreeSet<String>) -> Drawn"
       - kind: function
         name: around
+        signature: "pub fn around(m: &WorkMap, id: &str) -> BTreeSet<String>"
   - kind: component
     id: arch-logic
     name: Architecture map logic
@@ -107,8 +122,10 @@ elements:
     elements:
       - kind: model
         name: ArchView
+        signature: "pub struct ArchView"
       - kind: model
         name: Level
+        signature: "pub struct Level"
       - kind: function
         name: level_of
         signature: "pub fn level_of(tree: &str, at: Option<&str>) -> Result<Level, String>"
@@ -117,6 +134,7 @@ elements:
         signature: "pub fn layout(level: &Level) -> Drawing"
       - kind: model
         name: Places
+        signature: "pub struct Places"
       - kind: function
         name: parse_places
         signature: "pub fn parse_places(text: &str) -> Result<Places, String>"
@@ -125,6 +143,8 @@ elements:
       - kind: function
         name: work_in
         about: The open items placed in an element or anywhere under it.
+        signature: "pub fn work_in<'a>(places: &'a Places, id: &str) -> Vec<&'a Placed>"
       - kind: function
         name: parts_holding
         about: Which parts on a level hold one item's places.
+        signature: "pub fn parts_holding(level: &Level, places: &Places, item: &str) -> Vec<String>"

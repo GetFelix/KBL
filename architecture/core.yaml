@@ -12,6 +12,15 @@ elements:
       - kind: model
         name: WorkRecord
         about: Every kind of record on the work log.
+        signature: "pub enum WorkRecord"
+      - kind: model
+        name: Target
+        about: "Where an item's work lands: a source and a repository in it, such as `github` and `GetFelix/felix-gateway`."
+        signature: "pub struct Target"
+      - kind: model
+        name: ReleaseWhy
+        about: "Why an agent hands an item back."
+        signature: "pub enum ReleaseWhy"
 
   - kind: component
     id: work-fold
@@ -37,6 +46,7 @@ elements:
       - kind: model
         name: State
         about: Everything the fold knows after a prefix of the log.
+        signature: "pub struct State"
         elements:
           - kind: method
             name: apply
@@ -49,12 +59,15 @@ elements:
             name: architecture_work
             path: core/src/architecture/place.rs
             about: The open items of one repo and their files, ready to place on its architecture.
+            signature: "pub fn architecture_work<'a>(&self, repo: &str, files_text: impl Fn(u64) -> Option<&'a str>) -> Vec<Work>"
       - kind: model
         name: Item
         about: One piece of work and where it stands.
+        signature: "pub struct Item"
       - kind: type
         name: Stage
         about: Where an item is, from ready to merged.
+        signature: "pub enum Stage"
       - kind: module
         id: work-map
         name: Work map
@@ -63,8 +76,15 @@ elements:
         elements:
           - kind: model
             name: WorkMap
+            signature: "pub struct WorkMap"
           - kind: type
             name: LinkKind
+            signature: "pub enum LinkKind"
+      - kind: model
+        name: Project
+        path: core/src/work_fold/projects.rs
+        about: "Where work happens: a source and its repository (`owner/name` on GitHub and GitLab, `org/project` on Azure DevOps), within the team whose log this is."
+        signature: "pub struct Project"
 
   - kind: component
     id: graph
@@ -77,6 +97,7 @@ elements:
         signature: "pub fn layout(nodes: &[ItemId], edges: &[(ItemId, ItemId)]) -> Layout"
       - kind: model
         name: Layout
+        signature: "pub struct Layout"
 
   - kind: component
     id: overlap
@@ -89,8 +110,10 @@ elements:
     elements:
       - kind: function
         name: overlaps
+        signature: "pub fn overlaps<'a>(state: &State, files_text: impl Fn(u64) -> Option<&'a str>) -> Vec<Overlap>"
       - kind: model
         name: Overlap
+        signature: "pub struct Overlap"
 
   - kind: component
     id: callgraph
@@ -104,6 +127,7 @@ elements:
     elements:
       - kind: model
         name: CallGraph
+        signature: "pub struct CallGraph"
       - kind: function
         name: parse
         signature: "pub fn parse(bytes: &[u8], commit: Option<&str>) -> Result<CallGraph, IndexCode>"
@@ -119,6 +143,7 @@ elements:
     elements:
       - kind: model
         name: Architecture
+        signature: "pub struct Architecture"
         elements:
           - kind: method
             name: at_path
@@ -144,20 +169,24 @@ elements:
         name: Level
         path: core/src/architecture/level.rs
         about: One element's parts, the links between them lifted to that level, and what outside uses it or is used by it.
+        signature: "pub struct Level"
       - kind: model
         name: Work
         path: core/src/architecture/place.rs
         about: One open item with the files it names and the symbols it is linked to.
+        signature: "pub struct Work"
       - kind: model
         name: Places
         path: core/src/architecture/place.rs
         about: Where each item landed, and the items that landed nowhere with the reason.
+        signature: "pub struct Places"
       - kind: function
         name: parse
         signature: "pub fn parse(files: &[(String, String)]) -> (Architecture, Vec<Problem>)"
       - kind: function
         name: screen
         about: Refuses a file with an alias or deep nesting before it is loaded.
+        signature: "fn screen(text: &str) -> Result<(), String>"
       - kind: function
         name: file_path_ok
         signature: "pub fn file_path_ok(path: &str) -> bool"
@@ -173,6 +202,15 @@ elements:
     uses:
       - to: core/codec
       - to: core/names
+    elements:
+      - kind: model
+        name: TokenHash
+        about: "The SHA-256 of a token, as 64 lowercase hex characters."
+        signature: "pub struct TokenHash(String)"
+      - kind: model
+        name: TeamName
+        about: "A team's name, which is also the name of its Felix namespace."
+        signature: "pub struct TeamName(String)"
 
   - kind: component
     id: org-fold
@@ -195,6 +233,7 @@ elements:
     elements:
       - kind: model
         name: Record
+        signature: "pub enum Record"
 
   - kind: component
     id: intake
@@ -234,12 +273,26 @@ elements:
     name: Names
     path: core/src/names.rs
     about: Run ids, keys and item ids, in the alphabet Felix allows for keys.
+    elements:
+      - kind: model
+        name: AgentName
+        about: "An agent's name: `planner`, `w1` to `w8`, `critic`."
+        signature: "pub struct AgentName(String)"
 
   - kind: component
     id: codec
     name: Codec
     path: core/src/codec.rs
     about: Records and stored values as JSON that an older reader still reads.
+    elements:
+      - kind: interface
+        name: Codec
+        about: "`encode` and `decode` for every format in this crate."
+        signature: "pub trait Codec: Serialize + DeserializeOwned + Sized"
+      - kind: model
+        name: DecodeError
+        about: "Bytes that are not a valid value of the type asked for."
+        signature: "pub struct DecodeError(serde_json::Error)"
 
   - kind: component
     id: content
@@ -253,6 +306,11 @@ elements:
         id: artifact
         name: Artifacts
         path: core/src/artifact.rs
+        elements:
+          - kind: model
+            name: ArtifactId
+            about: "`b-` and the base64url SHA-256 of the content: 45 characters, inside the key rule."
+            signature: "pub struct ArtifactId(String)"
       - kind: module
         id: stored
         name: Stored values

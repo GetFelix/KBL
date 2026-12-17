@@ -65,7 +65,9 @@ An element takes these keys, and no others:
   lives where its parent does.
 - `symbol`, for an interface, model, type, function or method whose declared
   name differs from `name`.
-- `signature`, for functions and methods.
+- `signature`, for any declared kind: a function's or method's full
+  signature, or the head of a type's declaration, as `pub struct State` or
+  `pub trait Source: Send + Sync`.
 - `uses`, other elements by full id, each a bare id or `{to, about}`.
 - `elements`, what it holds.
 
@@ -81,6 +83,9 @@ An element takes these keys, and no others:
   In code files the name must follow a declaring word (`fn`, `struct`,
   `trait`, `class`, `interface`, `def` and the like); in any other file, such
   as a JSON schema, it must appear as a word.
+- a `signature` is no longer in its file. Spaces and line breaks don't count,
+  nor the trailing comma a formatter adds when it wraps a list, so a
+  signature written on one line matches the same function wrapped over five.
 
 CI runs it on every pull request. `kbl-tool arch show` prints the files as one
 tree in JSON, as KBL reads them.
@@ -94,7 +99,8 @@ stands left of the frame and what it uses right of it, drawn dashed. Links are
 lifted the way C4 draws them: a method in `kbl-app` that calls a method in
 `kbl-tracker` shows as one arrow between the two containers at the top, and
 between the two components a level down. Select a box to see what it is, its
-path, its signature and what it links to; open it to go down a level, and the
+path with a link to that file on GitHub at the commit the files were read at,
+its signature and what it links to; open it to go down a level, and the
 trail above climbs back. On a phone the level is listed.
 
 Parts sit in columns by the longest chain of `uses` to their left; when two
@@ -131,7 +137,7 @@ on `work.events`: they are the record, and the map shows the commit it read
 them at.
 
 `POST /v1/work/code/architecture` with `{}` lists the repos with a tree, each
-with that commit and a count of problems; with `{"repo": "owner/name"}` it
+with the source it was read from, that commit and a count of problems; with `{"repo": "owner/name"}` it
 answers that repo's tree and problems, which the map draws.
 
 ## Where work fits
@@ -182,7 +188,7 @@ file and symbol under the part that holds it:
   that file, preferring one under the symbol's owner, and otherwise to the
   file's part.
 
-It then reports three things:
+It then reports:
 
 - **Calls with no `uses`**: a call from one part to another where no `uses`
   between them, or between the parts that hold them, covers it. Each line
@@ -196,7 +202,13 @@ It then reports three things:
   but no call between them. These are listed and never fail the run, since
   HTTP calls and links through a type alone don't show in a call graph.
 
-`--strict` fails on the first two; `--json` prints the result for scripts.
+It also lists the types whose methods other parts call that no file
+declares, most reached first, with the file each is in. These are the
+interfaces and models a reader of the map would look for; the list is a hint
+and never fails the run, since a small helper type may be fine left out.
+
+`--strict` fails on the first two lists; `--json` prints the result for
+scripts.
 Workers run both commands when they change code: the fix and rework
 procedures say to keep `architecture/` true in the same change, triage
 records a `files` entry for each item so the map can place it, and review
@@ -206,6 +218,8 @@ needs an index, so it is not a gate yet.
 ![KBL's containers after the files caught up with the code](design/img/architecture-calls-top.png)
 
 ![Inside ingest: links that would cross a box run along the gaps between rows](design/img/architecture-calls-ingest.png)
+
+![An interface with its signature and a link to its code](design/img/architecture-types.png)
 
 ## Why this format
 

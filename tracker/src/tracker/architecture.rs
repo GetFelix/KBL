@@ -218,7 +218,14 @@ impl<B: Broker> Tracker<B> {
             let repos: Vec<Value> = list
                 .repos
                 .iter()
-                .map(|r| json!({ "repo": r.repo, "commit": r.commit, "problems": r.problem_count }))
+                .map(|r| {
+                    json!({
+                        "repo": r.repo,
+                        "source": r.source,
+                        "commit": r.commit,
+                        "problems": r.problem_count,
+                    })
+                })
                 .collect();
             return Ok(json!({ "repos": repos }));
         };
@@ -236,6 +243,7 @@ impl<B: Broker> Tracker<B> {
         };
         Ok(json!({
             "repo": entry.repo,
+            "source": entry.source,
             "commit": entry.commit,
             "tree": tree,
             "problems": entry.problems,

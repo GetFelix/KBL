@@ -193,7 +193,7 @@ elements:
         [
             "bad.yaml core/Odd: needs a `kind`: one of container, component, module, interface, model, type, function, method",
             "bad.yaml core/Reach: uses `nowhere`, which no file declares",
-            "bad.yaml core/Signed: has a `signature`, which only functions and methods take",
+            "bad.yaml core/Signed: has a `signature`, which only declared kinds take, and a component is not one",
             "bad.yaml core/Thing: has an unknown key `colour`",
             "bad.yaml core/Thing: has path `../outside`, which leaves the repo",
             "bad.yaml core/Twice: is declared twice",
@@ -257,6 +257,31 @@ fn declarations_are_found_by_the_word_before_the_name() {
 }
 
 #[test]
+fn a_signature_matches_however_the_formatter_wrapped_it() {
+    let code = "impl State {\n    pub fn apply(\n        &mut self,\n        offset: u64,\n        rec: &WorkLogged,\n    ) -> Result<(), Error> {\n";
+    assert!(signed(
+        code,
+        "pub fn apply(&mut self, offset: u64, rec: &WorkLogged) -> Result<(), Error>"
+    ));
+    assert!(signed("pub struct State<B, C> {", "pub struct State<B, C>"));
+    assert!(signed(
+        "pub trait Store:\n    Send + Sync\n{",
+        "pub trait Store: Send + Sync"
+    ));
+    // A changed argument, return or visibility is a different signature.
+    assert!(!signed(
+        code,
+        "pub fn apply(&mut self, offset: u64) -> Result<(), Error>"
+    ));
+    assert!(!signed(
+        code,
+        "pub fn apply(&mut self, offset: u64, rec: &WorkLogged)  -> ()"
+    ));
+    assert!(!signed("pub(crate) fn x()", "pub fn x()"));
+    assert!(!signed("fn x()", "  "));
+}
+
+#[test]
 fn the_check_names_what_moved_or_went() {
     let (a, problems) = sample();
     assert_eq!(problems, vec![]);
@@ -285,6 +310,7 @@ fn the_check_names_what_moved_or_went() {
         [
             "core/graph/layout: is a function named `layout`, which `core/src/graph.rs` does not declare",
             "core/work-fold/Fold: is an interface named `Fold`, which `core/src/work_fold.rs` does not declare",
+            "core/work-fold/State/work_map: has signature `pub fn work_map(&self) -> WorkMap`, which `core/src/work_fold.rs` no longer holds",
         ]
     );
 

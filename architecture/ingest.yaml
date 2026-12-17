@@ -21,9 +21,11 @@ elements:
     elements:
       - kind: type
         name: Ingest
+        signature: "pub(crate) struct Ingest<S, T>"
         elements:
           - kind: method
             name: poll
+            signature: "pub(crate) async fn poll(&self, reconcile: bool) -> Result<(), SourceError>"
   - kind: component
     id: source
     name: Adapter interface
@@ -32,15 +34,24 @@ elements:
     elements:
       - kind: interface
         name: Source
+        signature: "pub(crate) trait Source: Send + Sync"
         elements:
           - kind: method
             name: changed
+            signature: "fn changed(&self, repos: &[String], cursors: &BTreeMap<String, Cursor>) -> impl Future<Output = Result<Changes, SourceError>> + Send"
           - kind: method
             name: fetch
+            signature: "fn fetch(&self, id: &IssueRef) -> impl Future<Output = Result<Fetched, SourceError>> + Send"
           - kind: method
             name: write_back
+            signature: "fn write_back(&self, what: &WriteBack) -> impl Future<Output = Result<(), SourceError>> + Send"
           - kind: method
             name: list_dir
+            signature: "fn list_dir(&self, repo: &str, path: &str, commit: &str) -> impl Future<Output = Result<Option<Vec<DirEntry>>, SourceError>> + Send"
+      - kind: model
+        name: IssueRef
+        about: "An issue in an upstream tracker: `GetFelix/felix#812` on GitHub."
+        signature: "pub(crate) struct IssueRef"
   - kind: component
     id: architecture
     name: Architecture reads
@@ -58,6 +69,7 @@ elements:
     elements:
       - kind: function
         name: read_architecture
+        signature: "async fn read_architecture(&self, repo: &str, head: &str, was: Option<u64>, reads: &mut usize) -> Result<Read, SourceError>"
   - kind: component
     id: github
     name: GitHub adapter
@@ -68,6 +80,17 @@ elements:
         about: Reads the check log the sync keeps.
       - to: ingest/budget
       - to: ingest/lease
+    elements:
+      - kind: interface
+        name: Transport
+        path: ingest/src/github/transport.rs
+        about: Sends one request to GitHub; tests swap in a fake.
+        signature: "pub(crate) trait Transport: Send + Sync"
+      - kind: model
+        name: Req
+        path: ingest/src/github/transport.rs
+        about: One request to GitHub's API.
+        signature: "pub(crate) struct Req"
   - kind: component
     id: gitlab
     name: GitLab adapter
@@ -111,6 +134,15 @@ elements:
     about: Ingest's side of the tracker's REST API; every record goes through it under ingest's own token.
     uses:
       - to: tracker/api
+    elements:
+      - kind: interface
+        name: Tracker
+        about: What ingest asks of the tracker; tests swap in a fake.
+        signature: "pub(crate) trait Tracker: Send + Sync"
+      - kind: model
+        name: Http
+        about: The tracker over HTTP, with this worker's token.
+        signature: "pub(crate) struct Http"
   - kind: component
     id: state
     name: Poll state
@@ -142,6 +174,10 @@ elements:
         id: backoff
         name: Pool backoff
         path: ingest/src/backoff.rs
+      - kind: model
+        name: Budget
+        about: The calls an hour this worker may make to one vendor's API.
+        signature: "pub(crate) struct Budget"
   - kind: component
     id: config
     name: Settings

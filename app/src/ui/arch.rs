@@ -11,9 +11,9 @@ use super::Top;
 use super::panel::ItemLink;
 use crate::app::{self, Store};
 use crate::logic::arch::{
-    ArchTree, ArchView, FRAME_TOP, Level, Part, Places, Side, kind_label, layout, level_of,
-    link_text, near, parse_repos, parse_tree, part_lines, part_text, parts_holding, parts_word,
-    spot_reason, spots_of, summary, unplaced_reason, work_badge, work_in,
+    ArchTree, ArchView, FRAME_TOP, Level, Part, Places, Side, code_href, kind_label, layout,
+    level_of, link_text, near, parse_repos, parse_tree, part_lines, part_text, parts_holding,
+    parts_word, spot_reason, spots_of, summary, unplaced_reason, work_badge, work_in,
 };
 use crate::logic::feature_graph::geometry::{H, W};
 use crate::logic::feature_graph::plural;
@@ -169,7 +169,7 @@ fn Tree(t: ArchTree, repos: Vec<String>) -> Element {
                         div { class: "map-narrow", List { level: level.clone(), places: places.clone() } }
                     },
                 }
-                Detail { level, v, places: places.clone() }
+                Detail { level, v, places: places.clone(), t: t.clone() }
                 NotPlaced { places }
                 Problems { t }
             }
@@ -469,7 +469,7 @@ fn PartBox(
 
 /// What the selected part is, or the level itself when nothing is selected.
 #[component]
-fn Detail(level: Level, v: ArchView, places: Places) -> Element {
+fn Detail(level: Level, v: ArchView, places: Places, t: ArchTree) -> Element {
     let store: Store = use_context();
     let sel = v
         .part
@@ -503,7 +503,7 @@ fn Detail(level: Level, v: ArchView, places: Places) -> Element {
                             p { "{a}" }
                         }
                         if let Some(path) = &p.path {
-                            p { span { class: "note", "In " } code { "{path}" } }
+                            PathLine { t: t.clone(), path: path.clone() }
                         }
                         if let Some(s) = &p.signature {
                             pre { class: "arch-signature", code { "{s}" } }
@@ -526,7 +526,7 @@ fn Detail(level: Level, v: ArchView, places: Places) -> Element {
                 }
                 None => rsx! {
                     if let Some(path) = &level.path {
-                        p { span { class: "note", "In " } code { "{path}" } }
+                        PathLine { t: t.clone(), path: path.clone() }
                     }
                     if let Some(s) = &level.signature {
                         pre { class: "arch-signature", code { "{s}" } }
@@ -540,6 +540,22 @@ fn Detail(level: Level, v: ArchView, places: Places) -> Element {
                     p { class: "note", "Select a box to see what it is and what it links to. Double-click or press Enter to open it." }
                     WorkHere { id: level.at.id.clone(), name: level.at.name.clone(), places: places.clone() }
                 },
+            }
+        }
+    }
+}
+
+/// Where an element lives, with a link to its code where the source has one.
+#[component]
+fn PathLine(t: ArchTree, path: String) -> Element {
+    let href = code_href(&t, &path);
+    rsx! {
+        p {
+            span { class: "note", "In " }
+            code { "{path}" }
+            if let Some(h) = href {
+                " "
+                a { class: "small", href: "{h}", rel: "noopener noreferrer", target: "_blank", "Open the code" }
             }
         }
     }

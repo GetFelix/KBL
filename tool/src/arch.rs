@@ -90,6 +90,8 @@ pub(crate) fn run(command: ArchCommand) -> Result<()> {
 
 /// Most lines of each list `arch calls` prints; `--json` has them all.
 const MAX_LINES: usize = 40;
+/// The most suggested types `arch calls` prints, most reached first.
+const MAX_TYPES: usize = 15;
 
 fn run_calls(args: CallsArgs) -> Result<()> {
     let (arch, problems) = architecture::parse(&read_files(&args.root)?);
@@ -184,6 +186,32 @@ pub(crate) fn calls_text(r: &Calls) -> String {
             let _ = writeln!(out, "  {} -> {}", name(&u.from), name(&u.to));
         }
         more(&mut out, r.unbacked.len());
+    }
+    if !r.undeclared.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nTypes other parts call into that no file declares (worth an interface or model):"
+        );
+        for u in r.undeclared.iter().take(MAX_TYPES) {
+            let _ = writeln!(
+                out,
+                "  {} in {} ({}): {} call{} from {} part{}",
+                u.name,
+                name(&u.part),
+                u.file,
+                u.calls,
+                if u.calls == 1 { "" } else { "s" },
+                u.callers,
+                if u.callers == 1 { "" } else { "s" }
+            );
+        }
+        if r.undeclared.len() > MAX_TYPES {
+            let _ = writeln!(
+                out,
+                "  and {} more; --json lists them all",
+                r.undeclared.len() - MAX_TYPES
+            );
+        }
     }
     if r.agree() {
         let _ = writeln!(

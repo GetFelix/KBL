@@ -185,3 +185,45 @@ fn files_only_a_container_holds_are_listed_and_tests_are_not() {
     // both ends have code: graph has code, work-fold and overlap have none.
     assert!(c.unbacked.is_empty());
 }
+
+#[test]
+fn types_other_parts_call_into_that_no_file_declares_are_suggested() {
+    let g = graph(
+        &[
+            ("work_fold/fold().", "core/src/work_fold.rs"),
+            ("graph/impl#[`Layout<N>`]rank().", "core/src/graph.rs"),
+            ("graph/Layout#width().", "core/src/graph.rs"),
+            ("graph/layout().", "core/src/graph.rs"),
+            ("overlap/check().", "core/src/overlap.rs"),
+            (
+                "work_fold/work_map/impl#[State]work_map().",
+                "core/src/work_fold.rs",
+            ),
+            ("work_fold/impl#[State]apply().", "core/src/work_fold.rs"),
+        ],
+        &[(0, 1), (0, 2), (4, 1), (0, 3), (4, 5), (4, 6)],
+    );
+    let c = arch().calls(&g);
+    let said: Vec<(&str, &str, &str, usize, usize)> = c
+        .undeclared
+        .iter()
+        .map(|u| {
+            (
+                u.part.as_str(),
+                u.name.as_str(),
+                u.file.as_str(),
+                u.calls,
+                u.callers,
+            )
+        })
+        .collect();
+    // Layout's methods are reached from two parts; the free function and the
+    // declared State, even through a method the files leave out, are not
+    // types the files lack.
+    assert_eq!(said, [("core/graph", "Layout", "core/src/graph.rs", 3, 2)]);
+    assert!(type_of("x y z 1 graph/layout().").is_none());
+    assert_eq!(
+        type_of("x y z 1 a/impl#[State][Display]fmt()."),
+        Some("State")
+    );
+}

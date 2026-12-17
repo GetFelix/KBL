@@ -131,6 +131,39 @@ fn the_trackers_answers_read_as_repos_and_a_tree() {
 }
 
 #[test]
+fn a_box_links_to_its_code_on_github_at_the_commit_read() {
+    let c = "ec12fcb5e1109641dee37beb69ffd142f78bdef0";
+    let t = parse_tree(&serde_json::json!({
+        "repo": "GetFelix/KBL", "source": "github", "commit": c, "tree": null
+    }));
+    assert_eq!(
+        code_href(&t, "core/src/work_fold.rs").as_deref(),
+        Some(format!("https://github.com/GetFelix/KBL/blob/{c}/core/src/work_fold.rs").as_str())
+    );
+    assert_eq!(
+        code_href(&t, "core/").as_deref(),
+        Some(format!("https://github.com/GetFelix/KBL/tree/{c}/core").as_str())
+    );
+    // Odd names are encoded; a path out of the repo, the whole repo and
+    // another source get no link.
+    assert!(
+        code_href(&t, "docs/a b.md")
+            .unwrap()
+            .ends_with("/docs/a%20b.md")
+    );
+    for bad in ["../x", "/etc/passwd", "a//b", "./", ""] {
+        assert_eq!(code_href(&t, bad), None, "{bad}");
+    }
+    let gitlab = ArchTree {
+        source: Some("gitlab".into()),
+        ..t.clone()
+    };
+    assert_eq!(code_href(&gitlab, "core/"), None);
+    let unread = ArchTree { commit: None, ..t };
+    assert_eq!(code_href(&unread, "core/"), None);
+}
+
+#[test]
 fn a_methods_frame_widens_for_its_signature_and_cuts_a_long_one() {
     let lvl = level_of(&kbl_tree(), Some("core/work-fold/State/work_map")).unwrap();
     let d = layout(&lvl);
