@@ -41,6 +41,7 @@ mod holdouts;
 mod human_wait;
 mod lanes;
 mod projects;
+mod retro;
 mod snapshots;
 mod trust;
 mod waiting_since;
@@ -75,6 +76,9 @@ pub use lanes::{
     LaneWhy, glob_matches,
 };
 pub use projects::{MAX_ANCESTORS, Project, ProjectCount};
+pub use retro::{
+    RetroDecision, RetroNote, RetroProposal, RetroScope, RetroSignal, SignalKind, retro_count,
+};
 pub use trust::{MIN_SAMPLE, TrustStats};
 pub use waiting_since::WaitingSince;
 
@@ -1028,6 +1032,10 @@ pub struct Item {
     /// lane-based merge would have merged it then. Shadow only. Format 38.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane_at_merge: Option<LaneOutcome>,
+    /// On a `retro` item: the repo, the signals it was opened for and the
+    /// change its holder proposed. Format 40.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retro: Option<RetroNote>,
     /// Agents that claimed the item, so none of them reviews the work.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workers: Vec<Key>,
@@ -1147,6 +1155,11 @@ pub enum Reject {
     /// Lane rules the fold cannot read: a rule with no path and no label, a
     /// glob that names no path, or a default with no rules.
     BadLane,
+    /// A retro record the fold cannot take: a threshold of 0 or over the
+    /// most, a proposal on an item that is not a retro, citing a signal the
+    /// retro does not list or naming a procedure that is not one, or a
+    /// decision on a retro with no proposal.
+    BadRetro,
     /// A policy `accepted` or `admission_undone` that the item's state does
     /// not allow: a triage answer that asks a person something, was edited
     /// or went stale, or an item a person already decided on or that work
@@ -1420,6 +1433,10 @@ pub struct State {
     /// Each repo's risk lane rules, the latest record per repo. Format 38.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lanes: Vec<LaneRules>,
+    /// Each repo's retro settings and the signals it collected toward its
+    /// next retro. Format 40.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retros: Vec<RetroScope>,
     /// Each repo's call graph as ingest last read it, for the repos whose code
     /// a feature links. Format 31.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2635,6 +2652,7 @@ impl State {
             holdout_results: None,
             changes: None,
             lane_at_merge: None,
+            retro: None,
             workers: Vec::new(),
         }
     }
@@ -2826,6 +2844,7 @@ impl State {
         self.track_human_wait(rec);
         self.track_waiting_since(offset, rec);
         self.refresh_derived(offset, rec);
+        self.track_retro(offset, rec);
         if let Some(item) = rec.record.item() {
             self.settle_fix_check(item);
             self.settle_fix_main(item);
@@ -3492,8 +3511,14 @@ impl State {
                 it.paths[idx].done = true;
                 it.hold = None;
                 // A fix waits for its merge; other work is finished when its attempt is.
-                // A fix a review asked for lands in the request it came from.
-                if it.work != WorkKind::Fix || it.finding.is_some() {
+                // A fix a review asked for lands in the request it came from. A
+                // retro with a proposal waits for a person to decide it.
+                let deciding = it
+                    .retro
+                    .as_ref()
+                    .and_then(|n| n.proposal.as_ref())
+                    .is_some_and(|p| p.decided.is_none());
+                if (it.work != WorkKind::Fix || it.finding.is_some()) && !deciding {
                     it.closed = Some(Closure::Completed);
                 }
                 self.track(item);
@@ -4671,6 +4696,24 @@ impl State {
                 rules,
                 default,
             } => self.lanes_set(offset, rec, target, rules, *default)?,
+            WorkRecord::RetroSet {
+                target,
+                threshold,
+                off,
+            } => self.retro_set(offset, rec, target, *threshold, *off)?,
+            WorkRecord::RetroProposed {
+                item,
+                attempt,
+                change,
+                why,
+                signals,
+            } => self.retro_proposed(offset, rec, item, *attempt, change, why, signals)?,
+            WorkRecord::RetroAccepted { item } => {
+                self.retro_decided(offset, rec, item, true, None)?
+            }
+            WorkRecord::RetroRejected { item, reason } => {
+                self.retro_decided(offset, rec, item, false, Some(reason))?
+            }
             WorkRecord::PrChanges {
                 item,
                 pr,
@@ -5865,10 +5908,15 @@ impl State {
             return Err(Reject::Duplicate);
         }
         // Only `feature_created` makes a feature, and only the fold makes a
-        // `spec_update`, a `rework` or an `analysis`, so no generic route can open one.
+        // `spec_update`, a `rework`, an `analysis` or a `retro`, so no generic
+        // route can open one.
         if matches!(
             work,
-            WorkKind::Feature | WorkKind::SpecUpdate | WorkKind::Rework | WorkKind::Analysis
+            WorkKind::Feature
+                | WorkKind::SpecUpdate
+                | WorkKind::Rework
+                | WorkKind::Analysis
+                | WorkKind::Retro
         ) {
             return Err(Reject::FeatureItem);
         }

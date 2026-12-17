@@ -1202,6 +1202,20 @@ pub fn redact_record(record: &mut WorkRecord) {
             redact_all(paths);
             redact_all(labels);
         }
+        // A proposed check is a command like a rules check, cut the same way;
+        // the procedure's name is a plain name the fold checks.
+        WorkRecord::RetroProposed { change, why, .. } => {
+            redact_in(why);
+            match change {
+                crate::work::RetroChange::Rules { text } => redact_in(text),
+                crate::work::RetroChange::Check { command, ci } => {
+                    redact_in(command);
+                    redact_opt(ci);
+                }
+                crate::work::RetroChange::Procedure { text, .. } => redact_in(text),
+            }
+        }
+        WorkRecord::RetroRejected { reason, .. } => redact_in(reason),
         WorkRecord::CheckEvidence { checks, .. } => {
             for c in checks {
                 redact_in(&mut c.name);
@@ -1335,6 +1349,8 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::DependencyRestored { .. }
         | WorkRecord::AnalysisRequested { .. }
         | WorkRecord::AnalysisAccepted { .. }
+        | WorkRecord::RetroSet { .. }
+        | WorkRecord::RetroAccepted { .. }
         | WorkRecord::Unknown => {}
     }
 }

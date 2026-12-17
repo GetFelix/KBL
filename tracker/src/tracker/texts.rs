@@ -169,5 +169,76 @@ pub(super) fn text_of(record: &WorkRecord) -> Option<Content> {
     }
 }
 
+/// The text of a record a `retro` points at as a `signal_*` entry, which a
+/// fix a finding opened also reads as `finding`. Only a read renders it:
+/// these records are common, so caching each as it is logged would push out
+/// the context texts the cache is for. A verify review's records are never a
+/// signal, so no holdout text is reached this way.
+pub(super) fn signal_text(record: &WorkRecord) -> Option<Content> {
+    match record {
+        WorkRecord::Released {
+            attempt, reason, ..
+        } => Some(Content::Text(format!(
+            "Attempt {attempt} was released: {}",
+            reason.as_deref().unwrap_or("no reason given")
+        ))),
+        WorkRecord::GaveUp {
+            attempt, reason, ..
+        } => Some(Content::Text(format!(
+            "Attempt {attempt} gave up: {reason}"
+        ))),
+        WorkRecord::AttemptClosed { attempt, .. } => {
+            Some(Content::Text(format!("A person closed attempt {attempt}.")))
+        }
+        WorkRecord::ChangesRequested { .. } => Some(Content::Text(
+            "A person sent the pull request back for changes.".into(),
+        )),
+        WorkRecord::SummaryRated {
+            attempt,
+            accurate: false,
+            ..
+        } => Some(Content::Text(format!(
+            "A person marked the summary of attempt {attempt} not accurate."
+        ))),
+        WorkRecord::Finding {
+            severity,
+            file,
+            line,
+            title,
+            scenario,
+            verdict,
+            ..
+        } => Some(Content::Text(format!(
+            "{} finding ({}) at {file}:{line}: {title}\n\n{scenario}",
+            json_word(severity),
+            json_word(verdict),
+        ))),
+        WorkRecord::CheckEvidence { head, checks, .. } => {
+            let failed: Vec<&str> = checks
+                .iter()
+                .filter(|c| c.result == kbl_core::work::CheckResult::Failed)
+                .map(|c| c.name.as_str())
+                .collect();
+            Some(Content::Text(format!(
+                "Checks on {head} failed: {}",
+                failed.join(", ")
+            )))
+        }
+        WorkRecord::Refused { op, reason, .. } => Some(Content::Text(format!(
+            "The tracker refused {op}: {}",
+            json_word(reason)
+        ))),
+        _ => None,
+    }
+}
+
+/// A unit enum value as its wire name, such as `high` or `limit`.
+fn json_word<T: serde::Serialize>(v: &T) -> String {
+    match serde_json::to_value(v) {
+        Ok(serde_json::Value::String(s)) => s,
+        _ => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests;

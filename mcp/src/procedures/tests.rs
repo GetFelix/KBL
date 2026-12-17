@@ -28,6 +28,7 @@ fn every_supported_kind_has_a_procedure_and_the_skills_name_both_tools() {
             "question",
             "test",
             "resume",
+            "retro",
         ]
     );
     for k in kinds() {
@@ -61,6 +62,9 @@ fn every_supported_kind_has_a_procedure_and_the_skills_name_both_tools() {
         ("rework", "rework_of"),
         ("fix_main", "main_log"),
         ("resume", "so_far"),
+        ("retro", "work_context"),
+        ("retro", "work_retro_propose"),
+        ("retro", "work_complete"),
     ] {
         assert!(
             lib.for_kind(kind).unwrap().text.contains(tool),

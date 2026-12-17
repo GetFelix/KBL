@@ -2723,3 +2723,49 @@ async fn a_redo_names_an_attempt_the_item_has() {
     let (status, _) = call(&app, "/v1/work/redo", Some("tok-w1"), body).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn only_a_person_tunes_and_decides_retros_and_only_an_agent_proposes() {
+    let app = app().await;
+    raise_to(&app, 40).await;
+    let body = json!({ "source": "github", "repo": "GetFelix/felix", "threshold": 3 });
+    let (status, reply) = call(&app, "/v1/work/retro", Some("tok-gab"), body.clone()).await;
+    assert_eq!(
+        (status, reply["kind"].as_str()),
+        (StatusCode::OK, Some("retro_set")),
+        "{reply}"
+    );
+    let (status, _) = call(&app, "/v1/work/retro", Some("tok-w1"), body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let body = json!({ "source": "github", "repo": "GetFelix/felix", "threshold": 51 });
+    let (status, reply) = call(&app, "/v1/work/retro", Some("tok-gab"), body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+    assert_eq!(reply["why"], "bad_retro", "{reply}");
+    let body = json!({ "source": "github", "repo": "GetFelix/felix", "limit": 3 });
+    let (status, _) = call(&app, "/v1/work/retro", Some("tok-gab"), body).await;
+    assert!(status.is_client_error(), "an unknown field is refused");
+
+    let item = json!({ "item": "r1" });
+    for path in ["/v1/work/retro/accept", "/v1/work/retro/reject"] {
+        let (status, _) = call(&app, path, Some("tok-w1"), item.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
+    let propose = json!({
+        "item": "r1",
+        "change": { "kind": "rules", "text": "Run clippy first." },
+        "why": "two clippy failures",
+        "signals": [1]
+    });
+    let (status, _) = call(
+        &app,
+        "/v1/work/retro/propose",
+        Some("tok-gab"),
+        propose.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    call(&app, "/v1/work/records", Some("tok-gab"), imported("r1")).await;
+    let (status, reply) = call(&app, "/v1/work/retro/propose", Some("tok-w1"), propose).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+    assert_eq!(reply["why"], "not_retro", "{reply}");
+}

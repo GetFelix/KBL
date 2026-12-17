@@ -401,6 +401,10 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/classify", post(classify::<B>))
         .route("/v1/work/rules/read", post(rules_read::<B>))
         .route("/v1/work/lanes", post(lanes::<B>))
+        .route("/v1/work/retro", post(retro_set::<B>))
+        .route("/v1/work/retro/propose", post(retro_propose::<B>))
+        .route("/v1/work/retro/accept", post(retro_accept::<B>))
+        .route("/v1/work/retro/reject", post(retro_reject::<B>))
         .route("/v1/work/rulings", post(rulings::<B>))
         .route("/v1/work/rulings/propose", post(ruling_propose::<B>))
         .route("/v1/work/rulings/finding", post(ruling_finding::<B>))
@@ -1193,6 +1197,37 @@ struct LanesBody {
     /// The lane of a path no rule matches; `high` when left out.
     #[serde(default)]
     default: Option<kbl_core::work::Lane>,
+}
+
+/// A repo's retro threshold, or its retros turned off. Format 40.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetroSetBody {
+    source: String,
+    repo: String,
+    /// Signals before a retro opens; the default when left out.
+    #[serde(default)]
+    threshold: Option<u32>,
+    #[serde(default)]
+    off: bool,
+}
+
+/// The one change the holder of a retro proposes. Format 40.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetroProposeBody {
+    item: ItemId,
+    change: kbl_core::work::RetroChange,
+    why: String,
+    signals: Vec<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetroRejectBody {
+    item: ItemId,
+    #[serde(default)]
+    reason: String,
 }
 
 #[derive(Deserialize)]
@@ -2108,6 +2143,54 @@ async fn lanes<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<LanesBody>) -> Resp
         rules: b.rules,
         default: b.default,
     };
+    as_person(&call, rk, record).await
+}
+
+/// A person sets a repo's retro threshold or turns its retros off.
+async fn retro_set<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<RetroSetBody>) -> Response {
+    let record = WorkRecord::RetroSet {
+        target: Target {
+            source: b.source,
+            repo: b.repo,
+        },
+        threshold: b.threshold,
+        off: b.off,
+    };
+    as_person(&call, rk, record).await
+}
+
+/// The holder of a retro proposes its one change. It writes
+/// `retro_proposed` as the agent from the token; a person decides.
+async fn retro_propose<B: Broker>(
+    call: Call<B>,
+    Keyed(b, rk): Keyed<RetroProposeBody>,
+) -> Response {
+    match call.agent() {
+        Ok(a) => reply(
+            call.keyed(
+                rk,
+                call.tracker()
+                    .retro_propose(&a, &b.item, b.change, b.why, b.signals),
+            )
+            .await,
+        ),
+        Err(d) => denied(d),
+    }
+}
+
+/// A person accepts a retro's proposal: a rules change becomes the repo's
+/// rules, a procedure edit is theirs to make in the repo.
+async fn retro_accept<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<ItemBody>) -> Response {
+    as_person(&call, rk, WorkRecord::RetroAccepted { item: b.item }).await
+}
+
+/// A person turns a retro's proposal down.
+async fn retro_reject<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<RetroRejectBody>) -> Response {
+    let mut record = WorkRecord::RetroRejected {
+        item: b.item,
+        reason: b.reason,
+    };
+    kbl_core::redact::redact_record(&mut record);
     as_person(&call, rk, record).await
 }
 

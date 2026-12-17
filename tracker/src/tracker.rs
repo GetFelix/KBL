@@ -50,6 +50,7 @@ pub(crate) use ingest::FeatureWant;
 pub(crate) mod logins;
 pub(crate) mod reads;
 mod request_keys;
+mod retro;
 pub(crate) mod saves;
 pub(crate) mod selection;
 mod snapshots;
@@ -3575,7 +3576,9 @@ impl<B: Broker> Tracker<B> {
                     })?;
                     found.insert(
                         o,
-                        texts::text_of(&rec.record).map_or(TextRead::NoText, TextRead::Text),
+                        texts::text_of(&rec.record)
+                            .or_else(|| texts::signal_text(&rec.record))
+                            .map_or(TextRead::NoText, TextRead::Text),
                     );
                 }
             }
@@ -3874,6 +3877,9 @@ fn purpose(work: WorkKind) -> Option<&'static str> {
         WorkKind::Rework => Some(
             "Rework: a ruling or a person made the item it sits beside stale. Redo that item's work to match the current rulings, and push to its pull request. Read context ruling (or marked) for what changed, replaced for the ruling it replaced, and so_far for where the item had got to.",
         ),
+        WorkKind::Retro => Some(
+            "Retro: the repo in retro.target kept failing. Read each signal with work_context (one entry per signal, retro.signals says what each is), find the one cause behind most of them, and propose with work_retro_propose the smallest rules text, rules check or procedure edit that would have prevented them, citing the signals. A person accepts or rejects it. If no shared cause stands out, complete without a proposal.",
+        ),
         WorkKind::Analysis => Some(
             "Analysis: map the feature's docs. Read them with work_docs, then propose with work_propose_link which docs each item changes or reads (item_doc), which item must wait for which (edge), files that should be linked (doc), how two docs relate (doc_rel) and the code symbols an item will change (item_code). Each proposal binds nothing until a person accepts it, so give a short plain reason and the docs it rests on. Flowcharts go in a pull request that adds Mermaid files. Do not edit docs or link anything yourself.",
         ),
@@ -3956,6 +3962,14 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
             "update_branch": item.and_then(|i| i.update_branch.as_ref()),
             // The stale item to redo.
             "rework_of": item.and_then(|i| i.rework_of.as_ref()),
+            // The repo a retro is for and the signals it reads; their records
+            // are its context entries.
+            "retro": item.and_then(|i| i.retro.as_ref()).map(|r| json!({
+                "target": r.target,
+                "signals": r.signals,
+                "count": r.count,
+                "threshold": r.threshold,
+            })),
             "context": item.map(|i| i.context.keys().collect::<Vec<_>>()),
             "purpose": item.and_then(purpose_of),
         },

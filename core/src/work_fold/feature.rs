@@ -1446,6 +1446,16 @@ impl State {
                 b.items_left = b.items_left.saturating_sub(1);
             }
             self.new_item(r);
+            self.retro_signal(
+                offset,
+                super::RetroSignal {
+                    kind: super::SignalKind::Rework,
+                    item: id.clone(),
+                    attempt: None,
+                    at: offset,
+                    severity: None,
+                },
+            );
             if let Some(it) = self.items.get_mut(n) {
                 it.stale = Some(Stale {
                     rework: id,

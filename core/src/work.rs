@@ -402,8 +402,35 @@ pub const FORMAT_V39: u32 = 39;
 pub const MAX_ENV_IMAGE: usize = 255;
 pub const MAX_ENV_NETWORK: usize = 64;
 
+/// The format of the retro station: the fold opens a `retro` item for a repo
+/// once its failure signals reach a threshold, a person's `retro_set` changes
+/// the threshold or turns it off, the holder's `retro_proposed` proposes one
+/// rules, check or procedure change, and a person's `retro_accepted` or
+/// `retro_rejected` decides it. An accepted rules change is the person's
+/// rules for the repo from then on.
+pub const FORMAT_V40: u32 = 40;
+
+/// Signals a repo collects before the fold opens a retro, unless a person set
+/// another threshold, and the most a person may set.
+pub const RETRO_THRESHOLD: u32 = 5;
+pub const MAX_RETRO_THRESHOLD: u32 = 50;
+
+/// Signals one repo keeps toward its next retro. Past it the oldest goes, so
+/// a full list never stops the count.
+pub const MAX_RETRO_SIGNALS: usize = 100;
+
+/// Repos with retro settings or signals, and retro items open at once across
+/// the team.
+pub const MAX_RETRO_SCOPES: usize = 500;
+pub const MAX_OPEN_RETROS: usize = 20;
+
+/// Longest reason on a retro proposal or its rejection, and longest procedure
+/// edit, in bytes.
+pub const MAX_RETRO_WHY: usize = 2048;
+pub const MAX_RETRO_PROCEDURE_TEXT: usize = 8 * 1024;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V39;
+pub const FORMAT: u32 = FORMAT_V40;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -714,6 +741,10 @@ pub enum WorkKind {
     /// Only the fold opens it, under the feature, on the spec's first publish
     /// and on `analysis_requested`. Format 31.
     Analysis,
+    /// Read a repo's repeated failures and propose one rules, check or
+    /// procedure change a person decides. A root only the fold opens, once
+    /// the repo's signals reach its threshold. Format 40.
+    Retro,
 }
 
 impl WorkKind {
@@ -809,6 +840,47 @@ pub struct LaneRule {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
     pub lane: Lane,
+}
+
+/// The one change a retro proposes. A person accepts it; KBL applies a rules
+/// change itself and records a procedure edit for the person to make in the
+/// repo, where procedures live. Format 40.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RetroChange {
+    /// New text for the repo's rules, in place of the text in effect.
+    Rules { text: String },
+    /// A new rules check, and optionally the CI check that runs it.
+    Check {
+        command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ci: Option<String>,
+    },
+    /// An edit to the work procedure `procedure` (such as `kbl-fix`), as text
+    /// the person applies to the procedures the repo's pools load.
+    Procedure { procedure: String, text: String },
+}
+
+impl RetroChange {
+    pub fn what(&self) -> &'static str {
+        match self {
+            RetroChange::Rules { .. } => "rules",
+            RetroChange::Check { .. } => "check",
+            RetroChange::Procedure { .. } => "procedure",
+        }
+    }
+}
+
+/// Whether `name` reads as a work procedure's name: `kbl-` and then lowercase
+/// letters, digits and dashes.
+pub fn valid_procedure_name(name: &str) -> bool {
+    name.len() <= MAX_PROCEDURE_NAME
+        && name.strip_prefix("kbl-").is_some_and(|rest| {
+            !rest.is_empty()
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
 }
 
 /// What a review item is: which pass, for which tier of reviewer, of which
@@ -2155,6 +2227,34 @@ pub enum WorkRecord {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         labels: Vec<String>,
     },
+    /// A person sets how many failure signals `target` collects before the
+    /// fold opens a retro for it, or turns its retros off. The latest record
+    /// for a repo replaces the earlier; no threshold means the default.
+    /// Format 40.
+    RetroSet {
+        target: Target,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        threshold: Option<u32>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        off: bool,
+    },
+    /// The agent holding retro item `item` on `attempt` proposes one change,
+    /// says why, and cites the offsets of the item's signals it rests on. One
+    /// per retro. Format 40.
+    RetroProposed {
+        item: ItemId,
+        attempt: u32,
+        change: RetroChange,
+        why: String,
+        signals: Vec<u64>,
+    },
+    /// A person accepts the proposal on retro item `item`. A rules change
+    /// becomes the repo's rules at this record's offset; a procedure edit is
+    /// recorded for the person to make. The retro closes. Format 40.
+    RetroAccepted { item: ItemId },
+    /// A person turns the proposal on retro item `item` down. The retro
+    /// closes. Format 40.
+    RetroRejected { item: ItemId, reason: String },
     /// Ingest saw the checks on the head commit `head` of `repo`'s default
     /// branch settle `state`. A red one names the first failing `check`, its
     /// `url` and a bounded excerpt of its `log`. Written only when the state
@@ -2637,6 +2737,10 @@ impl WorkRecord {
             WorkRecord::ScenarioResult { .. } => "scenario_result",
             WorkRecord::LanesSet { .. } => "lanes_set",
             WorkRecord::PrChanges { .. } => "pr_changes",
+            WorkRecord::RetroSet { .. } => "retro_set",
+            WorkRecord::RetroProposed { .. } => "retro_proposed",
+            WorkRecord::RetroAccepted { .. } => "retro_accepted",
+            WorkRecord::RetroRejected { .. } => "retro_rejected",
             WorkRecord::MainStatus { .. } => "main_status",
             WorkRecord::WorkerStopped { .. } => "worker_stopped",
             WorkRecord::WorkerFinished => "worker_finished",
@@ -2757,6 +2861,9 @@ impl WorkRecord {
             | WorkRecord::ScenariosSet { item, .. }
             | WorkRecord::ScenarioResult { item, .. }
             | WorkRecord::PrChanges { item, .. }
+            | WorkRecord::RetroProposed { item, .. }
+            | WorkRecord::RetroAccepted { item }
+            | WorkRecord::RetroRejected { item, .. }
             | WorkRecord::FeatureCreated { item, .. }
             | WorkRecord::FeatureOwnerSet { item, .. }
             | WorkRecord::SpecLinked { item, .. }
@@ -2808,6 +2915,7 @@ impl WorkRecord {
             | WorkRecord::LoginUnmapped { .. }
             | WorkRecord::SourceStalled { .. }
             | WorkRecord::LanesSet { .. }
+            | WorkRecord::RetroSet { .. }
             | WorkRecord::ResourceLifted { .. }
             | WorkRecord::PriceSet { .. }
             | WorkRecord::FormatRaised { .. }
@@ -2932,6 +3040,14 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::RetroSet { .. }
+            | WorkRecord::RetroProposed { .. }
+            | WorkRecord::RetroAccepted { .. }
+            | WorkRecord::RetroRejected { .. }
+            | WorkRecord::Proposed {
+                work: WorkKind::Retro,
+                ..
+            } => FORMAT_V40,
             WorkRecord::WorkerStarted {
                 environment: Some(_),
                 ..
