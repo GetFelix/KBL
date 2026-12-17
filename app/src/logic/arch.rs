@@ -502,6 +502,54 @@ pub fn layout(level: &Level) -> Drawing {
             end_y.insert((*i, from), y);
         }
     }
+    // A link that would run straight through other boxes goes along the gap between two rows
+    // instead: out of its box, down or up into the gap, across, and into the far box. Links in
+    // one gap are spread across it.
+    let inner: Vec<Rect> = boxes
+        .iter()
+        .filter(|(p, _)| p.side == Side::In)
+        .map(|(_, r)| *r)
+        .collect();
+    let row_top = frame.y + FRAME_TOP;
+    let gaps: Vec<f64> = (0..=rows)
+        .map(|r| row_top + f64::from(r) * (H + GAP_Y) - GAP_Y / 2.0)
+        .collect();
+    let blocked = |x1: f64, x2: f64, y1: f64, y2: f64, a: &Rect, b: &Rect| {
+        let (lo, hi) = (y1.min(y2) - 2.0, y1.max(y2) + 2.0);
+        inner
+            .iter()
+            .any(|r| r != a && r != b && r.x < x2 && r.right() > x1 && r.y < hi && r.y + r.h > lo)
+    };
+    let mut in_gap: std::collections::BTreeMap<usize, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    let mut channel: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+    for (i, (_, a, b, route)) in routes.iter().enumerate() {
+        let (x1, x2) = match route {
+            Route::Right => (a.right(), b.x),
+            Route::Left => (b.right(), a.x),
+            _ => continue,
+        };
+        let ay = end_y.get(&(i, true)).copied().unwrap_or(a.mid_y());
+        let by = end_y.get(&(i, false)).copied().unwrap_or(b.mid_y());
+        if gaps.is_empty() || !blocked(x1, x2, ay, by, a, b) {
+            continue;
+        }
+        let want = (ay + by) / 2.0;
+        let g = (0..gaps.len())
+            .min_by(|x, y| (gaps[*x] - want).abs().total_cmp(&(gaps[*y] - want).abs()))
+            .unwrap_or(0);
+        in_gap.entry(g).or_default().push(i);
+        channel.insert(i, g);
+    }
+    let mut lane: std::collections::BTreeMap<usize, f64> = std::collections::BTreeMap::new();
+    for (g, ids) in &in_gap {
+        let n = ids.len() as f64;
+        let step = ((GAP_Y - 4.0) / n).min(3.0);
+        for (k, i) in ids.iter().enumerate() {
+            lane.insert(*i, gaps[*g] + (k as f64 - (n - 1.0) / 2.0) * step);
+        }
+    }
+
     let mut links = Vec::new();
     for (i, (l, a, b, route)) in routes.iter().enumerate() {
         let ay = end_y.get(&(i, true)).copied();
@@ -513,17 +561,19 @@ pub fn layout(level: &Level) -> Drawing {
             (None, Some(y)) => (y, y),
             (None, None) => (a.mid_y(), b.mid_y()),
         };
-        let path = match route {
-            Route::Right => curve(a.right(), ay, b.x, by),
-            Route::Left => curve(a.x, ay, b.right(), by),
-            Route::Down => format!(
+        let path = match (route, lane.get(&i)) {
+            (Route::Right, Some(&y)) => along(a.right(), ay, b.x, by, y),
+            (Route::Left, Some(&y)) => along(a.x, ay, b.right(), by, y),
+            (Route::Right, None) => curve(a.right(), ay, b.x, by),
+            (Route::Left, None) => curve(a.x, ay, b.right(), by),
+            (Route::Down, _) => format!(
                 "M{:.1} {:.1}L{:.1} {:.1}",
                 a.x + a.w / 2.0,
                 a.y + a.h,
                 b.x + b.w / 2.0,
                 b.y
             ),
-            Route::Up => format!(
+            (Route::Up, _) => format!(
                 "M{:.1} {:.1}L{:.1} {:.1}",
                 a.x + a.w / 2.0,
                 a.y,
@@ -561,6 +611,18 @@ pub fn layout(level: &Level) -> Drawing {
         links,
         signature,
     }
+}
+
+/// From (x1, y1) into the gap at `y` halfway into the column gap, along it, and out into
+/// (x2, y2), for a link that would otherwise cross boxes.
+fn along(x1: f64, y1: f64, x2: f64, y2: f64, y: f64) -> String {
+    let dir = if x2 >= x1 { 1.0 } else { -1.0 };
+    let turn = GAP_X / 2.0;
+    let (ax, bx) = (x1 + dir * turn, x2 - dir * turn);
+    let (am, bm) = ((x1 + ax) / 2.0, (bx + x2) / 2.0);
+    format!(
+        "M{x1:.1} {y1:.1}C{am:.1} {y1:.1} {am:.1} {y:.1} {ax:.1} {y:.1}L{bx:.1} {y:.1}C{bm:.1} {y:.1} {bm:.1} {y2:.1} {x2:.1} {y2:.1}"
+    )
 }
 
 fn curve(x1: f64, y1: f64, x2: f64, y2: f64) -> String {
