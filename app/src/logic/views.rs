@@ -22,6 +22,10 @@ pub enum View {
     Blocked,
     Inbox,
     Features,
+    /// Every open item on one graph, with what links them.
+    Map,
+    /// A repo's architecture files as a map to drill into.
+    Arch,
     Metrics,
     Spend,
     Prices,
@@ -30,12 +34,14 @@ pub enum View {
 }
 
 impl View {
-    pub const NAV: [View; 10] = [
+    pub const NAV: [View; 12] = [
         View::Home,
         View::All,
         View::Inbox,
         View::Blocked,
+        View::Map,
         View::Features,
+        View::Arch,
         View::Metrics,
         View::Spend,
         View::Prices,
@@ -50,6 +56,8 @@ impl View {
             View::Blocked => "blocked",
             View::Inbox => "inbox",
             View::Features => "features",
+            View::Map => "map",
+            View::Arch => "arch",
             View::Metrics => "metrics",
             View::Spend => "spend",
             View::Prices => "prices",
@@ -65,6 +73,8 @@ impl View {
             View::Blocked => "Blocked",
             View::Inbox => "Needs you",
             View::Features => "Features",
+            View::Map => "Work map",
+            View::Arch => "Architecture",
             View::Metrics => "Metrics",
             View::Spend => "Spend",
             View::Prices => "Prices",
@@ -162,6 +172,8 @@ pub fn decode_view(search: &str) -> View {
         Some("blocked") => View::Blocked,
         Some("inbox") => View::Inbox,
         Some("features") => View::Features,
+        Some("map") => View::Map,
+        Some("arch") => View::Arch,
         Some("metrics") => View::Metrics,
         Some("spend") => View::Spend,
         Some("prices") => View::Prices,
@@ -184,6 +196,8 @@ pub fn encode_view(search: &str, view: View) -> String {
     match view {
         View::Home
         | View::Features
+        | View::Map
+        | View::Arch
         | View::Metrics
         | View::Spend
         | View::Prices
@@ -404,7 +418,12 @@ pub fn decode_spec(search: &str) -> ViewSpec {
 pub fn encode_spec(search: &str, v: &ViewSpec) -> String {
     let mut q = parse_query(search);
     // A view, Features' own list included, shows no feature page, and so no graph tab.
-    q.retain(|(k, _)| k != FEATURE_PARAM && !super::feature_graph::KEYS.contains(&k.as_str()));
+    q.retain(|(k, _)| {
+        k != FEATURE_PARAM
+            && !super::feature_graph::KEYS.contains(&k.as_str())
+            && (v.view == View::Map || !super::work_map::KEYS.contains(&k.as_str()))
+            && (v.view == View::Arch || !super::arch::KEYS.contains(&k.as_str()))
+    });
     if v.view == View::Home || v.view == View::Features {
         q.retain(|(k, _)| !LIST_PARAMS.contains(&k.as_str()));
         if v.view == View::Features {
@@ -487,6 +506,8 @@ pub fn encode_feature(search: &str, id: Option<&str>) -> String {
             && k != "item"
             && k != FEATURE_PARAM
             && !super::feature_graph::KEYS.contains(&k.as_str())
+            && !super::work_map::KEYS.contains(&k.as_str())
+            && !super::arch::KEYS.contains(&k.as_str())
     });
     q.push(("view".into(), "features".into()));
     if let Some(id) = id {

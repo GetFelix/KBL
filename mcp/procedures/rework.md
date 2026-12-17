@@ -13,7 +13,7 @@ Required result: the stale item's work brought in line with the current rulings,
 3. If the stale item's pull request is still open, check out its branch and push to it. If it merged
    or closed, make a new branch off the default branch.
 4. Report a plan with `work_progress` that names each change and the ruling behind it.
-5. Make the changes, update the tests that encoded the old behaviour, and run the checks the rules
-   name and the repository's own checks.
+5. Make the changes, update the tests that encoded the old behaviour, keep `architecture/` true as
+   kbl-fix says, and run the checks the rules name and the repository's own checks.
 6. Report the pull request with `work_progress` and complete the item. If the ruling and the code
    cannot both hold, ask through kbl-escalate.
