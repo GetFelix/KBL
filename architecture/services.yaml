@@ -9,6 +9,7 @@ elements:
     uses:
       - to: tracker/writer
       - to: tracker/auth
+      - to: tracker/architecture
     elements:
       - kind: function
         name: router
@@ -23,6 +24,23 @@ elements:
     elements:
       - kind: type
         name: Tracker
+  - kind: component
+    id: architecture
+    name: Architecture trees
+    path: tracker/src/tracker/architecture.rs
+    about: >-
+      Parses the architecture files ingest reads from each repo and keeps the
+      latest tree per repo for the map.
+    uses:
+      - to: core/architecture
+        about: Parses the files as kbl-tool arch does.
+      - to: tracker/felix
+        about: Stores each tree and the list of repos in the team cache.
+    elements:
+      - kind: function
+        name: ingest_architecture_put
+      - kind: function
+        name: architecture_read
   - kind: component
     id: felix
     name: Felix connection

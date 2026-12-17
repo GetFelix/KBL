@@ -105,6 +105,30 @@ trail above climbs back. On a phone the level is listed.
 
 ![Inside the work fold: what uses it on the left, what it uses on the right](design/img/architecture-map-component.png)
 
+## Where the map reads them
+
+Nobody uploads the files: ingest reads them from each repo it serves. At the
+default branch's head it lists `architecture/` (and up to 16 directories
+under it) and reads every `.yaml` and `.yml` file whose path is plain
+segments at most four deep, which is also what `arch check` accepts. It looks
+at two repos a poll, in turn, and only when the head has moved; when the
+listing's names and git ids are the ones it read last, it reads and sends
+nothing. A repo needs only the Contents read that docs and call graphs already
+use.
+
+Ingest sends the files' text to `POST /v1/ingest/architecture`. The tracker
+parses them with the same `kbl_core::architecture::parse` the tool uses, so a
+file the tool would refuse is refused the same way, and keeps the tree and up
+to 100 problems for the repo in place of the last read. The parse refuses a
+file with a YAML alias or nesting deeper than 32 levels before loading it,
+since the files come from anyone who can push. Nothing about the files goes
+on `work.events`: they are the record, and the map shows the commit it read
+them at.
+
+`POST /v1/work/code/architecture` with `{}` lists the repos with a tree, each
+with that commit and a count of problems; with `{"repo": "owner/name"}` it
+answers that repo's tree and problems, which the map draws.
+
 ## Why this format
 
 C4 tools' formats (Structurizr's DSL and workspace JSON, LikeC4) stop at

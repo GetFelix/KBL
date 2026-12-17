@@ -37,6 +37,7 @@ use self::selection::Filter;
 use crate::felix::{Broker, ConditionalWrite, ExtendError, holder_token};
 
 mod admission;
+mod architecture;
 pub(crate) mod code;
 mod doc_metrics;
 mod eligibility;
@@ -843,6 +844,8 @@ struct Inner<B> {
     parked: AtomicBool,
     /// Parsed call graphs for symbol search, and each person's searches.
     code: StdMutex<code::CodeCache>,
+    /// One change to the list of repos' architecture trees at a time.
+    architecture: Mutex<()>,
 }
 
 pub(crate) struct Tracker<B>(Arc<Inner<B>>);
@@ -880,6 +883,7 @@ impl<B: Broker> Tracker<B> {
             seen: StdMutex::new((Instant::now(), HashMap::new())),
             workers: StdMutex::default(),
             code: StdMutex::default(),
+            architecture: Mutex::new(()),
         }));
         // Read once before taking the lease: a build that cannot read the log
         // must not hold the lease and keep a build that can from starting.

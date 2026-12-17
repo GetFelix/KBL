@@ -64,6 +64,36 @@ pub const MAX_FILE_BYTES: usize = 1 << 20;
 pub const MAX_FILES: usize = 256;
 /// The most elements all files together may declare.
 pub const MAX_ELEMENTS: usize = 20_000;
+/// The most bytes all files together may hold when they travel: what ingest
+/// reads from a repo and sends to the tracker.
+pub const MAX_TOTAL_BYTES: usize = 4 << 20;
+/// The most segments a file's path under [`DIR`] may have: `a/b/c/x.yaml`.
+pub const MAX_PATH_SEGMENTS: usize = 4;
+/// The most bytes a file's path under [`DIR`] may have.
+pub const MAX_PATH_BYTES: usize = 200;
+
+/// Whether `path`, under [`DIR`], names a file the format reads: plain
+/// segments of letters, digits, `.`, `_` and `-`, none a dot segment, at
+/// most [`MAX_PATH_SEGMENTS`] of them, ending in `.yaml` or `.yml`. Ingest
+/// reads only such files and the tracker takes no other, so `arch check`
+/// refuses any other name rather than let CI pass a file the map never sees.
+pub fn file_path_ok(path: &str) -> bool {
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s != "."
+            && s != ".."
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    path.len() <= MAX_PATH_BYTES
+        && path.split('/').count() <= MAX_PATH_SEGMENTS
+        && path.split('/').all(plain)
+        && (path.ends_with(".yaml") || path.ends_with(".yml"))
+}
+
+/// How deep a file's maps and lists may nest. The format needs a handful of
+/// levels; a file nested thousands deep is refused before it is loaded.
+pub const MAX_DEPTH: usize = 32;
 
 /// What an element is. The first three are C4's levels; the rest are code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -267,6 +297,46 @@ impl Architecture {
     }
 }
 
+/// Counts what [`screen`] refuses as the parser reads a file.
+#[derive(Default)]
+struct Screen {
+    depth: usize,
+    deepest: usize,
+    alias: bool,
+}
+
+impl yaml_rust2::parser::MarkedEventReceiver for Screen {
+    fn on_event(&mut self, ev: yaml_rust2::parser::Event, _: yaml_rust2::scanner::Marker) {
+        use yaml_rust2::parser::Event;
+        match ev {
+            Event::SequenceStart(..) | Event::MappingStart(..) => {
+                self.depth += 1;
+                self.deepest = self.deepest.max(self.depth);
+            }
+            Event::SequenceEnd | Event::MappingEnd => self.depth = self.depth.saturating_sub(1),
+            Event::Alias(_) => self.alias = true,
+            _ => {}
+        }
+    }
+}
+
+/// Refuses, before a file is loaded, what would make loading it costly: an
+/// alias, which the loader copies in place (a few lines can copy themselves
+/// into gigabytes), and nesting past [`MAX_DEPTH`]. The files come from a
+/// repo and are read by the tracker, so a file must cost what its bytes do.
+fn screen(text: &str) -> Result<(), String> {
+    let mut s = Screen::default();
+    // A file that is not YAML is reported by the loader, in its words.
+    let _ = yaml_rust2::parser::Parser::new_from_str(text).load(&mut s, true);
+    if s.alias {
+        return Err("uses an alias (`*name`); these files hold no aliases".into());
+    }
+    if s.deepest > MAX_DEPTH {
+        return Err(format!("nests deeper than {MAX_DEPTH} levels"));
+    }
+    Ok(())
+}
+
 /// Reads the files, each as its path under [`DIR`] and its text. Problems in
 /// one element skip that element and what it holds; the rest is kept.
 pub fn parse(files: &[(String, String)]) -> (Architecture, Vec<Problem>) {
@@ -277,6 +347,10 @@ pub fn parse(files: &[(String, String)]) -> (Architecture, Vec<Problem>) {
     for (file, text) in sorted.into_iter().take(MAX_FILES) {
         if text.len() > MAX_FILE_BYTES {
             b.problem(file, None, format!("is over {MAX_FILE_BYTES} bytes"));
+            continue;
+        }
+        if let Err(why) = screen(text) {
+            b.problem(file, None, why);
             continue;
         }
         match YamlLoader::load_from_str(text) {

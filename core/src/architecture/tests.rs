@@ -382,3 +382,30 @@ fn a_level_lifts_links_to_its_parts_and_what_is_around_it() {
     assert_eq!(core_level.used_by[0].id, "tracker");
     assert!(a.level("nope").is_none());
 }
+
+#[test]
+fn aliases_and_deep_nesting_are_refused_before_loading() {
+    // Each line copies the one before it nine times: loaded, the last holds
+    // nine to the eighth strings.
+    let mut laughs = String::from("format: kbl-architecture/1\nname: KBL\na: &a [\"lol\"]\n");
+    for (i, prev) in ('b'..='i').zip('a'..) {
+        let refs = vec![format!("*{prev}"); 9].join(", ");
+        laughs.push_str(&format!("{i}: &{i} [{refs}]\n"));
+    }
+    let deep = format!(
+        "format: kbl-architecture/1\nname: KBL\nx: {}{}\n",
+        "[".repeat(MAX_DEPTH + 5),
+        "]".repeat(MAX_DEPTH + 5)
+    );
+    let (arch, problems) = parse(&files(&[("laughs.yaml", &laughs), ("deep.yaml", &deep)]));
+    assert!(arch.elements.is_empty());
+    let said: Vec<_> = problems
+        .iter()
+        .map(|p| (p.file.as_str(), p.message.as_str()))
+        .collect();
+    assert!(said.contains(&(
+        "laughs.yaml",
+        "uses an alias (`*name`); these files hold no aliases"
+    )));
+    assert!(said.contains(&("deep.yaml", "nests deeper than 32 levels")));
+}
