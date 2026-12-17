@@ -1,6 +1,6 @@
 //! The one shortcut registry. The key handler, the command palette and the `?` overlay all read
 //! it, so a key cannot be listed in one place and work differently in another. From
-//! `dashboard/src/keys.ts`; keys follow Linear and GitHub (docs/design/dashboard-ux.md).
+//! the TypeScript page's `keys.ts`; keys follow Linear and GitHub (docs/design/dashboard-ux.md).
 
 /// One command. `keys` are chords as people read them: `Mod` is Cmd on a Mac and Ctrl elsewhere;
 /// empty for palette-only commands. `editor` commands run only while the artifact editor is open.

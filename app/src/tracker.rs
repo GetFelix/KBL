@@ -1,4 +1,4 @@
-//! The tracker's REST routes, from `dashboard/src/tracker.ts` and `sign-in.ts`, called with the
+//! The tracker's REST routes, from the TypeScript page's `tracker.ts` and `sign-in.ts`, called with the
 //! viewer's own person token or sign-on session token. The web build talks to the tracker at its
 //! own origin (`/v1/...`) only; desktop and phone builds talk to the one tracker their link
 //! names (`tracker=`), and never send the token anywhere else.

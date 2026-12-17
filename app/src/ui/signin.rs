@@ -1,6 +1,6 @@
 //! Signing in to the tracker: the account chip at the top of each view, the sign-in dialog, and
 //! the sign-in screen the page shows when the tracker offers single sign-on and nobody is
-//! signed in. From `signInDialog` in `dashboard/src/ui/write-dialogs.ts`.
+//! signed in. From `signInDialog` in the TypeScript page's `write-dialogs.ts`.
 
 use dioxus::prelude::*;
 

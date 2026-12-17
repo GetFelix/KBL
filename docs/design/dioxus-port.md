@@ -1,12 +1,12 @@
 # The Dioxus port
 
-The dashboard in `dashboard/` is TypeScript drawn by hand over the fold in `wasm/`. `app/` is the same page in
-Rust with [Dioxus 0.7](https://dioxuslabs.com/learn/0.7/), so one codebase draws it on the web, as a desktop app
-and on phones, in the GetFelix design language (the specimen-dark look). It reads the same log through the same
-fold (`kbl-wasm`'s `Folder`, used as a Rust library), so every count and age matches the TypeScript page.
+The dashboard was TypeScript drawn by hand over the fold in `wasm/`. `app/` is the same page in Rust with
+[Dioxus 0.7](https://dioxuslabs.com/learn/0.7/), so one codebase draws it on the web, as a desktop app and on
+phones, in the GetFelix design language (the specimen-dark look). It reads the log through the tracker's own fold
+(`kbl-wasm`'s `Folder`, used as a Rust library), so every count and age matches the tracker.
 
-The port lands in parts. The TypeScript page stays the shipped dashboard until the last part replaces it; until
-then a view not yet ported says so and points to it.
+The port landed in parts, and the last one (13e) removed the TypeScript page. `dashboard/` now holds only what
+serves the app: the image, its nginx config and its Content-Security-Policy script.
 
 | Desktop, 1440 wide | Phone, 390 wide |
 | --- | --- |
@@ -22,7 +22,7 @@ dx serve --platform desktop                   # needs KBL_LINK, below
 cargo test --no-default-features --features desktop
 ```
 
-The web build reads the view link from its own address, as the TypeScript page does:
+The web build reads the view link from its own address, as the TypeScript page did:
 `?gateway=wss://<gateway>/ws&room=...&token=<ID token>` (see [deploy.md](../deploy.md)). The desktop build reads
 the same link from `KBL_LINK`. The `fixture` feature draws `app/fixtures/home.json` when the link names no
 session; `node app/fixtures/make-home.mjs > app/fixtures/home.json` writes it. To sign in from the desktop or a phone,
@@ -626,3 +626,29 @@ for one release, so a team that finds something missing can still open the old p
   (13e) takes its wasm-bindgen build out of the image and brings the app into the quick start.
 - **Checks.** The browser check serves the fixture build at the site's root, as the image does. The release job
   checks that `/` is the app's page and that `/classic/index.html` is there.
+
+### What 13e changes
+
+The TypeScript page is gone. `dashboard/src`, its tests, its browser and budget checks, Vite, `tsc` and the
+wasm-bindgen build that fed it are removed, and the image builds only the app.
+
+- **The image.** `dashboard/Dockerfile` builds the app with `dx` and serves it at `/`. Its tools are installed
+  before the source is copied, so a change to the source rebuilds only the app. `dashboard/package.json` keeps two
+  packages: esbuild, which `dx` runs to bundle the app's script under `NO_DOWNLOADS`, and axe-core for the browser
+  check. `/classic/` and `/app/` send the browser to `/` with the same query.
+- **The quick start builds the app.** `dev/compose.yml` no longer leaves it out. The quick start's check reads
+  the page's script and wasm the way it did; `dx`'s script also names wasm-bindgen's default wasm file, which it
+  never loads, so the check requires one named wasm file per script to load rather than all of them.
+- **CI.** The `dashboard` job is gone; the `app` and `app-browser` jobs are the page's checks, and `ci-ok` waits
+  on them. The release job checks that `/` is the app's page.
+- **Tests moved, not dropped.** The budget on a 10,000-item log is `wasm/tests/budget.rs`, run with
+  `cargo test --workspace` (the fold's per-record growth, the flow read, and the layout of 200 items and 1000
+  links). The contrast check on the design tokens is `app/src/contrast.rs`. `app/src/dom.rs#no_view_parses_html`
+  fails the build if a view reaches for an HTML parser, which is what the TypeScript page's `dom.ts` promised.
+  The fold and light goldens were already Rust tests in `wasm/tests`.
+- **The threat model** cites the app's code for every dashboard row.
+- **Not carried over.** The TypeScript page's browser check walked the page with Tab, checked landmarks and live
+  regions, and timed the page's first paint and going live on a large log. The app's browser check runs axe on
+  every view in both themes but does none of those yet.
+- **Comments.** The app's modules still say which TypeScript file each came from. Those files are in the history
+  before this part.

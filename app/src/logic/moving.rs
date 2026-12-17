@@ -1,6 +1,6 @@
 //! Why nothing is moving (docs/design/kbl-builds-kbl.md, step 9): the chain from source to
 //! worker, diagnosed in order, so a person fixes an admission problem before starting more
-//! agents. From `dashboard/src/moving.ts`. Pure. Who could take what is the tracker's answer
+//! agents. From the TypeScript page's `moving.ts`. Pure. Who could take what is the tracker's answer
 //! (`/v1/work/eligibility`), never worked out here; until the page is signed in it has none,
 //! and the Match row says so.
 

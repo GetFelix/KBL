@@ -1,7 +1,22 @@
 {
+ "app/src/app.rs#bulk_sources": [
+  "for chunk in sources.chunks(MAX_CONNECT) {"
+ ],
  "app/src/app.rs#refresh_app": [
   "crate::native_sign_in::forget(base).await;",
   "keep_app_token(base, next).await;"
+ ],
+ "app/src/app.rs#send": [
+  "for (w, j) in list.into_iter().zip(jobs) {",
+  "Some(t) => send_one(t, req).await,"
+ ],
+ "app/src/app.rs#sign_out_now": [
+  "session::forget_person();",
+  "crate::logic::doc_editor::clear_drafts(&mut Drafts);"
+ ],
+ "app/src/app.rs#signed_out_by": [
+  "session::forget_person();",
+  "signed_out: true,"
  ],
  "app/src/app.rs#start": [
   "if matches!(pick, Pick::Session { fresh: true, .. }) {",
@@ -10,9 +25,17 @@
  "app/src/app.rs#stop": [
   "session::forget();"
  ],
+ "app/src/app.rs#targets": [
+  "crate::logic::list::marked_shown(&shown(s, &look), &marks)"
+ ],
  "app/src/dom.rs#no_view_calls_eval": [
   "!src.contains(\"document::eval\"),",
   "!src.contains(\"document::Title\"),"
+ ],
+ "app/src/dom.rs#no_view_parses_html": [
+  "[\"dangerous\", \"_inner_html\"].concat(),",
+  "[\"DOM\", \"Parser\"].concat(),",
+  "assert!(!src.contains(b.as_str()), \"{path:?} uses {b}\");"
  ],
  "app/src/dom.rs#run": [
   "\"{}\\nconst args = await dioxus.recv();\\nreturn await {name}(...args);\",",
@@ -34,6 +57,54 @@
  "app/src/logic/doc_editor.rs#app_save_state": [
   ".filter(|v| v.request > s.after && v.digest.as_deref() == Some(s.digest.as_str()))"
  ],
+ "app/src/logic/doc_editor.rs#decode_file": [
+  "if bytes.len() > EDIT_MAX_BYTES {",
+  "let text = std::str::from_utf8(bytes).map_err(|_| \"That file is not UTF-8 text.\")?;"
+ ],
+ "app/src/logic/doc_editor.rs#draft_key": [
+  "json!([origin, feature, person, doc, base])"
+ ],
+ "app/src/logic/doc_editor.rs#editor_controls": [
+  "if !p.viewer.wire {",
+  "return (Control::no(R_READ_ONLY), Control::no(R_READ_ONLY));"
+ ],
+ "app/src/logic/doc_editor.rs#find_problems": [
+  "} else if is_hidden(c) && out.len() < MAX_PROBLEMS {"
+ ],
+ "app/src/logic/doc_editor.rs#keep_draft": [
+  "if text == original {",
+  "store.remove(key);"
+ ],
+ "app/src/logic/feature_graph.rs#MAX_DRAWN": [
+  "pub const MAX_DRAWN: usize = 80;"
+ ],
+ "app/src/logic/feature_graph.rs#decode_graph": [
+  "status: get(\"status\").and_then(GraphStatus::from_key),",
+  "node: get(\"node\").filter(|n| !n.is_empty()).map(str::to_string),"
+ ],
+ "app/src/logic/features.rs#marker_covers": [
+  "if commit? != read.commit {"
+ ],
+ "app/src/logic/markdown.rs#MAX_NODES": [
+  "pub const MAX_NODES: usize = 20_000;"
+ ],
+ "app/src/logic/markdown.rs#safe_href": [
+  "if authority.is_empty() || authority.contains('@') || authority.starts_with(':') {",
+  "if s != \"http\" && s != \"https\" {"
+ ],
+ "app/src/logic/markdown.rs#visible": [
+  "out.push_str(&code_point(c));"
+ ],
+ "app/src/logic/plain.rs#plain": [
+  ".filter(|&c| !bidi(c) && !control(c, false))"
+ ],
+ "app/src/logic/sources.rs#bulk_confirm": [
+  ".map(|(s, n)| format!(\"{s}: {}\", plural(*n as usize, \"open item\", \"open items\")))"
+ ],
+ "app/src/logic/sources.rs#issue_link": [
+  "if repo.is_empty() || n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {",
+  "\"github\" => Some(format!(\"https://github.com/{}/issues/{n}\", path(repo))),"
+ ],
  "app/src/native_sign_in.rs#draw": [
   "getrandom::fill(&mut v)",
   "Ok(Pkce::from_bytes(&v, &s))"
@@ -52,12 +123,22 @@
   "Callback::NotOurs => {}",
   "until_done(take, cancel).await"
  ],
+ "app/src/net.rs#tracker_base": [
+  "return Some(String::new());"
+ ],
  "app/src/phone.rs#opened": [
   "if !(url.starts_with(PHONE_REDIRECT) || url.starts_with(OPEN_LINK)) {",
   "if inbox.len() >= INBOX_MAX {"
  ],
  "app/src/phone.rs#set_link": [
   "keep_secret(LINK_SERVICE, LINK_ACCOUNT, query);"
+ ],
+ "app/src/session.rs#save_person": [
+  "if let Some(Ok(Some(st))) = web_sys::window().map(|w| w.session_storage()) {",
+  "let _ = st.set_item(PERSON_KEY, token);"
+ ],
+ "app/src/tracker.rs#route": [
+  "\"/v1/teams/{}/{}\","
  ],
  "app/src/ui/api_form.rs#LinkIt": [
   "let off = !bad.is_empty() || !control.enabled;"
@@ -1942,5 +2023,8 @@
  ],
  "tracker/src/tracker/workers.rs#workers_alive": [
   ".filter(|k| names.contains(k))"
+ ],
+ "wasm/src/features.rs#MAX_GRAPH_EDGES": [
+  "const MAX_GRAPH_EDGES: usize = 2000;"
  ]
 }

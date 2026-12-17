@@ -1,5 +1,5 @@
 //! File overlaps between open items, shaped for the row flag and the panel. From
-//! `dashboard/src/overlap.ts`; see docs/work-tracker.md "Files that overlap".
+//! the TypeScript page's `overlap.ts`; see docs/work-tracker.md "Files that overlap".
 
 use std::collections::BTreeMap;
 

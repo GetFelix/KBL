@@ -1,7 +1,7 @@
 //! The dependency graph of one feature, as the page reads it: the fold's layout and readings
 //! (wasm `feature_graph_json`), the filters, the fold of finished work, the list form and the
 //! words for each wait. Layout, critical path, chains and ready order are decided in kbl-core;
-//! nothing here recomputes them. Ported from dashboard/src/feature-graph.ts.
+//! nothing here recomputes them. Ported from the TypeScript page's `feature-graph.ts`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 

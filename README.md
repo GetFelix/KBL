@@ -664,8 +664,9 @@ cargo test --workspace
 # checkout of the previous commit built into its own target directory)
 KBL_TRACKER_OLD=<previous>/kbl-tracker KBL_MCP_OLD=<previous>/kbl-mcp node dev/check-upgrade.mjs
 
-# Build and test the dashboard (see dashboard/README.md for the one-time setup)
-cd dashboard && npm ci && npm run wasm && npm test && cd ..
+# Test the dashboard, the Dioxus app in app/ (docs/design/dioxus-port.md says how to run it; Linux needs the
+# WebKitGTK headers the desktop build links)
+cd app && cargo test --locked --no-default-features --features desktop && cd ..
 
 # Serve the repository, then open http://localhost:8000/prototype/intake-frame.html (?view=queue|list|board|metrics, ?fixture=fixture-work-capped.json, fixture-work-burst.json or fixture-work-quiet.json, ?select=gh-801, ?theme=light, ?density=compact;
 # fixture-work-replay.json with ?story=gh-792 opens the decision replay, ?story=gh-795 the redo limit)

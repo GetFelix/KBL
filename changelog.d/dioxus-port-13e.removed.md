@@ -1,0 +1,1 @@
+The TypeScript dashboard is removed. The dashboard image builds and serves only the Dioxus app at `/`, the quick start builds it too, and links to `/classic/` or `/app/` open the same view at `/`. The `KBL_APP` build arg is gone. The fold's budget test and the design tokens' contrast test are now Rust tests (`wasm/tests/budget.rs`, `app/src/contrast.rs`).

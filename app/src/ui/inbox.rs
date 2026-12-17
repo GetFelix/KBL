@@ -1,6 +1,6 @@
 //! Needs you: the kinds to pick from, the strip under each row that answers, accepts or
 //! decides without opening the panel, and the answers on their way to a worker. From
-//! `dashboard/src/ui/inbox-actions.ts` and `inbox-extras.ts`. The writes are the panel's own:
+//! the TypeScript page's `inbox-actions.ts` and `inbox-extras.ts`. The writes are the panel's own:
 //! the same routes, the same token, the same refusals.
 
 use dioxus::prelude::*;

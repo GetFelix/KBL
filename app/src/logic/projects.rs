@@ -1,5 +1,5 @@
 //! The project scope (docs/design/kbl-builds-kbl.md, "Project identity and dashboard state"):
-//! which project's work the page shows. From `dashboard/src/projects.ts`. An item's project comes
+//! which project's work the page shows. From the TypeScript page's `projects.ts`. An item's project comes
 //! from the fold (`project` on each row, the core's rule), never from the page; this file only
 //! filters by it.
 

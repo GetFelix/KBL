@@ -1,5 +1,5 @@
 //! A feature's artifacts (docs/design/spec-editor.md#routes), ported from
-//! dashboard/src/feature-docs.ts: the tracker's docs read, what each button may do, and the
+//! the TypeScript page's `feature-docs.ts`: the tracker's docs read, what each button may do, and the
 //! request each one sends. No UI. The log holds links and bounded summaries, never a file's
 //! text, so everything here is a path, a number, a role or a count. "Artifact" is the page's
 //! word for a doc.

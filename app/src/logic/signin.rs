@@ -1,4 +1,4 @@
-//! Single sign-on through the tracker, from `dashboard/src/sign-in.ts` (docs/design/sign-in.md).
+//! Single sign-on through the tracker, from the TypeScript page's `sign-in.ts` (docs/design/sign-in.md).
 //! The tracker sends the person to their identity provider and back, then keeps the session in
 //! an HttpOnly cookie the page cannot read. The page trades that cookie at /v1/auth/refresh for
 //! short-lived tokens it holds in memory only, and trades again before they expire. This module

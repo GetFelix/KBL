@@ -2,7 +2,7 @@
 //! tracker lists each supervisor that polled it or was asked, with its project binding, its pool
 //! and its latest request (`GET /v1/work/pools`). The page records a request naming a supervisor
 //! and a count; the supervisor applies it with its own pool and answers. No command leaves the
-//! page. A port of `dashboard/src/pools.ts`.
+//! page. A port of the TypeScript page's `pools.ts`.
 
 use serde_json::{Value, json};
 

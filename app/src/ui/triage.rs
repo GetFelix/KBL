@@ -1,7 +1,7 @@
 //! Queue triage for existing issues: the shown project's imported issues that wait for a
 //! person with no agent work, what queuing does, then what was created, skipped and failed,
 //! each with a link. The tracker rechecks each issue when it writes, so a decision made after
-//! the preview stands. From `dashboard/src/ui/backfill-view.ts`.
+//! the preview stands. From the TypeScript page's `backfill-view.ts`.
 
 use dioxus::prelude::*;
 

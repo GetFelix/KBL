@@ -1,4 +1,4 @@
-//! What the command palette lists and in what order. From `dashboard/src/palette.ts`.
+//! What the command palette lists and in what order. From the TypeScript page's `palette.ts`.
 
 /// One palette entry.
 #[derive(Clone, Debug, PartialEq)]

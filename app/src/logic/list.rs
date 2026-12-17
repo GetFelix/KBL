@@ -1,4 +1,4 @@
-//! What the list view groups, nests and walks. From `dashboard/src/list.ts`.
+//! What the list view groups, nests and walks. From the TypeScript page's `list.ts`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +20,7 @@ pub fn nested_ids(shown: &[&ItemRow]) -> BTreeSet<String> {
         .collect()
 }
 
-// The rest of `dashboard/src/list.ts`: grouping, the search, the board's columns and
+// The rest of the TypeScript page's `list.ts`: grouping, the search, the board's columns and
 // swimlanes, and how j, k, h and l walk them.
 
 /// A run of rows under one heading, or one board column (or swimlane cell).

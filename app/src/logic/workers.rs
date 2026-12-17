@@ -1,6 +1,6 @@
 //! Supervisors and the workers they started, from the fold's `workers_json` and the item rows.
 //! Recorded fields only: who started whom, what each worker holds now, and how it ended. A
-//! port of `dashboard/src/workers.ts`; the Workers page draws it and app.rs sends the stops.
+//! port of the TypeScript page's `workers.ts`; the Workers page draws it and app.rs sends the stops.
 
 use std::collections::{BTreeMap, HashMap};
 

@@ -1,7 +1,7 @@
 //! The rules editor and the Add sources form of the Sources page: a rule as form fields and
 //! back, the JSON tab's parsing, the sources a person typed or pasted, and the checks core runs
 //! on rules (`kbl_wasm::check_source_rules` and `check_template_rules`). A port of the rules part
-//! of `dashboard/src/sources.ts`.
+//! of the TypeScript page's `sources.ts`.
 
 use std::collections::BTreeMap;
 

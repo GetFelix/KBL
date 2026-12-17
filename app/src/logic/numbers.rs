@@ -1,6 +1,6 @@
 //! The Metrics page's team numbers: flow, rework, cost and supervision folded from the log, and
 //! trust in summaries read from the tracker. None is per person or per agent. Ported from
-//! `dashboard/src/metrics.ts` (`metricsText`) and `dashboard/src/trust.ts`.
+//! the TypeScript page's `metrics.ts` (`metricsText`) and `trust.ts`.
 
 use serde::Deserialize;
 use serde_json::Value;
