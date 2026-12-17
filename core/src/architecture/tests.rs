@@ -409,3 +409,40 @@ fn aliases_and_deep_nesting_are_refused_before_loading() {
     )));
     assert!(said.contains(&("deep.yaml", "nests deeper than 32 levels")));
 }
+
+#[test]
+fn parts_that_use_each_other_sit_side_by_side() {
+    let text = r#"
+format: kbl-architecture/1
+name: Loop
+elements:
+  - kind: container
+    id: c
+    name: C
+    elements:
+      - kind: component
+        id: a
+        name: A
+        uses:
+          - to: c/b
+      - kind: component
+        id: b
+        name: B
+        uses:
+          - to: c/a
+          - to: c/d
+      - kind: component
+        id: d
+        name: D
+      - kind: component
+        id: e
+        name: E
+"#;
+    let (a, problems) = parse(&files(&[("loop.yaml", text)]));
+    assert_eq!(problems, vec![]);
+    let level = a.level("c").unwrap();
+    let cols: Vec<(&str, u32)> = level.parts.iter().map(|p| (p.id.as_str(), p.col)).collect();
+    // The cycle between a and b drops one link, so d is two columns in,
+    // not pushed on by a and b taking turns.
+    assert_eq!(cols, [("c/a", 0), ("c/e", 0), ("c/b", 1), ("c/d", 2)]);
+}

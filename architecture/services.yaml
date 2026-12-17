@@ -10,6 +10,10 @@ elements:
       - to: tracker/writer
       - to: tracker/auth
       - to: tracker/architecture
+      - to: tracker/teams
+      - to: tracker/org
+      - to: tracker/saves
+      - to: tracker/config
     elements:
       - kind: function
         name: router
@@ -21,6 +25,7 @@ elements:
     uses:
       - to: core/work-fold
       - to: tracker/felix
+      - to: tracker/policy
     elements:
       - kind: type
         name: Tracker
@@ -36,6 +41,8 @@ elements:
         about: Parses the files as kbl-tool arch does.
       - to: tracker/felix
         about: Stores each tree and the list of repos in the team cache.
+      - to: tracker/writer
+        about: Runs its reads and writes beside the work writer's.
     elements:
       - kind: function
         name: ingest_architecture_put
@@ -59,6 +66,12 @@ elements:
     name: Teams
     path: tracker/src/teams.rs
     about: The team table; each team is a whole tracker of its own.
+    uses:
+      - to: tracker/writer
+      - to: tracker/auth
+        about: Who is signed in, for a team's people.
+      - to: tracker/config
+      - to: tracker/org
     elements:
       - kind: type
         name: Teams
@@ -67,3 +80,28 @@ elements:
     name: Sign-in
     path: tracker/src/auth.rs
     about: The tracker as login broker and KBL's token issuer.
+  - kind: component
+    id: org
+    name: Org writer
+    path: tracker/src/org.rs
+    about: Folds org.events and is the one place that appends to it, under a lease of its own; keeps each budget pool's shared backoff.
+    uses:
+      - to: core/org-fold
+      - to: tracker/felix
+  - kind: component
+    id: saves
+    name: Saves as pull requests
+    path: tracker/src/saves.rs
+    about: Saves a doc as a pull request through GitHub's user flow, with the person's token kept in memory only.
+    uses:
+      - to: tracker/auth
+  - kind: component
+    id: config
+    name: Token map
+    path: tracker/src/config.rs
+    about: Who may call the tracker; each agent's token maps to the name that goes on its records.
+  - kind: component
+    id: policy
+    name: Triage policy
+    path: tracker/src/policy.rs
+    about: Rules, read from a file, that let the tracker accept a finished triage on its own.

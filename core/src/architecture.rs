@@ -886,9 +886,11 @@ pub fn check(arch: &Architecture, look: &mut dyn FnMut(&str) -> Found) -> Vec<Pr
     out
 }
 
+mod calls;
 mod level;
 mod place;
 
+pub use calls::{Calls, MAX_EXAMPLES, Unbacked, Undescribed, Unlinked};
 pub use level::{Crumb, Level, LevelLink, MAX_LEVEL_PARTS, Part, Side};
 pub use place::{
     By, MAX_FROM, MAX_PLACED_ITEMS, MAX_SPOTS, Placed, Places, Spot, Unplaced, Why, Work,

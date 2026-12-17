@@ -6,6 +6,8 @@ elements:
     name: Records
     path: core/src/work.rs
     about: What work.events holds, and the keys the tracker keeps beside it.
+    uses:
+      - to: core/codec
     elements:
       - kind: model
         name: WorkRecord
@@ -22,6 +24,12 @@ elements:
       - to: core/records
       - to: core/graph
       - to: core/overlap
+      - to: core/callgraph
+        about: Checks the code symbols items are linked to.
+      - to: core/content
+      - to: core/docs
+      - to: core/names
+      - to: core/codec
     elements:
       - kind: function
         name: fold
@@ -75,6 +83,9 @@ elements:
     name: Overlap check
     path: core/src/overlap.rs
     about: Open items that expect to touch the same files, and which should go first.
+    uses:
+      - to: core/work-fold
+        about: Reads which items already wait on which.
     elements:
       - kind: function
         name: overlaps
@@ -86,6 +97,10 @@ elements:
     name: Call graph
     path: core/src/callgraph.rs
     about: The call graph CI writes for a commit from a SCIP index, and the slices features link to.
+    uses:
+      - to: core/graph
+        about: Lays out a slice of the call graph.
+      - to: core/content
     elements:
       - kind: model
         name: CallGraph
@@ -98,6 +113,9 @@ elements:
     name: Architecture files
     path: core/src/architecture.rs
     about: Reads these files and checks them against the repo.
+    uses:
+      - to: core/callgraph
+        about: Reads symbol names, and holds the files against a call graph.
     elements:
       - kind: model
         name: Architecture
@@ -153,19 +171,27 @@ elements:
     path: core/src/org.rs
     about: Which teams exist, who is in them, and the fold the tracker serves teams from.
     uses:
-      - to: core/org-fold
+      - to: core/codec
+      - to: core/names
 
   - kind: component
     id: org-fold
     name: Org fold
     path: core/src/org_fold.rs
     about: The fold of org.events.
+    uses:
+      - to: core/org
+      - to: core/intake
+        about: Checks a rule template before it goes on the log.
+      - to: core/names
 
   - kind: component
     id: run-log
     name: Run log
     path: core/src/record.rs
     about: One record per coordination step in a Felix Agents run.
+    uses:
+      - to: core/codec
     elements:
       - kind: model
         name: Record
@@ -182,16 +208,96 @@ elements:
     path: core/src/model_form.rs
     about: The structured forms for model and API files in a feature's spec.
     uses:
-      - to: core/api-form
+      - to: core/graph
+        about: Lays out the references between models.
 
   - kind: component
     id: api-form
     name: API form
     path: core/src/api_form.rs
     about: What an OpenAPI file declares, as the API form edits it.
+    uses:
+      - to: core/spec-forms
+        about: Checks references the way the model form does.
+      - to: core/work-fold
+        about: Previews what the fold derives from an edit.
+      - to: core/docs
 
   - kind: component
     id: redact
     name: Redaction
     path: core/src/redact.rs
     about: Known secret patterns, cut out of what an agent reports before it is logged.
+
+  - kind: component
+    id: names
+    name: Names
+    path: core/src/names.rs
+    about: Run ids, keys and item ids, in the alphabet Felix allows for keys.
+
+  - kind: component
+    id: codec
+    name: Codec
+    path: core/src/codec.rs
+    about: Records and stored values as JSON that an older reader still reads.
+
+  - kind: component
+    id: content
+    name: Content and artifacts
+    path: core/src/content.rs
+    about: Text short enough for a record, or kept once in the artifacts cache under its hash.
+    uses:
+      - to: core/names
+    elements:
+      - kind: module
+        id: artifact
+        name: Artifacts
+        path: core/src/artifact.rs
+      - kind: module
+        id: stored
+        name: Stored values
+        path: core/src/stored.rs
+        about: The values kept in the caches besides content.
+
+  - kind: component
+    id: task
+    name: Tasks
+    path: core/src/task.rs
+    about: The task that goes on a run's tasks stream.
+    uses:
+      - to: core/codec
+
+  - kind: component
+    id: lease
+    name: Source leases
+    path: core/src/lease.rs
+    about: Which ingest worker polls a source, and the rules a lease moves by.
+
+  - kind: component
+    id: docs
+    name: Doc readers
+    path: core/src/doc_read.rs
+    about: Bounded summaries of a doc's file, its kbl markers and its flow charts, as the spec editor reads them.
+    elements:
+      - kind: module
+        id: spec-marks
+        name: Spec markers
+        path: core/src/spec_marks.rs
+      - kind: module
+        id: flow
+        name: Flow docs
+        path: core/src/flow.rs
+
+  - kind: component
+    id: story
+    name: Item story
+    path: core/src/story.rs
+    about: The decisions an agent recorded on an item, with the edits and evidence behind each.
+    uses:
+      - to: core/records
+
+  - kind: component
+    id: legacy-env
+    name: Old environment names
+    path: core/src/legacy_env.rs
+    about: The AGENTS_ variable names, read for one more release.

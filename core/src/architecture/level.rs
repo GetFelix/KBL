@@ -230,18 +230,25 @@ impl Architecture {
             .collect();
 
         // Columns: what uses sits left of what it uses. Longest path from a
-        // part nothing in the level uses, bounded so a cycle settles.
+        // part nothing in the level uses, over the links left once each
+        // cycle loses the link that closes it (found depth first, in the
+        // parts' order), so parts that use each other sit side by side
+        // rather than pushing each other right.
         let mut col: BTreeMap<&str, u32> = parts.iter().map(|p| (p.id.as_str(), 0)).collect();
         let inner: Vec<(&str, &str)> = links
             .iter()
             .filter(|l| l.from != id && l.to != id)
             .map(|l| (l.from.as_str(), l.to.as_str()))
             .collect();
+        let forward = acyclic(
+            &parts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            &inner,
+        );
         for _ in 0..parts.len().min(64) {
             let mut moved = false;
-            for (a, b) in &inner {
+            for (a, b) in &forward {
                 let next = col[a] + 1;
-                if col[b] < next && next < parts.len() as u32 {
+                if col[b] < next {
                     col.insert(b, next);
                     moved = true;
                 }
@@ -288,4 +295,44 @@ impl Architecture {
             omitted,
         })
     }
+}
+
+/// `links` without the ones that close a cycle: a depth-first walk from each
+/// of `nodes` in turn drops a link to a node still on its path.
+fn acyclic<'a>(nodes: &[&'a str], links: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    let mut out: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (a, b) in links {
+        out.entry(a).or_default().push(b);
+    }
+    // 0 unseen, 1 on the path, 2 done.
+    let mut state: BTreeMap<&str, u8> = BTreeMap::new();
+    let mut keep = Vec::new();
+    for start in nodes {
+        if state.get(start).copied().unwrap_or(0) != 0 {
+            continue;
+        }
+        let mut stack: Vec<(&str, usize)> = vec![(start, 0)];
+        state.insert(start, 1);
+        while let Some((at, i)) = stack.pop() {
+            let next = out.get(at).and_then(|v| v.get(i)).copied();
+            match next {
+                Some(to) => {
+                    stack.push((at, i + 1));
+                    match state.get(to).copied().unwrap_or(0) {
+                        1 => {}
+                        0 => {
+                            keep.push((at, to));
+                            state.insert(to, 1);
+                            stack.push((to, 0));
+                        }
+                        _ => keep.push((at, to)),
+                    }
+                }
+                None => {
+                    state.insert(at, 2);
+                }
+            }
+        }
+    }
+    keep
 }

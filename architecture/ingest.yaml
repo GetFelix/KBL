@@ -12,6 +12,12 @@ elements:
       - to: ingest/source
       - to: ingest/rules
       - to: ingest/architecture
+      - to: ingest/github
+        about: Cuts comment text to GitHub's limits.
+      - to: ingest/tracker-api
+      - to: ingest/state
+      - to: ingest/lease
+      - to: ingest/metrics
     elements:
       - kind: type
         name: Ingest
@@ -46,6 +52,9 @@ elements:
       - to: ingest/source
       - to: tracker/api
         about: POST /v1/ingest/architecture
+      - to: ingest/sync
+        about: Reads the default branch's head the way feature reads do.
+      - to: ingest/tracker-api
     elements:
       - kind: function
         name: read_architecture
@@ -55,24 +64,39 @@ elements:
     path: ingest/src/github.rs
     uses:
       - to: ingest/source
+      - to: ingest/sync
+        about: Reads the check log the sync keeps.
+      - to: ingest/budget
+      - to: ingest/lease
   - kind: component
     id: gitlab
     name: GitLab adapter
     path: ingest/src/gitlab.rs
     uses:
       - to: ingest/source
+      - to: ingest/github
+        about: Shares GitHub's HTTP transport and ref helpers.
+      - to: ingest/ado
+        about: Reads a secret file the way the Azure DevOps adapter does.
+      - to: ingest/rules
   - kind: component
     id: jira
     name: Jira adapter
     path: ingest/src/jira.rs
     uses:
       - to: ingest/source
+      - to: ingest/github
+        about: Shares GitHub's HTTP transport.
   - kind: component
     id: ado
     name: Azure DevOps adapter
     path: ingest/src/ado.rs
     uses:
       - to: ingest/source
+      - to: ingest/github
+        about: Shares GitHub's HTTP transport.
+      - to: ingest/rules
+      - to: ingest/budget
   - kind: component
     id: rules
     name: Rules
@@ -80,3 +104,92 @@ elements:
     about: Which rule an issue belongs to.
     uses:
       - to: core/intake
+  - kind: component
+    id: tracker-api
+    name: Tracker client
+    path: ingest/src/tracker_api.rs
+    about: Ingest's side of the tracker's REST API; every record goes through it under ingest's own token.
+    uses:
+      - to: tracker/api
+  - kind: component
+    id: state
+    name: Poll state
+    path: ingest/src/state.rs
+    about: What ingest remembers between polls, kept in the tracker so a restart resumes.
+  - kind: component
+    id: lease
+    name: Leases
+    path: ingest/src/lease.rs
+    about: The worker's side of source leases, the lease heartbeat and the fence every vendor call passes.
+    uses:
+      - to: core/lease
+        about: Reads the lease's heartbeat and fence timings.
+      - to: ingest/source
+      - to: ingest/budget
+      - to: ingest/tracker-api
+      - to: ingest/github
+      - to: ingest/managed
+  - kind: component
+    id: budget
+    name: Request budget
+    path: ingest/src/budget.rs
+    about: One worker's request budget against a vendor's limit, and the backoff a pool shares.
+    uses:
+      - to: ingest/github
+      - to: ingest/tracker-api
+    elements:
+      - kind: module
+        id: backoff
+        name: Pool backoff
+        path: ingest/src/backoff.rs
+  - kind: component
+    id: config
+    name: Settings
+    path: ingest/src/config.rs
+    about: Where the tracker is, how to sign in to each vendor, and the intake rules.
+    uses:
+      - to: ingest/gitlab
+      - to: ingest/source
+  - kind: component
+    id: managed
+    name: Managed rules
+    path: ingest/src/managed.rs
+    about: A tracker-managed worker's rules and secret, rebuilt when they change.
+    uses:
+      - to: ingest/config
+  - kind: component
+    id: check
+    name: Preflight check
+    path: ingest/src/check.rs
+    about: kbl-ingest check, and the dry runs of a source's rules the dashboard queues.
+    uses:
+      - to: ingest/github
+      - to: ingest/ado
+      - to: ingest/budget
+      - to: ingest/config
+      - to: ingest/gitlab
+      - to: ingest/source
+      - to: ingest/tracker-api
+      - to: ingest/jira
+      - to: ingest/rules
+      - to: ingest/sync
+      - to: ingest/managed
+    elements:
+      - kind: module
+        id: queued
+        name: Queued checks
+        path: ingest/src/queued.rs
+  - kind: component
+    id: webhook
+    name: Webhook
+    path: ingest/src/webhook.rs
+    about: An optional endpoint that only wakes the poll early.
+    uses:
+      - to: ingest/metrics
+  - kind: component
+    id: metrics
+    name: Metrics
+    path: ingest/src/metrics.rs
+    about: Ingest's metrics, labelled by adapter name only.
+    uses:
+      - to: metrics

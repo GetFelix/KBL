@@ -196,3 +196,34 @@ fn open_work_is_counted_in_every_box_that_holds_its_places() {
     assert_eq!(work_badge(120).as_deref(), Some("99+"));
     assert!(parse_places(r#"{"error": "bad_tree"}"#).is_err());
 }
+
+#[test]
+fn a_link_that_would_cross_boxes_runs_along_the_gap_between_rows() {
+    let lvl = level_of(&kbl_tree(), Some("ingest")).unwrap();
+    let d = layout(&lvl);
+    let inner: Vec<&Rect> = d
+        .boxes
+        .iter()
+        .filter(|(p, _)| p.id.starts_with("ingest/"))
+        .map(|(_, r)| r)
+        .collect();
+    let mut routed = 0;
+    for l in &d.links {
+        // A routed link has one straight run: `… {ax} {y}L{bx} {y}C…`.
+        let Some((head, tail)) = l.path.split_once('L').filter(|_| l.path.contains('C')) else {
+            continue;
+        };
+        routed += 1;
+        let num = |s: &str| s.parse::<f64>().unwrap();
+        let mut start = head.rsplit('C').next().unwrap().split(' ').rev();
+        let y = num(start.next().unwrap());
+        let ax = num(start.next().unwrap());
+        let bx = num(tail.split(['C', ' ']).next().unwrap());
+        let (lo, hi) = (ax.min(bx), ax.max(bx));
+        for r in &inner {
+            let crosses = r.x < hi && r.x + r.w > lo && r.y < y && r.y + r.h > y;
+            assert!(!crosses, "{} → {} runs through a box", l.from, l.to);
+        }
+    }
+    assert!(routed > 0, "ingest has links that need routing");
+}

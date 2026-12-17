@@ -97,6 +97,11 @@ between the two components a level down. Select a box to see what it is, its
 path, its signature and what it links to; open it to go down a level, and the
 trail above climbs back. On a phone the level is listed.
 
+Parts sit in columns by the longest chain of `uses` to their left; when two
+parts use each other, one of the two links is left out of that count, so a
+cycle keeps them side by side. A link that would cross another box runs along
+the gap between two rows, and links that share a gap sit a few pixels apart.
+
 `kbl_wasm::architecture_level` cuts a level out of the tree that
 `kbl-tool arch show` prints; the app asks the tracker for that tree with
 `POST /v1/work/code/architecture` and the built-in log carries KBL's own.
@@ -162,6 +167,45 @@ missing a part.
 ![KBL's open work on its own map](design/img/architecture-place.png)
 
 ![One item marked: the boxes that hold its spots](design/img/architecture-place-focus.png)
+
+## Keeping the files true
+
+The files only help while they match the code, so `arch check` proves the
+names in them still exist and `kbl-tool arch calls` checks what they leave
+out. It reads a call graph (`--index` with a `kbl-callgraph/1` file, or
+`--scip` with an index such as `rust-analyzer scip .` writes) and puts each
+file and symbol under the part that holds it:
+
+- a file goes to the innermost component or module whose path is the file or
+  holds it; a Rust file in `x/` also goes to the part for `x.rs`;
+- a symbol goes to the declared type, method or function with its name in
+  that file, preferring one under the symbol's owner, and otherwise to the
+  file's part.
+
+It then reports three things:
+
+- **Calls with no `uses`**: a call from one part to another where no `uses`
+  between them, or between the parts that hold them, covers it. Each line
+  names the two parts where they part ways (the children just under what
+  they share), how many calls there are and up to three of them. Calls made
+  from tests are left out, and so are calls inside one component between its
+  own functions.
+- **Files with code no part describes**: source files only a container or the
+  system holds. Tests, benches, examples and crate roots are left out.
+- **`uses` no call backs**: links between parts that both have indexed code
+  but no call between them. These are listed and never fail the run, since
+  HTTP calls and links through a type alone don't show in a call graph.
+
+`--strict` fails on the first two; `--json` prints the result for scripts.
+Workers run both commands when they change code: the fix and rework
+procedures say to keep `architecture/` true in the same change, triage
+records a `files` entry for each item so the map can place it, and review
+treats a missing update as a finding. CI runs `arch check`; `arch calls`
+needs an index, so it is not a gate yet.
+
+![KBL's containers after the files caught up with the code](design/img/architecture-calls-top.png)
+
+![Inside ingest: links that would cross a box run along the gaps between rows](design/img/architecture-calls-ingest.png)
 
 ## Why this format
 
