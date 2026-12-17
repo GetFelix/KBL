@@ -982,6 +982,9 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
    wrapped line keeps one number. .editor-scroll scrolls the two together. */
 .editor-scroll { --gutter: 3.25rem; max-height: min(44rem, 72vh); min-height: 24rem; overflow: auto; border-radius: var(--radius-md); border: 1px solid var(--line-strong); background: var(--inset); }
 .editor-scroll:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* In Form mode the text box is out of sight and out of the tab order, so its frame does not
+   scroll either: a scrolling region with nothing to focus is unreachable by keyboard. */
+.editor-text.sr-only .editor-scroll { overflow: hidden; }
 .editor-lines { position: relative; width: max-content; min-width: 100%; min-height: 100%; }
 .editor-lines.wrap { width: 100%; }
 .editor-backdrop, .editor-box { margin: 0; box-sizing: border-box; padding: var(--space-3) var(--space-3) var(--space-3) calc(var(--gutter) + var(--space-2)); font-size: var(--text-sm); line-height: 1.55; tab-size: 2; letter-spacing: normal; white-space: pre; overflow-wrap: normal; word-break: normal; }
