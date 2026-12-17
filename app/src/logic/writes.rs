@@ -104,6 +104,12 @@ pub const OPEN_ATTEMPTS: usize = 2;
 /// The longest inline text the tracker takes.
 const MAX_TEXT: usize = 4096;
 
+/// Whether any item comes from a log at `format` or later, so the palette offers a write only
+/// a log that takes it.
+pub fn log_takes(items: &[ItemRow], format: u32) -> bool {
+    items.iter().any(|i| i.format >= format)
+}
+
 fn open(i: &ItemRow) -> bool {
     i.stage != "done" && i.stage != "closed"
 }
@@ -1278,6 +1284,19 @@ mod tests {
         let mut i = item(id, stage);
         f(&mut i);
         i
+    }
+
+    #[test]
+    fn a_log_takes_a_write_once_any_item_is_at_its_format() {
+        let old = vec![item("a", "doing")];
+        assert!(log_takes(&old, FLAG_FORMAT));
+        assert!(!log_takes(&old, ASSIGN_FORMAT));
+        let new = vec![
+            item("a", "doing"),
+            with("b", "doing", |i| i.format = NEEDS_FORMAT),
+        ];
+        assert!(log_takes(&new, NEEDS_FORMAT));
+        assert!(!log_takes(&[], FLAG_FORMAT));
     }
 
     fn write(id: u64, item: &str, status: WriteStatus) -> Write {

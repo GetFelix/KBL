@@ -118,9 +118,9 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
 - **Blocked** opens here too, as the same list scoped to what a link or prerequisite holds back, with what each
   waits on. Its marks and bulk bar come with part 6.
 - **Keys and the palette** list only what the app does now: moving, search, layout, filter, group, fold, child
-  cards, saving a view and the views. Two-key sequences such as G then F wait for later. The palette also finds
-  filter values, groupings, saved views and items; an item the list does not show opens plain All work with it
-  selected.
+  cards, saving a view and the views. The palette also finds filter values, groupings, saved views, features
+  and items; an item the list does not show opens plain All work with it selected. Part 13b adds the rest of
+  the TypeScript page's keys; see "What 13b closes" below.
 - **Saved views** use the TypeScript page's storage key on the web, so both pages see the same views. On the
   desktop they last for the run, until the packaging part gives the app a place to keep them.
 - **The item panel** is a third column beside the page from 1280 px up (440 px, its own scroll, the nav's
@@ -551,3 +551,32 @@ A read of both pages side by side found the gaps below; each now works as the Ty
   (`kbl.dashboard.seen:…`) when the app has none, moves it to the app's own store and removes the old key, so
   switching pages does not start everyone over at a first visit.
 - The editor asks before a way out loses text, as described under part 10 above.
+
+### What 13b closes
+
+Every command the TypeScript page answered now works in the app, from its key and from the palette.
+
+- **G then F** opens Features, within a second, as in Linear's two-key jumps. The second key may land in the
+  Group by field the first one focused. Decision: outside a list G only starts the sequence, because there is
+  no Group by field there and jumping to All work on the way to Features flashed the wrong view; the
+  palette's Group by still opens All work. The `?` list and the palette show it as "G then F".
+- **On Features**, J, K, Home and End walk the feature rows, or a feature's thread, or its graph nodes and
+  rows on the Graph tab. Decision: Home and End go to the first and last, where the TypeScript page moved
+  one step, because that is what the keys mean everywhere else.
+- **On a feature's page**, C goes to the comment box and D opens the commit panel (or Finish when a proposal
+  is reserved); the palette adds Publish spec commit and Propose a decision. A command the tracker would
+  refuse says why on the page instead, as its button does. Escape goes back to the list, onto the row it
+  left. Decision: not from a field, because Escape in the comment box would drop a half-written comment.
+- **Density** switches comfortable and compact, kept in this browser under the TypeScript page's key
+  (`kbl.dashboard.density`), so both pages agree. Compact tightens rows, lines and cards and never goes under
+  the 24 px target.
+- **Theme** switches light and dark from the palette.
+- **Go to feature** opens the palette with that typed in, and the palette lists each feature by light, most
+  urgent first.
+- **Link artifact** in the editor leaves it, through the same question as Leave, for the form that links one.
+- **The palette leaves out what cannot run**: flag and unflag on a log that takes no flags, assign and needs
+  unless signed in on a log that takes them, redo unless signed in, Go to feature with no features, and the
+  feature page's commands off a feature page.
+- **Dialogs keep their keys.** With a dialog over the page (a write, a feature dialog, sign-in, the leave
+  question), page keys do nothing, as on the TypeScript page. Before, J could move the list under an open
+  dialog, and Escape in the sign-in dialog also closed the item panel.

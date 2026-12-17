@@ -136,6 +136,34 @@ pub fn command_for(press: &KeyPress, mac: bool) -> Option<&'static str> {
     })
 }
 
+/// How long the second key of a two-key sequence such as `G then F` may follow the first.
+pub const SEQUENCE_MS: f64 = 1000.0;
+
+/// The command a two-key sequence runs: `first` pressed, then `second` within `SEQUENCE_MS`.
+/// Letters match either case.
+pub fn sequence_command(first: &str, second: &str) -> Option<&'static str> {
+    COMMANDS.iter().filter(|c| !c.editor).find_map(|c| {
+        c.keys
+            .iter()
+            .any(|k| {
+                k.split_once(" then ").is_some_and(|(a, b)| {
+                    a.eq_ignore_ascii_case(first) && b.eq_ignore_ascii_case(second)
+                })
+            })
+            .then_some(c.id)
+    })
+}
+
+/// Whether a key starts a two-key sequence.
+pub fn starts_sequence(key: &str) -> bool {
+    COMMANDS.iter().filter(|c| !c.editor).any(|c| {
+        c.keys.iter().any(|k| {
+            k.split_once(" then ")
+                .is_some_and(|(a, _)| a.eq_ignore_ascii_case(key))
+        })
+    })
+}
+
 /// The editor command a key press runs inside the open editor, or None.
 pub fn editor_command_for(press: &KeyPress, mac: bool) -> Option<&'static str> {
     COMMANDS
@@ -146,7 +174,14 @@ pub fn editor_command_for(press: &KeyPress, mac: bool) -> Option<&'static str> {
 }
 
 /// A chord as a person reads it on this platform: `Mod+K` becomes `⌘ K` or `Ctrl K`.
+/// A two-key sequence reads as its keys with `then` between them.
 pub fn display_chord(chord: &str, mac: bool) -> Vec<String> {
+    if let Some((a, b)) = chord.split_once(" then ") {
+        let mut out = display_chord(a, mac);
+        out.push("then".into());
+        out.extend(display_chord(b, mac));
+        return out;
+    }
     chord
         .split('+')
         .map(|p| {
@@ -281,6 +316,7 @@ mod tests {
         assert_eq!(display_chord("Mod+K", true), ["⌘", "K"]);
         assert_eq!(display_chord("Mod+K", false), ["Ctrl", "K"]);
         assert_eq!(display_chord("Escape", false), ["Esc"]);
+        assert_eq!(display_chord("G then F", true), ["G", "then", "F"]);
     }
 
     #[test]
@@ -289,6 +325,17 @@ mod tests {
         assert_eq!(chord_for("help"), "?");
         assert_eq!(chord_for("search"), "/");
         assert_eq!(chord_for("theme"), "");
+    }
+
+    #[test]
+    fn g_then_f_opens_features_and_g_alone_starts_it() {
+        assert_eq!(sequence_command("g", "f"), Some("view-features"));
+        assert_eq!(sequence_command("G", "F"), Some("view-features"));
+        assert_eq!(sequence_command("g", "j"), None);
+        assert!(starts_sequence("g"));
+        assert!(!starts_sequence("f"));
+        // G alone still means Group by.
+        assert_eq!(command_for(&press("g"), false), Some("groupBy"));
     }
 
     #[test]

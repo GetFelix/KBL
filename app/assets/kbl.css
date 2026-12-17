@@ -264,6 +264,7 @@ kbd { font-family: var(--font-mono); font-size: 11px; color: var(--muted); borde
 .palette-none { margin: 0; padding: 0 var(--surface-pad); }
 .palette-none:not(:empty) { padding: var(--space-3) var(--surface-pad); }
 .chord { display: inline-flex; gap: 4px; }
+.chord-then { color: var(--muted); font-size: var(--text-xs); align-self: center; }
 .dialog.help { width: min(560px, calc(100vw - 2 * var(--space-4))); max-height: 88vh; overflow-y: auto; top: 6vh; }
 .dialog.help:focus { outline: none; }
 .help-group { color: var(--magenta); font-size: var(--text-xs); font-weight: var(--weight-bold); letter-spacing: var(--tracking-label); text-transform: uppercase; margin: var(--space-4) 0 var(--space-1); }
@@ -1140,3 +1141,11 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .api-preview .mf-table td .plain-list { margin: 0; }
 .af-unlinked { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
 .editor-problems li .mini { margin-left: var(--space-1); }
+
+/* Compact density, from the palette: tighter rows and cards, never under the 24 px target. */
+:root[data-density='compact'] { --row-height: 28px; }
+:root[data-density='compact'] .wrow { min-height: 28px; padding-top: 3px; padding-bottom: 3px; }
+:root[data-density='compact'] .line { min-height: 28px; padding: 2px 0; }
+:root[data-density='compact'] .card { padding: 6px 8px; gap: 2px; }
+:root[data-density='compact'] .cards { gap: var(--space-1); }
+:root[data-density='compact'] .feature-row { padding-top: 4px; padding-bottom: 4px; }

@@ -165,6 +165,32 @@ export function setTheme(key) {
   document.documentElement.dataset.theme = key === 'light' ? 'light' : 'dark';
 }
 
+export function setDensity(compact) {
+  if (compact) document.documentElement.dataset.density = 'compact';
+  else delete document.documentElement.dataset.density;
+}
+
+// Opens a <details> fold, so what is inside can take the focus.
+export function openFold(id) {
+  const d = document.getElementById(id);
+  if (d instanceof HTMLDetailsElement) d.open = true;
+}
+
+// Moves the focus along the elements `selector` matches: `step` from the one holding it, or
+// to the first or last with `edge`. With none focused, down goes to the first and up the last.
+export function focusStep(selector, step, edge) {
+  const stops = Array.from(document.querySelectorAll(selector));
+  if (!stops.length) return;
+  const at = stops.findIndex((x) => x === document.activeElement || x.contains(document.activeElement));
+  const next =
+    edge === 'first' ? 0
+    : edge === 'last' ? stops.length - 1
+    : at < 0 ? (step > 0 ? 0 : stops.length - 1)
+    : Math.max(0, Math.min(stops.length - 1, at + step));
+  stops[next].focus();
+  stops[next].scrollIntoView({ block: 'nearest' });
+}
+
 export function setTitle(title) {
   document.title = title;
 }

@@ -155,6 +155,7 @@ fn FeatureList() -> Element {
                         li { key: "{f.id}", class: "feature-row-item",
                             a {
                                 class: "feature-row",
+                                id: "feature-row-{f.id}",
                                 "data-feature": "{f.id}",
                                 href: feature_href(Some(&f.id)),
                                 onclick: {
@@ -230,6 +231,24 @@ fn FeatureView(id: String) -> Element {
             app::read_viewer(store, k, id);
         }
     }));
+    // D, C and the palette's Publish and Propose come here, as the open page's own commands.
+    let cmd_for = id.clone();
+    use_effect(move || {
+        let Some(cmd) = *store.feature_command.read() else {
+            return;
+        };
+        store.feature_command.set(None);
+        let Some(page) = app::feature_page(store, &cmd_for) else {
+            return;
+        };
+        let person = match &*store.auth.peek() {
+            Auth::SignedIn { person, .. } if store.tracker.peek().is_some() => Some(person.clone()),
+            _ => None,
+        };
+        let key = person.map(|p| app::viewer_key(&p, &page));
+        let ctx = context(store, key.as_deref());
+        page_command(store, said, &page, &ctx, cmd);
+    });
     let Some(page) = page else {
         return rsx! {
             Top { title: "Features".to_string(), sub: String::new() }
@@ -402,6 +421,63 @@ fn Conditions(page: FeaturePage) -> Element {
                 }
             }
         }
+    }
+}
+
+/// Runs one of the page's commands: the commit panel, publishing, the propose form or the
+/// comment box. A command the tracker would refuse says why instead, as its button does.
+fn page_command(
+    store: Store,
+    mut said: Signal<String>,
+    page: &FeaturePage,
+    ctx: &ControlContext,
+    cmd: &str,
+) {
+    use crate::logic::feature_graph::{FeatureTab, GraphView};
+    let c = controls(page, ctx);
+    // The form and the comment box are on the overview.
+    let to_overview = || {
+        if store.graph.peek().tab != FeatureTab::Overview {
+            app::set_graph(store, GraphView::default());
+        }
+    };
+    match cmd {
+        "comment" => {
+            to_overview();
+            crate::dom::focus("feature-comment");
+        }
+        "propose" if !c.propose.enabled => said.set(c.propose.reason.clone()),
+        "propose" => {
+            to_overview();
+            crate::dom::open_fold("propose-fold");
+            crate::dom::focus("propose-title");
+        }
+        "commit" if !c.commit.enabled => said.set(c.commit.reason.clone()),
+        "commit" => {
+            let finish = reserved_proposal(page).map(|p| p.p);
+            feature_dialogs::open(
+                store,
+                page,
+                FeatureDialog::Panel {
+                    mode: if finish.is_some() {
+                        PanelMode::Finish
+                    } else {
+                        PanelMode::Commit
+                    },
+                    ruling: None,
+                    proposal: finish,
+                },
+            );
+        }
+        "publish" => {
+            let p = publish_control(&c.publish, page);
+            if p.enabled {
+                feature_dialogs::open(store, page, FeatureDialog::Publish);
+            } else {
+                said.set(p.reason);
+            }
+        }
+        _ => {}
     }
 }
 
