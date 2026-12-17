@@ -2984,3 +2984,26 @@ fn the_forty_ninth_format_waits_for_a_person_on_an_outside_authors_issue() {
         Some(Reject::OutsideAuthor)
     );
 }
+
+const FORMAT_50_LOG: &str = include_str!("work_format_50.jsonl");
+
+#[test]
+fn the_fiftieth_format_records_the_merge_commit_a_statement_names() {
+    use kbl_core::names::ItemId;
+    assert_eq!(kbl_core::work::FORMAT_V50, 50);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V50) };
+    let log = entries(FORMAT_50_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let r1 = ItemId::new("r1").unwrap();
+    let merge = "0123456789abcdef0123456789abcdef01234567";
+    let status = s.items[&r1].pr_status.as_ref().unwrap();
+    assert_eq!(status.merged_as.as_deref(), Some(merge));
+    let st = kbl_core::provenance::statement(&s, &r1).unwrap();
+    assert_eq!(st["subject"][0]["digest"]["gitCommit"], merge);
+    assert_eq!(st["predicate"]["evidence"]["head"], "aaa111");
+    assert_eq!(st["predicate"]["agents"][0], "w1");
+}

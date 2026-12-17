@@ -2025,6 +2025,7 @@ fn snapshot(pr: &str, checks: PrChecks, review: PrReview) -> PrSnapshot {
         checks,
         failing,
         mergeable: None,
+        merged_as: None,
     }
 }
 
@@ -3238,6 +3239,7 @@ mod needs;
 mod outside;
 mod plan;
 mod policy;
+mod provenance;
 mod related;
 mod retro;
 mod review;

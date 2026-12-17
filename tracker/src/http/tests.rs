@@ -857,6 +857,34 @@ async fn a_person_reads_items_one_item_and_its_history() {
 }
 
 #[tokio::test]
+async fn a_person_reads_a_roots_provenance_once_it_merged() {
+    let app = kept().await;
+    call(&app, "/v1/work/records", Some("tok-gab"), imported("a1")).await;
+    for path in [
+        "/v1/work/items/a1/provenance",
+        "/v1/teams/default/work/items/a1/provenance",
+    ] {
+        let (status, reply) = get_json(&app, path, Some("tok-gab")).await;
+        assert_eq!(
+            (status, reply["why"].as_str()),
+            (StatusCode::CONFLICT, Some("not_merged")),
+            "{path}: {reply}"
+        );
+    }
+    let (status, reply) = get_json(&app, "/v1/work/items/zz/provenance", Some("tok-gab")).await;
+    assert_eq!(
+        (status, reply["why"].as_str()),
+        (StatusCode::CONFLICT, Some("unknown_item"))
+    );
+    let path = "/v1/work/items/a1/provenance";
+    assert_eq!(
+        get_json(&app, path, Some("tok-w1")).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(get_json(&app, path, None).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn a_person_moves_an_item_into_needs_you_and_out_once_the_log_is_at_format_7() {
     let app = kept().await;
     call(&app, "/v1/work/records", Some("tok-gab"), imported("a1")).await;

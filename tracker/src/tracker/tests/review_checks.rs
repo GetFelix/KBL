@@ -60,6 +60,7 @@ async fn checking() -> (Fake, Tracker<Fake>) {
                 checks: PrChecks::Green,
                 failing: None,
                 mergeable: None,
+                merged_as: None,
             },
         },
     )

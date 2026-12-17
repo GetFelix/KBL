@@ -591,6 +591,7 @@ A person's token can also read the team's work. These calls write nothing:
 | `GET /v1/work/eligibility` | Why each agent that asked for work since the tracker started gets none: `{ready, paused, agents: [{agent, asked_ms, stale, project, steps: [{constraint, left}], eligible, first_unmet}], at}`. `steps` narrows the ready set one constraint at a time, in the order claims test them (`blocked`, `refused`, `assigned_elsewhere`, `review_lane`, `review_full`, then the filter's `project`, `repo`, `kinds`, `tiers`, `capabilities`, `fit`, `facets`, `excluded`); `first_unmet` is the first that leaves none, `none_ready` with nothing ready, and `claims_paused` or `revoked` ahead of any. `stale` is true when the agent last asked over ten minutes ago. Person token |
 | `GET /v1/work/agents` | The names of the team's agents an item can be assigned to, as `{agents}`: the token file's, and those added with `kbl-tool agent add` and not revoked. The dashboard's assign picker lists them |
 | `GET /v1/work/items/{item}/history` | The records about the item, oldest first, each as `{offset, record}`: every record that names it, and those that point at it (a link to it, a prerequisite that created it or waits on it, a triage answer that calls it a duplicate). One answer holds at most 500 records and reads at most 20,000; `next` is the offset to pass as `?from=` for the rest, or null at the end of the log. A `from` past the end of the log is an empty answer with `next` null. A record the fold refused carries `rejected` with the reason, as of `at`, the log offset the tracker's state has reached |
+| `GET /v1/work/items/{item}/provenance` | A merged root's [provenance statement](#provenance): an in-toto statement for the commit its request merged as. `409` with `not_merged`, `not_a_root`, `no_commit` or `unknown_item` when there is none |
 | `GET /v1/work/metrics/time-to-human` | Time to first human action over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.count`, `p50_ms` and `p90_ms` of the waits a person ended in the window, the same per reason in `by_kind` (`proposal`, `question`, `failure`, `review`, `other`), `open` (items waiting now with no person action yet) and `oldest_open_since_ms`. `truncated` is true, with `complete_since_ms`, when the oldest finished waits were dropped past the 20,000 kept, or the tracker restored its state from a snapshot, and the window reaches back before what the fold has seen. Open waits are not in the percentiles. See [Time to first human action](#time-to-first-human-action) |
 | `GET /v1/work/metrics/summary-trust` | How often the summaries people marked were marked accurate over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.rated` (attempts whose standing mark was written in the window), `accurate`, `not_accurate`, `accurate_permille` (null with nothing rated), `unrated` (finished attempts with no mark now, whatever the window), `min_sample` (10) and `undated`. A person only. See [Summary trust](#summary-trust) |
 | `GET /v1/work/metrics/lanes` | The [risk lanes](#risk-lanes) over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.lanes`, per lane, `merged` (requests merged in the window, by the lane they had), `would_merge` (those a low-lane auto-merge would have taken) and `open`; `open` lists each open root with its lane; `rules` the repos' rules. Person only |
@@ -3262,6 +3263,35 @@ the tracker no longer stops a policy from accepting it.
 
 Comments on an admitted root are not gated: a comment from an outside author
 on an issue a person already let in still becomes context.
+
+### Provenance
+
+A merged change should be able to say how it was made. `GET
+/v1/work/items/{item}/provenance` gives a merged root's provenance as an
+[in-toto statement](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md)
+(`_type` `https://in-toto.io/Statement/v1`), built from the fold alone:
+
+- **Subject:** the commit the root's request merged as, as `gitCommit`, with
+  the annotation `kbl.commit: merge`. From [format 50](upgrades.md#formats)
+  ingest records it on the merged `pr_status` as `merged_as`. For a merge
+  recorded without it, the subject is the head CI last settled on for the
+  request (`kbl.commit: head`), which is what was reviewed; a squash or
+  rebase merge lands as a different commit.
+- **Predicate** (`predicateType` this section, `version` 1): the log offset it
+  was read at and the format; the root, its upstream issue, tier and class;
+  how it was let in (`accepted_by_person`, `admitted_by`, `triage_skipped`,
+  `outside_author`); the request, merge commit and release; the agents that
+  claimed any item in the tree; every item in the tree with its kind and how
+  it closed; the check evidence on the settled head; the final review's
+  verdict and each review of the request with its pass and check; holdout
+  results; check failures with their fixes, flips and inherited marks; the
+  assumptions agents recorded; the rulings the work was built on; and the
+  tree's cost. Each part carries the `work.events` offset it comes from.
+
+The statement is not signed. It says only what the log says, so a reader who
+needs to trust it checks it against `work.events`. Signing it with a tracker
+key as a DSSE envelope, and publishing it beside the commit, are left for
+later.
 
 ### Accepting routine triage by policy
 

@@ -31,6 +31,7 @@ fn status(review: PrReview) -> WorkRecord {
             checks: PrChecks::Green,
             failing: None,
             mergeable: None,
+            merged_as: None,
         },
     }
 }
@@ -268,6 +269,7 @@ async fn an_author_passing_over_its_review_does_not_hold_it_back_from_another() 
                 checks: PrChecks::Green,
                 failing: None,
                 mergeable: None,
+                merged_as: None,
             },
         },
     )
@@ -320,6 +322,7 @@ async fn author_beside_a_review_it_cannot_take() -> (Fake, Tracker<Fake>) {
                     checks: PrChecks::Green,
                     failing: None,
                     mergeable: None,
+                    merged_as: None,
                 },
             },
         )
@@ -474,6 +477,7 @@ async fn findings_become_children_and_proposals_and_a_verdict_ends_the_final_rev
                 checks: PrChecks::Pending,
                 failing: None,
                 mergeable: None,
+                merged_as: None,
             },
         },
     )

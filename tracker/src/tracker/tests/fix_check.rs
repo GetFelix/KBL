@@ -21,6 +21,7 @@ fn red() -> WorkRecord {
                 url: "https://github.com/GetFelix/felix/actions/runs/1/job/2".into(),
             }),
             mergeable: None,
+            merged_as: None,
         },
     }
 }

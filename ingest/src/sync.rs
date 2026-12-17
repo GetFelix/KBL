@@ -1104,7 +1104,8 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
     /// Writes `status` for `item` unless the fold already holds it (`held`),
     /// and returns the status the log holds after. A log below format 29
     /// refuses `mergeable`: the status is written without it, and the rest of
-    /// the poll leaves it out.
+    /// the poll leaves it out. One below 50 refuses `merged_as`, which is
+    /// dropped the same way.
     async fn write_status(
         &self,
         p: &mut Poll,
@@ -1123,6 +1124,11 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             match self.tracker.append(&record).await? {
                 Appended::Written => return Ok(Ok(status)),
                 Appended::Refused(why) if why == "duplicate" => return Ok(Ok(status)),
+                // Below format 50 the merge commit is refused; the merge is
+                // still recorded without it.
+                Appended::Refused(why) if why == "format" && status.merged_as.is_some() => {
+                    status.merged_as = None;
+                }
                 Appended::Refused(why) if why == "format" && status.mergeable.is_some() => {
                     p.no_mergeable = true;
                     status.mergeable = None;

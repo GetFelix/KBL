@@ -506,8 +506,13 @@ pub const MAX_FLIP_HEADS: usize = 5;
 /// triage policy (docs/work-tracker.md#outside-authors).
 pub const FORMAT_V49: u32 = 49;
 
+/// The format of the merge commit: a merged `pr_status` may name the commit
+/// the request merged as, so a root's provenance statement can name the
+/// commit it is about (docs/work-tracker.md#provenance).
+pub const FORMAT_V50: u32 = 50;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V49;
+pub const FORMAT: u32 = FORMAT_V50;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -1622,6 +1627,10 @@ pub struct PrSnapshot {
     /// computed it, for a request that is not open, and below format 29.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mergeable: Option<Mergeable>,
+    /// The commit a merged request landed as on its base branch: 40 hex
+    /// characters. Only with `Merged`. Format 50.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_as: Option<String>,
 }
 
 impl PrSnapshot {
@@ -1634,9 +1643,15 @@ impl PrSnapshot {
                 .is_none_or(|f| f.name.len() <= MAX_CHECK_NAME && f.url.len() <= MAX_CHECK_URL)
     }
 
-    /// Whether `failing` agrees with `checks`.
+    /// Whether `failing` agrees with `checks`, and a merge commit is a
+    /// commit id on a merged request.
     pub fn consistent(&self) -> bool {
         self.failing.is_some() == (self.checks == PrChecks::Red)
+            && self.merged_as.as_deref().is_none_or(|m| {
+                self.phase == PrPhase::Merged
+                    && m.len() == 40
+                    && m.bytes().all(|b| b.is_ascii_hexdigit())
+            })
     }
 }
 
@@ -3195,6 +3210,7 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::PrStatus { status, .. } if status.merged_as.is_some() => FORMAT_V50,
             WorkRecord::Imported { outside: true, .. } => FORMAT_V49,
             WorkRecord::ReviewChecksSet { .. }
             | WorkRecord::Proposed {

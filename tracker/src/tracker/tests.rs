@@ -1961,6 +1961,7 @@ fn pr_state(id: &str, pr: &str, phase: kbl_core::work::PrPhase) -> WorkRecord {
             checks: PrChecks::Green,
             failing: None,
             mergeable: None,
+            merged_as: None,
         },
     }
 }
@@ -2321,6 +2322,7 @@ async fn ingest_cannot_touch_an_item_it_did_not_import() {
                 checks: kbl_core::work::PrChecks::Green,
                 failing: None,
                 mergeable: None,
+                merged_as: None,
             },
         },
         WorkRecord::Linked {
@@ -2531,6 +2533,7 @@ async fn a_person_works_a_pull_request_and_marks_the_summary() {
             checks: PrChecks::Green,
             failing: None,
             mergeable: None,
+            merged_as: None,
         },
     };
     t.ingest_record(key("ingest-gh"), open(PrReview::Unreviewed))
@@ -2584,6 +2587,7 @@ async fn a_person_works_a_pull_request_and_marks_the_summary() {
                 checks: PrChecks::Green,
                 failing: None,
                 mergeable: None,
+                merged_as: None,
             },
         },
     )
@@ -2611,6 +2615,7 @@ async fn ingest_records_the_release_of_a_merged_root_once() {
             checks: kbl_core::work::PrChecks::Green,
             failing: None,
             mergeable: None,
+            merged_as: None,
         },
     };
     t.ingest_record(key("ingest-gh"), merged).await.unwrap();

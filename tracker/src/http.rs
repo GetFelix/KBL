@@ -445,6 +445,7 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/agents", get(team_agents::<B>))
         .route("/v1/work/items/{item}", get(item::<B>))
         .route("/v1/work/items/{item}/history", get(history::<B>))
+        .route("/v1/work/items/{item}/provenance", get(provenance::<B>))
         .route("/v1/work/metrics/time-to-human", get(time_to_human::<B>))
         .route("/v1/work/metrics/summary-trust", get(summary_trust::<B>))
         .route("/v1/work/metrics/lanes", get(lane_metrics::<B>))
@@ -2875,6 +2876,14 @@ async fn team_agents<B: Broker>(call: Call<B>) -> Response {
 async fn item<B: Broker>(call: Call<B>, Path(id): Path<ItemId>) -> Response {
     match call.person() {
         Ok(_) => reply(call.tracker().item(&id).await),
+        Err(d) => denied(d),
+    }
+}
+
+/// A merged root's provenance statement.
+async fn provenance<B: Broker>(call: Call<B>, Path(id): Path<ItemId>) -> Response {
+    match call.person() {
+        Ok(_) => reply(call.tracker().provenance(&id).await),
         Err(d) => denied(d),
     }
 }

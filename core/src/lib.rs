@@ -42,6 +42,7 @@ pub mod names;
 pub mod org;
 pub mod org_fold;
 pub mod overlap;
+pub mod provenance;
 pub mod record;
 pub mod redact;
 pub mod spec_marks;

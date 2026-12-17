@@ -218,6 +218,9 @@
  "core/src/org_fold.rs#team_spends_pool": [
   ".any(|((t, _), c)| t == team && c.pool == *pool && tied.is_none_or(|v| v == c.vendor))"
  ],
+ "core/src/provenance.rs#statement": [
+  ".filter(|p| p.phase == PrPhase::Merged && it.pr.as_deref() == Some(p.pr.as_str()))"
+ ],
  "core/src/redact.rs#redact_record": [
   "pub fn redact_record(record: &mut WorkRecord) {",
   "WorkRecord::AnalysisProposed { reason, link, .. } => {",
@@ -235,6 +238,9 @@
  "core/src/work.rs#ProcedureRef::is_valid": [
   "&& self.name.len() <= MAX_PROCEDURE_NAME",
   "&& self.revision.len() <= MAX_PROCEDURE_REVISION"
+ ],
+ "core/src/work.rs#PrSnapshot::consistent": [
+  "&& m.len() == 40"
  ],
  "core/src/work.rs#Target::is_project": [
   "PROJECT_SOURCES.contains(&self.source.as_str())",
@@ -1334,6 +1340,9 @@
  ],
  "tracker/src/http.rs#pools": [
   "Ok(_) => reply(call.tracker().pools().await),"
+ ],
+ "tracker/src/http.rs#provenance": [
+  "Ok(_) => reply(call.tracker().provenance(&id).await),"
  ],
  "tracker/src/http.rs#records": [
   "if feature_record(&body.record) && !org_admin {"

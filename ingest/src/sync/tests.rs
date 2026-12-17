@@ -3683,3 +3683,46 @@ async fn a_log_below_the_forty_ninth_format_imports_the_issue_unmarked_and_unadm
     assert_eq!(s.stage(&root.id), Some(Stage::Triage));
     assert_eq!(rig.tracker.count("imported"), 1);
 }
+
+const MERGED_AS: &str = "0123456789abcdef0123456789abcdef01234567";
+
+async fn merges_as(to: Option<u32>) -> (Rig, kbl_core::names::ItemId) {
+    let rig = rig();
+    if let Some(to) = to {
+        rig.tracker.person(WorkRecord::FormatRaised { to });
+    }
+    let (ingest, item) = rig.with_pr().await;
+    rig.finish(&item);
+    rig.pr(
+        pull(|p| {
+            p["state"] = json!("closed");
+            p["merged"] = json!(true);
+            p["merge_commit_sha"] = json!(MERGED_AS);
+            p["merged_at"] = json!("2027-01-15T10:00:00Z");
+        }),
+        vec![],
+        vec![],
+    );
+    ingest.poll(false).await.unwrap();
+    (rig, item)
+}
+
+#[tokio::test]
+async fn a_merge_records_the_commit_it_landed_as() {
+    let (rig, item) = merges_as(Some(kbl_core::work::FORMAT_V50)).await;
+    let s = rig.tracker.state();
+    assert_eq!(s.items[&item].closed, Some(Closure::Merged));
+    let st = s.items[&item].pr_status.clone().unwrap();
+    assert_eq!(st.merged_as.as_deref(), Some(MERGED_AS));
+    let statement = kbl_core::provenance::statement(&s, &item).unwrap();
+    assert_eq!(statement["subject"][0]["digest"]["gitCommit"], MERGED_AS);
+}
+
+#[tokio::test]
+async fn below_the_fiftieth_format_the_merge_is_recorded_without_its_commit() {
+    let (rig, item) = merges_as(Some(FORMAT_V49)).await;
+    let s = rig.tracker.state();
+    assert_eq!(s.items[&item].closed, Some(Closure::Merged));
+    assert_eq!(s.items[&item].pr_status.clone().unwrap().merged_as, None);
+    assert_eq!(rig.tracker.refused(), 1);
+}
