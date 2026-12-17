@@ -335,6 +335,22 @@ fn Drawing(m: WorkMap, v: MapView) -> Element {
                         span { dir: "auto", " {n.title}" }
                         " {status_of(&n).label()}{stage}{links} "
                         ItemLink { id: n.id.clone(), label: "Open item".to_string() }
+                        if let Some(repo) = n.repo.clone() {
+                            " "
+                            button {
+                                class: "btn small link-like",
+                                r#type: "button",
+                                onclick: {
+                                    let item = n.id.clone();
+                                    move |_| app::show_arch(store, crate::logic::arch::ArchView {
+                                        repo: Some(repo.clone()),
+                                        item: Some(item.clone()),
+                                        ..Default::default()
+                                    })
+                                },
+                                "Where it fits"
+                            }
+                        }
                     }
                 }
                 None => rsx! { span { class: "note", "Select an item to see how it links to the rest. Double-click or press Enter to open it." } },

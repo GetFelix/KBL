@@ -72,6 +72,10 @@ pub struct MapNode {
     pub closed: bool,
     /// On a cycle of waits.
     pub cycle: bool,
+    /// The repo its work lands in, when its root targets one: where the
+    /// architecture map places it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// What a link between two items says.
@@ -221,6 +225,7 @@ impl State {
                     holds: holds.get(*id).copied().unwrap_or(0),
                     closed: closed.contains(*id),
                     cycle: cyclic.contains(*id),
+                    repo: self.repo_of(id).map(|t| t.repo.clone()),
                 });
             }
         }

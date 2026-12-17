@@ -38,3 +38,8 @@
 {"v":31,"actor":"person","by":"gabriel","at_ms":1765899992000,"kind":"item_doc_linked","item":"fv-4","a":2,"role":"changes","section":"GET /views/{id}"}
 {"v":31,"actor":"person","by":"maintainer","at_ms":1765899992500,"kind":"item_doc_linked","item":"fv-2","a":2,"role":"changes","section":"GET /views/{id}"}
 {"v":31,"actor":"tracker","by":"ingest","at_ms":1765899993000,"kind":"doc_read","item":"f-views","a":4,"commit":"7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3","digest":"b-gc3z-L0KdenkPw5_SWWabikxE9RpAfmyALEeFaID3io","bytes":812,"summary":{"nodes":[{"id":"Open","doc":"api/views.yaml","section":"GET /views/{id}"},{"id":"Save","doc":"models/view.schema.json","section":"View"},{"id":"Explain","doc":"docs/design/saved-views.md"},{"id":"Tell","doc":"docs/notify.md"}]}}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899994000,"kind":"context","item":"gh-2230","entry":"files","text":{"text":"app/src/logic/views.rs\n"}}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899994500,"kind":"context","item":"gh-2244","entry":"files","text":{"text":"core/src/work_fold.rs\nwasm/src/lib.rs\n"}}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899995000,"kind":"context","item":"gh-2207","entry":"files","text":{"text":"wasm/src/metrics.rs\ncore/src/work_fold.rs\n"}}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899995500,"kind":"context","item":"gh-2261","entry":"files","text":{"text":"app/src/logic/\n"}}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899996000,"kind":"context","item":"gh-2263","entry":"files","text":{"text":"app/src/ui/board.rs\n"}}

@@ -37,6 +37,10 @@ elements:
             name: work_map
             path: core/src/work_fold/work_map.rs
             signature: "pub fn work_map(&self, overlaps: &[Overlap]) -> WorkMap"
+          - kind: method
+            name: architecture_work
+            path: core/src/architecture/place.rs
+            about: The open items of one repo and their files, ready to place on its architecture.
       - kind: model
         name: Item
         about: One piece of work and where it stands.
@@ -105,10 +109,31 @@ elements:
             name: level
             path: core/src/architecture/level.rs
             signature: "pub fn level(&self, id: &str) -> Option<Level>"
+          - kind: method
+            name: place
+            path: core/src/architecture/place.rs
+            about: Puts each open item where its files and code links land.
+            signature: "pub fn place(&self, work: &[Work]) -> Places"
+          - kind: method
+            name: place_path
+            path: core/src/architecture/place.rs
+            signature: "pub fn place_path(&self, path: &str) -> Option<&Element>"
+          - kind: method
+            name: place_symbol
+            path: core/src/architecture/place.rs
+            signature: "pub fn place_symbol(&self, symbol: &str) -> Option<&Element>"
       - kind: model
         name: Level
         path: core/src/architecture/level.rs
         about: One element's parts, the links between them lifted to that level, and what outside uses it or is used by it.
+      - kind: model
+        name: Work
+        path: core/src/architecture/place.rs
+        about: One open item with the files it names and the symbols it is linked to.
+      - kind: model
+        name: Places
+        path: core/src/architecture/place.rs
+        about: Where each item landed, and the items that landed nowhere with the reason.
       - kind: function
         name: parse
         signature: "pub fn parse(files: &[(String, String)]) -> (Architecture, Vec<Problem>)"

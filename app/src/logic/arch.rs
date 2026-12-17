@@ -12,7 +12,7 @@ use crate::logic::views::{parse_query, write_query};
 use crate::logic::work_map::MapMode;
 
 /// The address parameters the map owns; other views drop them.
-pub const KEYS: [&str; 4] = ["arepo", "aat", "apart", "aview"];
+pub const KEYS: [&str; 5] = ["arepo", "aat", "apart", "aview", "aitem"];
 
 /// Where the map is: which repo, the element it shows the inside of, the part selected in it,
 /// and whether it is drawn, listed or left to the window's width.
@@ -23,6 +23,8 @@ pub struct ArchView {
     pub at: Option<String>,
     pub part: Option<String>,
     pub mode: MapMode,
+    /// An open item whose places the map marks at every level.
+    pub item: Option<String>,
 }
 
 pub fn decode_arch(search: &str) -> ArchView {
@@ -41,6 +43,7 @@ pub fn decode_arch(search: &str) -> ArchView {
         repo: get("arepo"),
         at: get("aat"),
         part: get("apart"),
+        item: get("aitem"),
         mode: match get("aview").as_deref() {
             Some("graph") => MapMode::Graph,
             Some("list") => MapMode::List,
@@ -51,7 +54,12 @@ pub fn decode_arch(search: &str) -> ArchView {
 
 pub fn encode_arch(search: &str, v: &ArchView) -> String {
     let mut q = parse_query(&without_arch(search));
-    for (k, val) in [("arepo", &v.repo), ("aat", &v.at), ("apart", &v.part)] {
+    for (k, val) in [
+        ("arepo", &v.repo),
+        ("aat", &v.at),
+        ("apart", &v.part),
+        ("aitem", &v.item),
+    ] {
         if let Some(val) = val {
             q.push((k.into(), val.clone()));
         }
@@ -610,6 +618,124 @@ fn singular(word: &str) -> String {
         "Components" => "component".into(),
         "Methods" => "method".into(),
         _ => "part".into(),
+    }
+}
+
+/// One place an open item sits, and what put it there: paths from its files entry, or the code
+/// symbols it is linked to.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Spot {
+    pub element: String,
+    pub by: String,
+    #[serde(default)]
+    pub from: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Placed {
+    pub item: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub stage: Option<String>,
+    pub spots: Vec<Spot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Unplaced {
+    pub item: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub stage: Option<String>,
+    pub why: String,
+    #[serde(default)]
+    pub from: Vec<String>,
+}
+
+/// Where a repo's open work sits on its architecture, as the fold places it
+/// (`Folder::architecture_places_json`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Places {
+    #[serde(default)]
+    pub placed: Vec<Placed>,
+    #[serde(default)]
+    pub unplaced: Vec<Unplaced>,
+    #[serde(default)]
+    pub omitted: usize,
+}
+
+pub fn parse_places(text: &str) -> Result<Places, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(text).map_err(|_| "The placement did not read.".to_string())?;
+    if v["error"].is_string() {
+        return Err("The architecture files did not read.".into());
+    }
+    serde_json::from_value(v).map_err(|_| "The placement did not read.".to_string())
+}
+
+/// Whether the element `id` is `element` or holds it. The system, with the empty id, holds
+/// everything.
+pub fn holds(id: &str, element: &str) -> bool {
+    id.is_empty()
+        || id == element
+        || element
+            .strip_prefix(id)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The open items with a place in or under `id`, by item id.
+pub fn work_in<'a>(places: &'a Places, id: &str) -> Vec<&'a Placed> {
+    places
+        .placed
+        .iter()
+        .filter(|p| p.spots.iter().any(|s| holds(id, &s.element)))
+        .collect()
+}
+
+/// The item's places, or None when the map has not placed it.
+pub fn spots_of<'a>(places: &'a Places, item: &str) -> Option<&'a Placed> {
+    places.placed.iter().find(|p| p.item == item)
+}
+
+/// The parts of the level holding one of `item`'s places.
+pub fn parts_holding(level: &Level, places: &Places, item: &str) -> Vec<String> {
+    let Some(p) = spots_of(places, item) else {
+        return vec![];
+    };
+    level
+        .parts
+        .iter()
+        .filter(|part| p.spots.iter().any(|s| holds(&part.id, &s.element)))
+        .map(|part| part.id.clone())
+        .collect()
+}
+
+/// Why one place was given, in words: "files core/src/graph.rs" or "code State::work_map".
+pub fn spot_reason(s: &Spot) -> String {
+    let how = if s.by == "code" {
+        "linked to"
+    } else {
+        "files name"
+    };
+    format!("{how} {}", s.from.join(", "))
+}
+
+/// Why an item has no place, in words.
+pub fn unplaced_reason(u: &Unplaced) -> String {
+    if u.why == "undeclared" {
+        "No files entry and no code links.".into()
+    } else {
+        format!("Nothing in the files holds {}.", u.from.join(", "))
+    }
+}
+
+/// The badge on a box: how many open items sit inside it.
+pub fn work_badge(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        n if n > 99 => Some("99+".into()),
+        n => Some(n.to_string()),
     }
 }
 

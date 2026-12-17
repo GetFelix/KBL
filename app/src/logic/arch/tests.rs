@@ -14,6 +14,7 @@ fn the_address_keeps_the_maps_place_and_other_views_drop_it() {
         at: Some("core/work-fold".into()),
         part: Some("core/work-fold/State".into()),
         mode: MapMode::List,
+        item: Some("42".into()),
     };
     let search = encode_arch("view=arch&q=x", &v);
     assert_eq!(decode_arch(&search), v);
@@ -144,4 +145,54 @@ fn a_methods_frame_widens_for_its_signature_and_cuts_a_long_one() {
     // A level with parts draws them, not its signature.
     let top = level_of(&kbl_tree(), Some("core")).unwrap();
     assert!(layout(&top).signature.is_none());
+}
+
+const PLACES: &str = r#"{
+  "placed": [
+    {"item": "7", "title": "Lay out the map", "stage": "ready",
+     "spots": [{"element": "core/graph", "by": "files", "from": ["core/src/graph.rs"]}]},
+    {"item": "9", "title": "Place work", "stage": "in_progress",
+     "spots": [
+       {"element": "app/ui", "by": "files", "from": ["app/src/ui/arch.rs"]},
+       {"element": "core/work-fold/State/work_map", "by": "code", "from": ["State::work_map"]}
+     ]}
+  ],
+  "unplaced": [{"item": "11", "title": "Docs", "why": "outside", "from": ["docs/x.md"]}],
+  "omitted": 0
+}"#;
+
+#[test]
+fn open_work_is_counted_in_every_box_that_holds_its_places() {
+    let places = parse_places(PLACES).unwrap();
+    let ids = |list: Vec<&Placed>| list.into_iter().map(|p| p.item.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(work_in(&places, "")), ["7", "9"]);
+    assert_eq!(ids(work_in(&places, "core")), ["7", "9"]);
+    assert_eq!(ids(work_in(&places, "core/work-fold")), ["9"]);
+    assert_eq!(ids(work_in(&places, "app")), ["9"]);
+    // A name that only starts the same is another element.
+    assert_eq!(ids(work_in(&places, "core/work")), Vec::<String>::new());
+    assert!(work_in(&places, "tracker").is_empty());
+
+    let top = level_of(&kbl_tree(), None).unwrap();
+    let mut holding = parts_holding(&top, &places, "9");
+    holding.sort();
+    assert_eq!(holding, ["app", "core"]);
+    assert!(parts_holding(&top, &places, "unknown").is_empty());
+
+    assert_eq!(
+        spot_reason(&places.placed[1].spots[1]),
+        "linked to State::work_map"
+    );
+    assert_eq!(
+        spot_reason(&places.placed[0].spots[0]),
+        "files name core/src/graph.rs"
+    );
+    assert_eq!(
+        unplaced_reason(&places.unplaced[0]),
+        "Nothing in the files holds docs/x.md."
+    );
+    assert_eq!(work_badge(0), None);
+    assert_eq!(work_badge(3).as_deref(), Some("3"));
+    assert_eq!(work_badge(120).as_deref(), Some("99+"));
+    assert!(parse_places(r#"{"error": "bad_tree"}"#).is_err());
 }

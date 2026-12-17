@@ -16,6 +16,9 @@ elements:
       - kind: function
         name: open_feature
       - kind: function
+        name: show_arch
+        about: Opens the architecture map at an element, with an item marked.
+      - kind: function
         name: arch_read
         about: Reads the repos with architecture files, or one repo's tree, from the tracker.
         uses:
@@ -58,6 +61,8 @@ elements:
         path: app/src/ui/work_map.rs
         uses:
           - to: app/work-map-logic
+          - to: app/store/show_arch
+            about: Where it fits opens the item on the architecture map.
         elements:
           - kind: function
             name: Map
@@ -110,3 +115,16 @@ elements:
       - kind: function
         name: layout
         signature: "pub fn layout(level: &Level) -> Drawing"
+      - kind: model
+        name: Places
+      - kind: function
+        name: parse_places
+        signature: "pub fn parse_places(text: &str) -> Result<Places, String>"
+        uses:
+          - to: wasm/folder/Folder/architecture_places_json
+      - kind: function
+        name: work_in
+        about: The open items placed in an element or anywhere under it.
+      - kind: function
+        name: parts_holding
+        about: Which parts on a level hold one item's places.

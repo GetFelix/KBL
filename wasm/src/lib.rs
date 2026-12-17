@@ -832,6 +832,22 @@ impl Folder {
             .clone()
     }
 
+    /// Where the open work of `repo` sits on its architecture, as
+    /// `{placed: [{item, title, stage, spots: [{element, by, from}]}],
+    /// unplaced: [{item, title, stage, why, from}], omitted}`. `tree` is the
+    /// tree the tracker serves for that repo. See
+    /// `kbl_core::architecture::Places`. Answers `{"error": "bad_tree"}` for a
+    /// tree that does not read.
+    pub fn architecture_places_json(&self, repo: &str, tree: &str) -> String {
+        let Ok(arch) = serde_json::from_str::<kbl_core::architecture::Architecture>(tree) else {
+            return json!({ "error": "bad_tree" }).to_string();
+        };
+        let work = self
+            .state
+            .architecture_work(repo, |o| self.files.get(&o).map(String::as_str));
+        serde_json::to_string(&arch.place(&work)).expect("plain data serializes")
+    }
+
     /// The story of every item with a recorded decision, as `{item: story}`:
     /// `rev` (changes whenever the item takes a record), `groups` (decisions by
     /// phase, each with its `edits` and `evidence`), `people`, `attempts` and
