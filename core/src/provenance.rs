@@ -170,6 +170,7 @@ pub fn statement(s: &State, root: &ItemId) -> Result<Value, NoStatement> {
             "items": items,
             "evidence": evidence.map(|e| json!({ "head": e.head, "checks": e.checks, "at": e.at })),
             "verdict": verdict,
+            "selection": it.selection,
             "reviews": reviews,
             "holdouts": it.holdout_results.as_ref().filter(|h| h.pr == status.pr).map(|h| {
                 json!({ "review": h.review, "head": h.head, "scenarios": h.scenarios, "results": h.results })

@@ -300,7 +300,7 @@
  "core/src/work_fold.rs#check_new_review": [
   "if rec.actor != Actor::Tracker {",
   "if reviews >= MAX_REVIEWS_PER_ROOT {",
-  "if matches!(spec.pass, ReviewPass::Verify | ReviewPass::Check) {"
+  "ReviewPass::Verify | ReviewPass::Check | ReviewPass::Select"
  ],
  "core/src/work_fold.rs#check_then": [
   "if par.depth.saturating_add(1) > max {",
@@ -409,12 +409,14 @@
   "return Err(Reject::TooManyTries);",
   "if stage != Stage::Ready {",
   "if self.worked_on(&root, &rec.by) {",
-  "self.acting_on(item, *attempt, rec)?;",
+  "if self.contender_kept_from(item, &rec.by) {",
+  "if pr.is_some() && it.contender.is_some() {",
   "return Err(Reject::PrInUse);",
   "if p.progress >= MAX_PROGRESS {",
   "let it = self.acting_on(item, *attempt, rec)?;",
   "for c in self.open_children(item) {",
   "&& !self.verdict_given(item)",
+  "&& !self.selection_given(item)",
   "let Some(hold) = it.hold.clone() else {",
   "WorkRecord::GaveUp { item, attempt, .. } => {",
   "self.agent_holder(item, *attempt, rec)?;",
@@ -478,6 +480,16 @@
   "if rec.actor != writer {",
   "if current != Some(index.as_str()) || *links_version != f.docs.code_version {",
   "if edges.len() > MAX_CODE_PAIRS || overlaps.len() > MAX_CODE_PAIRS {"
+ ],
+ "core/src/work_fold/contenders.rs#State::contenders_set": [
+  "if rec.actor != Actor::Person {",
+  "if !(MIN_CONTENDERS..=MAX_CONTENDERS).contains(&n) || !valid_review_tier(tier) {",
+  "} else if b.items_left < u32::from(n) + 1 || b.cost_left_micros == 0 {"
+ ],
+ "core/src/work_fold/contenders.rs#State::selected": [
+  "self.agent_holder(item, attempt, rec)?;",
+  "(Some(p), Some(_), Some(Closure::Completed), Some(b)) if *p == root => b.clone(),",
+  "if r.selection.is_some() {"
  ],
  "core/src/work_fold/decide.rs#State::decide_handled": [
   "let r = f.ruling(*ruling).ok_or(Reject::NotProven)?;",
@@ -1291,6 +1303,10 @@
  "tracker/src/http.rs#as_person": [
   "} => (!call.teams.is_member(&call.team, to)).then_some(\"that person is not in this team\"),",
   "(!call.teams.is_team_agent(&call.team, to)).then_some(\"that agent is not in this team\")"
+ ],
+ "tracker/src/http.rs#contenders": [
+  "if let Err(d) = call.person() {",
+  "Some(t) if call.tracker().is_review_tier(&t) => t,"
  ],
  "tracker/src/http.rs#eligibility": [
   "Ok(_) => reply(call.tracker().eligibility().await),"

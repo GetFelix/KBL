@@ -1138,6 +1138,9 @@ pub fn redact_record(record: &mut WorkRecord) {
             }
         }
         WorkRecord::ReviewVerdict { why, .. } => redact_in(why),
+        WorkRecord::Selected { why, .. } => redact_in(why),
+        // A count and a tier name, which the fold checks is a plain name.
+        WorkRecord::ContendersSet { .. } => {}
         WorkRecord::Step {
             command, output, ..
         } => {

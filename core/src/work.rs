@@ -511,8 +511,13 @@ pub const FORMAT_V49: u32 = 49;
 /// commit it is about (docs/work-tracker.md#provenance).
 pub const FORMAT_V50: u32 = 50;
 
+/// The format of best of N: a person sets a fix root to be tried by up to
+/// four contenders, each on its own branch, and a select review picks the one
+/// the root goes on from (docs/work-tracker.md#best-of-n).
+pub const FORMAT_V51: u32 = 51;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V50;
+pub const FORMAT: u32 = FORMAT_V51;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -882,7 +887,15 @@ pub enum ReviewPass {
     /// Reads a request against one of its repo's review checks, the one its
     /// changed paths matched. Only the fold opens it. Format 47.
     Check,
+    /// Reads the branches a root's contenders pushed and picks the one the
+    /// root goes on from. It has no request yet, so its `pr` is empty. Only
+    /// the fold opens it. Format 51.
+    Select,
 }
+
+/// Fewest and most contenders a person may set on a root. Format 51.
+pub const MIN_CONTENDERS: u8 = 2;
+pub const MAX_CONTENDERS: u8 = 4;
 
 /// One review check of a repo: a name, the paths it covers, the reviewer
 /// tier it wants (the final review's when left out) and what to look for.
@@ -1971,6 +1984,19 @@ pub enum WorkRecord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         head: Option<String>,
     },
+    /// A person has a fix root tried `n` times in parallel: the fold opens `n`
+    /// contender items under it, each pushing its own branch, and a select
+    /// review for `tier` that waits on them. The root waits on the review.
+    /// Format 51.
+    ContendersSet { item: ItemId, n: u8, tier: String },
+    /// The holder of a select review picks the contender the root goes on
+    /// from, and why. Format 51.
+    Selected {
+        item: ItemId,
+        attempt: u32,
+        winner: ItemId,
+        why: String,
+    },
     Step {
         item: ItemId,
         attempt: u32,
@@ -2848,6 +2874,8 @@ impl WorkRecord {
             WorkRecord::Decision { .. } => "decision",
             WorkRecord::Finding { .. } => "finding",
             WorkRecord::ReviewVerdict { .. } => "review_verdict",
+            WorkRecord::ContendersSet { .. } => "contenders_set",
+            WorkRecord::Selected { .. } => "selected",
             WorkRecord::Step { .. } => "step",
             WorkRecord::Edit { .. } => "edit",
             WorkRecord::HumanInput { .. } => "human_input",
@@ -2986,6 +3014,8 @@ impl WorkRecord {
             | WorkRecord::Decision { item, .. }
             | WorkRecord::Finding { item, .. }
             | WorkRecord::ReviewVerdict { item, .. }
+            | WorkRecord::ContendersSet { item, .. }
+            | WorkRecord::Selected { item, .. }
             | WorkRecord::Step { item, .. }
             | WorkRecord::Edit { item, .. }
             | WorkRecord::HumanInput { item, .. }
@@ -3210,6 +3240,7 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::ContendersSet { .. } | WorkRecord::Selected { .. } => FORMAT_V51,
             WorkRecord::PrStatus { status, .. } if status.merged_as.is_some() => FORMAT_V50,
             WorkRecord::Imported { outside: true, .. } => FORMAT_V49,
             WorkRecord::ReviewChecksSet { .. }

@@ -3222,6 +3222,7 @@ mod blocks;
 mod card_actions;
 mod classes;
 mod code;
+mod contenders;
 mod decide;
 mod docs;
 mod features;

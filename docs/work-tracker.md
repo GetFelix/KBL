@@ -54,6 +54,7 @@ operations as MCP tools in `kbl-mcp` for agents:
 | `decide`, `record_step`, `edit` | Record a decision, a command it ran, or a code change, on the item ([decision-replay.md](decision-replay.md#what-gets-recorded)). A fix's decision can carry a revert check |
 | `work_triage` | Answers the triage item the agent holds with a proposal for the item under triage: `tier` and `why`, a `size` (the tool's rubric: S one file, M a few files in one crate, L several crates, a format, concurrency, durability or a security boundary, XL needs design or a split; the sizes a team accepts are its vocabulary's, S, M and L by default), an optional `duplicate_of`, `depends_on`, `related` and `split`, or `unclear`. Work the item needs from another repo is posted first, with `work_post`. See [Kinds of work](#kinds-of-work) |
 | `work_finding`, `work_verdict` | Record a finding of the review the agent holds, and end a final review with a recommendation. See [Review as work](#review-as-work) |
+| `work_select` | End a select review with the contender its root goes on from. See [Best of N](#best-of-n) |
 | `work_scenarios`, `work_scenario_result` | For the holder of a verify review: read the root's holdout scenarios with their text, and record `passed`, `failed` or `unknown` for one on the verify item's head. See [Holdout scenarios](#holdout-scenarios) |
 | `work_retro_propose` | For the holder of a `retro` item: propose one change, `rules` text, a new `check` with an optional CI check, or a `procedure` edit, with `why` and the offsets of the signals it rests on. A person accepts or rejects it. See [Retro](#retro) |
 | `supervise_start`, `supervise_stop`, `supervise_status` | Run a pool of worker agents from launch profiles, top it up on a timer, and show it. Only with `KBL_SUPERVISE_CONFIG`; see [supervise](design/supervise.md) |
@@ -552,6 +553,7 @@ record if the fold accepts it:
 | `POST /v1/work/rules` `{source, repo, root?, text?, checks?, ci?}` (`text` is a string, `ci` maps a check to its CI check) | `rules_set`, the [standing rules](#standing-rules) for a repo or one root |
 | `POST /v1/work/scenarios` `{item, scenarios}` (person token) | `scenarios_set`: the [holdout scenarios](#holdout-scenarios) of a root or a feature, each `{name, text}`. An empty list removes them. On a feature only its deciders may set them. Format 37 |
 | `POST /v1/work/review-checks` `{source, repo, checks}` (person token) | `review_checks_set`: a repo's [review checks](#review-checks), each `{name, paths, tier?, text}`. A tier must be one of `KBL_REVIEW_TIERS`. An empty list removes them. Format 47 |
+| `POST /v1/work/contenders` `{item, n, tier?}` (person token) | `contenders_set`: have a fix root tried by `n` [contenders](#best-of-n), 2 to 4, and picked by a select review for `tier`, the final review's when left out. Format 51 |
 | `POST /v1/work/lanes` `{source, repo, rules, default?}` (person token) | `lanes_set`: the [risk lanes](#risk-lanes) of a repo, each rule `{paths?, labels?, lane}`, and the lane of an unmatched path. An empty list removes them. Shadow only. Format 38 |
 | `POST /v1/work/retro` `{source, repo, threshold?, off?}` (person token) | `retro_set`: the signals a repo collects before a [retro](#retro) opens, 1 to 50, the default 5 when left out, or `off: true` to open none. Format 40 |
 | `POST /v1/work/retro/accept` `{item}` (person token) | `retro_accepted`: accepts the proposal of a finished retro. A rules or check proposal becomes the repo's rules at this record; a procedure edit is recorded. `409` with `not_ready` while an agent holds it, `stale_proposal` when the repo's rules text moved since the proposal. Format 40 |
@@ -2504,6 +2506,48 @@ paths it is about, and each matching request gets one reviewer per check.
 | --- | --- | --- |
 | `review_checks_set` | A person | A repo's review checks. Format 47 |
 
+### Best of N
+
+A hard fix is often better tried several ways than retried one way. From
+format 51 a person can have a fix root tried by up to four agents at once,
+each on its own branch, and have a reviewer pick the one to go on from
+before any request opens.
+
+- **Set by a person.** `POST /v1/work/contenders {item, n, tier?}` writes
+  `contenders_set` on an accepted fix root nobody has claimed, with no
+  request and no open child. `n` is 2 to 4; `tier` is the reviewer tier of
+  the select review, the final review's when left out, and the route
+  refuses one that is not in `KBL_REVIEW_TIERS`. Once per root.
+- **Contenders.** The fold opens `n` `fix` children, "Contender k of n",
+  with the root's tier and class, and a `review` child of pass `select`.
+  All of them come out of the root's item budget; a tree without room is
+  `over_budget`. The root waits on the select review.
+- **One try each.** A contender pushes a branch (`work_progress` with
+  `branch`) and opens no request: a `pr` on one is `contender_pr`. It
+  cannot complete without a branch, and it closes as completed when it
+  does, since its branch is read, not merged. An agent that worked one
+  contender is never handed another (`same_contender`), so the tries are
+  independent.
+- **The pick.** The select review is Blocked until every contender has
+  closed, so a person can drop one that went nowhere. Its holder reads the
+  contenders and their branches from `work_context` and ends with
+  `work_select {winner, why}`, which writes `selected`: the winner must be a
+  contender of the same root that completed with a branch, and a root takes
+  one pick (`not_a_contender`). The review cannot complete without it, and
+  as with any review, an agent that worked the tree, any contender
+  included, never holds it.
+- **Going on.** The root keeps the pick as `selection` (winner, branch, why,
+  review, offset) and its `branch` becomes the winner's. Once the select
+  review closes the root is Ready; its holder sees `selection` in
+  `work_context`, opens the one request from that branch, and the usual
+  first pass, checks and final review read it. A merged root's
+  [provenance](#provenance) carries the selection.
+
+| Record | Written by | Holds |
+| --- | --- | --- |
+| `contenders_set` | A person | The root, `n` and the select review's tier. Format 51 |
+| `selected` | The select review's holder | The winning contender and why. Format 51 |
+
 ### Check evidence on the head commit
 
 The author of a change should not be the one who says its checks passed.
@@ -3283,7 +3327,9 @@ A merged change should be able to say how it was made. `GET
   `outside_author`); the request, merge commit and release; the agents that
   claimed any item in the tree; every item in the tree with its kind and how
   it closed; the check evidence on the settled head; the final review's
-  verdict and each review of the request with its pass and check; holdout
+  verdict and each review of the request with its pass and check; the
+  contender a [select review](#best-of-n) picked, if the root was tried by
+  contenders; holdout
   results; check failures with their fixes, flips and inherited marks; the
   assumptions agents recorded; the rulings the work was built on; and the
   tree's cost. Each part carries the `work.events` offset it comes from.

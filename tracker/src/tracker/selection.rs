@@ -439,6 +439,10 @@ impl<B: Broker> Tracker<B> {
                 if lane >= TIERS && core.state.worked_on(&it.root, &key) {
                     return None;
                 }
+                // Each contender is its own try: one agent works one of them.
+                if core.state.contender_kept_from(id, &key) {
+                    return None;
+                }
                 filter.matches(core, it).then(|| Candidate {
                     item: id.clone(),
                     root: it.root.clone(),

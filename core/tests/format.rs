@@ -3007,3 +3007,24 @@ fn the_fiftieth_format_records_the_merge_commit_a_statement_names() {
     assert_eq!(st["predicate"]["evidence"]["head"], "aaa111");
     assert_eq!(st["predicate"]["agents"][0], "w1");
 }
+
+const FORMAT_51_LOG: &str = include_str!("work_format_51.jsonl");
+
+#[test]
+fn the_fifty_first_format_tries_a_root_by_contenders_and_goes_on_from_the_pick() {
+    use kbl_core::names::ItemId;
+    assert_eq!(kbl_core::work::FORMAT_V51, 51);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V51) };
+    let log = entries(FORMAT_51_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let r1 = ItemId::new("r1").unwrap();
+    let tried = s.contenders_of(&r1);
+    assert_eq!(tried.len(), 2);
+    let sel = s.items[&r1].selection.as_ref().unwrap();
+    assert_eq!((&sel.winner, sel.branch.as_str()), (tried[1], "try-2"));
+    assert_eq!(s.items[&r1].pr.as_deref(), Some("GetFelix/felix#9"));
+}
