@@ -189,7 +189,28 @@ impl GitHub {
             .and_then(Value::as_str)
             .ok_or_else(|| fail(SaveCode::Refused, "GitHub did not name the default branch"))?
             .to_owned();
-        let branch_ref = format!("heads/{}", job.target.branch);
+        // An update goes to the pull request's own branch, and only while it is open.
+        let branch = match job.target.pr {
+            Some(n) if job.mode == SaveMode::UpdatePr => {
+                let pull = api
+                    .call(Method::GET, &format!("/pulls/{n}"), None)
+                    .await
+                    .map_err(|f| gone_is_conflict(f, "the pull request is gone"))?;
+                if pull.get("state").and_then(Value::as_str) != Some("open") {
+                    return Err(fail(
+                        SaveCode::Conflict,
+                        "the pull request was merged or closed; save again to open a new one",
+                    ));
+                }
+                pull.pointer("/head/ref")
+                    .and_then(Value::as_str)
+                    .filter(|b| !b.is_empty())
+                    .ok_or_else(|| fail(SaveCode::Refused, "GitHub did not name the branch"))?
+                    .to_owned()
+            }
+            _ => job.target.branch.clone(),
+        };
+        let branch_ref = format!("heads/{branch}");
         if job.mode == SaveMode::UpdatePr {
             let head = api
                 .call(Method::GET, &format!("/git/ref/{branch_ref}"), None)
@@ -244,8 +265,7 @@ impl GitHub {
                         SaveCode::Conflict => fail(
                             SaveCode::Conflict,
                             format!(
-                                "the branch {} is there already: another save of this doc is open",
-                                job.target.branch
+                                "the branch {branch} is there already: another save of this doc is open"
                             ),
                         ),
                         _ => f,
@@ -273,14 +293,11 @@ impl GitHub {
         let open = api
             .call(
                 Method::GET,
-                &format!(
-                    "/pulls?state=open&per_page=1&head={owner}:{}",
-                    job.target.branch
-                ),
+                &format!("/pulls?state=open&per_page=1&head={owner}:{branch}"),
                 None,
             )
             .await
-            .map_err(|f| pushed(f, &job.target.branch))?;
+            .map_err(|f| pushed(f, &branch))?;
         let found = open
             .as_array()
             .and_then(|a| a.first())
@@ -292,22 +309,22 @@ impl GitHub {
             None => {
                 let pull = json!({
                     "title": job.title,
-                    "head": job.target.branch,
+                    "head": branch.as_str(),
                     "base": default_branch,
                     "body": job.body,
                 });
                 let made = api
                     .call(Method::POST, "/pulls", Some(pull))
                     .await
-                    .map_err(|f| pushed(f, &job.target.branch))?;
+                    .map_err(|f| pushed(f, &branch))?;
                 made.get("html_url")
                     .and_then(Value::as_str)
                     .map(str::to_owned)
-                    .ok_or_else(|| pushed(fail(SaveCode::Refused, ""), &job.target.branch))?
+                    .ok_or_else(|| pushed(fail(SaveCode::Refused, ""), &branch))?
             }
         };
         if !pr.starts_with("https://") || pr.len() > kbl_core::work::MAX_SAVE_PR {
-            return Err(pushed(fail(SaveCode::Refused, ""), &job.target.branch));
+            return Err(pushed(fail(SaveCode::Refused, ""), &branch));
         }
         Ok((pr, head))
     }

@@ -17,8 +17,19 @@ pub(crate) struct SaveTarget {
     /// `owner/name`.
     pub(crate) repo: String,
     pub(crate) path: String,
-    /// The branch the doc's pull requests are made from: `kbl/<feature>/<doc>-<slug>`.
+    /// The branch a new pull request is made from: `kbl/<feature>/<doc>-<slug>`
+    /// for the doc's first, and with the base commit's first seven digits after
+    /// it once an earlier one was merged or closed, whose branch may still be there.
     pub(crate) branch: String,
+    /// The number of the pull request an update adds to. Its branch is read
+    /// from GitHub, since it may be either name.
+    pub(crate) pr: Option<u64>,
+}
+
+/// The number of a pull request from its link, `https://.../pull/<n>`.
+fn pr_number(url: &str) -> Option<u64> {
+    let (_, n) = url.rsplit_once("/pull/")?;
+    n.parse().ok().filter(|n| *n > 0)
 }
 
 /// A save as the person asked for it.
@@ -100,6 +111,7 @@ fn check(state: &State, f: &Feature, ask: &SaveAsk<'_>) -> Result<SaveTarget, Er
     if !on_github || !github_repo(&doc.repo) {
         return Err(refused("not_github"));
     }
+    let mut pr_to_update = None;
     if ask.mode == SaveMode::UpdatePr {
         let pr = doc.pr.as_ref().ok_or_else(|| refused("no_pull_request"))?;
         // Another person's pull request is theirs to change; the draft would
@@ -107,14 +119,25 @@ fn check(state: &State, f: &Feature, ask: &SaveAsk<'_>) -> Result<SaveTarget, Er
         if pr.by != *ask.person {
             return Err(refused("not_your_pull_request"));
         }
+        // A merged or closed pull request takes no more commits.
+        if !pr.open() {
+            return Err(refused("pull_request_closed"));
+        }
         if pr.head != ask.base {
             return Err(refused("conflict"));
         }
+        pr_to_update = Some(pr_number(&pr.pr).ok_or_else(|| refused("no_pull_request"))?);
+    }
+    let mut branch = format!("kbl/{}/{}-{}", ask.feature, ask.doc, slug(&doc.path));
+    if ask.mode == SaveMode::NewPr && doc.pr.is_some() {
+        let short: String = ask.base.chars().take(7).collect();
+        branch = format!("{branch}-{short}");
     }
     Ok(SaveTarget {
         repo: doc.repo.clone(),
         path: doc.path.clone(),
-        branch: format!("kbl/{}/{}-{}", ask.feature, ask.doc, slug(&doc.path)),
+        branch,
+        pr: pr_to_update,
     })
 }
 

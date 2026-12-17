@@ -21,7 +21,7 @@ use crate::work::{
     MAX_DOC_TITLE, MAX_DOCS, MAX_EDGE_WHY, MAX_FEATURE_ITEM_DOCS, MAX_FEATURE_REASON,
     MAX_ITEM_DOCS, MAX_LINK_DOCS, MAX_LINK_PROPOSALS, MAX_LINK_REASON, MAX_LINKS_PER_AGENT,
     MAX_OPEN_AGENT_LINKS, MAX_OPEN_LINKS_PER_AGENT, MAX_RELS, MAX_SAVE_PR, MAX_SAVE_WHY,
-    MAX_SECTION, RelKind, SaveCode, SaveMode, Source, WorkKind, WorkLogged, WorkRecord,
+    MAX_SECTION, PrPhase, RelKind, SaveCode, SaveMode, Source, WorkKind, WorkLogged, WorkRecord,
 };
 
 /// A repo file linked to a feature.
@@ -98,6 +98,24 @@ pub struct DocPr {
     pub pr: String,
     pub head: String,
     pub at: u64,
+    /// The pull request's phase as ingest last read it; None until it has.
+    /// Only `doc_pr_read` sets it, and a save to it again takes it away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<PrPhase>,
+    /// The commit a merge made, when ingest read the pull request merged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<String>,
+    /// The offset of the read that set `phase`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_at: Option<u64>,
+}
+
+impl DocPr {
+    /// Whether the pull request can take another commit of the doc: it is
+    /// not known to be merged or closed.
+    pub fn open(&self) -> bool {
+        self.phase.is_none_or(|p| p == PrPhase::Open)
+    }
 }
 
 /// A doc's file as ingest last read it at a default-branch commit.
@@ -789,7 +807,8 @@ impl State {
         let writer = match rec.record {
             WorkRecord::DocRead { .. }
             | WorkRecord::DocSaved { .. }
-            | WorkRecord::DocSaveFailed { .. } => Actor::Tracker,
+            | WorkRecord::DocSaveFailed { .. }
+            | WorkRecord::DocPrRead { .. } => Actor::Tracker,
             // A link proposal is the only doc record an agent writes, and it binds nothing.
             WorkRecord::AnalysisProposed { .. } => Actor::Agent,
             _ => Actor::Person,
@@ -1055,8 +1074,10 @@ impl State {
                 if doc.save.as_ref().map(|s| s.state) == Some(SaveState::Pending) {
                     return Err(Reject::TooManyOpen);
                 }
-                // A commit on the doc's branch needs a pull request it was saved to.
-                if *mode == SaveMode::UpdatePr && doc.pr.is_none() {
+                // A commit on the doc's branch needs a pull request it was saved
+                // to, and one that is still open: a merged or closed one takes
+                // no more commits, so the save opens a new one.
+                if *mode == SaveMode::UpdatePr && !doc.pr.as_ref().is_some_and(DocPr::open) {
                     return Err(Reject::UnknownEntry);
                 }
                 let save = DocSave {
@@ -1102,7 +1123,42 @@ impl State {
                     pr: pr.clone(),
                     head: head.clone(),
                     at: offset,
+                    phase: None,
+                    merged: None,
+                    phase_at: None,
                 });
+            }
+            WorkRecord::DocPrRead {
+                item,
+                a,
+                pr,
+                phase,
+                merged,
+            } => {
+                if !pr_url(pr) {
+                    return Err(Reject::BadSpec);
+                }
+                match (phase, merged) {
+                    (PrPhase::Merged, Some(c)) if !commit_id(c) => return Err(Reject::BadSpec),
+                    (PrPhase::Open | PrPhase::Closed, Some(_)) => return Err(Reject::BadSpec),
+                    _ => {}
+                }
+                // Read after the feature closed too: the pull request is still there.
+                let f = self.features.get(item).ok_or(Reject::NotAFeature)?;
+                let doc = f.docs.docs.get(a).ok_or(Reject::UnknownDoc)?;
+                // Only the pull request the doc was last saved to: an older one
+                // says nothing about where the doc stands.
+                let held = doc.pr.as_ref().ok_or(Reject::WrongPr)?;
+                if held.pr != *pr {
+                    return Err(Reject::WrongPr);
+                }
+                if held.phase == Some(*phase) && held.merged == *merged {
+                    return Err(Reject::NoChange);
+                }
+                let held = self.doc_mut(item, *a)?.pr.as_mut().ok_or(Reject::WrongPr)?;
+                held.phase = Some(*phase);
+                held.merged = merged.clone();
+                held.phase_at = Some(offset);
             }
             WorkRecord::DocSaveFailed {
                 item,

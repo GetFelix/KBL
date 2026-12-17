@@ -1265,6 +1265,8 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::DocRead { .. }
         | WorkRecord::DocSaveRequested { .. }
         | WorkRecord::DocSaved { .. }
+        // A pull request link checked like `doc_saved`'s, a phase and a commit.
+        | WorkRecord::DocPrRead { .. }
         // A symbol names code as a path names a file; the rest are counts and digests.
         | WorkRecord::ItemCodeLinked { .. }
         | WorkRecord::ItemCodeUnlinked { .. }

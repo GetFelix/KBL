@@ -390,13 +390,15 @@
   "if rec.actor != writer {",
   "if d.dismissed.len() >= MAX_DISMISSALS {",
   "let feature = self.edge_feature(item, on)?;",
-  "| WorkRecord::DocSaveFailed { .. } => Actor::Tracker,",
+  "| WorkRecord::DocPrRead { .. } => Actor::Tracker,",
   "if doc.save.as_ref().map(|s| s.state) == Some(SaveState::Pending) {",
-  "if *mode == SaveMode::UpdatePr && doc.pr.is_none() {",
+  "if *mode == SaveMode::UpdatePr && !doc.pr.as_ref().is_some_and(DocPr::open) {",
   "WorkRecord::AnalysisProposed { .. } => Actor::Agent,",
   "let i = self.link_accept_check(item, *q)?;",
   "if reason.len() > MAX_FEATURE_REASON {",
-  "if self.open_analysis(item).is_none() {"
+  "if self.open_analysis(item).is_none() {",
+  "if held.pr != *pr {",
+  "(PrPhase::Open | PrPhase::Closed, Some(_)) => return Err(Reject::BadSpec),"
  ],
  "core/src/work_fold/docs.rs#State::link_accept_check": [
   "self.check_link(feature, link)?;"
@@ -844,6 +846,10 @@
  ],
  "ingest/src/sync/features.rs#propose_from_comments": [
   "|| self.own.contains(&c.author.to_ascii_lowercase())"
+ ],
+ "ingest/src/sync/features.rs#read_doc_prs": [
+  "let Some(id) = pr_of(&held.url).filter(|id| id.repo.eq_ignore_ascii_case(&doc.repo))",
+  "if !self.settings.repos.contains(&doc.repo) {"
  ],
  "ingest/src/sync/features.rs#read_index": [
   "if read_already || tries_left == 0 {",
@@ -1427,7 +1433,8 @@
  "tracker/src/saves/github.rs#GitHub::save": [
   ".pointer(\"/permissions/push\")",
   "let moved = json!({ \"sha\": head, \"force\": false });",
-  "Some(json!({ \"message\": job.message, \"tree\": sha(&tree, \"/sha\")?, \"parents\": [job.base] })),"
+  "Some(json!({ \"message\": job.message, \"tree\": sha(&tree, \"/sha\")?, \"parents\": [job.base] })),",
+  "if pull.get(\"state\").and_then(Value::as_str) != Some(\"open\") {"
  ],
  "tracker/src/teams.rs#Teams::still_has": [
   "self.person_by_email(email).as_ref() == Some(person)"
@@ -1758,7 +1765,8 @@
   "if ask.role < Role::Triager {",
   "if !on_github || !github_repo(&doc.repo) {",
   "if pr.by != *ask.person {",
-  "if pr.head != ask.base {"
+  "if pr.head != ask.base {",
+  "return Err(refused(\"pull_request_closed\"));"
  ],
  "tracker/src/tracker/selection.rs#Filter::first_miss": [
   "pub(super) fn first_miss(&self, core: &Core, it: &Item) -> Option<&'static str> {",

@@ -1504,6 +1504,9 @@ impl<B: Broker> Tracker<B> {
                         "pr": p.pr,
                         "head": p.head,
                         "at": p.at,
+                        "phase": p.phase,
+                        "merged": p.merged,
+                        "phase_at": p.phase_at,
                     })),
                 })
             })

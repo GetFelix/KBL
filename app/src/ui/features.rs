@@ -17,7 +17,7 @@ use crate::logic::features::{
     controls, entry_meta, field_problem, light_glyph, light_reason, light_word, page_meta,
     proposal_rows, propose_request, publish_control, reserved_proposal, resolve_request,
     retry_request, row_meta, ruling_meta, ruling_problem, ruling_rows, safe_url, short_commit,
-    sort_rows, spec_href, stale_text, thread_request, thread_rows, work_summary,
+    sort_rows, spec_href, stale_text, thread_request, thread_rows, unpublished_read, work_summary,
 };
 use crate::logic::plain::plain;
 use crate::logic::plural;
@@ -1070,7 +1070,10 @@ fn Spec(page: FeaturePage, ctx: ControlContext) -> Element {
                 }
                 Act {
                     id: "feature-publish".to_string(),
-                    label: "Publish commit\u{2026}".to_string(),
+                    label: match unpublished_read(&page) {
+                        Some(c) => format!("Publish {}\u{2026}", short_commit(c)),
+                        None => "Publish commit\u{2026}".to_string(),
+                    },
                     control: publish.clone(),
                     busy: false,
                     onclick: {

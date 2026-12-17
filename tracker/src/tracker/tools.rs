@@ -1490,6 +1490,13 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
                 kbl_core::work::MAX_EDGE_WHY
             )))
         }
+        WorkRecord::DocPrRead { pr, merged, .. } => {
+            bounded("pr", pr, kbl_core::work::MAX_SAVE_PR)?;
+            match merged {
+                Some(c) => bounded("merged", c, kbl_core::work::MAX_COMMIT),
+                None => Ok(()),
+            }
+        }
         WorkRecord::DocRead {
             commit,
             digest,

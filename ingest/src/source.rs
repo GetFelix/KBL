@@ -8,7 +8,8 @@ use std::future::Future;
 use std::time::Duration;
 
 use kbl_core::work::{
-    CheckRun, FailedCheck, MAX_CHANGED_PATH, MAX_LABEL_LEN, MAX_LABELS, PrChecks, PrSnapshot,
+    CheckRun, FailedCheck, MAX_CHANGED_PATH, MAX_LABEL_LEN, MAX_LABELS, PrChecks, PrPhase,
+    PrSnapshot,
 };
 use serde::{Deserialize, Serialize};
 
@@ -432,6 +433,17 @@ pub(crate) trait Source: Send + Sync {
         &self,
         id: &IssueRef,
     ) -> impl Future<Output = Result<Option<PullRequest>, SourceError>> + Send;
+
+    /// The phase of a pull request a person opened, such as a doc's save, and
+    /// its merge commit when merged; none if it is gone or the source holds no
+    /// pull requests. Unlike `pull_request` it reads any author's request and
+    /// nothing past its phase.
+    fn pull_phase(
+        &self,
+        _id: &IssueRef,
+    ) -> impl Future<Output = Result<Option<(PrPhase, Option<String>)>, SourceError>> + Send {
+        async { Ok(None) }
+    }
 
     fn fetch(&self, id: &IssueRef) -> impl Future<Output = Result<Fetched, SourceError>> + Send;
 
