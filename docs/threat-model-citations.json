@@ -51,6 +51,10 @@
  "app/src/logic/app_sign_in.rs#read_phone_callback": [
   "Some(query) => read_answer(query, state),"
  ],
+ "app/src/logic/arch.rs#code_href": [
+  ".all(|s| !s.is_empty() && s != \".\" && s != \"..\");",
+  "let href = crate::logic::features::spec_href("
+ ],
  "app/src/logic/doc_editor.rs#app_save": [
   "let start = before.ends_with(START_PATH)"
  ],

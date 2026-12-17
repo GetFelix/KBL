@@ -2534,6 +2534,7 @@ fn fixture_arch(repo: Option<&str>) -> serde_json::Value {
         None => serde_json::json!({
             "repos": all.as_object().map(|o| o.iter().map(|(k, v)| serde_json::json!({
                 "repo": k,
+                "source": v["source"],
                 "commit": v["commit"],
                 "problems": v["problems"].as_array().map_or(0, Vec::len),
             })).collect::<Vec<_>>()).unwrap_or_default()

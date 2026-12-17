@@ -72,10 +72,12 @@ async fn a_read_replaces_the_last_and_a_person_reads_the_tree() {
     let list = t.architecture_read(None).await.unwrap();
     assert_eq!(
         list,
-        json!({ "repos": [{ "repo": "o/r", "commit": C1, "problems": 0 }] })
+        json!({ "repos": [{ "repo": "o/r", "source": "github", "commit": C1, "problems": 0 }] })
     );
     let one = t.architecture_read(Some("o/r")).await.unwrap();
     assert_eq!(one["commit"], C1);
+    // The source says where the map can link to the code.
+    assert_eq!(one["source"], "github");
     assert_eq!(one["tree"]["elements"][1]["id"], "core");
     assert_eq!(one["problems"], json!([]));
 
