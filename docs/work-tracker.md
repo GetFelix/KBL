@@ -541,7 +541,7 @@ record if the fold accepts it:
 | `POST /v1/work/close` `{item, why?}` | `closed`, with `merged`, `completed`, `dismissed` or `upstream` (default `dismissed`). Open descendants are cancelled |
 | `POST /v1/work/unlink` `{item, to}` | `unlinked` |
 | `POST /v1/work/relate` `{item, to}` / `POST /v1/work/unrelate` `{item, to}` | `related` / `unrelated`: a soft link between two items that holds neither back, shown on both. [Format 18](upgrades.md#formats); below it, refused with `format`. See [Related items](#related-items) |
-| `POST /v1/work/budget` `{root, items_left, max_depth, cost_left_micros, redos_per_item}` | `budget_set` (not for a feature root, which `features/budget` raises), the only way a budget goes up |
+| `POST /v1/work/budget` `{root, items_left, max_depth, cost_left_micros, redos_per_item, asks?}` | `budget_set` (not for a feature root, which `features/budget` raises), the only way a budget goes up |
 | `POST /v1/work/workers` `{worker, vendor?, profile?, model?, project?, environment?}` (agent token) | `worker_started`. Registers a worker named `<your name>-<suffix>` that acts for you, and returns its token once. With `project` (`{source, repo}`, [format 32](upgrades.md#formats)) the worker takes work only in that project: every `work_next` and `work_peek` it makes is held to it whatever filter it sends, a `repo` for another project is refused as `outside_project`, and `work_progress` refuses a `pr` in another repo (`pr_outside_project`). Capped by `KBL_MAX_WORKERS` per supervisor (default 8) and `KBL_MAX_TEAM_WORKERS` per team (default 32), refused with `worker_cap` past them. `environment` (`{kind: "container", image, network}`, [format 39](upgrades.md#formats)) records that the supervisor runs the worker in a container: an image pinned by digest and a network that is `none` or a plain name other than `host`; anything else is refused before a write. [Format 21](upgrades.md#formats); see [supervise](design/supervise.md#environments-format-39-built) |
 | `POST /v1/work/workers/stop` `{worker}` (agent or person token) | `worker_stopped`. The worker's token stops working and the item it holds goes back in the same call, at no cost to its tries (a stop whose release did not land is finished by the next sweep). The dashboard's Workers dialog sends it with the viewer's person token. When a supervisor is revoked, removed or given another token, the tracker stops its workers and releases their holds at no cost to the items' tries |
 | `POST /v1/work/workers/finish` `{}` (a worker's token) | `worker_finished`. The worker says it is done: it ends like a stop, and anything it holds goes back and spends a try. Refused for any other token. [Format 24](upgrades.md#formats); see [supervise](design/supervise.md#hook-workers-that-finish) |
@@ -2173,6 +2173,32 @@ go of the item instead of holding it while it waits:
 Only failures count toward the two tries. An agent that calls a failure a wait
 gains nothing: every wait stops in Needs you until a person acts, and questions
 stay capped at 20 per attempt.
+
+### The ask budget and assumptions
+
+From format 46 each tree has an ask budget: the questions its agents may put
+to a person, 5 unless a person sets another number. Every `question` under the
+root draws one, whichever item asks. When none is left, `work_ask` is refused
+as `asks_spent`, the claim stands, and the agent decides instead: a `decision`
+with `assumed: true`, naming the question it would have asked and what it
+assumed. The work goes on and the person sees the choice afterwards, at the
+handoff and in the review, rather than before.
+
+- `POST /v1/work/budget` takes `asks`, the questions left. Left out, the count
+  stands, so raising a budget's cost does not reset it. A root with no budget,
+  such as one made before budgets existed, asks freely.
+- The root lists the first 20 assumed decisions of its tree, with the question,
+  the choice cut to 200 bytes and the why cut to 500, and counts all of them.
+  Every one is still a decision on its path, whole in the log.
+- `work_context` answers with `assumptions` and `assumed_total` once the tree
+  has any, for whoever resumes the work and for the reviewer, whose procedure
+  checks each one.
+- The dashboard's handoff says how many assumptions the attempt made and lists
+  them, and the story marks each decision that was assumed.
+
+An agent may mark a decision assumed while it still has asks left. That is the
+point: a choice a reviewer can easily undo should not hold the work for a
+person. The budget only stops a tree that would otherwise wait on every one.
 
 Agents must ask through `work_ask`, never through their host's own chat or
 question prompt. Nobody watching the tracker sees a chat question, and a session

@@ -1,0 +1,10 @@
+{"v":46,"at_ms":1000,"by":"gabriel","actor":"person","kind":"format_raised","to":46}
+{"at_ms":1010,"by":"ingest","actor":"tracker","kind":"imported","item":"r1","source":"github","upstream_id":"GetFelix/felix#1","title":"rename the parser entry"}
+{"at_ms":1020,"by":"gabriel","actor":"person","kind":"accepted","item":"r1"}
+{"v":46,"at_ms":1030,"by":"gabriel","actor":"person","kind":"budget_set","root":"r1","items_left":11,"max_depth":3,"cost_left_micros":10000000,"redos_per_item":3,"asks":1}
+{"at_ms":1040,"by":"w1","actor":"agent","kind":"claimed","item":"r1","attempt":1,"deadline_ms":1800000090000}
+{"at_ms":1050,"by":"w1","actor":"agent","kind":"question","item":"r1","attempt":1,"text":{"text":"keep the old entry name as an alias?"}}
+{"at_ms":1060,"by":"gabriel","actor":"person","kind":"answer","item":"r1","question":5,"text":{"text":"yes, for one release"}}
+{"at_ms":1070,"by":"w1","actor":"agent","kind":"claimed","item":"r1","attempt":1,"deadline_ms":1800000090000}
+{"v":46,"at_ms":1080,"by":"w1","actor":"agent","kind":"decision","item":"r1","attempt":1,"phase":"fix","so_far":"alias added","question":"warn when the alias is used?","options":["warn","stay quiet"],"chosen":"warn","why":"callers learn of the rename before the alias goes","commit":"9f3c2ab","assumed":true}
+{"at_ms":1090,"by":"w1","actor":"agent","kind":"done","item":"r1","attempt":1}

@@ -57,6 +57,7 @@ pub struct KeptDecision {
     pub commit: String,
     pub evidence: Vec<Evidence>,
     pub revert_check: Option<RevertCheck>,
+    pub assumed: bool,
 }
 
 impl Kept {
@@ -75,6 +76,7 @@ impl Kept {
                 commit,
                 evidence,
                 revert_check,
+                assumed,
             } => Kept::Decision(Box::new(KeptDecision {
                 item: item.clone(),
                 attempt: *attempt,
@@ -89,6 +91,7 @@ impl Kept {
                 commit: commit.clone(),
                 evidence: evidence.clone(),
                 revert_check: revert_check.clone(),
+                assumed: *assumed,
             })),
             WorkRecord::Step {
                 command, exit_code, ..
@@ -176,6 +179,9 @@ pub struct DecisionLine {
     pub revert_check: Option<RevertCheck>,
     /// The revert check showed the test guards the fix.
     pub proven: bool,
+    /// The agent chose without asking a person (format 46).
+    #[serde(skip_serializing_if = "is_false")]
+    pub assumed: bool,
     /// The edits that carry this decision out, in offset order.
     pub edits: Vec<EditLine>,
 }
@@ -385,6 +391,7 @@ fn decision_line<'a>(
             .collect(),
         revert_check: d.revert_check.clone(),
         proven: path.proven.contains(&offset),
+        assumed: d.assumed,
         edits: edits
             .get(&offset)
             .into_iter()
@@ -569,4 +576,8 @@ fn edits_never_run<'a>(path: &Path, kept: &impl Fn(u64) -> Option<&'a Kept>, out
             message: "Edits recorded, and no recorded passing test run after the last one".into(),
         });
     }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }

@@ -265,6 +265,13 @@
   "if status.phase != PrPhase::Open || status.mergeable != Some(Mergeable::Conflicting) {",
   "self.open_branch_update(offset, root, &status.pr, false);"
  ],
+ "core/src/work_fold.rs#draw_ask": [
+  "return Err(Reject::AsksSpent);"
+ ],
+ "core/src/work_fold.rs#note_assumption": [
+  "if r.assumptions.len() < MAX_ASSUMPTIONS {",
+  "question: cut_chars(question, ASSUMPTION_TEXT),"
+ ],
  "core/src/work_fold.rs#open_branch_update": [
   "if tries >= MAX_BRANCH_UPDATES || self.items.contains_key(&id) {"
  ],
@@ -402,7 +409,7 @@
   "let Some(hold) = it.hold.clone() else {",
   "WorkRecord::GaveUp { item, attempt, .. } => {",
   "self.agent_holder(item, *attempt, rec)?;",
-  "if p.questions >= MAX_QUESTIONS {",
+  "if self.path_mut(item, *attempt)?.questions >= MAX_QUESTIONS {",
   "let scope = self.may_answer(item, rec)?;",
   "if self.item(item)?.open_question != Some(*question) {",
   ".is_some_and(|a| a.options.contains(c));",

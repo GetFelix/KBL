@@ -30,6 +30,19 @@ pub struct Handoff {
     pub failed_total: u32,
     /// The reviewer's standing mark, or None if nobody marked the summary.
     pub accurate: Option<bool>,
+    /// Choices the agent made without asking, listed up to a cap.
+    pub assumptions: Vec<Assumed>,
+    pub assumed_total: u32,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Assumed {
+    pub offset: f64,
+    /// What the agent would have asked.
+    pub question: String,
+    pub chosen: String,
+    pub why: String,
 }
 
 pub type Handoffs = BTreeMap<String, Handoff>;
@@ -132,6 +145,32 @@ pub fn failed_text(h: &Handoff) -> Option<String> {
     })
 }
 
+/// `2 assumptions to check`, or None when the agent asked or decided nothing
+/// a person might choose differently.
+pub fn assumed_text(h: &Handoff) -> Option<String> {
+    if h.assumed_total == 0 {
+        return None;
+    }
+    let base = count(h.assumed_total, "assumption to check", "assumptions to check");
+    let more = (h.assumed_total as usize).saturating_sub(h.assumptions.len());
+    Some(if more > 0 {
+        format!("{base} ({more} not listed)")
+    } else {
+        base
+    })
+}
+
+/// One assumption as a line: what was chosen, and for which question when the
+/// agent named one.
+pub fn assumption_line(a: &Assumed) -> String {
+    let chosen = a.chosen.trim();
+    let chosen = if chosen.is_empty() { "a choice" } else { chosen };
+    match a.question.trim() {
+        "" => format!("Chose {chosen}"),
+        q => format!("{q}: chose {chosen}"),
+    }
+}
+
 /// The two marks a reviewer can give: `(accurate, label, pressed)`, the recorded one pressed.
 pub fn marks(accurate: Option<bool>) -> [(bool, &'static str, bool); 2] {
     [
@@ -170,6 +209,38 @@ mod tests {
             stage: "in_review".into(),
             ..ItemRow::default()
         }
+    }
+
+    #[test]
+    fn assumptions_are_counted_and_read_as_choices() {
+        assert_eq!(assumed_text(&ho()), None);
+        let a = Assumed {
+            offset: 9.0,
+            question: "Keep the old flag?".into(),
+            chosen: "keep it".into(),
+            why: "callers still pass it".into(),
+        };
+        let one = Handoff {
+            assumptions: vec![a.clone()],
+            assumed_total: 1,
+            ..ho()
+        };
+        assert_eq!(assumed_text(&one).as_deref(), Some("1 assumption to check"));
+        let more = Handoff {
+            assumed_total: 3,
+            ..one
+        };
+        assert_eq!(
+            assumed_text(&more).as_deref(),
+            Some("3 assumptions to check (2 not listed)")
+        );
+        assert_eq!(assumption_line(&a), "Keep the old flag?: chose keep it");
+        let bare = Assumed {
+            question: String::new(),
+            chosen: String::new(),
+            ..a
+        };
+        assert_eq!(assumption_line(&bare), "Chose a choice");
     }
 
     #[test]

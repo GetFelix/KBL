@@ -10,6 +10,9 @@ recommendation with `work_verdict`. Never a commit, a push or a comment on the p
    rulings it carries. What the change must do comes from these, not from the pull request's text.
 2. Check out the pull request's current head in a fresh directory of your own. Never work in the
    author's tree, and never trust what the description says it ran.
+   If `work_context` lists `assumptions`, the author chose these without asking a person. Check each
+   one against the rules and the item: an assumption that is wrong, or that a person must make, is a
+   `fix` finding that says what the choice should have been.
 3. Read the whole diff and the code around it. Run the checks the rules name and the tests the change
    touches. A check that cannot run is a finding, not a pass.
 4. For each problem, call `work_finding` with its severity, file and line, a short title and the

@@ -15,11 +15,11 @@ use crate::names::{AgentName, ItemId, Key};
 use crate::work::{
     Actor, Assignee, CloseWhy, DoneWhen, Evidence, FORMAT, FORMAT_V1, FORMAT_V4, FORMAT_V5,
     FORMAT_V6, FORMAT_V8, FORMAT_V13, FORMAT_V14, FORMAT_V21, FORMAT_V25, FORMAT_V27, FORMAT_V30,
-    FORMAT_V38, FORMAT_V41, FORMAT_V45, FindingVerdict, MAX_ASK_OPTION_LEN, MAX_ASK_OPTIONS,
-    MAX_BLOCK_REASON, MAX_BLOCK_RESOURCE, MAX_CHECK_BYTES, MAX_FINDING_FILE, MAX_FINDING_TITLE,
-    MAX_FINDINGS, MAX_MAIN_REPOS, MAX_MAIN_SUSPECTS, MAX_POOL_REASON, MAX_PR_REF, MAX_RELATED,
-    MAX_REVERT_TEST, MAX_REVIEWER, MAX_REVIEWS_PER_ROOT, MAX_RULE_CHECKS, MAX_RULE_SCOPES,
-    MAX_RULES_TEXT, MAX_SCENARIO, MAX_TITLE, MAX_USAGE_ENTRIES, MAX_VERDICT_WHY,
+    FORMAT_V38, FORMAT_V41, FORMAT_V45, FORMAT_V46, FindingVerdict, MAX_ASK_OPTION_LEN,
+    MAX_ASK_OPTIONS, MAX_BLOCK_REASON, MAX_BLOCK_RESOURCE, MAX_CHECK_BYTES, MAX_FINDING_FILE,
+    MAX_FINDING_TITLE, MAX_FINDINGS, MAX_MAIN_REPOS, MAX_MAIN_SUSPECTS, MAX_POOL_REASON,
+    MAX_PR_REF, MAX_RELATED, MAX_REVERT_TEST, MAX_REVIEWER, MAX_REVIEWS_PER_ROOT, MAX_RULE_CHECKS,
+    MAX_RULE_SCOPES, MAX_RULES_TEXT, MAX_SCENARIO, MAX_TITLE, MAX_USAGE_ENTRIES, MAX_VERDICT_WHY,
     MAX_WORKERS_PER_SUPERVISOR, MainState, MergeVerdict, Mergeable, NewPrerequisite, OVER_BUDGET,
     PrChecks, PrPhase, PrReview, PrSnapshot, PriceUnit, RefusalReason, ReleaseWhy, ReviewPass,
     ReviewSpec, SUPERVISOR_GONE, TIERS, Target, Then, Unclear, Usage, WORK_EVENTS, WorkKind,
@@ -89,6 +89,15 @@ const DEFAULT_MAX_ITEMS: u32 = 12;
 const DEFAULT_MAX_DEPTH: u8 = 3;
 const DEFAULT_COST_MICROS: u64 = 10_000_000;
 const DEFAULT_REDOS: u8 = 3;
+/// Questions a tree may put to a person before its agents must decide and
+/// mark the choice assumed (format 46). A person's `budget_set` moves it.
+const DEFAULT_ASKS: u32 = 5;
+/// Assumed decisions a root lists for the handoff and review. More are still
+/// decisions on their paths and are counted.
+const MAX_ASSUMPTIONS: usize = 20;
+/// Bytes of an assumption's question and choice kept in the state, and of its why.
+const ASSUMPTION_TEXT: usize = 200;
+const ASSUMPTION_WHY: usize = 500;
 /// Claims one attempt may take, counting the first: a retry after a release,
 /// a lapse or a give-up is the second.
 const ATTEMPTS_ALLOWED: u32 = 2;
@@ -133,6 +142,10 @@ pub struct Budget {
     pub cost_left_micros: u64,
     /// Redos one item may take. A limit, not a pool, so it never counts down.
     pub redos_per_item: u8,
+    /// Questions the tree may still put to a person. None until the first
+    /// question from format 46, which draws from `DEFAULT_ASKS`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks_left: Option<u32>,
 }
 
 impl Budget {
@@ -143,8 +156,22 @@ impl Budget {
             max_depth: DEFAULT_MAX_DEPTH,
             cost_left_micros: DEFAULT_COST_MICROS,
             redos_per_item: DEFAULT_REDOS,
+            asks_left: None,
         }
     }
+}
+
+/// A choice an agent made without asking, kept on the root for the handoff
+/// and the review (format 46). Texts are cut to the state's bounds; the
+/// decision at `offset` holds them whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assumption {
+    pub offset: u64,
+    pub item: ItemId,
+    pub attempt: u32,
+    pub question: String,
+    pub chosen: String,
+    pub why: String,
 }
 
 /// What claims cost, summed over the reports that end or pause them (`done`,
@@ -964,6 +991,12 @@ pub struct Item {
     /// On a root: every `check_failed` ingest reported, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub check_failures: Vec<CheckFailure>,
+    /// On a root: the first assumed decisions made under it, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assumptions: Vec<Assumption>,
+    /// On a root: every assumed decision made under it, listed or not.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub assumed_total: u32,
     /// On a `fix_check` item: the failure it was opened for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix_check: Option<CheckFailure>,
@@ -1096,6 +1129,9 @@ pub enum Reject {
     NotARoot,
     /// The attempt wrote as many records of this kind as it may.
     LimitReached,
+    /// A question under a root whose ask budget is spent. The agent decides,
+    /// marks the decision assumed and goes on. Format 46.
+    AsksSpent,
     /// A tier is 0 to 3.
     BadTier,
     /// An agent linked items of different trees.
@@ -2691,6 +2727,8 @@ impl State {
             red_since: None,
             flake_retried: None,
             check_failures: Vec::new(),
+            assumptions: Vec::new(),
+            assumed_total: 0,
             fix_check: None,
             fix_main: None,
             update_branch: None,
@@ -3720,11 +3758,11 @@ impl State {
                     self.agent_holder(item, *attempt, rec)?;
                 }
                 Self::check_options(options, default.as_deref())?;
-                let p = self.path_mut(item, *attempt)?;
-                if p.questions >= MAX_QUESTIONS {
+                if self.path_mut(item, *attempt)?.questions >= MAX_QUESTIONS {
                     return Err(Reject::LimitReached);
                 }
-                p.questions += 1;
+                self.draw_ask(item)?;
+                self.path_mut(item, *attempt)?.questions += 1;
                 if self.format() >= FORMAT_V14 {
                     // The item waits in Needs you, so the agent is free for other work.
                     self.park_wait(item, *attempt, rec, !late)?;
@@ -3797,9 +3835,13 @@ impl State {
                 item,
                 attempt,
                 so_far,
+                question,
+                chosen,
+                why,
                 commit,
                 evidence,
                 revert_check,
+                assumed,
                 ..
             } => {
                 self.agent_holder(item, *attempt, rec)?;
@@ -3822,6 +3864,9 @@ impl State {
                 p.decisions.push(offset);
                 if revert_check.as_ref().is_some_and(|c| c.proves()) {
                     p.proven.push(offset);
+                }
+                if *assumed {
+                    self.note_assumption(offset, item, *attempt, question, chosen, why)?;
                 }
             }
             WorkRecord::Finding {
@@ -4468,6 +4513,7 @@ impl State {
                 max_depth,
                 cost_left_micros,
                 redos_per_item,
+                asks,
             } => {
                 if rec.actor != Actor::Person {
                     return Err(Reject::ActorNotAllowed);
@@ -4483,6 +4529,7 @@ impl State {
                     max_depth: *max_depth,
                     cost_left_micros: *cost_left_micros,
                     redos_per_item: *redos_per_item,
+                    asks_left: asks.or(b.asks_left),
                 };
                 self.item_mut(root)?.over_budget = false;
             }
@@ -5515,6 +5562,52 @@ impl State {
             return;
         }
         self.open_branch_update(offset, root, &status.pr, false);
+    }
+
+    /// From format 46, takes one question from the ask budget of `item`'s
+    /// root, or refuses with `AsksSpent` when none is left. A root with no
+    /// budget of its own asks freely, as before.
+    fn draw_ask(&mut self, item: &ItemId) -> Result<(), Reject> {
+        if self.format() < FORMAT_V46 {
+            return Ok(());
+        }
+        let root = self.item(item)?.root.clone();
+        let Some(b) = self.budgets.get_mut(&root) else {
+            return Ok(());
+        };
+        let left = b.asks_left.unwrap_or(DEFAULT_ASKS);
+        if left == 0 {
+            return Err(Reject::AsksSpent);
+        }
+        b.asks_left = Some(left - 1);
+        Ok(())
+    }
+
+    /// Lists an assumed decision on its root, the first `MAX_ASSUMPTIONS` of
+    /// them, and counts it.
+    fn note_assumption(
+        &mut self,
+        offset: u64,
+        item: &ItemId,
+        attempt: u32,
+        question: &str,
+        chosen: &str,
+        why: &str,
+    ) -> Result<(), Reject> {
+        let root = self.item(item)?.root.clone();
+        let r = self.item_mut(&root)?;
+        r.assumed_total = r.assumed_total.saturating_add(1);
+        if r.assumptions.len() < MAX_ASSUMPTIONS {
+            r.assumptions.push(Assumption {
+                offset,
+                item: item.clone(),
+                attempt,
+                question: cut_chars(question, ASSUMPTION_TEXT),
+                chosen: cut_chars(chosen, ASSUMPTION_TEXT),
+                why: cut_chars(why, ASSUMPTION_WHY),
+            });
+        }
+        Ok(())
     }
 
     /// Opens an `update_branch` under `root` for request `pr`, unless one is

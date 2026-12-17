@@ -1041,6 +1041,8 @@ struct DecideBody {
     evidence: Vec<Evidence>,
     #[serde(default)]
     revert_check: Option<RevertCheck>,
+    #[serde(default)]
+    assumed: bool,
 }
 
 #[derive(Deserialize)]
@@ -1187,6 +1189,8 @@ struct BudgetBody {
     max_depth: u8,
     cost_left_micros: u64,
     redos_per_item: u8,
+    #[serde(default)]
+    asks: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -1759,6 +1763,7 @@ async fn decide<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<DecideBody>) -> Re
         commit: b.commit,
         evidence: b.evidence,
         revert_check: b.revert_check,
+        assumed: b.assumed,
     };
     reply(call.keyed(rk, call.tracker().decide(&a, &b.item, d)).await)
 }
@@ -2106,6 +2111,7 @@ async fn budget<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<BudgetBody>) -> Re
         max_depth: b.max_depth,
         cost_left_micros: b.cost_left_micros,
         redos_per_item: b.redos_per_item,
+        asks: b.asks,
     };
     as_person(&call, rk, record).await
 }

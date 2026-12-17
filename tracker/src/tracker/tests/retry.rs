@@ -40,6 +40,7 @@ async fn finished(t: &Tracker<Fake>) -> u64 {
         commit: "abc123".into(),
         evidence: vec![],
         revert_check: None,
+        assumed: false,
     };
     let at = t.decide(&agent("w1"), &item("a1"), d).await.unwrap()["offset"]
         .as_u64()

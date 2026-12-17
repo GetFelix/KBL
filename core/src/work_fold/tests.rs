@@ -78,6 +78,7 @@ fn decision(item: &str, attempt: u32, evidence: Vec<Evidence>) -> WorkRecord {
         commit: "abc123".into(),
         evidence,
         revert_check: None,
+        assumed: false,
     }
 }
 fn done(item: &str, attempt: u32, cost_micros: u64) -> WorkRecord {
@@ -249,6 +250,7 @@ fn agent_records_never_raise_a_budget() {
         max_depth: 9,
         cost_left_micros: u64::MAX,
         redos_per_item: 9,
+        asks: None,
     };
     l.agent("w1", raise(0));
     l.agent("w1", proposed("c1", Some("r1"), "a", WorkKind::Split));
@@ -495,6 +497,7 @@ fn a_decision_cannot_cite_the_future_or_skip_its_fields() {
             commit: "abc".into(),
             evidence: vec![],
             revert_check: None,
+            assumed: false,
         },
     );
     l.agent(
@@ -1026,6 +1029,7 @@ fn people_nest_no_deeper_than_agents() {
         max_depth: u8::MAX,
         cost_left_micros: 1,
         redos_per_item: 3,
+        asks: None,
     });
     l.person(proposed("p4", Some("p3"), "k", WorkKind::Split));
     assert_eq!(fold(&l.0).items[&id("p4")].depth, 4);
@@ -1322,6 +1326,7 @@ fn try_apply_leaves_no_trace_when_it_refuses() {
         max_depth: 3,
         cost_left_micros: 0,
         redos_per_item: 3,
+        asks: None,
     });
     let mut s = fold(&l.0);
     let before = s.clone();
@@ -1601,6 +1606,7 @@ fn held_root() -> Log {
         max_depth: 3,
         cost_left_micros: 1_000_000,
         redos_per_item: 3,
+        asks: None,
     });
     l
 }
@@ -1911,6 +1917,7 @@ fn a_decision_needs_its_commit_and_an_empty_why_still_folds() {
         commit: commit.into(),
         evidence: vec![],
         revert_check: None,
+        assumed: false,
     };
     l.agent("w1", with("the lock is held", ""));
     assert_eq!(last_rejection(&l), Some(Reject::MissingField));
@@ -3205,6 +3212,7 @@ fn chained_answers_stop_at_the_depth_cap() {
 
 mod agent_notes;
 mod analysis;
+mod asks;
 mod assignee;
 mod blocks;
 mod card_actions;

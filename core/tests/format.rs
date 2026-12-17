@@ -2847,3 +2847,33 @@ fn the_forty_fifth_format_leaves_a_failure_main_shares_to_the_fix_main() {
     assert_eq!(kids(&s, WorkKind::FixCheck), 1);
     assert_eq!(s.items[&r1].check_failures[1].inherited, None);
 }
+
+const FORMAT_46_LOG: &str = include_str!("work_format_46.jsonl");
+
+#[test]
+fn the_forty_sixth_format_bounds_asks_and_lists_assumptions_on_the_root() {
+    use kbl_core::names::ItemId;
+    assert_eq!(kbl_core::work::FORMAT_V46, 46);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V46) };
+    let log = entries(FORMAT_46_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let r1 = ItemId::new("r1").unwrap();
+    let s = fold(&log);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    // The one ask the person allowed is spent.
+    assert_eq!(s.budgets[&r1].asks_left, Some(0));
+    let r = &s.items[&r1];
+    assert_eq!(r.assumed_total, 1);
+    assert_eq!(r.assumptions[0].offset, 8);
+    assert_eq!(r.assumptions[0].chosen, "warn");
+    // Stamped below 46, the ask budget and the assumed mark are refused.
+    for (i, (_, rec)) in log.iter().enumerate() {
+        if rec.v == 46 && i > 0 {
+            let mut below = rec.clone();
+            below.v = 45;
+            assert!(below.v < below.min_format(), "{}", rec.record.kind());
+        }
+    }
+}

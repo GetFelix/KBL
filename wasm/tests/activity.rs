@@ -222,6 +222,38 @@ fn a_finished_attempt_reports_its_summary_diff_failed_steps_and_mark() {
     assert_eq!(handoffs(&fold)["r1"]["accurate"], false);
 }
 
+/// The handoff lists the choices an agent made without asking, from format 46.
+#[test]
+fn a_handoff_lists_assumed_decisions_and_not_the_others() {
+    let mut fold = Folder::new();
+    start(&mut fold, Some(46));
+    feed(
+        &mut fold,
+        ("w1", "agent"),
+        &[
+            json!({ "kind": "claimed", "item": "r1", "attempt": 1, "deadline_ms": 9_000_000_000_000u64 }),
+            json!({ "kind": "decision", "item": "r1", "attempt": 1, "phase": "fix",
+                    "so_far": "s", "question": "q", "chosen": "c", "why": "w", "commit": "abc" }),
+            json!({ "kind": "decision", "v": 46, "item": "r1", "attempt": 1, "phase": "fix",
+                    "so_far": "s", "question": "keep the flag?", "chosen": "keep it",
+                    "why": "callers pass it", "commit": "abc", "assumed": true }),
+        ],
+    );
+    let assumed = fold.at();
+    feed(
+        &mut fold,
+        ("w1", "agent"),
+        &[json!({ "kind": "done", "item": "r1", "attempt": 1 })],
+    );
+    let h = &handoffs(&fold)["r1"];
+    assert_eq!(h["assumed_total"], 1);
+    assert_eq!(
+        h["assumptions"],
+        json!([{ "offset": assumed as u64, "question": "keep the flag?", "chosen": "keep it",
+                 "why": "callers pass it" }])
+    );
+}
+
 /// A refused done does not make an attempt finished, and a refused mark is not a mark.
 #[test]
 fn a_refused_record_adds_nothing_to_a_handoff() {

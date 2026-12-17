@@ -466,8 +466,14 @@ pub const FORMAT_V44: u32 = 44;
 /// green an `update_branch` merges it in (docs/work-tracker.md#failures-inherited-from-the-default-branch).
 pub const FORMAT_V45: u32 = 45;
 
+/// The format of the ask budget: each root may put a bounded number of
+/// questions to a person, and past it an agent records its choice as an
+/// assumed `decision` that the handoff and the review show
+/// (docs/work-tracker.md#the-ask-budget-and-assumptions).
+pub const FORMAT_V46: u32 = 46;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V45;
+pub const FORMAT: u32 = FORMAT_V46;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -1869,6 +1875,10 @@ pub enum WorkRecord {
         /// Whether a test was shown to fail without this fix and pass with it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revert_check: Option<RevertCheck>,
+        /// The agent chose without asking a person, and a person should check
+        /// the choice at handoff. Format 46.
+        #[serde(default, skip_serializing_if = "is_false")]
+        assumed: bool,
     },
     /// One finding of a review, written by the agent holding the review item.
     /// A `fix` becomes a child of the root, a `defer` a proposal.
@@ -2060,6 +2070,10 @@ pub enum WorkRecord {
         max_depth: u8,
         cost_left_micros: u64,
         redos_per_item: u8,
+        /// Questions the tree may still put to a person. Left out, the count
+        /// stands. Format 46.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asks: Option<u32>,
     },
     /// Prices one unit of a model from `effective_from_ms` (the record's own
     /// time when left out). Only a person may. Prices are never edited: a later
@@ -3119,6 +3133,8 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::BudgetSet { asks: Some(_), .. }
+            | WorkRecord::Decision { assumed: true, .. } => FORMAT_V46,
             WorkRecord::UsageReported { .. } => FORMAT_V41,
             WorkRecord::DocPrRead { .. } => FORMAT_V42,
             WorkRecord::PlanApproved { .. } => FORMAT_V44,
