@@ -151,7 +151,11 @@ pub fn assumed_text(h: &Handoff) -> Option<String> {
     if h.assumed_total == 0 {
         return None;
     }
-    let base = count(h.assumed_total, "assumption to check", "assumptions to check");
+    let base = count(
+        h.assumed_total,
+        "assumption to check",
+        "assumptions to check",
+    );
     let more = (h.assumed_total as usize).saturating_sub(h.assumptions.len());
     Some(if more > 0 {
         format!("{base} ({more} not listed)")
@@ -164,7 +168,11 @@ pub fn assumed_text(h: &Handoff) -> Option<String> {
 /// agent named one.
 pub fn assumption_line(a: &Assumed) -> String {
     let chosen = a.chosen.trim();
-    let chosen = if chosen.is_empty() { "a choice" } else { chosen };
+    let chosen = if chosen.is_empty() {
+        "a choice"
+    } else {
+        chosen
+    };
     match a.question.trim() {
         "" => format!("Chose {chosen}"),
         q => format!("{q}: chose {chosen}"),
