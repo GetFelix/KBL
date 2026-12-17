@@ -26,6 +26,7 @@ async fn a_failed_poll_keeps_the_reconcile_flag() {
             repos,
             reconcile_period: None,
             release_compares: 20,
+            deploy_reads: 20,
             decide_commands: true,
         },
     );
@@ -73,6 +74,7 @@ async fn new_rules_from_the_tracker_stop_the_loop_to_rebuild_the_source() {
             repos: Vec::new(),
             reconcile_period: None,
             release_compares: 20,
+            deploy_reads: 20,
             decide_commands: true,
         },
     );

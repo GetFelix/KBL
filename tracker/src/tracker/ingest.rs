@@ -653,6 +653,11 @@ impl<B: Broker> Tracker<B> {
                         "merge_ready": core.state.merge_ready(item),
                         "release": it.release,
                         "awaits_release": core.state.awaits_release(item),
+                        // When the tracker saw the merge, and where it went
+                        // since (format 53), for the deploy and revert reads.
+                        "merged_at_ms": it.lane_at_merge.as_ref().map(|o| o.at_ms),
+                        "deploys": it.deploys,
+                        "reverted": it.reverted.is_some(),
                     }))
                 })
                 .collect();

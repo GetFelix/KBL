@@ -13,6 +13,7 @@ mod changes;
 mod code;
 mod commands;
 mod decisions;
+mod deploys;
 mod docs;
 mod evidence;
 mod facts;
@@ -78,6 +79,7 @@ impl Rig {
                 repos,
                 reconcile_period: None,
                 release_compares: cfg.release_compares_per_poll,
+                deploy_reads: cfg.deploy_reads_per_poll,
                 decide_commands: on,
             },
         )
@@ -98,6 +100,7 @@ impl Rig {
                 repos,
                 reconcile_period: None,
                 release_compares: cfg.release_compares_per_poll,
+                deploy_reads: cfg.deploy_reads_per_poll,
                 decide_commands: true,
             },
         )
@@ -2541,6 +2544,7 @@ impl Rig {
                 repos,
                 reconcile_period: None,
                 release_compares: compares,
+                deploy_reads: 20,
                 decide_commands: true,
             },
         )

@@ -1401,3 +1401,102 @@ fn labels_are_bounded_and_a_dropped_one_cuts_the_list() {
     let h = HeadLabels::of("abc", many.iter().map(String::as_str), None);
     assert_eq!((h.labels.len(), h.cut), (kbl_core::work::MAX_LABELS, true));
 }
+
+#[test]
+fn a_revert_names_the_request_it_undoes_in_the_same_repo() {
+    let r = |body: &str| reverted_by("GetFelix/felix", body).map(|i| i.to_string());
+    assert_eq!(
+        r("Reverts GetFelix/felix#2210\n\nBroke staging."),
+        Some("GetFelix/felix#2210".to_owned())
+    );
+    assert_eq!(
+        r("Reverts getfelix/FELIX#7"),
+        Some("GetFelix/felix#7".to_owned())
+    );
+    assert_eq!(
+        r("  Reverts #12 (flaky)"),
+        Some("GetFelix/felix#12".to_owned())
+    );
+    assert_eq!(r("Reverts GetFelix/other#2210"), None);
+    assert_eq!(r("This reverts commit c0ffee."), None);
+    assert_eq!(r("Reverts #"), None);
+}
+
+#[tokio::test]
+async fn each_environment_runs_its_newest_successful_deployment() {
+    let gh = Script::default();
+    let sha = |c: char| c.to_string().repeat(40);
+    gh.on(
+        "GET",
+        "/deployments?per_page=100",
+        ok(json!([
+            { "id": 5, "environment": "production", "sha": sha('a') },
+            { "id": 4, "environment": "staging", "sha": sha('b') },
+            { "id": 3, "environment": "production", "sha": sha('c') },
+            { "id": 2, "environment": "bad env!", "sha": sha('d') },
+            { "id": 1, "environment": "preview", "sha": "not-a-sha" },
+        ])),
+    );
+    gh.on(
+        "GET",
+        "/deployments/5/statuses",
+        ok(json!([{ "state": "inactive" }])),
+    );
+    gh.on(
+        "GET",
+        "/deployments/4/statuses",
+        ok(json!([{ "state": "success" }])),
+    );
+    gh.on(
+        "GET",
+        "/deployments/3/statuses",
+        ok(json!([{ "state": "success" }])),
+    );
+    let (live, used) = github(&gh)
+        .live_deploys("GetFelix/felix", 20)
+        .await
+        .unwrap();
+    let got: Vec<_> = live
+        .iter()
+        .map(|d| (d.env.as_str(), d.sha.clone()))
+        .collect();
+    assert_eq!(got, [("production", sha('c')), ("staging", sha('b'))]);
+    assert_eq!(used, 4);
+    // A budget of two reads the listing and one status.
+    let (live, used) = github(&gh).live_deploys("GetFelix/felix", 2).await.unwrap();
+    assert!(live.is_empty());
+    assert_eq!(used, 2);
+}
+
+#[tokio::test]
+async fn reverts_are_merged_requests_into_the_default_branch() {
+    let gh = Script::default();
+    let pr = |n: u64, merged: bool, base: &str, body: &str| {
+        json!({
+            "number": n, "body": body,
+            "merged_at": if merged { json!("2027-01-16T10:00:00Z") } else { Value::Null },
+            "base": { "ref": base, "repo": { "default_branch": "main" } }
+        })
+    };
+    gh.on(
+        "GET",
+        "/pulls?state=closed",
+        ok(json!([
+            pr(9, true, "main", "Reverts GetFelix/felix#3"),
+            pr(8, false, "main", "Reverts GetFelix/felix#4"),
+            pr(7, true, "release", "Reverts GetFelix/felix#5"),
+            pr(6, true, "main", "Fixes the build"),
+        ])),
+    );
+    let got: Vec<_> = github(&gh)
+        .reverts("GetFelix/felix")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.pr, r.reverts.to_string()))
+        .collect();
+    assert_eq!(
+        got,
+        [("GetFelix/felix#9".to_owned(), "GetFelix/felix#3".to_owned())]
+    );
+}

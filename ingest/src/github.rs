@@ -20,10 +20,12 @@ use kbl_core::work::{
 
 use crate::source::{
     ChangedPaths, Changes, Closed, Comment, Cursor, Decided, Failure, Fetched, FileRead,
-    HeadLabels, Issue, IssueRef, Links, MainRun, Marked, PullRequest, Release, Releases, Source,
-    SourceError, Thread, WriteBack,
+    HeadLabels, Issue, IssueRef, Links, LiveDeploy, MainRun, Marked, PullRequest, Release,
+    Releases, RevertPr, Source, SourceError, Thread, WriteBack,
 };
 use crate::sync::tail;
+use kbl_core::work::MAX_DEPLOY_ENVS;
+use kbl_core::work_fold::{env_ok, sha_ok};
 
 pub(crate) mod app;
 pub(crate) mod transport;
@@ -1514,6 +1516,116 @@ impl<T: Transport> Source for Github<T> {
         Ok(out)
     }
 
+    async fn live_deploys(
+        &self,
+        repo: &str,
+        budget: u32,
+    ) -> Result<(Vec<LiveDeploy>, u32), SourceError> {
+        if budget == 0 {
+            return Ok((Vec::new(), 0));
+        }
+        let url = format!("{}/repos/{repo}/deployments?per_page=100", self.api);
+        let res = self.call(Req::get(url)).await?;
+        let mut used = 1;
+        match res.status {
+            200 => {}
+            404 => return Ok((Vec::new(), used)),
+            s => return Err(anyhow!("GitHub answered {s} for the deployments of {repo}").into()),
+        }
+        // Newest first; each environment keeps its deployments in that order.
+        let mut envs: Vec<(String, Vec<(u64, String)>)> = Vec::new();
+        for d in res.body.as_array().into_iter().flatten() {
+            let (Some(env), Some(id), Some(sha)) = (
+                d["environment"].as_str(),
+                d["id"].as_u64(),
+                d["sha"].as_str(),
+            ) else {
+                continue;
+            };
+            if !env_ok(env) || !sha_ok(sha) {
+                continue;
+            }
+            match envs.iter().position(|(e, _)| e == env) {
+                Some(i) => envs[i].1.push((id, sha.to_owned())),
+                None if envs.len() < MAX_DEPLOY_ENVS => {
+                    envs.push((env.to_owned(), vec![(id, sha.to_owned())]));
+                }
+                None => {}
+            }
+        }
+        let mut live = Vec::new();
+        'envs: for (env, list) in envs {
+            for (id, sha) in list.into_iter().take(DEPLOY_STATUS_READS) {
+                if used >= budget {
+                    break 'envs;
+                }
+                used += 1;
+                let url = format!(
+                    "{}/repos/{repo}/deployments/{id}/statuses?per_page=1",
+                    self.api
+                );
+                let res = self.call(Req::get(url)).await?;
+                match res.status {
+                    200 => {}
+                    404 => continue,
+                    s => {
+                        return Err(anyhow!(
+                            "GitHub answered {s} for the statuses of a deployment in {repo}"
+                        )
+                        .into());
+                    }
+                }
+                // The latest status says what the deployment is now: an
+                // inactive one was replaced, a failed one never ran, and a
+                // pending one is not live yet. Each sends us to the one before.
+                if res.body[0]["state"].as_str() == Some("success") {
+                    live.push(LiveDeploy { env, sha });
+                    continue 'envs;
+                }
+            }
+        }
+        Ok((live, used))
+    }
+
+    async fn reverts(&self, repo: &str) -> Result<Vec<RevertPr>, SourceError> {
+        let url = format!(
+            "{}/repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100",
+            self.api
+        );
+        let res = self.call(Req::get(url)).await?;
+        match res.status {
+            200 => {}
+            404 => return Ok(Vec::new()),
+            s => {
+                return Err(
+                    anyhow!("GitHub answered {s} for the closed requests of {repo}").into(),
+                );
+            }
+        }
+        let mut out = Vec::new();
+        for pull in res.body.as_array().into_iter().flatten() {
+            // Only a merge into the default branch undoes anything.
+            let into_default = pull["base"]["ref"].as_str().is_some()
+                && pull["base"]["ref"] == pull["base"]["repo"]["default_branch"];
+            if pull["merged_at"].is_null() || !into_default {
+                continue;
+            }
+            let (Some(n), Some(body)) = (pull["number"].as_u64(), pull["body"].as_str()) else {
+                continue;
+            };
+            let Some(reverts) = reverted_by(repo, body) else {
+                continue;
+            };
+            if reverts.number != n {
+                out.push(RevertPr {
+                    pr: format!("{repo}#{n}"),
+                    reverts,
+                });
+            }
+        }
+        Ok(out)
+    }
+
     async fn contains(&self, repo: &str, tag: &str, sha: &str) -> Result<bool, SourceError> {
         if !plain_ref(tag) || !plain_ref(sha) {
             return Ok(false);
@@ -1530,6 +1642,27 @@ impl<T: Transport> Source for Github<T> {
             s => Err(anyhow!("GitHub answered {s} comparing {sha} with {tag} in {repo}").into()),
         }
     }
+}
+
+/// How many deployments of one environment the deploy read looks at, newest
+/// first, for the one that is live.
+const DEPLOY_STATUS_READS: usize = 3;
+
+/// The request a revert's body names, in the words GitHub's Revert button
+/// writes: a line `Reverts owner/repo#N` (or `Reverts #N`) for this repo.
+pub(crate) fn reverted_by(repo: &str, body: &str) -> Option<IssueRef> {
+    body.lines().find_map(|line| {
+        let named = line.trim().strip_prefix("Reverts ")?.trim();
+        let (r, n) = named.split_once('#')?;
+        if !(r.is_empty() || r.eq_ignore_ascii_case(repo)) {
+            return None;
+        }
+        let digits = n.split(|c: char| !c.is_ascii_digit()).next()?;
+        if digits.is_empty() {
+            return None;
+        }
+        IssueRef::parse(&format!("{repo}#{digits}"))
+    })
 }
 
 /// A tag or commit that can go into a URL path as it is.

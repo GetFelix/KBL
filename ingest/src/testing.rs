@@ -609,6 +609,17 @@ impl Fake {
                     pr_status: it.pr_status.clone(),
                     release: it.release.clone(),
                     awaits_release: i.state.awaits_release(item),
+                    merged_at_ms: it.lane_at_merge.as_ref().map(|o| o.at_ms),
+                    deploys: it
+                        .deploys
+                        .iter()
+                        .map(|d| crate::tracker_api::RootDeploy {
+                            env: d.env.clone(),
+                            sha: d.sha.clone(),
+                            rolled_back: d.rolled_back.as_ref().map(|r| serde_json::json!(r)),
+                        })
+                        .collect(),
+                    reverted: it.reverted.is_some(),
                 }
             })
             .collect()

@@ -20,8 +20,8 @@ use tokio::time::Instant;
 
 use crate::github::{Req, Res, Transport};
 use crate::source::{
-    Changes, Comment, Cursor, Decided, Fetched, FileRead, IssueRef, Links, PullRequest, Releases,
-    Source, SourceError, WriteBack,
+    Changes, Comment, Cursor, Decided, Fetched, FileRead, IssueRef, Links, LiveDeploy, PullRequest,
+    Releases, RevertPr, Source, SourceError, WriteBack,
 };
 
 const FENCE: Duration = Duration::from_millis(FENCE_MS);
@@ -921,6 +921,18 @@ impl<S: Source> Source for Fenced<S> {
 
     async fn contains(&self, repo: &str, tag: &str, sha: &str) -> Result<bool, SourceError> {
         read_elsewhere(&self.lessee, repo, self.inner.contains(repo, tag, sha)).await
+    }
+
+    async fn live_deploys(
+        &self,
+        repo: &str,
+        budget: u32,
+    ) -> Result<(Vec<LiveDeploy>, u32), SourceError> {
+        read_elsewhere(&self.lessee, repo, self.inner.live_deploys(repo, budget)).await
+    }
+
+    async fn reverts(&self, repo: &str) -> Result<Vec<RevertPr>, SourceError> {
+        read_elsewhere(&self.lessee, repo, self.inner.reverts(repo)).await
     }
 
     async fn rerun_failed(&self, repo: &str, url: &str) -> Result<bool, SourceError> {

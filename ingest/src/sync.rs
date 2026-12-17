@@ -27,8 +27,8 @@ use tracing::Instrument as _;
 use crate::config::{Mode, Rule, Triage};
 use crate::rules::{RuleExt as _, first_match};
 use crate::source::{
-    ChangedPaths, Changes, Closed, Comment, Failure, Fetched, Issue, IssueRef, Releases, Source,
-    SourceError, WriteBack,
+    ChangedPaths, Changes, Closed, Comment, Failure, Fetched, Issue, IssueRef, LiveDeploy,
+    Releases, Source, SourceError, WriteBack,
 };
 use crate::state::{Awaiting, Rerun, State, Tracked};
 use crate::tracker_api::{Appended, Flake, Prerequisite, Root, Tracker};
@@ -55,6 +55,9 @@ pub(crate) struct Settings {
     pub(crate) reconcile_period: Option<Duration>,
     /// Release-step requests one poll may make: pull request reads and compares.
     pub(crate) release_compares: u32,
+    /// Deploy-step requests one poll may make: deployment listings, status
+    /// reads, request listings and compares together.
+    pub(crate) deploy_reads: u32,
     /// Whether comments are read for `/decide` and `/kbl-link` commands.
     /// Off, proposals still sync and no command is read or relayed.
     pub(crate) decide_commands: bool,
@@ -289,6 +292,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         p.state.cursors.extend(cursors);
         // Last, so a rate limit here holds up nothing else.
         self.releases(p).await?;
+        self.deploys(p).await?;
         held.map_or(Ok(()), Err)
     }
 
@@ -582,6 +586,9 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                 pr_status: None,
                 release: None,
                 awaits_release: false,
+                merged_at_ms: None,
+                deploys: Vec::new(),
+                reverted: false,
             },
         );
         let mut t = tracked(&item, &rule, issue);
@@ -1642,6 +1649,156 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         Ok(())
     }
 
+    /// Records where recently merged roots went: which environments run a
+    /// commit that carries the merge, which went back to one that does not,
+    /// and which merged request reverted them (docs/work-tracker.md, Deploys). Each
+    /// repo's [`DEPLOY_WATCH`] most recently merged roots are watched, and a
+    /// root is compared with an environment's live commit only when that
+    /// commit changed since the last look. One poll makes at most
+    /// `deploy_reads` requests in this step.
+    async fn deploys(&self, p: &mut Poll) -> Result<(), SourceError> {
+        let mut by_repo: BTreeMap<String, Vec<Watched>> = BTreeMap::new();
+        for (k, r) in &p.roots {
+            let Some(status) = r.pr_status.as_ref() else {
+                continue;
+            };
+            let (Some(at), Some(merge), Some(pr)) = (
+                r.merged_at_ms,
+                status.merged_as.as_ref(),
+                IssueRef::parse(&status.pr),
+            ) else {
+                continue;
+            };
+            if !r.closed
+                || status.phase != PrPhase::Merged
+                || r.pr.as_deref() != Some(status.pr.as_str())
+            {
+                continue;
+            }
+            by_repo.entry(pr.repo.clone()).or_default().push((
+                at,
+                k.clone(),
+                r.item.clone(),
+                status.pr.clone(),
+                merge.clone(),
+            ));
+        }
+        for roots in by_repo.values_mut() {
+            roots.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
+            roots.truncate(DEPLOY_WATCH);
+            roots.retain(|(_, k, _, pr, _)| {
+                IssueRef::parse(pr).is_some_and(|pr| self.may_write_to(k, &pr))
+            });
+        }
+        by_repo.retain(|_, roots| !roots.is_empty());
+        let watched: HashSet<String> = by_repo
+            .values()
+            .flatten()
+            .map(|(_, k, _, _, _)| k.clone())
+            .collect();
+        p.state.deploys_seen.retain(|k, _| watched.contains(k));
+        let mut budget = self.settings.deploy_reads;
+        for (repo, roots) in by_repo {
+            // Reverts first: one listing per repo, while any root is unreverted.
+            let unreverted = roots
+                .iter()
+                .any(|(_, k, _, _, _)| p.roots.get(k).is_some_and(|r| !r.reverted));
+            if unreverted && budget > 0 {
+                budget -= 1;
+                match self.source.reverts(&repo).await {
+                    Ok(reverts) => {
+                        for rv in reverts {
+                            let undone = rv.reverts.to_string();
+                            let Some((_, key, item, _, _)) =
+                                roots.iter().find(|(_, _, _, pr, _)| *pr == undone)
+                            else {
+                                continue;
+                            };
+                            if p.roots.get(key).is_none_or(|r| r.reverted) {
+                                continue;
+                            }
+                            let rec = WorkRecord::Reverted {
+                                item: item.clone(),
+                                pr: rv.pr.clone(),
+                            };
+                            if self.write(&rec).await?
+                                && let Some(r) = p.roots.get_mut(key)
+                            {
+                                r.reverted = true;
+                            }
+                        }
+                    }
+                    Err(e @ SourceError::RateLimited { .. }) => return Err(e),
+                    Err(e) => eprintln!("kbl-ingest: could not list the reverts in {repo}: {e}"),
+                }
+            }
+            if budget == 0 {
+                return Ok(());
+            }
+            let live = match self.source.live_deploys(&repo, budget).await {
+                Ok((live, used)) => {
+                    budget = budget.saturating_sub(used);
+                    live
+                }
+                Err(e @ SourceError::RateLimited { .. }) => return Err(e),
+                Err(e) => {
+                    eprintln!("kbl-ingest: could not read the deployments of {repo}: {e}");
+                    continue;
+                }
+            };
+            for (_, key, item, _, merge) in &roots {
+                for env in &live {
+                    let seen = p.state.deploys_seen.get(key).and_then(|m| m.get(&env.env));
+                    if seen == Some(&env.sha) {
+                        continue;
+                    }
+                    let holds = p
+                        .roots
+                        .get(key)
+                        .and_then(|r| r.deploys.iter().find(|d| d.env == env.env))
+                        .filter(|d| d.rolled_back.is_none())
+                        .map(|d| d.sha.clone());
+                    if holds.as_deref() == Some(env.sha.as_str()) {
+                        see(p, key, env);
+                        continue;
+                    }
+                    if budget == 0 {
+                        return Ok(());
+                    }
+                    budget -= 1;
+                    let rec = match self.source.contains(&repo, &env.sha, merge).await {
+                        Ok(true) if holds.is_none() => Some(WorkRecord::Deployed {
+                            item: item.clone(),
+                            env: env.env.clone(),
+                            sha: env.sha.clone(),
+                        }),
+                        // The environment ran the merge and now runs a commit
+                        // without it.
+                        Ok(false) if holds.is_some() => Some(WorkRecord::RolledBack {
+                            item: item.clone(),
+                            env: env.env.clone(),
+                            sha: env.sha.clone(),
+                        }),
+                        Ok(_) => None,
+                        Err(e @ SourceError::RateLimited { .. }) => return Err(e),
+                        Err(e) => {
+                            eprintln!(
+                                "kbl-ingest: could not compare {merge} with {} in {repo}: {e}",
+                                env.sha
+                            );
+                            continue;
+                        }
+                    };
+                    if let Some(rec) = rec {
+                        self.write(&rec).await?;
+                    }
+                    see(p, key, env);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Fetches each open imported issue, which finds what no listing shows.
     /// The open imported issues this poll re-reads, and whether that
     /// completes a pass over all of them. A forced reconcile reads every one;
@@ -2242,6 +2399,9 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                 pr_status: None,
                 release: None,
                 awaits_release: false,
+                merged_at_ms: None,
+                deploys: Vec::new(),
+                reverted: false,
             },
         );
         Ok(true)
@@ -2392,6 +2552,22 @@ fn open_roots(p: &Poll, rule: &str) -> usize {
 /// Polls a root sits out after a release lookup that failed or cannot finish,
 /// so one root cannot spend every poll's budget.
 const RELEASE_BACKOFF_POLLS: u32 = 10;
+
+/// How many of a repo's most recently merged roots the deploy step watches.
+pub(crate) const DEPLOY_WATCH: usize = 50;
+
+/// A merged root the deploy step watches: merged at, key, item, request and
+/// merge commit.
+type Watched = (u64, String, ItemId, String, String);
+
+/// Notes that `key` was compared with what `env` runs now.
+fn see(p: &mut Poll, key: &str, env: &LiveDeploy) {
+    p.state
+        .deploys_seen
+        .entry(key.to_owned())
+        .or_default()
+        .insert(env.env.clone(), env.sha.clone());
+}
 
 /// The item for an upstream id. A closed issue may have been pruned from the
 /// state; its root remains.

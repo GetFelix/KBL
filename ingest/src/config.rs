@@ -44,6 +44,10 @@ pub(crate) struct Config {
     /// that carries a merged root. The rest wait for the next poll.
     #[serde(default = "default_release_compares")]
     pub(crate) release_compares_per_poll: u32,
+    /// The most requests one poll makes reading deployments and reverts of
+    /// recently merged roots. The rest wait for the next poll.
+    #[serde(default = "default_deploy_reads")]
+    pub(crate) deploy_reads_per_poll: u32,
     /// Whether ingest reads `/decide` and `/kbl-link` comments on a
     /// feature's issue and relays them. Off unless set: proposals still sync.
     #[serde(default)]
@@ -80,6 +84,10 @@ fn default_budget_share() -> f64 {
 const MIN_POLL_SECONDS: u64 = 60;
 
 fn default_release_compares() -> u32 {
+    20
+}
+
+fn default_deploy_reads() -> u32 {
     20
 }
 
