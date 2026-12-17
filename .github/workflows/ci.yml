@@ -151,6 +151,48 @@ jobs:
       - run: cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
       - run: cargo clippy --locked --target wasm32-unknown-unknown --features fixture -- -D warnings
 
+  # The app's web build as the dashboard image serves it at /app/: built with the fixture, opened
+  # in Chrome under the dashboard's policy, every view and doc mode checked with axe-core in both
+  # themes. dx runs with NO_DOWNLOADS, so wasm-bindgen and esbuild come from the pinned versions
+  # here and in dashboard/package-lock.json. docs/design/dioxus-port.md, part 12f.
+  app-browser:
+    name: dioxus app in Chrome (policy, axe, screenshots)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: app
+      - id: bindgen
+        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' app/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+      - name: Install the wasm-bindgen CLI at the locked version
+        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2
+        with:
+          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
+      - name: Install dx at the version the image builds with (dashboard/Dockerfile)
+        run: cargo install dioxus-cli --locked --version 0.7.12
+      # axe-core for the check, and esbuild for dx.
+      - run: npm ci --ignore-scripts
+        working-directory: dashboard
+      - name: Build the app with the fixture, at /app/
+        working-directory: app
+        run: PATH="$GITHUB_WORKSPACE/dashboard/node_modules/.bin:$PATH" NO_DOWNLOADS=1 DX_TELEMETRY_ENABLED=0 dx build --platform web --features fixture --base-path app --cargo-args=--locked
+      - name: Policy, page errors and axe-core in headless Chrome, with screenshots
+        run: node app/check/browser.mjs app/target/dx/kbl-app/debug/web/public app-shots
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: app-screenshots
+          path: app-shots
+          retention-days: 14
+
   stack:
     name: dev stack
     runs-on: ubuntu-latest

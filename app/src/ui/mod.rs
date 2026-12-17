@@ -87,7 +87,7 @@ pub fn App() -> Element {
             },
             onkeydown: move |e| palette::on_key(store, e),
             Nav {}
-            main { class: "page", id: "main",
+            main { class: "page",
                 if matches!(view, View::Home | View::All | View::Blocked | View::Inbox) {
                     div { class: "writes",
                         if view != View::Home {

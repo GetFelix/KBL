@@ -478,6 +478,21 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
   quick start's cold build; the release images build it, and the release job checks `/app/index.html` is there.
   Checked by serving the release build under `/app/` with the policy from `kbl-csp.sh`: Home draws with its
   fonts and styles and nothing is refused.
+- **Browser checks (12f)**: a CI job, `dioxus app in Chrome`, builds the web app with the fixture at `/app/`,
+  serves it with the policy from `kbl-csp.sh` and opens every view in headless Chrome in both themes, with
+  the spec as text and preview, the API and model docs in their forms and the flow in its preview
+  (`app/check/browser.mjs`). Each page fails the job on a policy refusal, a page error, an id used twice or a
+  serious or critical axe-core finding, and its screenshot goes in the `app-screenshots` artifact; smaller
+  axe findings are printed. Decision: this revises 12a's cargo-only CI, because `dx` now runs with
+  `NO_DOWNLOADS` and every tool it calls is pinned (`dx` and wasm-bindgen-cli at locked versions, esbuild
+  from the dashboard's package-lock), so the reason for keeping `dx` out of CI is gone. Decision: a job of its
+  own, not steps in `dioxus app`, because the bundle and Chrome add several minutes and the two can run side by
+  side. Decision: a debug build, because wasm-opt only shrinks the file and the check is about the page, not
+  its size. Decision: the same bar as the dashboard's check (serious and critical fail, the rest is printed),
+  so the two pages are held to one rule. Decision: the app ships its own `app/index.html`, the release
+  template, because `dx`'s debug template adds an inline script and an inline style the policy refuses, so a
+  debug build now serves the same page as a release. The page's `main` element no longer has `id="main"`,
+  which every renderer's mount point already uses.
 
 ## Parts
 
@@ -494,5 +509,5 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
    forms (9c), the graph (9d).
 10. Docs and the spec editor.
 11. The model and API forms, the code view.
-12. Desktop and phone packages, CI jobs (12a), browser checks (axe, screenshots), light theme (12b), CSP (12c),
+12. Desktop and phone packages, CI jobs (12a), browser checks (12f), light theme (12b), CSP (12c),
     serving it at `/app/` (12d) and retiring the TypeScript page.

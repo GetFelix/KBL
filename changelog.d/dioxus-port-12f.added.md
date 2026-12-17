@@ -1,0 +1,1 @@
+CI opens the Dioxus app's web build at `/app/` in headless Chrome under the dashboard's Content-Security-Policy and checks every view and doc mode in both themes for policy refusals, page errors, duplicate ids and serious or critical axe-core findings, with a screenshot of each page.
