@@ -948,9 +948,25 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .arch-row-about { display: block; color: var(--muted); }
 .arch-problems { margin-top: var(--space-3); font-size: var(--text-sm); }
 .arch-problems summary { color: var(--warn); cursor: pointer; }
+/* Open work on the map: a count on each box in the second accent, so it never reads as the
+   selection, and the boxes an item in focus sits in drawn in the same colour. */
+.arch-canvas .arch-work rect { fill: var(--accent-2); }
+.arch-canvas .arch-work text { fill: var(--bg); font-family: var(--font-mono); font-size: 11px; font-weight: var(--weight-bold); }
+.arch-canvas .gnode.holds-item .gbox { stroke: var(--accent-2-ink); stroke-width: 2; }
+.arch-focus { margin: var(--space-2) 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--accent-2); border-radius: var(--radius-sm); background: var(--accent-2-soft); max-width: 90ch; }
+.arch-focus p { margin: 0; }
+.arch-focus .btn.ghost { margin-left: var(--space-1); }
+.arch-spots { margin: var(--space-1) 0 0; padding-left: var(--space-4); font-size: var(--text-sm); }
+.arch-spots .btn.link-like, .arch-work-here .btn.link-like { padding: 0; min-height: 0; text-align: left; }
+.arch-work-here { margin-top: var(--space-2); }
+.arch-work-here .btn[aria-pressed="true"] { color: var(--accent-2-ink); font-weight: var(--weight-bold); }
+.arch-unplaced summary { color: var(--muted); }
 @media (forced-colors: active) {
   .arch-canvas .arch-frame-box { stroke: CanvasText; fill: Canvas; }
   .arch-canvas .arch-frame-title, .arch-canvas .arch-frame-sub, .arch-canvas .arch-side, .arch-canvas .arch-sig { fill: CanvasText; }
+  .arch-canvas .arch-work rect { fill: Highlight; }
+  .arch-canvas .arch-work text { fill: HighlightText; }
+  .arch-canvas .gnode.holds-item .gbox { stroke: Highlight; stroke-width: 3; }
 }
 
 /* 10a: the Artifacts tab. A failing read is said in words and marked by colour and a bar; the

@@ -129,6 +129,40 @@ them at.
 with that commit and a count of problems; with `{"repo": "owner/name"}` it
 answers that repo's tree and problems, which the map draws.
 
+## Where work fits
+
+The map also shows where each open item lands. An item names what it will
+touch in its `files` entry, and a review or index links it to symbols; the
+map puts it on the innermost element each of those falls in.
+
+- A file goes to the element whose `path` is that file, or holds it. A
+  directory goes to the innermost element that holds every element under it,
+  and `./` (the whole repo) goes to the system.
+- A code link goes to the declared element (type, method, function and the
+  like) whose name is the symbol's last name. When the symbol names its owner,
+  as `State#work_map().` does, an element under that owner wins; when several
+  still match, the item goes to the element that holds them all, unless that
+  is the system, which says nothing.
+- An item that lands on an element and on something inside it keeps only the
+  inner spot. It keeps at most 8 spots, and the map places at most 400 items
+  of a repo and counts the rest.
+
+Every box shows how many open items sit in it or under it, and the selected
+box lists them. Choosing an item marks every box that holds one of its spots,
+and the banner climbs to each spot. The work map's detail has a Where it fits
+button that opens the item's repo here with the item marked. Items that land
+nowhere are listed under the map with the reason: no files entry and no code
+links, or files that no element holds, which usually means the files are
+missing a part.
+
+`kbl_core::architecture::Architecture::place` does the placing, on the work
+`State::architecture_work` reads from the fold, and the app asks
+`Folder::architecture_places_json` for it. It adds nothing to the log.
+
+![KBL's open work on its own map](design/img/architecture-place.png)
+
+![One item marked: the boxes that hold its spots](design/img/architecture-place-focus.png)
+
 ## Why this format
 
 C4 tools' formats (Structurizr's DSL and workspace JSON, LikeC4) stop at

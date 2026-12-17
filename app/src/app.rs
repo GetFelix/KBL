@@ -2557,6 +2557,30 @@ pub fn work_map(store: Store) -> Option<crate::logic::work_map::WorkMap> {
     fold.borrow().work_map()
 }
 
+/// Where `repo`'s open work sits on its architecture `tree`, as the log holds the work now.
+/// Reading the snapshot ties the map to new records. None before the log is read.
+pub fn arch_places(
+    store: Store,
+    repo: &str,
+    tree: &str,
+) -> Option<Result<crate::logic::arch::Places, String>> {
+    let _ = store.snap.read();
+    let fold = store.fold.peek().clone()?;
+    Some(fold.borrow().architecture_places(repo, tree))
+}
+
+/// Opens the architecture map at `v`: from another view, as one step in the history.
+pub fn show_arch(mut store: Store, v: crate::logic::arch::ArchView) {
+    let spec = ViewSpec {
+        view: View::Arch,
+        ..ViewSpec::default()
+    };
+    show_spec(store, spec, true);
+    let search = crate::logic::arch::encode_arch(&net::current_search(), &v);
+    store.arch.set(v);
+    net::set_address(&search, false);
+}
+
 /// Feature `id`'s dependency graph as the log lays it out now. Reading the snapshot ties the
 /// tab to new records; the fold lays the graph out again only when a link changes.
 pub fn feature_graph(store: Store, id: &str) -> Option<crate::logic::feature_graph::FeatureGraph> {

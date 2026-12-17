@@ -57,6 +57,9 @@ pub struct MapNode {
     pub closed: bool,
     #[serde(default)]
     pub cycle: bool,
+    /// The repo its work lands in, for the architecture map.
+    #[serde(default)]
+    pub repo: Option<String>,
 }
 
 /// What a link says.
