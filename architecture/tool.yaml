@@ -1,0 +1,92 @@
+format: kbl-architecture/1
+in: tool
+elements:
+  - kind: component
+    id: run
+    name: Runs
+    path: tool/src/run.rs
+    about: What a new run is, its agents and resources, and its run_started record.
+  - kind: component
+    id: felix
+    name: Felix setup
+    path: tool/src/felix.rs
+    about: Signs in, creates a run's resources through the control plane and uses the broker for the rest.
+    elements:
+      - kind: model
+        name: Session
+        about: A signed-in session with a KBL tracker, for the tool's commands.
+        signature: "pub(crate) struct Session"
+      - kind: model
+        name: Broker
+        about: A connection to a Felix broker in one tenant and namespace.
+        signature: "pub(crate) struct Broker"
+  - kind: component
+    id: teams
+    name: Orgs and teams
+    path: tool/src/teams.rs
+    about: org init and team create, and the call that tells the tracker to serve a team.
+    uses:
+      - to: tool/felix
+  - kind: component
+    id: members
+    name: Members
+    path: tool/src/members.rs
+    about: member add and member remove, the decider grant the tracker writes.
+    uses:
+      - to: tool/agents
+  - kind: component
+    id: agents
+    name: Agent tokens
+    path: tool/src/agents.rs
+    about: agent add, list and revoke, one token per kbl-mcp session.
+  - kind: component
+    id: source
+    name: Source setup
+    path: tool/src/source.rs
+    about: source init, a starter ingest config for one source.
+  - kind: component
+    id: backup
+    name: Backup
+    path: tool/src/backup.rs
+    about: export, import and digest for work.events and org.events.
+    uses:
+      - to: tool/felix
+  - kind: component
+    id: prices
+    name: Prices
+    path: tool/src/prices.rs
+    about: prices import, price_set records from a price table.
+    uses:
+      - to: tool/felix
+  - kind: component
+    id: pilot
+    name: Pilot criteria
+    path: tool/src/pilot.rs
+    about: work pilot, the pilot criteria over a window as raw counts.
+    uses:
+      - to: tool/felix
+  - kind: component
+    id: experiment
+    name: Metrics export
+    path: tool/src/experiment.rs
+    about: work metrics, the Metrics tab's numbers for a window as JSON or CSV.
+    uses:
+      - to: wasm/folder
+        about: Folds the log the way the dashboard does.
+      - to: tool/felix
+  - kind: component
+    id: code
+    name: Call graphs
+    path: tool/src/code.rs
+    about: code-index turns a SCIP index into a call-graph file; code-edges prints what ingest records from one.
+    uses:
+      - to: core/callgraph
+  - kind: component
+    id: arch
+    name: Architecture files
+    path: tool/src/arch.rs
+    about: arch check, show and calls, the files held against the checkout and its call graph.
+    uses:
+      - to: core/architecture
+      - to: tool/code
+        about: Reads the call graph the way code-index writes it.

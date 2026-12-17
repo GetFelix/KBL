@@ -1,0 +1,150 @@
+format: kbl-architecture/1
+in: app
+elements:
+  - kind: component
+    id: store
+    name: Store
+    path: app/src/app.rs
+    about: The app's state, its address in the URL, and the actions views call.
+    uses:
+      - to: app/board
+    elements:
+      - kind: model
+        name: Store
+        signature: "pub struct Store"
+      - kind: function
+        name: open_item
+        signature: "pub fn open_item(mut store: Store, id: Option<String>)"
+      - kind: function
+        name: open_feature
+        signature: "pub fn open_feature(store: Store, id: Option<String>)"
+      - kind: function
+        name: show_arch
+        about: Opens the architecture map at an element, with an item marked.
+        signature: "pub fn show_arch(mut store: Store, v: crate::logic::arch::ArchView)"
+      - kind: function
+        name: arch_read
+        about: Reads the repos with architecture files, or one repo's tree, from the tracker.
+        signature: "pub async fn arch_read(store: Store, repo: Option<String>) -> Result<serde_json::Value, String>"
+        uses:
+          - to: tracker/api
+            about: POST /v1/work/code/architecture
+  - kind: component
+    id: board
+    name: Board
+    path: app/src/board.rs
+    about: Wraps the wasm Folder and follows the log.
+    uses:
+      - to: wasm/folder
+  - kind: component
+    id: views
+    name: Views and the address
+    path: app/src/logic/views.rs
+    about: Which view is open and how it is written in the address.
+    elements:
+      - kind: type
+        name: View
+        signature: "pub enum View"
+      - kind: function
+        name: decode_view
+        signature: "pub fn decode_view(search: &str) -> View"
+      - kind: function
+        name: encode_spec
+        signature: "pub fn encode_spec(search: &str, v: &ViewSpec) -> String"
+  - kind: component
+    id: ui
+    name: Interface
+    path: app/src/ui/
+    about: Every screen, built from the shared tokens in app/assets.
+    uses:
+      - to: app/store
+      - to: app/views
+    elements:
+      - kind: function
+        name: App
+        path: app/src/ui/mod.rs
+        signature: "pub fn App() -> Element"
+      - kind: module
+        id: work-map
+        name: Work map
+        path: app/src/ui/work_map.rs
+        uses:
+          - to: app/work-map-logic
+          - to: app/store/show_arch
+            about: Where it fits opens the item on the architecture map.
+        elements:
+          - kind: function
+            name: Map
+            signature: "pub fn Map() -> Element"
+      - kind: module
+        id: arch
+        name: Architecture map
+        path: app/src/ui/arch.rs
+        uses:
+          - to: app/arch-logic
+        elements:
+          - kind: function
+            name: ArchMap
+            signature: "pub fn ArchMap() -> Element"
+      - kind: module
+        id: features
+        name: Features
+        path: app/src/ui/features.rs
+        elements:
+          - kind: function
+            name: Features
+            signature: "pub fn Features() -> Element"
+  - kind: component
+    id: work-map-logic
+    name: Work map logic
+    path: app/src/logic/work_map.rs
+    about: Filters, packing, the chain around a selection and the words for the work map.
+    uses:
+      - to: wasm/folder
+        about: Reads work_map_json.
+    elements:
+      - kind: model
+        name: MapView
+        signature: "pub struct MapView"
+      - kind: function
+        name: drawn
+        signature: "pub fn drawn(m: &WorkMap, keep: &[&MapNode], hidden: &BTreeSet<LinkKind>, opened: &BTreeSet<String>) -> Drawn"
+      - kind: function
+        name: around
+        signature: "pub fn around(m: &WorkMap, id: &str) -> BTreeSet<String>"
+  - kind: component
+    id: arch-logic
+    name: Architecture map logic
+    path: app/src/logic/arch.rs
+    about: Where the map is in the address, the level read from a repo's tree, and its layout.
+    uses:
+      - to: wasm/folder/architecture_level
+    elements:
+      - kind: model
+        name: ArchView
+        signature: "pub struct ArchView"
+      - kind: model
+        name: Level
+        signature: "pub struct Level"
+      - kind: function
+        name: level_of
+        signature: "pub fn level_of(tree: &str, at: Option<&str>) -> Result<Level, String>"
+      - kind: function
+        name: layout
+        signature: "pub fn layout(level: &Level) -> Drawing"
+      - kind: model
+        name: Places
+        signature: "pub struct Places"
+      - kind: function
+        name: parse_places
+        signature: "pub fn parse_places(text: &str) -> Result<Places, String>"
+        uses:
+          - to: wasm/folder/Folder/architecture_places_json
+      - kind: function
+        name: work_in
+        about: The open items placed in an element or anywhere under it.
+        signature: "pub fn work_in<'a>(places: &'a Places, id: &str) -> Vec<&'a Placed>"
+      - kind: function
+        name: parts_holding
+        about: Which parts on a level hold one item's places.
+        signature: "pub fn parts_holding(level: &Level, places: &Places, item: &str) -> Vec<String>"

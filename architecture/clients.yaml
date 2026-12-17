@@ -1,0 +1,63 @@
+format: kbl-architecture/1
+in: wasm
+elements:
+  - kind: component
+    id: folder
+    name: Folder
+    path: wasm/src/lib.rs
+    about: Holds the fold in the browser and answers each view as JSON, cached until the next record.
+    uses:
+      - to: core/work-fold
+      - to: wasm/features
+      - to: wasm/metrics
+      - to: wasm/activity
+    elements:
+      - kind: model
+        name: Folder
+        signature: "pub struct Folder"
+        elements:
+          - kind: method
+            name: apply
+            signature: "pub fn apply(&mut self, offset: f64, payload: &[u8]) -> bool"
+          - kind: method
+            name: feature_graph_json
+            signature: "pub fn feature_graph_json(&self, id: &str) -> String"
+          - kind: method
+            name: work_map_json
+            signature: "pub fn work_map_json(&self) -> String"
+          - kind: method
+            name: architecture_places_json
+            signature: "pub fn architecture_places_json(&self, repo: &str, tree: &str) -> String"
+            uses:
+              - to: core/architecture/Architecture/place
+                about: Places the repo's open items on its tree.
+              - to: core/work-fold/State/architecture_work
+                about: Reads the repo's open items and their files.
+      - kind: function
+        name: architecture_level
+        signature: "pub fn architecture_level(tree: &str, at: &str) -> String"
+        uses:
+          - to: core/architecture
+            about: Cuts one level out of a repo's tree.
+  - kind: component
+    id: features
+    name: Feature views
+    path: wasm/src/features.rs
+    about: A feature's list row and page as the fold left them.
+  - kind: component
+    id: metrics
+    name: Metrics views
+    path: wasm/src/metrics.rs
+    about: Flow, rework, cost and supervision numbers.
+  - kind: component
+    id: activity
+    name: Item activity
+    path: wasm/src/activity.rs
+    about: What happened on each item, in log order, for the panel's timeline.
+  - kind: component
+    id: intake
+    name: Intake checks
+    path: wasm/src/intake.rs
+    about: The tracker's intake rule checks, run in the page so a form shows its problems as you type.
+    uses:
+      - to: core/intake
