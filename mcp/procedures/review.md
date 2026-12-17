@@ -11,7 +11,9 @@ recommendation with `work_verdict`. Never a commit, a push or a comment on the p
 2. Check out the pull request's current head in a fresh directory of your own. Never work in the
    author's tree, and never trust what the description says it ran.
 3. Read the whole diff and the code around it. Run the checks the rules name and the tests the change
-   touches. A check that cannot run is a finding, not a pass.
+   touches. A check that cannot run is a finding, not a pass. Where the repository keeps an
+   `architecture/` directory, a part, type, method or link the change adds, moves or removes without
+   updating it is a `fix` finding.
 4. For each problem, call `work_finding` with its severity, file and line, a short title and the
    scenario that goes wrong. Choose its verdict: `fix` when the request must not merge without it,
    `defer` for real work outside this change, `dismiss` only to record something you checked and
