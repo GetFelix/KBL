@@ -77,6 +77,7 @@ pub struct Store {
     pub view: Signal<View>,
     /// Light or dark, from the link or the system, switched from the palette for the run.
     pub theme: Signal<crate::logic::theme::Theme>,
+    pub accent: Signal<crate::logic::theme::Accent>,
     /// Compact density: tighter rows and cards. Kept in this browser, as the TypeScript page did.
     pub compact: Signal<bool>,
     /// The gateway's host, shown beside the connection state.
@@ -320,6 +321,7 @@ pub enum Overlay {
 pub const VIEWS_KEY: &str = "kbl.dashboard.views";
 pub const CHILDREN_KEY: &str = "kbl.dashboard.children";
 pub const DENSITY_KEY: &str = "kbl.dashboard.density";
+pub const ACCENT_KEY: &str = "kbl.dashboard.accent";
 
 /// Where the viewer stands with the tracker.
 #[derive(Clone, Debug, PartialEq)]
@@ -402,6 +404,10 @@ impl Store {
             now: Signal::new(net::now_ms()),
             view: Signal::new(decode_view(&search)),
             theme: Signal::new(crate::logic::theme::first_theme(&search, false)),
+            accent: Signal::new(crate::logic::theme::first_accent(
+                &search,
+                net::local_get(ACCENT_KEY).as_deref(),
+            )),
             host: Signal::new(String::new()),
             room: Signal::new(String::new()),
             seen: Signal::new(None),

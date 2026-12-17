@@ -465,6 +465,15 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
   switch is not kept across runs, as on the web page, because the system's setting is the lasting choice and a
   kept switch would quietly override it. Decision: no button in the top bar, because the web page has none and
   the specimen is dark; the palette and the link are enough for the few who want light.
+- **Orange theme**: a second accent beside specimen-dark's violet. `accent=orange` or `accent=violet` in the link
+  wins, then the viewer's last choice, and the palette's "Switch violet and orange accent" flips it. The root
+  element carries `data-accent`, and the orange block in `tokens.css` swaps the accent, its ink, its soft fill,
+  the focus ring, the section labels and the two gradients, in both the dark and the light theme. The logo's
+  bite (`--brand-mark`) takes the accent, so it is violet in specimen-dark and KBL's amber `#c86a1e` in the
+  orange theme. Decision: the accent is kept across runs under `kbl.dashboard.accent`, like the density,
+  because unlike light and dark no system setting stands for it. Decision: the block sits in the tokens'
+  product block, so the shared palette NineLives copies is unchanged. The browser check runs every page in
+  both themes with each accent, axe included.
 - **Web build under the dashboard's policy (12c)**: Dioxus's `document::eval` and `document::Title` build a
   `Function` from a string, which the dashboard's `script-src 'self' 'wasm-unsafe-eval'` refuses; under that
   policy the 12b web build stopped before the first page drew. Every page step now lives in `app/src/dom.js`
@@ -599,3 +608,21 @@ What the TypeScript page showed around every view now shows in the app too.
   was seen, so loading the page announces nothing.
 - **Needs you under a project** says how many more wait on the viewer in other projects, with Show all
   projects.
+
+### What 13d changes
+
+The app is the page. The dashboard image serves the Dioxus web build at `/` and the TypeScript page at `/classic/`
+for one release, so a team that finds something missing can still open the old page while it is reported.
+
+- **Built at the root.** `dx build` runs without `--base-path`, and the TypeScript page builds with Vite's
+  `--base=/classic/`, so each asks for its own files under its own path. nginx answers every path under
+  `/classic/` with its one page, as it did under `/app/`.
+- **Old links still work.** `/app/` and `/app` send the browser to `/` with the same query, so a saved view link
+  opens the same view. Sign-in comes back to the path it started from (`safe_return` keeps any path on the
+  origin), so signing in from `/classic/` returns there.
+- **The quick start keeps the TypeScript page.** Decision: `KBL_APP=0`, which `dev/compose.yml` sets, still
+  leaves the app out and puts the TypeScript page at `/`, because dx and a release wasm build would add several
+  minutes to a cold quick start that already uses most of its 15-minute budget. Removing the TypeScript page
+  (13e) takes its wasm-bindgen build out of the image and brings the app into the quick start.
+- **Checks.** The browser check serves the fixture build at the site's root, as the image does. The release job
+  checks that `/` is the app's page and that `/classic/index.html` is there.

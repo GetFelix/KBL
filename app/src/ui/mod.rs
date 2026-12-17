@@ -88,6 +88,10 @@ pub fn App() -> Element {
     use_effect(use_reactive!(|theme| {
         crate::dom::set_theme(theme);
     }));
+    let accent = store.accent.read().key();
+    use_effect(use_reactive!(|accent| {
+        crate::dom::set_accent(accent);
+    }));
     let compact = *store.compact.read();
     use_effect(use_reactive!(|compact| {
         crate::dom::set_density(compact);

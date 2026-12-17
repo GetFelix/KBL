@@ -4,8 +4,8 @@ Status: the tracker's side is built: for sign-on, `app`, `challenge` and `state`
 callback, and `/v1/auth/app/token`, `/refresh` and `/logout`; for saves, `app: true` on `docs/save`,
 `/v1/docs/save/start` and the account check at the callback. The desktop and phone apps sign on and save through it;
 the phone builds are checked in CI but have not yet run on a phone. This is the tracker change the Dioxus app ([dioxus-port.md](dioxus-port.md)) needs before its desktop and
-phone builds can sign on and save. The web build at
-`/app/` needs none of it, because it runs on the dashboard's origin and uses the cookie flows as they are.
+phone builds can sign on and save. The web build the
+dashboard image serves at `/` needs none of it, because it runs on the dashboard's origin and uses the cookie flows as they are.
 
 Before this, the desktop and phone apps signed in with a pasted person token and kept it in memory, and Save was off
 in an app window with the reason on the button. Two things in the tracker stopped more:

@@ -1,14 +1,13 @@
 // Opens the Dioxus web build (app/) in headless Chrome under the dashboard's own policy, the
-// way nginx serves it at /app/, and visits every view and every doc form of the fixture in both
+// way nginx serves it at /, and visits every view and every doc form of the fixture in both
 // themes. Fails on a policy refusal, a page error, a duplicate id or any serious or critical
 // axe-core finding, and saves a screenshot of each page.
 // Usage, from the repository root, after `npm ci` in dashboard/ and a fixture build:
-//   (cd app && dx build --platform web --features fixture --base-path app)
+//   (cd app && dx build --platform web --features fixture)
 //   node app/check/browser.mjs app/target/dx/kbl-app/debug/web/public [screenshot-dir]
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { launch, serve } from '../../scripts/lib/browser.mjs';
 
@@ -22,10 +21,8 @@ const root = resolve(new URL('../..', import.meta.url).pathname);
 const policy = execFileSync('bash', [join(root, 'dashboard/kbl-csp.sh'), '--print'], { encoding: 'utf8' }).trim();
 const axeSource = readFileSync(createRequire(join(root, 'dashboard/package.json')).resolve('axe-core/axe.min.js'), 'utf8');
 
-// The build lives at /app/ as it does in the image: a directory whose app/ is the build.
-const site = mkdtempSync(join(tmpdir(), 'kbl-app-site-'));
-symlinkSync(resolve(built), join(site, 'app'), 'dir');
-const server = await serve(site, { 'content-security-policy': policy });
+// The build is the site's root, as it is in the image.
+const server = await serve(resolve(built), { 'content-security-policy': policy });
 
 // Before the page's own code: every refusal becomes a page problem, since Chrome does not
 // report each one as a console error.
@@ -94,32 +91,33 @@ async function shoot(name) {
 
 try {
   // A bare address with no theme follows the system's, here Chrome's default light.
-  await page.goto(`${server.origin}/app/index.html?as=gabriel`);
+  await page.goto(`${server.origin}/index.html?as=gabriel`);
   await page.waitFor(`!!document.querySelector('main.page')`, 60000);
   await settled();
   // The title carries the viewer's Needs you count, "(3) KBL", or is "KBL" with none.
   check(/^(\(\d+\) )?KBL$/.test(await page.eval(`document.title`)), 'the page sets its title without eval');
   check(await page.eval(`document.documentElement.dataset.theme`) === 'light', 'with no theme in the address the page follows the system theme');
 
-  for (const theme of ['dark', 'light']) {
+  // Each theme with each accent: violet is specimen-dark's, orange swaps in KBL's amber.
+  for (const [theme, accent] of [['dark', 'violet'], ['light', 'violet'], ['dark', 'orange'], ['light', 'orange']]) {
     for (const [name, query, expect] of PAGES) {
-      const label = `${name} ${theme}`;
-      await page.goto(`${server.origin}/app/index.html?${query ? `${query}&` : ''}as=gabriel&theme=${theme}`);
+      const label = `${name} ${theme}${accent === 'orange' ? ' orange' : ''}`;
+      await page.goto(`${server.origin}/index.html?${query ? `${query}&` : ''}as=gabriel&theme=${theme}${accent === 'orange' ? '&accent=orange' : ''}`);
       await page.waitFor(`!!document.querySelector('main.page')`, 60000);
       await settled();
       check(await page.eval(`document.documentElement.dataset.theme`) === theme, `${label}: drawn in the ${theme} theme`);
+      check(await page.eval(`document.documentElement.dataset.accent`) === accent, `${label}: drawn with the ${accent} accent`);
       if (expect) check(await page.eval(`!!document.querySelector(${JSON.stringify(expect)})`), `${label}: the doc opens as asked (${expect})`);
       const dupes = await page.eval(`(() => { const seen = new Map(); for (const e of document.querySelectorAll('[id]')) seen.set(e.id, (seen.get(e.id) || 0) + 1); return [...seen].filter(([, n]) => n > 1).map(([id]) => id); })()`);
       check(dupes.length === 0, `${label}: no id is used twice${dupes.length ? ` (${dupes.join(', ')})` : ''}`);
       await axe(label);
       check(page.problems.length === 0, `${label}: no refusals or page errors${page.problems.length ? `\n       ${page.problems.join('\n       ')}` : ''}`);
-      await shoot(`${name}-${theme}`);
+      await shoot(`${name}-${theme}${accent === 'orange' ? '-orange' : ''}`);
     }
   }
 } finally {
   await page.close();
   await server.close();
-  rmSync(site, { recursive: true, force: true });
 }
 
 if (failed) {
