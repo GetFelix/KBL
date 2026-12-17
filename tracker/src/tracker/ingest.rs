@@ -55,6 +55,8 @@ fn allowed(record: &WorkRecord) -> bool {
         | WorkRecord::CommandsRead { .. } => true,
         // Only a read of a file, never a link: which files are docs is a person's call.
         WorkRecord::DocRead { .. } => true,
+        // The state of the pull request a doc was saved to, read upstream.
+        WorkRecord::DocPrRead { .. } => true,
         // What it read of a call graph and the analysis of it; never a code link.
         WorkRecord::CodeIndexRead { .. } | WorkRecord::CodeAnalysisRead { .. } => true,
         // A policy acceptance is the tracker's own write, never ingest's.
@@ -136,6 +138,7 @@ fn source_ids(state: &kbl_core::work_fold::State, record: &WorkRecord) -> Vec<St
     | WorkRecord::WritebackPosted { item, .. }
     | WorkRecord::WritebackFailed { item, .. }
     | WorkRecord::DocRead { item, .. }
+    | WorkRecord::DocPrRead { item, .. }
     | WorkRecord::CodeAnalysisRead { item, .. }
     | WorkRecord::CommandsRead { item, .. } = record
         && let Some(t) = state.items.get(item).and_then(|it| it.target.as_ref())
@@ -147,7 +150,7 @@ fn source_ids(state: &kbl_core::work_fold::State, record: &WorkRecord) -> Vec<St
             ids.push(format!("{}:{}", t.source, link.repo));
         }
         // A read is also about the repo its doc lives in.
-        if let WorkRecord::DocRead { a, .. } = record
+        if let WorkRecord::DocRead { a, .. } | WorkRecord::DocPrRead { a, .. } = record
             && let Some(d) = state.features.get(item).and_then(|f| f.docs.docs.get(a))
         {
             ids.push(format!("{}:{}", t.source, d.repo));
@@ -387,6 +390,7 @@ impl<B: Broker> Tracker<B> {
                     | WorkRecord::WritebackFailed { .. }
                     | WorkRecord::CommandsRead { .. }
                     | WorkRecord::DocRead { .. }
+                    | WorkRecord::DocPrRead { .. }
                     | WorkRecord::CodeAnalysisRead { .. }
             ) {
                 let item = record
@@ -865,6 +869,7 @@ impl<B: Broker> Tracker<B> {
                 .filter(|m| m.source == t.source)
                 .map(|m| m.user_id)
                 .collect();
+            let prs = core.state.format() >= kbl_core::work::FORMAT_V42;
             // The files to read at the default branch: where each was last read, so
             // ingest reads again only when the branch has moved.
             let docs: Vec<Value> = f
@@ -880,6 +885,10 @@ impl<B: Broker> Tracker<B> {
                         "path": d.path,
                         "read_commit": d.read.as_ref().map(|r| &r.commit),
                         "error_commit": d.read_error.as_ref().filter(|_| d.read_failing()).and_then(|e| e.commit.as_ref()),
+                        // The pull request the doc was last saved to, while it may still
+                        // change: a merge or a close is final. Only on a log that takes
+                        // its reads.
+                        "pr": d.pr.as_ref().filter(|p| prs && p.open()).map(|p| json!({ "url": p.pr, "phase": p.phase })),
                     })
                 })
                 .collect();

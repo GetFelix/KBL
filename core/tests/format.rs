@@ -2675,3 +2675,49 @@ fn the_forty_first_format_charges_usage_as_claims_are_extended() {
     assert_eq!(left(&s), 750_000);
     assert_eq!(s.spend().by_model["claude-opus-5-5"].input, 1_400_000);
 }
+
+/// The forty-second format records the state of the pull request a doc was
+/// last saved to. A read before the raise is refused; a closed pull request
+/// takes no more commits, so the next save opens a new one; a read of an
+/// older pull request is refused; and a merge names its commit. Its folded
+/// state is pinned in `wasm/golden/format_42.state.json`.
+const FORMAT_42_LOG: &str = include_str!("work_format_42.jsonl");
+
+#[test]
+fn the_forty_second_format_reads_a_saved_docs_pull_request() {
+    use kbl_core::names::ItemId;
+    use kbl_core::work::PrPhase;
+    assert_eq!(kbl_core::work::FORMAT_V42, 42);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V42) };
+    let log = entries(FORMAT_42_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let f1 = ItemId::new("f1").unwrap();
+    let pr = |s: &State| s.features[&f1].docs.docs[&1].pr.clone().unwrap();
+    // Open, then closed: the pull request takes no more commits.
+    let s = fold(&log[..9]);
+    assert_eq!(pr(&s).phase, Some(PrPhase::Closed));
+    assert!(!pr(&s).open());
+    let s = fold(&log);
+    assert_eq!(
+        s.rejections
+            .iter()
+            .map(|r| (r.offset, r.why))
+            .collect::<Vec<_>>(),
+        [
+            (5, Reject::Format),
+            (9, Reject::UnknownEntry),
+            (12, Reject::WrongPr)
+        ]
+    );
+    let p = pr(&s);
+    assert_eq!(p.pr, "https://github.com/GetFelix/felix/pull/12");
+    assert_eq!(
+        (p.phase, p.merged.as_deref()),
+        (
+            Some(PrPhase::Merged),
+            Some("cc8c7b6a5f4e3d2c1b0a99887766554433221100")
+        )
+    );
+}

@@ -104,6 +104,18 @@ pub(crate) struct UpDoc {
     /// The commit of a failed read that no good one has followed.
     #[serde(default)]
     pub(crate) error_commit: Option<String>,
+    /// The pull request the doc was last saved to, while it is not known to
+    /// be merged or closed.
+    #[serde(default)]
+    pub(crate) pr: Option<UpDocPr>,
+}
+
+/// A saved doc's pull request and the phase the log holds for it.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct UpDocPr {
+    pub(crate) url: String,
+    #[serde(default)]
+    pub(crate) phase: Option<kbl_core::work::PrPhase>,
 }
 
 /// An open feature as ingest needs it: where its upstream issue and spec are

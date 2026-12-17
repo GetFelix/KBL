@@ -1550,6 +1550,39 @@ pub fn marker_covers(page: &FeaturePage, commit: Option<&str>) -> Option<Vec<u32
     )
 }
 
+/// The spec commit ingest last read, when no publish has named it yet: a merged spec change
+/// waiting to be published. The Spec section offers it, and the publish dialog starts on it.
+pub fn unpublished_read(page: &FeaturePage) -> Option<&str> {
+    let read = page.spec_read.as_ref()?;
+    (super::feature_docs::is_commit(&read.commit)
+        && !page.published.iter().any(|c| c.commit == read.commit))
+    .then_some(read.commit.as_str())
+}
+
+/// How the publish dialog starts: the commit in its box, the decisions ticked, which commit
+/// the ticks came from, and the words that say so. It starts on `typed` when there is one, and
+/// otherwise on the spec commit ingest read that nothing has published, ticked from its markers.
+pub fn publish_start(
+    page: &FeaturePage,
+    typed: &str,
+) -> (String, Vec<u32>, Option<String>, String) {
+    let raw = if typed.is_empty() {
+        unpublished_read(page).unwrap_or_default().to_string()
+    } else {
+        typed.to_string()
+    };
+    let commit = commit_from(&raw);
+    let marked = marker_covers(page, commit.as_deref());
+    let ticked = marked.as_ref().and(commit.clone());
+    let covers = marked.unwrap_or_else(|| page.light.uncovered.clone());
+    let from = if raw.is_empty() {
+        String::new()
+    } else {
+        ticks_from(page, commit.as_deref())
+    };
+    (raw, covers, ticked, from)
+}
+
 /// Where the publish dialog's ticks came from, in words, for the commit typed.
 pub fn ticks_from(page: &FeaturePage, commit: Option<&str>) -> String {
     match (marker_covers(page, commit), commit) {
@@ -2401,6 +2434,37 @@ mod tests {
         assert_eq!(marker_covers(&p, Some(&"b".repeat(40))), None);
         assert!(ticks_from(&p, Some(COMMIT)).contains(": D2."));
         assert!(ticks_from(&p, Some(&"b".repeat(40))).starts_with("Ingest has not read bbbbbbb"));
+    }
+
+    #[test]
+    fn publish_starts_on_the_read_spec_commit_nothing_published_yet() {
+        let mut p = page(&full());
+        let read = "c".repeat(40);
+        assert!(unpublished_read(&p).is_none());
+        let (raw, covers, ticked, from) = publish_start(&p, "");
+        assert_eq!((raw.as_str(), ticked, from.as_str()), ("", None, ""));
+        assert_eq!(covers, p.light.uncovered);
+        p.spec_read = Some(SpecRead {
+            commit: read.clone(),
+            covers: vec![2, 9],
+        });
+        assert_eq!(unpublished_read(&p), Some(read.as_str()));
+        let (raw, covers, ticked, from) = publish_start(&p, "");
+        assert_eq!(raw, read);
+        assert_eq!(covers, vec![2]);
+        assert_eq!(ticked.as_deref(), Some(read.as_str()));
+        assert!(from.contains(": D2."));
+        // A commit typed in wins, and a published one is not offered again.
+        assert_eq!(publish_start(&p, COMMIT).0, COMMIT);
+        p.published.push(SpecCommit {
+            commit: read.clone(),
+            covers: vec![2],
+            by: "ana".into(),
+            at: 0.0,
+            digest: None,
+            fetched_ms: None,
+        });
+        assert!(unpublished_read(&p).is_none());
     }
 
     #[test]

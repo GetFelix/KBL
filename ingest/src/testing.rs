@@ -707,6 +707,16 @@ impl Tracker for Fake {
                                 .as_ref()
                                 .filter(|_| d.read_failing())
                                 .and_then(|e| e.commit.clone()),
+                            pr: d
+                                .pr
+                                .as_ref()
+                                .filter(|p| {
+                                    i.state.format() >= kbl_core::work::FORMAT_V42 && p.open()
+                                })
+                                .map(|p| crate::tracker_api::UpDocPr {
+                                    url: p.pr.clone(),
+                                    phase: p.phase,
+                                }),
                         })
                         .collect(),
                     proposals: f

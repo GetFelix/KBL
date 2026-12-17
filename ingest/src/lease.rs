@@ -751,6 +751,13 @@ impl<S: Source> Source for Fenced<S> {
         read_elsewhere(&self.lessee, &id.repo, self.inner.pull_request(id)).await
     }
 
+    async fn pull_phase(
+        &self,
+        id: &IssueRef,
+    ) -> Result<Option<(kbl_core::work::PrPhase, Option<String>)>, SourceError> {
+        read_elsewhere(&self.lessee, &id.repo, self.inner.pull_phase(id)).await
+    }
+
     async fn pr_paths(
         &self,
         id: &IssueRef,

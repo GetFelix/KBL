@@ -11,8 +11,8 @@ use crate::app::{self, EditKind, FeatureDialog, Store, ViewerRead};
 use crate::logic::features::{
     BuiltItem, FeaturePage, LIMIT_REASON, LIMIT_RULING, LIMIT_TITLE, Moved, PanelMode, ReasonKind,
     close_request, commit_from, field_problem, marker_covers, moved_rulings, panel_copy,
-    panel_request, panel_said, preview_lines, publish_request, published_said, reason_copy,
-    reject_request, short_commit, ticks_from,
+    panel_request, panel_said, preview_lines, publish_request, publish_start, published_said,
+    reason_copy, reject_request, short_commit, ticks_from,
 };
 use crate::logic::plain::plain;
 
@@ -407,11 +407,12 @@ fn Panel(
 fn Publish(page: FeaturePage) -> Element {
     let store: Store = use_context();
     let Said(mut said) = use_context();
-    let mut input = use_signal(seed_commit);
-    let mut covers = use_signal(|| page.light.uncovered.clone());
+    let start = use_hook(|| publish_start(&page, &seed_commit()));
+    let mut input = use_signal(|| start.0.clone());
+    let mut covers = use_signal(|| start.1.clone());
     let mut resplit = use_signal(|| false);
-    let ticked = use_signal(|| None::<String>);
-    let from = use_signal(String::new);
+    let ticked = use_signal(|| start.2.clone());
+    let from = use_signal(|| start.3.clone());
     let mut error = use_signal(String::new);
     let mut busy = use_signal(|| false);
     let scope = dioxus::dioxus_core::current_scope_id();
@@ -590,8 +591,9 @@ fn Publish(page: FeaturePage) -> Element {
     }
 }
 
-/// The commit the publish box starts with: empty, but `fcommit=SHA` in the built-in log, so a
-/// screenshot can show the preview.
+/// The commit typed into the publish box when it opens: none, so it starts on the spec
+/// commit ingest read that nothing has published, but `fcommit=SHA` in the built-in log, so a
+/// screenshot can show the preview of another.
 fn seed_commit() -> String {
     #[cfg(feature = "fixture")]
     {

@@ -687,6 +687,33 @@ impl<T: Transport> Source for Github<T> {
         Ok(out)
     }
 
+    async fn pull_phase(
+        &self,
+        id: &IssueRef,
+    ) -> Result<Option<(PrPhase, Option<String>)>, SourceError> {
+        let url = format!("{}/repos/{}/pulls/{}", self.api, id.repo, id.number);
+        let res = self.call(Req::get(url)).await?;
+        match res.status {
+            200 => {}
+            404 | 410 => return Ok(None),
+            s => return Err(anyhow!("GitHub answered {s} for {id}").into()),
+        }
+        let pull = &res.body;
+        Ok(Some(
+            match (pull["state"].as_str(), pull["merged"].as_bool()) {
+                (_, Some(true)) => (
+                    PrPhase::Merged,
+                    pull["merge_commit_sha"]
+                        .as_str()
+                        .filter(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit()))
+                        .map(str::to_owned),
+                ),
+                (Some("open"), _) => (PrPhase::Open, None),
+                _ => (PrPhase::Closed, None),
+            },
+        ))
+    }
+
     async fn pull_request(&self, id: &IssueRef) -> Result<Option<PullRequest>, SourceError> {
         let base = format!("{}/repos/{}/pulls/{}", self.api, id.repo, id.number);
         let res = self.call(Req::get(base.clone())).await?;

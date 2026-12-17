@@ -444,8 +444,13 @@ pub const OVER_BUDGET: &str = "over_budget";
 /// by the next.
 pub const USAGE_REPORT_EVERY_MS: u64 = 60_000;
 
+/// The format of a saved doc's pull request as ingest reads it: the
+/// tracker's `doc_pr_read`, whether the pull request a doc was last saved to
+/// is open, merged (with its merge commit) or closed without a merge.
+pub const FORMAT_V42: u32 = 42;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V41;
+pub const FORMAT: u32 = FORMAT_V42;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -2623,6 +2628,18 @@ pub enum WorkRecord {
         pr: String,
         head: String,
     },
+    /// Ingest read pull request `pr`, the one doc `a` of feature `item` was
+    /// last saved to, and found it in `phase`. A merged one names its merge
+    /// commit when upstream gave it. Written only by ingest, and only when the
+    /// phase or the merge commit changed. Format 42.
+    DocPrRead {
+        item: ItemId,
+        a: u32,
+        pr: String,
+        phase: PrPhase,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merged: Option<String>,
+    },
     /// Save `request` failed with `code`, and `why` says how. Written only by
     /// the tracker. Format 31.
     DocSaveFailed {
@@ -2820,6 +2837,7 @@ impl WorkRecord {
             WorkRecord::DocSaveRequested { .. } => "doc_save_requested",
             WorkRecord::DocSaved { .. } => "doc_saved",
             WorkRecord::DocSaveFailed { .. } => "doc_save_failed",
+            WorkRecord::DocPrRead { .. } => "doc_pr_read",
             WorkRecord::ItemCodeLinked { .. } => "item_code_linked",
             WorkRecord::ItemCodeUnlinked { .. } => "item_code_unlinked",
             WorkRecord::CodeIndexRead { .. } => "code_index_read",
@@ -2935,6 +2953,7 @@ impl WorkRecord {
             | WorkRecord::DocSaveRequested { item, .. }
             | WorkRecord::DocSaved { item, .. }
             | WorkRecord::DocSaveFailed { item, .. }
+            | WorkRecord::DocPrRead { item, .. }
             | WorkRecord::ItemCodeLinked { item, .. }
             | WorkRecord::ItemCodeUnlinked { item, .. }
             | WorkRecord::CodeAnalysisRead { item, .. } => Some(item),
@@ -3078,6 +3097,7 @@ impl WorkRecord {
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
             WorkRecord::UsageReported { .. } => FORMAT_V41,
+            WorkRecord::DocPrRead { .. } => FORMAT_V42,
             WorkRecord::RetroSet { .. }
             | WorkRecord::RetroProposed { .. }
             | WorkRecord::RetroAccepted { .. }

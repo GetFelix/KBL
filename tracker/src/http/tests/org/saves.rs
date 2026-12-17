@@ -230,6 +230,22 @@ async fn serve_github() -> (Arc<Gh>, String) {
             ),
         )
         .route(
+            "/repos/{o}/{r}/pulls/{n}",
+            get(
+                |State(gh): State<Arc<Gh>>, AxPath((_, _, n)): AxPath<(String, String, usize)>| async move {
+                    let pulls = gh.pulls.lock().unwrap();
+                    match n.checked_sub(7).and_then(|i| pulls.get(i)) {
+                        Some(p) => Json(json!({
+                            "state": p.get("state").cloned().unwrap_or(json!("open")),
+                            "head": {"ref": p["head"]},
+                        }))
+                        .into_response(),
+                        None => gh_status(StatusCode::NOT_FOUND),
+                    }
+                },
+            ),
+        )
+        .route(
             "/repos/{o}/{r}/pulls",
             get(
                 |State(gh): State<Arc<Gh>>, RawQuery(q): RawQuery| async move {
@@ -556,6 +572,54 @@ async fn an_update_commits_to_the_persons_own_pull_request_at_its_head() {
         json!([head])
     );
     assert_ne!(doc["pr"]["head"], json!(head));
+}
+
+#[tokio::test]
+async fn a_merged_or_closed_pull_request_takes_no_update_and_the_next_save_opens_its_own() {
+    let s = setup().await;
+    save(&s, "tok-tri", COMMIT, "new_pr", "code-1").await;
+    let head = doc1(&docs_of(&s.o.app, &s.f).await)["pr"]["head"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let raise = json!({"kind": "format_raised", "to": kbl_core::work::FORMAT_V42});
+    let (status, body) = super::features::post(&s.o.app, "tok-ops", &raise).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Ingest reads the pull request closed; the page shows it.
+    let read = json!({"record": {"kind": "doc_pr_read", "item": s.f, "a": 1, "pr": "https://github.com/o/r/pull/7", "phase": "closed"}});
+    let (status, body) = call(&s.o.app, "/v1/ingest/records", Some("tok-i1"), read).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    s.gh.pulls.lock().unwrap()[0]["state"] = json!("closed");
+    assert_eq!(
+        doc1(&docs_of(&s.o.app, &s.f).await)["pr"]["phase"],
+        "closed"
+    );
+    let (status, body, _) = start(&s.o.app, "tok-tri", save_body(&s.f, &head, "update_pr")).await;
+    assert_eq!(
+        (status, why(&body)),
+        (StatusCode::CONFLICT, Some("pull_request_closed"))
+    );
+    // The closed one's branch is still there, so a new one gets its own.
+    s.now.fetch_add(10, Ordering::SeqCst);
+    let to = save(&s, "tok-tri", COMMIT, "new_pr", "code-2").await;
+    assert!(to.contains("saved=2"), "{to}");
+    let pulls = s.gh.pulls.lock().unwrap().clone();
+    assert_eq!(pulls.len(), 2);
+    assert_eq!(
+        pulls[1]["head"],
+        format!("kbl/{}/1-api-a-yaml-{}", s.f, &COMMIT[..7])
+    );
+    let doc = doc1(&docs_of(&s.o.app, &s.f).await).clone();
+    assert_eq!(doc["pr"]["pr"], "https://github.com/o/r/pull/8");
+    assert_eq!(doc["pr"]["phase"], Value::Null);
+    // An update goes to that pull request's own branch, read from GitHub.
+    s.now.fetch_add(10, Ordering::SeqCst);
+    let head = doc["pr"]["head"].as_str().unwrap().to_owned();
+    let to = save(&s, "tok-tri", &head, "update_pr", "code-3").await;
+    assert!(to.contains("saved=3"), "{to}");
+    let branch = format!("heads/kbl/{}/1-api-a-yaml-{}", s.f, &COMMIT[..7]);
+    let now = doc1(&docs_of(&s.o.app, &s.f).await)["pr"]["head"].clone();
+    assert_eq!(s.gh.refs.lock().unwrap()[&branch], now.as_str().unwrap());
 }
 
 #[tokio::test]

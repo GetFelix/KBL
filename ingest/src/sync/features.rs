@@ -288,12 +288,17 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
     /// a commit on the default branch and never a pull request's, so a branch
     /// cannot put its own text into the summary. A file that cannot be read as
     /// text or is over a limit is recorded with a code, once per commit.
+    ///
+    /// The pull requests the docs were saved to are read first, so a merge is in
+    /// the log before the read of the commit it made, and the editor can tell
+    /// when the published text has caught up with it.
     async fn read_docs(
         &self,
         f: &UpFeature,
         heads: &mut std::collections::HashMap<String, Option<String>>,
         reads: &mut usize,
     ) -> Result<(), SourceError> {
+        self.read_doc_prs(f, reads).await?;
         for doc in &f.docs {
             if *reads >= DOC_READS_PER_POLL || self.pages_left() < 2 {
                 break;
@@ -335,6 +340,44 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                     }
                     continue;
                 }
+            };
+            self.send(&record).await?;
+        }
+        Ok(())
+    }
+
+    /// Reads the pull request each doc was last saved to, while the log does
+    /// not hold it merged or closed, and writes its phase when that changed,
+    /// so the editor can say a pull request merged or closed and a save
+    /// opens a new one.
+    async fn read_doc_prs(&self, f: &UpFeature, reads: &mut usize) -> Result<(), SourceError> {
+        for doc in &f.docs {
+            let Some(held) = &doc.pr else { continue };
+            if *reads >= DOC_READS_PER_POLL || self.pages_left() < 2 {
+                break;
+            }
+            // Only a pull request in the doc's own repo, under the feature's grant.
+            let Some(id) = pr_of(&held.url).filter(|id| id.repo.eq_ignore_ascii_case(&doc.repo))
+            else {
+                continue;
+            };
+            if !self.settings.repos.contains(&doc.repo) {
+                continue;
+            }
+            *reads += 1;
+            self.spend_pages(1);
+            let Some((phase, merged)) = self.source.pull_phase(&id).await? else {
+                continue;
+            };
+            if held.phase == Some(phase) && merged.is_none() {
+                continue;
+            }
+            let record = WorkRecord::DocPrRead {
+                item: f.item.clone(),
+                a: doc.a,
+                pr: held.url.clone(),
+                phase,
+                merged,
             };
             self.send(&record).await?;
         }
@@ -1011,6 +1054,18 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             }
         })
     }
+}
+
+/// The pull request a link names: `https://<host>/<owner>/<repo>/pull/<n>`.
+fn pr_of(url: &str) -> Option<IssueRef> {
+    let rest = url.strip_prefix("https://")?;
+    let mut parts = rest.split('/').skip(1);
+    let (owner, repo, pull, n) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    if pull != "pull" || owner.is_empty() || repo.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    let n: u64 = n.parse().ok().filter(|n| *n > 0)?;
+    Some(IssueRef::new(&format!("{owner}/{repo}"), n))
 }
 
 /// The `doc_read` for doc `a` read at `commit`.

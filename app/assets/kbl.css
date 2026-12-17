@@ -972,6 +972,8 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .save-label.save-draft { color: var(--warn); border-color: var(--warn); }
 .save-label.save-pending { color: var(--accent-ink); border-color: var(--accent); }
 .save-label.save-pr { color: var(--accent-ink); background: var(--accent-soft); border-color: var(--accent); }
+.save-label.save-merged { color: var(--ok); background: var(--accent-soft); border-color: var(--ok); }
+.save-label.save-closed { color: var(--muted); border-style: dashed; }
 .save-label.save-published { color: var(--ok); border-color: var(--ok); }
 .editor-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .editor-tab { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--text-sm); color: var(--muted); }

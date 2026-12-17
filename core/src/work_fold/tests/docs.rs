@@ -1470,3 +1470,81 @@ fn the_preview_of_an_unsaved_api_edit_derives_what_the_fold_does_once_it_is_read
     // The new rel orders work: t2 changes the api, which now accepts the refund model t1 changes.
     assert_eq!(pairs(&s), [("t2".into(), "t1".into())]);
 }
+
+fn pr_read(pr: &str, phase: crate::work::PrPhase, merged: Option<&str>) -> WorkRecord {
+    WorkRecord::DocPrRead {
+        item: id("f1"),
+        a: 1,
+        pr: pr.into(),
+        phase,
+        merged: merged.map(Into::into),
+    }
+}
+
+#[test]
+fn ingest_reads_the_pull_request_a_doc_was_last_saved_to_and_a_closed_one_takes_no_more_commits() {
+    use crate::work::{FORMAT_V42, PrPhase, SaveMode};
+    const MERGE: &str = "2222222222222222222222222222222222222222";
+    let mut l = same_doc();
+    l.person(save_of(1, 1, SaveMode::NewPr, BASE));
+    l.tracker(saved(1, HEAD));
+    // Below format 42 the read is refused.
+    let early = l.tracker(pr_read(PR, PrPhase::Closed, None));
+    l.person(WorkRecord::FormatRaised { to: FORMAT_V42 });
+    // Only ingest writes it, about the doc's own pull request, with a merge
+    // commit only for a merge.
+    let by_person = l.person(pr_read(PR, PrPhase::Closed, None));
+    let other = l.tracker(pr_read(
+        "https://github.com/GetFelix/felix/pull/1",
+        PrPhase::Closed,
+        None,
+    ));
+    let bad_merge = l.tracker(pr_read(PR, PrPhase::Merged, Some("main")));
+    let closed_merge = l.tracker(pr_read(PR, PrPhase::Closed, Some(MERGE)));
+    let open = l.tracker(pr_read(PR, PrPhase::Open, None));
+    let same = l.tracker(pr_read(PR, PrPhase::Open, None));
+    let pr = docs(&fold(&l.0)).docs[&1].pr.clone().unwrap();
+    assert_eq!((pr.phase, pr.phase_at), (Some(PrPhase::Open), Some(open)));
+    assert!(pr.open());
+    let closed = l.tracker(pr_read(PR, PrPhase::Closed, None));
+    // A closed pull request takes no more commits: the next save opens a new one.
+    let update = l.person(save_of(2, 1, SaveMode::UpdatePr, HEAD));
+    assert_eq!(
+        rejections(&l),
+        [
+            (early, Reject::Format),
+            (by_person, Reject::ActorNotAllowed),
+            (other, Reject::WrongPr),
+            (bad_merge, Reject::BadSpec),
+            (closed_merge, Reject::BadSpec),
+            (same, Reject::NoChange),
+            (update, Reject::UnknownEntry),
+        ]
+    );
+    let pr = docs(&fold(&l.0)).docs[&1].pr.clone().unwrap();
+    assert_eq!(
+        (pr.phase, pr.phase_at),
+        (Some(PrPhase::Closed), Some(closed))
+    );
+    assert!(!pr.open());
+    // A new pull request starts with no phase; its merge names the commit.
+    l.person(save_of(2, 1, SaveMode::NewPr, BASE));
+    l.tracker(WorkRecord::DocSaved {
+        item: id("f1"),
+        request: 2,
+        pr: "https://github.com/GetFelix/felix/pull/12".into(),
+        head: HEAD.into(),
+    });
+    let pr = docs(&fold(&l.0)).docs[&1].pr.clone().unwrap();
+    assert_eq!((pr.phase, pr.merged.as_deref()), (None, None));
+    l.tracker(pr_read(
+        "https://github.com/GetFelix/felix/pull/12",
+        PrPhase::Merged,
+        Some(MERGE),
+    ));
+    let pr = docs(&fold(&l.0)).docs[&1].pr.clone().unwrap();
+    assert_eq!(
+        (pr.phase, pr.merged.as_deref()),
+        (Some(PrPhase::Merged), Some(MERGE))
+    );
+}

@@ -2,6 +2,7 @@
 //! head and summarised by the function the dashboard runs, and nothing but a
 //! default-branch commit is ever requested (docs/design/spec-editor.md).
 
+use kbl_core::artifact::ArtifactId;
 use kbl_core::doc_read::{MAX_DOC_BYTES, ReadCode};
 use kbl_core::work::{DocKind, FORMAT_V31};
 
@@ -100,6 +101,77 @@ async fn a_good_read_stores_a_copy_of_the_text_under_the_read_digest() {
     let digest = &d.read.as_ref().unwrap().digest;
     // The editor starts from this copy: the same bytes the read summarised.
     assert_eq!(rig.tracker.doc_copy(digest).as_deref(), Some(API));
+}
+
+#[tokio::test]
+async fn the_pull_request_a_doc_was_saved_to_is_read_until_it_merges_or_closes() {
+    use kbl_core::work::{FORMAT_V42, PrPhase, SaveMode};
+    const PR: &str = "https://github.com/GetFelix/felix/pull/9";
+    const MERGE: &str = "2222222222222222222222222222222222222222";
+    let rig = featured_rig();
+    f1(&rig);
+    at_31(&rig);
+    doc(&rig, 1, DocKind::Api, "GetFelix/felix", "api/orders.yaml");
+    head_at(&rig, HEAD);
+    rig.gh.on("GET", "/contents/api/orders.yaml?ref=", raw(API));
+    rig.tracker.person(WorkRecord::DocSaveRequested {
+        item: id("f1"),
+        request: 1,
+        a: 1,
+        base: HEAD.into(),
+        digest: ArtifactId::of(API.as_bytes()).to_string(),
+        mode: SaveMode::NewPr,
+    });
+    rig.tracker.tracker(WorkRecord::DocSaved {
+        item: id("f1"),
+        request: 1,
+        pr: PR.into(),
+        head: HEAD2.into(),
+    });
+    let pulls = |rig: &Rig| {
+        rig.gh
+            .sent()
+            .iter()
+            .filter(|r| r.url.ends_with("/pulls/9"))
+            .count()
+    };
+    let ingest = rig.ingest(json!([admit_rule()]));
+    // Below format 42 the log takes no read, so none is made.
+    ingest.poll(false).await.unwrap();
+    assert_eq!(pulls(&rig), 0);
+    rig.tracker
+        .person(WorkRecord::FormatRaised { to: FORMAT_V42 });
+    rig.gh.on(
+        "GET",
+        "/repos/GetFelix/felix/pulls/9$",
+        ok(json!({ "state": "open", "merged": false })),
+    );
+    ingest.poll(false).await.unwrap();
+    let pr = |rig: &Rig| {
+        rig.tracker.state().features[&id("f1")].docs.docs[&1]
+            .pr
+            .clone()
+            .unwrap()
+    };
+    assert_eq!(pr(&rig).phase, Some(PrPhase::Open));
+    // Open again writes nothing; the merge writes its commit, and then the
+    // pull request is not read again.
+    let at = pr(&rig).phase_at;
+    ingest.poll(false).await.unwrap();
+    assert_eq!(pr(&rig).phase_at, at);
+    rig.gh.on(
+        "GET",
+        "/repos/GetFelix/felix/pulls/9$",
+        ok(json!({ "state": "closed", "merged": true, "merge_commit_sha": MERGE })),
+    );
+    ingest.poll(false).await.unwrap();
+    assert_eq!(
+        (pr(&rig).phase, pr(&rig).merged.as_deref()),
+        (Some(PrPhase::Merged), Some(MERGE))
+    );
+    let read = pulls(&rig);
+    ingest.poll(false).await.unwrap();
+    assert_eq!(pulls(&rig), read);
 }
 
 #[tokio::test]

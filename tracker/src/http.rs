@@ -1637,6 +1637,7 @@ fn feature_record(record: &WorkRecord) -> bool {
             | WorkRecord::DocSaveRequested { .. }
             | WorkRecord::DocSaved { .. }
             | WorkRecord::DocSaveFailed { .. }
+            | WorkRecord::DocPrRead { .. }
             | WorkRecord::Proposed {
                 work: WorkKind::Feature | WorkKind::Rework | WorkKind::Analysis,
                 ..

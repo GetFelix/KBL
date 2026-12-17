@@ -5094,7 +5094,8 @@ impl State {
             | WorkRecord::DocRead { .. }
             | WorkRecord::DocSaveRequested { .. }
             | WorkRecord::DocSaved { .. }
-            | WorkRecord::DocSaveFailed { .. } => self.docs_step(offset, rec)?,
+            | WorkRecord::DocSaveFailed { .. }
+            | WorkRecord::DocPrRead { .. } => self.docs_step(offset, rec)?,
             WorkRecord::ItemCodeLinked { .. }
             | WorkRecord::ItemCodeUnlinked { .. }
             | WorkRecord::CodeIndexRead { .. }

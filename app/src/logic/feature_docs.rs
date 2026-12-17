@@ -129,6 +129,8 @@ pub struct Found {
 pub struct DocRead {
     pub commit: String,
     pub found: Found,
+    /// The log offset of the read.
+    pub at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -163,6 +165,38 @@ pub struct DocPr {
     pub by: String,
     /// The pull request's head commit after the save.
     pub head: String,
+    /// Where the pull request stands, as ingest last read it. None until ingest reads it,
+    /// which reads the same as open.
+    pub phase: Option<PrState>,
+    /// The merge commit, once ingest has read the pull request merged.
+    pub merged: Option<String>,
+    /// The log offset of the read that set `phase`.
+    pub phase_at: Option<u64>,
+}
+
+/// Where a saved doc's pull request stands upstream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrState {
+    Open,
+    Merged,
+    Closed,
+}
+
+impl DocPr {
+    /// Whether a save can still add to this pull request.
+    pub fn open(&self) -> bool {
+        self.phase.is_none_or(|p| p == PrState::Open)
+    }
+
+    /// Whether ingest has read the default branch since it read this pull request merged:
+    /// the read is at the merge commit, or came after the merge was read.
+    pub fn merge_read(&self, read: Option<&DocRead>) -> bool {
+        self.phase == Some(PrState::Merged)
+            && read.is_some_and(|r| {
+                self.merged.as_deref() == Some(r.commit.as_str())
+                    || r.at.zip(self.phase_at).is_some_and(|(r, p)| r > p)
+            })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -418,11 +452,26 @@ fn pr_of(v: Option<&Value>) -> Option<DocPr> {
     let request = v.get("request")?.as_u64()?;
     let by = plain(&str_of(v, "by")?);
     let head = v.get("head")?.as_str()?;
+    let phase = match v.get("phase").and_then(Value::as_str) {
+        Some("open") => Some(PrState::Open),
+        Some("merged") => Some(PrState::Merged),
+        Some("closed") => Some(PrState::Closed),
+        _ => None,
+    };
+    let merged = v
+        .get("merged")
+        .and_then(Value::as_str)
+        .filter(|c| phase == Some(PrState::Merged) && is_commit(c))
+        .map(String::from);
+    let phase_at = v.get("phase_at").and_then(Value::as_u64);
     is_commit(head).then(|| DocPr {
         pr,
         request,
         by,
         head: head.into(),
+        phase,
+        merged,
+        phase_at,
     })
 }
 

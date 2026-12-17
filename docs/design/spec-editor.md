@@ -302,7 +302,16 @@ page, which clears every draft. Leaving with unsaved changes asks first, and the
 other destructive ones, opening on Cancel. A draft kept under an older base, from before ingest read a newer commit, is
 not restored on its own: saving it would replace the file and undo what changed since. The editor offers it with that
 said, a link to GitHub's comparison of the two commits, Restore and Discard. The editor labels where the text stands:
-**Draft in this browser**, **Save pending**, **PR open** or **Published at** the commit ingest last read.
+**Draft in this browser**, **Save pending**, **PR open**, **PR merged**, **PR closed** or **Published at** the commit
+ingest last read. Ingest reads the pull request a doc was last saved to (`doc_pr_read`, format 42), so a merged pull
+request reads **PR merged** until ingest has read the default branch after the merge, and one closed without merging
+reads **PR closed**, with a Save that opens a new pull request. Below format 42 the editor cannot tell and says
+**PR open** until the head is read.
+
+**Publishing a merged spec change.** Once ingest has read a spec commit that no publish names yet, the Spec section's
+action reads **Publish** and the commit's short id, and the dialog opens on that commit with the decisions its
+`kbl` markers cover ticked. The person checks the ticks and publishes: one press after the review, where before they
+copied the merge commit from GitHub. A commit typed in replaces it, and the ticks follow the commit typed.
 
 **Accessibility.** Checked by the dashboard's browser check like every view:
 - Every control has a name and a visible focus ring, and targets are at least 24 px.
@@ -408,7 +417,12 @@ sequenceDiagram
   lacks. A repo with no grant (no App, or no write permission for the person) shows Save disabled with the reason.
 - **One branch per doc.** The branch is `kbl/<feature>/<doc-slug>`. The first save opens a pull request from it
   against the default branch (`mode: new_pr`). Later saves add a commit to the open one (`update_pr`). A save with no
-  open pull request and an existing branch that has moved is a conflict, and the dashboard merges again.
+  open pull request and an existing branch that has moved is a conflict, and the dashboard merges again. Once the
+  log holds the doc's pull request merged or closed, `update_pr` is refused (`pull_request_closed`), and the next
+  `new_pr` uses `kbl/<feature>/<doc-slug>-<base>`, the first seven characters of its base, since the old branch may
+  still be there. An update reads the pull request from GitHub first and commits to its own head branch, and a pull
+  request GitHub already shows merged or closed is a `conflict`, so a save that ran ahead of ingest still opens a
+  new one next time.
 - **The text waits in memory.** The text is at most 256 KiB UTF-8, the same bound as a spec copy. The tracker keeps
   it in its own memory while the person is at GitHub, for at most ten minutes, and writes the record with its
   `digest`. It is never in the cache, the content-addressed store or the log, and it goes when the save ends.
@@ -559,7 +573,8 @@ Nothing new. The records go on `work.events`, and the tracker stays the only wri
 - **A save is lost.** The tracker wrote `doc_save_requested` and then stopped. The text and the token were only in its
   memory, so the save cannot complete: the next read of the feature, or the next save of the doc, writes
   `doc_save_failed` with `expired`. The person saves again. The draft is still in the tab.
-- **A pull request is closed unmerged.** The branch stays, and the next save opens a new pull request from it.
+- **A pull request is closed unmerged.** Ingest reads it closed, the editor says **PR closed**, and the next save
+  opens a new pull request on the commit ingest last read, from a new branch. The old branch stays.
 - **A cycle through derived edges.** The edge is skipped and shown, the light turns red, and a person dismisses or fixes
   the link. Work is never wedged, because a skipped edge holds nothing.
 - **A derived edge holds an item whose blocker was dropped.** The blocker closed as dropped by a person counts as done,

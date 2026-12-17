@@ -6,7 +6,9 @@
 
 use serde_json::{Value, json};
 
-use super::feature_docs::{DocKind, DocRow, DocsContext, SaveState, is_commit, save_error};
+use super::feature_docs::{
+    DocKind, DocRow, DocsContext, PrState, SaveState, is_commit, save_error,
+};
 use super::features::{Control, Request};
 use super::markdown::{code_point, is_hidden};
 
@@ -106,7 +108,8 @@ pub struct SavePlan {
 
 /// What a save would do: add to this person's own pull request, or open a new one on the
 /// commit ingest last read. A save that failed on a conflict after the pull request starts a
-/// new one. None when there is no commit to base it on.
+/// new one, and so does a save after the pull request merged or closed. None when there is no
+/// commit to base it on.
 pub fn save_plan(d: &DocRow, person: &str) -> Option<SavePlan> {
     let conflicted = d.save.as_ref().is_some_and(|s| {
         s.state == SaveState::Failed
@@ -115,6 +118,7 @@ pub fn save_plan(d: &DocRow, person: &str) -> Option<SavePlan> {
     });
     if let Some(pr) = &d.pr
         && pr.by == person
+        && pr.open()
         && !conflicted
     {
         return Some(SavePlan {
@@ -605,6 +609,8 @@ pub enum LabelKind {
     Draft,
     Pending,
     Pr,
+    Merged,
+    Closed,
     Published,
     None,
 }
@@ -615,15 +621,18 @@ impl LabelKind {
             LabelKind::Draft => "draft",
             LabelKind::Pending => "pending",
             LabelKind::Pr => "pr",
+            LabelKind::Merged => "merged",
+            LabelKind::Closed => "closed",
             LabelKind::Published => "published",
             LabelKind::None => "none",
         }
     }
 }
 
-/// Where the text stands, in one of four labels a person can tell apart: changes only here, a
-/// save under way, a pull request that holds the text, and the commit ingest last read. A pull
-/// request is not the default branch: until it merges, the published commit is unchanged.
+/// Where the text stands, in labels a person can tell apart: changes only here, a save under
+/// way, a pull request that holds the text, one that merged before ingest read the default
+/// branch again, one closed without merging, and the commit ingest last read. A pull request
+/// is not the default branch: until it merges, the published commit is unchanged.
 pub fn save_label(d: &DocRow, dirty: bool) -> (LabelKind, String, String) {
     if let Some(s) = d.save.as_ref().filter(|s| s.state == SaveState::Pending) {
         return (
@@ -642,7 +651,32 @@ pub fn save_label(d: &DocRow, dirty: bool) -> (LabelKind, String, String) {
             "Your changes are only here: not in the tracker, not on GitHub.".into(),
         );
     }
-    if let Some(pr) = &d.pr
+    if let Some(pr) = &d.pr {
+        match pr.phase {
+            Some(PrState::Merged) if !pr.merge_read(d.read.as_ref()) => {
+                return (
+                    LabelKind::Merged,
+                    "PR merged".into(),
+                    format!(
+                        "{}'s pull request merged. The published text changes when ingest reads the default branch again.",
+                        pr.by
+                    ),
+                );
+            }
+            Some(PrState::Closed) => {
+                return (
+                    LabelKind::Closed,
+                    "PR closed".into(),
+                    format!(
+                        "{}'s pull request closed without merging, so the published text is unchanged. Saving opens a new one.",
+                        pr.by
+                    ),
+                );
+            }
+            _ => {}
+        }
+    }
+    if let Some(pr) = d.pr.as_ref().filter(|p| p.open())
         && d.read.as_ref().is_none_or(|r| pr.head != r.commit)
     {
         return (
@@ -658,7 +692,20 @@ pub fn save_label(d: &DocRow, dirty: bool) -> (LabelKind, String, String) {
         Some(r) => (
             LabelKind::Published,
             format!("Published at {}", short(&r.commit)),
-            "The default branch as ingest last read it.".into(),
+            match &d.pr {
+                Some(pr) if pr.phase == Some(PrState::Merged) && d.kind == DocKind::Spec => {
+                    format!(
+                        "{}'s pull request merged and ingest has read it. Until it is published, Publish in the Spec section starts on {}.",
+                        pr.by,
+                        short(&r.commit)
+                    )
+                }
+                Some(pr) if pr.phase == Some(PrState::Merged) => format!(
+                    "{}'s pull request merged. The default branch as ingest last read it.",
+                    pr.by
+                ),
+                _ => "The default branch as ingest last read it.".into(),
+            },
         ),
         None => (
             LabelKind::None,
@@ -753,6 +800,7 @@ mod tests {
             read: Some(DocRead {
                 commit: A.into(),
                 found: Default::default(),
+                at: Some(10),
             }),
             error: None,
             failing: false,
@@ -811,6 +859,9 @@ mod tests {
             request: 3,
             by: "ana".into(),
             head: B.into(),
+            phase: None,
+            merged: None,
+            phase_at: None,
         });
         assert_eq!(
             save_plan(&d, "ana"),
@@ -833,6 +884,49 @@ mod tests {
         assert_eq!(r.body["return"], "/?view=features");
         assert_eq!(save_label(&d, false).0, LabelKind::Pr);
         assert_eq!(save_label(&d, true).0, LabelKind::Draft);
+    }
+
+    #[test]
+    fn a_merged_or_closed_pull_request_takes_no_more_and_says_so_until_the_merge_is_read() {
+        const M: &str = "cccccccccccccccccccccccccccccccccccccccc";
+        let mut d = doc();
+        let mut pr = DocPr {
+            pr: "https://github.com/x/y/pull/1".into(),
+            request: 3,
+            by: "ana".into(),
+            head: B.into(),
+            phase: Some(PrState::Open),
+            merged: None,
+            phase_at: Some(12),
+        };
+        d.pr = Some(pr.clone());
+        assert_eq!(save_plan(&d, "ana").unwrap().mode, "update_pr");
+        assert_eq!(save_label(&d, false).1, "PR open");
+
+        pr.phase = Some(PrState::Closed);
+        d.pr = Some(pr.clone());
+        assert_eq!(
+            save_plan(&d, "ana"),
+            Some(SavePlan {
+                mode: "new_pr",
+                base: A.into()
+            })
+        );
+        let (kind, label, detail) = save_label(&d, false);
+        assert_eq!((kind, label.as_str()), (LabelKind::Closed, "PR closed"));
+        assert!(detail.contains("Saving opens a new one"));
+
+        pr.phase = Some(PrState::Merged);
+        pr.merged = Some(M.into());
+        d.pr = Some(pr.clone());
+        assert_eq!(save_plan(&d, "ana").unwrap().mode, "new_pr");
+        assert_eq!(save_label(&d, false).0, LabelKind::Merged);
+        // The read at the merge commit, or any read after the merge was read, catches up.
+        d.read.as_mut().unwrap().commit = M.into();
+        assert_eq!(save_label(&d, false).0, LabelKind::Published);
+        d.read.as_mut().unwrap().commit = A.into();
+        d.read.as_mut().unwrap().at = Some(13);
+        assert_eq!(save_label(&d, false).1, format!("Published at {}", &A[..7]));
     }
 
     #[test]
