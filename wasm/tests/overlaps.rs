@@ -47,3 +47,24 @@ fn overlaps_follow_the_current_files_entries() {
     feed(&mut fold, &[files("r2", "docs/\n")]);
     assert_eq!(fold.overlaps_json(), "[]");
 }
+
+#[test]
+fn the_work_map_draws_shared_files_and_follows_new_records() {
+    let mut fold = Folder::new();
+    let mut log: Vec<Value> = root("r1").into_iter().chain(root("r2")).collect();
+    log.push(files("r1", "core/src/work.rs\n"));
+    log.push(files("r2", "core/src/\n"));
+    feed(&mut fold, &log);
+    let map: Value = serde_json::from_str(&fold.work_map_json()).unwrap();
+    assert_eq!(map["lanes"][0]["label"], "GetFelix/felix");
+    assert_eq!(map["nodes"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        map["links"],
+        json!([{ "kind": "shares", "from": "r1", "to": "r2", "held": false,
+                 "derived": false, "release": false, "files": ["core/src/work.rs"] }])
+    );
+
+    feed(&mut fold, &[files("r2", "docs/\n")]);
+    let map: Value = serde_json::from_str(&fold.work_map_json()).unwrap();
+    assert_eq!(map["links"], json!([]));
+}

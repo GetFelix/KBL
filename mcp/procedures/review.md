@@ -14,7 +14,9 @@ recommendation with `work_verdict`. Never a commit, a push or a comment on the p
    one against the rules and the item: an assumption that is wrong, or that a person must make, is a
    `fix` finding that says what the choice should have been.
 3. Read the whole diff and the code around it. Run the checks the rules name and the tests the change
-   touches. A check that cannot run is a finding, not a pass.
+   touches. A check that cannot run is a finding, not a pass. Where the repository keeps an
+   `architecture/` directory, a part, type, method or link the change adds, moves or removes without
+   updating it is a `fix` finding.
 4. For each problem, call `work_finding` with its severity, file and line, a short title and the
    scenario that goes wrong. Choose its verdict: `fix` when the request must not merge without it,
    `defer` for real work outside this change, `dismiss` only to record something you checked and

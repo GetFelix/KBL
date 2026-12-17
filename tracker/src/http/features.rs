@@ -912,6 +912,26 @@ pub(super) async fn code_symbols<B: Broker>(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct ArchitectureBody {
+    #[serde(default)]
+    repo: Option<String>,
+}
+
+/// The repos whose architecture files ingest has read, or one repo's tree,
+/// for the architecture map. Any person of the team; it writes nothing.
+pub(super) async fn architecture<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Json(b): Json<ArchitectureBody>,
+) -> Response {
+    if let Err(res) = role_of(&call, &headers) {
+        return *res;
+    }
+    reply(call.tracker().architecture_read(b.repo.as_deref()).await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct SliceBody {
     feature: ItemId,
     repo: String,

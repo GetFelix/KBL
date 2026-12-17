@@ -625,6 +625,21 @@ pub(crate) trait Source: Send + Sync {
         async { Ok(FileRead::Missing) }
     }
 
+    /// The entries of the directory `path` in `repo` at `commit`: files and
+    /// directories only, by name, with the id of what each holds (a git blob
+    /// or tree id), so a caller can tell an unchanged file without reading
+    /// it. None when there is no such directory, or for a source that cannot
+    /// list one.
+    fn list_dir(
+        &self,
+        repo: &str,
+        path: &str,
+        commit: &str,
+    ) -> impl Future<Output = Result<Option<Vec<DirEntry>>, SourceError>> + Send {
+        let _ = (repo, path, commit);
+        async { Ok(None) }
+    }
+
     /// The commit the repo's default branch is at now, for reading docs. Never
     /// a pull request's head or any other branch. None for a source with no
     /// default branch it can read.
@@ -661,6 +676,15 @@ pub(crate) trait Source: Send + Sync {
         title: &str,
         body: &str,
     ) -> impl Future<Output = Result<IssueRef, SourceError>> + Send;
+}
+
+/// One entry of a directory [`Source::list_dir`] read.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct DirEntry {
+    pub(crate) name: String,
+    pub(crate) dir: bool,
+    /// The git id of the file's or directory's content.
+    pub(crate) id: String,
 }
 
 /// What reading one file at a commit found.
