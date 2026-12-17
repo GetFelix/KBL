@@ -1,0 +1,29 @@
+format: kbl-architecture/1
+in: mcp
+elements:
+  - kind: component
+    id: server
+    name: Server
+    path: mcp/src/server.rs
+    about: The MCP server and the tools it lists.
+    uses:
+      - to: mcp/work
+      - to: mcp/tasks
+    elements:
+      - kind: type
+        name: Server
+  - kind: component
+    id: work
+    name: Work tools
+    path: mcp/src/work.rs
+    about: How an agent claims, extends, finishes and hands back work.
+  - kind: component
+    id: tasks
+    name: Task tools
+    path: mcp/src/tasks.rs
+    about: How an agent posts, claims, finishes and gives back tasks in a run.
+  - kind: component
+    id: supervise
+    name: Supervise
+    path: mcp/src/supervise.rs
+    about: Starts and tops up a pool of worker agents from a supervising agent.

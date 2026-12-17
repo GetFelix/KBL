@@ -1,0 +1,158 @@
+format: kbl-architecture/1
+in: core
+elements:
+  - kind: component
+    id: records
+    name: Records
+    path: core/src/work.rs
+    about: What work.events holds, and the keys the tracker keeps beside it.
+    elements:
+      - kind: model
+        name: WorkRecord
+        about: Every kind of record on the work log.
+
+  - kind: component
+    id: work-fold
+    name: Work fold
+    path: core/src/work_fold.rs
+    about: >-
+      The fold from a prefix of work.events to item state: stages, holds,
+      edges between items, features and what each view reads.
+    uses:
+      - to: core/records
+      - to: core/graph
+      - to: core/overlap
+    elements:
+      - kind: function
+        name: fold
+        signature: "pub fn fold<'a>(log: impl IntoIterator<Item = &'a (u64, WorkLogged)>) -> State"
+      - kind: model
+        name: State
+        about: Everything the fold knows after a prefix of the log.
+        elements:
+          - kind: method
+            name: apply
+            signature: "pub fn apply(&mut self, offset: u64, rec: &WorkLogged)"
+          - kind: method
+            name: work_map
+            path: core/src/work_fold/work_map.rs
+            signature: "pub fn work_map(&self, overlaps: &[Overlap]) -> WorkMap"
+      - kind: model
+        name: Item
+        about: One piece of work and where it stands.
+      - kind: type
+        name: Stage
+        about: Where an item is, from ready to merged.
+      - kind: module
+        id: work-map
+        name: Work map
+        path: core/src/work_fold/work_map.rs
+        about: Every open item in lanes by feature or repo, and what links it.
+        elements:
+          - kind: model
+            name: WorkMap
+          - kind: type
+            name: LinkKind
+
+  - kind: component
+    id: graph
+    name: Graph layout
+    path: core/src/graph.rs
+    about: Layered layout of a dependency graph, shared by the feature graph and the work map.
+    elements:
+      - kind: function
+        name: layout
+        signature: "pub fn layout(nodes: &[ItemId], edges: &[(ItemId, ItemId)]) -> Layout"
+      - kind: model
+        name: Layout
+
+  - kind: component
+    id: overlap
+    name: Overlap check
+    path: core/src/overlap.rs
+    about: Open items that expect to touch the same files, and which should go first.
+    elements:
+      - kind: function
+        name: overlaps
+      - kind: model
+        name: Overlap
+
+  - kind: component
+    id: callgraph
+    name: Call graph
+    path: core/src/callgraph.rs
+    about: The call graph CI writes for a commit from a SCIP index, and the slices features link to.
+    elements:
+      - kind: model
+        name: CallGraph
+      - kind: function
+        name: parse
+        signature: "pub fn parse(bytes: &[u8], commit: Option<&str>) -> Result<CallGraph, IndexCode>"
+
+  - kind: component
+    id: architecture
+    name: Architecture files
+    path: core/src/architecture.rs
+    about: Reads these files and checks them against the repo.
+    elements:
+      - kind: model
+        name: Architecture
+        elements:
+          - kind: method
+            name: at_path
+            signature: "pub fn at_path(&self, path: &str) -> Option<&Element>"
+      - kind: function
+        name: parse
+        signature: "pub fn parse(files: &[(String, String)]) -> (Architecture, Vec<Problem>)"
+      - kind: function
+        name: check
+        signature: "pub fn check(arch: &Architecture, look: &mut dyn FnMut(&str) -> Found) -> Vec<Problem>"
+
+  - kind: component
+    id: org
+    name: Org log
+    path: core/src/org.rs
+    about: Which teams exist, who is in them, and the fold the tracker serves teams from.
+    uses:
+      - to: core/org-fold
+
+  - kind: component
+    id: org-fold
+    name: Org fold
+    path: core/src/org_fold.rs
+    about: The fold of org.events.
+
+  - kind: component
+    id: run-log
+    name: Run log
+    path: core/src/record.rs
+    about: One record per coordination step in a Felix Agents run.
+    elements:
+      - kind: model
+        name: Record
+
+  - kind: component
+    id: intake
+    name: Intake rules
+    path: core/src/intake.rs
+    about: Which upstream issues ingest takes and what it does with them.
+
+  - kind: component
+    id: spec-forms
+    name: Spec forms
+    path: core/src/model_form.rs
+    about: The structured forms for model and API files in a feature's spec.
+    uses:
+      - to: core/api-form
+
+  - kind: component
+    id: api-form
+    name: API form
+    path: core/src/api_form.rs
+    about: What an OpenAPI file declares, as the API form edits it.
+
+  - kind: component
+    id: redact
+    name: Redaction
+    path: core/src/redact.rs
+    about: Known secret patterns, cut out of what an agent reports before it is logged.

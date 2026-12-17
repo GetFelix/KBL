@@ -1,0 +1,30 @@
+format: kbl-architecture/1
+in: wasm
+elements:
+  - kind: component
+    id: folder
+    name: Folder
+    path: wasm/src/lib.rs
+    about: Holds the fold in the browser and answers each view as JSON, cached until the next record.
+    uses:
+      - to: core/work-fold
+    elements:
+      - kind: model
+        name: Folder
+        elements:
+          - kind: method
+            name: apply
+          - kind: method
+            name: feature_graph_json
+          - kind: method
+            name: work_map_json
+  - kind: component
+    id: features
+    name: Feature views
+    path: wasm/src/features.rs
+    about: A feature's list row and page as the fold left them.
+  - kind: component
+    id: metrics
+    name: Metrics views
+    path: wasm/src/metrics.rs
+    about: Flow, rework, cost and supervision numbers.

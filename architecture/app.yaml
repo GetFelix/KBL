@@ -1,0 +1,79 @@
+format: kbl-architecture/1
+in: app
+elements:
+  - kind: component
+    id: store
+    name: Store
+    path: app/src/app.rs
+    about: The app's state, its address in the URL, and the actions views call.
+    uses:
+      - to: app/board
+    elements:
+      - kind: model
+        name: Store
+      - kind: function
+        name: open_item
+      - kind: function
+        name: open_feature
+  - kind: component
+    id: board
+    name: Board
+    path: app/src/board.rs
+    about: Wraps the wasm Folder and follows the log.
+    uses:
+      - to: wasm/folder
+  - kind: component
+    id: views
+    name: Views and the address
+    path: app/src/logic/views.rs
+    about: Which view is open and how it is written in the address.
+    elements:
+      - kind: type
+        name: View
+      - kind: function
+        name: decode_view
+      - kind: function
+        name: encode_spec
+  - kind: component
+    id: ui
+    name: Interface
+    path: app/src/ui/
+    about: Every screen, built from the shared tokens in app/assets.
+    uses:
+      - to: app/store
+      - to: app/views
+    elements:
+      - kind: function
+        name: App
+        path: app/src/ui/mod.rs
+      - kind: module
+        id: work-map
+        name: Work map
+        path: app/src/ui/work_map.rs
+        uses:
+          - to: app/work-map-logic
+        elements:
+          - kind: function
+            name: Map
+      - kind: module
+        id: features
+        name: Features
+        path: app/src/ui/features.rs
+        elements:
+          - kind: function
+            name: Features
+  - kind: component
+    id: work-map-logic
+    name: Work map logic
+    path: app/src/logic/work_map.rs
+    about: Filters, packing, the chain around a selection and the words for the work map.
+    uses:
+      - to: wasm/folder
+        about: Reads work_map_json.
+    elements:
+      - kind: model
+        name: MapView
+      - kind: function
+        name: drawn
+      - kind: function
+        name: around
