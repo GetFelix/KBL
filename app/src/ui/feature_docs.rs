@@ -22,7 +22,7 @@ use super::feature_dialogs::{Said, typing};
 use super::panel::ItemLink;
 
 /// An id fit for an element: letters, digits and hyphens.
-fn dom_id(s: &str) -> String {
+pub(super) fn dom_id(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
@@ -144,6 +144,7 @@ fn Page(id: String, page: DocsPage, checking: bool) -> Element {
                 }
             }
         }
+        super::feature_flows::Flows { feature: id.clone() }
         section { class: "docs-sec docs-links", "aria-labelledby": "docs-links-title",
             h4 { id: "docs-links-title", tabindex: "-1",
                 "Proposed links "
@@ -180,6 +181,7 @@ fn Page(id: String, page: DocsPage, checking: bool) -> Element {
         }
         Relations { feature: id.clone(), page: page.clone(), wire: wire.clone() }
         ItemLinks { feature: id.clone(), page: page.clone(), wire: wire.clone() }
+        {rsx! { super::feature_code::CodeSection { key: "{id}", feature: id.clone(), page: page.clone() } }}
         Edges { feature: id.clone(), page: page.clone(), wire: wire.clone() }
         div { class: "docs-forms",
             LinkForm { feature: id.clone(), control: link }
@@ -193,7 +195,7 @@ fn Page(id: String, page: DocsPage, checking: bool) -> Element {
 /// One write behind a button that stays in the page when it cannot act, with the reason under
 /// it. Once the tracker takes it the page says `done` and reads the artifacts again.
 #[component]
-fn Act(
+pub(super) fn Act(
     label: String,
     aria: String,
     control: Control,
@@ -630,7 +632,13 @@ fn Edges(feature: String, page: DocsPage, wire: Control) -> Element {
 
 /// A form's submit: off when it cannot act, with the reason under it, and the error line.
 #[component]
-fn Submit(id: String, label: String, control: Control, busy: bool, err: String) -> Element {
+pub(super) fn Submit(
+    id: String,
+    label: String,
+    control: Control,
+    busy: bool,
+    err: String,
+) -> Element {
     let reason_id = format!("{id}-why");
     rsx! {
         p { class: "field-error", role: "alert", "{err}" }
@@ -651,7 +659,12 @@ fn Submit(id: String, label: String, control: Control, busy: bool, err: String) 
 
 /// A labelled input or select. `hint` is optional.
 #[component]
-fn Labelled(id: String, label: String, hint: Option<String>, children: Element) -> Element {
+pub(super) fn Labelled(
+    id: String,
+    label: String,
+    hint: Option<String>,
+    children: Element,
+) -> Element {
     rsx! {
         div { class: "field",
             label { class: "field-label", r#for: "{id}", "{label}" }
@@ -664,7 +677,7 @@ fn Labelled(id: String, label: String, hint: Option<String>, children: Element) 
 }
 
 /// Sends a form's write: says the refusal in `err`, or `done` and reads the page again.
-fn send(
+pub(super) fn send(
     store: Store,
     mut said: Signal<String>,
     mut err: Signal<String>,
@@ -691,14 +704,14 @@ fn send(
     });
 }
 
-fn focus(id: &'static str) {
+pub(super) fn focus(id: &'static str) {
     spawn(async move {
         let _ = document::eval(&format!("document.getElementById('{id}')?.focus()")).await;
     });
 }
 
 #[component]
-fn TextInput(
+pub(super) fn TextInput(
     id: String,
     value: Signal<String>,
     placeholder: Option<String>,
@@ -725,7 +738,7 @@ fn TextInput(
 }
 
 #[component]
-fn Pick(id: String, value: Signal<String>, options: Vec<(String, String)>) -> Element {
+pub(super) fn Pick(id: String, value: Signal<String>, options: Vec<(String, String)>) -> Element {
     let mut value = value;
     rsx! {
         select {

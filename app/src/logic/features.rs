@@ -304,6 +304,17 @@ pub struct FeaturePage {
     /// again when an agent proposes or someone decides.
     #[serde(deserialize_with = "link_rows")]
     pub links: Vec<crate::logic::feature_docs::LinkRow>,
+    /// The linked flow docs and their bound steps, from the fold, so a step's status moves as
+    /// soon as a record lands.
+    #[serde(deserialize_with = "flow_rows")]
+    pub flows: Vec<crate::logic::flow::FlowOverlay>,
+}
+
+fn flow_rows<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<crate::logic::flow::FlowOverlay>, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(crate::logic::flow::parse_flows(Some(&v)))
 }
 
 fn link_rows<'de, D: serde::Deserializer<'de>>(

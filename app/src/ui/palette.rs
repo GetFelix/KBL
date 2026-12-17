@@ -67,10 +67,11 @@ pub const HANDLED: &[&str] = &[
     "clearMarks",
     "featureGraph",
     "linkProposals",
+    "flowcharts",
 ];
 
 /// Commands only a feature's page offers.
-const FEATURE_PAGE: [&str; 2] = ["featureGraph", "linkProposals"];
+const FEATURE_PAGE: [&str; 3] = ["featureGraph", "linkProposals", "flowcharts"];
 
 /// True when a feature's page is open.
 fn on_feature_page(store: Store) -> bool {
@@ -191,7 +192,7 @@ pub fn run(mut store: Store, id: &str) {
                 },
             );
         }
-        "linkProposals" if on_feature_page(store) => {
+        "linkProposals" | "flowcharts" if on_feature_page(store) => {
             use crate::logic::feature_graph::{FeatureTab, GraphView};
             if store.graph.peek().tab != FeatureTab::Artifacts {
                 app::set_graph(
@@ -202,11 +203,16 @@ pub fn run(mut store: Store, id: &str) {
                     },
                 );
             }
-            // The queue shows once the tracker's read is in: the keyboard lands on it then.
-            spawn(async {
-                let _ = document::eval(
-                    "for (let i = 0; i < 50; i++) { const t = document.getElementById('docs-links-title'); if (t) { t.focus(); break; } await new Promise((r) => setTimeout(r, 100)); }",
-                )
+            // The section shows once the tracker's read is in: the keyboard lands on it then.
+            let title = if id == "flowcharts" {
+                "docs-flows-title"
+            } else {
+                "docs-links-title"
+            };
+            spawn(async move {
+                let _ = document::eval(&format!(
+                    "for (let i = 0; i < 50; i++) {{ const t = document.getElementById('{title}'); if (t) {{ t.focus(); break; }} await new Promise((r) => setTimeout(r, 100)); }}",
+                ))
                 .await;
             });
         }

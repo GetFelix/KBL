@@ -15,7 +15,7 @@
        "read": {"commit": "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3", "digest": "d3", "bytes": 1210, "found": {"ops": 0, "defs": 3, "refs": 0, "sections": 0, "covers": [], "nodes": 0}},
        "error": {"code": "bad_syntax", "at": 1765899990000}, "failing": true},
       {"a": 4, "kind": "flow", "repo": "GetFelix/KBL", "path": "docs/flows/share-view.mmd", "title": "Sharing a view", "by": "maintainer",
-       "read": null, "error": null, "failing": false}
+       "read": {"commit": "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3", "digest": "b-gc3z-L0KdenkPw5_SWWabikxE9RpAfmyALEeFaID3io", "bytes": 812, "found": {"ops": 0, "defs": 0, "refs": 0, "sections": 0, "covers": [], "nodes": 4}}, "error": null, "failing": false}
     ],
     "rels": [{"l": 1, "from": 1, "to": 2, "rel": "references", "by": "gabriel"}],
     "derived_rels": [{"from": 2, "to": 3, "rel": "returns"}, {"from": 2, "to": 3, "rel": "accepts"}],
@@ -47,6 +47,48 @@
       {"q": 3, "link": {"what": "doc_rel", "from": 4, "to": 2, "rel": "uses"}, "reason": "The flow calls GET /views/{id}.", "docs": [4, 2], "by": "analyst", "item": "fv-7", "attempt": 1, "state": {"state": "accepted", "by": "gabriel", "at": 1765899995000}}
     ],
     "analysis": null,
-    "viewer": {"role": "admin", "link": true, "wire": true, "save": true, "save_off": null, "decide_links": true, "analysis": true}
+    "code": {
+      "repos": [
+        {"repo": "GetFelix/KBL", "index": {"commit": "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3", "digest": "b-G8BLUpHCakbZGBOROLmS0t6XbWhR0Ik7BHa4W_vfxuY", "symbols": 48213, "edges": 120394, "at": 120}, "error": null, "analysis": {"at": 121, "edges": 2, "overlaps": 1, "slice": "b-A_2wZdlW8_uczYXaGxU5jwCplYtxUUXr-Rbdkf17Y2E"}, "analysed": true},
+        {"repo": "GetFelix/felix", "index": null, "error": {"code": "not_found", "commit": "4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f", "at": 118}, "analysis": null, "analysed": false}
+      ],
+      "links": [
+        {"item": "fv-1", "title": "Store saved views on the log", "repo": "GetFelix/KBL", "symbol": "scip-rust cargo kbl-core 0.1.0 views/SavedView#append().", "by": "gabriel", "proposal": null},
+        {"item": "fv-2", "title": "Test that a saved view survives a reload", "repo": "GetFelix/KBL", "symbol": "scip-rust cargo kbl-core 0.1.0 views/SavedView#load().", "by": "gabriel", "proposal": 1},
+        {"item": "fv-3", "title": "List saved views in the sidebar", "repo": "GetFelix/KBL", "symbol": "scip-rust cargo kbl-app 0.1.0 ui/views/ViewList#render().", "by": "gabriel", "proposal": null},
+        {"item": "fv-4", "title": "Share a link to a saved view", "repo": "GetFelix/KBL", "symbol": "scip-rust cargo kbl-app 0.1.0 logic/views/share_link().", "by": "maintainer", "proposal": null},
+        {"item": "fv-4", "title": "Share a link to a saved view", "repo": "GetFelix/KBL", "symbol": "scip-rust cargo kbl-app 0.1.0 ui/views/ViewList#render().", "by": "maintainer", "proposal": null},
+        {"item": "fv-6", "title": "Document saved views", "repo": "GetFelix/felix", "symbol": "scip-go gomod github.com/GetFelix/felix 1.0 docs/views.Render().", "by": "gabriel", "proposal": null}
+      ],
+      "overlaps": [
+        {"a": "fv-3", "b": "fv-4", "symbol": "scip-rust cargo kbl-app 0.1.0 ui/views/ViewList#render()."}
+      ],
+      "version": 130
+    },
+    "code_slice": {"GetFelix/KBL": {
+      "format": "kbl-slice/1",
+      "feature": "f-views",
+      "repo": "GetFelix/KBL",
+      "commit": "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3",
+      "index": "b-G8BLUpHCakbZGBOROLmS0t6XbWhR0Ik7BHa4W_vfxuY",
+      "nodes": [
+        {"symbol": "scip-rust cargo kbl-app 0.1.0 ui/views/ViewList#render().", "file": "app/src/ui/views.rs", "line": 41, "items": ["fv-3", "fv-4"]},
+        {"symbol": "scip-rust cargo kbl-app 0.1.0 logic/views/share_link().", "file": "app/src/logic/views.rs", "line": 88, "items": ["fv-4"]},
+        {"symbol": "scip-rust cargo kbl-core 0.1.0 views/SavedView#load().", "file": "core/src/views.rs", "line": 120, "items": ["fv-2"]},
+        {"symbol": "scip-rust cargo kbl-core 0.1.0 views/SavedView#append().", "file": "core/src/views.rs", "line": 64, "items": ["fv-1"]},
+        {"symbol": "scip-rust cargo kbl-core 0.1.0 log/Log#read().", "file": "core/src/log.rs", "line": 210},
+        {"symbol": "scip-rust cargo kbl-core 0.1.0 log/Log#append().", "file": "core/src/log.rs", "line": 180}
+      ],
+      "edges": [[0, 2], [1, 2], [2, 4], [3, 5], [1, 3]],
+      "paths": [{"item": "fv-3", "on": "fv-2", "path": ["scip-rust cargo kbl-app 0.1.0 ui/views/ViewList#render().", "scip-rust cargo kbl-core 0.1.0 views/SavedView#load()."]}, {"item": "fv-4", "on": "fv-2", "path": ["scip-rust cargo kbl-app 0.1.0 logic/views/share_link().", "scip-rust cargo kbl-core 0.1.0 views/SavedView#load()."]}],
+      "not_in_index": [],
+      "left_out": {"nodes": 0, "edges": 3, "pairs": 0, "overlaps": 0, "not_in_index": 0}
+    }},
+    "code_symbols": {"index": {"commit": "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3"}, "symbols": [
+      {"symbol": "scip-rust cargo kbl-core 0.1.0 views/SavedView#load().", "file": "core/src/views.rs", "line": 120},
+      {"symbol": "scip-rust cargo kbl-core 0.1.0 views/SavedView#append().", "file": "core/src/views.rs", "line": 64},
+      {"symbol": "scip-rust cargo kbl-core 0.1.0 views/SavedView#rename().", "file": "core/src/views.rs", "line": 151}
+    ]},
+    "viewer": {"role": "admin", "link": true, "wire": true, "save": true, "save_off": null, "decide_links": true, "analysis": true, "code_link": true, "code_search": true}
   }
 }

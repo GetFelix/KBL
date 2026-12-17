@@ -2154,9 +2154,10 @@ fn fixture_docs(
         "feature": feature, "docs": [], "viewer": {}
     });
     let mut b = all.get(feature).cloned().unwrap_or(empty);
-    for k in ["link", "wire", "decide_links", "analysis"] {
+    for k in ["link", "wire", "decide_links", "analysis", "code_link"] {
         b["viewer"][k] = serde_json::json!(owner);
     }
+    b["viewer"]["code_search"] = serde_json::json!(!person.is_empty());
     crate::logic::feature_docs::parse_docs(&b)
         .ok_or_else(|| "The fixture page does not read.".into())
 }
@@ -2418,6 +2419,44 @@ pub async fn feature_write(store: Store, r: crate::logic::features::Request) -> 
         .await
         .map(|_| ())
         .map_err(|(why, _)| why)
+}
+
+/// Asks the tracker for a part of the call graph: a symbol search or the slice around a feature's
+/// links. A read, though the route is a POST; the built-in log answers from fixtures/docs.json.
+pub async fn code_read(
+    store: Store,
+    r: crate::logic::features::Request,
+) -> Result<serde_json::Value, String> {
+    #[cfg(feature = "fixture")]
+    if store
+        .tracker
+        .peek()
+        .as_ref()
+        .is_some_and(|t| t.is_fixture())
+    {
+        return Ok(fixture_code(&r));
+    }
+    feature_send(store, r).await.map_err(|(why, _)| why)
+}
+
+/// The built-in log's answer to a code read: the slice or the hits written by hand.
+#[cfg(feature = "fixture")]
+fn fixture_code(r: &crate::logic::features::Request) -> serde_json::Value {
+    const PAGES: &str = include_str!("../fixtures/docs.json");
+    let all: serde_json::Value = serde_json::from_str(PAGES).unwrap_or_default();
+    let feature = r.body["feature"].as_str().unwrap_or_default();
+    let repo = r.body["repo"].as_str().unwrap_or_default();
+    let page = &all[feature];
+    if r.path.ends_with("/slice") {
+        serde_json::json!({ "repo": repo, "slice": page["code_slice"][repo] })
+    } else if page["code"]["repos"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|x| x["repo"] == repo && !x["index"].is_null()))
+    {
+        page["code_symbols"].clone()
+    } else {
+        serde_json::json!({ "repo": repo, "index": null, "symbols": [] })
+    }
 }
 
 /// Sends a feature write and keeps the tracker's answer: the body on success, and the refusal in

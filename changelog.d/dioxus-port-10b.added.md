@@ -1,0 +1,1 @@
+The Dioxus app's Artifacts tab shows a feature's flowcharts, each step with the items that change the file it binds and their status, and its code: each repo's call graph index and analysis, the items linked to symbols, the stored call graph slice drawn around the linked code, the symbols two items both change, and a form that searches the index and links an item to a symbol.
