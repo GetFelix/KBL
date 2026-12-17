@@ -132,6 +132,9 @@ pub(crate) fn router_with<B: Broker>(
         .route("/v1/auth/refresh", post(auth::refresh::<B>))
         .route("/v1/auth/logout", post(auth::logout::<B>))
         .route("/v1/auth/agent-token", post(auth::agent_token::<B>))
+        .route("/v1/auth/app/token", post(auth::app_token::<B>))
+        .route("/v1/auth/app/refresh", post(auth::app_refresh::<B>))
+        .route("/v1/auth/app/logout", post(auth::app_logout::<B>))
         .route("/v1/docs/save/callback", get(saves::callback::<B>))
         .route(
             "/.well-known/openid-configuration",

@@ -1,7 +1,9 @@
 # Sign-in and saves from the desktop and phone apps
 
-Status: proposed. Nothing on this page is built; it is the tracker change the Dioxus app
-([dioxus-port.md](dioxus-port.md)) needs before its desktop and phone builds can sign on and save. The web build at
+Status: the tracker's side of sign-on is built (`app`, `challenge` and `state` on `/v1/auth/login`, the code at the
+callback, and `/v1/auth/app/token`, `/refresh` and `/logout`). The app's side of sign-on and everything under Saving
+are proposed. This is the tracker change the Dioxus app ([dioxus-port.md](dioxus-port.md)) needs before its desktop and
+phone builds can sign on and save. The web build at
 `/app/` needs none of it, because it runs on the dashboard's origin and uses the cookie flows as they are.
 
 Today the desktop and phone apps sign in with a pasted person token and keep it in memory, and Save is off in an
@@ -41,6 +43,20 @@ app window with the reason on the button. Two things in the tracker stop more:
 - **The app learns how the save ended from the log.** It already follows `work.events`, and `doc_saved` or
   `doc_save_failed` carry the request number the app was given, so the browser's last page only has to say the save
   is done and the person can go back to KBL. A `kbl://saved` redirect is a convenience on phones, never the channel.
+- **The session starts at the trade, not at the callback.** The callback keeps the code's hash with the person, their
+  email and the challenge, and `POST /v1/auth/app/token` opens the session. A code that is never traded leaves no
+  session behind, and the trade checks the token file again, so a person removed in the minute between is refused.
+- **A wrong verifier spends the code.** The code is taken out before anything is checked, so it cannot be tried with
+  a second verifier.
+- **Failures go back to the app.** Once the login cookie names an app's redirect, a refused or cancelled sign-in
+  ends at `<redirect>?error=<code>&state=<s>` with the same fixed codes the dashboard gets, so the app can say what
+  went wrong. A `/login` call whose `app`, `challenge` or `state` is not of its form gets a 400 and goes nowhere,
+  because its redirect is not trusted.
+- **The app's state is 16 to 128 base64url characters.** It goes back in the redirect's query without escaping, and
+  16 is enough for the app to draw it at random.
+- **`kbl://signed-in` to start with on phones.** A claimed https link needs a domain that serves
+  `apple-app-site-association` and `assetlinks.json`; until a deployment has one, the custom scheme is safe enough
+  because the code is useless without the verifier.
 - **The GitHub account must be the person's.** With a start link, the cookie no longer proves that the browser at
   GitHub is the person's own. For a save started from the app, the callback reads the GitHub user and refuses the save
   (`doc_save_failed`, `no_access`) unless its primary verified email maps to the person who asked, by the same rule
@@ -108,8 +124,8 @@ sequenceDiagram
 | Route | Change |
 |---|---|
 | `GET /v1/auth/login/{provider}` | Takes `app`, `challenge` and `state` together or not at all. `app` must be an allowed redirect and `challenge` 43 base64url characters; they are sealed into `kbl_login` like the return path, so starting a login still keeps no state |
-| `GET /v1/auth/callback/{provider}` | For an app login, creates the session without a cookie and redirects to the sealed redirect with a one-time code, kept as its hash for 60 seconds, bound to the session and the challenge |
-| `POST /v1/auth/app/token` | New. `{code, verifier}`. Refused unless the code is unused, unexpired and its challenge matches. Answers the refresh answer's fields plus `refresh_token` |
+| `GET /v1/auth/callback/{provider}` | For an app login, sets no cookie and redirects to the sealed redirect with a one-time code, kept as its hash for 60 seconds with the person, their email and the challenge; or with `error` and `state` when the sign-in failed |
+| `POST /v1/auth/app/token` | New. `{code, verifier}`. Refused unless the code is unused, unexpired, its challenge matches and the token file still has the person. Opens the session and answers the refresh answer's fields plus `refresh_token` |
 | `POST /v1/auth/app/refresh`, `POST /v1/auth/app/logout` | New. The cookie routes' behaviour with the token in the body |
 | `POST /v1/work/features/docs/save` | Takes `app: true`, answers a start link instead of GitHub's URL, and sets no cookie |
 | `GET /v1/docs/save/start` | New. Takes a ticket once within 2 minutes, sets the binding cookie and redirects to GitHub |
@@ -138,7 +154,5 @@ cannot widen them by mistake.
 
 ## Open questions
 
-- Phones: a claimed https link needs a domain the deployment serves `apple-app-site-association` and `assetlinks.json`
-  from. `kbl://` works without one; is it enough to start with?
 - Does the GitHub App used for saves have the Email addresses permission in every deployment? Without it the callback
   cannot check the account, and an app save would have to be refused.

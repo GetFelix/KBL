@@ -1002,6 +1002,10 @@
   "Err(Failed::Untraded) => {",
   "self.release(state);"
  ],
+ "tracker/src/auth.rs#SignIn::grant": [
+  "until: now + APP_CODE_SECS,",
+  "if codes.len() >= MAX_APP_CODES"
+ ],
  "tracker/src/auth.rs#SignIn::logout": [
   "&& (provider::same(&presented, &s.refresh)"
  ],
@@ -1025,6 +1029,20 @@
  "tracker/src/auth.rs#SignIn::start": [
   "let (state, nonce, verifier) = (draw()?, draw()?, draw()?);",
   "until: now + PENDING_SECS,"
+ ],
+ "tracker/src/auth.rs#SignIn::trade": [
+  "let waiting = self.codes.lock().expect(\"codes lock\").remove(&hash(code))?;",
+  "|| !provider::same(&challenge_of(verifier), &waiting.challenge)",
+  "|| !still_in(&waiting.person, &waiting.email)"
+ ],
+ "tracker/src/auth.rs#allowed_redirect": [
+  "if redirect == APP_SCHEME_REDIRECT {",
+  ".strip_prefix(\"http://127.0.0.1:\")",
+  ".and_then(|rest| rest.strip_suffix(\"/kbl/callback\"))"
+ ],
+ "tracker/src/auth.rs#app_login": [
+  "if allowed_redirect(r)",
+  "&& (16..=128).contains(&s.len())"
  ],
  "tracker/src/auth.rs#safe_return": [
   "let ok = path.starts_with('/')",
@@ -1181,9 +1199,19 @@
  "tracker/src/http/auth.rs#agent_token": [
   "let Caller::Agent(agent) = caller else {"
  ],
+ "tracker/src/http/auth.rs#app_logout": [
+  "s.logout(&b.refresh_token);"
+ ],
+ "tracker/src/http/auth.rs#app_refresh": [
+  "match s.refresh(&b.refresh_token, |person, email| {"
+ ],
+ "tracker/src/http/auth.rs#back_with": [
+  "\"{}?error={}&state={}\","
+ ],
  "tracker/src/http/auth.rs#callback": [
-  "Ok((email, back)) => match app.teams.person_by_email(&email) {",
-  "None => back_with(&back, Fail::UnknownPerson),"
+  "Ok((email, back)) => match (app.teams.person_by_email(&email), &back) {",
+  "(None, _) => back_with(&back, Fail::UnknownPerson),",
+  "(Some(person), Back::App(a)) => match s.grant(person, email, &a.challenge) {"
  ],
  "tracker/src/http/auth.rs#not_configured": [
   "denied((StatusCode::NOT_FOUND, \"sign-in is not configured\"))"
