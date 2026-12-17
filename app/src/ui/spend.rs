@@ -8,7 +8,7 @@ use super::Top;
 use crate::app::{self, Store, signed_in};
 use crate::logic::numbers::dollars;
 use crate::logic::spend::{
-    DEFAULT_PRICE_AGE_DAYS, ModelRow, ModelUnit, SpendRow, price_text, stale_prices, tables,
+    ModelRow, ModelUnit, SpendRow, price_age_days, price_text, stale_prices, tables,
 };
 use crate::logic::views::View;
 
@@ -23,6 +23,16 @@ pub fn SpendPage() -> Element {
         .map(|s| s.items.clone())
         .unwrap_or_default();
     let now = *store.now.read();
+    // How old a price may be before the table says so: `?price_age_days=` in the link the page
+    // opened with, as on the TypeScript page.
+    let age_days = use_hook(|| {
+        let q = crate::logic::views::parse_query(&crate::net::opened_with());
+        price_age_days(
+            q.iter()
+                .find(|(k, _)| k == "price_age_days")
+                .map(|(_, v)| v.as_str()),
+        )
+    });
     rsx! {
         Top {
             title: "Spend".to_string(),
@@ -37,7 +47,7 @@ pub fn SpendPage() -> Element {
             },
             Some(s) => {
                 let t = tables(&s, &items);
-                let stale = stale_prices(&s, now, DEFAULT_PRICE_AGE_DAYS);
+                let stale = stale_prices(&s, now, age_days);
                 let models: Vec<(ModelRow, Option<String>)> = t
                     .models
                     .iter()

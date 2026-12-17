@@ -69,6 +69,9 @@ pub fn App() -> Element {
             });
         }
     });
+    // The browser warns before a reload or close loses the editor's changes.
+    #[cfg(feature = "web")]
+    use_hook(crate::dom::warn_before_leaving);
     let theme = store.theme.read().key();
     use_effect(use_reactive!(|theme| {
         crate::dom::set_theme(theme);
@@ -115,6 +118,58 @@ pub fn App() -> Element {
         }
         signin::SignInDialog {}
         dialogs::WriteDialogs {}
+        LeaveEditor {}
+    }
+}
+
+/// Asks before a way out of the editor loses its changes. Keep editing has the focus, as in the
+/// other dialogs that lose something.
+#[component]
+fn LeaveEditor() -> Element {
+    let store: Store = use_context();
+    let mut leave = store.leave;
+    let Some(ask) = leave() else {
+        return rsx! {};
+    };
+    let mut close = move || leave.set(None);
+    rsx! {
+        div { class: "scrim", onclick: move |_| close() }
+        div {
+            class: "dialog surface",
+            role: "alertdialog",
+            "aria-modal": "true",
+            "aria-labelledby": "leave-editor-title",
+            "aria-describedby": "leave-editor-why",
+            onkeydown: move |e: KeyboardEvent| {
+                if e.key() == Key::Escape {
+                    e.stop_propagation();
+                    close();
+                }
+            },
+            h2 { id: "leave-editor-title", class: "title", "Leave the editor?" }
+            p { id: "leave-editor-why", class: "note", "{ask.why}" }
+            div { class: "btns end",
+                button {
+                    class: "btn danger",
+                    r#type: "button",
+                    onclick: move |_| {
+                        let go = ask.go.clone();
+                        close();
+                        go();
+                    },
+                    "Leave"
+                }
+                button {
+                    class: "btn",
+                    r#type: "button",
+                    onmounted: move |e| async move {
+                        let _ = e.data().set_focus(true).await;
+                    },
+                    onclick: move |_| close(),
+                    "Keep editing"
+                }
+            }
+        }
     }
 }
 
@@ -363,7 +418,7 @@ fn ConnChips() -> Element {
             ),
         ),
         Conn::Retrying { secs, .. } => (Some("watch"), format!("Reconnecting in {secs}s")),
-        Conn::Stopped(_) => (Some("bad"), "Stopped".to_string()),
+        Conn::Stopped { .. } => (Some("bad"), "Stopped".to_string()),
         Conn::Setup | Conn::SignIn | Conn::Refused(_) => (None, "Not connected".to_string()),
     };
     rsx! {
@@ -389,12 +444,39 @@ pub fn NoLog(conn: Conn) -> Element {
     if conn == Conn::SignIn && !signed_in {
         return rsx! { signin::SignInScreen {} };
     }
+    if let Conn::Stopped { why, code } = &conn {
+        let plain = crate::follow::stop_text(code);
+        let advice = crate::follow::stop_advice(code);
+        return rsx! {
+            section { class: "surface later", role: "alert",
+                p { class: "title", "The log stopped" }
+                p { class: "note", "{plain.unwrap_or(why)}" }
+                if plain.is_some() {
+                    p { class: "note muted", "data-stop-detail": "", "{why}" }
+                }
+                if let Some(advice) = advice {
+                    p { class: "note", "{advice}" }
+                    if cfg!(feature = "web") {
+                        div { class: "btns",
+                            button {
+                                class: "btn",
+                                r#type: "button",
+                                onclick: |_| {
+                                    #[cfg(feature = "web")]
+                                    net::reload();
+                                },
+                                "Reload"
+                            }
+                        }
+                    }
+                } else {
+                    p { class: "note", "Reloading the page tries again." }
+                }
+            }
+        };
+    }
     let (title, body) = match conn {
         Conn::Refused(why) => ("This link cannot be followed", why),
-        Conn::Stopped(why) => (
-            "The log stopped",
-            format!("{why}. Reloading the page tries again."),
-        ),
         _ => (
             "Open KBL from a view link",
             format!(
@@ -406,20 +488,6 @@ pub fn NoLog(conn: Conn) -> Element {
         section { class: "surface later",
             p { class: "title", "{title}" }
             p { class: "note", "{body}" }
-        }
-    }
-}
-
-/// A view the port has not reached yet.
-#[component]
-fn Later(view: View) -> Element {
-    rsx! {
-        Top { title: view.label().to_string(), sub: "This view comes in a later part of the port.".to_string() }
-        section { class: "surface later",
-            p { class: "title", "Not here yet" }
-            p { class: "note",
-                "{view.label()} is still on the current KBL dashboard. Home is the first view in the new app; the list, the item panel and the rest follow part by part."
-            }
         }
     }
 }

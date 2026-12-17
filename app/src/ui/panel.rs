@@ -97,7 +97,7 @@ fn PanelFor(id: String) -> Element {
     let why = match (&item, &*store.conn.read()) {
         (Some(_), _) => None,
         (None, Conn::Live | Conn::Fixture) => Some(format!("The log has no item {id}.")),
-        (None, Conn::Stopped(_)) => {
+        (None, Conn::Stopped { .. }) => {
             Some("The page stopped before it finished reading the log.".to_string())
         }
         (None, Conn::Retrying { .. }) => Some(

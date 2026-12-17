@@ -163,6 +163,22 @@ pub fn seen_key(host: &str, room: &str, person: &str) -> String {
         .join(":")
 }
 
+/// Where the TypeScript page kept the same viewer's mark: one key per gateway host, room and
+/// person, each part encoded as `encodeURIComponent` does.
+pub fn legacy_key(host: &str, room: &str, person: &str) -> String {
+    let parts: Vec<String> = [host, room, person]
+        .iter()
+        .map(|p| super::signin::encode_component(p))
+        .collect();
+    format!("kbl.dashboard.seen:{}", parts.join(":"))
+}
+
+/// A mark the TypeScript page saved, or None when it does not read.
+pub fn read_legacy(raw: Option<&str>) -> Option<Mark> {
+    let m: Mark = serde_json::from_str(raw?).ok()?;
+    (m.offset.is_finite() && m.saved.is_finite()).then_some(m)
+}
+
 /// The stored marks, dropping any that do not read. A damaged value reads as none.
 pub fn read_marks(raw: Option<&str>) -> BTreeMap<String, Mark> {
     let Some(raw) = raw else {
@@ -190,6 +206,23 @@ pub fn with_mark(mut marks: BTreeMap<String, Mark>, key: &str, mark: Mark) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mark_from_the_typescript_page_carries_over() {
+        assert_eq!(
+            legacy_key("gw.example.com:443", "kbl room", "a@b.c"),
+            "kbl.dashboard.seen:gw.example.com%3A443:kbl%20room:a%40b.c"
+        );
+        let m = read_legacy(Some(
+            r#"{"offset":41,"saved":5,"items":{"KBL-1":"build||"}}"#,
+        ))
+        .unwrap();
+        assert_eq!(m.offset, 41.0);
+        assert!(!m.capped);
+        assert_eq!(m.items.get("KBL-1").map(String::as_str), Some("build||"));
+        assert_eq!(read_legacy(Some("{\"offset\":\"x\"}")), None);
+        assert_eq!(read_legacy(None), None);
+    }
     use crate::logic::group_by::tests_support::item;
 
     fn at(id: &str, stage: &str) -> ItemRow {

@@ -293,6 +293,25 @@ pub fn set_title(title: &str) {
     call("setTitle", &[j(title)]);
 }
 
+/// Has the browser ask before a reload or close loses the editor's changes, when they are too
+/// large to keep as a draft. A kept draft comes back, so it needs no warning.
+#[cfg(feature = "web")]
+pub fn warn_before_leaving() {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::prelude::Closure;
+    let Some(w) = web_sys::window() else {
+        return;
+    };
+    let warn = Closure::<dyn Fn(web_sys::Event)>::new(|e: web_sys::Event| {
+        if crate::app::unsaved_lost() {
+            e.prevent_default();
+        }
+    });
+    let _ = w.add_event_listener_with_callback("beforeunload", warn.as_ref().unchecked_ref());
+    // The page lives as long as the tab, so the listener does too.
+    warn.forget();
+}
+
 #[cfg(test)]
 mod tests {
     /// Every function the Rust side names, for the web import or the native call, is exported

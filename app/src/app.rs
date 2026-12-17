@@ -47,8 +47,12 @@ pub enum Conn {
         secs: u32,
         why: String,
     },
-    /// A stop a retry cannot fix.
-    Stopped(String),
+    /// A stop a retry cannot fix: what happened, and the gateway's or the reader's code for it
+    /// (empty when there is none).
+    Stopped {
+        why: String,
+        code: String,
+    },
     /// The built-in log, read at a pinned time.
     #[cfg_attr(not(feature = "fixture"), allow(dead_code))]
     Fixture,
@@ -131,6 +135,10 @@ pub struct Store {
     pub dialog: Signal<WriteDialog>,
     /// The items marked for a bulk action, in the order they were marked.
     pub marked: Signal<Vec<String>>,
+    /// What leaving the open editor would cost, which a way out asks about first.
+    pub unsaved: Signal<Unsaved>,
+    /// The question a way out of the editor is waiting on.
+    pub leave: Signal<Option<LeaveAsk>>,
     /// The kind Needs you shows, or None for every kind. Not part of the address.
     pub kind: Signal<Option<InboxKind>>,
     /// The feature whose page the Features view shows, as the address has it.
@@ -316,6 +324,63 @@ pub enum Auth {
     Refused(String),
 }
 
+/// What leaving the open editor would cost: nothing, changes kept as a draft, or changes too
+/// large to keep, which leaving loses.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Unsaved {
+    #[default]
+    None,
+    Kept,
+    Lost,
+}
+
+/// The question before leaving the editor, and what Leave goes on to do.
+#[derive(Clone)]
+pub struct LeaveAsk {
+    pub why: &'static str,
+    pub go: Rc<dyn Fn()>,
+}
+
+thread_local! {
+    /// The editor's text would be lost by leaving the page: what the browser's own warning reads.
+    static LOST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The editor says what leaving would cost, as its text and draft change.
+pub fn set_unsaved(mut store: Store, u: Unsaved) {
+    if *store.unsaved.peek() != u {
+        store.unsaved.set(u);
+    }
+    LOST.with(|l| l.set(u == Unsaved::Lost));
+}
+
+/// Leaving the page now would lose the editor's text.
+#[cfg_attr(not(feature = "web"), allow(dead_code))]
+pub fn unsaved_lost() -> bool {
+    LOST.with(std::cell::Cell::get)
+}
+
+const LEAVE_LOSES: &str = "These changes are too large to keep as a draft, so leaving loses them. Any earlier draft of this artifact stays.";
+const SIGN_OUT_DROPS: &str = "Signing out removes the drafts kept in this browser, these changes with them. They are not in the repo.";
+
+/// Runs `go` now, or asks first when it would lose the editor's changes: any way out when they
+/// are too large to keep, and sign-out, which removes kept drafts too. A kept draft comes back
+/// when the artifact opens again, so leaving it needs no question.
+pub fn leave_then(mut store: Store, signing_out: bool, go: impl Fn() + 'static) {
+    let why = match (*store.unsaved.peek(), signing_out) {
+        (Unsaved::Lost, _) => Some(LEAVE_LOSES),
+        (Unsaved::Kept, true) => Some(SIGN_OUT_DROPS),
+        _ => None,
+    };
+    match why {
+        None => go(),
+        Some(why) => store.leave.set(Some(LeaveAsk {
+            why,
+            go: Rc::new(go),
+        })),
+    }
+}
+
 impl Store {
     pub fn new() -> Self {
         let search = net::opened_with();
@@ -370,6 +435,8 @@ impl Store {
             dialog: Signal::new(WriteDialog::None),
             marked: Signal::new(Vec::new()),
             kind: Signal::new(None),
+            unsaved: Signal::new(Unsaved::None),
+            leave: Signal::new(None),
         }
     }
 
@@ -884,6 +951,10 @@ pub fn start(mut store: Store) {
         .map_or("events".to_string(), |(_, v)| v.clone());
     let mut conn = store.conn;
     let view_link = matches!(pick, Pick::Session { .. } | Pick::Refused(_));
+    // A new link is a new session: the person signed in under the last one does not carry over.
+    if matches!(pick, Pick::Session { fresh: true, .. }) {
+        session::forget_person();
+    }
     // A reload in this tab signs back in with the person token it kept.
     if let Some(token) = session::load_person() {
         spawn(async move {
@@ -1060,9 +1131,23 @@ enum Step {
         why: String,
         live: bool,
     },
-    Stop(String),
+    Stop {
+        why: String,
+        code: String,
+    },
     /// The gateway called the token expired or unknown.
     SignedOut(String),
+}
+
+/// Stops following. A view link's saved session is no use to a reload either, so it is forgotten
+/// and the next start asks for a new link, as the TypeScript page does; a sign-on session is the
+/// sign-on's to end.
+fn stop(store: Store, sso: bool, why: String, code: String) {
+    if !sso {
+        session::forget();
+    }
+    let mut conn = store.conn;
+    conn.set(Conn::Stopped { why, code });
 }
 
 /// Follows the room's log. `sso` when the token is the sign-on session's, which the gateway
@@ -1085,7 +1170,10 @@ async fn follow_live(
     loop {
         store.conn.set(Conn::Loading { records: cursor });
         let Some(now) = token() else {
-            store.conn.set(Conn::Stopped("Not signed in".into()));
+            store.conn.set(Conn::Stopped {
+                why: "Not signed in".into(),
+                code: "signed_out".into(),
+            });
             return;
         };
         let s = GatewaySession {
@@ -1097,12 +1185,19 @@ async fn follow_live(
             Step::SignedOut(why) if sso && !renewed => {
                 renewed = true;
                 if renew().await.and_then(|s| s.id_token).is_none() {
-                    store.conn.set(Conn::Stopped(why));
+                    store.conn.set(Conn::Stopped {
+                        why,
+                        code: "signed_out".into(),
+                    });
                     return;
                 }
             }
-            Step::SignedOut(why) | Step::Stop(why) => {
-                store.conn.set(Conn::Stopped(why));
+            Step::SignedOut(why) => {
+                stop(store, sso, why, "signed_out".into());
+                return;
+            }
+            Step::Stop { why, code } => {
+                stop(store, sso, why, code);
                 return;
             }
             Step::Retry { why, live } => {
@@ -1161,7 +1256,7 @@ async fn connect(
         return if code == "signed_out" {
             Step::SignedOut(why)
         } else if join_fatal(&code) {
-            Step::Stop(why)
+            Step::Stop { why, code }
         } else {
             Step::Retry { why, live: false }
         };
@@ -1215,7 +1310,10 @@ async fn connect(
             }
             Some(Err(e)) => {
                 socket.close();
-                return Step::Stop(e.message);
+                return Step::Stop {
+                    why: e.message,
+                    code: e.code,
+                };
             }
         }
     }
@@ -1226,6 +1324,10 @@ pub fn open_view(store: Store, v: View) {
     if *store.view.peek() == v && store.feature.peek().is_none() {
         return;
     }
+    leave_then(store, false, move || open_view_now(store, v));
+}
+
+fn open_view_now(store: Store, v: View) {
     // A sidebar link opens the view plain: a list with no search or filters.
     show_spec(
         store,
@@ -1767,7 +1869,11 @@ async fn sign_in_with(
 /// Signs out: the token leaves memory and this tab's storage. A sign-on session also ends at
 /// the tracker, and the page then reloads to the sign-in screen, which drops the gateway
 /// connection made with it.
-pub fn sign_out(mut store: Store) {
+pub fn sign_out(store: Store) {
+    leave_then(store, true, move || sign_out_now(store));
+}
+
+fn sign_out_now(mut store: Store) {
     session::forget_person();
     crate::logic::doc_editor::clear_drafts(&mut Drafts);
     store.editing.set(None);
@@ -2226,8 +2332,21 @@ pub fn resolve_seen(mut store: Store) {
         return;
     };
     let marks = read_marks(net::local_get(STORE_KEY).as_deref());
-    let mark = match marks.get(&key) {
-        Some(m) => m.clone(),
+    // The mark the TypeScript page kept for this viewer, read once and moved here.
+    let legacy = || {
+        let person = signed_in(store)?;
+        let old = crate::logic::seen::legacy_key(&store.host.peek(), &store.room.peek(), &person);
+        let m = crate::logic::seen::read_legacy(net::local_get(&old).as_deref());
+        net::local_remove(&old);
+        m
+    };
+    let mark = match marks.get(&key).cloned().or_else(legacy) {
+        Some(m) => {
+            if !marks.contains_key(&key) {
+                net::local_set(STORE_KEY, &with_mark(marks, &key, m.clone()));
+            }
+            m
+        }
         None => {
             let m = mark_of(&snap.items, head as f64, net::now_ms());
             net::local_set(STORE_KEY, &with_mark(marks, &key, m.clone()));
@@ -2254,10 +2373,14 @@ pub fn dismiss_seen(mut store: Store) {
 
 /// Opens feature `id`'s page, or the Features list for None, and keeps it in the address. Opening
 /// a page makes a history entry, so Back shows the list again.
-pub fn open_feature(mut store: Store, id: Option<String>) {
+pub fn open_feature(store: Store, id: Option<String>) {
     if *store.view.peek() == View::Features && *store.feature.peek() == id {
         return;
     }
+    leave_then(store, false, move || open_feature_now(store, id.clone()));
+}
+
+fn open_feature_now(mut store: Store, id: Option<String>) {
     let search = crate::logic::views::encode_feature(&net::current_search(), id.as_deref());
     store.view.set(View::Features);
     store.spec.set(ViewSpec {

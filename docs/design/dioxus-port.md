@@ -392,8 +392,10 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
   with the reason on the button. Decision: drafts
   use the TypeScript page's storage key (origin, feature, person, artifact, base commit), so a draft started in
   one opens in the other, and a draft under an older base is offered with a compare link but never restored on
-  its own. Decision: the draft is kept on every change and the editor has no leave guard, because leaving loses
-  nothing; Discard asks first, in place. Decision: the built-in log opens two linked files from `docs.json`
+  its own. Decision: the draft is kept on every change, so leaving a kept draft asks nothing; a way out
+  asks "Leave the editor?" only when it would lose text: any way out (another view, another feature, closing
+  the editor) when the text is too large to keep, and sign-out, which removes kept drafts (13a). The web
+  build has the browser warn before a reload or close in the first case. Discard asks first, in place. Decision: the built-in log opens two linked files from `docs.json`
   ("texts") as if opened from the computer, and the fixture link takes `doc=A` and `mode=preview` to open the
   editor without a click. Decision: the decisions margin beside a spec moved to 10d and the model and API forms
   to 11, so this part stays one reviewable piece.
@@ -528,4 +530,24 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
 12. Desktop and phone packages, CI jobs (12a), browser checks (12f), light theme (12b), CSP (12c),
     serving it at `/app/` (12d), sign-on and saves in the desktop and phone apps ([native-sign-in.md](native-sign-in.md):
     the tracker's sign-on routes (12g), the desktop app's sign-on (12h), the tracker's saves from an app (12i), the app's
-    save (12j), the phone app's sign-on and saves with Android and iOS CI jobs (12k)) and retiring the TypeScript page.
+    save (12j), the phone app's sign-on and saves with Android and iOS CI jobs (12k)).
+13. Retiring the TypeScript page: what the app still lacked (13a session safety, the editor's leave guard,
+    `?price_age_days=`, carrying "since you were last here" over; 13b the keyboard and palette; 13c what the
+    header shows across views), then serving the app at `/` (13d) and removing the TypeScript page (13e).
+
+### What 13a closes
+
+A read of both pages side by side found the gaps below; each now works as the TypeScript page does.
+
+- A new view link is a new session: the person token kept in the tab under the last link is dropped, so one
+  person's sign-in does not carry over to another's link.
+- A stop a reload cannot fix (a refused room, a log newer than the page) forgets the tab's saved gateway
+  session, so the next start asks for a new link instead of retrying a dead token. Signed in with single
+  sign-on, the session is the sign-on's to end and stays. The stop says what happened in plain words for the
+  codes that say (`signed_out`, `forbidden`, `newer_format`), keeps the gateway's own words below, and on the
+  web offers Reload with what fixes it.
+- Spend reads `?price_age_days=` from the link, as the TypeScript page did.
+- "Since you were last here" reads the mark the TypeScript page kept for the same gateway, room and person
+  (`kbl.dashboard.seen:…`) when the app has none, moves it to the app's own store and removes the old key, so
+  switching pages does not start everyone over at a first visit.
+- The editor asks before a way out loses text, as described under part 10 above.
