@@ -667,6 +667,35 @@ async fn a_spec_reads_proofs_only_once_the_log_takes_them_and_is_read_again_afte
 }
 
 #[tokio::test]
+async fn a_spec_read_holds_its_shape_and_property_proofs_only_from_format_52() {
+    let (o, f, _, _) = app_at_31().await;
+    let link = json!({"feature": f, "doc_kind": "spec", "repo": "o/r", "path": "docs/s.md", "title": "Spec"});
+    let (status, body) = call(&o.app, "/v1/work/features/docs/link", Some("tok-ann"), link).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let raise = json!({"kind": "format_raised", "to": kbl_core::work::FORMAT_V51});
+    let (status, body) = post(&o.app, "tok-ops", &raise).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ingest = "/v1/ingest/records";
+    let read = json!({"record": {"kind": "doc_read", "item": f, "a": 1, "commit": COMMIT, "digest": DIGEST, "bytes": 3,
+        "summary": {"sections": ["a"], "proofs": [{"section": "a", "kind": "property", "name": "rows_round_trip"}], "unshaped": ["a"]}}});
+    // Below format 52 the property test goes in as the check it also is, and
+    // the unshaped sections are left out.
+    let (status, body) = call(&o.app, ingest, Some("tok-i1"), read.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let found = &docs_of(&o.app, &f).await["docs"][0]["read"]["found"];
+    assert_eq!(found["proofs"][0]["kind"], "check");
+    assert_eq!(found["unshaped"], json!([]));
+    let raise = json!({"kind": "format_raised", "to": kbl_core::work::FORMAT_V52});
+    let (status, body) = post(&o.app, "tok-ops", &raise).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(&o.app, ingest, Some("tok-i1"), read).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let found = &docs_of(&o.app, &f).await["docs"][0]["read"]["found"];
+    assert_eq!(found["proofs"][0]["kind"], "property");
+    assert_eq!(found["unshaped"], json!(["a"]));
+}
+
+#[tokio::test]
 async fn a_decider_approves_the_plan_a_split_posted_and_its_items_start() {
     let (o, f, _, _) = app_at_31().await;
     let raise = json!({"kind": "format_raised", "to": kbl_core::work::FORMAT_V44});

@@ -366,6 +366,8 @@ pub struct SpecRead {
     /// The sections that state a requirement and name no proof; `top` is the text above the
     /// first heading.
     pub unproven: Vec<String>,
+    /// The sections with a requirement in no EARS shape, when the spec asks for the shapes.
+    pub unshaped: Vec<String>,
     pub proofs: Vec<SpecProof>,
     /// Read after the log took format 43, so the publish gate goes by it.
     pub gated: bool,
@@ -387,6 +389,20 @@ pub fn read_readiness(r: &SpecRead) -> Option<String> {
         return None;
     }
     let short = short_commit(&r.commit);
+    let name = |u: &String| -> String {
+        if u == "top" {
+            "the text above the first heading".into()
+        } else {
+            plain(u)
+        }
+    };
+    if r.unproven.is_empty() && !r.unshaped.is_empty() {
+        let parts: Vec<String> = r.unshaped.iter().map(name).collect();
+        return Some(format!(
+            "At {short}, publishing is refused: these have a requirement in no EARS shape: {}.",
+            parts.join(", ")
+        ));
+    }
     Some(if r.unproven.is_empty() {
         let n = r.proofs.len();
         format!(
@@ -1427,7 +1443,8 @@ fn why_text(why: &str) -> Option<String> {
         "format" => "The log is at an older format. A person raises it first.".into(),
         "too_long" => "A field is longer than the tracker takes.".into(),
         "spec_unread" => "Ingest has not read that commit of the spec since the readiness gate came in. Publish the commit it read last, or wait for it to read this one.".into(),
-        "unproven" => "A section of the spec states a requirement and names no proof. Name a check or a holdout scenario in its kbl marker.".into(),
+        "unproven" => "A section of the spec states a requirement and names no proof. Name a check, a holdout scenario or a property test in its kbl marker.".into(),
+        "unshaped" => "The spec asks for the EARS shapes and a requirement in it is in none. Write it as \u{201c}When \u{2026}, the system SHALL \u{2026}\u{201d} or another EARS shape.".into(),
         "unknown_proof" => "The spec names a holdout scenario this feature does not have. Add the scenario or fix the name.".into(),
         "no_plan" => "That is not a plan waiting for approval. Read the page again.".into(),
         _ => return None,
@@ -2797,5 +2814,18 @@ mod tests {
             signed_out: false,
         };
         assert!(refusal_text(&o).starts_with("A section of the spec states a requirement"));
+        r.unproven.clear();
+        r.unshaped = vec!["claims".into()];
+        assert!(
+            read_readiness(&r)
+                .unwrap()
+                .ends_with("these have a requirement in no EARS shape: claims.")
+        );
+        let o = Outcome::Refused {
+            why: "unshaped".into(),
+            reason: "unshaped".into(),
+            signed_out: false,
+        };
+        assert!(refusal_text(&o).starts_with("The spec asks for the EARS shapes"));
     }
 }

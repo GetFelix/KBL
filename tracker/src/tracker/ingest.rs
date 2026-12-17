@@ -77,6 +77,10 @@ fn allowed(record: &WorkRecord) -> bool {
         | WorkRecord::MainStatus { .. }
         | WorkRecord::Reopened { .. }
         | WorkRecord::Shipped { .. } => true,
+        // Where a merged request's merge went, and the request that undid it.
+        WorkRecord::Deployed { .. }
+        | WorkRecord::RolledBack { .. }
+        | WorkRecord::Reverted { .. } => true,
         // Whether it opens fix work is the tracker's call, under `auto_fix_tries`.
         WorkRecord::CheckFailed { fix, .. } => !fix,
         // Upstream's labels and milestone and a rule's class; never a person's title or tier.
@@ -108,6 +112,9 @@ fn targets(record: &WorkRecord) -> Vec<&ItemId> {
         | WorkRecord::CheckFailed { item, .. }
         | WorkRecord::Reopened { item }
         | WorkRecord::Shipped { item, .. }
+        | WorkRecord::Deployed { item, .. }
+        | WorkRecord::RolledBack { item, .. }
+        | WorkRecord::Reverted { item, .. }
         | WorkRecord::Edited { item, .. }
         | WorkRecord::Closed { item, .. } => vec![item],
         WorkRecord::Linked { item, to } | WorkRecord::Unlinked { item, to } => vec![item, to],
@@ -389,6 +396,9 @@ impl<B: Broker> Tracker<B> {
                                     | WorkRecord::CheckEvidence { .. }
                                     | WorkRecord::PrChanges { .. }
                                     | WorkRecord::CheckFailed { .. }
+                                    | WorkRecord::Deployed { .. }
+                                    | WorkRecord::RolledBack { .. }
+                                    | WorkRecord::Reverted { .. }
                             ))
                 }
             };
@@ -431,15 +441,14 @@ impl<B: Broker> Tracker<B> {
                     *p = u32::try_from(f.proposals.len() + 1).unwrap_or(u32::MAX);
                 }
             }
-            // A doc read's proofs and unproven sections are format 43. On an older
-            // log the read goes in without them, so it lands at the log's format.
-            if core.state.format() < kbl_core::work::FORMAT_V43
-                && let WorkRecord::DocRead {
-                    summary: Some(s), ..
-                } = &mut record
+            // A doc read's proofs and unproven sections are format 43, its
+            // unshaped sections and property proofs 52. On an older log the read
+            // goes in without them, so it lands at the log's format.
+            if let WorkRecord::DocRead {
+                summary: Some(s), ..
+            } = &mut record
             {
-                s.proofs.clear();
-                s.unproven.clear();
+                s.fit_to(core.state.format());
             }
             if !Self::code_index_source_ok(&core.state, &record, source) {
                 return Err(refused("wrong_source"));
@@ -473,6 +482,14 @@ impl<B: Broker> Tracker<B> {
                 {
                     return Err(refused("already_shipped"));
                 }
+            }
+            // Deploy evidence is about a merge the tracker has seen.
+            if let WorkRecord::Deployed { item, .. }
+            | WorkRecord::RolledBack { item, .. }
+            | WorkRecord::Reverted { item, .. } = &record
+                && !merged_request_reported(&core.state, item)
+            {
+                return Err(refused("not_merged"));
             }
             // Ingest removes only an edge it made, so it may not take over one
             // that a prerequisite, an answer, a person or an agent made.

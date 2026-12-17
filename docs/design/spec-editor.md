@@ -502,8 +502,10 @@ checks this at publish, so the split agent never starts from a spec whose requir
 - **A requirement** is a line with an RFC 2119 keyword in capitals as a word of its own: `MUST`, `SHALL` or
   `REQUIRED`. Code spans, fenced code and HTML comments do not count, and neither does the lower case word. This is
   deliberately mechanical: a requirement cannot slip past the gate because nobody tagged it.
-- **A proof** is named in a section's `kbl` marker, beside its rulings: `check:dev/check-export.mjs` for a check, or
-  `scenario:"Old orders go"` for one of the feature's [holdout scenarios](../work-tracker.md#holdout-scenarios). A
+- **A proof** is named in a section's `kbl` marker, beside its rulings: `check:dev/check-export.mjs` for a check,
+  `scenario:"Old orders go"` for one of the feature's [holdout scenarios](../work-tracker.md#holdout-scenarios), or,
+  from format 52, `property:rows_round_trip` for a property-based test, which states the requirement over generated
+  inputs instead of a handful of cases. A
   name with spaces goes in double quotes, and a quoted name is one word, so a `D5` inside it names no ruling. A
   section's proof covers its subsections, and text above the first heading is the part named `top`.
 - **What ingest records.** The `doc_read` summary of a Markdown doc lists the proofs and the sections that state a
@@ -518,6 +520,29 @@ checks this at publish, so the split agent never starts from a spec whose requir
 - **In the editor.** The margin of the spec file says whether the text is ready, marks each section that states a
   requirement with no proof, and lists the proofs a section names. The publish dialog says the same of the commit
   ingest read, and its preview shows the refusal publish would give, since it runs the fold's own step.
+
+## Requirement shape
+
+A requirement that names its proof can still be vague about when it applies. A spec can ask for its requirements in
+the EARS shapes (Easy Approach to Requirements Syntax, Mavin et al., 2009), which make the trigger and the condition of
+each one explicit, and from format 52 the gate holds such a spec to them.
+
+- **Asking for it.** A `kbl` marker anywhere in the doc names `ears`: `<!-- kbl: ears -->`. A doc that does not ask is
+  not held to the shapes, so no spec stops publishing on the raise.
+- **The shapes.** A requirement sentence is `the <system> SHALL <response>`, or `MUST`, either with `NOT`, with up to
+  three clauses before it: `When <trigger>,` for an event, `While <state>,` for a state, `If <trigger>, then` for an
+  unwanted event (`then` may be left out) and `Where <feature>,` for an optional feature. The system's name is 1 to 12
+  words, and a clause's condition runs to the first comma that the main clause or another clause follows, so a list
+  in it may hold commas. `REQUIRED` alone, `Each claim MUST name its attempt` and a sentence whose subject does not
+  start with `the` are in no shape. It is checked by paragraph, so a sentence may run over lines; a list item and a
+  table cell are each their own paragraph, and code spans count as one word.
+- **What ingest records.** The `doc_read` summary lists the sections with a requirement in no shape (`unshaped`), only
+  for a doc that asks. The tracker drops the list on a log below 52, and keeps a property proof there as a check, which
+  it also is.
+- **The gate.** From format 52 `spec_published` is refused with `unshaped` while the read lists any section. The
+  shape is a matter of form, so this never lets through what the proof gate would refuse.
+- **In the editor.** For a doc that asks, the margin says whether every requirement is in a shape and marks each
+  section with one in none; the publish dialog says the same of the commit ingest read.
 
 ## Flowcharts
 
