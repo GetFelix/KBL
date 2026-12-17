@@ -137,6 +137,9 @@ pub struct DocRead {
 #[serde(default)]
 pub struct DocError {
     pub code: String,
+    /// The default-branch commit the failed read was made at. A tracker before it leaves it
+    /// out.
+    pub commit: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -917,6 +920,13 @@ pub fn doc_state(d: &DocRow) -> String {
         _ => String::new(),
     };
     let Some(r) = &d.read else {
+        // The commit ingest looked at is what a save adds the file on.
+        if d.error
+            .as_ref()
+            .is_some_and(|e| e.code == "not_found" && e.commit.as_deref().is_some_and(is_commit))
+        {
+            return "Not in the repo yet. Open it to write it: saving opens a pull request that adds the file.".into();
+        }
         return if err.is_empty() {
             "Not read yet. Ingest reads it from the default branch.".into()
         } else {
@@ -1204,6 +1214,9 @@ mod tests {
             doc_state(spec),
             "Last read failed: the file was not found on the default branch."
         );
+        let mut new = spec.clone();
+        new.error.as_mut().unwrap().commit = Some("a".repeat(40));
+        assert!(doc_state(&new).starts_with("Not in the repo yet."));
         assert!(save_state(api).starts_with("The last save, by ana, failed: The file or its"));
         assert_eq!(docs_summary(&p), "2 artifacts, 2 relations.");
     }
