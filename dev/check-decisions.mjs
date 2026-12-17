@@ -100,7 +100,10 @@ try {
   const read = await w2.tool("work_context", {});
   const answers = read.context.filter((e) => e.entry === "answer");
   check(answers.length === 1, `dw2's work_context holds exactly one answer (${answers.length})`);
-  check(answers[0]?.chosen === taken.chosen || answers[0]?.text?.text === (taken.text?.text ?? taken.chosen), "and it is the answer that was taken");
+  // Either tab can win. work_context renders a picked option as the answer's text, and
+  // free text as written, so the taken answer reads as its option if it has one.
+  const want = taken.chosen ?? taken.text?.text;
+  check(answers[0]?.text?.text === want, `and it is the answer that was taken (${JSON.stringify(answers[0])})`);
   check(read.context.some((e) => e.entry === "question"), "and the question it answers");
   await w2.tool("work_complete", { item });
   void tracker;
