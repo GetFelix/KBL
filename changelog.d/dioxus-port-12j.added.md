@@ -1,0 +1,1 @@
+The Dioxus desktop app saves an artifact as a pull request: Save opens the tracker's one-time start link in the system browser to approve the save on GitHub, and the editor follows the save in the log until it is saved, fails, or the ten minutes a save may wait are over. Saving stays off in the phone app.

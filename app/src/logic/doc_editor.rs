@@ -59,8 +59,8 @@ pub const R_EMPTY: &str =
 pub const R_TOO_LARGE: &str = "The text is over 256 KiB, the most a save holds.";
 pub const R_PENDING: &str =
     "A save of this artifact is under way. Wait for it to end, then save again.";
-/// Saving goes to GitHub and comes back to the web page, which an app window cannot follow yet.
-pub const R_APP: &str = "Saving as a pull request goes to GitHub and back to the web page, so it works in the browser for now. Your draft stays on this device.";
+/// Saving goes to GitHub and back, which the phone app cannot follow yet.
+pub const R_APP: &str = "Saving as a pull request goes to GitHub and back, which the phone app cannot follow yet, so it works in the browser and the desktop app for now. Your draft stays on this device.";
 
 /// Why Save is off, by the tracker's `save_off`.
 pub fn save_off_text(code: &str) -> &'static str {
@@ -77,8 +77,9 @@ pub fn save_off_text(code: &str) -> &'static str {
 }
 
 /// Whether this person may change the text, and whether the tracker would take a save from
-/// them at all. `web` is false in an app window, which cannot come back from GitHub yet.
-pub fn editor_controls(c: DocsContext, web: bool) -> (Control, Control) {
+/// them at all. `saves` is false in a build that cannot follow a save to GitHub and back: the
+/// phone app, for now.
+pub fn editor_controls(c: DocsContext, saves: bool) -> (Control, Control) {
     let p = match c.gate() {
         Err(no) => return (no.clone(), no),
         Ok(p) => p,
@@ -88,7 +89,7 @@ pub fn editor_controls(c: DocsContext, web: bool) -> (Control, Control) {
     }
     let save = if !p.viewer.save {
         Control::no(save_off_text(&p.viewer.save_off))
-    } else if !web {
+    } else if !saves {
         Control::no(R_APP)
     } else {
         Control::on()
@@ -128,33 +129,46 @@ pub fn save_plan(d: &DocRow, person: &str) -> Option<SavePlan> {
     })
 }
 
+/// Where a save comes back to: the web page's own path, or, for an app, nowhere, since the
+/// app reads the outcome from the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveBack<'a> {
+    Page(&'a str),
+    App,
+}
+
 /// The save request: the text goes to the tracker, which keeps it in memory until GitHub
-/// sends the browser back to `back`.
+/// sends the browser back. A page's save comes back to `back`; an app's asks for a one-time
+/// start link to open in the system browser.
 pub fn save_request(
     feature: &str,
     d: &DocRow,
     person: &str,
     text: &str,
-    back: &str,
+    back: SaveBack,
 ) -> Option<Request> {
     let plan = save_plan(d, person)?;
+    let mut body = json!({
+        "feature": feature,
+        "doc": d.a,
+        "base": plan.base,
+        "text": text,
+        "mode": plan.mode,
+    });
+    match back {
+        SaveBack::Page(path) => body["return"] = json!(path),
+        SaveBack::App => body["app"] = json!(true),
+    }
     Some(Request {
         path: "/v1/work/features/docs/save".into(),
-        body: json!({
-            "feature": feature,
-            "doc": d.a,
-            "base": plan.base,
-            "text": text,
-            "mode": plan.mode,
-            "return": back,
-        }),
+        body,
     })
 }
 
 /// Whether Save can act on this doc and text now, with the sentence that says why not. The
 /// route decides again.
-pub fn save_control(c: DocsContext, web: bool, d: &DocRow, person: &str, text: &str) -> Control {
-    let (edit, save) = editor_controls(c, web);
+pub fn save_control(c: DocsContext, saves: bool, d: &DocRow, person: &str, text: &str) -> Control {
+    let (edit, save) = editor_controls(c, saves);
     if !edit.enabled {
         return edit;
     }
@@ -419,6 +433,100 @@ pub fn authorize_url(body: &Value) -> Option<String> {
     ok.then(|| raw.to_string())
 }
 
+/// Where an app's start link points on the tracker.
+pub const START_PATH: &str = "/v1/docs/save/start";
+/// How long a save may wait for GitHub, by the tracker's own limit: past it the tracker has
+/// dropped the text, so nothing more can come of it.
+pub const SAVE_WAIT_MS: f64 = 600_000.0;
+
+/// An app's save once the tracker has kept the text: the link to open in the system browser,
+/// the digest of the text that the log's save will carry, and the newest save of the doc the
+/// app knew of when it asked, so an older save of the same text is not taken for this one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppSave {
+    pub start_url: String,
+    pub digest: String,
+    pub after: u64,
+}
+
+/// Reads the tracker's answer to an app's save. None for a start link that is not the
+/// tracker's start path over http(s), or a digest that is not an artifact id.
+pub fn app_save(body: &Value, d: &DocRow) -> Option<AppSave> {
+    let url = body.get("start_url")?.as_str()?;
+    let digest = body.get("digest")?.as_str()?;
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    // The tracker's public address may carry a path of its own before the start path.
+    let (before, ticket) = rest.split_once("?ticket=")?;
+    let (host, _) = before.split_once('/')?;
+    let tidy = |s: &str| !s.chars().any(|c| c.is_whitespace() || c.is_control());
+    let start = before.ends_with(START_PATH)
+        && !ticket.is_empty()
+        && ticket
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let id = digest.len() == 45
+        && digest.strip_prefix("b-").is_some_and(|h| {
+            h.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        });
+    (!host.is_empty() && !host.contains('@') && tidy(url) && start && id).then(|| AppSave {
+        start_url: url.to_string(),
+        digest: digest.to_string(),
+        after: d.save.as_ref().map_or(0, |s| s.request),
+    })
+}
+
+/// Where an app's save stands by the doc's row in the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppSaveState {
+    /// Nothing in the log yet: the browser has not come back from GitHub.
+    Waiting,
+    /// GitHub let the save run, and the tracker is writing the pull request.
+    Running,
+    Saved,
+    Failed(Option<String>),
+}
+
+/// This save's row, by its digest and a request number newer than the one known when it was
+/// asked.
+pub fn app_save_state(d: &DocRow, s: &AppSave) -> AppSaveState {
+    match d
+        .save
+        .as_ref()
+        .filter(|v| v.request > s.after && v.digest.as_deref() == Some(s.digest.as_str()))
+    {
+        None => AppSaveState::Waiting,
+        Some(v) => match v.state {
+            SaveState::Pending => AppSaveState::Running,
+            SaveState::Saved => AppSaveState::Saved,
+            SaveState::Failed => AppSaveState::Failed(v.code.clone()),
+        },
+    }
+}
+
+/// What the editor says of an app's save as it stands, and whether that is a failure.
+pub fn app_save_words(state: &AppSaveState) -> (String, bool) {
+    match state {
+        AppSaveState::Waiting => (
+            "Approve the save on GitHub in the browser that opened. KBL follows it here. Your draft stays on this device.".into(),
+            false,
+        ),
+        AppSaveState::Running => (
+            "GitHub let the save through. The tracker is making the pull request.".into(),
+            false,
+        ),
+        AppSaveState::Saved => (SAVED.into(), false),
+        AppSaveState::Failed(code) => (save_error(code.as_deref().unwrap_or("refused")).into(), true),
+    }
+}
+
+/// Said when no save came back within the tracker's wait.
+pub const APP_SAVE_EXPIRED: &str = "No save came back from GitHub within ten minutes, so nothing was saved. Your draft stays on this device. Save again to start over.";
+
+const SAVED: &str = "Saved as a pull request. The artifact shows its link; ingest reads the file again once it merges.";
+
 /// Words for a save the tracker refused before the browser left, by its `why`; None for one
 /// with no words of its own.
 pub fn save_refusal(why: &str) -> Option<&'static str> {
@@ -557,11 +665,7 @@ pub fn take_save_result(search: &str) -> Option<(String, bool, String)> {
     };
     Some(match code {
         Some(c) => (save_error(&c).into(), true, rest),
-        None => (
-            "Saved as a pull request. The artifact shows its link; ingest reads the file again once it merges.".into(),
-            false,
-            rest,
-        ),
+        None => (SAVED.into(), false, rest),
     })
 }
 
@@ -674,13 +778,64 @@ mod tests {
             by: "ana".into(),
             state: SaveState::Failed,
             code: Some("conflict".into()),
+            digest: None,
         });
         assert_eq!(save_plan(&d, "ana").unwrap().base, A);
-        let r = save_request("f-1", &d, "ana", "text", "/?view=features").unwrap();
+        let r = save_request("f-1", &d, "ana", "text", SaveBack::Page("/?view=features")).unwrap();
         assert_eq!(r.body["mode"], "new_pr");
         assert_eq!(r.body["return"], "/?view=features");
         assert_eq!(save_label(&d, false).0, LabelKind::Pr);
         assert_eq!(save_label(&d, true).0, LabelKind::Draft);
+    }
+
+    #[test]
+    fn an_app_save_asks_for_a_start_link_and_follows_its_digest() {
+        let mut d = doc();
+        let r = save_request("f-1", &d, "ana", "text", SaveBack::App).unwrap();
+        assert_eq!(r.body["app"], true);
+        assert!(r.body.get("return").is_none());
+        let dig = format!("b-{}", "A".repeat(43));
+        let good = json!({"start_url": "https://kbl.example/v1/docs/save/start?ticket=ab_C-9", "digest": dig});
+        let s = app_save(&good, &d).unwrap();
+        assert_eq!(s.after, 0);
+        let under = json!({"start_url": "https://kbl.example/team/v1/docs/save/start?ticket=x", "digest": dig});
+        assert!(app_save(&under, &d).is_some());
+        for bad in [
+            json!({"start_url": "javascript:alert(1)", "digest": dig}),
+            json!({"start_url": "https://kbl.example/v1/docs/save/startx?ticket=a", "digest": dig}),
+            json!({"start_url": "https://kbl.example/elsewhere?ticket=a", "digest": dig}),
+            json!({"start_url": "https://kbl.example/v1/docs/save/start?ticket=a&x=y", "digest": dig}),
+            json!({"start_url": "https://u@kbl.example/v1/docs/save/start?ticket=a", "digest": dig}),
+            json!({"start_url": "https://kbl.example/v1/docs/save/start?ticket=a b", "digest": dig}),
+            json!({"start_url": "https://kbl.example/v1/docs/save/start?ticket=", "digest": dig}),
+            json!({"start_url": "https://kbl.example/v1/docs/save/start?ticket=a", "digest": "b-short"}),
+        ] {
+            assert_eq!(app_save(&bad, &d), None, "{bad}");
+        }
+        assert_eq!(app_save_state(&d, &s), AppSaveState::Waiting);
+        let row = |request, digest: &str, state| DocSave {
+            request,
+            by: "ana".into(),
+            state,
+            code: (state == SaveState::Failed).then(|| "conflict".into()),
+            digest: Some(digest.into()),
+        };
+        // An older save of the same text is not this one.
+        d.save = Some(row(1, &dig, SaveState::Saved));
+        let s = app_save(&good, &d).unwrap();
+        assert_eq!(s.after, 1);
+        assert_eq!(app_save_state(&d, &s), AppSaveState::Waiting);
+        d.save = Some(row(2, "b-other", SaveState::Pending));
+        assert_eq!(app_save_state(&d, &s), AppSaveState::Waiting);
+        d.save = Some(row(2, &dig, SaveState::Pending));
+        assert_eq!(app_save_state(&d, &s), AppSaveState::Running);
+        d.save = Some(row(2, &dig, SaveState::Saved));
+        assert_eq!(app_save_state(&d, &s), AppSaveState::Saved);
+        d.save = Some(row(2, &dig, SaveState::Failed));
+        assert_eq!(
+            app_save_state(&d, &s),
+            AppSaveState::Failed(Some("conflict".into()))
+        );
     }
 
     #[test]
