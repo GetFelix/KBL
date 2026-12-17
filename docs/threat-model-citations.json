@@ -522,6 +522,25 @@
   "if self.login_map(source, user_id).is_some() || edited {",
   "&& created_ms <= now_ms.saturating_add(MAX_SKEW_MS)"
  ],
+ "core/src/work_fold/deploys.rs#State::deployed": [
+  "if !env_ok(env) || !sha_ok(sha) {",
+  "Some(i) if it.deploys[i].rolled_back.is_none() => return Err(Reject::Duplicate),",
+  "None if it.deploys.len() >= MAX_DEPLOY_ENVS => return Err(Reject::LimitReached),"
+ ],
+ "core/src/work_fold/deploys.rs#State::merged_mut": [
+  "if rec.actor == Actor::Agent {",
+  "if it.closed != Some(Closure::Merged) {"
+ ],
+ "core/src/work_fold/deploys.rs#State::reverted": [
+  "if pr.len() > MAX_PR_REF {",
+  "if it.pr.as_deref() == Some(pr) {",
+  "if it.reverted.is_some() {"
+ ],
+ "core/src/work_fold/deploys.rs#State::rolled_back": [
+  ".ok_or(Reject::UnknownEntry)?;",
+  "if d.rolled_back.is_some() {",
+  "if d.sha == sha {"
+ ],
  "core/src/work_fold/docs.rs#DocSpace::confirm_derived": [
   "p.state = LinkState::Confirmed { at: offset };"
  ],
@@ -1875,7 +1894,8 @@
   "if let WorkRecord::Shipped { item, .. } = &record {",
   "let ours = core.recall.ingest_edges.contains(&edge);",
   "TextRead::Text(old) if old == text => {",
-  "s.fit_to(core.state.format());"
+  "s.fit_to(core.state.format());",
+  "| WorkRecord::Reverted { item, .. } = &record"
  ],
  "tracker/src/tracker/ingest.rs#ingest_roots": [
   ".filter(|(source, _, _)| only.is_none_or(|o| o == *source))"
@@ -1985,6 +2005,9 @@
  ],
  "tracker/src/tracker/tools.rs#check_sizes": [
   "pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {",
+  "if !env_ok(env) {",
+  "if !sha_ok(sha) {",
+  "if pr.is_empty() || pr.len() > MAX_PR_REF {",
   "| WorkRecord::HumanInput { text, .. }",
   "| WorkRecord::Steered { text, .. } => check_content(\"text\", text),",
   "kbl_core::work::MAX_RULES_TEXT",

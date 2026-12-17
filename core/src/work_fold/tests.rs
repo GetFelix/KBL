@@ -3224,6 +3224,7 @@ mod classes;
 mod code;
 mod contenders;
 mod decide;
+mod deploys;
 mod docs;
 mod features;
 mod fix_check;

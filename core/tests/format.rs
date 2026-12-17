@@ -3066,3 +3066,54 @@ fn the_fifty_second_format_gates_publish_on_the_requirement_shape() {
     assert_eq!(read.summary.proofs[0].kind, ProofKind::Property);
     assert!(read.summary.unshaped.is_empty());
 }
+
+/// The fifty-third format records where a merged root's merge went. A deploy
+/// is refused before the raise. After it a merged root keeps one deploy per
+/// environment, a rollback marks one and a later deploy replaces it, a
+/// revert is recorded once, and lane metrics count all three. An agent writes
+/// none, and an unmerged item takes none. Its folded state is pinned in
+/// `wasm/golden/format_53.state.json`.
+const FORMAT_53_LOG: &str = include_str!("work_format_53.jsonl");
+
+#[test]
+fn the_fifty_third_format_records_deploys_rollbacks_and_reverts() {
+    use kbl_core::names::ItemId;
+    assert_eq!(kbl_core::work::FORMAT_V53, 53);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V53) };
+    let log = entries(FORMAT_53_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    assert_eq!(
+        s.rejections
+            .iter()
+            .map(|r| (r.offset, r.why))
+            .collect::<Vec<_>>(),
+        [
+            (8, Reject::Format),
+            (10, Reject::ActorNotAllowed),
+            (16, Reject::Duplicate),
+            (18, Reject::NotMerged)
+        ]
+    );
+    let r1 = &s.items[&ItemId::new("r1").unwrap()];
+    let envs: Vec<_> = r1
+        .deploys
+        .iter()
+        .map(|d| (d.env.as_str(), &d.sha[..4], d.rolled_back.is_some()))
+        .collect();
+    assert_eq!(
+        envs,
+        [("staging", "1111", false), ("production", "3333", false)]
+    );
+    assert_eq!(r1.rollbacks, 1);
+    assert_eq!(r1.reverted.as_ref().unwrap().pr, "GetFelix/felix#12");
+    let lane = r1.lane_at_merge.as_ref().unwrap().lane;
+    let stats = s.lane_stats(0, 10_000);
+    let c = &stats.lanes[lane as usize];
+    assert_eq!(
+        (c.merged, c.deployed, c.rolled_back, c.reverted),
+        (1, 1, 1, 1)
+    );
+}

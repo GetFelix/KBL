@@ -1141,6 +1141,10 @@ pub fn redact_record(record: &mut WorkRecord) {
         WorkRecord::Selected { why, .. } => redact_in(why),
         // A count and a tier name, which the fold checks is a plain name.
         WorkRecord::ContendersSet { .. } => {}
+        // Names, commits and a request reference, which every reader may see.
+        WorkRecord::Deployed { .. }
+        | WorkRecord::RolledBack { .. }
+        | WorkRecord::Reverted { .. } => {}
         WorkRecord::Step {
             command, output, ..
         } => {
