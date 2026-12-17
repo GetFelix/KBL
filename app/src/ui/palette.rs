@@ -7,8 +7,12 @@ use dioxus::prelude::*;
 
 use super::work;
 use crate::app::{self, ConfirmKind, Overlay, Store, WriteDialog};
+use crate::logic::features::{light_word, sort_rows};
 use crate::logic::group_by::{GROUP_KEYS, NO_GROUP, effective_group, group_label};
-use crate::logic::keys::{COMMANDS, KeyPress, command, command_for, display_chord};
+use crate::logic::keys::{
+    COMMANDS, KeyPress, SEQUENCE_MS, command, command_for, display_chord, sequence_command,
+    starts_sequence,
+};
 use crate::logic::list::{
     Direction, Edge, board_edge, in_scope, lane_edge, move_board, move_by, move_lanes,
     selection_for, shown_rows, swimlanes, visible,
@@ -19,7 +23,7 @@ use crate::logic::views::{
     Facet, Layout, View, ViewSpec, decode_spec, delete_view, facet_value_label, facets,
     name_problem, rename_view, save_view, set_filter, summary,
 };
-use crate::logic::writes::{WriteKind, can};
+use crate::logic::writes::{ASSIGN_FORMAT, FLAG_FORMAT, NEEDS_FORMAT, WriteKind, can, log_takes};
 use crate::net;
 
 /// The commands this app carries out. Others in the list wait for later parts.
@@ -53,6 +57,12 @@ pub const HANDLED: &[&str] = &[
     "clearFilters",
     "saveView",
     "children",
+    "density",
+    "theme",
+    "goFeature",
+    "commitDecision",
+    "publishSpec",
+    "proposeDecision",
     "accept",
     "closeItems",
     "flag",
@@ -74,20 +84,29 @@ pub const HANDLED: &[&str] = &[
     "docProblems",
     "docDiscard",
     "docLeave",
+    "docLink",
 ];
 
 /// Commands only the open editor offers; it carries them out itself.
-const EDITOR: [&str; 6] = [
+const EDITOR: [&str; 7] = [
     "docSave",
     "docMode",
     "docProblem",
     "docProblems",
     "docDiscard",
     "docLeave",
+    "docLink",
 ];
 
 /// Commands only a feature's page offers.
-const FEATURE_PAGE: [&str; 3] = ["featureGraph", "linkProposals", "flowcharts"];
+const FEATURE_PAGE: [&str; 6] = [
+    "commitDecision",
+    "publishSpec",
+    "proposeDecision",
+    "featureGraph",
+    "linkProposals",
+    "flowcharts",
+];
 
 /// True when a feature's page is open.
 fn on_feature_page(store: Store) -> bool {
@@ -103,13 +122,22 @@ fn on_graph(store: Store) -> bool {
 
 const MAX_ROWS: usize = 50;
 
-/// The chords this app answers: one key with modifiers. Two-key sequences come later.
+/// The keys a command lists, chords and two-key sequences alike.
 fn chords(c: &crate::logic::keys::Command) -> Vec<&'static str> {
-    c.keys
-        .iter()
-        .copied()
-        .filter(|k| !k.contains(" then "))
-        .collect()
+    c.keys.to_vec()
+}
+
+thread_local! {
+    /// When the first key of a two-key sequence was pressed, and which key it was.
+    static FIRST: std::cell::Cell<(f64, char)> = const { std::cell::Cell::new((f64::NEG_INFINITY, ' ')) };
+}
+
+/// Whether a dialog is over the page. Its own keys are its own, as on the TypeScript page.
+fn dialog_open(store: Store) -> bool {
+    *store.dialog.peek() != WriteDialog::None
+        || *store.feature_dialog.peek() != app::FeatureDialog::None
+        || store.leave.peek().is_some()
+        || *store.sign_in_open.peek()
 }
 
 /// Marks a field as focused or not, so letter keys type while it is.
@@ -140,6 +168,9 @@ pub fn on_key(mut store: Store, e: KeyboardEvent) {
         }
         return;
     }
+    if dialog_open(store) {
+        return;
+    }
     let press = KeyPress {
         key,
         meta: m.meta(),
@@ -147,6 +178,30 @@ pub fn on_key(mut store: Store, e: KeyboardEvent) {
         alt: m.alt(),
         in_text: *store.typing.peek(),
     };
+    // G then F opens Features, as in Linear's two-key jumps. G still means Group by on its own;
+    // the second key may land in the Group by field the first one focused.
+    let plain = !press.meta && !press.ctrl && !press.alt;
+    let mut one = press.key.chars();
+    let letter = one.next().filter(|_| one.next().is_none());
+    if plain && let Some(k) = letter {
+        let now = net::now_ms();
+        let (at, first) = FIRST.with(|f| f.get());
+        let second = (now - at < SEQUENCE_MS)
+            .then(|| sequence_command(&first.to_string(), &k.to_string()))
+            .flatten();
+        FIRST.with(|f| {
+            f.set(if !press.in_text && starts_sequence(&k.to_string()) {
+                (now, k)
+            } else {
+                (f64::NEG_INFINITY, ' ')
+            })
+        });
+        if let Some(id) = second {
+            e.prevent_default();
+            run(store, id);
+            return;
+        }
+    }
     let Some(id) = command_for(&press, net::on_mac()).filter(|id| HANDLED.contains(id)) else {
         return;
     };
@@ -155,6 +210,10 @@ pub fn on_key(mut store: Store, e: KeyboardEvent) {
         return;
     }
     e.prevent_default();
+    // Outside a list, G only starts G then F: there is no Group by field to go to.
+    if id == "groupBy" && !matches!(*store.view.peek(), View::All | View::Blocked | View::Inbox) {
+        return;
+    }
     run(store, id);
 }
 
@@ -188,6 +247,43 @@ pub fn run(mut store: Store, id: &str) {
             let t = *store.theme.peek();
             store.theme.set(t.other());
         }
+        "density" => {
+            let compact = !*store.compact.peek();
+            net::local_set(
+                app::DENSITY_KEY,
+                if compact { "compact" } else { "comfortable" },
+            );
+            store.compact.set(compact);
+        }
+        "goFeature" => {
+            store.palette_query.set("Go to feature".into());
+            store.overlay.set(Overlay::Palette);
+        }
+        "commitDecision" | "publishSpec" | "proposeDecision" if on_feature_page(store) => {
+            store.feature_command.set(Some(match id {
+                "commitDecision" => "commit",
+                "publishSpec" => "publish",
+                _ => "propose",
+            }));
+        }
+        // On a feature's page the same key writes to its thread.
+        "children" if on_feature_page(store) => store.feature_command.set(Some("comment")),
+        // On Features the same keys walk its own rows, the thread or the graph.
+        "next" | "previous" | "first" | "last" if view == View::Features => {
+            let selector = if !on_feature_page(store) {
+                ".feature-row"
+            } else if on_graph(store) {
+                ".gnode, .graph-row a"
+            } else {
+                ".thread-entry"
+            };
+            let (step, edge) = match id {
+                "next" => (1, ""),
+                "previous" => (-1, ""),
+                edge => (0, edge),
+            };
+            crate::dom::focus_step(selector, step, edge);
+        }
         "open" if in_list => {
             // Only a row the list shows; a selection the filters hid opens nothing.
             let id = store.selected.peek().clone();
@@ -198,6 +294,15 @@ pub fn run(mut store: Store, id: &str) {
         "close" => {
             if store.open.peek().is_some() {
                 super::panel::close(store);
+            } else if on_feature_page(store) && !editor_open(store) {
+                // Back to the list of features. Not from a field: a half-written comment stays.
+                if !*store.typing.peek() {
+                    let left = store.feature.peek().clone();
+                    app::open_feature(store, None);
+                    if let Some(f) = left {
+                        focus(&format!("feature-row-{f}"));
+                    }
+                }
             } else if !store.spec.peek().query.is_empty() {
                 app::change_spec(store, |v| v.query.clear());
             } else if !store.marked.peek().is_empty() {
@@ -463,12 +568,31 @@ fn show_item(mut store: Store, id: &str) {
     store.selected.set(Some(pick));
 }
 
+/// Whether the palette lists a command now: a write the log or the sign-in cannot take is left
+/// out, as the TypeScript page did.
+fn offered(store: Store, id: &str) -> bool {
+    let snap = store.snap.peek();
+    let items = snap.as_ref().map(|s| s.items.as_slice()).unwrap_or(&[]);
+    let signed_in = app::signed_in(store).is_some();
+    match id {
+        "flag" | "unflag" => log_takes(items, FLAG_FORMAT),
+        "assign" => signed_in && log_takes(items, ASSIGN_FORMAT),
+        "needs" => signed_in && log_takes(items, NEEDS_FORMAT),
+        "redo" => signed_in,
+        "goFeature" => snap.as_ref().is_some_and(|s| !s.features.is_empty()),
+        // Linking is the Artifacts tab's; the spec on the Spec tab is linked already.
+        "docLink" => store.editing.peek().is_some(),
+        _ => true,
+    }
+}
+
 fn entries(store: Store) -> Vec<Entry> {
     let mut out: Vec<Entry> = COMMANDS
         .iter()
         .filter(|c| c.id != "palette" && HANDLED.contains(&c.id))
         .filter(|c| !FEATURE_PAGE.contains(&c.id) || on_feature_page(store))
         .filter(|c| !EDITOR.contains(&c.id) || editor_open(store))
+        .filter(|c| offered(store, c.id))
         .map(|c| Entry {
             key: format!("cmd:{}", c.id),
             label: c.label.to_string(),
@@ -507,6 +631,16 @@ fn entries(store: Store) -> Vec<Entry> {
                 key: format!("group:{id}"),
                 label: format!("Group by: {label}"),
                 hint: None,
+                section: "Commands",
+            });
+        }
+    }
+    if let Some(s) = snap.as_ref() {
+        for f in sort_rows(&s.features) {
+            out.push(Entry {
+                key: format!("feature:{}", f.id),
+                label: format!("Go to feature: {}", f.name()),
+                hint: Some(format!("{} · {}", light_word(&f.light.light), f.id)),
                 section: "Commands",
             });
         }
@@ -560,6 +694,7 @@ fn choose(mut store: Store, e: &Entry) {
             });
         }
         "item" => show_item(store, rest),
+        "feature" => app::open_feature(store, Some(rest.to_string())),
         _ => {}
     }
 }
@@ -580,7 +715,14 @@ pub fn Overlays() -> Element {
 #[component]
 fn Palette() -> Element {
     let mut store: Store = use_context();
-    let mut query = use_signal(String::new);
+    // "Go to feature" opens it with that typed in; the next open starts empty.
+    let mut query = use_signal(move || {
+        let q = store.palette_query.peek().clone();
+        if !q.is_empty() {
+            store.palette_query.set(String::new());
+        }
+        q
+    });
     let mut active = use_signal(|| 0usize);
     let all = use_hook(|| entries(store));
     let shown: Vec<Entry> = rank(&all, &query.read())
@@ -704,7 +846,11 @@ fn Chord(keys: Vec<String>) -> Element {
     rsx! {
         span { class: "chord",
             for k in keys {
-                kbd { "{k}" }
+                if k == "then" {
+                    span { class: "chord-then", " then " }
+                } else {
+                    kbd { "{k}" }
+                }
             }
         }
     }

@@ -52,6 +52,12 @@ mod imp {
         pub fn set_theme(key: &str);
         #[wasm_bindgen(js_name = setTitle)]
         pub fn set_title(title: &str);
+        #[wasm_bindgen(js_name = setDensity)]
+        pub fn set_density(compact: bool);
+        #[wasm_bindgen(js_name = openFold)]
+        pub fn open_fold(id: &str);
+        #[wasm_bindgen(js_name = focusStep)]
+        pub fn focus_step(selector: &str, step: i32, edge: &str);
     }
 
     /// Waits for a step that answers a promise, and reads its answer as a bool.
@@ -283,6 +289,31 @@ pub fn set_theme(key: &str) {
     imp::set_theme(key);
     #[cfg(not(feature = "web"))]
     call("setTheme", &[j(key)]);
+}
+
+/// Sets `data-density` on the root element: compact, or the default when off.
+pub fn set_density(compact: bool) {
+    #[cfg(feature = "web")]
+    imp::set_density(compact);
+    #[cfg(not(feature = "web"))]
+    call("setDensity", &[j(compact)]);
+}
+
+/// Opens the `<details>` fold `id`.
+pub fn open_fold(id: &str) {
+    #[cfg(feature = "web")]
+    imp::open_fold(id);
+    #[cfg(not(feature = "web"))]
+    call("openFold", &[j(id)]);
+}
+
+/// Moves the focus `step` along what `selector` matches, or to its first or last with `edge`
+/// ("first", "last" or "").
+pub fn focus_step(selector: &str, step: i32, edge: &str) {
+    #[cfg(feature = "web")]
+    imp::focus_step(selector, step, edge);
+    #[cfg(not(feature = "web"))]
+    call("focusStep", &[j(selector), j(step), j(edge)]);
 }
 
 /// The window's title. `document::Title` sets it through eval on the web, which the policy refuses.

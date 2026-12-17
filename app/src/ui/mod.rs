@@ -76,6 +76,10 @@ pub fn App() -> Element {
     use_effect(use_reactive!(|theme| {
         crate::dom::set_theme(theme);
     }));
+    let compact = *store.compact.read();
+    use_effect(use_reactive!(|compact| {
+        crate::dom::set_density(compact);
+    }));
     let view = *store.view.read();
     rsx! {
         document::Stylesheet { href: "{FONTS}/fonts.css" }

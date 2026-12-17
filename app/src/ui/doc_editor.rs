@@ -490,6 +490,13 @@ pub(super) fn Editor(
             }
         }
         "docLeave" => eval_focus("editor-title"),
+        // Out of the editor, through the same question as Leave, to the form that links one.
+        "docLink" => app::leave_then(store, false, move || {
+            let mut store = store;
+            typing(store, false);
+            store.editing.set(None);
+            eval_focus("docs-link-kind");
+        }),
         "flowcharts" => said.set("Leave the editor to see the flowcharts.".into()),
         _ => {}
     });

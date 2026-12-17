@@ -77,6 +77,8 @@ pub struct Store {
     pub view: Signal<View>,
     /// Light or dark, from the link or the system, switched from the palette for the run.
     pub theme: Signal<crate::logic::theme::Theme>,
+    /// Compact density: tighter rows and cards. Kept in this browser, as the TypeScript page did.
+    pub compact: Signal<bool>,
     /// The gateway's host, shown beside the connection state.
     pub host: Signal<String>,
     /// The room whose log the page follows, for keys kept per room.
@@ -151,6 +153,11 @@ pub struct Store {
     pub editing: Signal<Option<(String, u32)>>,
     /// An editor command from the palette, which the open editor runs and clears.
     pub editor_command: Signal<Option<&'static str>>,
+    /// A feature page command from a key or the palette (`commit`, `publish`, `propose`,
+    /// `comment`), which the open feature page runs and clears.
+    pub feature_command: Signal<Option<&'static str>>,
+    /// What the command palette opens with typed in, such as "Go to feature".
+    pub palette_query: Signal<String>,
     /// The proposal whose Accept was opened from the spec margin to write it into the text:
     /// (feature, proposal).
     pub write_here: Signal<Option<(String, u32)>>,
@@ -310,6 +317,7 @@ pub enum Overlay {
 /// TypeScript page, so both read the same views.
 pub const VIEWS_KEY: &str = "kbl.dashboard.views";
 pub const CHILDREN_KEY: &str = "kbl.dashboard.children";
+pub const DENSITY_KEY: &str = "kbl.dashboard.density";
 
 /// Where the viewer stands with the tracker.
 #[derive(Clone, Debug, PartialEq)]
@@ -410,6 +418,7 @@ impl Store {
             expanded: Signal::new(Vec::new()),
             collapsed: Signal::new(Vec::new()),
             child_cards: Signal::new(net::local_get(CHILDREN_KEY).as_deref() == Some("cards")),
+            compact: Signal::new(net::local_get(DENSITY_KEY).as_deref() == Some("compact")),
             saved: Signal::new(parse_saved(net::local_get(VIEWS_KEY).as_deref())),
             overlay: Signal::new(Overlay::None),
             typing: Signal::new(false),
@@ -420,6 +429,8 @@ impl Store {
             docs_read: Signal::new(DocsRead::default()),
             editing: Signal::new(None),
             editor_command: Signal::new(None),
+            feature_command: Signal::new(None),
+            palette_query: Signal::new(String::new()),
             write_here: Signal::new(None),
             written: Signal::new(None),
             mine: Signal::new(MineRead::default()),
