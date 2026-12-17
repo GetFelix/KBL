@@ -151,7 +151,7 @@ jobs:
       - run: cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
       - run: cargo clippy --locked --target wasm32-unknown-unknown --features fixture -- -D warnings
 
-  # The app's web build as the dashboard image serves it at /app/: built with the fixture, opened
+  # The app's web build as the dashboard image serves it at /: built with the fixture, opened
   # in Chrome under the dashboard's policy, every view and doc mode checked with axe-core in both
   # themes. dx runs with NO_DOWNLOADS, so wasm-bindgen and esbuild come from the pinned versions
   # here and in dashboard/package-lock.json. docs/design/dioxus-port.md, part 12f.
@@ -181,9 +181,9 @@ jobs:
       # axe-core for the check, and esbuild for dx.
       - run: npm ci --ignore-scripts
         working-directory: dashboard
-      - name: Build the app with the fixture, at /app/
+      - name: Build the app with the fixture, at /
         working-directory: app
-        run: PATH="$GITHUB_WORKSPACE/dashboard/node_modules/.bin:$PATH" NO_DOWNLOADS=1 DX_TELEMETRY_ENABLED=0 dx build --platform web --features fixture --base-path app --cargo-args=--locked
+        run: PATH="$GITHUB_WORKSPACE/dashboard/node_modules/.bin:$PATH" NO_DOWNLOADS=1 DX_TELEMETRY_ENABLED=0 dx build --platform web --features fixture --cargo-args=--locked
       - name: Policy, page errors and axe-core in headless Chrome, with screenshots
         run: node app/check/browser.mjs app/target/dx/kbl-app/debug/web/public app-shots
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

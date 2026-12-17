@@ -599,3 +599,21 @@ What the TypeScript page showed around every view now shows in the app too.
   was seen, so loading the page announces nothing.
 - **Needs you under a project** says how many more wait on the viewer in other projects, with Show all
   projects.
+
+### What 13d changes
+
+The app is the page. The dashboard image serves the Dioxus web build at `/` and the TypeScript page at `/classic/`
+for one release, so a team that finds something missing can still open the old page while it is reported.
+
+- **Built at the root.** `dx build` runs without `--base-path`, and the TypeScript page builds with Vite's
+  `--base=/classic/`, so each asks for its own files under its own path. nginx answers every path under
+  `/classic/` with its one page, as it did under `/app/`.
+- **Old links still work.** `/app/` and `/app` send the browser to `/` with the same query, so a saved view link
+  opens the same view. Sign-in comes back to the path it started from (`safe_return` keeps any path on the
+  origin), so signing in from `/classic/` returns there.
+- **The quick start keeps the TypeScript page.** Decision: `KBL_APP=0`, which `dev/compose.yml` sets, still
+  leaves the app out and puts the TypeScript page at `/`, because dx and a release wasm build would add several
+  minutes to a cold quick start that already uses most of its 15-minute budget. Removing the TypeScript page
+  (13e) takes its wasm-bindgen build out of the image and brings the app into the quick start.
+- **Checks.** The browser check serves the fixture build at the site's root, as the image does. The release job
+  checks that `/` is the app's page and that `/classic/index.html` is there.

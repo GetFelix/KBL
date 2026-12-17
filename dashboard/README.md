@@ -214,10 +214,10 @@ neither, it may connect to any `wss:` gateway and to `ws:` on this machine. A va
 or `https` origin stops the container. The Helm chart takes the list as `dashboard.gatewayOrigins`. `npm run check`
 serves `dist/` under the same policy and fails on anything it blocks, and `check/csp.test.mjs` tests the script.
 
-The image also serves the Dioxus port of this page (`app/`, [dioxus-port.md](../docs/design/dioxus-port.md)) at
-`/app/`, under the same policy and calling the same `/v1` routes, while the port is under way. The build arg
-`KBL_APP=0` leaves it out; `dev/compose.yml` does so unless `KBL_APP=1` is set, to keep the quick start's cold build
-short.
+The image serves the Dioxus port of this page (`app/`, [dioxus-port.md](../docs/design/dioxus-port.md)) at `/`,
+and this page at `/classic/` for one release, both under the same policy and calling the same `/v1` routes. An old
+`/app/` link is sent to `/` with its view. The build arg `KBL_APP=0` leaves the app out and serves this page at `/`;
+`dev/compose.yml` does so unless `KBL_APP=1` is set, to keep the quick start's cold build short.
 
 An expired or rejected token (`signed_out`, `forbidden`) or an error a retry cannot fix (`trimmed`, `bad_request`,
 `past_end`) stops the page with a message, and for a token it adds that a new sign-in link fixes it. A record of

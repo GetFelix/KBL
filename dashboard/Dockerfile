@@ -25,21 +25,29 @@ RUN set -eu; \
     /tmp/rustup-init -y --profile minimal --default-toolchain "$RUST_TOOLCHAIN" --target wasm32-unknown-unknown; \
     rm /tmp/rustup-init
 ENV PATH=/root/.cargo/bin:$PATH
+# KBL_APP=1 (the default) serves the Dioxus app at / and this TypeScript page at /classic/ for one
+# release; KBL_APP=0 leaves the app out and serves the TypeScript page at /, as before
+# (dev/compose.yml does, to keep the quick start's cold build short). docs/design/dioxus-port.md, 13d.
+ARG KBL_APP=1
 WORKDIR /src
 COPY . .
 # The CLI must match the wasm-bindgen crate in Cargo.lock exactly.
 RUN cargo install wasm-bindgen-cli --locked --version "$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"
 WORKDIR /src/dashboard
 # esbuild's install script only checks its binary; the platform package already carries it.
-RUN npm ci --ignore-scripts && npm run build
+# Under /classic/ the page's own files are asked for there.
+RUN set -eu; \
+    npm ci --ignore-scripts; \
+    if [ "$KBL_APP" = 1 ]; then npm run build -- --base=/classic/; else npm run build; fi
 
-# The Dioxus app (app/, docs/design/dioxus-port.md), served at /app/ beside the TypeScript page
-# while the port runs. KBL_APP=0 skips it (dev/compose.yml does, to keep the quick start's cold
-# build short). dx builds with NO_DOWNLOADS, so every tool it runs comes from here: dx itself and
-# wasm-bindgen-cli from crates.io at locked versions, wasm-opt from binaryen's release checked
-# against its published sha256, and esbuild from the dashboard's package-lock.
+# The Dioxus app (app/, docs/design/dioxus-port.md), served at / with the TypeScript page at
+# /classic/. KBL_APP=0 skips it and puts the TypeScript page at /. dx builds with NO_DOWNLOADS,
+# so every tool it runs comes from here: dx itself and wasm-bindgen-cli from crates.io at locked
+# versions, wasm-opt from binaryen's release checked against its published sha256, and esbuild
+# from the dashboard's package-lock.
 # DX_TELEMETRY_ENABLED=0 keeps dx from reporting the build.
 FROM build AS app
+# A build arg ends with its stage, so this one is declared again.
 ARG KBL_APP=1
 ARG DIOXUS_CLI_VERSION=0.7.12
 ARG BINARYEN_VERSION=129
@@ -47,8 +55,8 @@ ARG BINARYEN_SHA256_X86_64=50b9fa62b9abea752da92ec57e0c555fee578760cd237c4010795
 ARG BINARYEN_SHA256_AARCH64=81d46b86b10876ab615eec67e09fcc5615115a7b189cfe3d466725ee36c46ac2
 WORKDIR /src/app
 RUN set -eu; \
-    mkdir -p /out/app; \
-    if [ "$KBL_APP" != 1 ]; then exit 0; fi; \
+    mkdir -p /out/site; \
+    if [ "$KBL_APP" != 1 ]; then cp -r /src/dashboard/dist/. /out/site/; exit 0; fi; \
     case "$(uname -m)" in \
       x86_64) arch=x86_64; sha="$BINARYEN_SHA256_X86_64" ;; \
       aarch64) arch=aarch64; sha="$BINARYEN_SHA256_AARCH64" ;; \
@@ -61,8 +69,10 @@ RUN set -eu; \
     cargo install dioxus-cli --locked --version "$DIOXUS_CLI_VERSION"; \
     cargo install wasm-bindgen-cli --locked --version "$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"; \
     PATH="/opt/binaryen-version_${BINARYEN_VERSION}/bin:/src/dashboard/node_modules/.bin:$PATH" NO_DOWNLOADS=1 DX_TELEMETRY_ENABLED=0 \
-      dx build --release --platform web --base-path app --cargo-args=--locked; \
-    cp -r target/dx/kbl-app/release/web/public/. /out/app/
+      dx build --release --platform web --cargo-args=--locked; \
+    cp -r target/dx/kbl-app/release/web/public/. /out/site/; \
+    mkdir /out/site/classic; \
+    cp -r /src/dashboard/dist/. /out/site/classic/
 
 FROM public.ecr.aws/nginx/nginx-unprivileged:1-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
 # The base image renders templates into conf.d at start, after it has read the
@@ -72,6 +82,5 @@ ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
 # KBL_SIGN_IN_FILE; see the script).
 COPY --chmod=755 dashboard/kbl-csp.sh /docker-entrypoint.d/15-kbl-csp.sh
 COPY dashboard/nginx.conf.template /etc/nginx/templates/default.conf.template
-COPY --from=build /src/dashboard/dist /usr/share/nginx/html
-COPY --from=app /out/app /usr/share/nginx/html/app
+COPY --from=app /out/site /usr/share/nginx/html
 USER 101

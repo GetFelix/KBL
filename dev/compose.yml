@@ -205,8 +205,9 @@ services:
     build:
       context: ..
       dockerfile: dashboard/Dockerfile
-      # The Dioxus app at /app/ adds dx and a release wasm build to the cold build, so the quick
-      # start leaves it out; KBL_APP=1 docker compose build dashboard puts it in.
+      # The Dioxus app adds dx and a release wasm build to the cold build, so the quick start
+      # leaves it out and serves the TypeScript page at /; KBL_APP=1 docker compose build
+      # dashboard serves the app at / and the TypeScript page at /classic/, as the image does.
       args:
         KBL_APP: ${KBL_APP:-0}
     # nginx exits if the tracker's name does not resolve yet.

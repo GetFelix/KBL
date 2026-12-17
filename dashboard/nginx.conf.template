@@ -14,11 +14,20 @@ server {
   # A redirect keeps the address the browser used, not nginx's own port.
   absolute_redirect off;
 
-  # The Dioxus app (part 12d of docs/design/dioxus-port.md), when the image was built with it.
-  # Its views live in the query string, so every path under /app/ is its one page. The page's
-  # Content-Security-Policy above covers it too.
+  # The Dioxus app is the page at / (part 13d of docs/design/dioxus-port.md), and the TypeScript
+  # page it replaces is at /classic/ for one release. Both keep their views in the query string,
+  # so every path under /classic/ is its one page. The Content-Security-Policy above covers both.
+  # Built with KBL_APP=0, the TypeScript page is at / and /classic/ is not served.
+  location /classic/ {
+    try_files $uri /classic/index.html =404;
+  }
+
+  # The app was at /app/ while the port ran: an old link keeps its view.
+  location = /app {
+    return 301 /$is_args$args;
+  }
   location /app/ {
-    try_files $uri /app/index.html =404;
+    return 301 /$is_args$args;
   }
 
   location /v1/ {

@@ -1,0 +1,1 @@
+The dashboard image now serves the Dioxus app at `/` and the TypeScript dashboard at `/classic/` for one release. Links to the app's old address, `/app/`, open the same view at `/`. Images built with `KBL_APP=0`, as the quick start does, still serve the TypeScript dashboard at `/`.
