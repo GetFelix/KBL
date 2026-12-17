@@ -65,7 +65,23 @@ pub const HANDLED: &[&str] = &[
     "mark",
     "markAll",
     "clearMarks",
+    "featureGraph",
 ];
+
+/// Commands only a feature's page offers.
+const FEATURE_PAGE: [&str; 1] = ["featureGraph"];
+
+/// True when a feature's page is open.
+fn on_feature_page(store: Store) -> bool {
+    *store.view.peek() == View::Features && store.feature.peek().is_some()
+}
+
+/// True when a feature's dependency graph tab is open: there the list's layout key switches the
+/// graph and its list, and clearing filters clears the graph's.
+fn on_graph(store: Store) -> bool {
+    on_feature_page(store)
+        && store.graph.peek().tab == crate::logic::feature_graph::FeatureTab::Graph
+}
 
 const MAX_ROWS: usize = 50;
 
@@ -159,6 +175,34 @@ pub fn run(mut store: Store, id: &str) {
         "prices" => app::open_view(store, View::Prices),
         "workers" => app::open_view(store, View::Workers),
         "sources" => app::open_view(store, View::Sources),
+        "featureGraph" if on_feature_page(store) => {
+            use crate::logic::feature_graph::{FeatureTab, GraphView};
+            let v = store.graph.peek().clone();
+            app::set_graph(
+                store,
+                if v.tab == FeatureTab::Graph {
+                    GraphView::default()
+                } else {
+                    GraphView {
+                        tab: FeatureTab::Graph,
+                        ..v
+                    }
+                },
+            );
+        }
+        "layout" if on_graph(store) => {
+            use crate::logic::feature_graph::GraphMode;
+            let mut v = store.graph.peek().clone();
+            v.mode = match v.mode {
+                GraphMode::Graph => GraphMode::List,
+                GraphMode::List => GraphMode::Graph,
+            };
+            app::set_graph(store, v);
+        }
+        "clearFilters" if on_graph(store) => {
+            let v = store.graph.peek().unfiltered();
+            app::set_graph(store, v);
+        }
         "next" | "previous" | "first" | "last" | "left" | "right" if in_list => step(store, id),
         "search" | "filter" | "groupBy" | "layout" | "collapseGroups" | "expandGroups"
         | "clearFilters" | "saveView" | "children" => {
@@ -370,6 +414,7 @@ fn entries(store: Store) -> Vec<Entry> {
     let mut out: Vec<Entry> = COMMANDS
         .iter()
         .filter(|c| c.id != "palette" && HANDLED.contains(&c.id))
+        .filter(|c| !FEATURE_PAGE.contains(&c.id) || on_feature_page(store))
         .map(|c| Entry {
             key: format!("cmd:{}", c.id),
             label: c.label.to_string(),

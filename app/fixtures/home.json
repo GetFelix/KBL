@@ -309,4 +309,14 @@
 {"v":31,"actor":"person","by":"maintainer","at_ms":1765899975000,"kind":"feature_created","item":"f-orders","title":"Order retention","owner":"maintainer","source":"github","repo":"GetFelix/felix","items":40,"max_depth":3},
 {"v":31,"actor":"person","by":"maintainer","at_ms":1765899976000,"kind":"thread_entry","item":"f-orders","n":1,"entry_kind":"comment","text":"The spec waits on the storage design."},
 {"v":31,"actor":"person","by":"gabriel","at_ms":1765899977000,"kind":"feature_created","item":"f-csv","title":"Export tables as CSV","owner":"gabriel","source":"github","repo":"GetFelix/KBL","items":20,"max_depth":2},
-{"v":31,"actor":"person","by":"gabriel","at_ms":1765899978000,"kind":"feature_closed","item":"f-csv","reason":"Folded into the Spend page work."}]}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899978000,"kind":"feature_closed","item":"f-csv","reason":"Folded into the Spend page work."},
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899979000,"kind":"proposed","item":"fv-3","parent":"f-views","key":"c","work":"fix","title":"List saved views in the sidebar"},
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899980000,"kind":"proposed","item":"fv-4","parent":"f-views","key":"d","work":"fix","title":"Share a link to a saved view"},
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899981000,"kind":"proposed","item":"fv-5","parent":"f-views","key":"e","work":"fix","title":"Move views saved in the browser onto the log"},
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899982000,"kind":"proposed","item":"fv-6","parent":"f-views","key":"f","work":"augment","title":"Document saved views"},
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899983000,"kind":"linked","item":"fv-2","to":"fv-1"},
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899984000,"kind":"linked","item":"fv-3","to":"fv-1"},
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899985000,"kind":"linked","item":"fv-4","to":"fv-3"},
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899986000,"kind":"closed","item":"fv-1","why":"merged"},
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899987000,"kind":"linked","item":"fv-6","to":"fv-2"},
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899988000,"kind":"closed","item":"fv-5","why":"merged"}]}

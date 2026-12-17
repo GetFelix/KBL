@@ -403,8 +403,8 @@ pub fn decode_spec(search: &str) -> ViewSpec {
 /// when nothing else in the address says it.
 pub fn encode_spec(search: &str, v: &ViewSpec) -> String {
     let mut q = parse_query(search);
-    // A view, Features' own list included, shows no feature page.
-    q.retain(|(k, _)| k != FEATURE_PARAM);
+    // A view, Features' own list included, shows no feature page, and so no graph tab.
+    q.retain(|(k, _)| k != FEATURE_PARAM && !super::feature_graph::KEYS.contains(&k.as_str()));
     if v.view == View::Home || v.view == View::Features {
         q.retain(|(k, _)| !LIST_PARAMS.contains(&k.as_str()));
         if v.view == View::Features {
@@ -480,8 +480,13 @@ pub fn decode_feature(search: &str) -> Option<String> {
 /// the room. The list's parameters and the open item belong to other views.
 pub fn encode_feature(search: &str, id: Option<&str>) -> String {
     let mut q = parse_query(search);
+    // Another feature's page starts on its overview.
     q.retain(|(k, _)| {
-        !LIST_PARAMS.contains(&k.as_str()) && k != "view" && k != "item" && k != FEATURE_PARAM
+        !LIST_PARAMS.contains(&k.as_str())
+            && k != "view"
+            && k != "item"
+            && k != FEATURE_PARAM
+            && !super::feature_graph::KEYS.contains(&k.as_str())
     });
     q.push(("view".into(), "features".into()));
     if let Some(id) = id {

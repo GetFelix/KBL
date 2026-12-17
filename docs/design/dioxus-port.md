@@ -326,6 +326,20 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   raising the budget the owner's or an admin's, changing the owner an admin's; a closed feature takes none, and
   each button says why when it is off. The built-in log opens one with `fdialog=new|link|owner|budget`, and
   `create=0` shows the list to someone below triager.
+- **Dependency graph (9d)** is a tab on a feature's page, beside Overview, with its own address (`tab=graph`,
+  `gview=list`, `status=`, `blocked=1`, `critical=1`, `node=`). It reads the fold's `feature_graph_json` only
+  while the tab shows, so the overview pays nothing for it, and draws the fold's own layout: nothing in the app
+  recomputes columns, the critical path, chains or the start order. The drawing and the list form come from the
+  same filtered nodes, so they cannot disagree. Tab visits each box left to right, arrow keys follow a link back
+  or on and step within a column, Enter opens the item, and focusing a box selects it and highlights what must
+  finish first; plus, minus and zero zoom. Past 80 boxes each run of finished work folds into one box, and
+  Enter on it shows the run. Decision: a box cuts an id past 14 characters, because a split's generated ids run
+  past the box and hid the status; the tooltip and the screen-reader label still name it whole. Decision: the
+  Artifacts tab comes with the docs work in part 10, because a tab with nothing behind it is a dead end; an
+  address with `tab=artifacts` shows the overview until then. A new tab or form makes a history entry, and a
+  filter or a selection replaces the current one, as on the web page. Opening another feature starts on its
+  overview. `app/fixtures/home-tail.jsonl` holds the records written by hand for the later pages, so
+  `make-home.mjs` writes the whole fixture again.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts

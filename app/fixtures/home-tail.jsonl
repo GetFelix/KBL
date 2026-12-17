@@ -1,0 +1,32 @@
+{"v":28,"actor":"tracker","by":"ingest","at_ms":1765899950000,"kind":"imported","item":"gh-2260","source":"github","title":"Board layout forgets the collapsed columns","upstream_id":"GetFelix/KBL#2260"}
+{"v":28,"actor":"tracker","by":"ingest","at_ms":1765899951000,"kind":"imported","item":"gh-2261","source":"github","title":"Search misses items with a dash in the id","upstream_id":"GetFelix/KBL#2261"}
+{"v":28,"actor":"tracker","by":"ingest","at_ms":1765899952000,"kind":"imported","item":"gh-2262","source":"github","title":"Export the spend table as CSV","upstream_id":"GetFelix/KBL#2262"}
+{"v":28,"actor":"tracker","by":"ingest","at_ms":1765899953000,"kind":"imported","item":"gh-2263","source":"github","title":"Bulk close keeps the marks of closed items","upstream_id":"GetFelix/KBL#2263"}
+{"v":28,"actor":"person","by":"maintainer","at_ms":1765899960000,"kind":"triaged","item":"gh-2263","tier":2,"why":"The bulk bar reads marks before the fold drops closed items.","depends_on":["gh-2250"],"split":["Drop marks of items that leave the list","Say how many marks were dropped"]}
+{"v":31,"actor":"person","by":"maintainer","at_ms":1765899962000,"kind":"format_raised","to":31}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899963000,"kind":"feature_created","item":"f-views","title":"Saved views that follow the team","owner":"gabriel","source":"github","repo":"GetFelix/KBL","upstream":"GetFelix/KBL#2190","items":60,"max_depth":4}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899964000,"kind":"spec_linked","item":"f-views","repo":"GetFelix/KBL","path":"docs/design/saved-views.md"}
+{"v":31,"actor":"person","by":"maintainer","at_ms":1765899965000,"kind":"thread_entry","item":"f-views","n":1,"entry_kind":"question","text":"Should a view follow the person who saved it into another team?"}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899966000,"kind":"thread_entry","item":"f-views","n":2,"entry_kind":"comment","text":"Not for now: a view belongs to the team whose log holds it.","reply_to":1}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899967000,"kind":"ruling_committed","item":"f-views","n":1,"title":"Views belong to the team","text":"A saved view is stored on the team's log, so everyone in the team sees the same list.","expected_version":296}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899968000,"kind":"spec_published","item":"f-views","commit":"7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3","covers":[1]}
+{"v":31,"actor":"tracker","by":"ingest","at_ms":1765899969000,"kind":"writeback_posted","item":"f-views","ruling":1,"url":"https://github.com/GetFelix/KBL/issues/2190#issuecomment-1"}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899970000,"kind":"ruling_committed","item":"f-views","n":2,"title":"A view keeps its filters, not its marks","text":"Saving a view stores the filters, search and grouping. Marks stay with the person who made them.","expected_version":300}
+{"v":31,"actor":"tracker","by":"ingest","at_ms":1765899971000,"kind":"writeback_failed","item":"f-views","ruling":2,"why":"The issue is locked."}
+{"v":31,"actor":"person","by":"maintainer","at_ms":1765899972000,"kind":"ruling_proposed","item":"f-views","p":1,"title":"Name a view's owner","text":"Each saved view names the person who saved it, and only they or an admin can delete it.","section":"sharing"}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899973000,"kind":"proposed","item":"fv-1","parent":"f-views","key":"a","work":"fix","title":"Store saved views on the log"}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899974000,"kind":"proposed","item":"fv-2","parent":"f-views","key":"b","work":"test","title":"Test that a saved view survives a reload"}
+{"v":31,"actor":"person","by":"maintainer","at_ms":1765899975000,"kind":"feature_created","item":"f-orders","title":"Order retention","owner":"maintainer","source":"github","repo":"GetFelix/felix","items":40,"max_depth":3}
+{"v":31,"actor":"person","by":"maintainer","at_ms":1765899976000,"kind":"thread_entry","item":"f-orders","n":1,"entry_kind":"comment","text":"The spec waits on the storage design."}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899977000,"kind":"feature_created","item":"f-csv","title":"Export tables as CSV","owner":"gabriel","source":"github","repo":"GetFelix/KBL","items":20,"max_depth":2}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899978000,"kind":"feature_closed","item":"f-csv","reason":"Folded into the Spend page work."}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899979000,"kind":"proposed","item":"fv-3","parent":"f-views","key":"c","work":"fix","title":"List saved views in the sidebar"}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899980000,"kind":"proposed","item":"fv-4","parent":"f-views","key":"d","work":"fix","title":"Share a link to a saved view"}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899981000,"kind":"proposed","item":"fv-5","parent":"f-views","key":"e","work":"fix","title":"Move views saved in the browser onto the log"}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899982000,"kind":"proposed","item":"fv-6","parent":"f-views","key":"f","work":"augment","title":"Document saved views"}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899983000,"kind":"linked","item":"fv-2","to":"fv-1"}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899984000,"kind":"linked","item":"fv-3","to":"fv-1"}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899985000,"kind":"linked","item":"fv-4","to":"fv-3"}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899986000,"kind":"closed","item":"fv-1","why":"merged"}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899987000,"kind":"linked","item":"fv-6","to":"fv-2"}
+{"v":31,"actor":"person","by":"gabriel","at_ms":1765899988000,"kind":"closed","item":"fv-5","why":"merged"}
