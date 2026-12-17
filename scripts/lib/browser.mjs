@@ -171,8 +171,9 @@ export async function launch({ width = 1280, height = 800 } = {}) {
   listeners.push((msg) => {
     if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') page.problems.push(msg.params.args.map((a) => a.value ?? a.description ?? '').join(' '));
     if (msg.method === 'Runtime.exceptionThrown') page.problems.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
-    // A blocked web font is not a defect of the page; any other error is.
-    if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error' && !/fonts\.(googleapis|gstatic)\.com|ERR_(INTERNET|NAME|CONNECTION)/.test(`${msg.params.entry.url || ''} ${msg.params.entry.text}`)) page.problems.push(msg.params.entry.text);
+    // A blocked web font is not a defect of the page; any other error is. A failed load names
+    // its address, since Chrome's own text ("the server responded with a status of 404") does not.
+    if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error' && !/fonts\.(googleapis|gstatic)\.com|ERR_(INTERNET|NAME|CONNECTION)/.test(`${msg.params.entry.url || ''} ${msg.params.entry.text}`)) page.problems.push(msg.params.entry.url ? `${msg.params.entry.text} (${msg.params.entry.url})` : msg.params.entry.text);
   });
   return page;
 }
