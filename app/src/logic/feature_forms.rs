@@ -186,6 +186,96 @@ pub struct NewFeatureForm {
     pub upstream: String,
     pub items: String,
     pub depth: String,
+    pub spec: SpecStart,
+    /// The spec file's path in the repo. Empty with a new file means the suggested path.
+    pub spec_path: String,
+}
+
+/// Where a new feature's spec comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpecStart {
+    /// A file that is not in the repo yet: the editor starts it from the spec template, and the
+    /// first save opens the pull request that adds it.
+    #[default]
+    New,
+    /// A file already in the repo.
+    Existing,
+    /// No spec yet; it is linked later.
+    Later,
+}
+
+impl SpecStart {
+    pub const ALL: [SpecStart; 3] = [SpecStart::New, SpecStart::Existing, SpecStart::Later];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            SpecStart::New => "new",
+            SpecStart::Existing => "existing",
+            SpecStart::Later => "later",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.key() == k)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SpecStart::New => "A new file, from the spec template",
+            SpecStart::Existing => "A file already in the repo",
+            SpecStart::Later => "None yet",
+        }
+    }
+}
+
+/// Where a new spec file goes unless the person says otherwise: `docs/design/` and the title
+/// in lower case, words joined by `-`.
+pub fn suggested_spec_path(title: &str) -> String {
+    let mut slug = String::new();
+    for c in title.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+        if slug.len() >= 60 {
+            break;
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    let slug = if slug.is_empty() { "spec" } else { slug };
+    format!("docs/design/{slug}.md")
+}
+
+/// The spec path the form would link, or None when the spec waits. Checked before the feature
+/// is made, so a bad path does not leave a feature without the spec the person asked for.
+pub fn new_spec_path(f: &NewFeatureForm) -> Result<Option<String>, Invalid> {
+    let path = match f.spec {
+        SpecStart::Later => return Ok(None),
+        SpecStart::New if f.spec_path.trim().is_empty() => suggested_spec_path(&f.title),
+        _ => f.spec_path.trim().to_string(),
+    };
+    link_spec_request("", f.source.trim(), &f.repo, &path)?;
+    Ok(Some(path))
+}
+
+/// What links a new feature's spec: the spec link, then the same file as a spec artifact, which
+/// ingest reads and the editor opens.
+pub fn new_spec_requests(feature: &str, f: &NewFeatureForm, path: &str) -> Vec<Request> {
+    let repo = f.repo.trim();
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let mut out = Vec::new();
+    if let Ok(r) = link_spec_request(feature, f.source.trim(), repo, path) {
+        out.push(r);
+        out.push(super::feature_docs::link_request(
+            feature,
+            super::feature_docs::DocKind::Spec,
+            repo,
+            path,
+            name,
+        ));
+    }
+    out
 }
 
 fn owner_problem(owner: &str) -> Option<String> {
@@ -532,6 +622,57 @@ mod tests {
             new_feature_request(&full, None).unwrap().body,
             json!({ "title": "Windows", "source": "github", "repo": "o/r", "owner": "ana", "upstream": "o/r#12", "items": 120, "max_depth": 5 })
         );
+    }
+
+    #[test]
+    fn a_new_feature_links_its_spec_at_the_suggested_path_unless_told_otherwise() {
+        assert_eq!(
+            suggested_spec_path("  Retention: old orders, gone!  "),
+            "docs/design/retention-old-orders-gone.md"
+        );
+        assert_eq!(suggested_spec_path("Über ✓"), "docs/design/ber.md");
+        assert_eq!(suggested_spec_path("✓"), "docs/design/spec.md");
+        assert!(suggested_spec_path(&"a".repeat(500)).len() < 80);
+        let f = form();
+        assert_eq!(f.spec, SpecStart::New);
+        let path = new_spec_path(&f).unwrap().unwrap();
+        assert_eq!(path, "docs/design/retention-windows.md");
+        let reqs = new_spec_requests("f9", &f, &path);
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].path, "/v1/work/features/spec/link");
+        assert_eq!(
+            reqs[0].body,
+            json!({ "feature": "f9", "repo": "GetFelix/felix", "path": path })
+        );
+        assert_eq!(reqs[1].body["doc_kind"], "spec");
+        assert_eq!(reqs[1].body["title"], "retention-windows.md");
+        let typed = NewFeatureForm {
+            spec_path: " specs/r.md ".into(),
+            ..form()
+        };
+        assert_eq!(
+            new_spec_path(&typed).unwrap().as_deref(),
+            Some("specs/r.md")
+        );
+        let later = NewFeatureForm {
+            spec: SpecStart::Later,
+            spec_path: "/nope".into(),
+            ..form()
+        };
+        assert_eq!(new_spec_path(&later).unwrap(), None);
+        let existing = NewFeatureForm {
+            spec: SpecStart::Existing,
+            ..form()
+        };
+        assert_eq!(new_spec_path(&existing).unwrap_err().field, FormField::Path);
+        let slash = NewFeatureForm {
+            spec_path: "/docs/a.md".into(),
+            ..form()
+        };
+        assert_eq!(new_spec_path(&slash).unwrap_err().field, FormField::Path);
+        for s in SpecStart::ALL {
+            assert_eq!(SpecStart::from_key(s.key()), Some(s));
+        }
     }
 
     #[test]

@@ -450,6 +450,19 @@ sequenceDiagram
   feature.
 - **Merging is not done by KBL.** A person reviews and merges the pull request in the source like any other change.
   Once merged, ingest reads the doc at the new default-branch commit and the derived links follow.
+- **A file that is not there yet.** A linked file ingest looked for and did not find has a failed read with code
+  `not_found` and the default-branch commit it looked at, which the docs page shows as `error.commit`. The editor
+  bases a `new_pr` save on that commit, and the commit adds the file, so a spec can be written in KBL before it exists
+  in the repo. Until ingest has looked there is still no base, and Save says so. Once the pull request merges, ingest
+  reads the file at the new head like any other.
+
+A new feature can start its spec the same way. The New feature dialog asks where the spec comes from: a new file from
+the spec template (the default, at `docs/design/<title>.md` unless another path is typed), a file already in the repo,
+or none yet. With a file, the dialog links it as the feature's spec and as a spec artifact after the feature is made,
+and opens the Spec tab. A spec file that is not in the repo opens on the template, with the feature's title as its
+heading and the usual sections, and the first save opens the pull request that adds it. The template states no
+requirement, so it publishes as it stands; its Requirements section says in a comment how a requirement names its
+proof ([Requirements and their proof](#requirements-and-their-proof)).
 
 From the desktop and phone apps, `docs/save` takes `app: true` and answers a one-time start link and the text's
 `digest` instead of the authorize URL. The app opens the link in the system browser, which gets the binding cookie and

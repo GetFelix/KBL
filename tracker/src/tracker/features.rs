@@ -1487,7 +1487,7 @@ impl<B: Broker> Tracker<B> {
                     "title": doc.title,
                     "by": doc.by,
                     "read": read,
-                    "error": doc.read_error.as_ref().map(|e| json!({ "code": e.code, "at": e.at })),
+                    "error": doc.read_error.as_ref().map(|e| json!({ "code": e.code, "at": e.at, "commit": e.commit })),
                     "failing": doc.read_failing(),
                     "save": doc.save.as_ref().map(|v| json!({
                         "request": v.request,

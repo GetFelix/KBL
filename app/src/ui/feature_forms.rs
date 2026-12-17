@@ -9,8 +9,9 @@ use super::feature_dialogs::{Go, Said, Shell, close, focus, typing};
 use crate::app::{self, EditKind, Store};
 use crate::logic::feature_forms::{
     DEFAULT_DEPTH, DEFAULT_ITEMS, DEFAULT_SOURCE, FORM_DEPTH, FORM_ITEMS, FORM_TITLE, FormField,
-    Invalid, NewFeatureForm, SourceChoices, budget_request, created_id, link_spec_request,
-    new_feature_request, owner_request, refused_field,
+    Invalid, NewFeatureForm, SourceChoices, SpecStart, budget_request, created_id,
+    link_spec_request, new_feature_request, new_spec_path, new_spec_requests, owner_request,
+    refused_field, suggested_spec_path,
 };
 use crate::logic::features::{FeaturePage, Request};
 
@@ -201,6 +202,8 @@ pub(super) fn Create(request_key: String) -> Element {
     let upstream = use_signal(String::new);
     let items = use_signal(String::new);
     let depth = use_signal(String::new);
+    let mut spec = use_signal(SpecStart::default);
+    let spec_path = use_signal(String::new);
     let check = use_hook(Check::new);
     let busy = use_signal(|| false);
     let mut sources = use_signal(|| None::<Result<SourceChoices, String>>);
@@ -238,6 +241,16 @@ pub(super) fn Create(request_key: String) -> Element {
         }
         Some(Ok(_)) => "The repo is read through this source.".into(),
     };
+    let (spec_hint, spec_placeholder) = match *spec.read() {
+        SpecStart::New => (
+            "Its path in the repo. The Spec tab opens on the template, and your first save opens the pull request that adds the file.".to_string(),
+            suggested_spec_path(&title.read()),
+        ),
+        _ => (
+            "Its path in the repo, like docs/design/retention.md. The Spec tab opens on it once ingest has read it.".to_string(),
+            "docs/design/NAME.md".to_string(),
+        ),
+    };
     let submit = {
         let vendor = vendor.clone();
         move |e: FormEvent| {
@@ -253,23 +266,64 @@ pub(super) fn Create(request_key: String) -> Element {
                 upstream: upstream.peek().clone(),
                 items: items.peek().clone(),
                 depth: depth.peek().clone(),
+                spec: *spec.peek(),
+                spec_path: spec_path.peek().clone(),
             };
             let r = match new_feature_request(&f, Some(&request_key)) {
                 Ok(r) => r,
                 Err(i) => return check.invalid(i),
             };
+            let path = match new_spec_path(&f) {
+                Ok(p) => p,
+                Err(i) => return check.invalid(i),
+            };
             check.clear();
             let said = format!("Created {}.", f.title.trim());
             send(store, busy, check, FormField::Title, r, move |body| {
-                store.feature_said.set(said);
-                match created_id(&body) {
+                let Some(id) = created_id(&body) else {
+                    store.feature_said.set(said);
+                    return close(store);
+                };
+                let Some(path) = path else {
                     // The page says so, and takes the focus.
-                    Some(id) => {
-                        app::open_feature(store, Some(id));
-                        focus("feature-name");
+                    store.feature_said.set(said);
+                    app::open_feature(store, Some(id));
+                    focus("feature-name");
+                    return;
+                };
+                // The spec is linked, then opened on its own tab. The feature is made either
+                // way, so a refusal here is said on its page rather than in the form.
+                let reqs = new_spec_requests(&id, &f, &path);
+                spawn(async move {
+                    let mut why = None;
+                    for r in reqs {
+                        if let Err((w, _)) = app::feature_send(store, r).await {
+                            why = Some(w);
+                            break;
+                        }
                     }
-                    None => close(store),
-                }
+                    app::open_feature(store, Some(id));
+                    match why {
+                        None => {
+                            store
+                                .feature_said
+                                .set(format!("{said} Its spec is {path}."));
+                            app::set_graph(
+                                store,
+                                crate::logic::feature_graph::GraphView {
+                                    tab: crate::logic::feature_graph::FeatureTab::Spec,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        Some(w) => {
+                            store.feature_said.set(format!(
+                                "{said} The spec could not be linked ({w}). Link it from the Spec tab."
+                            ));
+                            focus("feature-name");
+                        }
+                    }
+                });
             });
         }
     };
@@ -277,7 +331,7 @@ pub(super) fn Create(request_key: String) -> Element {
         Shell { title: "New feature".to_string(), labelled: "feature-new-title", described: "feature-new-lead", wide: false,
             form { class: "feature-dialog-form", novalidate: true, onsubmit: submit,
                 p { id: "feature-new-lead", class: "note",
-                    "A feature holds one spec, its decisions and the work under it. You can link the spec file once it exists."
+                    "A feature holds one spec, its decisions and the work under it."
                 }
                 Field { field: FormField::Title, label: "Title", hint: format!("At most {FORM_TITLE} bytes."), required: true,
                     Text { field: FormField::Title, value: title, check, required: true, maxlength: FORM_TITLE }
@@ -305,6 +359,27 @@ pub(super) fn Create(request_key: String) -> Element {
                 datalist { id: "ff-repos",
                     for r in repos {
                         option { key: "{r}", value: "{r}" }
+                    }
+                }
+                fieldset { class: "field choices",
+                    legend { class: "field-label", "Spec" }
+                    for s in SpecStart::ALL {
+                        label { key: "{s.key()}", class: "choice",
+                            input {
+                                r#type: "radio",
+                                name: "ff-spec",
+                                id: "ff-spec-{s.key()}",
+                                value: s.key(),
+                                checked: *spec.read() == s,
+                                onchange: move |_| spec.set(s),
+                            }
+                            " {s.label()}"
+                        }
+                    }
+                }
+                if *spec.read() != SpecStart::Later {
+                    Field { field: FormField::Path, label: "Spec file", hint: spec_hint, required: *spec.read() == SpecStart::Existing,
+                        Text { field: FormField::Path, value: spec_path, check, required: *spec.read() == SpecStart::Existing, placeholder: spec_placeholder, maxlength: 256usize }
                     }
                 }
                 Field { field: FormField::Owner, label: "Owner", hint: "A person of the team. It is you unless you change it.", required: true,

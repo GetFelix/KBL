@@ -14,9 +14,10 @@ use crate::logic::api_form::{api_form, api_preview, api_problems, link_kind};
 use crate::logic::doc_editor::{
     DraftStore, EDIT_MAX_BYTES, MAX_PROBLEMS, Mode, Problem, SaveBack, base_of, compare_url,
     decode_file, draft_key, editor_controls, find_problems, has_form, has_preview, hold_draft,
-    is_markdown, keep_draft, line_of, load_draft, next_mode, next_problem, offset_of_line,
-    opened_at, opened_published, other_drafts, problem_count, published_text, save_control,
-    save_label, save_refusal, save_request, text_refusal, text_request, utf16_at,
+    is_markdown, keep_draft, line_of, load_draft, new_file_base, next_mode, next_problem,
+    offset_of_line, opened_at, opened_published, other_drafts, problem_count, published_text,
+    save_control, save_label, save_refusal, save_request, spec_template, text_refusal,
+    text_request, utf16_at,
 };
 use crate::logic::feature_docs::{
     DocKind, DocRow, DocsContext, DocsPage, doc_controls, link_request, save_state,
@@ -211,16 +212,31 @@ pub(super) fn Editor(
     let k2 = key.clone();
     let draft_found = use_hook(move || load_draft(&Drafts, &k2));
     let had_draft = draft_found.is_some();
+    // A spec file that is not in the repo yet starts from the template, as a draft against the
+    // empty file it will be.
+    let templated = !had_draft && doc.kind == DocKind::Spec && new_file_base(&doc).is_some();
+    let f5 = feature.clone();
     let mut text = use_signal(|| {
-        draft_found
-            .clone()
-            .unwrap_or_else(|| original.peek().clone())
+        draft_found.clone().unwrap_or_else(|| {
+            if templated {
+                let title = app::feature_page(store, &f5).and_then(|p| p.title);
+                spec_template(title.as_deref().unwrap_or_default())
+            } else {
+                original.peek().clone()
+            }
+        })
     });
     let fetching = !original.peek().is_empty() || text_request(&feature, &doc).is_some();
     let b0 = base.clone();
+    let new_file = new_file_base(&doc).is_some();
     let mut source = use_signal(move || {
         if had_draft {
             "Draft restored from this browser. It was not saved to the repo.".to_string()
+        } else if templated {
+            "This file is not in the repo yet, so it starts from the spec template. Save as a pull request adds it.".to_string()
+        } else if new_file {
+            "This file is not in the repo yet. Write it here: Save as a pull request adds it."
+                .to_string()
         } else if !original.peek().is_empty() {
             opened_published(&b0)
         } else if fetching {

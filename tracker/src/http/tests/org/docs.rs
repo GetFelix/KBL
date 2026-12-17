@@ -430,6 +430,15 @@ async fn the_ingest_token_writes_a_read_of_a_linked_file_and_nothing_else_about_
     let (status, body) = call(&o.app, ingest, Some("tok-i1"), json!({"record": {"kind": "doc_read", "item": f, "a": 1, "commit": COMMIT, "digest": DIGEST, "bytes": 3, "summary": {"ops": [{"key": "GET /a", "returns": big}]}}})).await;
     assert_ne!(status, StatusCode::OK, "{body}");
     assert_eq!(docs_of(&o.app, &f).await["docs"][0]["read"], Value::Null);
+    // A file that is not there yet: the page names the commit ingest looked at, which the
+    // editor saves the new file on.
+    let missing = json!({"record": {"kind": "doc_read", "item": f, "a": 1, "commit": COMMIT, "error": "not_found"}});
+    let (status, body) = call(&o.app, ingest, Some("tok-i1"), missing).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let shown = docs_of(&o.app, &f).await;
+    assert_eq!(shown["docs"][0]["error"]["code"], "not_found");
+    assert_eq!(shown["docs"][0]["error"]["commit"], COMMIT);
+    assert_eq!(shown["docs"][0]["failing"], true);
     let (status, body) = call(
         &o.app,
         ingest,

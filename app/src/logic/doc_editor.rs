@@ -126,11 +126,63 @@ pub fn save_plan(d: &DocRow, person: &str) -> Option<SavePlan> {
             base: pr.head.clone(),
         });
     }
-    let read = d.read.as_ref().filter(|r| is_commit(&r.commit))?;
+    let base = match d.read.as_ref().filter(|r| is_commit(&r.commit)) {
+        Some(read) => read.commit.clone(),
+        None => new_file_base(d)?.to_string(),
+    };
     Some(SavePlan {
         mode: "new_pr",
-        base: read.commit.clone(),
+        base,
     })
+}
+
+/// The commit ingest looked for the file at and did not find it, when nothing has been read:
+/// the file is not in the repo yet. A save based on it opens the pull request that adds the
+/// file. None when ingest has read the file, has not looked yet, or failed for another reason.
+pub fn new_file_base(d: &DocRow) -> Option<&str> {
+    if d.read.is_some() {
+        return None;
+    }
+    let e = d.error.as_ref().filter(|e| e.code == "not_found")?;
+    e.commit.as_deref().filter(|c| is_commit(c))
+}
+
+/// The text a new spec file starts from: a heading with the feature's title and the sections a
+/// spec usually has. It states no requirement, so it is ready to publish as it stands; the
+/// comment in Requirements says how a requirement names its proof.
+pub fn spec_template(title: &str) -> String {
+    let t = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t = if t.is_empty() {
+        "New feature"
+    } else {
+        t.as_str()
+    };
+    format!(
+        "# {t}
+
+What this feature is for, in a paragraph: who it serves and what changes for them.
+
+## Goals
+
+- What it achieves, one line each.
+
+## Non-goals
+
+- What it leaves out on purpose.
+
+## Requirements
+
+<!-- Write each requirement as a line with MUST, SHALL or REQUIRED in capitals, and name what shows it holds in a kbl marker on the line under its heading: a check (kbl: check:dev/check-it.mjs) or one of the feature's holdout scenarios (kbl: scenario:\"Its name\"). The spec publishes once every section that states a requirement names a proof. -->
+
+## Design
+
+How it works: the parts that change, the data they keep and how it flows between them.
+
+## Open questions
+
+- What is not settled yet.
+"
+    )
 }
 
 /// Where a save comes back to: the web page's own path, or, for an app, nowhere, since the
@@ -199,9 +251,11 @@ pub fn save_control(c: DocsContext, saves: bool, d: &DocRow, person: &str, text:
 
 /// The commit the editor opened: the doc as ingest last read it, or `none`.
 pub fn base_of(d: &DocRow) -> String {
-    d.read
-        .as_ref()
-        .map_or_else(|| "none".into(), |r| r.commit.clone())
+    match (&d.read, new_file_base(d)) {
+        (Some(r), _) => r.commit.clone(),
+        (None, Some(c)) => c.to_string(),
+        (None, None) => "none".into(),
+    }
 }
 
 /// The request for the text ingest stored of the doc at its newest read, or none when ingest
@@ -262,7 +316,13 @@ pub fn opened_at(d: &DocRow) -> String {
             "Based on {}, the default branch when it was last read.",
             short(&r.commit)
         ),
-        None => "Ingest has not read this artifact yet, so there is no published version to base the text on.".into(),
+        None => match new_file_base(d) {
+            Some(c) => format!(
+                "Not in the repo yet: ingest looked for it at {} on the default branch. Saving opens a pull request that adds the file.",
+                short(c)
+            ),
+            None => "Ingest has not read this artifact yet, so there is no published version to base the text on.".into(),
+        },
     }
 }
 
@@ -1119,5 +1179,69 @@ mod tests {
         assert_eq!(next_mode(Mode::Text, Api), Mode::Form);
         assert_eq!(next_mode(Mode::Form, Api), Mode::Preview);
         assert_eq!(next_mode(Mode::Text, Flow), Mode::Preview);
+    }
+
+    fn not_found_at(commit: Option<&str>) -> DocRow {
+        let mut d = doc();
+        d.read = None;
+        d.failing = true;
+        d.error = Some(crate::logic::feature_docs::DocError {
+            code: "not_found".into(),
+            commit: commit.map(str::to_string),
+        });
+        d
+    }
+
+    #[test]
+    fn a_file_not_in_the_repo_yet_saves_as_a_new_pull_request_on_the_commit_ingest_looked_at() {
+        let p = page(true, true);
+        let c = DocsContext {
+            signed_in: true,
+            checking: false,
+            page: Some(&p),
+        };
+        let new = not_found_at(Some(B));
+        assert_eq!(new_file_base(&new), Some(B));
+        assert_eq!(
+            save_plan(&new, "ana"),
+            Some(SavePlan {
+                mode: "new_pr",
+                base: B.into()
+            })
+        );
+        assert!(save_control(c, true, &new, "ana", "# A").enabled);
+        assert_eq!(base_of(&new), B);
+        assert!(opened_at(&new).starts_with("Not in the repo yet"));
+        let req = save_request("f1", &new, "ana", "# A", SaveBack::Page("/f")).unwrap();
+        assert_eq!(req.body["base"], B);
+        assert_eq!(req.body["mode"], "new_pr");
+        // A tracker that leaves the commit out, another failure, or a file read since: no new
+        // file to add.
+        let old_tracker = not_found_at(None);
+        assert_eq!(
+            save_control(c, true, &old_tracker, "ana", "x").reason,
+            R_NO_BASE
+        );
+        assert_eq!(base_of(&old_tracker), "none");
+        let mut too_large = not_found_at(Some(B));
+        too_large.error.as_mut().unwrap().code = "too_large".into();
+        assert!(new_file_base(&too_large).is_none());
+        let mut bad = not_found_at(Some("HEAD"));
+        assert!(new_file_base(&bad).is_none());
+        bad.read = doc().read;
+        assert!(new_file_base(&bad).is_none());
+        assert_eq!(base_of(&bad), A);
+    }
+
+    #[test]
+    fn the_spec_template_names_the_feature_and_is_ready_to_publish() {
+        let t = spec_template("  Old orders\n go  ");
+        assert!(t.starts_with("# Old orders go\n"));
+        assert!(spec_template(" ").starts_with("# New feature\n"));
+        let o = crate::logic::spec_marks::read_outline(&kbl_wasm::spec_outline(&t));
+        let titles: Vec<&str> = o.sections.iter().map(|s| s.title.as_str()).collect();
+        assert!(titles.contains(&"Requirements"));
+        assert!(o.unproven.is_empty());
+        assert!(o.sections.iter().all(|s| s.reqs == 0));
     }
 }
