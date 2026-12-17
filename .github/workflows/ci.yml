@@ -142,6 +142,10 @@ jobs:
       # axe-core for the check, and esbuild for dx.
       - run: npm ci --ignore-scripts
         working-directory: dashboard
+      # rust-cache keeps app/target, and with it dx's last bundle. dx then skips copying a folder
+      # asset it thinks is in place, and the page asks for a fonts folder the bundle lacks.
+      - name: Start dx's bundle fresh
+        run: rm -rf app/target/dx
       - name: Build the app with the fixture, at /
         working-directory: app
         run: PATH="$GITHUB_WORKSPACE/dashboard/node_modules/.bin:$PATH" NO_DOWNLOADS=1 DX_TELEMETRY_ENABLED=0 dx build --platform web --features fixture --cargo-args=--locked
