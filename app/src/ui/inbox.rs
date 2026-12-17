@@ -74,10 +74,7 @@ pub fn digit(store: Store, id: &str, e: KeyboardEvent) {
     ) {
         return;
     }
-    let id = serde_json::to_string(id).unwrap_or_default();
-    document::eval(&format!(
-        "document.querySelector('.inbox-item[data-id=\"' + CSS.escape({id}) + '\"] .inbox-act [data-key=\"{c}\"]')?.click()"
-    ));
+    crate::dom::press_inbox_act(id, &c);
 }
 
 /// A strip button that a digit key presses while its row has the focus.
@@ -270,7 +267,7 @@ fn AnswerStrip(item: ItemRow, text: String, busy: bool) -> Element {
             let p = check_answer(&opts, &t, None);
             problem.set(p);
             if p.is_some() {
-                document::eval(&format!("document.getElementById('{field2}')?.focus()"));
+                crate::dom::focus(&field2);
                 return;
             }
             app::write(
@@ -501,7 +498,7 @@ fn AdviceForm(
             id: "inbox-advice-{id}",
             aria_label: "Adjust triage\u{2019}s advice",
             onmounted: move |_| {
-                document::eval(&format!("document.getElementById('{focus}')?.focus()"));
+                crate::dom::focus(&focus);
             },
             onsubmit: move |e: FormEvent| {
                 e.prevent_default();

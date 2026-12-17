@@ -87,10 +87,7 @@ fn tab_key(t: FeatureTab) -> &'static str {
 
 /// Moves the focus to the element with DOM id `dom`.
 fn focus(dom: &str) {
-    let dom = serde_json::to_string(dom).unwrap_or_default();
-    document::eval(&format!(
-        "document.getElementById({dom})?.focus({{preventScroll: false}});"
-    ));
+    crate::dom::focus(dom);
 }
 
 fn node_dom(id: &str) -> String {
@@ -259,14 +256,7 @@ fn Bar(g: FeatureGraph, v: GraphView) -> Element {
                         class: "btn small",
                         onclick: move |_| {
                             spawn(async move {
-                                let room: Option<(f64, f64)> = document::eval(
-                                    "const e = document.getElementById('graph-scroll'); \
-                                     return e ? [e.clientWidth, e.clientHeight] : null;",
-                                )
-                                .join()
-                                .await
-                                .ok()
-                                .flatten();
+                                let room = crate::dom::box_size("graph-scroll").await;
                                 if let Some(z) = room.and_then(|r| fit_zoom(size, r)) {
                                     set_zoom(zoom, z, said);
                                 }
@@ -372,9 +362,7 @@ fn Drawing(g: FeatureGraph, v: GraphView) -> Element {
                             Arrow::Up => (0, -PAN),
                             Arrow::Down => (0, PAN),
                         };
-                        document::eval(&format!(
-                            "document.getElementById('graph-scroll')?.scrollBy({{left: {dx}, top: {dy}}});"
-                        ));
+                        crate::dom::scroll_by("graph-scroll", f64::from(dx), f64::from(dy));
                     }
                 }
             }

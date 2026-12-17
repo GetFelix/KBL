@@ -69,18 +69,13 @@ fn file_title(path: &str) -> String {
 }
 
 fn eval_focus(id: &str) {
-    document::eval(&format!(
-        "setTimeout(() => document.getElementById('{id}')?.focus(), 0)"
-    ));
+    crate::dom::focus(id);
 }
 
 /// Puts the caret at the start of a 1-based line and scrolls it into view.
 fn go_to_line(text: &str, line: usize) {
     let at = utf16_at(text, offset_of_line(text, line));
-    document::eval(&format!(
-        "const t = document.getElementById('editor-text'); if (t) {{ t.focus(); t.setSelectionRange({at}, {at}); \
-         const h = parseFloat(getComputedStyle(t).lineHeight) || 20; t.scrollTop = Math.max(0, ({line} - 3) * h); }}"
-    ));
+    crate::dom::go_to_line(at, line);
 }
 
 #[component]
@@ -201,12 +196,7 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
     let next = use_callback(move |()| {
         let (drow, ddocs) = (drow.clone(), ddocs.clone());
         spawn(async move {
-            let at: usize = document::eval(
-                "return document.getElementById('editor-text')?.selectionStart ?? 0",
-            )
-            .join()
-            .await
-            .unwrap_or(0);
+            let at = crate::dom::selection_start("editor-text").await;
             let t = text.peek().clone();
             let line = line_of(&t, byte_at_utf16(&t, at));
             let probs = all_problems(&t, &drow, &ddocs);
@@ -327,7 +317,7 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
         if key == "Tab" && *tab_indents.peek() && !m.ctrl() && !m.meta() && !m.alt() && !m.shift() {
             e.prevent_default();
             e.stop_propagation();
-            document::eval("document.execCommand('insertText', false, '  ')");
+            crate::dom::insert_text("  ");
             return;
         }
         let press = KeyPress {
@@ -379,9 +369,7 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
                     eval_focus("editor-text");
                 }
             }
-            let _ = document::eval(
-                "const i = document.getElementById('editor-file'); if (i) i.value = '';",
-            );
+            crate::dom::clear_value("editor-file");
         });
     };
 
@@ -519,7 +507,7 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
                                 said.set(edit.reason.clone());
                                 return;
                             }
-                            document::eval("document.getElementById('editor-file')?.click()");
+                            crate::dom::click("editor-file");
                         }
                     },
                     "Open a copy from your computer"

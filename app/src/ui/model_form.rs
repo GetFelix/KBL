@@ -50,27 +50,12 @@ fn schema_key(pointer: &str) -> String {
 /// drawn again. The new control may not be there yet, so it is looked for a few times; when it
 /// never comes, the first control of the form takes the keyboard.
 pub(super) fn type_and_focus(start: usize, end: usize, text: &str, focus: &str) {
-    let t = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
-    document::eval(&format!(
-        "const b = document.getElementById('editor-text'); if (b) {{ b.focus({{ preventScroll: true }}); b.setSelectionRange({start}, {end}); \
-         const ok = {t} ? document.execCommand('insertText', false, {t}) : ({start} === {end} || document.execCommand('delete')); \
-         if (!ok) {{ b.setRangeText({t}, {start}, {end}, 'end'); b.dispatchEvent(new Event('input', {{ bubbles: true }})); }} }} \
-         {}",
-        focus_script(focus)
-    ));
-}
-
-fn focus_script(id: &str) -> String {
-    format!(
-        "let n = 0; const go = () => {{ const e = document.getElementById('{id}'); \
-         if (e && !e.closest('[disabled]')) {{ e.focus({{ preventScroll: false }}); return; }} \
-         if (++n < 20) {{ setTimeout(go, 40); return; }} \
-         document.querySelector('#model-form input, #model-form select, #model-form button')?.focus(); }}; setTimeout(go, 0);"
-    )
+    crate::dom::type_into(start, end, text);
+    crate::dom::focus_form(focus);
 }
 
 pub(super) fn focus_later(id: &str) {
-    document::eval(&focus_script(id));
+    crate::dom::focus_form(id);
 }
 
 #[component]
@@ -135,14 +120,7 @@ pub(super) fn FormHistory(edit: Control) -> Element {
             ("redo", "Nothing to redo.", "form-redo")
         };
         spawn(async move {
-            let changed: bool = document::eval(&format!(
-                "const b = document.getElementById('editor-text'); if (!b) return false; const before = b.value; \
-                 b.focus({{ preventScroll: true }}); document.execCommand('{cmd}'); \
-                 setTimeout(() => document.getElementById('{back}')?.focus(), 0); return b.value !== before;"
-            ))
-            .join()
-            .await
-            .unwrap_or(true);
+            let changed = crate::dom::editor_history(cmd, back).await;
             if !changed {
                 said.set(none.into());
             }

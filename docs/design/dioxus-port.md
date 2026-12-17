@@ -450,6 +450,19 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
   switch is not kept across runs, as on the web page, because the system's setting is the lasting choice and a
   kept switch would quietly override it. Decision: no button in the top bar, because the web page has none and
   the specimen is dark; the palette and the link are enough for the few who want light.
+- **Web build under the dashboard's policy (12c)**: Dioxus's `document::eval` and `document::Title` build a
+  `Function` from a string, which the dashboard's `script-src 'self' 'wasm-unsafe-eval'` refuses; under that
+  policy the 12b web build stopped before the first page drew. Every page step now lives in `app/src/dom.js`
+  and `app/src/dom.rs` gives the views typed calls to it: on the web through wasm-bindgen, which ships the file
+  as a module beside the wasm, and on desktop and phone by running the same file in the webview, where no page
+  policy applies. Decision: one script file for all three renderers, because two copies of the steps would
+  drift and the native webview takes the same JavaScript. Decision: no change to the policy, because adding
+  `unsafe-eval` for the new app would weaken it for the old page too. Decision: arguments never go into script
+  text (on the web they are wasm-bindgen arguments, in the webview they go through the eval's channel as
+  data), so an id or a pasted value cannot change what runs. A test reads `src/ui` and
+  fails on either call, so the next view cannot bring one back. Checked by serving the web build with the
+  policy from `kbl-csp.sh` in WebKitGTK: the 12b build fails at start, this one draws, types a form change,
+  undoes it, follows the system theme and sets the title with no refusal.
 
 ## Parts
 
@@ -466,5 +479,5 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
    forms (9c), the graph (9d).
 10. Docs and the spec editor.
 11. The model and API forms, the code view.
-12. Desktop and phone packages, CI jobs, browser checks (axe, screenshots), light theme, CSP, and retiring the
-    TypeScript page.
+12. Desktop and phone packages, CI jobs (12a), browser checks (axe, screenshots), light theme (12b), CSP (12c),
+    and retiring the TypeScript page.

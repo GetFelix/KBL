@@ -122,9 +122,7 @@ pub fn typing(mut store: Store, on: bool) {
 
 fn focus(id: &str) {
     // After the view a key opened has drawn.
-    document::eval(&format!(
-        "setTimeout(() => document.getElementById('{id}')?.focus(), 0)"
-    ));
+    crate::dom::focus(id);
 }
 
 /// A key on the page. Letters do nothing while a field has the focus.
@@ -245,10 +243,7 @@ pub fn run(mut store: Store, id: &str) {
                 "docs-links-title"
             };
             spawn(async move {
-                let _ = document::eval(&format!(
-                    "for (let i = 0; i < 50; i++) {{ const t = document.getElementById('{title}'); if (t) {{ t.focus(); break; }} await new Promise((r) => setTimeout(r, 100)); }}",
-                ))
-                .await;
+                crate::dom::focus_when_read(title).await;
             });
         }
         "layout" if on_graph(store) => {
@@ -274,11 +269,7 @@ pub fn run(mut store: Store, id: &str) {
                 "search" => focus("search"),
                 "groupBy" => focus("group-by"),
                 "filter" => {
-                    document::eval(
-                        "setTimeout(() => {\
-                         document.querySelector('.filter-toggle:not([aria-expanded=true])')?.checkVisibility() && document.querySelector('.filter-toggle').click();\
-                         setTimeout(() => document.querySelector('.filters select[data-facet]')?.focus(), 0); }, 0)",
-                    );
+                    crate::dom::open_filters();
                 }
                 "layout" if view != View::Inbox => app::change_spec(store, |v| {
                     v.layout = match v.layout {
@@ -309,14 +300,7 @@ pub fn run(mut store: Store, id: &str) {
         // A focused decision in the story belongs to the open item, whatever is marked.
         "redo" => {
             spawn(async move {
-                let at: Option<f64> = document::eval(
-                    "const a = document.activeElement?.closest('.decision')?.dataset.at; \
-                     return a === undefined ? null : Number(a);",
-                )
-                .join()
-                .await
-                .ok()
-                .flatten();
+                let at = crate::dom::focused_decision_at().await;
                 let open = store.open.peek().clone();
                 let ids = match (at, open) {
                     (Some(_), Some(o)) => vec![o],
@@ -741,7 +725,7 @@ fn Help() -> Element {
             role: "dialog",
             // The dialog takes the focus at its top, so Tab reaches Close and the page stays put.
             onmounted: move |_| {
-                document::eval("document.getElementById('help')?.focus({ preventScroll: true })");
+                crate::dom::focus_still("help");
             },
             "aria-modal": "true",
             "aria-labelledby": "help-title",
@@ -863,7 +847,7 @@ fn SaveView(editing: Option<String>) -> Element {
                         value: "{name}",
                         onmounted: move |e| async move {
                             let _ = e.data().set_focus(true).await;
-                            document::eval("document.getElementById('view-name')?.select()");
+                            crate::dom::select_text("view-name");
                         },
                         oninput: move |e| {
                             let v = e.value();

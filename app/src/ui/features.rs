@@ -344,10 +344,7 @@ fn FeatureView(id: String) -> Element {
 
 /// Moves the focus to the record a checklist line names.
 fn focus_record(dom: String) {
-    let dom = serde_json::to_string(&dom).unwrap_or_default();
-    document::eval(&format!(
-        "const e = document.getElementById({dom}); if (e) {{ e.focus(); e.scrollIntoView({{block: 'nearest'}}); }}"
-    ));
+    crate::dom::reveal(&dom);
 }
 
 fn ref_dom(r: &Ref) -> String {
@@ -885,7 +882,7 @@ fn Thread(page: FeaturePage, ctx: ControlContext) -> Element {
                                         class: "btn small ghost",
                                         onclick: { let n = e.n; move |_| {
                                             reply.set(Some(n));
-                                            document::eval("document.getElementById('feature-comment')?.focus()");
+                                            crate::dom::focus("feature-comment");
                                         } },
                                         "Reply"
                                     }

@@ -49,10 +49,7 @@ pub(super) fn opener_id(d: &FeatureDialog) -> String {
 }
 
 pub(super) fn focus(id: &str) {
-    let id = serde_json::to_string(id).unwrap_or_default();
-    document::eval(&format!(
-        "setTimeout(() => document.getElementById({id})?.focus(), 0)"
-    ));
+    crate::dom::focus(id);
 }
 
 /// Closes the dialog and gives the focus back to the button that opened it.

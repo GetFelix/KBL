@@ -63,9 +63,7 @@ fn close(mut store: Store) {
 }
 
 fn focus(id: &str) {
-    document::eval(&format!(
-        "setTimeout(() => document.getElementById('{id}')?.focus(), 0)"
-    ));
+    crate::dom::focus(id);
 }
 
 /// The scrim and the dialog box. Escape and a press outside close it.

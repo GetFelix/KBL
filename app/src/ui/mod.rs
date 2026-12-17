@@ -54,19 +54,14 @@ pub fn App() -> Element {
         s
     });
     use_context_provider(|| store);
+    use_hook(|| crate::dom::set_title("KBL"));
     // With no theme in the link, the system's setting picks one; then the root element carries
     // it for the tokens.
     use_hook(move || {
         if crate::logic::theme::theme_param(&crate::net::opened_with()).is_none() {
             let mut theme = store.theme;
             spawn(async move {
-                let light = document::eval(
-                    "return window.matchMedia('(prefers-color-scheme: light)').matches",
-                )
-                .join::<bool>()
-                .await
-                .unwrap_or(false);
-                if light {
+                if crate::dom::prefers_light().await {
                     theme.set(crate::logic::theme::Theme::Light);
                 }
             });
@@ -74,13 +69,10 @@ pub fn App() -> Element {
     });
     let theme = store.theme.read().key();
     use_effect(use_reactive!(|theme| {
-        document::eval(&format!(
-            "document.documentElement.dataset.theme = '{theme}'"
-        ));
+        crate::dom::set_theme(theme);
     }));
     let view = *store.view.read();
     rsx! {
-        document::Title { "KBL" }
         document::Stylesheet { href: "{FONTS}/fonts.css" }
         document::Stylesheet { href: TOKENS }
         document::Stylesheet { href: STYLES }
