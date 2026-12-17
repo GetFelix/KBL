@@ -133,7 +133,7 @@ test('the publish dialog ticks the markers of the commit ingest read, and only f
     { kind: 'doc_read', item: 'f1', a: 1, by: 'tracker', actor: 'tracker', commit: COMMIT, digest: DIGEST, bytes: 10, summary: { sections: ['retention'], covers: [2, 3, 7] } },
   ];
   const p = page(log);
-  assert.deepEqual(p.spec_read, { commit: COMMIT, covers: [2, 3, 7] });
+  assert.deepEqual(p.spec_read, { commit: COMMIT, covers: [2, 3, 7], proofs: [], unproven: [], gated: false });
   assert.deepEqual(markerCovers(p, COMMIT), [2, 3], 'a number with no decision is not ticked: publish would refuse it');
   assert.equal(markerCovers(p, COMMIT_2), null);
   assert.equal(markerCovers(page(), COMMIT), null);
