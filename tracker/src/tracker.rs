@@ -22,9 +22,9 @@ use kbl_core::codec::Codec;
 use kbl_core::content::Content;
 use kbl_core::names::{AgentName, ItemId, Key};
 use kbl_core::work::{
-    Actor, Assignee, FORMAT_V1, FORMAT_V15, LANES, PrChecks, PrPhase, REVIEW_LANES, ReadError,
-    ReadyRecord, RefusalReason, ReleaseWhy, TIERS, Usage, WORK_EVENTS, WorkKind, WorkLogged,
-    WorkRecord, read, ready_stream, valid_review_tier,
+    Actor, Assignee, FORMAT_V1, FORMAT_V15, FORMAT_V41, LANES, OVER_BUDGET, PrChecks, PrPhase,
+    REVIEW_LANES, ReadError, ReadyRecord, RefusalReason, ReleaseWhy, TIERS, USAGE_REPORT_EVERY_MS,
+    Usage, WORK_EVENTS, WorkKind, WorkLogged, WorkRecord, read, ready_stream, valid_review_tier,
 };
 use kbl_core::work_fold::{Light, Reject, Stage, State};
 use serde::{Deserialize, Serialize};
@@ -1144,7 +1144,30 @@ impl<B: Broker> Tracker<B> {
     }
 
     /// Keeps the agent's delivery standing for another visibility period.
+    #[cfg(test)]
     pub(crate) async fn extend(&self, agent: &AgentName, item: &ItemId) -> Result<Value, Error> {
+        self.extend_with(agent, item, None).await
+    }
+
+    /// Keeps the agent's delivery standing for another visibility period, with
+    /// the usage the holder reports so far. From format 41 a rise is logged
+    /// and charged, and once the root's cost budget is spent the extension is
+    /// refused as `over_budget` and the claim ends.
+    pub(crate) async fn extend_with(
+        &self,
+        agent: &AgentName,
+        item: &ItemId,
+        usage: Option<Vec<Usage>>,
+    ) -> Result<Value, Error> {
+        if usage
+            .as_ref()
+            .is_some_and(|u| u.len() > kbl_core::work::MAX_USAGE_ENTRIES)
+        {
+            return Err(Error::Invalid(format!(
+                "usage holds at most {} entries, one per model",
+                kbl_core::work::MAX_USAGE_ENTRIES
+            )));
+        }
         self.begin().await?;
         let slot = self.slot(agent);
         let mut delivery = slot.lock().await;
@@ -1199,6 +1222,37 @@ impl<B: Broker> Tracker<B> {
                     "item": item,
                     "deadline_ms": now_ms() + visible.as_millis() as u64,
                 });
+                if core.state.format() >= FORMAT_V41 {
+                    let usage = usage.unwrap_or_default();
+                    if let Some(why) = self
+                        .report_usage(&mut core, item, d.attempt, &usage)
+                        .await?
+                    {
+                        reply["usage_refused"] = why.into();
+                    }
+                    let root = core.state.items.get(item).map(|i| i.root.clone());
+                    if root.is_some_and(|r| core.state.cost_spent(&r)) {
+                        let record = WorkRecord::Released {
+                            item: item.clone(),
+                            attempt: d.attempt,
+                            reason: Some(OVER_BUDGET.into()),
+                            why: None,
+                            cost_micros: 0,
+                            usage,
+                            floor_micros: self.floor(),
+                        };
+                        self.append(&mut core, Actor::Tracker, self.0.me.clone(), record)
+                            .await?;
+                        // The delivery lapses in Felix by itself, as a revoked claim's does.
+                        core.owner.remove(item);
+                        drop(core);
+                        delivery.take();
+                        self.sync_ready().await;
+                        return Err(Error::Refused {
+                            why: OVER_BUDGET.into(),
+                        });
+                    }
+                }
                 // The set may have moved since the claim. The agent can read
                 // it with `work_rulings`, and an ack moves the item's version up.
                 let state = &core.state;
@@ -1232,6 +1286,39 @@ impl<B: Broker> Tracker<B> {
                 Err(lapsed(item))
             }
             Err(ExtendError::Failed(e)) => Err(Error::Felix(e)),
+        }
+    }
+
+    /// Logs `usage_reported` for the claim when `usage` rose over its last
+    /// report and that report is a minute old, so a claim extended every 30
+    /// seconds logs at most every other time and an idle one never. Usage is
+    /// the whole so far, so a report held back is carried by the next one or
+    /// by the report that ends the claim. Answers why the fold refused it, if
+    /// it did; the extension stands either way.
+    async fn report_usage(
+        &self,
+        core: &mut Core,
+        item: &ItemId,
+        attempt: u32,
+        usage: &[Usage],
+    ) -> Result<Option<String>, Error> {
+        let (rises, last_ms) = core.state.usage_rises(item, attempt, usage);
+        let due = last_ms.is_none_or(|t| now_ms().saturating_sub(t) >= USAGE_REPORT_EVERY_MS);
+        if !rises || !due {
+            return Ok(None);
+        }
+        let record = WorkRecord::UsageReported {
+            item: item.clone(),
+            attempt,
+            usage: usage.to_vec(),
+        };
+        match self
+            .append(core, Actor::Tracker, self.0.me.clone(), record)
+            .await
+        {
+            Ok(_) => Ok(None),
+            Err(Error::Refused { why }) => Ok(Some(why)),
+            Err(e) => Err(e),
         }
     }
 

@@ -967,6 +967,39 @@ async fn a_lost_claim_is_a_conflict_with_a_reason() {
     );
 }
 
+/// The extension takes the usage so far; a claim that is not held is lost
+/// whatever it carries, and more entries than a report keeps are refused.
+#[tokio::test]
+async fn an_extension_carries_usage_and_bounds_it() {
+    let app = app().await;
+    let usage = json!([{ "model": "m", "unit": "tokens", "input": 10 }]);
+    let (status, reply) = call(
+        &app,
+        "/v1/work/extend",
+        Some("tok-w1"),
+        json!({ "item": "a1", "usage": usage }),
+    )
+    .await;
+    assert_eq!(
+        (status, reply["why"].as_str()),
+        (StatusCode::CONFLICT, Some("lost"))
+    );
+    let many: Vec<Value> = (0..17)
+        .map(|i| json!({ "model": format!("m{i}"), "unit": "aic", "milli": 1 }))
+        .collect();
+    let (status, reply) = call(
+        &app,
+        "/v1/work/extend",
+        Some("tok-w1"),
+        json!({ "item": "a1", "usage": many }),
+    )
+    .await;
+    assert_eq!(
+        (status, reply["why"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("invalid"))
+    );
+}
+
 #[tokio::test]
 async fn the_ingest_token_writes_sync_records_and_nothing_else() {
     let app = app().await;

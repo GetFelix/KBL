@@ -1351,6 +1351,8 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::AnalysisAccepted { .. }
         | WorkRecord::RetroSet { .. }
         | WorkRecord::RetroAccepted { .. }
+        // Model names are checked plain names and counts are numbers, as on `done`.
+        | WorkRecord::UsageReported { .. }
         | WorkRecord::Unknown => {}
     }
 }

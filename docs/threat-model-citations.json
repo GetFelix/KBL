@@ -116,9 +116,9 @@
  "core/src/work_fold.rs#can_take": [
   ".all(|n| capabilities.iter().any(|c| c.eq_ignore_ascii_case(n)))"
  ],
- "core/src/work_fold.rs#charge": [
-  "let charged = c.floor_micros.max(priced);",
-  "it.cost_micros = it.cost_micros.saturating_add(total);"
+ "core/src/work_fold.rs#charge_usage": [
+  "let charged = floor_micros.max(priced);",
+  "it.cost_micros = it.cost_micros.saturating_add(charged);"
  ],
  "core/src/work_fold.rs#check_charge": [
   "fn check_charge(&self, rec: &WorkLogged) -> Result<(), Reject> {"
@@ -135,6 +135,10 @@
   "if par.depth.saturating_add(1) > max {",
   "if rec.actor != Actor::Person {",
   "if title.len() > MAX_TITLE"
+ ],
+ "core/src/work_fold.rs#check_usage": [
+  "if usage.len() > MAX_USAGE_ENTRIES {",
+  "if !model_name_ok(u.model()) || !seen.insert(u.model()) {"
  ],
  "core/src/work_fold.rs#check_worker": [
   "(None, None) => Ok(()),",
@@ -554,6 +558,16 @@
  ],
  "core/src/work_fold/trust.rs#summary_trust": [
   "for p in it.paths.iter().filter(|p| p.done) {"
+ ],
+ "core/src/work_fold/usage.rs#Reported::rise": [
+  "n.saturating_sub(was.and_then(|m| m.get(&unit)).copied().unwrap_or(0))"
+ ],
+ "core/src/work_fold/usage.rs#State::beyond_reported": [
+  "let floor = c.floor_micros.saturating_sub(r.charged_micros);"
+ ],
+ "core/src/work_fold/usage.rs#State::usage_reported": [
+  "if rec.actor != Actor::Tracker {",
+  "if hold.attempt != attempt {"
  ],
  "ingest/src/ado.rs#call": [
   "if res.status == 203 || (300..400).contains(&res.status) {"
@@ -1375,6 +1389,11 @@
  "tracker/src/tracker.rs#evidence_in_tree": [
   "fn evidence_in_tree(core: &Core, record: &WorkRecord, next: u64) -> Result<(), Error> {"
  ],
+ "tracker/src/tracker.rs#extend_with": [
+  ".is_some_and(|u| u.len() > kbl_core::work::MAX_USAGE_ENTRIES)",
+  "reason: Some(OVER_BUDGET.into()),",
+  "why: OVER_BUDGET.into(),"
+ ],
  "tracker/src/tracker.rs#finish": [
   "let held = match holding(&core, delivery.as_ref(), agent, item) {",
   ".append(&mut core, Actor::Agent, agent_key(agent), record(held))"
@@ -1398,6 +1417,10 @@
  ],
  "tracker/src/tracker.rs#release": [
   "let late = why.is_some_and(ReleaseWhy::waits);"
+ ],
+ "tracker/src/tracker.rs#report_usage": [
+  "let due = last_ms.is_none_or(|t| now_ms().saturating_sub(t) >= USAGE_REPORT_EVERY_MS);",
+  "if !rises || !due {"
  ],
  "tracker/src/tracker.rs#retry_has_note": [
   "if note.is_some_and(|n| Some(n) > it.red_since) {"

@@ -334,6 +334,9 @@ struct SuperviseStopArgs {
 struct WorkExtendArgs {
     /// The id of the item you hold.
     item: String,
+    /// What each model used since your claim or your last ask, the whole so far, as for
+    /// work_complete. Sent with this and every later extension; the tracker charges what rose.
+    usage: Option<Vec<UsageArg>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -518,11 +521,16 @@ struct WorkFeatureFindingArgs {
 struct WorkProgressArgs {
     /// Defaults to the item you hold.
     item: Option<String>,
-    /// A plan or an update.
+    /// A plan or an update. Leave it empty to report only `usage`.
+    #[serde(default)]
     note: String,
     branch: Option<String>,
     /// The pull request URL.
     pr: Option<String>,
+    /// What each model used since your claim or your last ask, the whole so far, as for
+    /// work_complete. The claim's extensions carry it, and the tracker charges what rose
+    /// against the root's budget as you go. Report it every few minutes on a long item.
+    usage: Option<Vec<UsageArg>>,
     /// Your own key for this write, 1 to 64 characters of A-Z, a-z, 0-9, - and _. If a call may have landed and you did not see the answer, send it again with the same key and the same arguments: the tracker answers with the first write (`replayed: true`) instead of writing twice. The same key with other arguments is refused. Left out, a retry writes again.
     request_key: Option<String>,
 }
@@ -583,6 +591,28 @@ struct UsageArg {
     /// `aic` only: credits used, in thousandths (1.5 credits is 1500).
     #[serde(skip_serializing_if = "Option::is_none")]
     milli: Option<u64>,
+}
+
+/// Usage to send with the claim's extensions, checked the way the tracker
+/// reads it, so a mistake is told to the agent now and not lost in the loop.
+fn usage_so_far(usage: Vec<UsageArg>) -> Result<Value, String> {
+    let value = serde_json::to_value(&usage).map_err(|e| e.to_string())?;
+    let read: Vec<kbl_core::work::Usage> = serde_json::from_value(value.clone())
+        .map_err(|e| format!("usage is one entry per model with unit `tokens` or `aic`: {e}"))?;
+    if read.len() > kbl_core::work::MAX_USAGE_ENTRIES {
+        return Err(format!(
+            "usage holds at most {} entries, one per model",
+            kbl_core::work::MAX_USAGE_ENTRIES
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    if let Some(u) = read.iter().find(|u| !seen.insert(u.model())) {
+        return Err(format!(
+            "usage names {} twice; give one entry per model",
+            u.model()
+        ));
+    }
+    Ok(value)
 }
 
 /// The cost fields of a report, as the tracker takes them.
@@ -1064,13 +1094,17 @@ impl Server {
     }
 
     #[tool(
-        description = "Keep the claim on the item you hold standing. For an item under a feature it also answers `rulings_moved` when a decider changed the set; call work_rulings to read what changed. work_next already does this every 30 seconds; call it only to check the claim."
+        description = "Keep the claim on the item you hold standing. For an item under a feature it also answers `rulings_moved` when a decider changed the set; call work_rulings to read what changed. work_next already does this every 30 seconds, with the latest `usage` you gave; call it only to check the claim. Once the root's cost budget is spent the tracker ends the claim (`over_budget`): stop, the item waits for a person."
     )]
     async fn work_extend(
         &self,
         Parameters(a): Parameters<WorkExtendArgs>,
     ) -> Result<String, String> {
-        self.work()?.extend(&a.item).await
+        let work = self.work()?;
+        if let Some(u) = a.usage {
+            work.report_usage(&a.item, usage_so_far(u)?).await?;
+        }
+        work.extend(&a.item).await
     }
 
     #[tool(
@@ -1197,13 +1231,23 @@ impl Server {
     }
 
     #[tool(
-        description = "Record a plan, a branch or a pull request on the item you hold, so a person can see how it is going."
+        description = "Record a plan, a branch or a pull request on the item you hold, so a person can see how it is going. Give `usage`, what each model used so far, as you go: the claim's extensions carry it and the tracker charges it against the root's budget. With only `usage` nothing is recorded but the usage. Once the budget is spent the tracker ends the claim."
     )]
     async fn work_progress(
         &self,
         Parameters(a): Parameters<WorkProgressArgs>,
     ) -> Result<String, String> {
         let item = self.item_or_held(a.item).await?;
+        let usage = a.usage.map(usage_so_far).transpose()?;
+        let only_usage = a.note.is_empty() && a.branch.is_none() && a.pr.is_none();
+        if let Some(u) = usage {
+            self.work()?.report_usage(&item, u).await?;
+            if only_usage {
+                return Ok(
+                    json!({ "item": item, "usage": "kept for the next extension" }).to_string(),
+                );
+            }
+        }
         let note = self.content(a.note).await?;
         let reply = self
             .work()?

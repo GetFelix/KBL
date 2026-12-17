@@ -38,7 +38,7 @@ operations as MCP tools in `kbl-mcp` for agents:
 |---|---|
 | `work_next` | Claims the highest-priority ready item the agent can take, roots taking turns, optionally narrowed by kind, tier, repo or excluded roots. The reply carries the [standing rules](#standing-rules) in effect, the `target` repo (a triage or augment child takes it from its root) and a `loop` line telling the host to call `work_next` again after each item and to stop when nothing is ready. With `review_tiers` it also takes [reviews](#review-as-work) of those tiers |
 | `work_peek` | Lists the next items `work_next` would hand out, in order, with their kind, tier and root. Claims nothing. Both take `kinds`, `tiers`, `repo` and `exclude_roots`; see [Choosing what to take](#choosing-what-to-take) |
-| `work_extend` | Keeps the claim while the agent works (sent by `kbl-mcp` every 30 seconds) |
+| `work_extend` | Keeps the claim while the agent works (sent by `kbl-mcp` every 30 seconds), with the latest `usage` the agent gave; see [Usage as the claim goes](#usage-as-the-claim-goes) |
 | `work_context` | Reads or adds context on an item. A read also returns the context entries of the item's ancestors up to the root, each labelled with `from`, and the `target` (source and repo) of the nearest ancestor that has one, because ingest writes `issue` and `intake` on the root. The agent still has to hold the item or its parent; it cannot read other roots. The reply is bounded by distinct entry keys per ancestor, times the ancestors, times 4 KiB of inline text each |
 | `work_link` | Adds a dependency between items in one tree |
 | `work_post` | Creates a child under the item the agent holds: `split`, `augment`, `question` or `test`. Anything else is a proposal, except `prerequisite`, which is work another repo must do first |
@@ -48,7 +48,7 @@ operations as MCP tools in `kbl-mcp` for agents:
 | `work_feature_finding` | `{text}`: leaves a `finding` on the thread of the feature above the held item, at most 5 an attempt, 20 per agent and 100 unresolved on the feature. It holds no light. `work_context` returns the feature's findings with the item's context |
 | `work_docs` | For a held `analysis` item: reads the feature's linked docs with ingest's last summary of each, the rels by hand and derived, references to files no one linked, the items with their stages and doc links, the edges, the dismissals, the link proposals so far and `code_index` (per repo the call graph's commit in force or why the last read failed, the code links and the code overlaps). Paths, summaries, symbols and codes, never a file's text. Read-only |
 | `work_propose_link` | `{item?, link, reason, docs?}` for a held `analysis` item: proposes a link on the feature above it. `link` is one of `{what: "edge", item, on}`, `{what: "item_doc", item, a, role, section?}`, `{what: "doc", doc_kind, repo, path, title}`, `{what: "doc_rel", from, to, rel}` or `{what: "item_code", item, repo, symbol}`; `reason` is at most 200 bytes and `docs` names at most 4 linked docs it rests on. It writes `analysis_proposed` as the agent and links nothing; a triager accepts or rejects it in KBL. At most 40 of the agent's proposals are open on one feature |
-| `work_progress` | Records a plan, a branch or a PR |
+| `work_progress` | Records a plan, a branch or a PR. With `usage`, what each model used so far, `kbl-mcp` sends it with the claim's next extensions; with only `usage` nothing else is recorded |
 | `work_ask` / `work_answer` | Asks a person a question, which parks the item in Needs you and, from format 14, frees the agent, with optional `options` and a `default`. Answers one, with `chosen` or free text, while holding a `question` item under it. See [Questions with choices](#questions-with-choices) |
 | `work_complete` / `work_release` | Finishes the item or hands it back, with the `usage` each model used (see [Cost and spend](#cost-and-spend)). `work_release` takes `why`: `failed` (the default), `waits_on_person` or `waits_on_outside`; see [Questions and waits free the agent](#questions-and-waits-free-the-agent) |
 | `decide`, `record_step`, `edit` | Record a decision, a command it ran, or a code change, on the item ([decision-replay.md](decision-replay.md#what-gets-recorded)). A fix's decision can carry a revert check |
@@ -356,7 +356,7 @@ Each session needs a token of its own; `kbl-tool agent add` makes one
 | Call | Token | Does |
 |---|---|---|
 | `POST /v1/work/next` `{wait_seconds}` | agent | Polls `p0` to `p3` as the agent, writes `claimed`, answers with the item, its `attempt` and the `claimed` record's `offset`. An agent that already holds one gets it again, marked `resumed` For an item under a feature the reply also has `feature` (`{id, spec, version, rulings}`, every current ruling with its text) and `rulings_version`, the version the `claimed` record kept. A body may carry `procedures`, a map from kind to `{name, revision}`: the work procedure the client attaches for each kind. It narrows nothing; on a log at [format 33](upgrades.md#formats) the `claimed` record keeps the one for the item's kind as `procedure`. `kbl-mcp` sends its own and puts the procedure's text on each claim reply as `procedure` (`{name, revision, text}`), fresh or resumed, and `kbl-worker` and `kbl-escalate` as `skills` on its first claim. |
-| `POST /v1/work/extend` `{item}` | agent | Extends the delivery. `409` with `why: lost` means the claim lapsed; `503` means the tracker could not confirm its lease, so call again. After a `stale_claim` that check renews the lease, possibly twice and behind a renewal already running, each lease call giving up after 3 seconds, so with a slow Felix the `503` can take tens of seconds For an item under a feature the reply also has `rulings_version` (the set now), `built_on` (the version the item is built on) and `rulings_moved: true` when they differ. |
+| `POST /v1/work/extend` `{item, usage?}` | agent | Extends the delivery. `usage` is what each model used since the claim or its last ask, the whole so far; from format 41 a rise is logged as `usage_reported` and charged, and once the root's cost budget is spent the extension answers `409` with `why: over_budget` and the claim ends (see [Usage as the claim goes](#usage-as-the-claim-goes)). Usage the fold refuses is answered as `usage_refused` and the extension stands. `409` with `why: lost` means the claim lapsed; `503` means the tracker could not confirm its lease, so call again. After a `stale_claim` that check renews the lease, possibly twice and behind a renewal already running, each lease call giving up after 3 seconds, so with a slow Felix the `503` can take tens of seconds For an item under a feature the reply also has `rulings_version` (the set now), `built_on` (the version the item is built on) and `rulings_moved: true` when they differ. |
 | `POST /v1/work/complete` `{item, claim?, attempt?, usage}` | agent | Writes `done`, then acks. Answers with the record's `offset`. A retry that lands while the tracker rebuilds after a lost reply gets `503`, so call again. A `fix` held by a worker bound to a project completes only once a pull request in that project is recorded on the item or an ancestor (with `work_progress`); otherwise it is refused as `no_evidence`, and the first refusal of the attempt is logged as `refused` with `op: complete`. Triage, augment and other kinds need none. When no change is needed, the worker asks with `work_ask` and a person closes the item with the reason |
 | `POST /v1/work/release` `{item, claim?, attempt?, reason, usage}` | agent | Writes `released`, then hands the delivery back. Answers with the record's `offset` |
 | `POST /v1/work/give_up` `{item, claim?, attempt?, reason, usage}` | agent | Writes `gave_up`, then hands the delivery back, or acks it when the item is out of tries. Answers with the record's `offset` |
@@ -3184,7 +3184,9 @@ slipping by.
   the tree, depth at most 3, and a cost cap. Every child, attempt and redo
   draws from it, and budgets only decrease. A create that would exceed the
   budget is refused and logged as refused, and the root goes to Needs you:
-  raise the budget, split by hand, or close.
+  raise the budget, split by hand, or close. From format 41 a claim's usage
+  is charged as it is extended, and a claim whose root's cost budget is spent
+  is ended at its next extension (see [Usage as the claim goes](#usage-as-the-claim-goes)).
 - **What an agent may create live under a held item, within budget:** `split`,
   `augment`, `question` and `test`. Root-shaping changes are proposals. Out-of-scope work, such as a new bug it
   found, is a proposal shown in Triage as "proposed by <agent>". It becomes a
@@ -3253,7 +3255,9 @@ what you did not use. `aic` counts AI credits in thousandths, so 1.5 credits is
 is up to 100 letters, digits and `.-_:/@`. An entry that used nothing is left
 out. `cost_micros` is no longer read: a report that sends one above 0 is refused
 with a message that says to send `usage`. An older `kbl-mcp` sends 0, which
-passes and is charged the floor, so the tracker can be upgraded first.
+passes and is charged the floor, so the tracker can be upgraded first. From
+format 41 the same usage can also ride the claim's extensions and be charged
+as it goes; see [Usage as the claim goes](#usage-as-the-claim-goes).
 
 **Prices.** A person sets the price of one unit of one model with
 `POST /v1/work/prices`, which writes a `price_set` record:
@@ -3394,6 +3398,44 @@ kbl-tool work spend
 #     "cache_write": 0, "aic_milli": 0, "cost_micros": 600000, "unpriced": false}},
 #  "unpriced": []}
 ```
+
+#### Usage as the claim goes
+
+Usage that reaches the tracker only when a claim ends or asks lets one long
+attempt run far past its root's cost cap before anyone hears of it. From
+[format 41](upgrades.md#formats) the agent gives `work_progress` (or
+`work_extend`) a `usage` in the same shape as **Usage** above: what each model
+used since the claim or its last ask, the whole so far. `kbl-mcp` keeps the
+latest and sends it with every extension, about every 30 seconds. Being the
+whole, a lost extension loses nothing.
+
+- **Logged when it rose, at most once a minute.** The tracker compares each
+  count with the highest the claim reported and writes `usage_reported`, its
+  own record, only when one rose and the claim's last report is a minute old.
+  An idle claim writes nothing, and a busy one about every other extension; a
+  report held back is carried by the next one or by the claim's end.
+- **Charged as it arrives.** The fold prices the rise with the prices in effect
+  then and draws it from the root's budget, with no floor. A repeated or lower
+  count charges nothing and lowers nothing: the claim keeps each count's
+  highest. A model with no price waits for one as any usage does.
+- **The end pays only the rest.** `work_complete`, `work_release`, `work_ask`
+  and a prerequisite still report the claim's usage as before. The fold charges
+  only the part above what the extensions reported, and the floor less what
+  they charged, so a claim that reported as it went pays its floor only if its
+  usage came to less. An ask starts the count again, since what follows it
+  reports the usage since the ask; a late release after a lapse is not charged
+  twice either. A new claim counts from zero.
+- **A spent budget ends the claim.** Once the root's cost budget is spent,
+  whether by this claim's usage or by other work in the tree, the tracker
+  refuses the next extension with `409` and `why: over_budget`, writes
+  `released` with reason `over_budget` and the claim's latest usage, and the
+  root goes to Needs you as over budget, as a refused create puts it. The try
+  is given back, since the work did not fail. `kbl-mcp` tells the agent at its
+  next call to stop. A person raises the budget with `budget_set`, and the
+  item can be claimed again.
+
+Below format 41 the tracker ignores usage on an extension and never refuses one
+for the budget, so the claim's end is charged everything as before.
 
 ## The dashboard
 

@@ -832,6 +832,15 @@ struct UnblockBody {
 }
 
 #[derive(Deserialize)]
+struct ExtendBody {
+    item: ItemId,
+    /// What each model used since the claim or its last ask, the whole so
+    /// far. From format 41 the tracker charges the rise over the last report.
+    #[serde(default)]
+    usage: Option<Vec<Usage>>,
+}
+
+#[derive(Deserialize)]
 struct CompleteBody {
     item: ItemId,
     /// The attempt the claim was on, from the claim's reply. With it a retry
@@ -1493,9 +1502,9 @@ async fn peek<B: Broker>(call: Call<B>, Json(body): Json<PeekBody>) -> Response 
     )
 }
 
-async fn extend<B: Broker>(call: Call<B>, Json(body): Json<ItemBody>) -> Response {
+async fn extend<B: Broker>(call: Call<B>, Json(body): Json<ExtendBody>) -> Response {
     match call.agent() {
-        Ok(a) => reply(call.tracker().extend(&a, &body.item).await),
+        Ok(a) => reply(call.tracker().extend_with(&a, &body.item, body.usage).await),
         Err(d) => denied(d),
     }
 }

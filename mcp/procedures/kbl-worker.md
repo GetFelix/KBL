@@ -10,8 +10,10 @@ nothing on your behalf. People watch the tracker, not your chat.
    rules and the checks they require. The repository's own instructions (its README, CONTRIBUTING,
    AGENTS or CLAUDE file) say how to build, test and contribute; follow them, they win over habit.
 3. Say what you are doing as you go with `work_progress`: the plan before you change anything, the
-   branch when you make it, the pull request when you open it. Record a choice that a person might
-   want to undo with `decide` before you act on it.
+   branch when you make it, the pull request when you open it. Give it `usage`, what each model has
+   used since your claim, every few minutes on a long item: the tracker charges it as you go, and
+   once the root's cost budget is spent it ends your claim and the item waits for a person. Record a
+   choice that a person might want to undo with `decide` before you act on it.
 4. Keep to the item. Work you find outside it goes to `work_post` as a `proposal`; work that must be
    done first in another repo goes as a `prerequisite`. Do not fix it on the side.
 5. Finish with `work_complete` only when the procedure's required result is met. If you cannot meet

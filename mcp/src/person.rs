@@ -39,7 +39,7 @@ impl<T: TrackerApi> Person<T> {
     pub(crate) async fn connect(api: T, team: Option<TeamName>) -> Result<Self, String> {
         let me = api.get("/v1/me").await.map_err(|e| match e {
             CallError::Down(m) => m,
-            CallError::Refused(m) | CallError::Lost(m) => format!(
+            CallError::Refused(m) | CallError::Lost(m) | CallError::OverBudget(m) => format!(
                 "the tracker did not take this as a person's token ({m}). Person tools need a person's token; an agent's token is for `kbl-mcp` without `person`"
             ),
         })?;
