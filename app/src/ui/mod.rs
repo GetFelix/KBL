@@ -3,8 +3,10 @@
 //! tokens.css, and no element carries a style attribute.
 
 mod actions;
+mod api_form;
 mod charts;
 mod dialogs;
+mod doc_editor;
 mod feature_code;
 mod feature_dialogs;
 mod feature_docs;
@@ -14,12 +16,16 @@ mod feature_graph;
 mod features;
 mod home;
 mod inbox;
+mod markdown_view;
 mod metrics;
+mod model_form;
 mod palette;
 pub mod panel;
 mod prices;
 mod signin;
 mod sources;
+mod spec_diff;
+mod spec_margin;
 mod spend;
 mod triage;
 mod work;
@@ -48,9 +54,25 @@ pub fn App() -> Element {
         s
     });
     use_context_provider(|| store);
+    use_hook(|| crate::dom::set_title("KBL"));
+    // With no theme in the link, the system's setting picks one; then the root element carries
+    // it for the tokens.
+    use_hook(move || {
+        if crate::logic::theme::theme_param(&crate::net::opened_with()).is_none() {
+            let mut theme = store.theme;
+            spawn(async move {
+                if crate::dom::prefers_light().await {
+                    theme.set(crate::logic::theme::Theme::Light);
+                }
+            });
+        }
+    });
+    let theme = store.theme.read().key();
+    use_effect(use_reactive!(|theme| {
+        crate::dom::set_theme(theme);
+    }));
     let view = *store.view.read();
     rsx! {
-        document::Title { "KBL" }
         document::Stylesheet { href: "{FONTS}/fonts.css" }
         document::Stylesheet { href: TOKENS }
         document::Stylesheet { href: STYLES }
@@ -65,7 +87,7 @@ pub fn App() -> Element {
             },
             onkeydown: move |e| palette::on_key(store, e),
             Nav {}
-            main { class: "page", id: "main",
+            main { class: "page",
                 if matches!(view, View::Home | View::All | View::Blocked | View::Inbox) {
                     div { class: "writes",
                         if view != View::Home {

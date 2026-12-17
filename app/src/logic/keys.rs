@@ -136,6 +136,15 @@ pub fn command_for(press: &KeyPress, mac: bool) -> Option<&'static str> {
     })
 }
 
+/// The editor command a key press runs inside the open editor, or None.
+pub fn editor_command_for(press: &KeyPress, mac: bool) -> Option<&'static str> {
+    COMMANDS
+        .iter()
+        .filter(|c| c.editor)
+        .find(|c| c.keys.iter().any(|chord| chord_matches(chord, press, mac)))
+        .map(|c| c.id)
+}
+
 /// A chord as a person reads it on this platform: `Mod+K` becomes `⌘ K` or `Ctrl K`.
 pub fn display_chord(chord: &str, mac: bool) -> Vec<String> {
     chord

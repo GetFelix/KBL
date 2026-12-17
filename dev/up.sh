@@ -41,6 +41,26 @@ if [[ -n "${KBL_QUICKSTART:-}" ]]; then
     up+=(--build)
   fi
 fi
+# Pull what the stack runs as published images first. A public registry can answer
+# 429 Too Many Requests for a while; a few tries with a growing wait get past it, where
+# a single failed pull would stop the stack before anything started. Docker only:
+# podman compose providers differ in their pull flags, and `up` pulls there as before.
+pulled=true
+[[ "$engine" == docker ]] && pulled=false
+for wait in 15 30 60 0; do
+  [[ "$pulled" == true ]] && break
+  if "${compose[@]}" pull --ignore-buildable --quiet; then
+    pulled=true
+    break
+  fi
+  [[ "$wait" == 0 ]] && break
+  echo "pulling images failed; trying again in ${wait}s" >&2
+  sleep "$wait"
+done
+if [[ "$pulled" != true ]]; then
+  echo "could not pull the stack's images; see the registry error above" >&2
+  exit 1
+fi
 if ! "${compose[@]}" "${up[@]}"; then
   "${compose[@]}" logs >&2
   exit 1

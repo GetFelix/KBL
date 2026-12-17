@@ -1,0 +1,795 @@
+//! What the artifact editor decides without a page (`dashboard/src/doc-editor.ts`,
+//! docs/design/spec-editor.md#the-editor): who may edit and save, the bounds on the text, the
+//! problems list, the draft kept on this device, and the words for a save. The text goes to
+//! the tracker only when the person saves; until then, and after, the draft lives in this
+//! browser's storage, so closing the tab does not lose it. Signing out removes every draft.
+
+use serde_json::{Value, json};
+
+use super::feature_docs::{DocKind, DocRow, DocsContext, SaveState, is_commit, save_error};
+use super::features::{Control, Request};
+use super::markdown::{code_point, is_hidden};
+
+/// The save bound of the design: 256 KiB of UTF-8, the same as a spec copy.
+pub const EDIT_MAX_BYTES: usize = 256 * 1024;
+/// More problems than this are summarized, so one bad file cannot fill the page.
+pub const MAX_PROBLEMS: usize = 50;
+
+/// Spec, design and component files are Markdown.
+pub fn is_markdown(kind: DocKind) -> bool {
+    matches!(kind, DocKind::Spec | DocKind::Design | DocKind::Component)
+}
+
+/// A Markdown file previews as a page and a flow as its steps in list form. A model and an
+/// API preview with their forms.
+pub fn has_preview(kind: DocKind) -> bool {
+    is_markdown(kind) || matches!(kind, DocKind::Flow | DocKind::Model | DocKind::Api)
+}
+
+/// A model and an API have a form; other kinds are edited as text.
+pub fn has_form(kind: DocKind) -> bool {
+    matches!(kind, DocKind::Model | DocKind::Api)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Text,
+    Form,
+    Preview,
+}
+
+/// The mode after `now` when the mode key is pressed: text, then the form where there is one,
+/// then the preview where there is one.
+pub fn next_mode(now: Mode, kind: DocKind) -> Mode {
+    let mut order = vec![Mode::Text];
+    if has_form(kind) {
+        order.push(Mode::Form);
+    }
+    if has_preview(kind) {
+        order.push(Mode::Preview);
+    }
+    let i = order.iter().position(|m| *m == now).unwrap_or(0);
+    order[(i + 1) % order.len()]
+}
+
+pub const R_READ_ONLY: &str = "Only a triager or above can edit and save an artifact.";
+pub const R_NO_BASE: &str = "Ingest has not read this artifact yet, so there is no commit to base a pull request on. Your draft stays in this browser.";
+pub const R_EMPTY: &str =
+    "The text is empty. Open a copy of the file first: saving an empty text would empty the file.";
+pub const R_TOO_LARGE: &str = "The text is over 256 KiB, the most a save holds.";
+pub const R_PENDING: &str =
+    "A save of this artifact is under way. Wait for it to end, then save again.";
+/// Saving goes to GitHub and comes back to the web page, which an app window cannot follow yet.
+pub const R_APP: &str = "Saving as a pull request goes to GitHub and back to the web page, so it works in the browser for now. Your draft stays on this device.";
+
+/// Why Save is off, by the tracker's `save_off`.
+pub fn save_off_text(code: &str) -> &'static str {
+    match code {
+        "not_github" => {
+            "Only an artifact of a feature in a GitHub repo can be saved as a pull request. Your draft stays in this browser."
+        }
+        "triager_required" => "Only a triager or above can save as a pull request.",
+        "feature_closed" => "This feature is closed.",
+        _ => {
+            "Saving as a pull request is not set up on this tracker. Your draft stays in this browser."
+        }
+    }
+}
+
+/// Whether this person may change the text, and whether the tracker would take a save from
+/// them at all. `web` is false in an app window, which cannot come back from GitHub yet.
+pub fn editor_controls(c: DocsContext, web: bool) -> (Control, Control) {
+    let p = match c.gate() {
+        Err(no) => return (no.clone(), no),
+        Ok(p) => p,
+    };
+    if !p.viewer.wire {
+        return (Control::no(R_READ_ONLY), Control::no(R_READ_ONLY));
+    }
+    let save = if !p.viewer.save {
+        Control::no(save_off_text(&p.viewer.save_off))
+    } else if !web {
+        Control::no(R_APP)
+    } else {
+        Control::on()
+    };
+    (Control::on(), save)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavePlan {
+    /// `new_pr` or `update_pr`.
+    pub mode: &'static str,
+    pub base: String,
+}
+
+/// What a save would do: add to this person's own pull request, or open a new one on the
+/// commit ingest last read. A save that failed on a conflict after the pull request starts a
+/// new one. None when there is no commit to base it on.
+pub fn save_plan(d: &DocRow, person: &str) -> Option<SavePlan> {
+    let conflicted = d.save.as_ref().is_some_and(|s| {
+        s.state == SaveState::Failed
+            && s.code.as_deref() == Some("conflict")
+            && d.pr.as_ref().is_none_or(|p| s.request > p.request)
+    });
+    if let Some(pr) = &d.pr
+        && pr.by == person
+        && !conflicted
+    {
+        return Some(SavePlan {
+            mode: "update_pr",
+            base: pr.head.clone(),
+        });
+    }
+    let read = d.read.as_ref().filter(|r| is_commit(&r.commit))?;
+    Some(SavePlan {
+        mode: "new_pr",
+        base: read.commit.clone(),
+    })
+}
+
+/// The save request: the text goes to the tracker, which keeps it in memory until GitHub
+/// sends the browser back to `back`.
+pub fn save_request(
+    feature: &str,
+    d: &DocRow,
+    person: &str,
+    text: &str,
+    back: &str,
+) -> Option<Request> {
+    let plan = save_plan(d, person)?;
+    Some(Request {
+        path: "/v1/work/features/docs/save".into(),
+        body: json!({
+            "feature": feature,
+            "doc": d.a,
+            "base": plan.base,
+            "text": text,
+            "mode": plan.mode,
+            "return": back,
+        }),
+    })
+}
+
+/// Whether Save can act on this doc and text now, with the sentence that says why not. The
+/// route decides again.
+pub fn save_control(c: DocsContext, web: bool, d: &DocRow, person: &str, text: &str) -> Control {
+    let (edit, save) = editor_controls(c, web);
+    if !edit.enabled {
+        return edit;
+    }
+    if !save.enabled {
+        return save;
+    }
+    if d.save
+        .as_ref()
+        .is_some_and(|s| s.state == SaveState::Pending)
+    {
+        return Control::no(R_PENDING);
+    }
+    if save_plan(d, person).is_none() {
+        return Control::no(R_NO_BASE);
+    }
+    if text.trim().is_empty() {
+        return Control::no(R_EMPTY);
+    }
+    if text.len() > EDIT_MAX_BYTES {
+        return Control::no(R_TOO_LARGE);
+    }
+    Control::on()
+}
+
+/// The commit the editor opened: the doc as ingest last read it, or `none`.
+pub fn base_of(d: &DocRow) -> String {
+    d.read
+        .as_ref()
+        .map_or_else(|| "none".into(), |r| r.commit.clone())
+}
+
+fn short(commit: &str) -> &str {
+    commit.get(..7).unwrap_or(commit)
+}
+
+/// One line saying which version the buffer is based on.
+pub fn opened_at(d: &DocRow) -> String {
+    match &d.read {
+        Some(r) => format!(
+            "Based on {}, the default branch when it was last read.",
+            short(&r.commit)
+        ),
+        None => "Ingest has not read this artifact yet, so there is no published version to base the text on.".into(),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Problem {
+    /// 1-based; 0 for a problem of the whole file.
+    pub line: usize,
+    pub message: String,
+    /// The repo path of a file the text names that is not linked to the feature.
+    pub link: Option<String>,
+}
+
+/// The 1-based line a byte offset falls on.
+pub fn line_of(text: &str, offset: usize) -> usize {
+    1 + text.as_bytes()[..offset.min(text.len())]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+}
+
+/// The byte offset where a 1-based line starts, clamped to the text.
+pub fn offset_of_line(text: &str, line: usize) -> usize {
+    if line <= 1 {
+        return 0;
+    }
+    text.match_indices('\n')
+        .nth(line - 2)
+        .map_or(text.len(), |(i, _)| i + 1)
+}
+
+/// The UTF-16 offset of byte offset `at`, which a browser's text box counts in.
+pub fn utf16_at(text: &str, at: usize) -> usize {
+    text[..at.min(text.len())].encode_utf16().count()
+}
+
+/// What is wrong with the text as a file of this kind. Only what can be said for certain:
+/// this is not a full validator.
+pub fn find_problems(text: &str, kind: DocKind, path: &str) -> Vec<Problem> {
+    let mut out = Vec::new();
+    let size = text.len();
+    if size > EDIT_MAX_BYTES {
+        out.push(Problem {
+            link: None,
+            line: 0,
+            message: format!(
+                "The text is {} KiB. A save holds at most {} KiB.",
+                size.div_ceil(1024),
+                EDIT_MAX_BYTES / 1024
+            ),
+        });
+    }
+    let mut line = 1;
+    for c in text.chars() {
+        if c == '\n' {
+            line += 1;
+        } else if is_hidden(c) && out.len() < MAX_PROBLEMS {
+            out.push(Problem {
+ link: None,
+                line,
+                message: format!(
+                    "Hidden character {}. It changes how the text reads without showing. Delete it unless it belongs.",
+                    code_point(c)
+                ),
+            });
+        }
+    }
+    let json_file = path.to_ascii_lowercase().ends_with(".json");
+    if json_file
+        && matches!(kind, DocKind::Api | DocKind::Model)
+        && !text.trim().is_empty()
+        && let Err(e) = serde_json::from_str::<Value>(text)
+    {
+        let why: String = e.to_string().chars().take(160).collect();
+        out.push(Problem {
+            link: None,
+            line: e.line(),
+            message: format!("This is not valid JSON: {why}"),
+        });
+    }
+    out.truncate(MAX_PROBLEMS);
+    out
+}
+
+/// The problem after `line`, wrapping to the first. None when no problem has a line.
+pub fn next_problem(problems: &[Problem], line: usize) -> Option<&Problem> {
+    let mut lined = problems.iter().filter(|p| p.line > 0);
+    let first = lined.clone().next();
+    lined.find(|p| p.line > line).or(first)
+}
+
+/// "No problems", "1 problem" or "3 problems".
+pub fn problem_count(n: usize) -> String {
+    match n {
+        0 => "No problems".into(),
+        1 => "1 problem".into(),
+        n => format!("{n} problems"),
+    }
+}
+
+/// Text read from a file the person picked: UTF-8 only, within the bound, no NUL.
+pub fn decode_file(bytes: &[u8]) -> Result<String, &'static str> {
+    if bytes.len() > EDIT_MAX_BYTES {
+        return Err("That file is over 256 KiB, the most an artifact holds here.");
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| "That file is not UTF-8 text.")?;
+    if text.contains('\0') {
+        return Err("That file is not text.");
+    }
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(text).to_string())
+}
+
+/// The part of storage the drafts use, so a test needs no browser.
+pub trait DraftStore {
+    fn get(&self, key: &str) -> Option<String>;
+    /// False when the store would not keep it.
+    fn set(&mut self, key: &str, value: &str) -> bool;
+    fn remove(&mut self, key: &str);
+    fn keys(&self) -> Vec<String>;
+}
+
+pub const DRAFT_PREFIX: &str = "kbl-draft:";
+
+/// A draft belongs to a tracker, a feature, a person, an artifact and the commit it was based
+/// on. Artifact numbers restart in every feature, so the feature is part of the key. The same
+/// key as the TypeScript page, so a draft started there opens here.
+pub fn draft_key(origin: &str, feature: &str, person: &str, doc: u32, base: &str) -> String {
+    format!(
+        "{DRAFT_PREFIX}{}",
+        json!([origin, feature, person, doc, base])
+    )
+}
+
+pub fn load_draft(store: &impl DraftStore, key: &str) -> Option<String> {
+    store.get(key).filter(|v| v.len() <= EDIT_MAX_BYTES)
+}
+
+/// Keeps the draft, or removes it when the text is back to what it was. False when it was
+/// not kept: a text over the bound leaves the last good draft as it was.
+pub fn keep_draft(store: &mut impl DraftStore, key: &str, text: &str, original: &str) -> bool {
+    if text == original {
+        store.remove(key);
+        return true;
+    }
+    text.len() <= EDIT_MAX_BYTES && store.set(key, text)
+}
+
+/// Keeps the text as the draft whatever it is, before the browser leaves for GitHub, so it is
+/// here when it comes back.
+pub fn hold_draft(store: &mut impl DraftStore, key: &str, text: &str) -> bool {
+    text.len() <= EDIT_MAX_BYTES && store.set(key, text)
+}
+
+/// Removes every kept draft, for sign-out.
+pub fn clear_drafts(store: &mut impl DraftStore) {
+    for k in store.keys() {
+        if k.starts_with(DRAFT_PREFIX) {
+            store.remove(&k);
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OlderDraft {
+    pub key: String,
+    pub base: String,
+    pub text: String,
+}
+
+/// Drafts kept for the same tracker, feature, person and artifact but another base commit:
+/// kept before the file moved on. They are not restored on their own, since saving one would
+/// replace the file with text based on an older commit and undo what changed since.
+pub fn other_drafts(
+    store: &impl DraftStore,
+    origin: &str,
+    feature: &str,
+    person: &str,
+    doc: u32,
+    base: &str,
+) -> Vec<OlderDraft> {
+    let mut out = Vec::new();
+    for k in store.keys() {
+        let Some(rest) = k.strip_prefix(DRAFT_PREFIX) else {
+            continue;
+        };
+        let Ok(Value::Array(parts)) = serde_json::from_str::<Value>(rest) else {
+            continue;
+        };
+        let [o, f, p, a, b] = parts.as_slice() else {
+            continue;
+        };
+        let Some(b) = b.as_str() else {
+            continue;
+        };
+        if o.as_str() != Some(origin)
+            || f.as_str() != Some(feature)
+            || p.as_str() != Some(person)
+            || a.as_u64() != Some(u64::from(doc))
+            || b == base
+        {
+            continue;
+        }
+        if let Some(text) = load_draft(store, &k) {
+            out.push(OlderDraft {
+                key: k.clone(),
+                base: b.into(),
+                text,
+            });
+        }
+    }
+    out
+}
+
+/// The address the tracker answered to approve a save at GitHub, or None for one the page
+/// will not open.
+pub fn authorize_url(body: &Value) -> Option<String> {
+    let raw = body.get("authorize_url")?.as_str()?;
+    let ok = (raw.starts_with("https://") || raw.starts_with("http://"))
+        && !raw.chars().any(|c| c.is_whitespace() || c.is_control());
+    ok.then(|| raw.to_string())
+}
+
+/// Words for a save the tracker refused before the browser left, by its `why`; None for one
+/// with no words of its own.
+pub fn save_refusal(why: &str) -> Option<&'static str> {
+    Some(match why {
+        "rate_limited" => {
+            "You saved this a moment ago, or many times this hour. Wait a little and save again. Your draft stays in this browser."
+        }
+        "save_busy" => {
+            "Too many saves are waiting on GitHub. Save again in a few minutes. Your draft stays in this browser."
+        }
+        "save_off" => save_off_text("not_configured"),
+        "not_github" | "triager_required" | "feature_closed" => save_off_text(why),
+        "conflict" => {
+            "The pull request moved since this page read it. Reload the page and save again. Your draft stays in this browser."
+        }
+        "not_your_pull_request" => {
+            "This artifact was last saved to someone else’s pull request. Reload the page and save again as a new one. Your draft stays in this browser."
+        }
+        "no_pull_request" => {
+            "There is no pull request to add to yet. Reload the page and save again. Your draft stays in this browser."
+        }
+        "unknown_doc" => "That artifact is no longer linked. Your draft stays in this browser.",
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelKind {
+    Draft,
+    Pending,
+    Pr,
+    Published,
+    None,
+}
+
+impl LabelKind {
+    pub fn key(self) -> &'static str {
+        match self {
+            LabelKind::Draft => "draft",
+            LabelKind::Pending => "pending",
+            LabelKind::Pr => "pr",
+            LabelKind::Published => "published",
+            LabelKind::None => "none",
+        }
+    }
+}
+
+/// Where the text stands, in one of four labels a person can tell apart: changes only here, a
+/// save under way, a pull request that holds the text, and the commit ingest last read. A pull
+/// request is not the default branch: until it merges, the published commit is unchanged.
+pub fn save_label(d: &DocRow, dirty: bool) -> (LabelKind, String, String) {
+    if let Some(s) = d.save.as_ref().filter(|s| s.state == SaveState::Pending) {
+        return (
+            LabelKind::Pending,
+            "Save pending".into(),
+            format!(
+                "{} is saving this as a pull request; it is not on GitHub until the save ends.",
+                s.by
+            ),
+        );
+    }
+    if dirty {
+        return (
+            LabelKind::Draft,
+            "Draft in this browser".into(),
+            "Your changes are only here: not in the tracker, not on GitHub.".into(),
+        );
+    }
+    if let Some(pr) = &d.pr
+        && d.read.as_ref().is_none_or(|r| pr.head != r.commit)
+    {
+        return (
+            LabelKind::Pr,
+            "PR open".into(),
+            format!(
+                "Saved to a pull request by {}. The default branch keeps the published text until it merges.",
+                pr.by
+            ),
+        );
+    }
+    match &d.read {
+        Some(r) => (
+            LabelKind::Published,
+            format!("Published at {}", short(&r.commit)),
+            "The default branch as ingest last read it.".into(),
+        ),
+        None => (
+            LabelKind::None,
+            "Not read yet".into(),
+            "Ingest has not read this artifact, so nothing is published.".into(),
+        ),
+    }
+}
+
+fn repo_name(repo: &str) -> bool {
+    let mut parts = repo.split('/');
+    let ok = |s: Option<&str>| {
+        s.is_some_and(|s| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+        })
+    };
+    ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
+}
+
+/// GitHub's comparison of the repo between two commits, or None when either is not a full
+/// commit or the repo is not owner/name.
+pub fn compare_url(repo: &str, from: &str, to: &str) -> Option<String> {
+    (is_commit(from) && is_commit(to) && from != to && repo_name(repo))
+        .then(|| format!("https://github.com/{repo}/compare/{from}...{to}"))
+}
+
+/// The save's result that the tracker puts on the address when GitHub sends the browser back:
+/// the words, whether it failed, and the address without it. Read once and dropped.
+pub fn take_save_result(search: &str) -> Option<(String, bool, String)> {
+    let q = search.trim_start_matches('?');
+    let mut saved = false;
+    let mut code = None;
+    let mut rest = Vec::new();
+    for pair in q.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        match k {
+            "saved" => saved = true,
+            "save_error" => code = Some(v.to_string()),
+            _ => rest.push(pair),
+        }
+    }
+    if !saved && code.is_none() {
+        return None;
+    }
+    let rest = if rest.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", rest.join("&"))
+    };
+    Some(match code {
+        Some(c) => (save_error(&c).into(), true, rest),
+        None => (
+            "Saved as a pull request. The artifact shows its link; ingest reads the file again once it merges.".into(),
+            false,
+            rest,
+        ),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::logic::feature_docs::{DocPr, DocRead, DocSave, DocsPage};
+    use std::collections::BTreeMap;
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    #[derive(Default)]
+    struct Mem(BTreeMap<String, String>);
+    impl DraftStore for Mem {
+        fn get(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+        fn set(&mut self, key: &str, value: &str) -> bool {
+            self.0.insert(key.into(), value.into());
+            true
+        }
+        fn remove(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+        fn keys(&self) -> Vec<String> {
+            self.0.keys().cloned().collect()
+        }
+    }
+
+    fn doc() -> DocRow {
+        DocRow {
+            a: 1,
+            kind: DocKind::Spec,
+            repo: "GetFelix/KBL".into(),
+            path: "docs/a.md".into(),
+            title: "A".into(),
+            read: Some(DocRead {
+                commit: A.into(),
+                found: Default::default(),
+            }),
+            error: None,
+            failing: false,
+            save: None,
+            pr: None,
+        }
+    }
+
+    fn page(wire: bool, save: bool) -> DocsPage {
+        let mut p = DocsPage::default();
+        p.viewer.wire = wire;
+        p.viewer.save = save;
+        p.viewer.save_off = "not_github".into();
+        p
+    }
+
+    #[test]
+    fn save_needs_a_base_a_text_and_the_right_and_works_in_the_browser_only() {
+        let d = doc();
+        let p = page(true, true);
+        let c = DocsContext {
+            signed_in: true,
+            checking: false,
+            page: Some(&p),
+        };
+        assert!(save_control(c, true, &d, "ana", "x").enabled);
+        assert_eq!(save_control(c, false, &d, "ana", "x").reason, R_APP);
+        assert_eq!(save_control(c, true, &d, "ana", "  ").reason, R_EMPTY);
+        let mut unread = doc();
+        unread.read = None;
+        assert_eq!(save_control(c, true, &unread, "ana", "x").reason, R_NO_BASE);
+        let off = page(true, false);
+        let c = DocsContext {
+            page: Some(&off),
+            ..c
+        };
+        assert!(editor_controls(c, true).0.enabled);
+        assert_eq!(
+            save_control(c, true, &d, "ana", "x").reason,
+            save_off_text("not_github")
+        );
+        let ro = page(false, true);
+        let c = DocsContext {
+            page: Some(&ro),
+            ..c
+        };
+        assert_eq!(editor_controls(c, true).0.reason, R_READ_ONLY);
+    }
+
+    #[test]
+    fn a_save_adds_to_ones_own_pull_request_unless_it_conflicted_after_it() {
+        let mut d = doc();
+        assert_eq!(save_plan(&d, "ana").unwrap().mode, "new_pr");
+        d.pr = Some(DocPr {
+            pr: "https://github.com/x/y/pull/1".into(),
+            request: 3,
+            by: "ana".into(),
+            head: B.into(),
+        });
+        assert_eq!(
+            save_plan(&d, "ana"),
+            Some(SavePlan {
+                mode: "update_pr",
+                base: B.into()
+            })
+        );
+        assert_eq!(save_plan(&d, "bo").unwrap().mode, "new_pr");
+        d.save = Some(DocSave {
+            request: 4,
+            by: "ana".into(),
+            state: SaveState::Failed,
+            code: Some("conflict".into()),
+        });
+        assert_eq!(save_plan(&d, "ana").unwrap().base, A);
+        let r = save_request("f-1", &d, "ana", "text", "/?view=features").unwrap();
+        assert_eq!(r.body["mode"], "new_pr");
+        assert_eq!(r.body["return"], "/?view=features");
+        assert_eq!(save_label(&d, false).0, LabelKind::Pr);
+        assert_eq!(save_label(&d, true).0, LabelKind::Draft);
+    }
+
+    #[test]
+    fn problems_name_hidden_characters_by_line_and_bad_json() {
+        let p = find_problems("one\ntw\u{200b}o\n", DocKind::Spec, "a.md");
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].line, 2);
+        assert!(p[0].message.starts_with("Hidden character U+200B."));
+        let p = find_problems("{\n\"a\": }", DocKind::Model, "m.json");
+        assert_eq!(p[0].line, 2);
+        assert!(p[0].message.starts_with("This is not valid JSON"));
+        assert!(find_problems("{\n\"a\": }", DocKind::Model, "m.yaml").is_empty());
+        let many: String = "\u{200b}\n".repeat(80);
+        assert_eq!(
+            find_problems(&many, DocKind::Spec, "a.md").len(),
+            MAX_PROBLEMS
+        );
+        let probs = vec![
+            Problem {
+                link: None,
+                line: 0,
+                message: String::new(),
+            },
+            Problem {
+                link: None,
+                line: 4,
+                message: String::new(),
+            },
+            Problem {
+                link: None,
+                line: 9,
+                message: String::new(),
+            },
+        ];
+        assert_eq!(next_problem(&probs, 4).unwrap().line, 9);
+        assert_eq!(next_problem(&probs, 9).unwrap().line, 4);
+        assert_eq!(problem_count(1), "1 problem");
+    }
+
+    #[test]
+    fn lines_and_offsets_agree() {
+        let t = "ab\ncd\n\nef";
+        assert_eq!(offset_of_line(t, 1), 0);
+        assert_eq!(offset_of_line(t, 2), 3);
+        assert_eq!(offset_of_line(t, 4), 7);
+        assert_eq!(offset_of_line(t, 9), t.len());
+        assert_eq!(line_of(t, 7), 4);
+        assert_eq!(utf16_at("é😀x", "é😀".len()), 3);
+    }
+
+    #[test]
+    fn drafts_are_kept_by_base_and_older_ones_are_offered() {
+        let mut s = Mem::default();
+        let k = draft_key("https://t", "f-1", "ana", 1, A);
+        assert!(k.starts_with("kbl-draft:[\"https://t\",\"f-1\",\"ana\",1,"));
+        assert!(keep_draft(&mut s, &k, "changed", "orig"));
+        assert_eq!(load_draft(&s, &k).as_deref(), Some("changed"));
+        assert!(keep_draft(&mut s, &k, "orig", "orig"));
+        assert_eq!(load_draft(&s, &k), None);
+        keep_draft(&mut s, &k, "old text", "");
+        let older = other_drafts(&s, "https://t", "f-1", "ana", 1, B);
+        assert_eq!(older.len(), 1);
+        assert_eq!(older[0].base, A);
+        assert!(other_drafts(&s, "https://t", "f-1", "bo", 1, B).is_empty());
+        assert!(!hold_draft(&mut s, "x", &"a".repeat(EDIT_MAX_BYTES + 1)));
+        s.set("other", "keep");
+        clear_drafts(&mut s);
+        assert_eq!(s.keys(), vec!["other".to_string()]);
+    }
+
+    #[test]
+    fn files_saves_and_the_return_address() {
+        assert_eq!(decode_file("\u{feff}hi".as_bytes()), Ok("hi".into()));
+        assert!(decode_file(&[0xff, 0xfe]).is_err());
+        assert!(decode_file(b"a\0b").is_err());
+        assert_eq!(
+            authorize_url(&json!({"authorize_url": "https://github.com/login"})).as_deref(),
+            Some("https://github.com/login")
+        );
+        assert_eq!(
+            authorize_url(&json!({"authorize_url": "javascript:x"})),
+            None
+        );
+        assert!(save_refusal("rate_limited").is_some());
+        assert_eq!(save_refusal("other"), None);
+        assert_eq!(
+            compare_url("GetFelix/KBL", A, B).as_deref(),
+            Some(format!("https://github.com/GetFelix/KBL/compare/{A}...{B}").as_str())
+        );
+        assert_eq!(compare_url("x", A, B), None);
+        let (m, failed, rest) = take_save_result("?view=features&saved=1&feature=f-1").unwrap();
+        assert!(m.starts_with("Saved as a pull request."));
+        assert!(!failed);
+        assert_eq!(rest, "?view=features&feature=f-1");
+        let (_, failed, rest) = take_save_result("save_error=conflict").unwrap();
+        assert!(failed);
+        assert_eq!(rest, "");
+        assert_eq!(take_save_result("?view=home"), None);
+    }
+
+    #[test]
+    fn the_mode_key_goes_text_form_preview() {
+        use DocKind::*;
+        assert_eq!(next_mode(Mode::Text, Model), Mode::Form);
+        assert_eq!(next_mode(Mode::Form, Model), Mode::Preview);
+        assert_eq!(next_mode(Mode::Preview, Model), Mode::Text);
+        assert_eq!(next_mode(Mode::Text, Spec), Mode::Preview);
+        assert_eq!(next_mode(Mode::Text, Api), Mode::Form);
+        assert_eq!(next_mode(Mode::Form, Api), Mode::Preview);
+        assert_eq!(next_mode(Mode::Text, Flow), Mode::Preview);
+    }
+}

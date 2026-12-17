@@ -3,6 +3,7 @@
 
 mod app;
 mod board;
+mod dom;
 #[cfg(any(test, feature = "fixture"))]
 mod fixture;
 mod follow;

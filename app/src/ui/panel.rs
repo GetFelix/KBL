@@ -71,10 +71,7 @@ fn href(store: Store, id: &str) -> String {
 
 /// Moves to the element `id` in the panel, opening any fold that holds it.
 fn jump(id: &str) {
-    let id = serde_json::to_string(id).unwrap_or_default();
-    document::eval(&format!(
-        "const t = document.getElementById({id}); if (t) {{ for (let p = t; p; p = p.parentElement) if (p.tagName === 'DETAILS') p.open = true; t.scrollIntoView({{ block: 'nearest' }}); t.focus({{ preventScroll: true }}); }}"
-    ));
+    crate::dom::reveal(id);
 }
 
 /// The element id a story record gets, so a reference can move to it.
@@ -87,9 +84,7 @@ fn PanelFor(id: String) -> Element {
     let store: Store = use_context();
     // Opening an item moves the focus into the panel, without landing on Close.
     use_effect(move || {
-        document::eval(
-            "setTimeout(() => document.getElementById('panel')?.focus({ preventScroll: true }), 0)",
-        );
+        crate::dom::focus_still("panel");
     });
     let snap = store.snap.read();
     let now = *store.now.read();
@@ -176,7 +171,7 @@ fn PanelFor(id: String) -> Element {
 fn Ids(item: Option<ItemRow>, id: String) -> Element {
     let mut copied = use_signal(|| false);
     let r = item.as_ref().and_then(upstream_ref);
-    let text = serde_json::to_string(&id).unwrap_or_default();
+    let text = id.clone();
     rsx! {
         span { class: "panel-ids",
             if let Some(r) = r {
@@ -189,7 +184,7 @@ fn Ids(item: Option<ItemRow>, id: String) -> Element {
                 aria_label: "Copy item id {id}",
                 "data-copied": if copied() { Some("") } else { None },
                 onclick: move |_| {
-                    document::eval(&format!("navigator.clipboard?.writeText({text})"));
+                    crate::dom::copy_text(&text);
                     copied.set(true);
                     spawn(async move {
                         net::sleep(1500).await;

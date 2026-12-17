@@ -51,7 +51,7 @@ together.
   KBL's components, built from the tokens and nothing else.
 
 `app/` is its own Cargo workspace: the desktop renderer pulls in WebKitGTK and about 400 crates the rest of KBL
-does not need, so `cargo test` at the root stays as it was. It gets its own CI job in the packaging part.
+does not need, so `cargo test` at the root stays as it was. CI checks it in its own job, `dioxus app` (12a).
 
 ## Design calls
 
@@ -83,8 +83,9 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   is the whole form when the tracker has no sign-on. The page keeps the person token in this tab only, as the
   TypeScript page does.
 - **Sign-in on the desktop and phones** is a pasted person token, sent only to the tracker that `tracker=` in the
-  link names. A native app cannot hold the tracker's sign-on cookie, so sign-on there waits for the packaging
-  part. The app keeps the token in memory, so it asks again after a restart.
+  link names. A native app cannot hold the tracker's sign-on cookie, so sign-on there waits for the tracker
+  change proposed in [native-sign-in.md](native-sign-in.md). The app keeps the token in memory, so it asks
+  again after a restart.
 - **The account chip** sits with the connection chips at the top of each view: Signed in as, with Sign out, or
   Sign in where a tracker can be reached. Signed in as someone outside the link's team, the app says so rather
   than showing another team's work.
@@ -349,8 +350,7 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   log answers the tab from `app/fixtures/docs.json`, a page written by hand, because ingest reads never reach the
   log, so the fixture has no other way to show reads, failures and saves; the feature's owner may do everything
   there and anyone else may only look. Decision: the tab label carries no count, because the count is only known
-  after the tracker answers and a label that changes on its own reads as a new tab. The editor comes in 10c, so a doc row
-  has Unlink but no Open yet. The palette's "Show
+  after the tracker answers and a label that changes on its own reads as a new tab. A doc row has Open (from 10c) and Unlink. The palette's "Show
   proposed links" opens the tab and puts the keyboard on the queue once it is drawn.
 - **Flowcharts and code (10b)** fill the rest of the Artifacts tab. Flowcharts sit above the proposed links:
   each linked flowchart with what ingest read, and each step it binds with the items that change the file the
@@ -359,8 +359,8 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   stored slice and draws it, the symbols two items both change, and a form that searches the index and links an
   item to a symbol. Decision: steps come from the page's own fold (`flows` on the feature), not from the tracker's
   docs answer, because the fold moves with every record and the docs answer is only read when the tab opens, so a
-  step's status stays live. Decision: no Open button on a flowchart or a step until the editor lands in 10c,
-  because a button that opens nothing reads as broken. Decision: the built-in log gets real doc records
+  step's status stays live. A bound step has Open, which opens the file it binds in the
+  editor (10c). Decision: the built-in log gets real doc records
   (`app/fixtures/home-tail.jsonl`) for four artifacts on f-views and one ingest read of the flowchart, so the
   fold computes the steps the same way the server does; fv-3's read of the API file is left out because it made
   fv-2 wait on fv-1 and moved Home's first blocker. Decision: code reads (symbol search, slice) go through one
@@ -371,7 +371,133 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   listed as text under "Every call drawn". Decision: the link form says "The feature names no repo yet." when
   no repo is indexed or failing, because the repo list is the feature's own repos and nothing else can fill it.
   The palette's "Show flowcharts" opens the tab and puts the keyboard on the section heading.
-- **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
+- **Artifact editor (10c)** opens from Open on a doc row or a bound step and takes the tab's place until Back.
+  It is a plain monospace text box with Text and Preview (Preview for Markdown and flowcharts), Open a copy
+  from your computer, a Tab indents box, the problems with the text (size, hidden characters by line, invalid
+  JSON for an API or model in `.json`) as buttons that move the caret to their line, a label that says where the
+  text stands (draft here, save pending, PR open, published at a commit), and Save as pull request with Discard
+  draft. Keys work in the text box: Ctrl or ⌘ S saves, Ctrl or ⌘ Alt M switches modes, F8 goes to the next
+  problem, Escape leaves the box; the palette offers the same commands while the editor is open. The Markdown
+  preview draws elements with text in them, never markup: links go only to http, https and mailto and show their
+  host, a repo path shows as code and is not followed, and an image shows its description, not the image. The
+  flow preview reads the text with the page's own fold, so each bound step shows its items at their recorded
+  status as the text changes, and lists the diagram, the binding problems and the source. Decision: saving is
+  off in an app window, with the reason on the button, because the save goes to GitHub and comes back to the web
+  page, which an app window cannot follow yet; it comes with the tracker change in
+  [native-sign-in.md](native-sign-in.md). Decision: drafts
+  use the TypeScript page's storage key (origin, feature, person, artifact, base commit), so a draft started in
+  one opens in the other, and a draft under an older base is offered with a compare link but never restored on
+  its own. Decision: the draft is kept on every change and the editor has no leave guard, because leaving loses
+  nothing; Discard asks first, in place. Decision: the built-in log opens two linked files from `docs.json`
+  ("texts") as if opened from the computer, and the fixture link takes `doc=A` and `mode=preview` to open the
+  editor without a click. Decision: the decisions margin beside a spec moved to 10d and the model and API forms
+  to 11, so this part stays one reviewable piece.
+- **Decisions margin and compare (10d)** sit beside a Markdown text in the editor and in the Overview's spec
+  column. The margin lists each section with the decisions its `<!-- kbl: D3 D5 -->` marker names and their
+  supersede chains (a replaced decision is struck through and says "(replaced)"), the current decisions the
+  text names nowhere with a Cover button each, and, in the feature's own spec file, the open proposals at the
+  section they name with the page's own Accept and Reject. Sections, markers, Cover's edit and the diff all
+  come from the core's walk (`spec_outline`, `spec_cover`, `spec_diff`), so the margin's coverage is what
+  ingest would record. Cover writes through the text box's own insert, so Undo takes it out and the draft
+  keeps it. Compare published commits reads the tracker's stored copy of two commits with the viewer's own
+  token and shows the line diff by hunk, with the decisions each hunk's markers bring in or drop and what the
+  two publishes said they cover. Decision: the section picker starts on the first section and keeps the
+  person's pick; it does not follow the caret as the TypeScript one does, because reading the caret needs a
+  round trip to the page on every move and the pick is one change away. Decision: a line that is only an HTML
+  comment, such as a marker, does not show in the Markdown preview, because a rendered file hides it and the
+  margin says so. Decision: a hunk names its section by the newer text's heading title, not its slug.
+  Decision: the built-in log holds two published commits with stored copies (`docs.json` "copies"), and the
+  fixture link takes `compare=1` to compare them without a click.
+- **Model form (11a)** gives a model file a Form mode between Text and Preview, as the TypeScript editor
+  does. Each schema of the file (the whole file, then each definition) gets a description box, a fieldset per
+  field with its name, type, required box, description, format for a string, allowed values, what it refers
+  to and the type of each item for a list, then Remove, New field and New definition. Every change is the
+  core's own replacement (`model_edit`), typed into the text box with the browser's insert, so the draft keeps
+  it and the form's Undo and Redo are the text box's own history. The form is drawn again from the new text
+  each time, so it never holds a copy of the schema; a field or schema the core leaves to Text mode says why.
+  The preview shows each schema's fields as a table and the references between schemas with the dependency
+  graph's layout, with the same facts as a list. The model's problems join the text box's, once, and keep the
+  file the core says to link, for 11b's button. Decision: the keyboard goes back to the control that made a
+  change by an id hashed from the schema's pointer, the field's name and the control, so a rename or a new
+  field lands on its own control even though the form is redrawn; when that control never appears the first
+  control of the form takes it. Decision: in Form mode the text box stays in the page, out of sight and out of
+  the tab order, because the form's changes are typed into it and a hidden box cannot take focus or keep
+  history. Decision: the API form, its preview and the problems' link button come in 11b, so this part only
+  shows the problem's words.
+- **API form (11b)** gives an API file the same Form mode. Each path gets its own box with its name, the
+  parameters every operation there shares, each operation's summary, operation id and description, its
+  parameters, its request body and its responses, each body's media types and the schema each carries: a
+  type written here, a schema of the file or a linked model. New path, New operation, New parameter, a request
+  body, a response and a media type each have an adder, and Remove sits on each part. Servers, security and
+  webhooks are shown and kept as written. Every change is the core's `api_edit`, typed into the text box as
+  in 11a, so the two forms share their history, text boxes, menus and focus rule (`ui/model_form.rs`). The
+  preview lists the endpoints with the models each accepts and returns, opening a linked one in the editor,
+  then the relations the fold will derive once the text merges, and the files the text names that are not
+  linked. Link it sits beside each of those and beside an unlinked-file problem in the problems list, for
+  models too: it links the file to the feature in the same repo with its last segment as the title, as the
+  artifact list does, and the docs are read again so the problem goes. Decision: Link it stays in the page
+  when the person may not link and says why beside it, because a missing button gives no reason. Decision:
+  a schema that already has fields of its own offers only a type, not a swap to a model, because the core
+  refuses to drop the fields and a choice that is always refused is noise.
+- **CI (12a)**: the `dioxus app` job installs WebKitGTK, then runs `cargo fmt --check`, the tests with the
+  desktop renderer, and clippy with warnings as errors for desktop (all targets), mobile, the web build and
+  the web build with fixtures, all with `--locked` against `app/Cargo.lock`. Decision: CI checks with cargo
+  and not with `dx build`, because `dx` fetches its own tools at build time and the four clippy runs already
+  compile every feature the bundles use; the bundles get their own job with the release. Decision: the job
+  runs on every pull request, not only ones that touch `app/`, because `app/` builds `wasm/` and `core/` and a
+  change there can break it.
+- **Light theme (12b)**: the theme comes as `main.ts` picks it: `theme=light` or `theme=dark` in the link wins,
+  then the system's setting, and the palette's "Switch light and dark theme" flips it for the run. The root
+  element carries `data-theme`, and the tokens carry both themes, so no component changed. Decision: the
+  switch is not kept across runs, as on the web page, because the system's setting is the lasting choice and a
+  kept switch would quietly override it. Decision: no button in the top bar, because the web page has none and
+  the specimen is dark; the palette and the link are enough for the few who want light.
+- **Web build under the dashboard's policy (12c)**: Dioxus's `document::eval` and `document::Title` build a
+  `Function` from a string, which the dashboard's `script-src 'self' 'wasm-unsafe-eval'` refuses; under that
+  policy the 12b web build stopped before the first page drew. Every page step now lives in `app/src/dom.js`
+  and `app/src/dom.rs` gives the views typed calls to it: on the web through wasm-bindgen, which ships the file
+  as a module beside the wasm, and on desktop and phone by running the same file in the webview, where no page
+  policy applies. Decision: one script file for all three renderers, because two copies of the steps would
+  drift and the native webview takes the same JavaScript. Decision: no change to the policy, because adding
+  `unsafe-eval` for the new app would weaken it for the old page too. Decision: arguments never go into script
+  text (on the web they are wasm-bindgen arguments, in the webview they go through the eval's channel as
+  data), so an id or a pasted value cannot change what runs. A test reads `src/ui` and
+  fails on either call, so the next view cannot bring one back. Checked by serving the web build with the
+  policy from `kbl-csp.sh` in WebKitGTK: the 12b build fails at start, this one draws, types a form change,
+  undoes it, follows the system theme and sets the title with no refusal.
+- **Served at /app/ (12d)**: the dashboard image builds the app with `dx build --release --platform web
+  --base-path app` in its own stage and nginx serves it at `/app/`, beside the TypeScript page, under the same
+  Content-Security-Policy and the same `/v1` proxy, so the port can be used against a real tracker before it
+  replaces anything. The app keeps its views in the query string and asks the tracker at its own origin, so
+  nothing in it changed for the path. Decision: one image, not a second one, because the app needs the same
+  origin, policy and proxy as the page and a second image would duplicate the nginx setup. Decision: `dx` runs
+  with `NO_DOWNLOADS`, so it fetches nothing at build time: `dx` and wasm-bindgen-cli come from crates.io at
+  locked versions, wasm-opt from binaryen 129 checked against its published sha256, and esbuild from the
+  dashboard's package-lock; its usage report is turned off. Decision: `KBL_APP=0` skips the stage and `dev/compose.yml` sets it unless
+  `KBL_APP=1` is given, because installing `dx` and building the release wasm adds about ten minutes to the
+  quick start's cold build; the release images build it, and the release job checks `/app/index.html` is there.
+  Checked by serving the release build under `/app/` with the policy from `kbl-csp.sh`: Home draws with its
+  fonts and styles and nothing is refused.
+- **Browser checks (12f)**: a CI job, `dioxus app in Chrome`, builds the web app with the fixture at `/app/`,
+  serves it with the policy from `kbl-csp.sh` and opens every view in headless Chrome in both themes, with
+  the spec as text and preview, the API and model docs in their forms and the flow in its preview
+  (`app/check/browser.mjs`). Each page fails the job on a policy refusal, a page error, an id used twice or a
+  serious or critical axe-core finding, and its screenshot goes in the `app-screenshots` artifact; smaller
+  axe findings are printed. Decision: this revises 12a's cargo-only CI, because `dx` now runs with
+  `NO_DOWNLOADS` and every tool it calls is pinned (`dx` and wasm-bindgen-cli at locked versions, esbuild
+  from the dashboard's package-lock), so the reason for keeping `dx` out of CI is gone. Decision: a job of its
+  own, not steps in `dioxus app`, because the bundle and Chrome add several minutes and the two can run side by
+  side. Decision: a debug build, because wasm-opt only shrinks the file and the check is about the page, not
+  its size. Decision: the same bar as the dashboard's check (serious and critical fail, the rest is printed),
+  so the two pages are held to one rule. Decision: the app ships its own `app/index.html`, the release
+  template, because `dx`'s debug template adds an inline script and an inline style the policy refuses, so a
+  debug build now serves the same page as a release. The page's `main` element no longer has `id="main"`,
+  which every renderer's mount point already uses.
+  The first run found two things, both fixed in 12f. Text in the docs' forms and preview margins was set in
+  `--accent`, the fill colour, which reads at 2.6:1 on the dark raised surface; it now uses `--accent-ink`, the
+  token for the brand colour as text (6.8:1 or better on every dark surface, 7:1 on light). And the fixture
+  build asked `/v1/auth/providers` on every load, a 404 with no tracker behind it; with no view link the
+  fixture skips sign-on.
 
 ## Parts
 
@@ -388,5 +514,5 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
    forms (9c), the graph (9d).
 10. Docs and the spec editor.
 11. The model and API forms, the code view.
-12. Desktop and phone packages, CI jobs, browser checks (axe, screenshots), light theme, CSP, and retiring the
-    TypeScript page.
+12. Desktop and phone packages, CI jobs (12a), browser checks (12f), light theme (12b), CSP (12c),
+    serving it at `/app/` (12d) and retiring the TypeScript page.

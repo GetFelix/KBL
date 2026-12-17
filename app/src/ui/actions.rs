@@ -253,7 +253,7 @@ pub fn Actions(item: ItemRow) -> Element {
                                 }
                                 Err(_) => {
                                     tier_problem.set(true);
-                                    document::eval("document.getElementById('panel-tier')?.focus()");
+                                    crate::dom::focus("panel-tier");
                                 }
                             }
                         } },
@@ -336,7 +336,7 @@ fn AnswerForm(item: ItemRow, busy: bool) -> Element {
         let p = check_answer(&opts, &t, c.as_deref());
         problem.set(p);
         if p.is_some() {
-            document::eval("document.getElementById('answer-text')?.focus()");
+            crate::dom::focus("answer-text");
             return;
         }
         app::write(
@@ -414,7 +414,7 @@ fn SteerForm(item: String, attempt: u32, busy: bool) -> Element {
         let p = check_steer(&t);
         problem.set(p);
         if p.is_some() {
-            document::eval("document.getElementById('steer-text')?.focus()");
+            crate::dom::focus("steer-text");
             return;
         }
         app::write(

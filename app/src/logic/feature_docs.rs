@@ -147,6 +147,7 @@ pub enum SaveState {
 /// The newest save as a pull request and how it ended.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocSave {
+    pub request: u64,
     pub by: String,
     pub state: SaveState,
     pub code: Option<String>,
@@ -156,6 +157,10 @@ pub struct DocSave {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocPr {
     pub pr: String,
+    pub request: u64,
+    pub by: String,
+    /// The pull request's head commit after the save.
+    pub head: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -331,6 +336,9 @@ pub struct DocsViewer {
     pub analysis: bool,
     pub code_link: bool,
     pub code_search: bool,
+    /// Whether the tracker would take a save as a pull request from this person, and why not.
+    pub save: bool,
+    pub save_off: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -366,7 +374,7 @@ fn rows<T: DeserializeOwned>(v: &Value, key: &str) -> Vec<T> {
         .unwrap_or_default()
 }
 
-fn is_commit(s: &str) -> bool {
+pub fn is_commit(s: &str) -> bool {
     s.len() == 40
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -385,7 +393,7 @@ fn str_of(v: &Value, k: &str) -> Option<String> {
 
 fn save_of(v: Option<&Value>) -> Option<DocSave> {
     let v = v?;
-    v.get("request")?.as_f64()?;
+    let request = v.get("request")?.as_u64()?;
     let by = str_of(v, "by")?;
     let state = match v.get("state")?.as_str()? {
         "pending" => SaveState::Pending,
@@ -394,6 +402,7 @@ fn save_of(v: Option<&Value>) -> Option<DocSave> {
         _ => return None,
     };
     Some(DocSave {
+        request,
         by: plain(&by),
         state,
         code: str_of(v, "code"),
@@ -403,9 +412,15 @@ fn save_of(v: Option<&Value>) -> Option<DocSave> {
 fn pr_of(v: Option<&Value>) -> Option<DocPr> {
     let v = v?;
     let pr = https_url(v.get("pr"))?;
-    v.get("request")?.as_f64()?;
-    str_of(v, "by")?;
-    is_commit(v.get("head")?.as_str()?).then_some(DocPr { pr })
+    let request = v.get("request")?.as_u64()?;
+    let by = plain(&str_of(v, "by")?);
+    let head = v.get("head")?.as_str()?;
+    is_commit(head).then(|| DocPr {
+        pr,
+        request,
+        by,
+        head: head.into(),
+    })
 }
 
 fn doc_of(d: &Value) -> Option<DocRow> {
@@ -460,6 +475,8 @@ pub fn parse_docs(b: &Value) -> Option<DocsPage> {
             analysis: yes("analysis"),
             code_link: yes("code_link"),
             code_search: yes("code_search"),
+            save: yes("save"),
+            save_off: str_of(v, "save_off").unwrap_or_default(),
         },
         code: super::code::parse_code(b.get("code")),
     };
@@ -753,7 +770,7 @@ pub struct DocsContext<'a> {
 impl DocsContext<'_> {
     /// The reason every control shares, before the viewer's own rights: signed out, checking,
     /// no page, or a closed feature.
-    fn gate(&self) -> Result<&DocsPage, Control> {
+    pub fn gate(&self) -> Result<&DocsPage, Control> {
         if !self.signed_in {
             return Err(Control::no(SIGNED_OUT));
         }

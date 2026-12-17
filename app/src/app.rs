@@ -71,6 +71,8 @@ pub struct Store {
     /// The page's clock, moved on every 30 s so ages stay true without a new record.
     pub now: Signal<f64>,
     pub view: Signal<View>,
+    /// Light or dark, from the link or the system, switched from the palette for the run.
+    pub theme: Signal<crate::logic::theme::Theme>,
     /// The gateway's host, shown beside the connection state.
     pub host: Signal<String>,
     /// The room whose log the page follows, for keys kept per room.
@@ -134,6 +136,10 @@ pub struct Store {
     pub viewer_read: Signal<ViewerRead>,
     /// The tracker's read of that feature's artifacts, for the Artifacts tab.
     pub docs_read: Signal<DocsRead>,
+    /// The feature and artifact open in the editor on the Artifacts tab, if any.
+    pub editing: Signal<Option<(String, u32)>>,
+    /// An editor command from the palette, which the open editor runs and clears.
+    pub editor_command: Signal<Option<&'static str>>,
     /// The features the tracker says the signed-in person may decide, for Home's lights.
     pub mine: Signal<MineRead>,
     /// The feature dialog over the page, if any.
@@ -302,6 +308,7 @@ impl Store {
             conn: Signal::new(Conn::Setup),
             now: Signal::new(net::now_ms()),
             view: Signal::new(decode_view(&search)),
+            theme: Signal::new(crate::logic::theme::first_theme(&search, false)),
             host: Signal::new(String::new()),
             room: Signal::new(String::new()),
             seen: Signal::new(None),
@@ -327,6 +334,8 @@ impl Store {
             feature: Signal::new(crate::logic::views::decode_feature(&search)),
             viewer_read: Signal::new(ViewerRead::None),
             docs_read: Signal::new(DocsRead::default()),
+            editing: Signal::new(None),
+            editor_command: Signal::new(None),
             mine: Signal::new(MineRead::default()),
             feature_dialog: Signal::new(FeatureDialog::None),
             create_right: Signal::new(None),
@@ -860,7 +869,11 @@ pub fn start(mut store: Store) {
             sign_in_person(store, token).await;
         });
     }
-    spawn(start_sso(store, view_link, stream.clone()));
+    // The built-in fixture has no tracker behind it, so there is no sign-on to ask about.
+    let fixture_only = cfg!(feature = "fixture") && matches!(pick, Pick::None);
+    if !fixture_only {
+        spawn(start_sso(store, view_link, stream.clone()));
+    }
     spawn(watch_eligibility(store));
     match pick {
         #[cfg(feature = "fixture")]
@@ -1530,6 +1543,8 @@ async fn sign_in_with(
 /// connection made with it.
 pub fn sign_out(mut store: Store) {
     session::forget_person();
+    crate::logic::doc_editor::clear_drafts(&mut Drafts);
+    store.editing.set(None);
     store.tracker.set(None);
     store.teams.set(Vec::new());
     store.org_admin.set(false);
@@ -2475,6 +2490,18 @@ pub async fn feature_send(
     };
     #[cfg(feature = "fixture")]
     if t.is_fixture() {
+        // The built-in log keeps the stored copies of its published commits by hand.
+        if r.path == "/v1/work/features/spec/copy" {
+            const PAGES: &str = include_str!("../fixtures/docs.json");
+            let all: serde_json::Value = serde_json::from_str(PAGES).unwrap_or_default();
+            let (f, c) = (
+                r.body["feature"].as_str().unwrap_or_default(),
+                r.body["commit"].as_str().unwrap_or_default(),
+            );
+            if let Some(text) = all[f]["copies"][c].as_str() {
+                return Ok(serde_json::json!({ "commit": c, "text": text }));
+            }
+        }
         return Err((
             "The built-in log has no tracker, so nothing was sent.".into(),
             serde_json::Value::Null,
@@ -2493,6 +2520,55 @@ pub async fn feature_send(
         Outcome::Ok { .. } => Ok(body),
         o => Err((refusal_text(&o), body)),
     }
+}
+
+/// The drafts the editor keeps, in this browser's storage (for the run in an app window).
+pub struct Drafts;
+
+impl crate::logic::doc_editor::DraftStore for Drafts {
+    fn get(&self, key: &str) -> Option<String> {
+        net::local_get(key)
+    }
+    fn set(&mut self, key: &str, value: &str) -> bool {
+        net::local_try_set(key, value)
+    }
+    fn remove(&mut self, key: &str) {
+        net::local_remove(key);
+    }
+    fn keys(&self) -> Vec<String> {
+        net::local_keys()
+    }
+}
+
+/// The editor's flow preview of an unsaved text, by the page's own fold: its read and its
+/// steps at the items' recorded status. None before the fold loads or for a doc it does not
+/// know.
+pub fn flow_preview(
+    store: Store,
+    feature: &str,
+    a: u32,
+    text: &str,
+) -> Option<crate::logic::flow::FlowPreview> {
+    let fold = store.fold.peek().clone()?;
+    let b = fold.borrow();
+    b.flow_preview(feature, a, text)
+}
+
+/// The built-in log's copy of a linked file, as if opened from the computer: the tracker
+/// never holds a file, so the fixture keeps a few by hand.
+#[cfg(feature = "fixture")]
+pub fn fixture_text(store: Store, feature: &str, path: &str) -> Option<String> {
+    if !store
+        .tracker
+        .peek()
+        .as_ref()
+        .is_some_and(|t| t.is_fixture())
+    {
+        return None;
+    }
+    const PAGES: &str = include_str!("../fixtures/docs.json");
+    let all: serde_json::Value = serde_json::from_str(PAGES).ok()?;
+    all[feature]["texts"][path].as_str().map(str::to_string)
 }
 
 /// What publishing would do, by the tracker's publish run on the page's own fold.
