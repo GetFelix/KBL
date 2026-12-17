@@ -2,7 +2,8 @@
 
 Status: the tracker's side is built: for sign-on, `app`, `challenge` and `state` on `/v1/auth/login`, the code at the
 callback, and `/v1/auth/app/token`, `/refresh` and `/logout`; for saves, `app: true` on `docs/save`,
-`/v1/docs/save/start` and the account check at the callback. The app's side of both is proposed. This is the tracker change the Dioxus app ([dioxus-port.md](dioxus-port.md)) needs before its desktop and
+`/v1/docs/save/start` and the account check at the callback. The desktop app signs on through it; the phone app's
+sign-on and the app's saves are still to build. This is the tracker change the Dioxus app ([dioxus-port.md](dioxus-port.md)) needs before its desktop and
 phone builds can sign on and save. The web build at
 `/app/` needs none of it, because it runs on the dashboard's origin and uses the cookie flows as they are.
 
@@ -159,8 +160,33 @@ cannot widen them by mistake.
 
 ## In the app
 
-- Sign in on desktop and phone opens the system browser with the flow above and stores the refresh token in the
-  keychain, so a restart does not ask again. Sign out calls the logout route and deletes it.
-- Save in an app window opens the start link and shows the request as waiting until the log answers.
-- New crates: one for the keychain and one to open the system browser. Both wait for review with this page.
+- On desktop, the providers' buttons open the system browser with the flow above, and the sign-in shows that it
+  waits for the browser, with Stop waiting. The refresh token goes to the keychain, so a restart signs back in
+  without asking. Sign out calls the logout route, deletes the token and goes back to the sign-in screen.
+- Save in an app window opens the start link and shows the request as waiting until the log answers (still to
+  build).
+- Phones still sign in with a pasted token (still to build: `kbl://signed-in` needs the app's URL scheme in the
+  iOS and Android packages and a way for the running app to receive the link).
+
+### Decisions in the desktop app
+
+- Decision: `keyring` 4 with its default (`v1`) stores, because they are the platform's own (Keychain Services,
+  Credential Manager, Secret Service) and the Linux one speaks D-Bus in Rust, so the build needs no system library
+  and CI installs nothing new. It does not cover iOS or Android, which phones will need another store for.
+- Decision: `opener`'s `open_browser`, because it honours `$BROWSER` and opens the default browser on each desktop
+  without a webview.
+- Decision: one keychain entry per tracker address (service `KBL sign-in`), so two trackers keep two sessions and
+  the link's `tracker=` picks the one in use.
+- Decision: a keychain the app cannot reach (a Linux desktop with no Secret Service running) is not an error. The
+  session then lives in memory only and the next start asks again; the reason goes to the log.
+- Decision: the token the tracker answers is kept before anything else uses the new session, so a refresh token is
+  never lost to a crash after the tracker rotated it. If the app stops between the tracker's answer and the
+  keychain's write, the kept token is the old one, which the tracker refuses after the 5 second grace, and the
+  person signs in again.
+- Decision: the listener lives for one sign-on and at most ten minutes, the life of the tracker's login cookie. It
+  answers a request that is not its own callback (another path, another state, a favicon) with a 404 and waits on,
+  so a browser's extra request or a page probing ports cannot end the sign-on or sign the app in as someone else.
+- Decision: the browser's last page is the listener's own, with `default-src 'none'`, and never shows the code.
+- Decision: a sign-in's failure (the IdP refused, the email is not on the team list) comes back to the app as the
+  tracker's error code and is shown with the same sentence the dashboard uses.
 

@@ -8,7 +8,11 @@ use std::rc::Rc;
 use serde_json::Value;
 
 use crate::logic::moving::Eligibility;
-use crate::logic::signin::{Offer, Signed, parse_offer, parse_signed};
+use crate::logic::signin::Signed;
+#[cfg(not(feature = "desktop"))]
+use crate::logic::signin::parse_signed;
+#[cfg(feature = "web")]
+use crate::logic::signin::{Offer, parse_offer};
 use crate::logic::writes::Request;
 use crate::net::{self, Http};
 
@@ -473,8 +477,10 @@ impl Tracker {
 }
 
 /// Marks a call as the page's own, which the tracker asks of refresh and sign-out (CSRF).
+#[cfg(not(feature = "desktop"))]
 const AUTH_MARK: bool = true;
 
+#[cfg(not(feature = "desktop"))]
 async fn auth_call(method: &'static str, path: &str) -> Result<(u16, Value), String> {
     let (status, text) = net::http(Http {
         method,
@@ -491,6 +497,7 @@ async fn auth_call(method: &'static str, path: &str) -> Result<(u16, Value), Str
 /// What the tracker offers for sign-in, or None when it has no sign-in set up (or cannot be
 /// reached). Only the web build signs on: the session lives in the tracker's cookie for this
 /// origin.
+#[cfg(feature = "web")]
 pub async fn offer() -> Option<Offer> {
     let (status, body) = auth_call("GET", "/v1/auth/providers").await.ok()?;
     (status == 200).then(|| parse_offer(&body))
@@ -506,6 +513,7 @@ pub enum Refresh {
     Failed,
 }
 
+#[cfg(not(feature = "desktop"))]
 pub async fn refresh() -> Refresh {
     match auth_call("POST", "/v1/auth/refresh").await {
         Ok((401, _)) => Refresh::SignedOut,
@@ -514,8 +522,104 @@ pub async fn refresh() -> Refresh {
     }
 }
 
+#[cfg(not(feature = "desktop"))]
 pub async fn logout() -> bool {
     matches!(auth_call("POST", "/v1/auth/logout").await, Ok((200, _)))
+}
+
+/// The desktop app's sign-on routes, which take the refresh token in the body instead of a
+/// cookie and answer the next one there (docs/design/native-sign-in.md).
+#[cfg(feature = "desktop")]
+pub mod app {
+    use serde_json::{Value, json};
+
+    use super::REQUEST_TIMEOUT_MS;
+    use crate::logic::app_sign_in::parse_app_signed;
+    use crate::logic::signin::{Offer, Signed, parse_offer};
+    use crate::net::{self, Http};
+
+    async fn call(
+        base: &str,
+        method: &'static str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(u16, Value), String> {
+        let (status, text) = net::http(Http {
+            method,
+            url: format!("{}{path}", base.trim_end_matches('/')),
+            bearer: None,
+            body: body.map(|b| b.to_string()),
+            session_cookie: false,
+            timeout_ms: REQUEST_TIMEOUT_MS,
+        })
+        .await?;
+        Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+    }
+
+    /// What `base` offers for sign-in, or None without single sign-on.
+    pub async fn offer(base: &str) -> Option<Offer> {
+        let (status, body) = call(base, "GET", "/v1/auth/providers", None).await.ok()?;
+        (status == 200).then(|| parse_offer(&body))
+    }
+
+    /// A session and the next refresh token; or how the tracker refused.
+    pub enum Answer {
+        Signed(Signed, String),
+        /// The tracker refused the code or token.
+        SignedOut,
+        /// It could not be asked.
+        Failed,
+    }
+
+    fn read(r: Result<(u16, Value), String>) -> Answer {
+        match r {
+            Ok((200, body)) => {
+                parse_app_signed(&body).map_or(Answer::Failed, |(s, t)| Answer::Signed(s, t))
+            }
+            Ok((401, _)) => Answer::SignedOut,
+            _ => Answer::Failed,
+        }
+    }
+
+    /// Trades the login's one-time code and the verifier for the first tokens.
+    pub async fn token(base: &str, code: &str, verifier: &str) -> Answer {
+        read(
+            call(
+                base,
+                "POST",
+                "/v1/auth/app/token",
+                Some(json!({"code": code, "verifier": verifier})),
+            )
+            .await,
+        )
+    }
+
+    /// Trades the refresh token for new tokens and the next refresh token.
+    pub async fn refresh(base: &str, refresh_token: &str) -> Answer {
+        read(
+            call(
+                base,
+                "POST",
+                "/v1/auth/app/refresh",
+                Some(json!({"refresh_token": refresh_token})),
+            )
+            .await,
+        )
+    }
+
+    /// Ends the session at the tracker.
+    pub async fn logout(base: &str, refresh_token: &str) -> bool {
+        matches!(
+            call(
+                base,
+                "POST",
+                "/v1/auth/app/logout",
+                Some(json!({"refresh_token": refresh_token}))
+            )
+            .await,
+            Ok((200, _))
+        )
+    }
 }
 
 impl Tracker {

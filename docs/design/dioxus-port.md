@@ -82,10 +82,13 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
   sign-on renews its ID token once when the gateway refuses it. Pasting a person token sits behind Advanced, or
   is the whole form when the tracker has no sign-on. The page keeps the person token in this tab only, as the
   TypeScript page does.
-- **Sign-in on the desktop and phones** is a pasted person token, sent only to the tracker that `tracker=` in the
-  link names. A native app cannot hold the tracker's sign-on cookie, so sign-on there waits for the tracker
-  change proposed in [native-sign-in.md](native-sign-in.md). The app keeps the token in memory, so it asks
-  again after a restart.
+- **Sign-in on the desktop** talks only to the tracker that `tracker=` in the link names. With single sign-on,
+  a provider's button opens the system browser and the app waits at a listener on 127.0.0.1 for the tracker's
+  one-time code, trades it with its PKCE verifier, and keeps the refresh token in the system's keychain, so a
+  restart signs back in ([native-sign-in.md](native-sign-in.md)). Without a view link it follows the gateway the
+  tracker names, as the web page does. A pasted person token is kept in memory only.
+- **Sign-in on phones** is still a pasted person token, kept in memory, until the `kbl://signed-in` redirect is
+  wired into the phone packages.
 - **The account chip** sits with the connection chips at the top of each view: Signed in as, with Sign out, or
   Sign in where a tracker can be reached. Signed in as someone outside the link's team, the app says so rather
   than showing another team's work.
@@ -516,5 +519,5 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
 11. The model and API forms, the code view.
 12. Desktop and phone packages, CI jobs (12a), browser checks (12f), light theme (12b), CSP (12c),
     serving it at `/app/` (12d), sign-on and saves in the desktop and phone apps ([native-sign-in.md](native-sign-in.md):
-    the tracker's sign-on routes (12g), the app's sign-on (12h), the tracker's saves from an app (12i), the app's
+    the tracker's sign-on routes (12g), the desktop app's sign-on (12h), the tracker's saves from an app (12i), the app's
     save (12j)) and retiring the TypeScript page.

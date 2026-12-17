@@ -539,6 +539,7 @@ pub fn here() -> String {
 }
 
 /// Reloads the page, after a sign-out. Desktop has no page to reload.
+#[cfg(feature = "web")]
 pub fn reload() {
     #[cfg(feature = "web")]
     if let Some(w) = web_sys::window() {

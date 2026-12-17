@@ -12,6 +12,8 @@ mod follow;
 mod logic;
 #[allow(dead_code)]
 mod model;
+#[cfg(feature = "desktop")]
+mod native_sign_in;
 mod net;
 mod session;
 mod tracker;

@@ -1,4 +1,8 @@
 {
+ "app/src/app.rs#refresh_app": [
+  "crate::native_sign_in::forget(base).await;",
+  "keep_app_token(base, next).await;"
+ ],
  "app/src/dom.rs#no_view_calls_eval": [
   "!src.contains(\"document::eval\"),",
   "!src.contains(\"document::Title\"),"
@@ -6,6 +10,21 @@
  "app/src/dom.rs#run": [
   "\"{}\\nconst args = await dioxus.recv();\\nreturn await {name}(...args);\",",
   "let _ = eval.send(Value::Array(args.to_vec()));"
+ ],
+ "app/src/logic/app_sign_in.rs#read_callback": [
+  "if get(\"state\") != Some(state) {",
+  "if path != CALLBACK_PATH {"
+ ],
+ "app/src/native_sign_in.rs#draw": [
+  "getrandom::fill(&mut v)",
+  "Ok(Pkce::from_bytes(&v, &s))"
+ ],
+ "app/src/native_sign_in.rs#keep": [
+  "if let Err(e) = keyring::Entry::new(SERVICE, &tracker).and_then(|e| e.set_password(&token))"
+ ],
+ "app/src/native_sign_in.rs#wait": [
+  "Callback::NotOurs => {}",
+  "match tokio::time::timeout(std::time::Duration::from_millis(WAIT_MS), take).await {"
  ],
  "app/src/ui/api_form.rs#LinkIt": [
   "let off = !bad.is_empty() || !control.enabled;"

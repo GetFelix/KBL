@@ -5,6 +5,7 @@
 use dioxus::prelude::*;
 
 use crate::app::{self, Auth, Store};
+#[cfg(not(feature = "desktop"))]
 use crate::logic::signin::login_url;
 use crate::net;
 
@@ -131,8 +132,16 @@ fn SignInForm(on_done: EventHandler<()>) -> Element {
                 if !o.providers.is_empty() {
                     div { class: "btns",
                         for p in o.providers {
-                            a { key: "{p.name}", class: "btn primary", href: login_url(&p.name, &back), "Sign in with {p.label}" }
+                            ProviderButton { key: "{p.name}", name: p.name.clone(), label: p.label.clone(), back: back.clone() }
                         }
+                    }
+                }
+                if *store.sign_in_waiting.read() {
+                    p { class: "note", role: "status",
+                        "Finish signing in in your browser. KBL is waiting for it to come back."
+                    }
+                    div { class: "btns",
+                        button { class: "btn ghost", r#type: "button", onclick: move |_| stop_waiting(), "Stop waiting" }
                     }
                 }
                 // Single sign-on puts the paste behind Advanced, or leaves it out when the
@@ -154,6 +163,37 @@ fn SignInForm(on_done: EventHandler<()>) -> Element {
     }
 }
 
+/// A provider's sign-in. The web page goes to the tracker's login in this tab; the desktop app
+/// opens it in the system browser and waits for it to come back.
+#[component]
+fn ProviderButton(name: String, label: String, back: String) -> Element {
+    #[cfg(feature = "desktop")]
+    {
+        let store: Store = use_context();
+        let _ = back;
+        let waiting = *store.sign_in_waiting.read();
+        rsx! {
+            button {
+                class: "btn primary",
+                r#type: "button",
+                "aria-disabled": if waiting { Some("true") } else { None },
+                onclick: move |_| app::sign_in_app(store, name.clone()),
+                "Sign in with {label}"
+            }
+        }
+    }
+    #[cfg(not(feature = "desktop"))]
+    rsx! {
+        a { class: "btn primary", href: login_url(&name, &back), "Sign in with {label}" }
+    }
+}
+
+/// Stops a desktop sign-on's wait for the browser.
+fn stop_waiting() {
+    #[cfg(feature = "desktop")]
+    app::cancel_sign_in_app();
+}
+
 /// The sign-in dialog, over the page.
 #[component]
 pub fn SignInDialog() -> Element {
@@ -161,7 +201,10 @@ pub fn SignInDialog() -> Element {
     if !*store.sign_in_open.read() {
         return rsx! {};
     }
-    let mut close = move || store.sign_in_open.set(false);
+    let mut close = move || {
+        stop_waiting();
+        store.sign_in_open.set(false);
+    };
     rsx! {
         div { class: "scrim", onclick: move |_| close() }
         div {
