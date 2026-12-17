@@ -12,9 +12,11 @@ mod follow;
 mod logic;
 #[allow(dead_code)]
 mod model;
-#[cfg(feature = "desktop")]
+#[cfg(feature = "native")]
 mod native_sign_in;
 mod net;
+#[cfg(all(feature = "mobile", not(feature = "desktop")))]
+mod phone;
 mod session;
 mod tracker;
 mod ui;
@@ -43,6 +45,24 @@ fn main() {
             .with_cfg(config)
             .launch(ui::App);
     }
-    #[cfg(not(feature = "desktop"))]
+    #[cfg(all(feature = "mobile", not(feature = "desktop")))]
+    {
+        use dioxus::mobile::Config;
+        use dioxus::mobile::tao::event::Event;
+        phone::start();
+        // iOS hands the app its kbl:// links as an Opened event; Android's come in the intent,
+        // which phone::pump reads.
+        let config = Config::new().with_custom_event_handler(|event, _| {
+            if let Event::Opened { urls } = event {
+                for url in urls {
+                    phone::opened(url.as_str());
+                }
+            }
+        });
+        dioxus::LaunchBuilder::mobile()
+            .with_cfg(config)
+            .launch(ui::phone::Root);
+    }
+    #[cfg(not(any(feature = "desktop", feature = "mobile")))]
     dioxus::launch(ui::App);
 }

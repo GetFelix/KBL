@@ -1,19 +1,28 @@
-//! The desktop app's side of sign-on (docs/design/native-sign-in.md): the loopback listener that
-//! takes the tracker's redirect, the system browser, and the refresh token in the system's
-//! keychain. What it reads and writes is in `logic/app_sign_in.rs`.
+//! The desktop and phone apps' side of sign-on (docs/design/native-sign-in.md): where the
+//! browser comes back to (a loopback listener on desktop, the `kbl://signed-in` link on a phone),
+//! the system browser, and the refresh token in the system's keychain. What it reads and writes is
+//! in `logic/app_sign_in.rs`; what only phones do is in `phone.rs`.
 
 use futures_channel::oneshot;
 use futures_util::future::{Either, select};
+#[cfg(feature = "desktop")]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(feature = "desktop")]
 use tokio::net::TcpListener;
 
-use crate::logic::app_sign_in::{Callback, Pkce, callback_page, loopback_redirect};
+use crate::logic::app_sign_in::Pkce;
+#[cfg(feature = "desktop")]
+use crate::logic::app_sign_in::{Callback, callback_page, loopback_redirect};
 
 /// How long the app waits for the browser to come back: as long as a person may take at their
 /// identity provider, and no longer than the tracker's login cookie lives.
 const WAIT_MS: u64 = 10 * 60_000;
 /// The most of one request the listener reads: a request line and its headers.
+#[cfg(feature = "desktop")]
 const HEAD_MAX: usize = 8 * 1024;
+/// How often a phone looks for the link the browser hands back.
+#[cfg(not(feature = "desktop"))]
+const LINK_POLL_MS: u64 = 300;
 /// The keychain's service name; the account is the tracker's address, so two trackers keep two
 /// sessions.
 const SERVICE: &str = "KBL sign-in";
@@ -28,7 +37,44 @@ pub fn draw() -> Result<Pkce, String> {
     Ok(Pkce::from_bytes(&v, &s))
 }
 
+/// Where the browser comes back to, made ready before the browser opens.
+pub struct Waiter {
+    /// The redirect the tracker is asked for.
+    pub redirect: String,
+    #[cfg(feature = "desktop")]
+    listener: TcpListener,
+}
+
+/// On desktop, a listener on this machine; on a phone, the app's own link, with any link left
+/// from an earlier sign-in dropped first.
+pub async fn begin() -> Result<Waiter, String> {
+    #[cfg(feature = "desktop")]
+    return listen()
+        .await
+        .map(|(listener, redirect)| Waiter { redirect, listener });
+    #[cfg(not(feature = "desktop"))]
+    {
+        use crate::logic::app_sign_in::PHONE_REDIRECT;
+        while crate::phone::take(PHONE_REDIRECT).is_some() {}
+        Ok(Waiter {
+            redirect: PHONE_REDIRECT.to_string(),
+        })
+    }
+}
+
+/// Waits for the tracker's code or error with this sign-on's state. `cancel` ends the wait early.
+pub async fn wait(w: Waiter, state: String, cancel: oneshot::Receiver<()>) -> Waited {
+    #[cfg(feature = "desktop")]
+    return wait_loopback(w.listener, state, cancel).await;
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = w;
+        wait_link(state, cancel).await
+    }
+}
+
 /// A listener on this machine only, on a port the system picks, and the redirect that names it.
+#[cfg(feature = "desktop")]
 pub async fn listen() -> Result<(TcpListener, String), String> {
     let l = TcpListener::bind(("127.0.0.1", 0))
         .await
@@ -37,12 +83,16 @@ pub async fn listen() -> Result<(TcpListener, String), String> {
     Ok((l, loopback_redirect(port)))
 }
 
-/// Opens `url` in the person's own browser.
+/// Opens `url` in the person's own browser. On iOS this has to run on the main thread, where the
+/// app's tasks run.
 pub async fn open_browser(url: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || opener::open_browser(&url))
+    #[cfg(feature = "desktop")]
+    return tokio::task::spawn_blocking(move || opener::open_browser(&url))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| format!("cannot open your browser: {e}"))
+        .map_err(|e| format!("cannot open your browser: {e}"));
+    #[cfg(not(feature = "desktop"))]
+    crate::phone::open_browser(&url)
 }
 
 /// How a wait for the browser ended.
@@ -54,9 +104,27 @@ pub enum Waited {
     TimedOut,
 }
 
+/// `take` until `WAIT_MS` runs out or `cancel` fires.
+async fn until_done(
+    take: impl std::future::Future<Output = Waited>,
+    cancel: oneshot::Receiver<()>,
+) -> Waited {
+    let timed = async {
+        match tokio::time::timeout(std::time::Duration::from_millis(WAIT_MS), take).await {
+            Ok(w) => w,
+            Err(_) => Waited::TimedOut,
+        }
+    };
+    match select(Box::pin(timed), cancel).await {
+        Either::Left((w, _)) => w,
+        Either::Right(_) => Waited::Cancelled,
+    }
+}
+
 /// Waits for the one request that carries the tracker's code or error with this sign-on's state,
-/// answering every other request with a 404 and waiting on. `cancel` ends the wait early.
-pub async fn wait(l: TcpListener, state: String, cancel: oneshot::Receiver<()>) -> Waited {
+/// answering every other request with a 404 and waiting on.
+#[cfg(feature = "desktop")]
+pub async fn wait_loopback(l: TcpListener, state: String, cancel: oneshot::Receiver<()>) -> Waited {
     let take = async move {
         loop {
             let Ok((mut conn, _)) = l.accept().await else {
@@ -74,19 +142,31 @@ pub async fn wait(l: TcpListener, state: String, cancel: oneshot::Receiver<()>) 
             }
         }
     };
-    let timed = async {
-        match tokio::time::timeout(std::time::Duration::from_millis(WAIT_MS), take).await {
-            Ok(w) => w,
-            Err(_) => Waited::TimedOut,
+    until_done(take, cancel).await
+}
+
+/// Waits for the `kbl://signed-in` link with this sign-on's state; a link with another state (an
+/// old sign-in's, or a page trying to sign the app in as someone else) is dropped.
+#[cfg(not(feature = "desktop"))]
+async fn wait_link(state: String, cancel: oneshot::Receiver<()>) -> Waited {
+    use crate::logic::app_sign_in::{Callback, PHONE_REDIRECT, read_phone_callback};
+    let take = async move {
+        loop {
+            while let Some(url) = crate::phone::take(PHONE_REDIRECT) {
+                match read_phone_callback(&url, &state) {
+                    Callback::Code(code) => return Waited::Code(code),
+                    Callback::Failed(why) => return Waited::Failed(why),
+                    Callback::NotOurs => {}
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(LINK_POLL_MS)).await;
         }
     };
-    match select(Box::pin(timed), cancel).await {
-        Either::Left((w, _)) => w,
-        Either::Right(_) => Waited::Cancelled,
-    }
+    until_done(take, cancel).await
 }
 
 /// The request line and headers, up to `HEAD_MAX` bytes, or what came within five seconds.
+#[cfg(feature = "desktop")]
 async fn read_head(conn: &mut tokio::net::TcpStream) -> String {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
@@ -105,10 +185,13 @@ async fn read_head(conn: &mut tokio::net::TcpStream) -> String {
 /// The refresh token kept for `tracker`, if the keychain holds one.
 pub async fn kept(tracker: String) -> Option<String> {
     tokio::task::spawn_blocking(move || {
-        keyring::Entry::new(SERVICE, &tracker)
+        #[cfg(feature = "desktop")]
+        return keyring::Entry::new(SERVICE, &tracker)
             .and_then(|e| e.get_password())
             .ok()
-            .filter(|t| !t.is_empty())
+            .filter(|t| !t.is_empty());
+        #[cfg(not(feature = "desktop"))]
+        crate::phone::secret(SERVICE, &tracker)
     })
     .await
     .ok()
@@ -120,10 +203,13 @@ pub async fn kept(tracker: String) -> Option<String> {
 /// asks again.
 pub async fn keep(tracker: String, token: String) {
     let _ = tokio::task::spawn_blocking(move || {
+        #[cfg(feature = "desktop")]
         if let Err(e) = keyring::Entry::new(SERVICE, &tracker).and_then(|e| e.set_password(&token))
         {
             dioxus::logger::tracing::warn!("the keychain did not keep the sign-in: {e}");
         }
+        #[cfg(not(feature = "desktop"))]
+        crate::phone::keep_secret(SERVICE, &tracker, &token);
     })
     .await;
 }
@@ -131,12 +217,15 @@ pub async fn keep(tracker: String, token: String) {
 /// Deletes the refresh token kept for `tracker`.
 pub async fn forget(tracker: String) {
     let _ = tokio::task::spawn_blocking(move || {
+        #[cfg(feature = "desktop")]
         let _ = keyring::Entry::new(SERVICE, &tracker).and_then(|e| e.delete_credential());
+        #[cfg(not(feature = "desktop"))]
+        crate::phone::forget_secret(SERVICE, &tracker);
     })
     .await;
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
 
@@ -166,7 +255,7 @@ mod tests {
                 .parse()
                 .unwrap();
             let (_keep, cancel) = oneshot::channel();
-            let waiting = tokio::spawn(wait(l, "s".repeat(32), cancel));
+            let waiting = tokio::spawn(wait_loopback(l, "s".repeat(32), cancel));
             let stranger = ask(port, "/kbl/callback?code=x&state=other").await;
             assert!(stranger.starts_with("HTTP/1.1 404"));
             let ours = ask(
@@ -188,7 +277,7 @@ mod tests {
         rt.block_on(async {
             let (l, _) = listen().await.unwrap();
             let (stop, cancel) = oneshot::channel();
-            let waiting = tokio::spawn(wait(l, "s".repeat(32), cancel));
+            let waiting = tokio::spawn(wait_loopback(l, "s".repeat(32), cancel));
             stop.send(()).unwrap();
             assert_eq!(waiting.await.unwrap(), Waited::Cancelled);
         });
@@ -275,7 +364,7 @@ mod tests {
             let (l, redirect) = listen().await.unwrap();
             let login = crate::logic::app_sign_in::login_address(&base, "dev", &redirect, &pkce);
             let (_keep, cancel) = oneshot::channel();
-            let waiting = tokio::spawn(wait(l, pkce.state.clone(), cancel));
+            let waiting = tokio::spawn(wait_loopback(l, pkce.state.clone(), cancel));
             // The browser: follows the tracker's redirect to the listener and reads its page.
             let page = reqwest::get(&login).await.unwrap().text().await.unwrap();
             assert!(page.contains("You are signed in to KBL"));

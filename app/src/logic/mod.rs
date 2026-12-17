@@ -5,7 +5,7 @@ pub mod activity;
 pub mod admission;
 pub mod advice;
 pub mod api_form;
-#[cfg(feature = "desktop")]
+#[cfg(feature = "native")]
 pub mod app_sign_in;
 pub mod card;
 pub mod charts;

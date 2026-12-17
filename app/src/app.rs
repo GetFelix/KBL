@@ -88,12 +88,13 @@ pub struct Store {
     /// Sources page's calls. Empty while signed out.
     pub teams: Signal<Vec<String>>,
     pub org_admin: Signal<bool>,
-    /// What the tracker offers for single sign-on: the web and desktop builds, None without it.
+    /// What the tracker offers for single sign-on: the web, desktop and phone builds, None without
+    /// it.
     pub offer: Signal<Option<Offer>>,
     /// A failed sign-in's sentence, from the address the tracker sent the person back to.
     pub sign_in_error: Signal<Option<&'static str>>,
     pub sign_in_open: Signal<bool>,
-    /// The desktop app waits for the system browser to finish a sign-on.
+    /// The desktop or phone app waits for the system browser to finish a sign-on.
     pub sign_in_waiting: Signal<bool>,
     /// The tracker's answer to why each agent gets no work, for Home's chain.
     pub eligibility: Signal<Option<Eligibility>>,
@@ -1421,9 +1422,10 @@ thread_local! {
     static SSO_FOLLOW: RefCell<Option<dioxus::core::Task>> = const { RefCell::new(None) };
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(feature = "native")]
 thread_local! {
-    /// The desktop app's refresh token, as the keychain also holds it. Never in a signal.
+    /// The desktop or phone app's refresh token, as the keychain also holds it. Never in a
+    /// signal.
     static APP_REFRESH: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Dropping this sender ends a wait for the browser.
     static APP_WAIT: RefCell<Option<futures_channel::oneshot::Sender<()>>> =
@@ -1463,16 +1465,16 @@ async fn renew() -> Option<Signed> {
 /// Trades for new tokens: the web build with the tracker's HttpOnly cookie, the desktop app with
 /// the refresh token it holds.
 async fn refresh_now() -> Refresh {
-    #[cfg(not(feature = "desktop"))]
+    #[cfg(not(feature = "native"))]
     return tracker::refresh().await;
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "native")]
     refresh_app().await
 }
 
 /// The desktop app trades the refresh token it holds, or the one the keychain kept from the last
 /// run, and keeps the next one the tracker answers. A refused token is deleted; a tracker that
 /// cannot be reached leaves it for the next try.
-#[cfg(feature = "desktop")]
+#[cfg(feature = "native")]
 async fn refresh_app() -> Refresh {
     let Some(base) = net::tracker_base() else {
         return Refresh::SignedOut;
@@ -1502,7 +1504,7 @@ async fn refresh_app() -> Refresh {
     }
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(feature = "native")]
 async fn keep_app_token(base: String, token: String) {
     APP_REFRESH.with(|r| *r.borrow_mut() = Some(token.clone()));
     crate::native_sign_in::keep(base, token).await;
@@ -1513,9 +1515,9 @@ async fn keep_app_token(base: String, token: String) {
 async fn offer_here() -> Option<Offer> {
     #[cfg(feature = "web")]
     return tracker::offer().await;
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "native")]
     return tracker::app::offer(&net::tracker_base()?).await;
-    #[cfg(not(any(feature = "web", feature = "desktop")))]
+    #[cfg(not(any(feature = "web", feature = "native")))]
     None
 }
 
@@ -1614,10 +1616,11 @@ fn session_ended(store: Store) {
     }
 }
 
-/// Signs in through the system browser (desktop): draws PKCE, listens on this machine, opens
-/// the tracker's login for `provider`, waits for the browser to come back, trades the code and
-/// keeps the refresh token in the keychain. A second press while one waits does nothing.
-#[cfg(feature = "desktop")]
+/// Signs in through the system browser (desktop and phones): draws PKCE, makes ready for the
+/// browser to come back (a listener on this machine, or a phone's `kbl://signed-in` link), opens
+/// the tracker's login for `provider`, waits, trades the code and keeps the refresh token in the
+/// keychain. A second press while one waits does nothing.
+#[cfg(feature = "native")]
 pub fn sign_in_app(mut store: Store, provider: String) {
     use crate::native_sign_in::{self as native, Waited};
     if *store.sign_in_waiting.peek() {
@@ -1639,15 +1642,15 @@ pub fn sign_in_app(mut store: Store, provider: String) {
                 }
             };
             let pkce = native::draw().map_err(said("KBL could not start the sign-in."))?;
-            let (listener, redirect) = native::listen().await.map_err(said(
+            let waiter = native::begin().await.map_err(said(
                 "KBL could not listen for the sign-in on this computer.",
             ))?;
             let login =
-                crate::logic::app_sign_in::login_address(&base, &provider, &redirect, &pkce);
+                crate::logic::app_sign_in::login_address(&base, &provider, &waiter.redirect, &pkce);
             native::open_browser(login)
                 .await
                 .map_err(said("KBL could not open your browser for the sign-in."))?;
-            match native::wait(listener, pkce.state.clone(), cancel).await {
+            match native::wait(waiter, pkce.state.clone(), cancel).await {
                 Waited::Code(code) => match tracker::app::token(&base, &code, &pkce.verifier).await
                 {
                     tracker::app::Answer::Signed(s, t) => Ok(Some((s, t))),
@@ -1686,9 +1689,23 @@ pub fn sign_in_app(mut store: Store, provider: String) {
 }
 
 /// Stops waiting for the browser.
-#[cfg(feature = "desktop")]
+#[cfg(feature = "native")]
 pub fn cancel_sign_in_app() {
     APP_WAIT.with(|w| w.borrow_mut().take());
+}
+
+/// Before the phone app opens another board: ends this run's sign-on session in memory (the
+/// keychain keeps each tracker's own) and any wait for the browser, so nothing of the old board's
+/// carries over. The board's tasks end with its page.
+#[cfg(all(feature = "mobile", not(feature = "desktop")))]
+pub fn forget_board() {
+    KEEPER.with(|k| *k.borrow_mut() = None);
+    RENEWING.with(|r| *r.borrow_mut() = false);
+    SESSIONS.with(|n| *n.borrow_mut() += 1);
+    SSO_FOLLOW.with(|f| f.borrow_mut().take());
+    APP_REFRESH.with(|r| *r.borrow_mut() = None);
+    APP_WAIT.with(|w| w.borrow_mut().take());
+    net::forget_address();
 }
 
 /// Signs in with a pasted person token: None when it worked, or the sentence that says why not.
@@ -1769,14 +1786,14 @@ pub fn sign_out(mut store: Store) {
 
 /// Ends the sign-on session at the tracker.
 async fn end_session() {
-    #[cfg(not(feature = "desktop"))]
+    #[cfg(not(feature = "native"))]
     tracker::logout().await;
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "native")]
     end_app_session().await;
 }
 
 /// Ends the desktop app's session at the tracker and deletes its refresh token from the keychain.
-#[cfg(feature = "desktop")]
+#[cfg(feature = "native")]
 async fn end_app_session() {
     let Some(base) = net::tracker_base() else {
         return;

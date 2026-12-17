@@ -2,13 +2,13 @@
 
 Status: the tracker's side is built: for sign-on, `app`, `challenge` and `state` on `/v1/auth/login`, the code at the
 callback, and `/v1/auth/app/token`, `/refresh` and `/logout`; for saves, `app: true` on `docs/save`,
-`/v1/docs/save/start` and the account check at the callback. The desktop app signs on and saves through it; the phone app's
-sign-on and saves are still to build. This is the tracker change the Dioxus app ([dioxus-port.md](dioxus-port.md)) needs before its desktop and
+`/v1/docs/save/start` and the account check at the callback. The desktop and phone apps sign on and save through it;
+the phone builds are checked in CI but have not yet run on a phone. This is the tracker change the Dioxus app ([dioxus-port.md](dioxus-port.md)) needs before its desktop and
 phone builds can sign on and save. The web build at
 `/app/` needs none of it, because it runs on the dashboard's origin and uses the cookie flows as they are.
 
 Before this, the desktop and phone apps signed in with a pasted person token and kept it in memory, and Save was off
-in an app window with the reason on the button. The phone app still does both. Two things in the tracker stop more:
+in an app window with the reason on the button. Two things in the tracker stopped more:
 
 - **Sign-on ends in a cookie.** The callback of `/v1/auth/login/{provider}` sets `kbl_refresh` (HttpOnly,
   SameSite=Strict, Path=/v1/auth) and sends the browser to a return path, which `safe_return` keeps to a path on the
@@ -163,16 +163,16 @@ cannot widen them by mistake.
 - On desktop, the providers' buttons open the system browser with the flow above, and the sign-in shows that it
   waits for the browser, with Stop waiting. The refresh token goes to the keychain, so a restart signs back in
   without asking. Sign out calls the logout route, deletes the token and goes back to the sign-in screen.
-- Save in an app window opens the start link and shows the request as waiting until the log answers (still to
-  build).
-- Phones still sign in with a pasted token (still to build: `kbl://signed-in` needs the app's URL scheme in the
-  iOS and Android packages and a way for the running app to receive the link).
+- Save in an app window opens the start link and shows the request as waiting until the log answers.
+- On a phone, the same buttons open the system browser with `kbl://signed-in` as the redirect, and the app takes the
+  link when the browser hands it back. The phone has no `KBL_LINK`, so a `kbl://open?…` link, with the view link's
+  query, names its board; the app asks before it opens one and keeps it for the next start.
 
 ### Decisions in the desktop app
 
 - Decision: `keyring` 4 with its default (`v1`) stores, because they are the platform's own (Keychain Services,
   Credential Manager, Secret Service) and the Linux one speaks D-Bus in Rust, so the build needs no system library
-  and CI installs nothing new. It does not cover iOS or Android, which phones will need another store for.
+  and CI installs nothing new. It does not cover iOS or Android; phones use the stores below.
 - Decision: `opener`'s `open_browser`, because it honours `$BROWSER` and opens the default browser on each desktop
   without a webview.
 - Decision: one keychain entry per tracker address (service `KBL sign-in`), so two trackers keep two sessions and
@@ -203,3 +203,38 @@ cannot widen them by mistake.
 - Decision: the result is said in the editor with the dashboard's sentences: the saved line, or the failure's code
   in words. The draft stays on the device either way, as on the web.
 
+### Decisions in the phone app
+
+- Decision: `keyring-core` with `android-native-keyring-store` on Android and `apple-native-keyring-store`'s
+  `protected` store on iOS, because `keyring` 4's default stores stop at the desktop and these are the same API the
+  desktop code already uses. On Android each secret is sealed with a key the Android Keystore holds and kept in the
+  app's own shared preferences; on iOS it is in the data-protection keychain, in the app's access group and not
+  synced to iCloud. The same `KBL sign-in` entry per tracker as on desktop.
+- Decision: `webbrowser` to open the system browser, because Dioxus already opens links with it on both phones and
+  `opener` covers only desktops. On iOS it has to run on the main thread, where the app's tasks run.
+- Decision: iOS hands a `kbl://` link to the app's delegate, which tao passes on as an `Opened` event; the app takes
+  it through Dioxus's custom event handler. Android puts the link in the activity's intent. The app's own manifest
+  (`app/android/AndroidManifest.xml`, dx's with two changes) makes the activity a single task, so the link comes back
+  to the running app instead of starting a second activity that the webview cannot share, and its activity
+  (`app/android/MainActivity.kt`) makes a new link the activity's intent. The app reads `getIntent().getDataString()`
+  through JNI every 300 ms while a sign-in waits and every half second besides, and takes a link only when it
+  changes.
+- Decision: the app takes only `kbl://signed-in` and `kbl://open` links, keeps at most eight that wait to be read and
+  drops the rest. A `kbl://signed-in` link counts only while a sign-in waits and only with the state that sign-in drew,
+  as the desktop listener does; links left from an earlier sign-in are dropped when a new one starts. If the system
+  ends the app while the person is in the browser, the verifier is gone with it, and the link that comes back is
+  ignored: the person presses the provider's button again.
+- Decision: a phone has no `KBL_LINK`, so the board comes from a `kbl://open?gateway=…&room=…&token=…&tracker=…`
+  link: the same query as a desktop view link. A link that names neither a tracker nor a room, or is longer than
+  4,096 characters, opens nothing.
+- Decision: the app asks before it opens a board, naming the tracker's host, the gateway's host and the room, with
+  Open board and Not now. Any page can send a `kbl://open` link, and a board's tracker is where the person signs in,
+  so a link must not change it unseen. The board already open needs no question.
+- Decision: the board's link is kept in the keychain (service `KBL link`) for the next start, because it may carry the
+  view token. Opening another board ends this run's session in memory and starts the page again; each tracker's
+  refresh token stays in its own entry, so going back to a board signs back in without asking.
+- Decision: saves on a phone are the desktop's: the start link opens in the system browser and the editor follows
+  the save in the log. The tracker's last page says the save is done; nothing comes back to the app by link.
+- Decision: CI checks both phones with clippy on their own targets (`aarch64-linux-android` with the runner's NDK,
+  `aarch64-apple-ios` on macOS), and builds the Android package with dx so the manifest and activity are checked too.
+  Nothing has run on a phone yet.

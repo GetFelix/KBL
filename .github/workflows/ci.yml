@@ -193,6 +193,51 @@ jobs:
           path: app-shots
           retention-days: 14
 
+  # The phone builds, which the app job's Linux build cannot reach: every Android and iOS line
+  # of the app compiled for a phone with clippy, and the Android package built with the app's
+  # own manifest and activity, which bring sign-on's kbl:// links back to the running app.
+  # Nothing here runs on a phone. docs/design/native-sign-in.md.
+  app-android:
+    name: dioxus app for Android (clippy, package)
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: rustup target add aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: app
+          key: android
+      # ring builds C, so the runner's NDK supplies the compiler.
+      - name: Clippy for Android
+        run: |
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android24-clang" AR_aarch64_linux_android="$bin/llvm-ar"
+          cargo clippy --locked --no-default-features --features mobile --target aarch64-linux-android -- -D warnings
+      - name: Install dx at the version the image builds with (dashboard/Dockerfile)
+        run: cargo install dioxus-cli --locked --version 0.7.12
+      - name: The Android package, with the app's manifest and activity
+        run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" DX_TELEMETRY_ENABLED=0 dx build --platform android --target aarch64-linux-android --no-default-features --features mobile --cargo-args=--locked
+
+  app-ios:
+    name: dioxus app for iOS (clippy)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: rustup target add aarch64-apple-ios
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: app
+          key: ios
+      - run: cargo clippy --locked --no-default-features --features mobile --target aarch64-apple-ios -- -D warnings
+
   stack:
     name: dev stack
     runs-on: ubuntu-latest

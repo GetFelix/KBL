@@ -1,5 +1,10 @@
 [application]
 name = "kbl"
+# Android's manifest and activity, dx's own with KBL's sign-on changes: the activity is a single
+# task, so the kbl:// link the browser opens comes back to the running app
+# (docs/design/native-sign-in.md).
+android_manifest = "android/AndroidManifest.xml"
+android_main_activity = "android/MainActivity.kt"
 
 [web.app]
 title = "KBL"
@@ -7,3 +12,8 @@ title = "KBL"
 [bundle]
 identifier = "com.getfelix.kbl"
 publisher = "GetFelix"
+
+# Sign-on on phones comes back by kbl://signed-in, and kbl://open links name a board. iOS takes
+# the scheme from here; Android's manifest above names it itself.
+[deep_links]
+schemes = ["kbl"]

@@ -157,14 +157,17 @@ pub fn now_ms() -> f64 {
         .map_or(0.0, |d| d.as_millis() as f64)
 }
 
-/// The query string the app was opened with: the page's own address on the web, and on
-/// desktop the `KBL_LINK` view link, so the same link opens the same board in both.
+/// The query string the app was opened with: the page's own address on the web, on desktop the
+/// `KBL_LINK` view link, so the same link opens the same board in both, and on a phone the
+/// `kbl://open` link the person last opened.
 pub fn opened_with() -> String {
     #[cfg(feature = "web")]
     return web_sys::window()
         .and_then(|w| w.location().search().ok())
         .unwrap_or_default();
-    #[cfg(not(feature = "web"))]
+    #[cfg(all(feature = "mobile", not(any(feature = "web", feature = "desktop"))))]
+    return crate::phone::link();
+    #[cfg(not(any(feature = "web", all(feature = "mobile", not(feature = "desktop")))))]
     std::env::var("KBL_LINK")
         .ok()
         .and_then(|l| l.split_once('?').map(|(_, q)| q.to_string()))
@@ -203,6 +206,12 @@ thread_local! {
     /// What the web build keeps in localStorage, for this run only.
     static LOCAL: std::cell::RefCell<std::collections::BTreeMap<String, String>> =
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Drops the view's address, so the next board starts from its own link.
+#[cfg(all(feature = "mobile", not(feature = "desktop")))]
+pub fn forget_address() {
+    ADDRESS.with(|a| *a.borrow_mut() = None);
 }
 
 /// The address's query string now, after any view changes.
@@ -283,9 +292,9 @@ pub fn origin() -> String {
     tracker_base().unwrap_or_else(|| "app".into())
 }
 
-/// Sends the browser to `url`, such as GitHub to approve a save. A phone app's window does not
-/// go; the desktop app opens its saves in the system browser instead.
-#[cfg(not(feature = "desktop"))]
+/// Sends the browser to `url`, such as GitHub to approve a save. The desktop and phone apps open
+/// their saves in the system browser instead.
+#[cfg(not(feature = "native"))]
 pub fn go(url: &str) {
     #[cfg(feature = "web")]
     if let Some(w) = web_sys::window() {

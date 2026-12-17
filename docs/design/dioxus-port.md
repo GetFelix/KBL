@@ -88,8 +88,9 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
   restart signs back in ([native-sign-in.md](native-sign-in.md)). Without a view link it follows the gateway the
   tracker names, as the web page does. A pasted person token is kept in memory only. Save as pull request opens
   the tracker's one-time start link in the same browser and follows the save in the log.
-- **Sign-in on phones** is still a pasted person token, kept in memory, until the `kbl://signed-in` redirect is
-  wired into the phone packages.
+- **Sign-in on phones** works as on the desktop, with `kbl://signed-in` as the redirect the system browser hands
+  back, and the refresh token in the phone's keychain (12k). A phone has no `KBL_LINK`, so a `kbl://open?…` link
+  with the view link's query names the board; the app asks before it opens one and keeps it for the next start.
 - **The account chip** sits with the connection chips at the top of each view: Signed in as, with Sign out, or
   Sign in where a tracker can be reached. Signed in as someone outside the link's team, the app says so rather
   than showing another team's work.
@@ -385,10 +386,10 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
   preview draws elements with text in them, never markup: links go only to http, https and mailto and show their
   host, a repo path shows as code and is not followed, and an image shows its description, not the image. The
   flow preview reads the text with the page's own fold, so each bound step shows its items at their recorded
-  status as the text changes, and lists the diagram, the binding problems and the source. Decision: saving is
-  off in the phone app, with the reason on the button, because the save goes to GitHub and back, which the phone
-  app cannot follow yet. The desktop app saves through a start link it opens in the system browser and follows the
-  save in the log (12j, [native-sign-in.md](native-sign-in.md)). Decision: drafts
+  status as the text changes, and lists the diagram, the binding problems and the source. Decision: the desktop
+  and phone apps save through a start link they open in the system browser and follow the save in the log (12j,
+  12k, [native-sign-in.md](native-sign-in.md)); a build with neither the web nor an app renderer keeps Save off
+  with the reason on the button. Decision: drafts
   use the TypeScript page's storage key (origin, feature, person, artifact, base commit), so a draft started in
   one opens in the other, and a draft under an older base is offered with a compare link but never restored on
   its own. Decision: the draft is kept on every change and the editor has no leave guard, because leaving loses
@@ -450,6 +451,12 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
   compile every feature the bundles use; the bundles get their own job with the release. Decision: the job
   runs on every pull request, not only ones that touch `app/`, because `app/` builds `wasm/` and `core/` and a
   change there can break it.
+- **Phone CI (12k)**: `app android` runs clippy for `aarch64-linux-android` with the runner's NDK compiler and then
+  `dx build --platform android`, and `app ios` runs clippy for `aarch64-apple-ios` on macOS. Decision: the Android
+  job builds the package with dx after all, because the app's own manifest and activity are only checked by the
+  Gradle build; dx is pinned to the version the app uses and installed with `--locked`. Decision: iOS stops at
+  clippy, because a bundle needs signing and the iOS code in the app is the keychain store and the link handler,
+  which clippy compiles.
 - **Light theme (12b)**: the theme comes as `main.ts` picks it: `theme=light` or `theme=dark` in the link wins,
   then the system's setting, and the palette's "Switch light and dark theme" flips it for the run. The root
   element carries `data-theme`, and the tokens carry both themes, so no component changed. Decision: the
@@ -521,4 +528,4 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
 12. Desktop and phone packages, CI jobs (12a), browser checks (12f), light theme (12b), CSP (12c),
     serving it at `/app/` (12d), sign-on and saves in the desktop and phone apps ([native-sign-in.md](native-sign-in.md):
     the tracker's sign-on routes (12g), the desktop app's sign-on (12h), the tracker's saves from an app (12i), the app's
-    save (12j)) and retiring the TypeScript page.
+    save (12j), the phone app's sign-on and saves with Android and iOS CI jobs (12k)) and retiring the TypeScript page.
