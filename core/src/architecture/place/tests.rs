@@ -242,6 +242,7 @@ impl Log {
                 title: format!("Title {item}"),
                 labels: vec![],
                 milestone: None,
+                outside: false,
             },
         );
         self.push(
