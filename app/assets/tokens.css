@@ -184,12 +184,36 @@
   :root { --speed: 0ms; }
 }
 
-/* Product block: the one place a product differs. Keep it to the mark and the name; the palette is shared.
+/* Product block: the one place a product differs. Keep it to the mark, the name and KBL's accent choice; the
+   palette is shared.
    --brand-mark is the colour of the product's logo mark and nothing else: not an accent, not a tone.
    Each product sets it in its own stylesheet, after this file. The values, so both products agree:
-     KBL        dark #c86a1e  light #c86a1e   the amber bite (docs/brand/story.md: the bite is always amber)
+     KBL        the accent: violet in specimen-dark, the amber #c86a1e in the orange theme
      NineLives  dark #7fd9f2  light #1f7f9e   the ice-blue cat of the boot splash; its eyes stay amber
    This file ships KBL's value as the default. */
 :root {
+  --brand-mark: var(--accent);
+}
+
+/* KBL's orange theme: data-accent='orange' on the root swaps violet for KBL's amber, in both the dark and the
+   light theme. Fills hold white text at 4.5:1 or more and -ink text meets 4.5:1 on every surface. As a line,
+   the dark theme's amber stands further from each surface than violet does, and the light theme's at 4.5:1.
+   The section labels (--magenta) take the amber too, so one accent leads the page. */
+:root[data-accent='orange'] {
+  --accent: #b4580f;
+  --accent-ink: #f2a45a;
+  --accent-soft: rgba(200, 106, 30, 0.18);
+  --magenta: #f2a45a;
+  --focus: #f2a45a;
+  --grad-primary: linear-gradient(135deg, #c2410c 0%, #9a4a0c 100%);
+  --grad-bar: linear-gradient(180deg, #f2a45a 0%, #b4580f 100%);
   --brand-mark: #c86a1e;
+}
+
+:root[data-theme='light'][data-accent='orange'] {
+  --accent: #a4520f;
+  --accent-ink: #8f4609;
+  --accent-soft: rgba(164, 82, 15, 0.1);
+  --magenta: #8f4609;
+  --focus: #8f4609;
 }

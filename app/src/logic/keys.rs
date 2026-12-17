@@ -47,6 +47,7 @@ pub const COMMANDS: &[Command] = &[
     Command { id: "children", label: "Show child work as cards or under its root", group: "View", keys: &["C"], editor: false },
     Command { id: "density", label: "Switch comfortable and compact density", group: "View", keys: &[], editor: false },
     Command { id: "theme", label: "Switch light and dark theme", group: "View", keys: &[], editor: false },
+    Command { id: "accent", label: "Switch violet and orange accent", group: "View", keys: &[], editor: false },
     Command { id: "mark", label: "Select or unselect the item", group: "Actions", keys: &["X"], editor: false },
     Command { id: "markAll", label: "Select every item shown", group: "Actions", keys: &[], editor: false },
     Command { id: "clearMarks", label: "Clear the selection", group: "Actions", keys: &[], editor: false },

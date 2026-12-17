@@ -61,7 +61,8 @@ body in `currentColor`; the `-light` (graphite) and `-dark` (paper) variants
 are for places that cannot set it. `scripts/render-mark.mjs` renders the PNGs.
 
 Keep the mark at 16 px or larger and the lockup at 24 px tall or larger. The
-bite is always amber; do not recolour, outline or rotate it.
+bite is amber in these files. In the app it takes the accent: violet in the
+specimen-dark theme, amber in the orange theme. Do not outline or rotate it.
 
 ## Words we use
 

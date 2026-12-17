@@ -165,6 +165,10 @@ export function setTheme(key) {
   document.documentElement.dataset.theme = key === 'light' ? 'light' : 'dark';
 }
 
+export function setAccent(key) {
+  document.documentElement.dataset.accent = key === 'orange' ? 'orange' : 'violet';
+}
+
 export function setDensity(compact) {
   if (compact) document.documentElement.dataset.density = 'compact';
   else delete document.documentElement.dataset.density;

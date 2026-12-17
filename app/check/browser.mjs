@@ -98,19 +98,21 @@ try {
   check(/^(\(\d+\) )?KBL$/.test(await page.eval(`document.title`)), 'the page sets its title without eval');
   check(await page.eval(`document.documentElement.dataset.theme`) === 'light', 'with no theme in the address the page follows the system theme');
 
-  for (const theme of ['dark', 'light']) {
+  // Each theme with each accent: violet is specimen-dark's, orange swaps in KBL's amber.
+  for (const [theme, accent] of [['dark', 'violet'], ['light', 'violet'], ['dark', 'orange'], ['light', 'orange']]) {
     for (const [name, query, expect] of PAGES) {
-      const label = `${name} ${theme}`;
-      await page.goto(`${server.origin}/index.html?${query ? `${query}&` : ''}as=gabriel&theme=${theme}`);
+      const label = `${name} ${theme}${accent === 'orange' ? ' orange' : ''}`;
+      await page.goto(`${server.origin}/index.html?${query ? `${query}&` : ''}as=gabriel&theme=${theme}${accent === 'orange' ? '&accent=orange' : ''}`);
       await page.waitFor(`!!document.querySelector('main.page')`, 60000);
       await settled();
       check(await page.eval(`document.documentElement.dataset.theme`) === theme, `${label}: drawn in the ${theme} theme`);
+      check(await page.eval(`document.documentElement.dataset.accent`) === accent, `${label}: drawn with the ${accent} accent`);
       if (expect) check(await page.eval(`!!document.querySelector(${JSON.stringify(expect)})`), `${label}: the doc opens as asked (${expect})`);
       const dupes = await page.eval(`(() => { const seen = new Map(); for (const e of document.querySelectorAll('[id]')) seen.set(e.id, (seen.get(e.id) || 0) + 1); return [...seen].filter(([, n]) => n > 1).map(([id]) => id); })()`);
       check(dupes.length === 0, `${label}: no id is used twice${dupes.length ? ` (${dupes.join(', ')})` : ''}`);
       await axe(label);
       check(page.problems.length === 0, `${label}: no refusals or page errors${page.problems.length ? `\n       ${page.problems.join('\n       ')}` : ''}`);
-      await shoot(`${name}-${theme}`);
+      await shoot(`${name}-${theme}${accent === 'orange' ? '-orange' : ''}`);
     }
   }
 } finally {

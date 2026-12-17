@@ -59,6 +59,7 @@ pub const HANDLED: &[&str] = &[
     "children",
     "density",
     "theme",
+    "accent",
     "goFeature",
     "commitDecision",
     "publishSpec",
@@ -246,6 +247,11 @@ pub fn run(mut store: Store, id: &str) {
         "theme" => {
             let t = *store.theme.peek();
             store.theme.set(t.other());
+        }
+        "accent" => {
+            let a = store.accent.peek().other();
+            net::local_set(app::ACCENT_KEY, a.key());
+            store.accent.set(a);
         }
         "density" => {
             let compact = !*store.compact.peek();
