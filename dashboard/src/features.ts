@@ -134,8 +134,16 @@ export interface FeaturePage {
   repo: string | null;
   upstream: string | null;
   spec: { repo: string; path: string; at: number } | null;
-  /** The newest good read of the spec file by ingest: its commit and the decisions its `kbl` markers name. */
-  spec_read?: { commit: string; covers: number[] } | null;
+  /** The newest good read of the spec file by ingest: its commit, the decisions its `kbl` markers name, the
+   *  proofs they name and the sections with a requirement and no proof, and whether the read was made after
+   *  the format 43 raise, so the readiness gate goes by it. */
+  spec_read?: {
+    commit: string;
+    covers: number[];
+    proofs?: { section: string; kind: 'check' | 'scenario'; name: string }[];
+    unproven?: string[];
+    gated?: boolean;
+  } | null;
   published: SpecCommit[];
   thread: ThreadEntry[];
   rulings: Ruling[];
