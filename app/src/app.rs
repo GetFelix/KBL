@@ -94,6 +94,8 @@ pub struct Store {
     /// Sources page's calls. Empty while signed out.
     pub teams: Signal<Vec<String>>,
     pub org_admin: Signal<bool>,
+    /// The review limit the tracker reported for the team, 0 for none: at it, agents pause.
+    pub review_limit: Signal<u32>,
     /// What the tracker offers for single sign-on: the web, desktop and phone builds, None without
     /// it.
     pub offer: Signal<Option<Offer>>,
@@ -408,6 +410,7 @@ impl Store {
             tracker: Signal::new(None),
             teams: Signal::new(Vec::new()),
             org_admin: Signal::new(false),
+            review_limit: Signal::new(0),
             offer: Signal::new(None),
             sign_in_error: Signal::new(None),
             sign_in_open: Signal::new(false),
@@ -1046,6 +1049,10 @@ fn fixture_demo(mut store: Store, f: &crate::fixture::Fixture) {
         store.teams.set(vec!["core".into()]);
         // `admin=0` shows the page as a team member who is not an org admin.
         store.org_admin.set(param("admin").as_deref() != Some("0"));
+        // `limit=N` gives the team a review limit, for the review-full line.
+        if let Some(n) = param("limit").and_then(|n| n.parse().ok()) {
+            store.review_limit.set(n);
+        }
     }
     // `marks=a,b` marks rows, and `kind=` picks a kind of Needs you.
     if let Some(m) = param("marks") {
@@ -1723,6 +1730,7 @@ fn session_ended(store: Store) {
             store.tracker.set(None);
             store.teams.set(Vec::new());
             store.org_admin.set(false);
+            store.review_limit.set(0);
             store.eligibility.set(None);
             store.auth.set(Auth::SignedOut);
         }
@@ -1858,7 +1866,17 @@ async fn sign_in_with(
                 Some(p) => session::save_person(p),
                 None => session::forget_person(),
             }
+            let team = t
+                .team()
+                .map(str::to_string)
+                .or_else(|| me.teams.first().cloned());
+            let limit = me
+                .limits
+                .iter()
+                .find(|(name, _)| Some(name) == team.as_ref())
+                .map_or(0, |(_, l)| *l);
             store.tracker.set(Some(t));
+            store.review_limit.set(limit);
             store.teams.set(me.teams);
             store.org_admin.set(me.org_admin);
             store.auth.set(Auth::SignedIn {
@@ -1891,6 +1909,7 @@ fn sign_out_now(mut store: Store) {
     store.tracker.set(None);
     store.teams.set(Vec::new());
     store.org_admin.set(false);
+    store.review_limit.set(0);
     store.eligibility.set(None);
     store.auth.set(Auth::SignedOut);
     if keeper_session().is_some() {

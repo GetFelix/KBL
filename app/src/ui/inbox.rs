@@ -12,6 +12,7 @@ use crate::logic::advice::{
 };
 use crate::logic::decisions::{answered_rows, answered_status, decision_facts, facts_line};
 use crate::logic::handoff::check_tries;
+use crate::logic::header::waiting_elsewhere;
 use crate::logic::inbox::{InboxKind, inbox_kind, kind_counts, question_text};
 use crate::logic::views::{View, encode_item};
 use crate::logic::writes::{
@@ -536,6 +537,49 @@ fn AdviceForm(
                 span { class: "hint", "Ctrl+Enter saves, Esc closes" }
             }
             p { class: "field-error", id: "{error}", role: "alert", "{problem}" }
+        }
+    }
+}
+
+/// Under a project, how many of the viewer's Needs you wait in other projects, with the way back
+/// to every project. From `inbox-extras.ts`.
+#[component]
+pub fn Elsewhere() -> Element {
+    let store: Store = use_context();
+    let viewer = match &*store.auth.read() {
+        app::Auth::SignedIn { person, .. } if store.tracker.read().is_some() => {
+            Some(person.clone())
+        }
+        _ => None,
+    };
+    let project = store.project.read().clone();
+    let all = store.everything.read().clone();
+    let n = store
+        .snap
+        .read()
+        .as_ref()
+        .map(|s| {
+            waiting_elsewhere(
+                &s.items,
+                all.as_ref().map(|a| a.items.as_slice()),
+                viewer.as_deref(),
+                project.as_deref(),
+            )
+        })
+        .unwrap_or(0);
+    if n == 0 {
+        return rsx! {};
+    }
+    let verb = if n == 1 { "waits" } else { "wait" };
+    rsx! {
+        p { class: "note inbox-elsewhere",
+            "{n} more {verb} on you in other projects. "
+            button {
+                r#type: "button",
+                class: "btn small",
+                onclick: move |_| app::show_project(store, None),
+                "Show all projects"
+            }
         }
     }
 }

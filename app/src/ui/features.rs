@@ -4,6 +4,8 @@
 //! log recorded; what a button may do comes from the tracker's page read, and the tracker still
 //! decides.
 
+use std::collections::BTreeMap;
+
 use dioxus::prelude::*;
 
 use super::Top;
@@ -20,6 +22,7 @@ use crate::logic::features::{
     ruling_problem, ruling_rows, safe_url, short_commit, sort_rows, spec_href, stale_text,
     thread_request, thread_rows, unpublished_read, work_summary,
 };
+use crate::logic::header::{light_changes, light_map};
 use crate::logic::plain::plain;
 use crate::logic::plural;
 use crate::logic::stages::stage_label;
@@ -1334,16 +1337,38 @@ pub(super) fn FeatureLights() -> Element {
             app::read_mine(store, k);
         }
     }));
-    let (Some(person), Some(key)) = (person, key) else {
-        return rsx! {};
-    };
+    // Says "Retention is now red" when one of the viewer's features changes light. The first
+    // reading only sets what was seen, so a page load announces nothing.
+    let mut seen = use_signal(|| None::<BTreeMap<String, String>>);
+    let mut said = use_signal(String::new);
     let mine = store.mine.read().clone();
-    let tied: &[String] = if mine.key == key { &mine.ids } else { &[] };
-    let (red, calm) = crate::logic::features::feature_lights(&rows, &person, tied);
+    let tied: Vec<String> = match &key {
+        Some(k) if mine.key == *k => mine.ids.clone(),
+        _ => Vec::new(),
+    };
+    let lights = person.as_ref().map(|p| light_map(&rows, p, &tied));
+    let changes = match (&person, &*seen.peek()) {
+        (Some(p), Some(before)) => light_changes(before, &rows, p, &tied),
+        _ => Vec::new(),
+    };
+    use_effect(use_reactive!(|lights, changes| {
+        if !changes.is_empty() {
+            said.set(format!("{}.", changes.join(". ")));
+        }
+        seen.set(lights);
+    }));
+    let announce = rsx! {
+        p { class: "sr-only", role: "status", "{said}" }
+    };
+    let (Some(person), Some(key)) = (person, key) else {
+        return announce;
+    };
+    let (red, calm) = crate::logic::features::feature_lights(&rows, &person, &tied);
     if red.is_empty() && calm == 0 {
-        return rsx! {};
+        return announce;
     }
     rsx! {
+        {announce}
         section { class: "surface span-12 home-lights", aria_labelledby: "home-lights-title",
             div { class: "row head",
                 div {

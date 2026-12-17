@@ -19,6 +19,7 @@ pub mod features;
 pub mod flow;
 pub mod group_by;
 pub mod handoff;
+pub mod header;
 pub mod home;
 pub mod inbox;
 pub mod keys;

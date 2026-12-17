@@ -56,7 +56,19 @@ pub fn App() -> Element {
         s
     });
     use_context_provider(|| store);
-    use_hook(|| crate::dom::set_title("KBL"));
+    // The viewer's queue in the tab's title, so it shows without opening the tab.
+    let queued = {
+        let viewer = {
+            let _ = (store.auth.read(), store.tracker.read());
+            app::signed_in(store)
+        };
+        store.snap.read().as_ref().map_or(0, |s| {
+            crate::logic::inbox::inbox_for(&s.items, viewer.as_deref(), None).len()
+        })
+    };
+    use_effect(use_reactive!(|queued| {
+        crate::dom::set_title(&crate::logic::header::tab_title(queued));
+    }));
     // With no theme in the link, the system's setting picks one; then the root element carries
     // it for the tokens.
     use_hook(move || {
@@ -106,6 +118,7 @@ pub fn App() -> Element {
                     }
                 }
                 ProjectUnavailable {}
+                HeaderLines {}
                 match view {
                     View::Home => rsx! { home::Home {} },
                     View::All | View::Blocked | View::Inbox => rsx! { work::Work {} },
@@ -115,6 +128,9 @@ pub fn App() -> Element {
                     View::Workers => rsx! { workers::Workers {} },
                     View::Sources => rsx! { sources::Sources {} },
                     View::Features => rsx! { features::Features {} },
+                }
+                if view != View::Home {
+                    FlowFooter {}
                 }
             }
             panel::Panel {}
@@ -356,6 +372,92 @@ fn ProjectLink(
                 }
             }
         }
+    }
+}
+
+/// What every view says at the top, as the TypeScript page's header did: a red default branch,
+/// a full review queue with agents paused, and where the work comes from. Each line is a status,
+/// so a screen reader hears it when it appears.
+#[component]
+fn HeaderLines() -> Element {
+    let store: Store = use_context();
+    let snap = store.snap.read().clone();
+    let Some(s) = snap else {
+        return rsx! {};
+    };
+    let signed_in = {
+        let _ = (store.auth.read(), store.tracker.read());
+        app::signed_in(store).is_some()
+    };
+    let limit = *store.review_limit.read();
+    let full = signed_in
+        .then(|| crate::logic::header::review_full(&s.review_load, limit))
+        .flatten();
+    let red = crate::logic::header::main_line(&s.mains);
+    let chip = crate::logic::header::sources_chip(&s.sources);
+    let lines = crate::logic::header::source_lines(&s.sources);
+    let stalled = !s.sources.stalled.is_empty();
+    if full.is_none() && red.is_none() && chip.is_none() {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "header-lines",
+            if let Some(r) = red {
+                p { class: "header-line", "data-tone": "bad", role: "status",
+                    span { class: "status-icon", aria_hidden: "true", "\u{25a0}" }
+                    " {r}"
+                }
+            }
+            if let Some(f) = full {
+                p { class: "header-line", "data-tone": "warn", role: "status",
+                    span { class: "status-icon", aria_hidden: "true", "\u{25b2}" }
+                    " {f}"
+                }
+            }
+            if let Some(c) = chip {
+                details { class: "sources-chip", "data-stalled": stalled.then_some(""),
+                    summary { class: "chip", "{c}" }
+                    ul { class: "sources-list",
+                        for l in lines {
+                            li { "{l}" }
+                        }
+                        li {
+                            button {
+                                r#type: "button",
+                                class: "btn small",
+                                onclick: move |_| app::open_view(store, View::Sources),
+                                "Manage sources"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The stage slowest to move and why, under every view but Home, which says it beside its flow
+/// strip. While review is full the agents are paused, and the line says so.
+#[component]
+fn FlowFooter() -> Element {
+    let store: Store = use_context();
+    let snap = store.snap.read().clone();
+    let Some(s) = snap.filter(|s| !s.items.is_empty()) else {
+        return rsx! {};
+    };
+    let now = *store.now.read();
+    let paused = {
+        let _ = (store.auth.read(), store.tracker.read());
+        app::signed_in(store).is_some()
+    } && crate::logic::header::review_full(&s.review_load, *store.review_limit.read())
+        .is_some();
+    let base = crate::logic::metrics::baselines(&s.stage_times);
+    let text = crate::logic::metrics::binding_stage(&s.items, now, &base, paused);
+    if text.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        footer { class: "flow-footer note", "{text}" }
     }
 }
 

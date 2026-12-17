@@ -198,6 +198,7 @@ pub fn Work() -> Element {
         h2 { class: "sr-only", id: "work-title", "Work list" }
         section { class: "work", aria_labelledby: "work-title", {body} }
         if spec.view == View::Inbox {
+            super::inbox::Elsewhere {}
             super::inbox::AnsweredList {}
         }
     }
