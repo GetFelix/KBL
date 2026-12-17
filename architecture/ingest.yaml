@@ -1,0 +1,65 @@
+format: kbl-architecture/1
+in: ingest
+elements:
+  - kind: component
+    id: sync
+    name: Sync
+    path: ingest/src/sync.rs
+    about: >-
+      One poll: read what changed upstream, compare it with what ingest last
+      wrote, and write the difference.
+    uses:
+      - to: ingest/source
+      - to: ingest/rules
+    elements:
+      - kind: type
+        name: Ingest
+        elements:
+          - kind: method
+            name: poll
+  - kind: component
+    id: source
+    name: Adapter interface
+    path: ingest/src/source.rs
+    about: What every upstream adapter provides, so nothing past ingest sees a vendor's API.
+    elements:
+      - kind: interface
+        name: Source
+        elements:
+          - kind: method
+            name: changed
+          - kind: method
+            name: fetch
+          - kind: method
+            name: write_back
+  - kind: component
+    id: github
+    name: GitHub adapter
+    path: ingest/src/github.rs
+    uses:
+      - to: ingest/source
+  - kind: component
+    id: gitlab
+    name: GitLab adapter
+    path: ingest/src/gitlab.rs
+    uses:
+      - to: ingest/source
+  - kind: component
+    id: jira
+    name: Jira adapter
+    path: ingest/src/jira.rs
+    uses:
+      - to: ingest/source
+  - kind: component
+    id: ado
+    name: Azure DevOps adapter
+    path: ingest/src/ado.rs
+    uses:
+      - to: ingest/source
+  - kind: component
+    id: rules
+    name: Rules
+    path: ingest/src/rules.rs
+    about: Which rule an issue belongs to.
+    uses:
+      - to: core/intake

@@ -73,6 +73,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # architecture/ must still describe the code; docs/architecture.md.
+      - run: cargo run --locked -q -p kbl-tool -- arch check
       # A bounded run of the seeded fault sweeps; docs/fault-sweep.md.
       - run: cargo test --locked -p kbl-tracker -p kbl-ingest sweep
         env:
