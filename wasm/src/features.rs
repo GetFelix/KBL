@@ -236,6 +236,8 @@ pub(crate) fn page(
         // Link proposals from analysis, each open one with why an accept would be refused now.
         "links": state.link_queue(id),
         "analysis": state.open_analysis(id),
+        // Each split's plan that waits for a person's approval (format 44).
+        "plans": state.plans(id),
         // Each flow doc's bound steps with the items that change their docs, at their recorded stage.
         "flows": state.flow_overlays(id),
         "writebacks": f.writebacks,

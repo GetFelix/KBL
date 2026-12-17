@@ -1,0 +1,18 @@
+{"v":43,"at_ms":1000,"by":"ana","actor":"person","kind":"format_raised","to":43}
+{"v":44,"at_ms":1010,"by":"ana","actor":"person","kind":"plan_approved","item":"f1","split":"s1"}
+{"v":44,"at_ms":1020,"by":"ana","actor":"person","kind":"format_raised","to":44}
+{"v":30,"at_ms":1030,"by":"ana","actor":"person","kind":"feature_created","item":"f1","title":"Order retention","owner":"ana","source":"github","repo":"GetFelix/felix","items":60,"max_depth":4}
+{"v":30,"at_ms":1040,"by":"ana","actor":"person","kind":"spec_linked","item":"f1","repo":"GetFelix/felix","path":"docs/orders.md"}
+{"v":31,"at_ms":1050,"by":"ana","actor":"person","kind":"doc_linked","item":"f1","a":1,"doc_kind":"spec","repo":"GetFelix/felix","path":"docs/orders.md","title":"Order retention spec"}
+{"v":43,"at_ms":1060,"by":"tracker","actor":"tracker","kind":"doc_read","item":"f1","a":1,"commit":"7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3","digest":"b-ZTG6QmFr2eA5jOJ5Fwp9dyEtYcHYvccC4CL3S_2RYLI","bytes":10,"summary":{"sections":["retention"]}}
+{"v":30,"at_ms":1070,"by":"ana","actor":"person","kind":"spec_published","item":"f1","commit":"7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3"}
+{"v":44,"at_ms":1080,"by":"ana","actor":"person","kind":"plan_approved","item":"f1","split":"fx-MDMMlgh_Vs5iJghuHTro"}
+{"v":1,"at_ms":1090,"by":"w1","actor":"agent","kind":"claimed","item":"fx-MDMMlgh_Vs5iJghuHTro","attempt":1,"deadline_ms":1800000090000}
+{"v":1,"at_ms":1100,"by":"w1","actor":"agent","kind":"proposed","item":"a","parent":"fx-MDMMlgh_Vs5iJghuHTro","key":"a","work":"test","title":"Keep orders 90 days"}
+{"v":1,"at_ms":1110,"by":"w1","actor":"agent","kind":"proposed","item":"b","parent":"fx-MDMMlgh_Vs5iJghuHTro","key":"b","work":"test","title":"Drop orders after 90 days"}
+{"v":1,"at_ms":1120,"by":"tracker","actor":"tracker","kind":"linked","item":"b","to":"a"}
+{"v":1,"at_ms":1130,"by":"w2","actor":"agent","kind":"claimed","item":"a","attempt":1,"deadline_ms":1800000090000}
+{"v":1,"at_ms":1140,"by":"w1","actor":"agent","kind":"done","item":"fx-MDMMlgh_Vs5iJghuHTro","attempt":1,"cost_micros":0}
+{"v":44,"at_ms":1150,"by":"w1","actor":"agent","kind":"plan_approved","item":"f1","split":"fx-MDMMlgh_Vs5iJghuHTro"}
+{"v":44,"at_ms":1160,"by":"ana","actor":"person","kind":"plan_approved","item":"f1","split":"fx-MDMMlgh_Vs5iJghuHTro"}
+{"v":1,"at_ms":1170,"by":"w2","actor":"agent","kind":"claimed","item":"a","attempt":1,"deadline_ms":1800000090000}

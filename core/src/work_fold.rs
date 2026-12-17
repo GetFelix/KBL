@@ -65,9 +65,9 @@ pub use docs::{
     summary_rels,
 };
 pub use feature::{
-    BudgetLeft, DocError, Feature, FeatureClosure, FeatureLight, Light, ProposalState,
-    PublishPreview, PublishSplit, Ruling, RulingProposal, SpecCommit, SpecLink, Stale, ThreadNote,
-    WriteBack, WriteBackState, preview_publish,
+    BudgetLeft, DocError, Feature, FeatureClosure, FeatureLight, Light, Plan, PlanItem,
+    ProposalState, PublishPreview, PublishSplit, Ruling, RulingProposal, SpecCommit, SpecLink,
+    Stale, ThreadNote, WriteBack, WriteBackState, preview_publish,
 };
 pub use flows::{FlowOverlay, FlowStep, StepItem, StepStatus};
 pub use graph::{EdgeKind, FeatureGraph, GraphEdge, NotApplied};
@@ -378,6 +378,10 @@ pub enum NeedsYou {
     MergeDisputed,
     /// A person took it: it would be Ready, and waits on them instead.
     Taken,
+    /// The agent of a gated `split` has posted its plan: the children wait
+    /// until a person approves it with `plan_approved` or closes the split.
+    /// Format 44.
+    PlanWaiting,
 }
 
 /// What the open question offers, kept so an answer can be checked and the
@@ -977,6 +981,11 @@ pub struct Item {
     /// On a `rework` item: the stale item it redoes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rework_of: Option<ItemId>,
+    /// On a `split` item a publish opened from format 44: the children its
+    /// agent posts are a plan, and wait until a person approves it with
+    /// `plan_approved` (docs/design/feature-spaces.md#approving-the-plan).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gated: bool,
     /// When the first claim on the item was logged, in the tracker's clock.
     #[serde(default)]
     pub first_claim_ms: Option<u64>,
@@ -1210,6 +1219,9 @@ pub enum Reject {
     UnknownDoc,
     /// An item that is not under the feature the record is about.
     OutsideFeature,
+    /// A `plan_approved` that names an item that is not a gated `split` of the
+    /// feature: one a publish opened from format 44.
+    NoPlan,
     /// A spec commit that is not 40 lowercase hex digits, or covers that
     /// repeat, are too many, or name no ruling of the feature.
     BadSpec,
@@ -2036,11 +2048,33 @@ impl State {
     fn accepted_stage(&self, id: &ItemId, it: &Item) -> Stage {
         if it.pending_fork.is_none() && it.open_path().is_some_and(|p| p.done) {
             Stage::InReview
-        } else if self.held_from(id).any(|b| self.waits_on(id, b)) || self.resuming(id) {
+        } else if self.held_from(id).any(|b| self.waits_on(id, b))
+            || self.resuming(id)
+            || self.planned(it)
+        {
             Stage::Blocked
         } else {
             Stage::Ready
         }
+    }
+
+    /// Whether `it` is part of a plan nobody has approved yet: a child of a
+    /// gated `split` that is still open. It waits, Blocked, until a person
+    /// approves the plan or closes the split, which cancels it. Format 44.
+    pub fn planned(&self, it: &Item) -> bool {
+        it.parent
+            .as_ref()
+            .and_then(|p| self.items.get(p))
+            .is_some_and(|p| p.gated && p.closed.is_none())
+    }
+
+    /// Whether the gated `split` item `it` has finished and its plan waits for
+    /// a person: its agent is done and the children it posted are still open.
+    pub fn plan_waiting(&self, id: &ItemId, it: &Item) -> bool {
+        it.gated
+            && it.closed.is_none()
+            && it.open_path().is_some_and(|p| p.done)
+            && !self.open_children(id).is_empty()
     }
 
     /// Redos the item may still take under its root's budget; 0 for an unknown item.
@@ -2124,6 +2158,9 @@ impl State {
                 }
                 Some(_) => {}
             }
+        }
+        if self.plan_waiting(id, it) {
+            return Some(NeedsYou::PlanWaiting);
         }
         // Last, so an item that also waits for another reason shows that one.
         if it.flagged && it.hold.is_none() {
@@ -2603,6 +2640,7 @@ impl State {
             proposed_by_agent: false,
             proposed_from: None,
             changed_upstream: false,
+            gated: false,
             left_scope: false,
             flagged: false,
             snoozed: None,
@@ -3532,7 +3570,11 @@ impl State {
                 // From format 25 neither do triage and augment items nobody started: the
                 // fix is done, so they are moot and are cancelled with it.
                 let moot_ok = self.format() >= FORMAT_V25;
+                // A gated split ends its own part once it has posted the plan:
+                // the children it posted wait, unstarted, for a person.
+                let gated = it.gated;
                 let mut moot = Vec::new();
+                let mut plan = false;
                 for c in self.open_children(item) {
                     let Some(child) = self.items.get(c) else {
                         continue;
@@ -3542,7 +3584,9 @@ impl State {
                     }
                     let unstarted = child.hold.is_none() && child.paths.is_empty();
                     let routine = matches!(child.work, WorkKind::Triage | WorkKind::Augment);
-                    if moot_ok && routine && unstarted {
+                    if gated && unstarted {
+                        plan = true;
+                    } else if moot_ok && routine && unstarted {
                         moot.push(c.clone());
                     } else {
                         return Err(Reject::OpenChildren);
@@ -3579,7 +3623,7 @@ impl State {
                     .as_ref()
                     .and_then(|n| n.proposal.as_ref())
                     .is_some_and(|p| p.decided.is_none());
-                if (it.work != WorkKind::Fix || it.finding.is_some()) && !deciding {
+                if (it.work != WorkKind::Fix || it.finding.is_some()) && !deciding && !plan {
                     it.closed = Some(Closure::Completed);
                 }
                 self.track(item);
@@ -5070,6 +5114,7 @@ impl State {
             | WorkRecord::FeatureOwnerSet { .. }
             | WorkRecord::SpecLinked { .. }
             | WorkRecord::SpecPublished { .. }
+            | WorkRecord::PlanApproved { .. }
             | WorkRecord::ThreadEntry { .. }
             | WorkRecord::ThreadResolved { .. }
             | WorkRecord::RulingCommitted { .. }

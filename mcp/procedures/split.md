@@ -13,4 +13,6 @@ and reviewed on its own. Never a branch or a pull request.
    a retry makes no second item. Mind the budget and depth caps the replies report.
 4. For a child that must wait for another, record the order with `work_link`.
 5. If the spec leaves a decision open that changes the cut, ask through kbl-escalate before you post.
-6. Complete the item.
+6. Complete the item. Under a feature, from format 44 what you posted is a plan: none of it runs
+   until a person approves it, so complete the item once the plan is whole. Completing hands it
+   to them; a person who wants another cut closes the split and publishes again.

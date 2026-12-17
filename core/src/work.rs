@@ -455,8 +455,13 @@ pub const FORMAT_V42: u32 = 42;
 /// a proof (docs/design/spec-editor.md#requirements-and-their-proof).
 pub const FORMAT_V43: u32 = 43;
 
+/// The format of plan approval: the children an agent posts under a feature's
+/// `split` wait as a plan until a person approves it with `plan_approved`
+/// (docs/design/feature-spaces.md#approving-the-plan).
+pub const FORMAT_V44: u32 = 44;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V43;
+pub const FORMAT: u32 = FORMAT_V44;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -2347,6 +2352,10 @@ pub enum WorkRecord {
         #[serde(default, skip_serializing_if = "is_false")]
         resplit: bool,
     },
+    /// A person approves the plan of `split`, a `split` item of feature
+    /// `item`: its agent has finished, the children it posted become live, and
+    /// the split ends. Format 44.
+    PlanApproved { item: ItemId, split: ItemId },
     /// Entry `n` on a feature's thread, numbered from 1. Format 30.
     ThreadEntry {
         item: ItemId,
@@ -2804,6 +2813,7 @@ impl WorkRecord {
             WorkRecord::FeatureOwnerSet { .. } => "feature_owner_set",
             WorkRecord::SpecLinked { .. } => "spec_linked",
             WorkRecord::SpecPublished { .. } => "spec_published",
+            WorkRecord::PlanApproved { .. } => "plan_approved",
             WorkRecord::ThreadEntry { .. } => "thread_entry",
             WorkRecord::ThreadResolved { .. } => "thread_resolved",
             WorkRecord::RulingCommitted { .. } => "ruling_committed",
@@ -2923,6 +2933,7 @@ impl WorkRecord {
             | WorkRecord::FeatureOwnerSet { item, .. }
             | WorkRecord::SpecLinked { item, .. }
             | WorkRecord::SpecPublished { item, .. }
+            | WorkRecord::PlanApproved { item, .. }
             | WorkRecord::ThreadEntry { item, .. }
             | WorkRecord::ThreadResolved { item, .. }
             | WorkRecord::RulingCommitted { item, .. }
@@ -3104,6 +3115,7 @@ impl WorkRecord {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
             WorkRecord::UsageReported { .. } => FORMAT_V41,
             WorkRecord::DocPrRead { .. } => FORMAT_V42,
+            WorkRecord::PlanApproved { .. } => FORMAT_V44,
             WorkRecord::DocRead {
                 summary: Some(s), ..
             } if !s.proofs.is_empty() || !s.unproven.is_empty() => FORMAT_V43,

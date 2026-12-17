@@ -30,6 +30,7 @@ export const NEEDS: Readonly<Record<string, string>> = {
   flagged: 'A person moved it here',
   merge_disputed: 'Marked merged, but upstream shows it open',
   taken: 'Taken by a person',
+  plan_waiting: 'Its plan waits for approval',
 };
 
 export function needsText(needs: string | null | undefined): string {

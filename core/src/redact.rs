@@ -1339,6 +1339,7 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::FeatureOwnerSet { .. }
         | WorkRecord::SpecLinked { .. }
         | WorkRecord::SpecPublished { .. }
+        | WorkRecord::PlanApproved { .. }
         | WorkRecord::ThreadResolved { .. }
         | WorkRecord::ProposalAccepted { .. }
         | WorkRecord::DocUnlinked { .. }

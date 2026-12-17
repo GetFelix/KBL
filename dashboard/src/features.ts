@@ -635,6 +635,7 @@ const WHY: Readonly<Record<string, string>> = {
   spec_unread: 'Ingest has not read that commit of the spec since the readiness gate came in. Publish the commit it read last, or wait for it to read this one.',
   unproven: 'A section of the spec states a requirement and names no proof. Name a check or a holdout scenario in its kbl marker.',
   unknown_proof: 'The spec names a holdout scenario this feature does not have. Add the scenario or fix the name.',
+  no_plan: 'That is not a plan waiting for approval. Read the page again.',
 };
 
 /** What a person reads for a refused or failed write: the plain sentence for a known `why`, then the tracker's own words. */

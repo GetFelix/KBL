@@ -281,6 +281,10 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
             post(features::publish::<B>),
         )
         .route(
+            "/v1/work/features/plan/approve",
+            post(features::approve_plan::<B>),
+        )
+        .route(
             "/v1/work/features/spec/copy",
             post(features::spec_copy::<B>),
         )
@@ -1598,6 +1602,7 @@ fn feature_record(record: &WorkRecord) -> bool {
             | WorkRecord::FeatureOwnerSet { .. }
             | WorkRecord::SpecLinked { .. }
             | WorkRecord::SpecPublished { .. }
+            | WorkRecord::PlanApproved { .. }
             | WorkRecord::ThreadEntry { .. }
             | WorkRecord::ThreadResolved { .. }
             | WorkRecord::RulingCommitted { .. }

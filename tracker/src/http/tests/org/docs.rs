@@ -665,3 +665,60 @@ async fn a_spec_reads_proofs_only_once_the_log_takes_them_and_is_read_again_afte
         COMMIT
     );
 }
+
+#[tokio::test]
+async fn a_decider_approves_the_plan_a_split_posted_and_its_items_start() {
+    let (o, f, _, _) = app_at_31().await;
+    let raise = json!({"kind": "format_raised", "to": kbl_core::work::FORMAT_V44});
+    let (status, body) = post(&o.app, "tok-ops", &raise).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ok = |(status, body): (StatusCode, Value)| assert_eq!(status, StatusCode::OK, "{body}");
+    let link = json!({"feature": f, "doc_kind": "spec", "repo": "o/r", "path": "docs/s.md", "title": "Spec"});
+    ok(call(&o.app, "/v1/work/features/docs/link", Some("tok-ann"), link).await);
+    let spec = json!({"feature": f, "repo": "o/r", "path": "docs/s.md"});
+    ok(call(&o.app, "/v1/work/features/spec/link", Some("tok-ann"), spec).await);
+    let read = json!({"record": {"kind": "doc_read", "item": f, "a": 1, "commit": COMMIT, "digest": DIGEST, "bytes": 3,
+        "summary": {"sections": ["a"]}}});
+    ok(call(&o.app, "/v1/ingest/records", Some("tok-i1"), read).await);
+    let publish = json!({"feature": f, "commit": COMMIT});
+    let (status, body) = call(
+        &o.app,
+        "/v1/work/features/spec/publish",
+        Some("tok-ann"),
+        publish,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let split = body["split"].as_str().unwrap().to_owned();
+    let approve = "/v1/work/features/plan/approve";
+    let body = json!({"feature": f, "split": split});
+    // Nothing is planned yet: the split's agent has not finished.
+    let (status, answer) = call(&o.app, approve, Some("tok-ann"), body.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    let t = o.teams.get("default").unwrap().tracker().unwrap();
+    t.hold_for_test(
+        &AgentName::new("w1").unwrap(),
+        &ItemId::new(split.clone()).unwrap(),
+    )
+    .await;
+    for k in ["p1", "p2"] {
+        let item = json!({"item": split, "key": k, "work": "test", "title": format!("build {k}")});
+        ok(call(&o.app, "/v1/work/post", Some("tok-w1"), item).await);
+    }
+    let done = json!({"item": split, "cost_micros": 0});
+    ok(call(&o.app, "/v1/work/complete", Some("tok-w1"), done).await);
+    let page = super::features::page(&o.app, &f).await;
+    let plans = page["plans"].as_array().unwrap();
+    assert_eq!(plans.len(), 1, "{page}");
+    assert_eq!(plans[0]["split"], split.as_str());
+    assert_eq!(plans[0]["waiting"], true);
+    assert_eq!(plans[0]["items"].as_array().unwrap().len(), 2);
+    // A viewer with no grant and the agent may not start the work.
+    for token in ["tok-pat", "tok-w1"] {
+        let (status, answer) = call(&o.app, approve, Some(token), body.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{token}: {answer}");
+    }
+    ok(call(&o.app, approve, Some("tok-ann"), body).await);
+    let page = super::features::page(&o.app, &f).await;
+    assert_eq!(page["plans"], json!([]), "{page}");
+}

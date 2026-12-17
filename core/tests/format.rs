@@ -2765,3 +2765,39 @@ fn the_forty_third_format_gates_publish_on_the_specs_proofs() {
     assert!(read.gated);
     assert_eq!(read.summary.proofs.len(), 2);
 }
+
+const FORMAT_44_LOG: &str = include_str!("work_format_44.jsonl");
+
+#[test]
+fn the_forty_fourth_format_holds_a_splits_plan_for_a_person() {
+    use kbl_core::names::ItemId;
+    assert_eq!(kbl_core::work::FORMAT_V44, 44);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V44) };
+    let log = entries(FORMAT_44_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let id = |s: &str| ItemId::new(s).unwrap();
+    let split = id("fx-MDMMlgh_Vs5iJghuHTro");
+    let s = fold(&log);
+    assert_eq!(
+        s.rejections
+            .iter()
+            .map(|r| (r.offset, r.why))
+            .collect::<Vec<_>>(),
+        [
+            (1, Reject::Format),
+            (8, Reject::NotReady),
+            (13, Reject::NotReady),
+            (15, Reject::ActorNotAllowed)
+        ]
+    );
+    assert!(s.items[&split].gated);
+    assert_eq!(s.needs_you(&split), None);
+    assert_eq!(s.stage(&split), Some(Stage::Done));
+    assert!(s.items[&id("a")].hold.is_some());
+    assert_eq!(s.stage(&id("b")), Some(Stage::Blocked));
+    // Before the approval the plan waited on a person.
+    let before = fold(&log[..16]);
+    assert_eq!(before.needs_you(&split), Some(NeedsYou::PlanWaiting));
+}

@@ -1710,7 +1710,9 @@ between them run in parallel. A child with an unfinished dependency is
 Blocked, and becomes Ready the moment that dependency is done, because
 readiness is recomputed from the fold and never stored. A person splits by
 hand with the same records, which draw nothing from the budget. The parent
-cannot complete while a child is open.
+cannot complete while a child is open, except the `split` a feature's publish
+opens from format 44: its children wait as a plan until a person approves it
+([Approving the plan](design/feature-spaces.md#approving-the-plan)).
 
 ### Links across repos and sources
 
