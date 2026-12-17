@@ -493,4 +493,5 @@ The rows are in [threat-model.md](../threat-model.md#sign-in-routes). In short:
 | `kbl-tool member add` granting the tracker-issued principal | Today the seed (dev) or an admin grants it |
 | Sessions across restarts and replicas | A shared store keyed by session id |
 | KMS or HSM signing | Behind `Keys::sign` |
+| Sign-on from the desktop and phone apps | Proposed in [native-sign-in.md](native-sign-in.md): the system browser, a one-time code traded with PKCE, the refresh token in the body |
 | Back-channel logout and IdP session checks | A removed IdP account keeps its KBL session until the refresh token's absolute expiry (12 h) unless the person is also taken out of the token file |
