@@ -3,6 +3,13 @@
   "crate::native_sign_in::forget(base).await;",
   "keep_app_token(base, next).await;"
  ],
+ "app/src/app.rs#start": [
+  "if matches!(pick, Pick::Session { fresh: true, .. }) {",
+  "session::forget_person();"
+ ],
+ "app/src/app.rs#stop": [
+  "session::forget();"
+ ],
  "app/src/dom.rs#no_view_calls_eval": [
   "!src.contains(\"document::eval\"),",
   "!src.contains(\"document::Title\"),"

@@ -101,6 +101,30 @@ pub fn join_fatal(code: &str) -> bool {
     matches!(code, "signed_out" | "forbidden" | "no_read")
 }
 
+/// What a person reads for a stop's code, ahead of the gateway's own words; `None` for a code
+/// that says nothing more than the reason. The same words as the TypeScript page's `STOP_TEXT`.
+pub fn stop_text(code: &str) -> Option<&'static str> {
+    match code {
+        "signed_out" => Some("Your session ended."),
+        "forbidden" => Some("This link no longer gives access."),
+        "newer_format" => Some("This page is older than the log."),
+        _ => None,
+    }
+}
+
+/// What fixes a stop, for the codes that say: a new link, or a reload for a newer page.
+pub fn stop_advice(code: &str) -> Option<&'static str> {
+    match code {
+        "signed_out" | "forbidden" => {
+            Some("A new sign-in link fixes a rejected or expired token. Reload once you have one.")
+        }
+        "newer_format" => {
+            Some("The log has records newer than this page reads. Reload to get the current page.")
+        }
+        _ => None,
+    }
+}
+
 /// A stop a retry cannot fix. `code` is the gateway's error code, or `newer_format`,
 /// `bad_record` or `bad_subscribe`.
 #[derive(Clone, Debug, PartialEq)]
@@ -489,6 +513,24 @@ mod tests {
             &mut b,
         );
         assert_eq!(s.end.unwrap().unwrap_err().code, "bad_record");
+    }
+
+    #[test]
+    fn a_stop_says_what_happened_and_what_fixes_it() {
+        assert_eq!(stop_text("signed_out"), Some("Your session ended."));
+        assert!(
+            stop_advice("forbidden")
+                .unwrap()
+                .contains("new sign-in link")
+        );
+        assert!(
+            stop_advice("newer_format")
+                .unwrap()
+                .starts_with("The log has records newer")
+        );
+        // A code that says nothing more shows the reason alone.
+        assert_eq!(stop_text("bad_record"), None);
+        assert_eq!(stop_advice("no_read"), None);
     }
 
     #[test]

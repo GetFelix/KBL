@@ -103,6 +103,14 @@ pub fn save(s: &GatewaySession) {
     let _ = s;
 }
 
+/// Drops the tab's saved session, after a stop a reload could not fix either.
+pub fn forget() {
+    #[cfg(feature = "web")]
+    if let Some(Ok(Some(st))) = web_sys::window().map(|w| w.session_storage()) {
+        let _ = st.remove_item(GATEWAY_KEY);
+    }
+}
+
 const PERSON_KEY: &str = "kbl.session.person";
 
 /// The tab's person token, kept as the TypeScript page keeps it: in this tab only, never in the

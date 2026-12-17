@@ -354,10 +354,24 @@ pub(super) fn Editor(
         }
     });
 
+    // What leaving costs, for the ways out of the editor and the browser's own warning.
+    use_effect(use_reactive!(|dirty| {
+        let u = match (dirty, kept()) {
+            (false, _) => app::Unsaved::None,
+            (true, true) => app::Unsaved::Kept,
+            (true, false) => app::Unsaved::Lost,
+        };
+        app::set_unsaved(store, u);
+    }));
+    use_drop(move || app::set_unsaved(store, app::Unsaved::None));
+
     let leave = use_callback(move |()| {
-        typing(store, false);
-        store.editing.set(None);
-        eval_focus(&format!("open-doc-{a}"));
+        app::leave_then(store, false, move || {
+            let mut store = store;
+            typing(store, false);
+            store.editing.set(None);
+            eval_focus(&format!("open-doc-{a}"));
+        });
     });
 
     let kind = doc.kind;
