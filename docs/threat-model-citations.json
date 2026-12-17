@@ -1590,6 +1590,12 @@
   "if role < Role::Triager {",
   "if items > MAX_FEATURE_ITEMS || max_depth > MAX_FEATURE_DEPTH {"
  ],
+ "tracker/src/tracker/features.rs#Tracker::feature_doc_text": [
+  "let d = f.docs.docs.get(&doc).ok_or_else(|| refused(\"not_a_doc\"))?;",
+  "let r = d.read.as_ref().ok_or_else(|| refused(\"not_read\"))?;",
+  "self.0.broker.cursor_get(&super::ingest::doc_name(&digest)),",
+  "if ArtifactId::of(&bytes).as_str() != digest {"
+ ],
  "tracker/src/tracker/features.rs#Tracker::feature_docs_get": [
   "let f = s.features.get(feature).ok_or_else(|| Error::Refused {"
  ],
@@ -1662,6 +1668,11 @@
  ],
  "tracker/src/tracker/ingest.rs#allowed": [
   "fn allowed(record: &WorkRecord) -> bool {"
+ ],
+ "tracker/src/tracker/ingest.rs#ingest_doc_put": [
+  "if text.len() > kbl_core::doc_read::MAX_DOC_BYTES {",
+  ".any(|d| d.read.as_ref().is_some_and(|r| r.digest == digest.as_str()))",
+  "return Err(refused(\"not_wanted\"));"
  ],
  "tracker/src/tracker/ingest.rs#ingest_features": [
   ".filter(|l| !shut(&t.source, &l.repo))",

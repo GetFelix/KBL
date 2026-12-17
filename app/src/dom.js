@@ -87,10 +87,15 @@ export function editorHistory(cmd, back) {
 export function goToLine(at, line) {
   const t = byId('editor-text');
   if (!t) return;
-  t.focus();
+  t.focus({ preventScroll: true });
   t.setSelectionRange(at, at);
   const h = parseFloat(getComputedStyle(t).lineHeight) || 20;
-  t.scrollTop = Math.max(0, (line - 3) * h);
+  // The box is as tall as its lines and its frame scrolls, so the frame is moved to the line's
+  // copy in the backdrop, which sits where the line is drawn, wrapped or not.
+  const frame = byId('editor-scroll');
+  const row = byId(`editor-line-${line}`);
+  if (frame && row) frame.scrollTop = Math.max(0, row.offsetTop - 2 * h);
+  else t.scrollTop = Math.max(0, (line - 3) * h);
 }
 
 export function selectionStart(id) {

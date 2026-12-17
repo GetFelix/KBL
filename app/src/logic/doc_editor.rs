@@ -200,6 +200,53 @@ pub fn base_of(d: &DocRow) -> String {
         .map_or_else(|| "none".into(), |r| r.commit.clone())
 }
 
+/// The request for the text ingest stored of the doc at its newest read, or none when ingest
+/// has not read it: there is no published text to start from.
+pub fn text_request(feature: &str, d: &DocRow) -> Option<Request> {
+    d.read.as_ref()?;
+    Some(Request {
+        path: "/v1/work/features/docs/text".into(),
+        body: json!({ "feature": feature, "doc": d.a }),
+    })
+}
+
+/// The published text from the tracker's answer, when it is the text at the commit the editor
+/// is based on and within what the editor holds. A newer read since the page loaded is not
+/// taken: a save is based on the page's commit, and its text must be that commit's.
+pub fn published_text(body: &Value, d: &DocRow) -> Result<String, &'static str> {
+    let base = d.read.as_ref().map(|r| r.commit.as_str());
+    let (Some(commit), Some(text)) = (body["commit"].as_str(), body["text"].as_str()) else {
+        return Err(T_NO_COPY);
+    };
+    if Some(commit) != base {
+        return Err(T_MOVED);
+    }
+    if text.len() > EDIT_MAX_BYTES {
+        return Err(R_TOO_LARGE);
+    }
+    Ok(text.to_string())
+}
+
+/// Why the published text could not be opened, by the tracker's refusal.
+pub fn text_refusal(why: &str) -> &'static str {
+    match why {
+        "not_read" => T_NOT_READ,
+        "no_copy" => T_NO_COPY,
+        _ => T_FAILED,
+    }
+}
+
+pub const T_NOT_READ: &str = "Ingest has not read this artifact yet, so there is no published text to start from. Open a copy from your computer instead.";
+pub const T_NO_COPY: &str = "KBL has no copy of the published text yet; ingest keeps one the next time the repo moves. Open a copy from your computer meanwhile.";
+pub const T_MOVED: &str = "The repo moved since this page loaded. Go back to the artifacts and open the editor again to start from the newer text.";
+pub const T_FAILED: &str =
+    "The published text could not be read. Open a copy from your computer instead.";
+
+/// The line saying the editor opened the published text at `commit`.
+pub fn opened_published(commit: &str) -> String {
+    format!("Opened from the published text at {}.", short(commit))
+}
+
 fn short(commit: &str) -> &str {
     commit.get(..7).unwrap_or(commit)
 }
@@ -934,6 +981,38 @@ mod tests {
         assert!(failed);
         assert_eq!(rest, "");
         assert_eq!(take_save_result("?view=home"), None);
+    }
+
+    #[test]
+    fn the_published_text_is_taken_only_at_the_commit_the_editor_is_based_on() {
+        let d = doc();
+        let base = d.read.as_ref().unwrap().commit.clone();
+        let req = text_request("f1", &d).unwrap();
+        assert_eq!(req.path, "/v1/work/features/docs/text");
+        assert_eq!(req.body, json!({"feature": "f1", "doc": d.a}));
+        let mut unread = d.clone();
+        unread.read = None;
+        assert!(text_request("f1", &unread).is_none());
+        let at = |commit: &str, text: &str| json!({"commit": commit, "text": text});
+        assert_eq!(
+            published_text(&at(&base, "# Spec\n"), &d),
+            Ok("# Spec\n".into())
+        );
+        // A newer read than the page's is not the text a save would be based on.
+        assert_eq!(
+            published_text(&at("8d2f0b5c3e4a516273849506b7c8d9e0f1a2b3c4", "x"), &d),
+            Err(T_MOVED)
+        );
+        let big = "x".repeat(EDIT_MAX_BYTES + 1);
+        assert_eq!(published_text(&at(&base, &big), &d), Err(R_TOO_LARGE));
+        assert_eq!(published_text(&json!({}), &d), Err(T_NO_COPY));
+        assert_eq!(text_refusal("no_copy"), T_NO_COPY);
+        assert_eq!(text_refusal("not_read"), T_NOT_READ);
+        assert_eq!(text_refusal("not_a_doc"), T_FAILED);
+        assert_eq!(
+            opened_published(&base),
+            format!("Opened from the published text at {}.", &base[..7])
+        );
     }
 
     #[test]

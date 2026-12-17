@@ -518,3 +518,60 @@ async fn a_restart_on_a_log_with_docs_reads_links_edges_proposals_saves_and_code
     // A second restart on the same log still folds to the same pages.
     assert_eq!(pages(&start(&fake).await).await, before);
 }
+
+/// The editor starts from the text ingest read: the tracker stores a copy only
+/// of text a recorded read names, and the page reads only the copy the doc's
+/// newest good read names.
+#[tokio::test]
+async fn a_doc_copy_is_stored_for_a_recorded_read_and_read_back_by_its_doc() {
+    let fake = Fake::default();
+    let (t, f, _) = analysing(&fake).await;
+    const TEXT: &str = "openapi: 3.0.0\npaths: {}\n";
+    const HEAD: &str = "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3";
+    // No read names the text yet, so nothing is stored.
+    assert_eq!(why(t.ingest_doc_put(TEXT).await.unwrap_err()), "not_wanted");
+    assert_eq!(
+        why(t.feature_doc_text(&f, 1).await.unwrap_err()),
+        "not_read"
+    );
+    let summary =
+        kbl_core::doc_read::summarize(DocKind::Api, "api/orders.yaml", TEXT.as_bytes()).unwrap();
+    let digest = kbl_core::artifact::ArtifactId::of(TEXT.as_bytes()).to_string();
+    let read = WorkRecord::DocRead {
+        item: f.clone(),
+        a: 1,
+        commit: HEAD.into(),
+        digest: Some(digest.clone()),
+        bytes: TEXT.len() as u64,
+        summary: Some(summary),
+        error: None,
+    };
+    t.ingest_record(key("ingest-gh"), read).await.unwrap();
+    // Read, not yet copied.
+    assert_eq!(why(t.feature_doc_text(&f, 1).await.unwrap_err()), "no_copy");
+    // Other text than the read's is still not wanted.
+    assert_eq!(
+        why(t.ingest_doc_put("something else").await.unwrap_err()),
+        "not_wanted"
+    );
+    let stored = t.ingest_doc_put(TEXT).await.unwrap();
+    assert_eq!(stored["digest"], json!(digest));
+    // Twice stores once.
+    t.ingest_doc_put(TEXT).await.unwrap();
+    let got = t.feature_doc_text(&f, 1).await.unwrap();
+    assert_eq!(got["text"], TEXT);
+    assert_eq!(got["commit"], HEAD);
+    assert_eq!(got["digest"], json!(digest));
+    // A doc number the feature does not have, and a feature that is not one.
+    assert_eq!(
+        why(t.feature_doc_text(&f, 9).await.unwrap_err()),
+        "not_a_doc"
+    );
+    assert_eq!(
+        why(t.feature_doc_text(&item("nope"), 1).await.unwrap_err()),
+        "not_a_feature"
+    );
+    // Over the editor's bound, refused before the gate.
+    let big = "x".repeat(kbl_core::doc_read::MAX_DOC_BYTES + 1);
+    assert_eq!(why(t.ingest_doc_put(&big).await.unwrap_err()), "too_big");
+}

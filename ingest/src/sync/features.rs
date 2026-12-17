@@ -324,7 +324,16 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                     let bytes = text.as_bytes();
                     let digest = Some(ArtifactId::of(bytes).as_str().to_owned());
                     let found = summarize(doc.kind, &doc.path, bytes);
-                    doc_read(f, doc.a, &head, digest, bytes.len() as u64, found)
+                    let good = found.is_ok();
+                    let record = doc_read(f, doc.a, &head, digest, bytes.len() as u64, found);
+                    self.send(&record).await?;
+                    // The copy goes after the read, since the tracker stores only text a
+                    // recorded read names. A failed copy leaves the editor to open a file
+                    // from the person's computer until the next read stores one.
+                    if good && let Err(e) = self.tracker.put_doc(&text).await {
+                        eprintln!("kbl-ingest: feature {} doc {}: {e:#}", f.item, doc.a);
+                    }
+                    continue;
                 }
             };
             self.send(&record).await?;

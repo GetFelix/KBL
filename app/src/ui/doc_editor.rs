@@ -1,8 +1,8 @@
 //! The artifact editor: a feature's linked file as text, with a preview for Markdown and
 //! flowcharts, its problems, a draft kept in this browser, and Save as a pull request.
 //!
-//! The tracker never holds a file, so the editor starts from a draft or from a copy the person
-//! opens from their computer. A save goes to the tracker, which sends the browser to GitHub to
+//! The editor starts from the copy of the file ingest stored when it last read it, from a draft
+//! kept on this device, or from a copy the person opens from their computer. A save goes to the tracker, which sends the browser to GitHub to
 //! approve the pull request and back to the page. The desktop app opens a one-time start link
 //! in the system browser instead and follows the save in the log. logic/doc_editor.rs decides
 //! what a save sends and what each refusal means.
@@ -15,8 +15,8 @@ use crate::logic::doc_editor::{
     DraftStore, EDIT_MAX_BYTES, MAX_PROBLEMS, Mode, Problem, SaveBack, base_of, compare_url,
     decode_file, draft_key, editor_controls, find_problems, has_form, has_preview, hold_draft,
     is_markdown, keep_draft, line_of, load_draft, next_mode, next_problem, offset_of_line,
-    opened_at, other_drafts, problem_count, save_control, save_label, save_refusal, save_request,
-    utf16_at,
+    opened_at, opened_published, other_drafts, problem_count, published_text, save_control,
+    save_label, save_refusal, save_request, text_refusal, text_request, utf16_at,
 };
 use crate::logic::feature_docs::{
     DocKind, DocRow, DocsContext, DocsPage, doc_controls, link_request, save_state,
@@ -187,8 +187,9 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
     let base = base_of(&doc);
     let key = draft_key(&net::origin(), &feature, &person, doc.a, &base);
 
-    // What the editor opened from: empty, or the copy opened from the computer. The built-in
-    // log keeps a few files by hand and opens them as such a copy.
+    // What the editor opened from: the published text once it arrives, or the copy opened from
+    // the computer. The built-in log keeps a few files by hand and opens them as the published
+    // text.
     let path = doc.path.clone();
     let f2 = feature.clone();
     let mut original = use_signal(move || {
@@ -207,15 +208,51 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
             .clone()
             .unwrap_or_else(|| original.peek().clone())
     });
+    let fetching = !original.peek().is_empty() || text_request(&feature, &doc).is_some();
+    let b0 = base.clone();
     let mut source = use_signal(move || {
         if had_draft {
             "Draft restored from this browser. It was not saved to the repo.".to_string()
         } else if !original.peek().is_empty() {
-            "Opened from the built-in log's copy of the file.".to_string()
+            opened_published(&b0)
+        } else if fetching {
+            "Opening the published text.".to_string()
         } else {
             "Empty. Open a copy of the file from your computer to start from the repo’s text."
                 .to_string()
         }
+    });
+    // The published text at the commit the editor is based on. It becomes what a draft is
+    // compared with, and the text itself unless a draft was restored or the person has typed.
+    let (f4, d4) = (feature.clone(), doc.clone());
+    use_hook(move || {
+        if !original.peek().is_empty() {
+            return;
+        }
+        let Some(req) = text_request(&f4, &d4) else {
+            return;
+        };
+        spawn(async move {
+            let got = match app::feature_send(store, req).await {
+                Ok(body) => published_text(&body, &d4),
+                Err((_, body)) => Err(text_refusal(
+                    body.get("why").and_then(|w| w.as_str()).unwrap_or_default(),
+                )),
+            };
+            match got {
+                Ok(t) => {
+                    if *text.peek() == *original.peek() {
+                        text.set(t.clone());
+                    }
+                    original.set(t);
+                    if !had_draft {
+                        source.set(opened_published(&base_of(&d4)));
+                    }
+                }
+                Err(why) if !had_draft && original.peek().is_empty() => source.set(why.into()),
+                Err(_) => {}
+            }
+        });
     });
     let (f3, p3, b3) = (feature.clone(), person.clone(), base.clone());
     let a = doc.a;
@@ -240,6 +277,8 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
         Mode::Text
     });
     let mut tab_indents = use_signal(|| false);
+    let mut wrap = use_signal(|| true);
+    let mut caret = use_signal(|| 1usize);
     let mut file_err = use_signal(String::new);
     let mut save_msg = use_signal(String::new);
     let mut save_failed = use_signal(|| false);
@@ -556,6 +595,20 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
             _ => ".",
         }
     );
+    // The caret's line, read after each key or click, since the gutter cannot show which line
+    // the caret is on and problems are named by line.
+    let track_caret = use_callback(move |()| {
+        spawn(async move {
+            let at = crate::dom::selection_start("editor-text").await;
+            let t = text.peek().clone();
+            let line = line_of(&t, byte_at_utf16(&t, at));
+            if *caret.peek() != line {
+                caret.set(line);
+            }
+        });
+    });
+    let lines = now.split('\n').count();
+    let caret_words = format!("Line {} of {lines}", caret().min(lines));
     let older_now = older.read().first().cloned();
     let read_only = (!edit.enabled).then(|| edit.reason.clone());
 
@@ -637,6 +690,16 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
                     }
                     " Tab indents"
                 }
+                label { class: "editor-tab", r#for: "editor-wrap",
+                    input {
+                        id: "editor-wrap",
+                        r#type: "checkbox",
+                        checked: wrap(),
+                        onchange: move |e| wrap.set(e.checked()),
+                    }
+                    " Wrap lines"
+                }
+                span { class: "editor-caret note", id: "editor-caret", "{caret_words}" }
                 input {
                     id: "editor-file",
                     class: "sr-only",
@@ -657,20 +720,43 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
                 class: if mode() == Mode::Form { "editor-text sr-only" } else { "editor-text" },
                 hidden: mode() == Mode::Preview,
                 label { class: "field-label", r#for: "editor-text", "Text of {doc.path}" }
-                textarea {
-                    id: "editor-text",
-                    tabindex: if mode() == Mode::Form { "-1" } else { "0" },
-                    class: "editor-box mono",
-                    spellcheck: "false",
-                    wrap: "off",
-                    autocomplete: "off",
-                    readonly: !edit.enabled,
-                    "aria-describedby": "editor-hint",
-                    value: "{now}",
-                    onfocus: move |_| typing(store, true),
-                    onblur: move |_| typing(store, false),
-                    oninput: move |e| changed.call(e.value()),
-                    onkeydown: on_keys,
+                // The text box sits over a copy of its own lines, laid out with the same font,
+                // width and wrapping, which gives the box its height and each line its number in
+                // the gutter. The outer box scrolls both together.
+                div { class: "editor-scroll", id: "editor-scroll",
+                    div { class: if wrap() { "editor-lines wrap" } else { "editor-lines" },
+                        div { class: "editor-backdrop mono", "aria-hidden": "true",
+                            for (i, line) in now.split('\n').enumerate() {
+                                div {
+                                    key: "{i}",
+                                    class: "ln",
+                                    id: "editor-line-{i + 1}",
+                                    "data-n": "{i + 1}",
+                                    if line.is_empty() { "\u{200b}" } else { "{line}" }
+                                }
+                            }
+                        }
+                        textarea {
+                            id: "editor-text",
+                            tabindex: if mode() == Mode::Form { "-1" } else { "0" },
+                            class: "editor-box mono",
+                            spellcheck: "false",
+                            wrap: if wrap() { "soft" } else { "off" },
+                            autocomplete: "off",
+                            readonly: !edit.enabled,
+                            "aria-describedby": "editor-hint",
+                            value: "{now}",
+                            onfocus: move |_| typing(store, true),
+                            onblur: move |_| typing(store, false),
+                            oninput: move |e| {
+                                changed.call(e.value());
+                                track_caret.call(());
+                            },
+                            onkeydown: on_keys,
+                            onkeyup: move |_| track_caret.call(()),
+                            onclick: move |_| track_caret.call(()),
+                        }
+                    }
                 }
                 p { class: "hint", id: "editor-hint", "{hint}" }
             }

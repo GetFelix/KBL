@@ -153,9 +153,11 @@ nothing. Each sits at `/v1/work/features/docs/...` and the same path under a tea
 | `POST .../analysis/accept`, `.../analysis/reject` | `analysis_accepted`, `analysis_rejected` | Triager or above |
 | `POST .../docs/save` `{doc, base, text, mode}` | None yet: keeps the text in memory and answers GitHub's authorize URL. `doc_save_requested` is written by the callback | Triager or above |
 | `POST .../docs/get` `{feature}` | None. Docs, rels (by hand and derived), item links, edges with reasons, proposals | Any person of the team |
+| `POST .../docs/text` `{feature, doc}` | None. The doc's text at the commit of its last read, from the copy ingest stored | Any person of the team |
 
 `/v1/work/records` stays an org admin's for every doc kind except `doc_read`: the fold cannot tell an owner or decider from another person, so people use these routes. `doc_read` is the tracker's actor only, so a person's generic record is refused by the fold as well.
 | `POST /v1/ingest/records` | `doc_read`, `code_index_read`, `code_analysis_read` | Ingest token, these three kinds only. `doc_saved` and `doc_save_failed` are the tracker's own, written as it ends a save |
+| `POST /v1/ingest/docs` `{text}` | None. Stores a copy of a doc's text under `doc:<digest>`, only when an open feature's last read names that digest | Ingest token |
 
 Agent tools in `kbl-mcp`: `work_propose_link` (`{what, ...fields, reason, docs}`, writes `analysis_proposed` as the
 agent) and `work_docs` (read only: the feature's docs with their summaries, the item links and the code index digest,
@@ -272,10 +274,10 @@ editor.
    retention.mmd        [ Save as pull request... ]  Mod+S      [ Discard draft ]
 ```
 
-**What it opens.** No route returns a doc's text, so the editor opens a draft kept in the tab or a file the person
-picks, and the header names the commit ingest last read at the default branch's head. A save goes on top of the
-person's own open pull request when there is one, and otherwise on that commit. The plan to open the text at the
-commit is not built.
+**What it opens.** The text published at the commit ingest last read at the default branch's head (see
+[Opening the text](#opening-the-text)), unless the person has a draft kept in the tab for that commit, which wins.
+The header names the commit. A save goes on top of the person's own open pull request when there is one, and
+otherwise on that commit.
 
 **Three modes over one buffer.** *Text* is the file. *Form* is a structured editor for `api` and `model` docs (see
 [Structured forms](#structured-forms)). *Preview* is a rendered view and sits beside Text or Form when the screen is
@@ -310,6 +312,29 @@ said, a link to GitHub's comparison of the two commits, Restore and Discard. The
   hover-only controls.
 - The preview is read only and not live. State changes (saved, conflict, merged) go to the polite announcer.
 - Motion stops under `prefers-reduced-motion`, and nothing is shown by colour alone.
+
+### Opening the text
+
+Ingest already reads each linked doc at the default branch's head and records the read as `doc_read` with the
+commit, the digest and a summary. After a good read it also posts the text to `POST /v1/ingest/docs`, and the tracker
+keeps it under `doc:<digest>`, the same way spec copies are kept under `spec:<digest>`. The tracker takes a copy only
+when an open feature's last read of some doc names that digest, so the route stores nothing the log did not ask for,
+and the size limit is the read's own 256 KiB. The copy is sent after the record, so the gate holds when the copy
+lands. A copy that fails to land is logged by ingest and comes again with the next read, which any new commit on the
+default branch starts.
+
+`POST .../docs/text` `{feature, doc}` answers `{doc, commit, digest, text}` for any person of the team. The tracker
+hashes the copy again before it answers and refuses with `no_copy` when the copy is missing or does not match, and
+with `not_read` when the doc has no good read. The editor takes the text only when `commit` is the commit it is
+based on, so a draft, a save and the base always agree; when ingest has read a newer commit since the page loaded,
+the editor says so and keeps what it has. A draft kept in the tab for the same base wins over the published text.
+
+The editor wraps long lines by default, with a toggle, and numbers lines in a gutter. The numbers are drawn by a
+copy of the text behind the transparent text box, one block per line, so a wrapped line keeps one number and the
+gutter scrolls with the text. The line the caret is on shows beside the toggle, and a problem's link scrolls its line
+near the top of the box.
+
+The TypeScript dashboard still opens a draft or a file; the Dioxus app is the one that opens the published text.
 
 ## Structured forms
 

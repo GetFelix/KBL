@@ -1123,6 +1123,33 @@ async fn a_viewer_asks_for_a_spec_copy_and_an_agent_or_no_token_does_not() {
     }
 }
 
+/// A doc's stored text is read as the docs list is: any person of the team, no
+/// agent and no stranger; and only ingest's token stores one.
+#[tokio::test]
+async fn a_viewer_asks_for_a_docs_text_and_an_agent_or_no_token_does_not() {
+    let o = with_deciders().await;
+    let f = featured(&o.app).await;
+    let body = json!({"feature": f, "doc": 1});
+    let text = "/v1/work/features/docs/text";
+    // No doc 1 is linked, so the person gets the tracker's answer about the doc.
+    let (status, got) = call(&o.app, text, Some("tok-pat"), body.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{got}");
+    assert_eq!(why(&got), Some("not_a_doc"));
+    for token in [Some("tok-w1"), None] {
+        let (status, got) = call(&o.app, text, token, body.clone()).await;
+        assert!(
+            matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+            "{token:?}: {got}"
+        );
+    }
+    let copy = json!({"text": "doc"});
+    let (status, _) = call(&o.app, "/v1/ingest/docs", Some("tok-ops"), copy.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, got) = call(&o.app, "/v1/ingest/docs", Some("tok-i1"), copy).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{got}");
+    assert_eq!(why(&got), Some("not_wanted"));
+}
+
 /// What the page's `viewer` block says for `token`.
 async fn viewer(app: &Router, token: &str, f: &str) -> Value {
     let (status, body) = call(
