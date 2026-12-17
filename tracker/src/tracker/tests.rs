@@ -2039,6 +2039,49 @@ async fn a_source_tied_worker_acts_only_on_its_own_roots_but_the_github_worker_r
 }
 
 #[tokio::test]
+async fn the_github_worker_records_a_requests_changes_and_the_item_read_shows_its_lane() {
+    use kbl_core::work::{FORMAT_V38, Lane};
+    let fake = Fake::default();
+    let t = start(&fake).await;
+    let pr = "GetFelix/felix#9";
+    jira_and_github_roots(&t, pr).await;
+    t.person_record(key("gab"), WorkRecord::FormatRaised { to: FORMAT_V38 })
+        .await
+        .unwrap();
+    let changes = WorkRecord::PrChanges {
+        item: item("j1"),
+        pr: pr.into(),
+        head: "abc123".into(),
+        paths: vec!["docs/a.md".into()],
+        truncated: false,
+        labels: vec![],
+    };
+    // Like a request's state, the GitHub worker records it on any root; the
+    // Jira worker not on GitHub's.
+    let on_github = WorkRecord::PrChanges {
+        item: item("g1"),
+        pr: pr.into(),
+        head: "abc123".into(),
+        paths: vec!["docs/a.md".into()],
+        truncated: false,
+        labels: vec![],
+    };
+    let refused = t
+        .ingest_record_in(key("ingest"), Some("jira"), on_github)
+        .await;
+    assert!(matches!(refused, Err(Error::Refused { why }) if why == "not_imported"));
+    t.ingest_record_in(key("ingest"), Some("github"), changes)
+        .await
+        .unwrap();
+    let read = t.item(&item("j1")).await.unwrap();
+    assert_eq!(read["item"]["changes"]["paths"], json!(["docs/a.md"]));
+    // No lane rules: high by the default, and nothing would merge.
+    assert_eq!(read["lane"]["lane"], json!(Lane::High));
+    assert_eq!(read["lane"]["why"]["by"], "default");
+    assert_eq!(read["lane"]["would_merge"], false);
+}
+
+#[tokio::test]
 async fn a_tied_worker_lists_only_its_sources_roots_but_the_github_worker_lists_all() {
     let fake = Fake::default();
     let t = start(&fake).await;

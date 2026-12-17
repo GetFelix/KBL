@@ -7,7 +7,9 @@ use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 
-use kbl_core::work::{CheckRun, FailedCheck, PrChecks, PrSnapshot};
+use kbl_core::work::{
+    CheckRun, FailedCheck, MAX_CHANGED_PATH, MAX_LABEL_LEN, MAX_LABELS, PrChecks, PrSnapshot,
+};
 use serde::{Deserialize, Serialize};
 
 /// An issue in an upstream tracker: `GetFelix/felix#812` on GitHub.
@@ -195,6 +197,76 @@ pub(crate) struct Failure {
     /// one has one: the evidence the tracker keeps. None while any is pending.
     /// Its own head, since a source may report it without the rest.
     pub(crate) evidence: Option<(String, Vec<CheckRun>)>,
+    /// The head commit of an open request of ours and its labels, read with
+    /// it, for its risk lane; the paths it changes are read apart, once per
+    /// head. None when the request is not open or names no head.
+    pub(crate) changes: Option<HeadLabels>,
+}
+
+/// An open request's head and labels as one read of it showed them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct HeadLabels {
+    pub(crate) head: String,
+    /// At most [`kbl_core::work::MAX_LABELS`], each within
+    /// [`kbl_core::work::MAX_LABEL_LEN`]; `cut` says upstream had more or
+    /// longer ones, so the lane cannot be read from them.
+    pub(crate) labels: Vec<String>,
+    pub(crate) cut: bool,
+    /// How many files upstream says the request changes, when it says, so a
+    /// request past the record's bound is not listed at all.
+    pub(crate) files: Option<u64>,
+}
+
+/// The paths a request's head changes, a renamed file's old path too, and
+/// whether upstream listed more than were read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ChangedPaths {
+    pub(crate) paths: Vec<String>,
+    pub(crate) truncated: bool,
+}
+
+impl HeadLabels {
+    /// The head and labels as a read showed them, within the record's
+    /// bounds: a label past them is dropped and the list marked `cut`, since
+    /// a label left out could be the one that raises the lane.
+    pub(crate) fn of<'a>(
+        head: &str,
+        names: impl IntoIterator<Item = &'a str>,
+        files: Option<u64>,
+    ) -> Self {
+        let mut out = HeadLabels {
+            head: head.to_owned(),
+            files,
+            ..HeadLabels::default()
+        };
+        for n in names.into_iter().filter(|n| !n.is_empty()) {
+            if n.len() > MAX_LABEL_LEN || out.labels.len() >= MAX_LABELS {
+                out.cut = true;
+            } else {
+                out.labels.push(n.to_owned());
+            }
+        }
+        out.labels.sort();
+        out.labels.dedup();
+        out
+    }
+}
+
+impl ChangedPaths {
+    /// Adds the paths of one listing page; a path past the record's bound
+    /// or past `max` makes the list `truncated`, never a cut path.
+    pub(crate) fn add<'a>(&mut self, paths: impl IntoIterator<Item = &'a str>, max: usize) {
+        for p in paths.into_iter().filter(|p| !p.is_empty()) {
+            if self.paths.iter().any(|x| x == p) {
+                continue;
+            }
+            if p.len() > MAX_CHANGED_PATH || self.paths.len() >= max {
+                self.truncated = true;
+            } else {
+                self.paths.push(p.to_owned());
+            }
+        }
+    }
 }
 
 /// The checks on a repo's default branch head, as upstream reports them now.
@@ -415,6 +487,19 @@ pub(crate) trait Source: Send + Sync {
         max: usize,
     ) -> impl Future<Output = Result<Option<String>, SourceError>> + Send {
         let _ = (repo, url, max);
+        async { Ok(None) }
+    }
+
+    /// The paths the request `id` changes, at most `max` of them, a renamed
+    /// file's old path included. None when the source cannot list them or the
+    /// listing could not be read; a listing longer than `max`, or a path past
+    /// the record's bound, is `truncated`.
+    fn pr_paths(
+        &self,
+        id: &IssueRef,
+        max: usize,
+    ) -> impl Future<Output = Result<Option<ChangedPaths>, SourceError>> + Send {
+        let _ = (id, max);
         async { Ok(None) }
     }
 

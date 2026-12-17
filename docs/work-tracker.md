@@ -549,6 +549,7 @@ record if the fold accepts it:
 | `POST /v1/work/prices` `{model, unit, price_micros, effective_from_ms?, expected_price?}` | `price_set`: the price of one unit of a model from now, or from a later time. See [Cost and spend](#cost-and-spend) |
 | `POST /v1/work/rules` `{source, repo, root?, text?, checks?, ci?}` (`text` is a string, `ci` maps a check to its CI check) | `rules_set`, the [standing rules](#standing-rules) for a repo or one root |
 | `POST /v1/work/scenarios` `{item, scenarios}` (person token) | `scenarios_set`: the [holdout scenarios](#holdout-scenarios) of a root or a feature, each `{name, text}`. An empty list removes them. On a feature only its deciders may set them. Format 37 |
+| `POST /v1/work/lanes` `{source, repo, rules, default?}` (person token) | `lanes_set`: the [risk lanes](#risk-lanes) of a repo, each rule `{paths?, labels?, lane}`, and the lane of an unmatched path. An empty list removes them. Shadow only. Format 38 |
 | `POST /v1/work/flag` `{item}` | `flagged` with `flagged: true`: the item moves to Needs you and is not handed out. See [Flagging an item for a person](#flagging-an-item-for-a-person) |
 | `POST /v1/work/unflag` `{item}` | `flagged` with `flagged: false`: the item leaves Needs you, unless it waits there for another reason |
 | `POST /v1/work/retry` `{item}` | `retried`: an item that used its tries gets a fresh set. See [Card actions on My queue](#card-actions-on-my-queue) |
@@ -574,7 +575,7 @@ A person's token can also read the team's work. These calls write nothing:
 |---|---|
 | `GET /v1/work/queue` | My queue: every item that waits on the caller, oldest wait first, then lower tier, as `{item, title, work, stage, needs, wait, tier, since_ms, root, assignee}`, with `count` (the whole queue) and `at`. `?limit=` trims `queue` to its first entries: 200 by default, at most 1000. `wait` is `proposal`, `question`, `failure`, `review` or `other`; an item whose reason changes starts a new wait from that record. An item a person snoozed or parked is left out while that wait continues (see [Card actions on My queue](#card-actions-on-my-queue)). `since_ms` is null for a wait the tracker did not see begin (it started before a snapshot), and those come first, since they are older than any known start. An item assigned to a person is only in that person's queue; anything else waiting is in everyone's. Person tokens only |
 | `GET /v1/work/items` | Every item, in id order, as `{item, title, work, stage, needs, tier, parent, root, held_by, flagged, assignee, closed}`, and `at`, the log offset the answer reflects. `?stage=needs_you` (or any stage, such as `ready`, `held` or `blocked`) lists only that stage; a stage that does not exist is a `400` |
-| `GET /v1/work/items/{item}` | The item as the fold holds it, with its `stage`, `needs` (why it waits on a person, or null) and `waits_on` (the items it waits for) |
+| `GET /v1/work/items/{item}` | The item as the fold holds it, with its `stage`, `needs` (why it waits on a person, or null), `waits_on` (the items it waits for) and, for a root with a request, its [`lane`](#risk-lanes) |
 | `POST /v1/work/admission/preview` `{project}` (a person's token) | `{project, waiting, items: [{item, title}], more}`: the project's imported roots that wait in Triage with no children, so no agent work is queued for them; at most 200 listed, `more` when there are others |
 | `POST /v1/work/admission/backfill` `{project, items}` (a person's token) | Gives each named root the `proposed` triage and augment items `admit` writes, `<root>-t` and `<root>-a`, if it still waits. `{created: [{item, queued}], skipped: [{item, why}], failed: [{item, why, written}]}`; `why` is `already_queued`, `decided`, `closed`, `other_project`, `not_imported` or `unknown`. 1 to 200 roots. See [ingest setup](ingest-setup.md#what-admit-and-propose-do) |
 | `POST /v1/work/pools/request` `{request, supervisor, project?, count}` (a person's token) | `pool_requested`. Asks a supervisor for `count` workers, 0 to stop its pool. The supervisor must have polled with a project binding; `project`, when given, must be that binding (`wrong_project`); `unknown_supervisor` and `supervisor_not_bound` otherwise. A request id already recorded is `duplicate` and starts nothing. [Format 34](upgrades.md#formats) |
@@ -586,6 +587,7 @@ A person's token can also read the team's work. These calls write nothing:
 | `GET /v1/work/items/{item}/history` | The records about the item, oldest first, each as `{offset, record}`: every record that names it, and those that point at it (a link to it, a prerequisite that created it or waits on it, a triage answer that calls it a duplicate). One answer holds at most 500 records and reads at most 20,000; `next` is the offset to pass as `?from=` for the rest, or null at the end of the log. A `from` past the end of the log is an empty answer with `next` null. A record the fold refused carries `rejected` with the reason, as of `at`, the log offset the tracker's state has reached |
 | `GET /v1/work/metrics/time-to-human` | Time to first human action over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.count`, `p50_ms` and `p90_ms` of the waits a person ended in the window, the same per reason in `by_kind` (`proposal`, `question`, `failure`, `review`, `other`), `open` (items waiting now with no person action yet) and `oldest_open_since_ms`. `truncated` is true, with `complete_since_ms`, when the oldest finished waits were dropped past the 20,000 kept, or the tracker restored its state from a snapshot, and the window reaches back before what the fold has seen. Open waits are not in the percentiles. See [Time to first human action](#time-to-first-human-action) |
 | `GET /v1/work/metrics/summary-trust` | How often the summaries people marked were marked accurate over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.rated` (attempts whose standing mark was written in the window), `accurate`, `not_accurate`, `accurate_permille` (null with nothing rated), `unrated` (finished attempts with no mark now, whatever the window), `min_sample` (10) and `undated`. A person only. See [Summary trust](#summary-trust) |
+| `GET /v1/work/metrics/lanes` | The [risk lanes](#risk-lanes) over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.lanes`, per lane, `merged` (requests merged in the window, by the lane they had), `would_merge` (those a low-lane auto-merge would have taken) and `open`; `open` lists each open root with its lane; `rules` the repos' rules. Person only |
 
 An unknown item answers `409` with `why: unknown_item`, like the agent calls.
 A path that is not a valid item id is a `400`.
@@ -2386,6 +2388,59 @@ should not, which is why the verdict is advice. It cannot merge, close, accept
 its own proposal, or review its own work. Two tokens run by one person count
 as two agents, so keeping an author and its reviewers on separate tokens is
 the operator's job.
+
+### Risk lanes
+
+From format 38 a person can sort a repo's agent pull requests into a low,
+medium or high lane by the paths they change and the labels they carry. It
+is shadow only: the fold records what a lane-based auto-merge would have
+done, and nothing acts on it. `merge_ready`, claims, reviews and arming work
+exactly as without lanes.
+
+- **Set by a person.** `POST /v1/work/lanes {source, repo, rules, default?}`
+  writes `lanes_set`, one record per repo that replaces the last. Each rule is
+  `{paths?, labels?, lane}`: up to 20 globs of at most 200 bytes and 10
+  labels, at most 50 rules, at most 500 repos. A glob is anchored at the repo
+  root, `*` and `?` stay within one path segment, `**` spans segments, and a
+  trailing `/` names everything under a directory; matching is exact on
+  bytes. Labels match without regard to ASCII case. A rule with neither, a
+  glob that names no path, or a `default` with no rules is `bad_lane`. An
+  empty list removes the repo's rules.
+- **The highest lane wins.** A request's lane is the highest any of its paths
+  or labels reaches. A path no rule matches takes the repo's `default`, which
+  is `high` unless set, so a repo with no rules is high throughout. A path
+  matched by several rules takes the highest of them. A label can only raise
+  the lane, never lower it below what the paths give.
+- **CI files are always high.** `.github/workflows/`, `.github/actions/`,
+  `.gitlab-ci.yml`, `.circleci/`, `.buildkite/`, `azure-pipelines.yml` and
+  `Jenkinsfile` are high whatever a rule says, since a change there can
+  change what the checks prove.
+- **What ingest reads.** For an open request, ingest writes `pr_changes` with
+  the paths and labels of its head: GitHub's pull request files (both names
+  of a rename) and labels, and GitLab's merge request diffs and labels. Paths
+  are normalised as for [files that overlap](#files-that-overlap). It keeps
+  at most 300 paths of 400 bytes and 32 labels; a request with more, or one
+  whose listing stops short, is recorded `truncated` and is high. It lists
+  again only when the head or the labels move. Only the tracker writes the
+  record.
+- **The head it is for.** The lane stands on the head CI's evidence is on.
+  No changes, or changes read on another head, make it high until ingest
+  reads the new one.
+- **What it shows.** The item read gives a root with a request its `lane`:
+  the lane, `why` (`rule` with the rule's index and the path or label,
+  `default`, `built_in`, `no_changes` or `truncated`), the head, the rules'
+  version and `would_merge`, true when the lane is low and the request is
+  `merge_ready`. When the request merges, the root keeps that view as
+  `lane_at_merge`.
+- **Metrics.** `GET /v1/work/metrics/lanes?days=` counts, per lane, the
+  requests merged in the window, those a low-lane auto-merge would have
+  taken, and the open ones, and lists the open roots with their lanes and the
+  repos' rules. Reverts are not counted.
+
+| Record | Written by | Holds |
+| --- | --- | --- |
+| `lanes_set` | A person | A repo's rules and default lane. Format 38 |
+| `pr_changes` | The tracker, for ingest | One request's head, its paths and labels, and `truncated`. Format 38 |
 
 ### Kinds of work
 

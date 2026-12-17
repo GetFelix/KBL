@@ -1341,3 +1341,63 @@ async fn a_thread_that_loses_every_comment_mid_walk_reads_as_empty_not_cut() {
         .unwrap();
     assert!(t.comments.is_empty() && !t.cut);
 }
+
+#[tokio::test]
+async fn a_pull_requests_files_are_listed_with_renames_up_to_the_bound() {
+    let gh = Script::default();
+    let files = |n: usize| -> Vec<Value> {
+        (0..n)
+            .map(|i| match i {
+                0 => json!({ "filename": "src/new.rs", "previous_filename": ".github/workflows/ci.yml" }),
+                _ => json!({ "filename": format!("docs/f{i}.md") }),
+            })
+            .collect()
+    };
+    gh.on_paged("GET", "/pulls/2210/files", files(250));
+    let pr = IssueRef::new("GetFelix/felix", 2210);
+    let got = github(&gh).pr_paths(&pr, 300).await.unwrap().unwrap();
+    assert!(!got.truncated);
+    // A rename counts by both names, so a moved workflow is still seen.
+    assert_eq!(got.paths.len(), 251);
+    assert!(got.paths.iter().any(|p| p == ".github/workflows/ci.yml"));
+    let reads = gh
+        .sent()
+        .iter()
+        .filter(|r| r.url.contains("/files"))
+        .count();
+    assert_eq!(reads, 3);
+    // More than the bound: the list is cut and says so, after three pages.
+    gh.on_paged("GET", "/pulls/2210/files", files(450));
+    let got = github(&gh).pr_paths(&pr, 300).await.unwrap().unwrap();
+    assert!(got.truncated);
+    assert_eq!(got.paths.len(), 300);
+    // A path longer than the record keeps truncates, never cuts it.
+    let long = "a/".repeat(kbl_core::work::MAX_CHANGED_PATH);
+    gh.on(
+        "GET",
+        "/pulls/2210/files",
+        ok(json!([{ "filename": long }])),
+    );
+    let got = github(&gh).pr_paths(&pr, 300).await.unwrap().unwrap();
+    assert!(got.truncated && got.paths.is_empty());
+    // An unreadable listing is none, not an empty request.
+    gh.on("GET", "/pulls/2210/files", status(403, &[]));
+    assert_eq!(github(&gh).pr_paths(&pr, 300).await.unwrap(), None);
+}
+
+#[test]
+fn labels_are_bounded_and_a_dropped_one_cuts_the_list() {
+    let h = HeadLabels::of("abc", ["risky", "docs", "risky"], Some(3));
+    assert_eq!(
+        (h.labels, h.cut, h.files),
+        (vec!["docs".to_owned(), "risky".to_owned()], false, Some(3))
+    );
+    let long = "x".repeat(kbl_core::work::MAX_LABEL_LEN + 1);
+    let h = HeadLabels::of("abc", ["docs", long.as_str()], None);
+    assert_eq!((h.labels.len(), h.cut), (1, true));
+    let many: Vec<String> = (0..=kbl_core::work::MAX_LABELS)
+        .map(|i| format!("l{i}"))
+        .collect();
+    let h = HeadLabels::of("abc", many.iter().map(String::as_str), None);
+    assert_eq!((h.labels.len(), h.cut), (kbl_core::work::MAX_LABELS, true));
+}

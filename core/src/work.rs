@@ -371,8 +371,29 @@ pub const MAX_HOLDOUT_NOTE: usize = 500;
 /// Most verify items one root may have, across its pull requests and heads.
 pub const MAX_VERIFIES_PER_ROOT: usize = 8;
 
+/// The format of risk lanes in shadow mode: a person's `lanes_set` per repo,
+/// and ingest's `pr_changes`, the paths and labels of a request's head. The
+/// fold sorts each request into a lane and records what a lane-based merge
+/// would have done; nothing merges by it.
+pub const FORMAT_V38: u32 = 38;
+
+/// Most lane rules one repo has, globs and labels one rule lists, and the
+/// longest glob, in bytes.
+pub const MAX_LANE_RULES: usize = 50;
+pub const MAX_LANE_GLOBS: usize = 20;
+pub const MAX_LANE_LABELS: usize = 10;
+pub const MAX_LANE_GLOB: usize = 200;
+
+/// Most repos with lane rules.
+pub const MAX_LANE_SCOPES: usize = 500;
+
+/// Most changed paths one `pr_changes` carries, and the longest, in bytes.
+/// A request that changes more is recorded as `truncated`.
+pub const MAX_CHANGED_PATHS: usize = 300;
+pub const MAX_CHANGED_PATH: usize = 400;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V37;
+pub const FORMAT: u32 = FORMAT_V38;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -751,6 +772,33 @@ pub enum ScenarioResult {
     Failed,
     /// It could not tell, for instance because the scenario could not be run.
     Unknown,
+}
+
+/// How much a change could hurt, as a repo's lane rules read it. Ordered, so
+/// the highest lane a request reaches is its lane. Format 38.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lane {
+    Low,
+    Medium,
+    High,
+}
+
+impl Lane {
+    pub const ALL: [Lane; 3] = [Lane::Low, Lane::Medium, Lane::High];
+}
+
+/// One lane rule: a request that changes a path one of `paths` matches, or
+/// carries one of `labels`, reaches `lane`. Globs are repo paths from the
+/// root, where `*` and `?` stay within a segment, `**` spans segments and a
+/// trailing `/` covers a directory. Labels compare without ASCII case.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaneRule {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    pub lane: Lane,
 }
 
 /// What a review item is: which pass, for which tier of reviewer, of which
@@ -1984,6 +2032,33 @@ pub enum WorkRecord {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         url: String,
     },
+    /// A person sets a repo's risk lane rules: a request reaches the highest
+    /// lane any rule gives one of its changed paths or labels, and a path no
+    /// rule matches takes `default`, `high` when left out. The latest record
+    /// for a repo replaces the earlier; an empty list with no default removes
+    /// them. Shadow only: nothing merges by a lane. Format 38.
+    LanesSet {
+        target: Target,
+        #[serde(default)]
+        rules: Vec<LaneRule>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<Lane>,
+    },
+    /// Ingest read the paths the head commit `head` of the item's pull request
+    /// `pr` changes, and its labels. `truncated` says upstream listed more
+    /// than the record keeps, so the lane cannot be read from them. Written
+    /// once per request, head and contents, only by the tracker. Format 38.
+    PrChanges {
+        item: ItemId,
+        pr: String,
+        head: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        labels: Vec<String>,
+    },
     /// Ingest saw the checks on the head commit `head` of `repo`'s default
     /// branch settle `state`. A red one names the first failing `check`, its
     /// `url` and a bounded excerpt of its `log`. Written only when the state
@@ -2464,6 +2539,8 @@ impl WorkRecord {
             WorkRecord::CheckEvidence { .. } => "check_evidence",
             WorkRecord::ScenariosSet { .. } => "scenarios_set",
             WorkRecord::ScenarioResult { .. } => "scenario_result",
+            WorkRecord::LanesSet { .. } => "lanes_set",
+            WorkRecord::PrChanges { .. } => "pr_changes",
             WorkRecord::MainStatus { .. } => "main_status",
             WorkRecord::WorkerStopped { .. } => "worker_stopped",
             WorkRecord::WorkerFinished => "worker_finished",
@@ -2583,6 +2660,7 @@ impl WorkRecord {
             | WorkRecord::CheckEvidence { item, .. }
             | WorkRecord::ScenariosSet { item, .. }
             | WorkRecord::ScenarioResult { item, .. }
+            | WorkRecord::PrChanges { item, .. }
             | WorkRecord::FeatureCreated { item, .. }
             | WorkRecord::FeatureOwnerSet { item, .. }
             | WorkRecord::SpecLinked { item, .. }
@@ -2633,6 +2711,7 @@ impl WorkRecord {
             | WorkRecord::LoginMapped { .. }
             | WorkRecord::LoginUnmapped { .. }
             | WorkRecord::SourceStalled { .. }
+            | WorkRecord::LanesSet { .. }
             | WorkRecord::ResourceLifted { .. }
             | WorkRecord::PriceSet { .. }
             | WorkRecord::FormatRaised { .. }
@@ -2757,6 +2836,7 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::LanesSet { .. } | WorkRecord::PrChanges { .. } => FORMAT_V38,
             WorkRecord::ScenariosSet { .. }
             | WorkRecord::ScenarioResult { .. }
             | WorkRecord::Proposed {

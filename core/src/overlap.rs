@@ -53,7 +53,9 @@ pub fn parse_files(text: &str) -> Vec<String> {
     out
 }
 
-fn normalise(line: &str) -> Option<String> {
+/// One path normalised as [`parse_files`] reads a line; the risk lanes read
+/// globs and changed paths the same way.
+pub(crate) fn normalise(line: &str) -> Option<String> {
     if matches!(line, "./" | "/" | ".") {
         return Some(WHOLE_REPO.to_owned());
     }

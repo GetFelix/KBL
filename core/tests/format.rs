@@ -2435,3 +2435,75 @@ fn the_thirty_seventh_format_holds_merges_for_holdout_scenarios() {
     assert!(s.items[&verify].closed.is_some());
     assert!(!s.merge_ready(&r1));
 }
+
+/// The thirty-eighth format sorts requests into risk lanes in shadow mode.
+/// Lane rules before the raise are refused; only the tracker writes changes;
+/// a truncated list and a CI configuration path are high whatever the rules
+/// say; and the merge keeps the lane it merged in, with `merge_ready` as it
+/// was. Its folded state is pinned in `wasm/golden/format_38.state.json`.
+const FORMAT_38_LOG: &str = include_str!("work_format_38.jsonl");
+
+#[test]
+fn the_thirty_eighth_format_records_risk_lanes_in_shadow_mode() {
+    use kbl_core::names::ItemId;
+    use kbl_core::work::Lane;
+    use kbl_core::work_fold::LaneBy;
+    assert_eq!(kbl_core::work::FORMAT_V38, 38);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V38) };
+    let log = entries(FORMAT_38_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let r1 = ItemId::new("r1").unwrap();
+    let upto = |n: usize| fold(&log[..n]);
+    // Rules before the raise are refused; with none the lane is high, and
+    // the request is ready as before.
+    let s = upto(13);
+    assert_eq!(
+        s.rejections
+            .iter()
+            .map(|r| (r.offset, r.why))
+            .collect::<Vec<_>>(),
+        [(6, Reject::Format)]
+    );
+    assert!(s.lanes.is_empty());
+    let v = s.lane(&r1).unwrap();
+    assert_eq!((v.lane, v.why.by), (Lane::High, LaneBy::NoChanges));
+    assert!(s.merge_ready(&r1));
+    // Docs only: low, and a lane-based merge would merge it.
+    let s = upto(15);
+    let v = s.lane(&r1).unwrap();
+    assert_eq!(
+        (v.lane, v.why.by, v.would_merge),
+        (Lane::Low, LaneBy::Rule, true)
+    );
+    assert_eq!(v.rules, Some(13));
+    // An agent's changes are refused; a truncated list is high.
+    let s = upto(17);
+    assert_eq!(s.rejections.last().map(|r| r.offset), Some(15));
+    assert_eq!(
+        s.rejections.last().map(|r| r.why),
+        Some(Reject::ActorNotAllowed)
+    );
+    let v = s.lane(&r1).unwrap();
+    assert_eq!(
+        (v.lane, v.why.by, v.would_merge),
+        (Lane::High, LaneBy::Truncated, false)
+    );
+    // A workflow file is high whatever the rules say; the lane moves nothing.
+    let s = upto(18);
+    let v = s.lane(&r1).unwrap();
+    assert_eq!((v.lane, v.why.by), (Lane::High, LaneBy::BuiltIn));
+    assert!(s.merge_ready(&r1));
+    // The merge keeps the lane it merged in.
+    let s = fold(&log);
+    assert_eq!(s.rejections.len(), 2);
+    let o = s.items[&r1].lane_at_merge.clone().unwrap();
+    assert_eq!(
+        (o.lane, o.would_merge, o.at, o.at_ms),
+        (Lane::Low, true, 19, 1190)
+    );
+    let stats = s.lane_stats(0, u64::MAX);
+    assert_eq!(stats.lanes[Lane::Low as usize].merged, 1);
+    assert_eq!(stats.lanes[Lane::Low as usize].would_merge, 1);
+}

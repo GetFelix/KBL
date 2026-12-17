@@ -1192,6 +1192,16 @@ pub fn redact_record(record: &mut WorkRecord) {
             redact_in(note);
             redact_in(url);
         }
+        WorkRecord::LanesSet { rules, .. } => {
+            for r in rules {
+                redact_all(&mut r.paths);
+                redact_all(&mut r.labels);
+            }
+        }
+        WorkRecord::PrChanges { paths, labels, .. } => {
+            redact_all(paths);
+            redact_all(labels);
+        }
         WorkRecord::CheckEvidence { checks, .. } => {
             for c in checks {
                 redact_in(&mut c.name);

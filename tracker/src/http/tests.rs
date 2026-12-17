@@ -1371,6 +1371,74 @@ async fn a_person_sets_holdout_scenarios_and_only_a_verify_holder_reads_them() {
 }
 
 #[tokio::test]
+async fn a_person_sets_risk_lanes_and_reads_their_shadow_record() {
+    let app = app().await;
+    raise_to(&app, 38).await;
+    let body = json!({
+        "source": "github", "repo": "GetFelix/felix",
+        "rules": [
+            { "paths": ["docs/", "**/*.md"], "lane": "low" },
+            { "paths": ["src/broker/"], "labels": ["risky"], "lane": "high" }
+        ],
+        "default": "medium"
+    });
+    let (status, reply) = call(&app, "/v1/work/lanes", Some("tok-gab"), body.clone()).await;
+    assert_eq!(
+        (status, reply["kind"].as_str()),
+        (StatusCode::OK, Some("lanes_set")),
+        "{reply}"
+    );
+    // An agent sets no lanes, and changes are ingest's alone.
+    let (status, _) = call(&app, "/v1/work/lanes", Some("tok-w1"), body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    call(&app, "/v1/work/records", Some("tok-gab"), imported("r1")).await;
+    let changes = json!({ "record": {
+        "kind": "pr_changes", "item": "r1", "pr": "gh#1", "head": "abc", "paths": ["a.rs"]
+    } });
+    let (status, _) = call(&app, "/v1/work/records", Some("tok-gab"), changes).await;
+    assert_ne!(status, StatusCode::OK);
+    // Bounded: too many rules, a long glob, a rule that matches nothing.
+    let many: Vec<Value> = (0..=kbl_core::work::MAX_LANE_RULES)
+        .map(|_| json!({ "paths": ["a"], "lane": "low" }))
+        .collect();
+    let long = "a".repeat(kbl_core::work::MAX_LANE_GLOB + 1);
+    for rules in [
+        json!(many),
+        json!([{ "paths": [long], "lane": "low" }]),
+        json!([{ "lane": "low" }]),
+    ] {
+        let body = json!({ "source": "github", "repo": "GetFelix/felix", "rules": rules });
+        let (status, reply) = call(&app, "/v1/work/lanes", Some("tok-gab"), body).await;
+        assert_ne!(status, StatusCode::OK, "{reply}");
+    }
+    let body = json!({ "source": "github", "repo": "GetFelix/felix", "lanes": [] });
+    let (status, _) = call(&app, "/v1/work/lanes", Some("tok-gab"), body).await;
+    assert!(status.is_client_error(), "an unknown field is refused");
+
+    // The shadow record: one count per lane, the rules, no open requests.
+    let path = "/v1/work/metrics/lanes";
+    let (status, m) = get_json(&app, path, Some("tok-gab")).await;
+    assert_eq!(status, StatusCode::OK, "{m}");
+    assert_eq!(m["days"], 30);
+    let lanes: Vec<&str> = m["stats"]["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["lane"].as_str().unwrap())
+        .collect();
+    assert_eq!(lanes, ["low", "medium", "high"]);
+    assert_eq!(m["rules"][0]["default"], "medium");
+    assert_eq!(m["open"], json!([]));
+    let (_, item) = get_json(&app, "/v1/work/items/r1", Some("tok-gab")).await;
+    assert!(item["lane"].is_null(), "no request, no lane: {item}");
+    assert_eq!(
+        get_json(&app, path, Some("tok-w1")).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(get_json(&app, path, None).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn a_token_acts_only_in_its_own_team() {
     let two = two(64).await;
     let app = &two.app;

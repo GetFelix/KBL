@@ -498,6 +498,22 @@
  "core/src/work_fold/human_wait.rs#hide_covers": [
   "pub(super) fn hide_covers(&self, id: &ItemId, at_ms: u64, kind: Option<WaitKind>) -> bool {"
  ],
+ "core/src/work_fold/lanes.rs#BUILT_IN_HIGH": [
+  "\".github/workflows/\",",
+  "\".gitlab-ci.yml\","
+ ],
+ "core/src/work_fold/lanes.rs#State::lane": [
+  "None => (Lane::High, LaneWhy::by(LaneBy::NoChanges)),",
+  "let would_merge = lane == Lane::Low && changes.is_some() && self.merge_ready(root);"
+ ],
+ "core/src/work_fold/lanes.rs#State::lanes_set": [
+  "if rec.actor != Actor::Person {",
+  "return Err(Reject::BadLane);"
+ ],
+ "core/src/work_fold/lanes.rs#State::pr_changes": [
+  "if rec.actor != Actor::Tracker {",
+  "if paths.len() > MAX_CHANGED_PATHS || labels.len() > MAX_LABELS {"
+ ],
  "core/src/work_fold/trust.rs#summary_trust": [
   "for p in it.paths.iter().filter(|p| p.done) {"
  ],
@@ -708,6 +724,9 @@
  ],
  "ingest/src/sync.rs#park_unmapped": [
   "if rule.target_for(issue).is_some() {"
+ ],
+ "ingest/src/sync.rs#report_changes": [
+  "let listed = if h.files.is_some_and(|n| n > MAX_CHANGED_PATHS as u64) {"
  ],
  "ingest/src/sync.rs#write_back": [
   ".filter(|pr| self.may_write_to(&key, pr));"
@@ -1008,6 +1027,9 @@
  ],
  "tracker/src/http.rs#items": [
   "match call.person() {"
+ ],
+ "tracker/src/http.rs#lane_metrics": [
+  ".clamp(1, crate::tracker::reads::MAX_WINDOW_DAYS);"
  ],
  "tracker/src/http.rs#me": [
   "async fn me<B: Broker>(State(app): State<Arc<App<B>>>, headers: HeaderMap) -> Response {"
@@ -1516,6 +1538,9 @@
  ],
  "tracker/src/tracker/reads.rs#HISTORY_PAGE": [
   "pub(crate) const HISTORY_PAGE: usize = 500;"
+ ],
+ "tracker/src/tracker/reads.rs#Tracker::lane_metrics": [
+  "\"stats\": s.lane_stats(from, to),"
  ],
  "tracker/src/tracker/request_keys.rs#keyed": [
   "let who = caller(actor, by);",

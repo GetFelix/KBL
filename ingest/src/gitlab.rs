@@ -24,8 +24,8 @@ use crate::config::Rule;
 use crate::github::{cut_bytes, parse_utc_ms, plain_ref};
 use crate::rules::RuleExt as _;
 use crate::source::{
-    Changes, Closed, Comment, Cursor, Failure, Fetched, Issue, IssueRef, Links, PullRequest,
-    Release, Releases, Source, SourceError, WriteBack,
+    ChangedPaths, Changes, Closed, Comment, Cursor, Failure, Fetched, HeadLabels, Issue, IssueRef,
+    Links, PullRequest, Release, Releases, Source, SourceError, WriteBack,
 };
 
 pub(crate) mod transport;
@@ -939,7 +939,20 @@ impl<T: Transport> Source for Gitlab<T> {
         }
         let asked = mr["reviewers"].as_array().is_some_and(|a| !a.is_empty());
         status.review = self.review(&project, &n, &author, asked).await?;
-        let mut failure = Failure::default();
+        let mut failure = Failure {
+            changes: mr["sha"].as_str().filter(|h| !h.is_empty()).map(|sha| {
+                HeadLabels::of(
+                    sha,
+                    mr["labels"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|l| l.as_str().or_else(|| l["name"].as_str())),
+                    changes_count(&mr["changes_count"]),
+                )
+            }),
+            ..Failure::default()
+        };
         if mr["head_pipeline"].is_object() {
             (status.checks, status.failing) = self.checks(&project, &mr["head_pipeline"]).await?;
             failure.evidence = self.evidence(&project, &mr["head_pipeline"]).await?;
@@ -953,6 +966,49 @@ impl<T: Transport> Source for Gitlab<T> {
             merge: None,
             failure,
         }))
+    }
+
+    /// The merge request's diffs, 100 to a page, for as many pages as `max`
+    /// needs. A renamed file counts by both its paths. A listing with pages
+    /// left past `max` is `truncated`.
+    async fn pr_paths(
+        &self,
+        id: &IssueRef,
+        max: usize,
+    ) -> Result<Option<ChangedPaths>, SourceError> {
+        let project = self.project_of(&id.repo)?.to_owned();
+        let n = id.number.to_string();
+        let mut out = ChangedPaths::default();
+        for page in 1..=max.div_ceil(100).max(1) {
+            let k = page.to_string();
+            let url = self.in_project(
+                &project,
+                &["merge_requests", &n, "diffs"],
+                &[("per_page", PER_PAGE), ("page", &k)],
+            )?;
+            let res = self.call(Req::get(url)).await?;
+            // Unreadable is no list: the lane stays high until one is read.
+            let Some(diffs) = res.body.as_array().filter(|_| res.status == 200) else {
+                return Ok(None);
+            };
+            out.add(
+                diffs.iter().flat_map(|d| {
+                    [d["new_path"].as_str(), d["old_path"].as_str()]
+                        .into_iter()
+                        .flatten()
+                }),
+                max,
+            );
+            let more = match res.headers.get("x-next-page") {
+                Some(n) => !n.trim().is_empty(),
+                None => diffs.len().to_string() == PER_PAGE,
+            };
+            if !more {
+                return Ok(Some(out));
+            }
+        }
+        out.truncated = true;
+        Ok(Some(out))
     }
 
     async fn fetch(&self, id: &IssueRef) -> Result<Fetched, SourceError> {
@@ -1294,6 +1350,17 @@ fn put_req(url: String, body: Value) -> Req {
         anon: false,
         raw: None,
     }
+}
+
+/// GitLab's `changes_count`, a string that ends in `+` past its own cap:
+/// read as one more than the number, so a bound below it is passed.
+fn changes_count(v: &Value) -> Option<u64> {
+    let s = v.as_str()?;
+    let (n, over) = match s.strip_suffix('+') {
+        Some(n) => (n, 1),
+        None => (s, 0),
+    };
+    n.trim().parse::<u64>().ok().map(|n| n.saturating_add(over))
 }
 
 #[cfg(test)]
