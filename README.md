@@ -35,12 +35,18 @@ KBL is not agentic. The tracker, `kbl-mcp` and the dashboard make no model calls
 Triage, gathering context, splitting, answering questions and fixing are all work items that an agent or a
 person completes.
 
-![My queue: what needs you, what agents hold, and what is waiting](docs/screenshots/dashboard-queue.png)
+![Home: what is slowest to move, who waits on a person, and what holds other work back](docs/screenshots/app-home.png)
 
-![Decision replay: scrub through an agent's decisions and see the state at each step](docs/screenshots/replay-scrub.png)
+![All work as a board, one column per stage, with time in stage against the team's p85](docs/screenshots/app-board.png)
 
-<sub>Style frames from [prototype/intake-frame.html](prototype/intake-frame.html), drawn from hand-written
-fixtures. The [quick start](#quick-start) runs the real thing.</sub>
+![An item's panel: what happens next, the actions, and each attempt with its pull request, checks and steps](docs/screenshots/app-item.png)
+
+![A feature's spec in the editor, with the decisions each section names beside the text](docs/screenshots/app-spec.png)
+
+<p><img src="docs/screenshots/app-phone.png" alt="Home on a phone" width="260"></p>
+
+<sub>The app in `app/`, built for the web with its demo log (`dx build --platform web --features fixture`), in the
+specimen-dark theme. The [quick start](#quick-start) runs it against a real tracker.</sub>
 
 > **Status:** M0, M1 and M2 are done: the task tools, the tracker with ingest, ready tiers and the work tools, and the
 > dashboard and replay. The current focus is supervision: the human and provenance experience, then a measured experiment ([plan](docs/design/supervision.md)). Scale work (more sources, many agents) waits on its result. See [Status](#status).
