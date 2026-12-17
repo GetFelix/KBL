@@ -50,6 +50,8 @@ mod imp {
         pub fn prefers_light() -> bool;
         #[wasm_bindgen(js_name = setTheme)]
         pub fn set_theme(key: &str);
+        #[wasm_bindgen(js_name = setAccent)]
+        pub fn set_accent(key: &str);
         #[wasm_bindgen(js_name = setTitle)]
         pub fn set_title(title: &str);
         #[wasm_bindgen(js_name = setDensity)]
@@ -289,6 +291,14 @@ pub fn set_theme(key: &str) {
     imp::set_theme(key);
     #[cfg(not(feature = "web"))]
     call("setTheme", &[j(key)]);
+}
+
+/// Sets `data-accent` on the root element, for the tokens.
+pub fn set_accent(key: &str) {
+    #[cfg(feature = "web")]
+    imp::set_accent(key);
+    #[cfg(not(feature = "web"))]
+    call("setAccent", &[j(key)]);
 }
 
 /// Sets `data-density` on the root element: compact, or the default when off.

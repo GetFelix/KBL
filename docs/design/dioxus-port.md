@@ -465,6 +465,15 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
   switch is not kept across runs, as on the web page, because the system's setting is the lasting choice and a
   kept switch would quietly override it. Decision: no button in the top bar, because the web page has none and
   the specimen is dark; the palette and the link are enough for the few who want light.
+- **Orange theme**: a second accent beside specimen-dark's violet. `accent=orange` or `accent=violet` in the link
+  wins, then the viewer's last choice, and the palette's "Switch violet and orange accent" flips it. The root
+  element carries `data-accent`, and the orange block in `tokens.css` swaps the accent, its ink, its soft fill,
+  the focus ring, the section labels and the two gradients, in both the dark and the light theme. The logo's
+  bite (`--brand-mark`) takes the accent, so it is violet in specimen-dark and KBL's amber `#c86a1e` in the
+  orange theme. Decision: the accent is kept across runs under `kbl.dashboard.accent`, like the density,
+  because unlike light and dark no system setting stands for it. Decision: the block sits in the tokens'
+  product block, so the shared palette NineLives copies is unchanged. The browser check runs every page in
+  both themes with each accent, axe included.
 - **Web build under the dashboard's policy (12c)**: Dioxus's `document::eval` and `document::Title` build a
   `Function` from a string, which the dashboard's `script-src 'self' 'wasm-unsafe-eval'` refuses; under that
   policy the 12b web build stopped before the first page drew. Every page step now lives in `app/src/dom.js`
