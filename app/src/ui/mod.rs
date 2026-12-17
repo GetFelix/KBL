@@ -3,6 +3,7 @@
 //! tokens.css, and no element carries a style attribute.
 
 mod actions;
+mod api_form;
 mod charts;
 mod dialogs;
 mod doc_editor;

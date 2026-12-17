@@ -422,6 +422,21 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   the tab order, because the form's changes are typed into it and a hidden box cannot take focus or keep
   history. Decision: the API form, its preview and the problems' link button come in 11b, so this part only
   shows the problem's words.
+- **API form (11b)** gives an API file the same Form mode. Each path gets its own box with its name, the
+  parameters every operation there shares, each operation's summary, operation id and description, its
+  parameters, its request body and its responses, each body's media types and the schema each carries: a
+  type written here, a schema of the file or a linked model. New path, New operation, New parameter, a request
+  body, a response and a media type each have an adder, and Remove sits on each part. Servers, security and
+  webhooks are shown and kept as written. Every change is the core's `api_edit`, typed into the text box as
+  in 11a, so the two forms share their history, text boxes, menus and focus rule (`ui/model_form.rs`). The
+  preview lists the endpoints with the models each accepts and returns, opening a linked one in the editor,
+  then the relations the fold will derive once the text merges, and the files the text names that are not
+  linked. Link it sits beside each of those and beside an unlinked-file problem in the problems list, for
+  models too: it links the file to the feature in the same repo with its last segment as the title, as the
+  artifact list does, and the docs are read again so the problem goes. Decision: Link it stays in the page
+  when the person may not link and says why beside it, because a missing button gives no reason. Decision:
+  a schema that already has fields of its own offers only a type, not a swap to a model, because the core
+  refuses to drop the fields and a choice that is always refused is noise.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts

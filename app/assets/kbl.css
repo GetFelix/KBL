@@ -1094,3 +1094,19 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 }
 .mf-empty h4 { margin: 0 0 var(--space-1); color: var(--accent); letter-spacing: var(--tracking-label); text-transform: uppercase; font-size: var(--text-xs); }
 .mf-empty .note { margin: 0; }
+
+/* API form and preview (11b) */
+.af-about { margin: 0 0 var(--space-2); font-family: var(--font-mono); font-size: var(--text-sm); color: var(--muted); }
+.mf-schema h4.mono { font-family: var(--font-mono); text-transform: none; letter-spacing: normal; }
+.af-op > legend { color: var(--accent); }
+.af-group { margin: var(--space-3) 0 0; padding-top: var(--space-2); border-top: 1px dashed var(--line); min-width: 0; }
+.af-group h5 { margin: 0 0 var(--space-1); font-size: var(--text-xs); font-weight: var(--weight-bold); color: var(--muted); letter-spacing: var(--tracking-label); text-transform: uppercase; }
+.af-group > .note { margin: 0 0 var(--space-1); }
+.af-label { font-size: var(--text-xs); font-weight: var(--weight-bold); color: var(--muted); letter-spacing: var(--tracking-label); text-transform: uppercase; }
+.af-media { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); margin: var(--space-2) 0; }
+.af-media > .mf-control { flex: 1 1 14rem; }
+.af-shown ul { font-family: var(--font-mono); font-size: var(--text-sm); }
+.af-method { font-family: var(--font-mono); font-weight: var(--weight-bold); color: var(--accent); white-space: nowrap; }
+.api-preview .mf-table td .plain-list { margin: 0; }
+.af-unlinked { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+.editor-problems li .mini { margin-left: var(--space-1); }

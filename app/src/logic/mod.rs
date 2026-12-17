@@ -4,6 +4,7 @@
 pub mod activity;
 pub mod admission;
 pub mod advice;
+pub mod api_form;
 pub mod card;
 pub mod charts;
 pub mod code;
