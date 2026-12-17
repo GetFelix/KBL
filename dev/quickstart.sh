@@ -6,5 +6,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export KBL_QUICKSTART=1
+# Published images need no build, so only a build from this checkout pulls its bases.
+if [[ -z "${KBL_IMAGE_TAG:-}" ]]; then
+  ./pull-base-images.sh
+fi
 ./up.sh
 node ./open-dashboard.mjs
