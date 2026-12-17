@@ -275,7 +275,10 @@ impl<B: Broker> Tracker<B> {
     /// The team's flake list with each entry's hit count.
     pub(crate) async fn flakes(&self) -> Value {
         let core = self.0.core.lock().await;
-        json!({ "flakes": super::ingest::flake_list(&core.state) })
+        json!({
+            "flakes": super::ingest::flake_list(&core.state),
+            "suspects": super::ingest::flake_suspects(&core.state),
+        })
     }
 
     pub(crate) async fn workers(&self, supervisor: Option<&Key>) -> Value {

@@ -1005,5 +1005,6 @@ fn a_ci_mapping_names_the_records_own_checks() {
     assert_eq!(last(&l), Some(Reject::Format));
 }
 
+mod checks;
 mod holdouts;
 mod lanes;

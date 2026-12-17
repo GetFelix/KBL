@@ -2787,6 +2787,7 @@ async fn rules_read_answers_only_the_holder_and_matches_the_claim() {
 
 mod admission;
 mod analysis;
+mod architecture;
 mod assignee;
 mod blocks;
 mod bound;
@@ -2797,6 +2798,7 @@ mod features;
 mod fit_hold;
 mod fix_check;
 mod fix_main;
+mod flake_suspects;
 mod fresh_log;
 mod holdouts;
 mod metrics;
@@ -2813,6 +2815,7 @@ mod request_keys;
 mod retro;
 mod retry;
 mod review;
+mod review_checks;
 mod review_limit;
 mod selection;
 mod sweep;

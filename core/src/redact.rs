@@ -1202,6 +1202,14 @@ pub fn redact_record(record: &mut WorkRecord) {
             redact_all(paths);
             redact_all(labels);
         }
+        WorkRecord::ReviewChecksSet { checks, .. } => {
+            for c in checks {
+                redact_in(&mut c.name);
+                redact_all(&mut c.paths);
+                redact_opt(&mut c.tier);
+                redact_in(&mut c.text);
+            }
+        }
         // A proposed check is a command like a rules check, cut the same way;
         // the procedure's name is a plain name the fold checks.
         WorkRecord::RetroProposed { change, why, .. } => {

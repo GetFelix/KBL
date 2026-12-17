@@ -584,6 +584,11 @@ impl<B: Broker> Tracker<B> {
                 "open_question": it.open_question,
                 "prerequisites": waited,
             });
+            // A check review reads the request for one concern: the check's
+            // text and the changed paths it matched.
+            if let Some(c) = &it.check {
+                out["check"] = json!(c);
+            }
             // What agents in the tree chose without asking, for whoever picks
             // the work up next and for the reviewer, who checks each one.
             if let Some(r) = core.state.items.get(&it.root)

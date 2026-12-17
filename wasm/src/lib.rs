@@ -215,6 +215,22 @@ pub fn slice_view(text: &str) -> String {
     }
 }
 
+/// One level of a repo's architecture, as the architecture map draws it:
+/// `tree` is the tree the tracker serves (as `kbl-tool arch show` prints it)
+/// and `at` an element's full id, empty for the system. Answers
+/// `kbl_core::architecture::Level` as JSON, or `{"error": "bad_tree"}` or
+/// `{"error": "not_found"}`.
+#[wasm_bindgen]
+pub fn architecture_level(tree: &str, at: &str) -> String {
+    let Ok(arch) = serde_json::from_str::<kbl_core::architecture::Architecture>(tree) else {
+        return json!({ "error": "bad_tree" }).to_string();
+    };
+    match arch.level(at) {
+        Some(level) => serde_json::to_string(&level).unwrap_or_default(),
+        None => json!({ "error": "not_found" }).to_string(),
+    }
+}
+
 /// A graph layout and what it was made from.
 struct GraphLayout {
     nodes: Vec<ItemId>,
@@ -238,6 +254,8 @@ pub struct Folder {
     /// `overlaps_json` as of the last applied record. The comparison is
     /// pairwise, so a redraw with no new record reuses it.
     overlaps: RefCell<Option<String>>,
+    /// `work_map_json` as of the last applied record, for the same reason.
+    work_map: RefCell<Option<String>>,
     /// What the story reads of each decision, step, edit and note the fold
     /// took, by offset. The state keeps only the offsets.
     kept: BTreeMap<u64, Kept>,
@@ -338,6 +356,7 @@ impl Folder {
                     self.kept.insert(offset, k);
                 }
                 self.overlaps.take();
+                self.work_map.take();
                 self.drop_features(stale, &rec, format);
                 features::keep_thread(&self.state, &mut self.thread_texts, offset, &rec);
                 features::keep_spec(&self.state, &mut self.spec_times, offset, &rec);
@@ -799,6 +818,35 @@ impl Folder {
                 serde_json::to_string(&found).expect("plain data serializes")
             })
             .clone()
+    }
+
+    /// Every open item on one graph, as `{lanes, nodes, links, columns, rows, omitted}`:
+    /// lanes by feature and repo, and the waits, splits, shared files and relations
+    /// between items. See `kbl_core::work_fold::WorkMap`. Kept until the next record.
+    pub fn work_map_json(&self) -> String {
+        self.work_map
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                let found = overlaps(&self.state, |o| self.files.get(&o).map(String::as_str));
+                serde_json::to_string(&self.state.work_map(&found)).expect("plain data serializes")
+            })
+            .clone()
+    }
+
+    /// Where the open work of `repo` sits on its architecture, as
+    /// `{placed: [{item, title, stage, spots: [{element, by, from}]}],
+    /// unplaced: [{item, title, stage, why, from}], omitted}`. `tree` is the
+    /// tree the tracker serves for that repo. See
+    /// `kbl_core::architecture::Places`. Answers `{"error": "bad_tree"}` for a
+    /// tree that does not read.
+    pub fn architecture_places_json(&self, repo: &str, tree: &str) -> String {
+        let Ok(arch) = serde_json::from_str::<kbl_core::architecture::Architecture>(tree) else {
+            return json!({ "error": "bad_tree" }).to_string();
+        };
+        let work = self
+            .state
+            .architecture_work(repo, |o| self.files.get(&o).map(String::as_str));
+        serde_json::to_string(&arch.place(&work)).expect("plain data serializes")
     }
 
     /// The story of every item with a recorded decision, as `{item: story}`:

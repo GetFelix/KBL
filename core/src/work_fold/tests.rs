@@ -3224,6 +3224,7 @@ mod features;
 mod fix_check;
 mod fix_main;
 mod flakes;
+mod flips;
 mod flows;
 mod graph;
 mod held_unclear;
@@ -3245,6 +3246,7 @@ mod update_branch;
 mod upstream;
 mod usage;
 mod waits;
+mod work_map;
 mod workers;
 mod writeback;
 

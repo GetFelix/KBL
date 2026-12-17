@@ -37,6 +37,7 @@ use self::selection::Filter;
 use crate::felix::{Broker, ConditionalWrite, ExtendError, holder_token};
 
 mod admission;
+mod architecture;
 pub(crate) mod code;
 mod doc_metrics;
 mod eligibility;
@@ -843,6 +844,8 @@ struct Inner<B> {
     parked: AtomicBool,
     /// Parsed call graphs for symbol search, and each person's searches.
     code: StdMutex<code::CodeCache>,
+    /// One change to the list of repos' architecture trees at a time.
+    architecture: Mutex<()>,
 }
 
 pub(crate) struct Tracker<B>(Arc<Inner<B>>);
@@ -880,6 +883,7 @@ impl<B: Broker> Tracker<B> {
             seen: StdMutex::new((Instant::now(), HashMap::new())),
             workers: StdMutex::default(),
             code: StdMutex::default(),
+            architecture: Mutex::new(()),
         }));
         // Read once before taking the lease: a build that cannot read the log
         // must not hold the lease and keep a build that can from starting.
@@ -1988,6 +1992,12 @@ impl<B: Broker> Tracker<B> {
 
     /// The lanes of the reviewer tiers an agent asks for. Reviews are claimed
     /// only by naming their tier.
+    /// Whether `tier` is one of the reviewer tiers configured here, so a
+    /// review for it has a lane an agent can claim from.
+    pub(crate) fn is_review_tier(&self, tier: &str) -> bool {
+        self.0.settings.review_tiers.iter().any(|t| t == tier)
+    }
+
     fn review_lanes(&self, reviews: &[String]) -> Result<Vec<u8>, Error> {
         if reviews.len() > usize::from(REVIEW_LANES) {
             return Err(Error::Invalid(format!(
@@ -3977,8 +3987,14 @@ fn purpose(work: WorkKind) -> Option<&'static str> {
 /// What a verify item is for. Its scenarios are holdouts: the author never read them.
 const VERIFY_PURPOSE: &str = "Verify: run each holdout acceptance scenario against the head in verify.head of the root's pull request. Read them with work_scenarios and record passed, failed or unknown for each with work_scenario_result. Never copy a scenario's text anywhere the author can read: not into a note, a context entry, a comment or the pull request.";
 
+/// What a check review is for: one concern, the paths it matched, nothing else.
+const CHECK_PURPOSE: &str = "Review check: read the root's pull request for the one concern in check.text, starting from the changed paths in check.paths (all of the request when check.truncated). Record each problem with work_finding: fix for what this request must change, defer for what is out of its scope. Leave everything outside the check to the first and final reviews. Complete with no findings if the request meets the check.";
+
 /// What a fix whose head was green before the default branch moved adds to its purpose.
 const SEMANTIC_CONFLICT: &str = " Semantic conflict: the head was green before the default branch moved, so look first at what the default branch changed since.";
+
+/// What a `fix_check` for a flake suspect adds to its purpose (format 48).
+const FLAKE_SUSPECT: &str = " Flake suspect: this check has failed and then passed on the same commit before. Re-run the failed check once before changing code. If it passes, write that in a progress note and finish without a change; if it fails again, fix it as usual.";
 
 /// What an `update_branch` opened because the default branch went green adds to its purpose.
 const MAIN_GREEN: &str = " The default branch is green again after a break this request's check inherited from it: merge it in so the check runs on the fix. If the check still fails after that, it is the request's own failure and becomes fix work.";
@@ -3995,16 +4011,24 @@ fn purpose_of(item: &kbl_core::work_fold::Item) -> Option<String> {
     if item.verify.is_some() {
         return Some(VERIFY_PURPOSE.to_owned());
     }
+    if item.check.is_some() {
+        return Some(CHECK_PURPOSE.to_owned());
+    }
     let p = purpose(item.work)?;
     let semantic = item.fix_check.as_ref().is_some_and(|f| f.semantic_conflict);
     let main_green = item.update_branch.as_ref().is_some_and(|u| u.main_green);
-    Some(if semantic {
+    let suspect = item.fix_check.as_ref().is_some_and(|f| f.flips > 0);
+    let mut out = if semantic {
         format!("{p}{SEMANTIC_CONFLICT}")
     } else if main_green {
         format!("{p}{MAIN_GREEN}")
     } else {
         p.to_owned()
-    })
+    };
+    if suspect {
+        out.push_str(FLAKE_SUSPECT);
+    }
+    Some(out)
 }
 
 fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
@@ -4046,6 +4070,8 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
             // The head and scenarios version a verify item runs; the text is
             // read with `work_scenarios`.
             "verify": item.and_then(|i| i.verify.as_ref()),
+            // The concern a check review reads for and the paths it matched.
+            "check": item.and_then(|i| i.check.as_ref()),
             "finding": item.and_then(|i| i.finding),
             // The failed check to make pass; its log excerpt is context `check_log`.
             "fix_check": item.and_then(|i| i.fix_check.as_ref()),

@@ -51,6 +51,10 @@
  "app/src/logic/app_sign_in.rs#read_phone_callback": [
   "Some(query) => read_answer(query, state),"
  ],
+ "app/src/logic/arch.rs#code_href": [
+  ".all(|s| !s.is_empty() && s != \".\" && s != \"..\");",
+  "let href = crate::logic::features::spec_href("
+ ],
  "app/src/logic/doc_editor.rs#app_save": [
   "let start = before.ends_with(START_PATH)"
  ],
@@ -157,6 +161,16 @@
  "core/src/api_form.rs#ref_ok": [
   "|| file.starts_with('/')",
   "|| first.contains(':')"
+ ],
+ "core/src/architecture.rs#file_path_ok": [
+  "&& path.split('/').count() <= MAX_PATH_SEGMENTS"
+ ],
+ "core/src/architecture.rs#parse": [
+  "if let Err(why) = screen(text) {"
+ ],
+ "core/src/architecture.rs#screen": [
+  "if s.deepest > MAX_DEPTH {",
+  "return Err(\"uses an alias (`*name`); these files hold no aliases\".into());"
  ],
  "core/src/callgraph.rs#CallGraph::new": [
   "if nodes.len() > MAX_NODES {",
@@ -294,7 +308,7 @@
  "core/src/work_fold.rs#check_new_review": [
   "if rec.actor != Actor::Tracker {",
   "if reviews >= MAX_REVIEWS_PER_ROOT {",
-  "if spec.pass == ReviewPass::Verify {"
+  "if matches!(spec.pass, ReviewPass::Verify | ReviewPass::Check) {"
  ],
  "core/src/work_fold.rs#check_then": [
   "if par.depth.saturating_add(1) > max {",
@@ -813,6 +827,10 @@
   ".any(|o| o.eq_ignore_ascii_case(&format!(\"{app}[bot]\")))",
   "if own.iter().any(|o| o.eq_ignore_ascii_case(by)) {"
  ],
+ "ingest/src/github.rs#list_dir": [
+  ".take(MAX_DIR_ENTRIES)",
+  "let name = e[\"name\"].as_str().filter(|n| plain(n))?;"
+ ],
  "ingest/src/github.rs#marker_with_write": [
   ".filter(|r| r[\"created_at\"].as_str().is_some_and(|t| t >= updated_at))"
  ],
@@ -958,6 +976,11 @@
  ],
  "ingest/src/sync.rs#write_back": [
   ".filter(|pr| self.may_write_to(&key, pr));"
+ ],
+ "ingest/src/sync/architecture.rs#Ingest::read_architecture": [
+  "if listed == MAX_DIRS {",
+  "if was == Some(listing) {",
+  "if *reads < found.len() || self.pages_left() < found.len() {"
  ],
  "ingest/src/sync/features.rs#Ingest::relay_commands": [
   "strangers.waits(c.id, real_held)",
@@ -1398,6 +1421,9 @@
  "tracker/src/http/features.rs#analysis_accept": [
   "return reply(Err(Error::Invalid(\"an accept takes no reason\".into())));"
  ],
+ "tracker/src/http/features.rs#architecture": [
+  "if let Err(res) = role_of(&call, &headers) {"
+ ],
  "tracker/src/http/features.rs#role_of": [
   "Some(o) => o.org.role_in(call.team.name(), &person),"
  ],
@@ -1672,6 +1698,16 @@
  "tracker/src/tracker/admission.rs#not_waiting": [
   "if !it.children.is_empty() {",
   "if s.stage(id) != Some(Stage::Triage) {"
+ ],
+ "tracker/src/tracker/architecture.rs#Tracker::architecture_read": [
+  ".ok_or_else(|| refused(\"no_such_tree\"))?,"
+ ],
+ "tracker/src/tracker/architecture.rs#Tracker::ingest_architecture_put": [
+  "return Err(refused(\"bad_commit\"));",
+  "if files.iter().any(|(p, _)| !file_path_ok(p)) {",
+  "return Err(refused(\"not_wanted\"));",
+  "return Err(refused(\"too_many_repos\"));",
+  ".io(None, self.0.broker.cursor_put(LIST, bytes, version))"
  ],
  "tracker/src/tracker/code.rs#Tracker::check_code_record": [
   "Some(meta) if meta == want => Ok(()),",
@@ -2039,5 +2075,17 @@
  ],
  "wasm/src/features.rs#MAX_GRAPH_EDGES": [
   "const MAX_GRAPH_EDGES: usize = 2000;"
+ ],
+ "tracker/src/http.rs#review_checks": [
+  "if let Err(d) = call.person() {",
+  ".find(|t| !call.tracker().is_review_tier(t))"
+ ],
+ "core/src/work_fold/review_checks.rs#State::review_checks_set": [
+  "if rec.actor != Actor::Person {",
+  "return Err(Reject::BadReviewCheck);"
+ ],
+ "core/src/work_fold/review_checks.rs#State::open_check_reviews": [
+  "if for_request >= MAX_CHECK_REVIEWS_PER_REQUEST",
+  "if matched.is_empty() && !changes.truncated {"
  ]
 }

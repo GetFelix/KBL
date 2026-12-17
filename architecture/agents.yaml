@@ -1,0 +1,86 @@
+format: kbl-architecture/1
+in: mcp
+elements:
+  - kind: component
+    id: server
+    name: Server
+    path: mcp/src/server.rs
+    about: The MCP server and the tools it lists.
+    uses:
+      - to: mcp/work
+      - to: mcp/tasks
+      - to: mcp/supervise
+      - to: mcp/procedures
+      - to: mcp/metrics
+    elements:
+      - kind: type
+        name: Server
+        signature: "pub(crate) struct Server"
+  - kind: component
+    id: work
+    name: Work tools
+    path: mcp/src/work.rs
+    about: How an agent claims, extends, finishes and hands back work.
+    uses:
+      - to: mcp/procedures
+      - to: mcp/keepalive
+  - kind: component
+    id: tasks
+    name: Task tools
+    path: mcp/src/tasks.rs
+    about: How an agent posts, claims, finishes and gives back tasks in a run.
+    uses:
+      - to: mcp/felix
+      - to: mcp/keepalive
+  - kind: component
+    id: supervise
+    name: Supervise
+    path: mcp/src/supervise.rs
+    about: Starts and tops up a pool of worker agents from a supervising agent.
+    uses:
+      - to: mcp/work
+      - to: mcp/procedures
+  - kind: component
+    id: felix
+    name: Broker connection
+    path: mcp/src/felix.rs
+    about: The agent's connection to the broker, waiting out a shard that is moving.
+    uses:
+      - to: mcp/credential
+  - kind: component
+    id: credential
+    name: Credential
+    path: mcp/src/credential.rs
+    about: Where the agent's Felix token comes from, fixed or renewed from an ID token.
+  - kind: component
+    id: person
+    name: Person tools
+    path: mcp/src/person.rs
+    about: A person's card actions, queue and feature status, served to their own MCP host.
+    uses:
+      - to: mcp/work
+      - to: mcp/metrics
+  - kind: component
+    id: procedures
+    name: Work procedures
+    path: mcp/src/procedures.rs
+    about: The skills every worker carries and the procedure for each kind of work.
+    elements:
+      - kind: model
+        name: Library
+        about: The worker procedures, by the item kind and pass they serve.
+        signature: "pub(crate) struct Library"
+  - kind: component
+    id: keepalive
+    name: Claim keepalive
+    path: mcp/src/keepalive.rs
+    about: Keeps a held claim alive for both the task tools and the work tools.
+    uses:
+      - to: mcp/felix
+  - kind: component
+    id: metrics
+    name: Tool metrics
+    path: mcp/src/metrics.rs
+    about: Calls per tool, labelled only by names from the server's own list.
+    uses:
+      - to: metrics

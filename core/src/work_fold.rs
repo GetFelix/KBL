@@ -32,6 +32,7 @@ use crate::work::{
     WorkerEnvironment, plain_class_value,
 };
 
+mod check_flips;
 mod code;
 mod decide;
 mod docs;
@@ -43,10 +44,12 @@ mod human_wait;
 mod lanes;
 mod projects;
 mod retro;
+mod review_checks;
 mod snapshots;
 mod trust;
 mod usage;
 mod waiting_since;
+mod work_map;
 
 pub use snapshots::{
     Anchor, FOLD_REV, Lineage, SNAPSHOT_EVERY, Saved, Snapshot, Snapshots, fold_to,
@@ -55,6 +58,7 @@ pub use snapshots::{
 #[cfg(test)]
 mod tests;
 
+pub use check_flips::CheckFlips;
 pub use code::{CodeIndex, CodeRead, CodeWork, IndexError, IndexFile, ItemCode};
 pub use decide::{
     DecideCmd, DecideNote, LoginChallengeNote, LoginMap, Verdict, challenge_digest, decide_digest,
@@ -81,9 +85,11 @@ pub use projects::{MAX_ANCESTORS, Project, ProjectCount};
 pub use retro::{
     RetroDecision, RetroNote, RetroProposal, RetroScope, RetroSignal, SignalKind, retro_count,
 };
+pub use review_checks::{CheckBrief, MAX_CHECK_PATHS, ReviewChecks};
 pub use trust::{MIN_SAMPLE, TrustStats};
 pub use usage::Reported;
 pub use waiting_since::WaitingSince;
+pub use work_map::{Lane, LaneKind, LinkKind, MAX_MAP_NODES, MapLink, MapNode, WorkMap};
 
 const DEFAULT_MAX_ITEMS: u32 = 12;
 const DEFAULT_MAX_DEPTH: u8 = 3;
@@ -1065,6 +1071,10 @@ pub struct Item {
     /// On a verify item: the head and scenarios version it runs. Format 37.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<VerifySpec>,
+    /// On a `check` review: the check it reads for and the paths that
+    /// matched. Format 47.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckBrief>,
     /// On a root: its latest verify item's results per holdout scenario.
     /// Format 37.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1216,6 +1226,9 @@ pub enum Reject {
     /// Lane rules the fold cannot read: a rule with no path and no label, a
     /// glob that names no path, or a default with no rules.
     BadLane,
+    /// A review check with no name, text or glob, a name used twice, a glob
+    /// that names no path, or a tier that is not one. Format 47.
+    BadReviewCheck,
     /// A retro record the fold cannot take: a threshold of 0 or over the
     /// most, a proposal on an item that is not a retro, citing a signal the
     /// retro does not list or naming a procedure that is not one, or a
@@ -1376,6 +1389,13 @@ pub struct CheckFailure {
     /// `fix_main` that owns the break. No `fix_check` was opened. Format 45.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherited: Option<ItemId>,
+    /// The check later passed on this same head commit: a flip. Format 48.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flipped: bool,
+    /// The check was a flake suspect when it failed here, with this many
+    /// flips in its repo. Format 48.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub flips: u32,
 }
 
 /// A root's pull request that upstream showed conflicting with its base
@@ -1493,6 +1513,10 @@ pub struct State {
     /// The team's known flaky checks, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub flakes: BTreeMap<Key, Flake>,
+    /// Each repo's checks that failed and then passed on the same head
+    /// commit, most recently flipped last. Format 48.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub check_flips: Vec<CheckFlips>,
     /// Each followed repo's default branch, in the order first reported. Format 28.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mains: Vec<MainBranch>,
@@ -1506,6 +1530,9 @@ pub struct State {
     /// Each repo's risk lane rules, the latest record per repo. Format 38.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lanes: Vec<LaneRules>,
+    /// Each repo's review checks, the latest record per repo. Format 47.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_checks: Vec<ReviewChecks>,
     /// Each repo's retro settings and the signals it collected toward its
     /// next retro. Format 40.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2751,6 +2778,7 @@ impl State {
             review_verdict: None,
             evidence: None,
             verify: None,
+            check: None,
             holdout_results: None,
             changes: None,
             lane_at_merge: None,
@@ -3117,6 +3145,10 @@ impl State {
                     && spec.pass == ReviewPass::Final
                 {
                     self.verify_new_head(offset, root);
+                    // Checks that matched before the final review existed
+                    // had no tier to take; they open now, and it waits on them.
+                    self.open_check_reviews(offset, root);
+                    self.final_waits_on_checks(root, &spec.pr);
                 }
             }
             WorkRecord::Triaged {
@@ -4873,6 +4905,9 @@ impl State {
                 threshold,
                 off,
             } => self.retro_set(offset, rec, target, *threshold, *off)?,
+            WorkRecord::ReviewChecksSet { target, checks } => {
+                self.review_checks_set(offset, rec, target, checks)?
+            }
             WorkRecord::RetroProposed {
                 item,
                 attempt,
@@ -4893,7 +4928,10 @@ impl State {
                 paths,
                 truncated,
                 labels,
-            } => self.pr_changes(offset, rec, item, [pr, head], paths, *truncated, labels)?,
+            } => {
+                self.pr_changes(offset, rec, item, [pr, head], paths, *truncated, labels)?;
+                self.open_check_reviews(offset, item);
+            }
             WorkRecord::MainStatus {
                 source,
                 repo,
@@ -5138,9 +5176,10 @@ impl State {
                 if rec.actor != Actor::Person {
                     return Err(Reject::ActorNotAllowed);
                 }
-                if self.flakes.remove(flake).is_none() {
+                let Some(gone) = self.flakes.remove(flake) else {
                     return Err(Reject::BadFlake);
-                }
+                };
+                self.forget_flips(&gone.check);
             }
             WorkRecord::FlakeRetried {
                 item,
@@ -5278,11 +5317,13 @@ impl State {
     }
 
     /// How many `fix_check` items `root` had for `check` on `pr`, open or not.
+    /// From format 48 a failure that later passed on the same head is a flip,
+    /// not a failed fix, so its `fix_check` uses no try.
     pub fn fix_check_tries(&self, root: &ItemId, pr: &str, check: &str) -> usize {
         self.items.get(root).map_or(0, |r| {
             r.check_failures
                 .iter()
-                .filter(|f| f.fix.is_some() && f.pr == pr && f.check == check)
+                .filter(|f| f.fix.is_some() && !f.flipped && f.pr == pr && f.check == check)
                 .count()
         })
     }
@@ -5383,6 +5424,7 @@ impl State {
             checks: checks.to_vec(),
             at: offset,
         });
+        self.note_flips(offset, item, pr, head, checks);
         self.review_new_head(offset, item, pr);
         self.verify_new_head(offset, item);
         Ok(())
@@ -5410,7 +5452,7 @@ impl State {
             .children
             .iter()
             .filter_map(|c| self.items.get(c)?.review.as_ref())
-            .filter(|s| s.pass != ReviewPass::Verify)
+            .filter(|s| !matches!(s.pass, ReviewPass::Verify | ReviewPass::Check))
             .collect();
         let Some(spec) = reviews
             .iter()
@@ -5520,6 +5562,10 @@ impl State {
             fix: None,
             semantic_conflict,
             inherited,
+            flipped: false,
+            flips: self
+                .repo_of(item)
+                .map_or(0, |t| self.suspect_flips(t, check)),
         };
         if open {
             let title: String = format!("Fix check {check}: {pr}")
@@ -6002,8 +6048,9 @@ impl State {
         if !valid_review_tier(&spec.tier) || spec.pr.is_empty() {
             return Err(Reject::MissingField);
         }
-        // Only the fold opens a verify item, on green evidence.
-        if spec.pass == ReviewPass::Verify {
+        // Only the fold opens a verify item, on green evidence, and a check
+        // review, on recorded changes.
+        if matches!(spec.pass, ReviewPass::Verify | ReviewPass::Check) {
             return Err(Reject::NotReview);
         }
         if spec.pr.len() > MAX_PR_REF {
@@ -6015,11 +6062,7 @@ impl State {
         let reviews = root
             .children
             .iter()
-            .filter(|c| {
-                self.items
-                    .get(*c)
-                    .is_some_and(|c| c.review.is_some() && c.verify.is_none())
-            })
+            .filter(|c| self.items.get(*c).is_some_and(counts_as_review))
             .count();
         if reviews >= MAX_REVIEWS_PER_ROOT {
             return Err(Reject::LimitReached);
@@ -6103,11 +6146,7 @@ impl State {
                     .item(&root)?
                     .children
                     .iter()
-                    .filter(|c| {
-                        self.items
-                            .get(*c)
-                            .is_some_and(|c| c.review.is_some() && c.verify.is_none())
-                    })
+                    .filter(|c| self.items.get(*c).is_some_and(counts_as_review))
                     .count();
                 if spec.pass == ReviewPass::Final
                     && self.open_final_review(&root, &spec.pr).is_none()
@@ -6784,6 +6823,14 @@ impl State {
 }
 
 /// The id of an item a record makes: the same on every replay.
+/// Whether a child counts toward [`MAX_REVIEWS_PER_ROOT`]: a first or final
+/// review. Verify items and check reviews have caps of their own.
+fn counts_as_review(it: &Item) -> bool {
+    it.review
+        .as_ref()
+        .is_some_and(|s| matches!(s.pass, ReviewPass::First | ReviewPass::Final))
+}
+
 fn derived_id(tag: &str, item: &ItemId, at: u64) -> ItemId {
     let hash = ArtifactId::of(format!("{tag}\n{item}\n{at}").as_bytes());
     ItemId::new(format!("w{}", &hash.as_str()[2..22])).expect("hash characters are valid")

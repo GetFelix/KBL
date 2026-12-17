@@ -232,6 +232,13 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             }
             p.state.features_after = Some(f.item.to_string());
         }
+        // Each repo's architecture files, with the heads asked above.
+        match self.architecture(&mut heads).await {
+            Ok(()) => {}
+            Err(e @ SourceError::RateLimited { .. }) => return Err(e),
+            Err(e) if crate::lease::is_fenced(&e) => return Err(e),
+            Err(e) => eprintln!("kbl-ingest: architecture: {e}"),
+        }
         // A short page reached the end of the list: start over next poll.
         if page < MAX_FEATURES_PER_POLL && !spent {
             p.state.features_after = None;
@@ -239,11 +246,11 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
         Ok(())
     }
 
-    fn pages_left(&self) -> usize {
+    pub(super) fn pages_left(&self) -> usize {
         self.pages.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    fn spend_pages(&self, n: usize) {
+    pub(super) fn spend_pages(&self, n: usize) {
         use std::sync::atomic::Ordering::Relaxed;
         let mut left = self.pages.load(Relaxed);
         while let Err(now) =
@@ -385,7 +392,7 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
     }
 
     /// The default branch's head of `repo`, asked once per repo a poll.
-    async fn head_of(
+    pub(super) async fn head_of(
         &self,
         repo: &str,
         heads: &mut std::collections::HashMap<String, Option<String>>,
