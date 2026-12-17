@@ -142,6 +142,11 @@ pub struct Store {
     pub editing: Signal<Option<(String, u32)>>,
     /// An editor command from the palette, which the open editor runs and clears.
     pub editor_command: Signal<Option<&'static str>>,
+    /// The proposal whose Accept was opened from the spec margin to write it into the text:
+    /// (feature, proposal).
+    pub write_here: Signal<Option<(String, u32)>>,
+    /// A decision just committed from such an Accept, for the open spec editor to write in.
+    pub written: Signal<Option<Written>>,
     /// The features the tracker says the signed-in person may decide, for Home's lights.
     pub mine: Signal<MineRead>,
     /// The feature dialog over the page, if any.
@@ -177,6 +182,16 @@ pub enum FeatureDialog {
     },
     /// Link spec, Change owner or Raise budget.
     Edit(EditKind),
+}
+
+/// A decision committed from a proposal's "Accept and write it here": its number, the
+/// section the proposal named, and the text to write under it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Written {
+    pub feature: String,
+    pub ruling: u32,
+    pub section: Option<String>,
+    pub text: String,
 }
 
 /// The three small forms on a feature page.
@@ -339,6 +354,8 @@ impl Store {
             docs_read: Signal::new(DocsRead::default()),
             editing: Signal::new(None),
             editor_command: Signal::new(None),
+            write_here: Signal::new(None),
+            written: Signal::new(None),
             mine: Signal::new(MineRead::default()),
             feature_dialog: Signal::new(FeatureDialog::None),
             create_right: Signal::new(None),

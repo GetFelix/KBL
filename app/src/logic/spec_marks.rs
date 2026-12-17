@@ -430,6 +430,37 @@ pub fn pair(from: &str, to: &str) -> String {
     format!("{} to {}", short_commit(from), short_commit(to))
 }
 
+/// Where a decision's text goes under section `slug`: at the end of the section's own text,
+/// before the next heading of any level, with a blank line on each side. The edit is an
+/// insertion at a UTF-16 offset of the text box, so it is one step of its undo history. None
+/// when the text has no such section or nothing to write.
+pub fn write_in(text: &str, o: &Outline, slug: &str, body: &str) -> Option<CoverEdit> {
+    let body = body.trim();
+    let i = o.sections.iter().position(|s| s.slug == slug)?;
+    if body.is_empty() {
+        return None;
+    }
+    let end = match o.sections.get(i + 1) {
+        Some(next) => super::doc_editor::offset_of_line(text, next.line),
+        None => text.len(),
+    };
+    let before = &text[..end];
+    let lead = if before.ends_with("\n\n") || before.is_empty() {
+        ""
+    } else if before.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    let tail = if end < text.len() { "\n\n" } else { "\n" };
+    let at = super::doc_editor::utf16_at(text, end);
+    Some(CoverEdit {
+        start: at,
+        end: at,
+        text: format!("{lead}{body}{tail}"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,5 +537,43 @@ mod tests {
         let body = json!({"commit": "abc", "text": "x"});
         assert_eq!(parse_copy(&body, "abc").as_deref(), Some("x"));
         assert_eq!(parse_copy(&body, "def"), None);
+    }
+
+    fn section(slug: &str, line: usize) -> OutlineSection {
+        OutlineSection {
+            slug: slug.into(),
+            title: slug.into(),
+            level: 2,
+            line,
+            covers: vec![],
+            marker: false,
+        }
+    }
+
+    #[test]
+    fn a_decision_is_written_at_the_end_of_its_section_with_blank_lines_around_it() {
+        let text = "# Spec\n\nIntro.\n\n## Storage\n\nKept a week.\n## Limits\n\nNone.";
+        let o = Outline {
+            sections: vec![
+                section("spec", 1),
+                section("storage", 5),
+                section("limits", 8),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(section_at(&o, 6).map(|s| s.line), Some(5));
+        let e = write_in(text, &o, "storage", " Keep it 30 days. ").unwrap();
+        let mut out = text.to_string();
+        out.insert_str(e.start, &e.text);
+        assert_eq!(
+            out,
+            "# Spec\n\nIntro.\n\n## Storage\n\nKept a week.\n\nKeep it 30 days.\n\n## Limits\n\nNone."
+        );
+        let e = write_in(text, &o, "limits", "More.").unwrap();
+        let mut out = text.to_string();
+        out.insert_str(e.start, &e.text);
+        assert!(out.ends_with("None.\n\nMore.\n"));
+        assert!(write_in(text, &o, "nowhere", "x").is_none());
+        assert!(write_in(text, &o, "limits", "  ").is_none());
     }
 }

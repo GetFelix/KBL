@@ -586,6 +586,31 @@ impl Ref {
             Ref::Ruling(n) => format!("D{n}"),
         }
     }
+
+    /// The label a person reads: an item by its title, cut to a few words, since its id is a
+    /// hash nobody remembers. The id stays the label when the page does not list the item.
+    pub fn label_in(&self, items: &[FeatureItem]) -> String {
+        match self {
+            Ref::Item(id) => items
+                .iter()
+                .find(|i| &i.id == id)
+                .map(|i| i.title.trim())
+                .filter(|t| !t.is_empty())
+                .map(|t| short_title(t, 40))
+                .unwrap_or_else(|| id.clone()),
+            _ => self.label(),
+        }
+    }
+}
+
+/// A title cut at a word to at most `max` characters, with an ellipsis when cut.
+pub fn short_title(t: &str, max: usize) -> String {
+    if t.chars().count() <= max {
+        return t.to_string();
+    }
+    let cut: String = t.chars().take(max).collect();
+    let at = cut.rfind(' ').filter(|&i| i > max / 2).unwrap_or(cut.len());
+    format!("{}…", cut[..at].trim_end())
 }
 
 /// One line of the page's checklist: a tick or a cross, what it counts, and the records it names.
@@ -1829,6 +1854,22 @@ pub fn reserved_proposal(page: &FeaturePage) -> Option<&Proposal> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_item_reads_by_its_title_and_keeps_its_id_only_when_the_page_does_not_list_it() {
+        let items = vec![FeatureItem {
+            id: "fx-3a9c0e".into(),
+            title: "Read the published spec text when the editor opens".into(),
+            ..Default::default()
+        }];
+        assert_eq!(
+            Ref::Item("fx-3a9c0e".into()).label_in(&items),
+            "Read the published spec text when the…"
+        );
+        assert_eq!(Ref::Item("fx-0".into()).label_in(&items), "fx-0");
+        assert_eq!(Ref::Ruling(3).label_in(&items), "D3");
+        assert_eq!(short_title("Short one", 40), "Short one");
+    }
+
     use super::*;
 
     const COMMIT: &str = "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3";

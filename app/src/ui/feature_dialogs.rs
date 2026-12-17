@@ -56,6 +56,9 @@ pub(super) fn focus(id: &str) {
 pub(super) fn close(mut store: Store) {
     let back = opener_id(&store.feature_dialog.peek());
     store.feature_dialog.set(FeatureDialog::None);
+    if store.write_here.peek().is_some() {
+        store.write_here.set(None);
+    }
     if !back.is_empty() {
         focus(&back);
     }
@@ -211,6 +214,7 @@ fn Panel(
         };
     }
     let feature = page.id.clone();
+    let section = proposal_rec.as_ref().and_then(|p| p.section.clone());
     let submit = move |e: FormEvent| {
         e.prevent_default();
         if *busy.peek() {
@@ -218,6 +222,7 @@ fn Panel(
         }
         let (t, x) = (title.peek().clone(), text.peek().clone());
         let chosen = rework.peek().then(|| picks.peek().clone());
+        let (feature2, section) = (feature.clone(), section.clone());
         let r = match panel_request(
             mode,
             &feature,
@@ -248,8 +253,9 @@ fn Panel(
                 let r = app::feature_send(store, r).await;
                 busy.set(false);
                 match r {
-                    Ok(_) => {
+                    Ok(body) => {
                         said.set(panel_said(mode, ruling, proposal));
+                        written_in(store, mode, &feature2, proposal, section, &x, &body);
                         close(store);
                     }
                     Err((why, body)) => match moved_rulings(&body) {
@@ -625,6 +631,38 @@ fn retick(
         }
     }
     from.set(ticks_from(page, commit.as_deref()));
+}
+
+/// After an Accept opened with "Accept and write it here", hands the new decision to the
+/// open spec editor, which writes its text under the proposal's section with its marker.
+fn written_in(
+    mut store: Store,
+    mode: PanelMode,
+    feature: &str,
+    proposal: Option<u32>,
+    section: Option<String>,
+    text: &str,
+    body: &serde_json::Value,
+) {
+    let asked = store.write_here.peek().clone();
+    let Some(ruling) = body
+        .get("ruling")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+    else {
+        return;
+    };
+    if mode == PanelMode::Accept
+        && proposal.is_some()
+        && asked == proposal.map(|p| (feature.to_string(), p))
+    {
+        store.written.set(Some(app::Written {
+            feature: feature.to_string(),
+            ruling,
+            section,
+            text: text.trim().to_string(),
+        }));
+    }
 }
 
 /// A reason, up to 1 KiB, for rejecting a proposal or closing or reopening the feature.

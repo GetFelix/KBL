@@ -179,8 +179,16 @@ async fn follow_app_save(
     }
 }
 
+/// The editor for one doc. On the Spec tab (`spec_tab`) it is the tab itself, so it has no way
+/// back to the artifacts, and opening another doc goes to the Artifacts tab.
 #[component]
-pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: bool) -> Element {
+pub(super) fn Editor(
+    feature: String,
+    doc: DocRow,
+    page: DocsPage,
+    checking: bool,
+    #[props(default)] spec_tab: bool,
+) -> Element {
     let mut store: Store = use_context();
     let Said(mut said) = use_context();
     let person = app::signed_in(store).unwrap_or_default();
@@ -567,7 +575,18 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
         });
     });
     let of = feature.clone();
-    let open_doc = use_callback(move |a: u32| store.editing.set(Some((of.clone(), a))));
+    let open_doc = use_callback(move |a: u32| {
+        store.editing.set(Some((of.clone(), a)));
+        if spec_tab {
+            app::set_graph(
+                store,
+                crate::logic::feature_graph::GraphView {
+                    tab: crate::logic::feature_graph::FeatureTab::Artifacts,
+                    ..Default::default()
+                },
+            );
+        }
+    });
     let preview_on = has_preview(kind);
     let form_on = has_form(kind);
     let model = kind == DocKind::Model && mode() != Mode::Text;
@@ -616,12 +635,14 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
         section { class: "editor", "aria-labelledby": "editor-title",
             div { class: "editor-head",
                 h3 { id: "editor-title", tabindex: "-1", "Editing {doc.path}" }
-                button {
-                    class: "btn small",
-                    r#type: "button",
-                    id: "editor-back",
-                    onclick: move |_| leave.call(()),
-                    "Back to artifacts"
+                if !spec_tab {
+                    button {
+                        class: "btn small",
+                        r#type: "button",
+                        id: "editor-back",
+                        onclick: move |_| leave.call(()),
+                        "Back to artifacts"
+                    }
                 }
             }
             p { class: "note", "{opened_at(&doc)}" }
@@ -802,6 +823,7 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
             }
             if is_markdown(kind) {
                 SpecMargin {
+                    caret: caret(),
                     feature: feature.clone(),
                     doc: doc.clone(),
                     text: now.clone(),

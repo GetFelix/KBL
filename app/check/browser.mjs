@@ -42,6 +42,7 @@ const PAGES = [
   ['inbox', 'view=inbox'],
   ['features', 'view=features'],
   ['feature', 'view=features&feature=f-views'],
+  ['feature-spec', 'view=features&feature=f-views&tab=spec', '.spec-tab .spec-margin .margin-here'],
   ['doc-spec', `${DOC}&doc=1`, '#editor-tab'],
   ['doc-spec-preview', `${DOC}&doc=1&mode=preview`, '#editor-preview-mode[aria-pressed=true]'],
   ['doc-api-form', `${DOC}&doc=2&mode=form`, '#model-form.api-form'],

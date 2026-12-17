@@ -6,7 +6,7 @@
 
 use dioxus::prelude::*;
 
-use crate::app::{self, Auth, Store};
+use crate::app::{self, Auth, EditKind, FeatureDialog, Store};
 use crate::logic::feature_docs::{
     DocKind, DocRole, DocRow, DocsContext, DocsPage, EdgeAct, EdgeKind, KIND_ORDER, LIMIT_SECTION,
     LIMIT_TITLE, LIMIT_WHY, LINK_REJECT_MAX, LinkRow, LinkState, RELS, RelKind, analysis_control,
@@ -17,6 +17,7 @@ use crate::logic::feature_docs::{
     title_problem, unlink_request,
 };
 use crate::logic::features::{Control, Request};
+use crate::logic::spec_marks::is_spec_file;
 use crate::net;
 
 use super::feature_dialogs::{Said, typing};
@@ -29,9 +30,10 @@ pub(super) fn dom_id(s: &str) -> String {
         .collect()
 }
 
-/// The tab: signed out, reading, a refusal, or the page.
+/// The tab: signed out, reading, a refusal, or the page. With `spec`, the Spec tab: the same
+/// read, with the feature's spec file open in the editor.
 #[component]
-pub(super) fn ArtifactsTab(id: String) -> Element {
+pub(super) fn ArtifactsTab(id: String, #[props(default)] spec: bool) -> Element {
     let mut store: Store = use_context();
     let person = match &*store.auth.read() {
         Auth::SignedIn { person, .. } if store.tracker.read().is_some() => Some(person.clone()),
@@ -72,6 +74,9 @@ pub(super) fn ArtifactsTab(id: String) -> Element {
     {
         let id = id.clone();
         use_hook(move || {
+            if spec {
+                return;
+            }
             if let Some(a) = app::fixture_param("doc").and_then(|a| a.parse::<u32>().ok()) {
                 store.editing.set(Some((id, a)));
             }
@@ -100,6 +105,23 @@ pub(super) fn ArtifactsTab(id: String) -> Element {
                 }
             }
         }
+    } else if let Some(page) = read.page.clone().filter(|_| here)
+        && spec
+    {
+        let fp = app::feature_page(store, &id);
+        let found = page
+            .docs
+            .iter()
+            .find(|d| is_spec_file(fp.as_ref(), &d.repo, &d.path))
+            .cloned();
+        match found {
+            Some(doc) => rsx! {
+                {rsx! { super::doc_editor::Editor { key: "spec-{id}-{doc.a}", feature: id.clone(), doc, page, checking: read.checking, spec_tab: true } }}
+            },
+            None => rsx! {
+                NoSpecDoc { id: id.clone(), page, checking: read.checking }
+            },
+        }
     } else if let Some(page) = read.page.clone().filter(|_| here) {
         let editing = store.editing.read().clone().filter(|(f, _)| *f == id);
         match editing.and_then(|(_, a)| page.docs.iter().find(|d| d.a == a).cloned()) {
@@ -120,15 +142,66 @@ pub(super) fn ArtifactsTab(id: String) -> Element {
         }
     };
     rsx! {
-        section { class: "surface docs", "aria-labelledby": "docs-title",
-            h3 { id: "docs-title", tabindex: "-1", "Artifacts" }
+        section { class: if spec { "surface docs spec-tab" } else { "surface docs" }, "aria-labelledby": "docs-title",
+            h3 { id: "docs-title", tabindex: "-1", if spec { "Spec" } else { "Artifacts" } }
             p { class: "note",
-                "The files this feature is built from. Ingest reads each one from its repo's default branch and the tracker keeps a short summary, never the file itself."
+                if spec {
+                    "The feature's spec, opened at the text ingest last read. The decisions each section names and the open proposals sit beside it, following the line you are on."
+                } else {
+                    "The files this feature is built from. Ingest reads each one from its repo's default branch and the tracker keeps a short summary, never the file itself."
+                }
             }
             if let Some((msg, failed)) = back() {
                 p { class: if failed { "field-error" } else { "note" }, role: if failed { "alert" } else { "status" }, "{msg}" }
             }
             {body}
+        }
+    }
+}
+
+/// The Spec tab when the spec is not an artifact yet: link the spec file first, or link the
+/// linked spec file as an artifact so the editor can open it.
+#[component]
+fn NoSpecDoc(id: String, page: DocsPage, checking: bool) -> Element {
+    let mut store: Store = use_context();
+    let c = DocsContext {
+        signed_in: true,
+        checking,
+        page: Some(&page),
+    };
+    let (link, _) = doc_controls(c);
+    match app::feature_page(store, &id).and_then(|p| p.spec) {
+        None => rsx! {
+            p { class: "note", "This feature has no spec file yet. Link one, and it opens here." }
+            div { class: "btns",
+                button {
+                    class: "btn small",
+                    r#type: "button",
+                    id: "feature-link-spec",
+                    onclick: move |_| store.feature_dialog.set(FeatureDialog::Edit(EditKind::LinkSpec)),
+                    "Link spec\u{2026}"
+                }
+            }
+        },
+        Some(s) => {
+            let title = s.path.rsplit('/').next().unwrap_or(&s.path).to_string();
+            rsx! {
+                p { class: "note",
+                    "The spec is "
+                    code { "{s.path}" }
+                    " in {s.repo}, but it is not linked as an artifact, so ingest does not read its text for the editor. Link it, and it opens here once ingest has read it."
+                }
+                div { class: "btns",
+                    Act {
+                        label: "Link the spec as an artifact",
+                        aria: "Link {s.path} as an artifact",
+                        control: link,
+                        req: link_request(&id, DocKind::Spec, &s.repo, &s.path, &title),
+                        done: "Spec linked as an artifact.",
+                        focus: "spec-link-doc",
+                    }
+                }
+            }
         }
     }
 }
