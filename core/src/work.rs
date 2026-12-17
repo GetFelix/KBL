@@ -392,8 +392,18 @@ pub const MAX_LANE_SCOPES: usize = 500;
 pub const MAX_CHANGED_PATHS: usize = 300;
 pub const MAX_CHANGED_PATH: usize = 400;
 
+/// The format of a worker's execution environment: `environment` on
+/// `worker_started`, naming the container image and network a supervisor ran
+/// the worker in.
+pub const FORMAT_V39: u32 = 39;
+
+/// Longest container image reference and network name a `worker_started`
+/// records, in bytes.
+pub const MAX_ENV_IMAGE: usize = 255;
+pub const MAX_ENV_NETWORK: usize = 64;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V38;
+pub const FORMAT: u32 = FORMAT_V39;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -1196,6 +1206,88 @@ impl Target {
     }
 }
 
+/// Where a supervisor ran a worker's process. Format 39.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvironmentKind {
+    /// A process on the supervisor's own host.
+    Host,
+    /// A container the supervisor started with a container runtime.
+    Container,
+}
+
+/// A worker's execution environment as its `worker_started` records it: the
+/// kind, and for a container the image as the profile pinned it and the
+/// network it ran on (`none` for no network). Format 39.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerEnvironment {
+    pub kind: EnvironmentKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+}
+
+impl WorkerEnvironment {
+    /// Whether the fields fit the kind: a host names no image and no network,
+    /// a container names a pinned image and a network.
+    pub fn is_valid(&self) -> bool {
+        match self.kind {
+            EnvironmentKind::Host => self.image.is_none() && self.network.is_none(),
+            EnvironmentKind::Container => {
+                self.image.as_deref().is_some_and(image_is_pinned)
+                    && self.network.as_deref().is_some_and(network_name_ok)
+            }
+        }
+    }
+}
+
+/// Whether `image` is a container image pinned to its content: a local image
+/// id `sha256:<hex>`, or `name[:tag]@sha256:<hex>`, at most
+/// [`MAX_ENV_IMAGE`] bytes. A tag alone can move, so it is not pinned.
+pub fn image_is_pinned(image: &str) -> bool {
+    let digest = |d: &str| {
+        d.strip_prefix("sha256:").is_some_and(|h| {
+            h.len() == 64
+                && h.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+    };
+    if image.len() > MAX_ENV_IMAGE {
+        return false;
+    }
+    if digest(image) {
+        return true;
+    }
+    let Some((name, d)) = image.split_once('@') else {
+        return false;
+    };
+    !name.is_empty()
+        && !name.starts_with(['-', '/', ':', '.'])
+        && !name.ends_with(['/', ':'])
+        && !name.contains("//")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._/:-".contains(c))
+        && digest(d)
+}
+
+/// Whether `network` names a container network a worker may run on: `none`,
+/// or a plain name of at most [`MAX_ENV_NETWORK`] bytes that starts with a
+/// letter or digit. `host` is refused: it shares the host's network,
+/// loopback included.
+pub fn network_name_ok(network: &str) -> bool {
+    network.len() <= MAX_ENV_NETWORK
+        && network != "host"
+        && network
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && network
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+}
+
 /// The work procedure a claim was made under: its name, such as `kbl-fix`, and
 /// the revision of its text, so a bad outcome can be reproduced with the same
 /// instructions. Format 33.
@@ -1932,6 +2024,10 @@ pub enum WorkRecord {
         /// worker that may take any. Format 32.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<Target>,
+        /// Where the supervisor runs the worker, such as a container image on
+        /// no network; none for a process on its host, as before. Format 39.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        environment: Option<WorkerEnvironment>,
     },
     /// The worker's token stops working and its name is never reused. Format 21.
     WorkerStopped { worker: Key },
@@ -2836,6 +2932,10 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::WorkerStarted {
+                environment: Some(_),
+                ..
+            } => FORMAT_V39,
             WorkRecord::LanesSet { .. } | WorkRecord::PrChanges { .. } => FORMAT_V38,
             WorkRecord::ScenariosSet { .. }
             | WorkRecord::ScenarioResult { .. }

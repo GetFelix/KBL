@@ -942,6 +942,7 @@ async fn worker_start_step(t: &Tracker<Fake>, m: &mut Model, rng: &mut Rng) {
     let name = WORKERS[rng.below(WORKERS.len())];
     let new = NewWorker {
         project: None,
+        environment: None,
         worker: agent(name),
         vendor: Some("fake".into()),
         profile: Some("fake".into()),

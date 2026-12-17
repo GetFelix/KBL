@@ -17,6 +17,7 @@ fn started(worker: &str, hash: &str) -> WorkRecord {
         profile: Some("fake".into()),
         model: Some("small".into()),
         project: None,
+        environment: None,
     }
 }
 
@@ -350,6 +351,7 @@ fn started_in(worker: &str, hash: &str, source: &str, repo: &str) -> WorkRecord 
                 source: source.into(),
                 repo: repo.into(),
             }),
+            environment: None,
         },
         _ => unreachable!(),
     }
@@ -401,4 +403,110 @@ fn a_project_that_names_no_repo_on_a_known_source_is_refused() {
             "{source} {repo}"
         );
     }
+}
+
+const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn started_env(
+    worker: &str,
+    hash: &str,
+    environment: crate::work::WorkerEnvironment,
+) -> WorkRecord {
+    match started(worker, hash) {
+        WorkRecord::WorkerStarted {
+            worker,
+            token_sha256,
+            supervisor_token_sha256,
+            vendor,
+            profile,
+            model,
+            project,
+            ..
+        } => WorkRecord::WorkerStarted {
+            worker,
+            token_sha256,
+            supervisor_token_sha256,
+            vendor,
+            profile,
+            model,
+            project,
+            environment: Some(environment),
+        },
+        _ => unreachable!(),
+    }
+}
+
+fn container(image: Option<&str>, network: Option<&str>) -> crate::work::WorkerEnvironment {
+    crate::work::WorkerEnvironment {
+        kind: crate::work::EnvironmentKind::Container,
+        image: image.map(str::to_owned),
+        network: network.map(str::to_owned),
+    }
+}
+
+#[test]
+fn a_worker_run_in_a_container_needs_format_39_and_keeps_its_environment() {
+    let image = format!("ghcr.io/getfelix/worker:1.2@{DIGEST}");
+    let mut l = raised_to(crate::work::FORMAT_V38);
+    l.agent(
+        "sup",
+        started_env("sup-w1", HASH_A, container(Some(&image), Some("none"))),
+    );
+    assert_eq!(last_rejection(&l), Some(Reject::Format));
+    let mut l = raised_to(crate::work::FORMAT_V39);
+    l.agent(
+        "sup",
+        started_env("sup-w1", HASH_A, container(Some(&image), Some("none"))),
+    );
+    l.agent("sup", started("sup-w2", HASH_B));
+    let s = fold(&l.0);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let env = s.workers[&key("sup-w1")].environment.as_ref().unwrap();
+    assert_eq!(env.kind, crate::work::EnvironmentKind::Container);
+    assert_eq!(env.image.as_deref(), Some(image.as_str()));
+    assert_eq!(env.network.as_deref(), Some("none"));
+    assert_eq!(s.workers[&key("sup-w2")].environment, None);
+}
+
+#[test]
+fn an_environment_that_does_not_fit_its_kind_is_refused() {
+    let tagged = "ghcr.io/getfelix/worker:1.2".to_owned();
+    let pinned = format!("worker@{DIGEST}");
+    let long = format!("{}@{DIGEST}", "a".repeat(crate::work::MAX_ENV_IMAGE));
+    let host_with_image = crate::work::WorkerEnvironment {
+        kind: crate::work::EnvironmentKind::Host,
+        image: Some(pinned.clone()),
+        network: None,
+    };
+    for env in [
+        container(None, Some("none")),
+        container(Some(&pinned), None),
+        container(Some(&tagged), Some("none")),
+        container(Some(&long), Some("none")),
+        container(Some(&pinned), Some("host")),
+        container(Some(&pinned), Some("-x")),
+        container(Some(&pinned), Some("a b")),
+        host_with_image,
+    ] {
+        let mut l = raised_to(crate::work::FORMAT_V39);
+        l.agent("sup", started_env("sup-w1", HASH_A, env.clone()));
+        assert_eq!(last_rejection(&l), Some(Reject::BadWorker), "{env:?}");
+    }
+    // A bare host environment and a local image id are fine.
+    let mut l = raised_to(crate::work::FORMAT_V39);
+    let host = crate::work::WorkerEnvironment {
+        kind: crate::work::EnvironmentKind::Host,
+        image: None,
+        network: None,
+    };
+    l.agent("sup", started_env("sup-w1", HASH_A, host));
+    l.agent(
+        "sup",
+        started_env(
+            "sup-w2",
+            HASH_B,
+            container(Some(DIGEST), Some("mirror-only")),
+        ),
+    );
+    assert!(fold(&l.0).rejections.is_empty());
 }

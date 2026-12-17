@@ -10,6 +10,8 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::environment::Environment;
+
 /// The placeholders a command may hold.
 pub(crate) const COMMAND_VARS: [&str; 4] = ["model", "worker", "mcp_config_path", "workdir"];
 /// The placeholders a path or a `set_env` value may hold.
@@ -95,6 +97,9 @@ pub(crate) struct Profile {
     /// The worker takes one item and ends, so the next launch fits again.
     #[serde(default)]
     pub(crate) one_item: bool,
+    /// Where the worker runs: the supervisor's host when left out, or a
+    /// container (see `environment.rs`).
+    pub(crate) environment: Option<Environment>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -375,6 +380,14 @@ impl Profile {
         if let Some(g) = &self.git_identity {
             g.check()?;
         }
+        if let Some(e) = &self.environment {
+            e.check().context("environment")?;
+            if e.is_container() && self.kind == Kind::Command && self.workdir.is_none() {
+                bail!(
+                    "a container profile names its workdir, the one host directory the container writes to"
+                );
+            }
+        }
         match self.kind {
             Kind::Command => {
                 if self.url.is_some() || self.hook_token_env.is_some() {
@@ -403,9 +416,10 @@ impl Profile {
                     || !self.pass_env.is_empty()
                     || !self.set_env.is_empty()
                     || self.git_identity.is_some()
+                    || self.environment.is_some()
                 {
                     bail!(
-                        "command, workdir, mcp_config_file, pass_env, set_env and git_identity are for kind = \"command\""
+                        "command, workdir, mcp_config_file, pass_env, set_env, git_identity and environment are for kind = \"command\""
                     );
                 }
                 let url = self.url.as_deref().context("a hook needs url")?;
@@ -435,6 +449,11 @@ impl Profile {
             .collect();
         env.extend(self.set_env.clone());
         env
+    }
+
+    /// The container environment, when the profile runs its worker in one.
+    pub(crate) fn container(&self) -> Option<&Environment> {
+        self.environment.as_ref().filter(|e| e.is_container())
     }
 
     /// Whether the command fills `{model}`, so a launch without one must fail.

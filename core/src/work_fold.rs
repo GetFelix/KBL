@@ -28,7 +28,7 @@ use crate::work::{
     CheckResult, CheckRun, ClassDim, DEFAULT_SIZES, MAX_BRANCH_UPDATES, MAX_CHECK_LOG,
     MAX_CHECK_NAME, MAX_CHECK_URL, MAX_EVIDENCE_CHECKS, MAX_FLAKE_ISSUE, MAX_FLAKE_PATTERN,
     MAX_FLAKES, MAX_HEAD, MAX_LABEL_LEN, MAX_LABELS, MAX_MILESTONE_LEN, MAX_NEEDS, Vocabulary,
-    plain_class_value,
+    WorkerEnvironment, plain_class_value,
 };
 
 mod code;
@@ -1262,6 +1262,10 @@ pub struct Worker {
     /// The project it may take work in, from its `worker_started` (format 32).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<Target>,
+    /// Where its supervisor ran it, from its `worker_started` (format 39).
+    /// None for a worker started on the supervisor's host, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<WorkerEnvironment>,
 }
 
 /// One entry on the flake list, with how often ingest re-ran a check for it.
@@ -4725,11 +4729,14 @@ impl State {
                 profile,
                 model,
                 project,
+                environment,
             } => {
                 if rec.actor != Actor::Agent || rec.sup.is_some() {
                     return Err(Reject::ActorNotAllowed);
                 }
-                if project.as_ref().is_some_and(|p| !p.is_project()) {
+                if project.as_ref().is_some_and(|p| !p.is_project())
+                    || environment.as_ref().is_some_and(|e| !e.is_valid())
+                {
                     return Err(Reject::BadWorker);
                 }
                 // `<supervisor>-<suffix>`, split at the first `-`: no other
@@ -4769,6 +4776,7 @@ impl State {
                         finished: false,
                         alive_ms: None,
                         project: project.clone(),
+                        environment: environment.clone(),
                     },
                 );
             }

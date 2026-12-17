@@ -2507,3 +2507,46 @@ fn the_thirty_eighth_format_records_risk_lanes_in_shadow_mode() {
     assert_eq!(stats.lanes[Lane::Low as usize].merged, 1);
     assert_eq!(stats.lanes[Lane::Low as usize].would_merge, 1);
 }
+
+/// The thirty-ninth format records where a supervisor ran a worker. A
+/// container worker before the raise is refused; after it, one whose image is
+/// not pinned by digest is refused; a worker with no environment still needs
+/// only format 21; and the environment stays on the worker after it stops.
+/// Its folded state is pinned in `wasm/golden/format_39.state.json`.
+const FORMAT_39_LOG: &str = include_str!("work_format_39.jsonl");
+
+#[test]
+fn the_thirty_ninth_format_records_a_workers_environment() {
+    use kbl_core::names::Key;
+    use kbl_core::work::EnvironmentKind;
+    assert_eq!(kbl_core::work::FORMAT_V39, 39);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V39) };
+    let log = entries(FORMAT_39_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    assert_eq!(log[3].1.min_format(), 39);
+    assert_eq!(
+        log[5].1.min_format(),
+        21,
+        "a worker on its supervisor's host needs no new format"
+    );
+    let s = fold(&log);
+    let why: Vec<_> = s.rejections.iter().map(|r| (r.offset, r.why)).collect();
+    assert_eq!(why, [(1, Reject::Format), (4, Reject::BadWorker)]);
+    let worker = |w: &str| s.workers.get(&Key::new(w).unwrap());
+    let w1 = worker("sup-w1").unwrap();
+    let env = w1.environment.as_ref().unwrap();
+    assert_eq!(env.kind, EnvironmentKind::Container);
+    assert!(env.image.as_deref().unwrap().contains("@sha256:"));
+    assert_eq!(env.network.as_deref(), Some("none"));
+    assert!(w1.stopped_ms.is_some(), "a stop keeps the environment");
+    assert!(worker("sup-w2").is_none(), "a tag alone is refused");
+    assert!(worker("sup-w3").unwrap().environment.is_none());
+    let w4 = worker("sup-w4").unwrap();
+    assert_eq!(
+        w4.environment.as_ref().unwrap().network.as_deref(),
+        Some("kbl-mirror")
+    );
+    assert_eq!(w4.alive_ms, Some(1070));
+}

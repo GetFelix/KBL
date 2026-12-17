@@ -97,6 +97,7 @@ async fn a_worker_name_belongs_to_its_supervisor_and_to_no_other_agent() {
 fn worker(name: &str) -> crate::tracker::NewWorker {
     crate::tracker::NewWorker {
         project: None,
+        environment: None,
         worker: AgentName::agent_or_worker(name).unwrap(),
         vendor: None,
         profile: None,
@@ -253,4 +254,47 @@ async fn only_a_supervisor_records_its_workers_alive() {
     assert_eq!(body["written"], true);
     let (_, listed) = get_json(&app, "/v1/work/workers", Some("tok-w1")).await;
     assert!(listed["workers"][0]["alive_ms"].is_u64(), "{listed}");
+}
+
+#[tokio::test]
+async fn a_container_workers_environment_needs_format_39_and_shows_on_the_worker_list() {
+    let app = app_21().await;
+    let image = format!("ghcr.io/getfelix/kbl-worker@sha256:{}", "0".repeat(64));
+    let env = json!({ "kind": "container", "image": image, "network": "none" });
+    let start = json!({ "worker": "w1-c", "environment": env });
+    // The log at 21 cannot hold it, so nothing starts.
+    let (status, reply) = call(&app, "/v1/work/workers", Some("tok-w1"), start.clone()).await;
+    assert_ne!(status, StatusCode::OK, "{reply}");
+    assert!(reply.to_string().contains("needs log format 39"), "{reply}");
+    raise_to(&app, 39).await;
+    // A tag alone, no network, or the host's network is refused before anything is written.
+    for bad in [
+        json!({ "kind": "container", "image": "ghcr.io/getfelix/kbl-worker:1.4", "network": "none" }),
+        json!({ "kind": "container", "image": image }),
+        json!({ "kind": "container", "image": image, "network": "host" }),
+        json!({ "kind": "host", "image": image }),
+    ] {
+        let body = json!({ "worker": "w1-x", "environment": bad });
+        let (status, reply) = call(&app, "/v1/work/workers", Some("tok-w1"), body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    }
+    let (status, reply) = call(&app, "/v1/work/workers", Some("tok-w1"), start).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let plain = json!({ "worker": "w1-h" });
+    let (status, _) = call(&app, "/v1/work/workers", Some("tok-w1"), plain).await;
+    assert_eq!(status, StatusCode::OK);
+    for token in ["tok-w1", "tok-gab"] {
+        let (_, listed) = get_json(&app, "/v1/work/workers", Some(token)).await;
+        let by_name = |n: &str| {
+            listed["workers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["worker"] == n)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(by_name("w1-c")["environment"], env, "{token}");
+        assert!(by_name("w1-h")["environment"].is_null(), "{token}");
+    }
 }

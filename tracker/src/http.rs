@@ -24,7 +24,7 @@ use kbl_core::org::TokenHash;
 use kbl_core::work::{
     Actor, Assignee, CloseWhy, DoneWhen, Evidence, FindingVerdict, HumanKind, MergeVerdict, Phase,
     PriceUnit, ProcedureRef, ReleaseWhy, RequestKey, RevertCheck, Severity, Target, Unclear, Usage,
-    WorkKind, WorkRecord,
+    WorkKind, WorkRecord, WorkerEnvironment,
 };
 use kbl_core::work_fold::Stage;
 use serde::Deserialize;
@@ -1259,6 +1259,9 @@ struct WorkerStartBody {
     /// The project the worker may take work in, and only there.
     #[serde(default)]
     project: Option<Target>,
+    /// Where the supervisor runs the worker, such as a container (format 39).
+    #[serde(default)]
+    environment: Option<WorkerEnvironment>,
     /// Answer a one-time code instead of the token, for a hook to pass on.
     #[serde(default)]
     exchange: bool,
@@ -1311,6 +1314,7 @@ async fn worker_start<B: Broker>(
         profile: b.profile,
         model: b.model,
         project: b.project,
+        environment: b.environment,
     };
     let token = call.token.clone();
     let started = call

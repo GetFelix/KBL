@@ -38,6 +38,7 @@ async fn start_worker(
             profile: None,
             model: None,
             project,
+            environment: None,
         },
     )
     .await

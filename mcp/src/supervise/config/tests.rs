@@ -286,3 +286,130 @@ fn a_git_identity_with_a_bad_email_or_name_is_refused() {
     }
     assert!(refused(r#"git_identity = { name = " ", email = "a@b.co" }"#).contains("name"));
 }
+
+const PINNED: &str = "ghcr.io/getfelix/kbl-worker@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn boxed(environment: &str) -> String {
+    format!(
+        r#"
+[profiles.boxed]
+kind = "command"
+vendor = "fake"
+command = ["fake-agent"]
+workdir = "/work/{{worker}}"
+environment = {environment}
+"#
+    )
+}
+
+#[test]
+fn a_profile_without_an_environment_runs_on_the_host_as_before() {
+    let c = Config::parse(BASE).unwrap();
+    assert!(c.profile("fake").unwrap().environment.is_none());
+    assert!(c.profile("fake").unwrap().container().is_none());
+    let host = Config::parse(&format!("{BASE}{}", boxed(r#"{ kind = "host" }"#))).unwrap();
+    let p = host.profile("boxed").unwrap();
+    assert!(p.container().is_none());
+    assert_eq!(p.environment.as_ref().unwrap().record(), None);
+    // A host takes none of a container's settings.
+    let err = refused(&boxed(&format!(
+        r#"{{ kind = "host", image = "{PINNED}" }}"#
+    )));
+    assert!(err.contains("for kind = \"container\""), "{err}");
+}
+
+#[test]
+fn a_container_needs_a_pinned_image_and_a_network_it_may_use() {
+    let ok = Config::parse(&format!(
+        "{BASE}{}",
+        boxed(&format!(
+            r#"{{ kind = "container", image = "{PINNED}", network = "none" }}"#
+        ))
+    ))
+    .unwrap();
+    let env = ok.profile("boxed").unwrap().container().unwrap();
+    assert_eq!(env.runtime, super::super::environment::Runtime::Docker);
+    assert_eq!(env.network.as_deref(), Some("none"));
+    for (environment, why) in [
+        (r#"{ kind = "container", network = "none" }"#.to_owned(), "needs an image"),
+        (
+            r#"{ kind = "container", image = "ghcr.io/getfelix/kbl-worker:1.4", network = "none" }"#.to_owned(),
+            "not pinned",
+        ),
+        (
+            format!(r#"{{ kind = "container", image = "{PINNED}" }}"#),
+            "names its network",
+        ),
+        (
+            format!(r#"{{ kind = "container", image = "{PINNED}", network = "host" }}"#),
+            "not \"host\"",
+        ),
+        (
+            format!(r#"{{ kind = "container", image = "{PINNED}", network = "my net" }}"#),
+            "plain name",
+        ),
+        (
+            format!(r#"{{ kind = "container", image = "{PINNED}", network = "none", runtime = "lxc" }}"#),
+            "unknown variant",
+        ),
+    ] {
+        let err = refused(&boxed(&environment));
+        assert!(err.contains(why), "{environment}: {err}");
+    }
+}
+
+#[test]
+fn a_container_names_its_workdir_and_a_hook_has_no_environment() {
+    let no_workdir = format!(
+        r#"
+[profiles.boxed]
+kind = "command"
+vendor = "fake"
+command = ["fake-agent"]
+environment = {{ kind = "container", image = "{PINNED}", network = "none" }}
+"#
+    );
+    assert!(refused(&no_workdir).contains("names its workdir"));
+    let hook = format!(
+        r#"
+[profiles.cloud]
+kind = "hook"
+vendor = "x"
+url = "https://hooks.example/start"
+environment = {{ kind = "container", image = "{PINNED}", network = "none" }}
+"#
+    );
+    assert!(refused(&hook).contains("for kind = \"command\""));
+}
+
+#[test]
+fn mounts_are_read_only_unless_marked_and_never_reach_a_runtime_socket() {
+    let c = Config::parse(&format!(
+        "{BASE}{}",
+        boxed(&format!(
+            r#"{{ kind = "container", image = "{PINNED}", network = "none", mounts = [{{ source = "/home/me/.gitconfig", target = "/etc/gitconfig" }}, {{ source = "/srv/cache", writable = true }}] }}"#
+        ))
+    ))
+    .unwrap();
+    let binds = c.profile("boxed").unwrap().container().unwrap().binds();
+    assert_eq!(
+        binds
+            .iter()
+            .map(|b| (
+                b.source.to_str().unwrap(),
+                b.target.to_str().unwrap(),
+                b.writable
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("/home/me/.gitconfig", "/etc/gitconfig", false),
+            ("/srv/cache", "/srv/cache", true),
+        ]
+    );
+    for source in ["/var/run/docker.sock", "/run/user/1000", "/", "relative"] {
+        let err = refused(&boxed(&format!(
+            r#"{{ kind = "container", image = "{PINNED}", network = "none", mounts = [{{ source = "{source}" }}] }}"#
+        )));
+        assert!(err.contains("mount source"), "{source}: {err}");
+    }
+}

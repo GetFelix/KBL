@@ -4,6 +4,7 @@
 //! docs/design/supervise.md.
 
 mod config;
+mod environment;
 mod render;
 mod tree;
 
@@ -21,6 +22,7 @@ use tokio::sync::Mutex;
 
 pub(crate) use config::Config;
 use config::{COMMAND_VARS, Fields, Kind, PATH_VARS, Profile, check_model};
+use environment::{Bind, RUNTIME_ENV, Run, Runtime, User};
 use render::Vars;
 
 use crate::work::{CallError, TrackerApi};
@@ -121,6 +123,13 @@ struct Running {
     config_file: Option<PathBuf>,
     /// The worker's output log, read for its last line when it ends badly.
     log: Option<PathBuf>,
+    /// The runtime whose container `kbl-<worker>` runs the worker, so the
+    /// stop ends the container and not only the runtime's client.
+    container: Option<Runtime>,
+    /// The container's env file, removed when it stops.
+    env_file: Option<PathBuf>,
+    /// What its `worker_started` recorded of its environment.
+    environment: Option<Value>,
     /// The tracker did not take the stop yet; it is sent again each round.
     stop_pending: bool,
 }
@@ -502,6 +511,7 @@ impl<T: TrackerApi> Supervisor<T> {
                     "profile": r.profile,
                     "model": r.model,
                     "fit": r.fit,
+                    "environment": r.environment,
                     "held_to": r.filter["fit_hold"],
                     "running_s": r.started.elapsed().as_secs(),
                     "holds": holds.get(name.as_str()).copied().unwrap_or(&Value::Null),
@@ -555,6 +565,15 @@ impl<T: TrackerApi> Supervisor<T> {
                     .call("/v1/work/workers/stop", json!({ "worker": name }))
                     .await
                     .map_err(text)?;
+                // Its container outlived the process that started it.
+                let runtime = w["profile"]
+                    .as_str()
+                    .and_then(|p| self.0.config.profile(p).ok())
+                    .and_then(Profile::container)
+                    .map(|e| e.runtime);
+                if let Some(runtime) = runtime {
+                    self.remove_container(runtime, name);
+                }
             }
         }
         Ok(listed)
@@ -850,10 +869,15 @@ impl<T: TrackerApi> Supervisor<T> {
                 "the work procedures did not load: {e:#}"
             )));
         }
+        if profile.container().is_some() {
+            self.fits_a_container(&profile_name)
+                .map_err(|e| Launch::Config(format!("{e:#}")))?;
+        }
         let Some(worker) = self.next_name(pool) else {
             return Err(Launch::Cap);
         };
-        let body = json!({
+        let environment = profile.environment.as_ref().and_then(|e| e.record());
+        let mut body = json!({
             "worker": worker,
             "vendor": profile.vendor,
             "profile": profile_name,
@@ -861,16 +885,23 @@ impl<T: TrackerApi> Supervisor<T> {
             "project": cfg.project,
             "exchange": profile.kind == Kind::Hook,
         });
+        if let Some(e) = &environment {
+            body["environment"] = e.clone();
+        }
         let reply = match self.0.api.call("/v1/work/workers", body).await {
             Ok(r) => r,
             Err(CallError::Refused(m)) if m.contains("worker_cap") => return Err(Launch::Cap),
             // An older log cannot hold the binding. Starting the worker unbound
             // would let it take any project's work, so nothing starts until a
             // person raises the log's format.
+            // Likewise a container worker: one started without the record
+            // would run isolated with nothing to show it.
             Err(CallError::Refused(m)) if m.contains("needs log format") => {
-                return Err(Launch::Config(format!(
-                    "this supervisor is bound to a project, and {m}"
-                )));
+                return Err(Launch::Config(if environment.is_some() {
+                    format!("profile {profile_name} runs its workers in a container, and {m}")
+                } else {
+                    format!("this supervisor is bound to a project, and {m}")
+                }));
             }
             // A start whose answer was lost may have landed; the next round's
             // adopt stops it.
@@ -889,6 +920,9 @@ impl<T: TrackerApi> Supervisor<T> {
             tree: None,
             config_file: None,
             log: None,
+            container: None,
+            env_file: None,
+            environment,
             stop_pending: false,
         };
         let went = match profile.kind {
@@ -977,7 +1011,13 @@ impl<T: TrackerApi> Supervisor<T> {
                     .into(),
             );
         }
-        let text = render::mcp_config(profile.mcp_config, &self.0.kbl_mcp, &env)?;
+        let container = profile.container();
+        // In a container the MCP config starts the image's own kbl-mcp, or
+        // this one mounted at the same path.
+        let kbl_mcp = container
+            .and_then(|c| c.kbl_mcp.clone())
+            .unwrap_or_else(|| self.0.kbl_mcp.clone());
+        let text = render::mcp_config(profile.mcp_config, &kbl_mcp, &env)?;
         render::write_private(&config_file, &text)?;
         running.config_file = Some(config_file.clone());
         let config_s = config_file
@@ -997,27 +1037,153 @@ impl<T: TrackerApi> Supervisor<T> {
         let log_path = own.join("out.log");
         let log = render::create_private_log(&log_path).context("open the worker's log")?;
         running.log = Some(log_path);
-        let mut cmd = tokio::process::Command::new(program);
-        cmd.args(&args)
-            .current_dir(&workdir)
-            .stdin(Stdio::null())
+        // What the worker's own process gets: an empty environment plus what
+        // the profile passes and sets.
+        let mut worker_env: BTreeMap<String, String> = profile
+            .pass_env
+            .iter()
+            .filter_map(|name| Some((name.clone(), (self.0.env)(name)?)))
+            .collect();
+        for (k, v) in &profile.fixed_env() {
+            worker_env.insert(k.clone(), render::fill(v, &PATH_VARS, &path_vars)?);
+        }
+        let mut cmd = match container {
+            None => {
+                let mut cmd = tokio::process::Command::new(program);
+                cmd.args(&args)
+                    .current_dir(&workdir)
+                    .env_clear()
+                    .envs(&worker_env);
+                cmd
+            }
+            Some(c) => {
+                // Mounted, so the container reaches them at the paths its
+                // MCP config and command name.
+                let mut binds = vec![Bind::same(&workdir, true)];
+                if !config_file.starts_with(&workdir) {
+                    binds.push(Bind::same(&config_file, false));
+                }
+                if c.kbl_mcp.is_none() {
+                    binds.push(Bind::same(&self.0.kbl_mcp, false));
+                }
+                for name in ["KBL_FELIX_CA_FILE", "KBL_FELIX_ID_TOKEN_FILE"] {
+                    if let Some(p) = env.get(name).map(PathBuf::from)
+                        && p.is_absolute()
+                        && p.exists()
+                    {
+                        binds.push(Bind::same(&p, false));
+                    }
+                }
+                if let Some(dir) = &self.0.config.procedures {
+                    binds.push(Bind::same(dir, false));
+                }
+                binds.extend(c.binds());
+                let env_path = own.join("container.env");
+                render::write_private(&env_path, &environment::env_file(&worker_env)?)?;
+                running.env_file = Some(env_path.clone());
+                let argv = environment::run_argv(
+                    c,
+                    &Run {
+                        supervisor: self.0.me.as_str(),
+                        worker,
+                        workdir: &workdir,
+                        env_file: &env_path,
+                        binds: &binds,
+                        user: self.container_user(c.runtime),
+                        program,
+                        args: &args,
+                    },
+                )?;
+                running.container = Some(c.runtime);
+                let mut cmd = tokio::process::Command::new(c.runtime.program());
+                cmd.args(&argv)
+                    .current_dir(&own)
+                    .env_clear()
+                    .envs(self.runtime_env());
+                cmd
+            }
+        };
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::from(log.try_clone()?))
             .stderr(Stdio::from(log))
             .kill_on_drop(true);
         // Its own group or job, so a stop ends what the vendor's CLI started too.
         tree::configure(&mut cmd);
-        let passed = profile
-            .pass_env
-            .iter()
-            .filter_map(|name| Some((name, (self.0.env)(name)?)));
-        cmd.env_clear().envs(passed);
-        for (k, v) in &profile.fixed_env() {
-            cmd.env(k, render::fill(v, &PATH_VARS, &path_vars)?);
-        }
-        let child = cmd.spawn().with_context(|| format!("start {program}"))?;
+        let started = container.map_or(program.as_str(), |c| c.runtime.program());
+        let child = cmd.spawn().with_context(|| format!("start {started}"))?;
         running.tree = Some(tree::Tree::attach(&child));
         running.child = Some(child);
         Ok(())
+    }
+
+    /// The supervisor's variables the runtime's own CLI gets, from
+    /// [`RUNTIME_ENV`] only.
+    fn runtime_env(&self) -> Vec<(&'static str, String)> {
+        RUNTIME_ENV
+            .iter()
+            .filter_map(|name| Some((*name, (self.0.env)(name)?)))
+            .collect()
+    }
+
+    /// Who the container runs as: this user, so what it writes in the
+    /// workdir stays this user's, read from the state directory this
+    /// process made.
+    fn container_user(&self, runtime: Runtime) -> User {
+        match runtime {
+            Runtime::Podman => User::KeepId,
+            Runtime::Docker => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt as _;
+                    if let Ok(m) = std::fs::metadata(&self.0.state_dir) {
+                        return User::Id(m.uid(), m.gid());
+                    }
+                }
+                User::Image
+            }
+        }
+    }
+
+    /// Refuses a container launch that could not work, before any worker
+    /// token is asked for: every one would fail the same way.
+    fn fits_a_container(&self, profile: &str) -> Result<()> {
+        if self.0.base.env.contains_key("KBL_FELIX_ID_TOKEN_COMMAND") {
+            bail!(
+                "profile {profile} runs its workers in a container, which cannot run KBL_FELIX_ID_TOKEN_COMMAND, a program on this host; give workers KBL_FELIX_ID_TOKEN_FILE instead"
+            );
+        }
+        let tracker = &self.0.base.tracker_url;
+        let broker = self.0.base.env.get("KBL_FELIX_BROKER");
+        for addr in std::iter::once(tracker).chain(broker) {
+            if environment::on_loopback(addr) {
+                bail!(
+                    "profile {profile} runs its workers in a container, which does not share this host's loopback, so it cannot reach {addr}; use an address the container's network reaches"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends the worker's container by name, running or not, off the pool's
+    /// lock. A container already gone makes the runtime fail, which is fine.
+    fn remove_container(&self, runtime: Runtime, worker: &str) {
+        let mut cmd = tokio::process::Command::new(runtime.program());
+        cmd.args(environment::stop_argv(worker))
+            .env_clear()
+            .envs(self.runtime_env())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        match cmd.spawn() {
+            Ok(mut child) => {
+                tokio::spawn(async move {
+                    let _ = child.wait().await;
+                });
+            }
+            Err(e) => {
+                tracing::warn!(worker, error = %e, "could not run {} to end the container", runtime.program());
+            }
+        }
     }
 
     /// Hands a hosted agent its worker name and a one-time code; the token
@@ -1077,10 +1243,18 @@ impl<T: TrackerApi> Supervisor<T> {
             Err(CallError::Refused(m)) => m.contains("bad_worker"),
             Err(_) => false,
         };
+        // The container first: killing the runtime's client alone would
+        // leave it running.
+        if let Some(runtime) = r.container.take() {
+            self.remove_container(runtime, name);
+        }
         if let Some(child) = r.child.take() {
             kill_group(r.tree.take(), child);
         }
         if let Some(f) = r.config_file.take() {
+            let _ = tokio::fs::remove_file(f).await;
+        }
+        if let Some(f) = r.env_file.take() {
             let _ = tokio::fs::remove_file(f).await;
         }
         if stopped {
