@@ -238,6 +238,8 @@ pub struct Folder {
     /// `overlaps_json` as of the last applied record. The comparison is
     /// pairwise, so a redraw with no new record reuses it.
     overlaps: RefCell<Option<String>>,
+    /// `work_map_json` as of the last applied record, for the same reason.
+    work_map: RefCell<Option<String>>,
     /// What the story reads of each decision, step, edit and note the fold
     /// took, by offset. The state keeps only the offsets.
     kept: BTreeMap<u64, Kept>,
@@ -338,6 +340,7 @@ impl Folder {
                     self.kept.insert(offset, k);
                 }
                 self.overlaps.take();
+                self.work_map.take();
                 self.drop_features(stale, &rec, format);
                 features::keep_thread(&self.state, &mut self.thread_texts, offset, &rec);
                 features::keep_spec(&self.state, &mut self.spec_times, offset, &rec);
@@ -796,6 +799,19 @@ impl Folder {
             .get_or_insert_with(|| {
                 let found = overlaps(&self.state, |o| self.files.get(&o).map(String::as_str));
                 serde_json::to_string(&found).expect("plain data serializes")
+            })
+            .clone()
+    }
+
+    /// Every open item on one graph, as `{lanes, nodes, links, columns, rows, omitted}`:
+    /// lanes by feature and repo, and the waits, splits, shared files and relations
+    /// between items. See `kbl_core::work_fold::WorkMap`. Kept until the next record.
+    pub fn work_map_json(&self) -> String {
+        self.work_map
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                let found = overlaps(&self.state, |o| self.files.get(&o).map(String::as_str));
+                serde_json::to_string(&self.state.work_map(&found)).expect("plain data serializes")
             })
             .clone()
     }

@@ -35,6 +35,7 @@ pub const COMMANDS: &[Command] = &[
     Command { id: "view-all", label: "Show all work", group: "View", keys: &[], editor: false },
     Command { id: "view-inbox", label: "Show what needs you", group: "View", keys: &[], editor: false },
     Command { id: "view-blocked", label: "Show blocked work", group: "View", keys: &[], editor: false },
+    Command { id: "view-map", label: "Show the work map: how open work links up", group: "View", keys: &[], editor: false },
     Command { id: "view-features", label: "Show features", group: "View", keys: &["G then F"], editor: false },
     Command { id: "goFeature", label: "Go to feature", group: "View", keys: &[], editor: false },
     Command { id: "layout", label: "Switch list and board", group: "View", keys: &["V"], editor: false },

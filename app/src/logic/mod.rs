@@ -45,6 +45,7 @@ pub mod story;
 pub mod system;
 pub mod theme;
 pub mod views;
+pub mod work_map;
 pub mod workers;
 pub mod writes;
 

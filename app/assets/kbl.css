@@ -887,6 +887,42 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
   .graph-canvas .arrowhead { fill: CanvasText; }
 }
 
+/* The work map: lanes as bands, one per feature or repo, with the feature graph's boxes. Each
+   kind of link has its own line pattern as well as its colour, so none rests on colour alone. */
+.work-map .graph-scroll { max-height: 76vh; }
+.map-canvas .mlane-band { fill: transparent; }
+.map-canvas .mlane.alt .mlane-band { fill: var(--inset); }
+.map-canvas .mlane-edge { fill: var(--accent); opacity: 0.7; }
+.map-canvas .mlane-label { fill: var(--text); font-family: var(--font-sans); font-size: 13px; font-weight: var(--weight-bold); }
+.map-canvas .mlane-sub { fill: var(--subtle); font-family: var(--font-sans); font-size: 11px; letter-spacing: var(--tracking-label); text-transform: uppercase; }
+.map-canvas .mlane-open { fill: var(--accent-2-ink); font-family: var(--font-sans); font-size: 12px; text-decoration: underline; cursor: pointer; }
+.map-canvas .mlane-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.map-canvas .gnode.folded { cursor: pointer; }
+.map-canvas .gnode.folded .gbox { fill: transparent; stroke: var(--border-strong, var(--muted)); stroke-dasharray: 4 4; }
+.map-canvas .gnode.folded .gline1 { fill: var(--muted); }
+.map-canvas .gnode.folded:hover .gbox, .map-canvas .gnode.folded:focus-visible .gbox { stroke: var(--accent); }
+.map-canvas .edge.k-split { stroke: var(--muted); stroke-width: 2; stroke-dasharray: 1 5; stroke-linecap: round; }
+.map-canvas .edge.k-shares { stroke: var(--warn); stroke-dasharray: 7 4; }
+.map-canvas .edge.k-related { stroke: var(--magenta); stroke-dasharray: 2 6; stroke-linecap: round; }
+.map-canvas .edge.k-split.in-chain, .map-canvas .edge.k-shares.in-chain, .map-canvas .edge.k-related.in-chain { stroke-width: 2.5; opacity: 1; }
+.map-kinds { display: inline-flex; flex-wrap: wrap; gap: var(--space-3); }
+.map-kind { display: inline-flex; align-items: center; gap: var(--space-1); }
+.map-swatch { display: inline-block; width: 20px; height: 0; border-top: 2px solid var(--line-strong); }
+.map-kind.k-split .map-swatch { border-top: 2px dotted var(--muted); }
+.map-kind.k-shares .map-swatch { border-top: 2px dashed var(--warn); }
+.map-kind.k-related .map-swatch { border-top: 2px dotted var(--magenta); }
+.map-row-lane { margin-left: var(--space-2); color: var(--subtle); font-size: var(--text-xs); letter-spacing: var(--tracking-label); text-transform: uppercase; }
+.map-narrow { display: none; }
+@media (max-width: 720px) {
+  .map-wide { display: none; }
+  .map-narrow { display: block; }
+}
+@media (forced-colors: active) {
+  .map-canvas .mlane-edge { fill: CanvasText; }
+  .map-canvas .mlane-label, .map-canvas .mlane-sub { fill: CanvasText; }
+  .map-canvas .mlane-open { fill: LinkText; }
+}
+
 /* 10a: the Artifacts tab. A failing read is said in words and marked by colour and a bar; the
    proposed links and the forms sit in their own panels so the list stays readable. */
 .docs > h3 { margin: 0 0 var(--space-1); }

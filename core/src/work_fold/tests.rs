@@ -3236,6 +3236,7 @@ mod update_branch;
 mod upstream;
 mod usage;
 mod waits;
+mod work_map;
 mod workers;
 mod writeback;
 
