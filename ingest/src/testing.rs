@@ -701,7 +701,15 @@ impl Tracker for Fake {
                             kind: d.kind,
                             repo: d.repo.clone(),
                             path: d.path.clone(),
-                            read_commit: d.read.as_ref().map(|r| r.commit.clone()),
+                            // As the tracker lists it: after format 43 a read from before says nothing
+                            // about proofs, so it is read again.
+                            read_commit: d
+                                .read
+                                .as_ref()
+                                .filter(|r| {
+                                    r.gated || i.state.format() < kbl_core::work::FORMAT_V43
+                                })
+                                .map(|r| r.commit.clone()),
                             error_commit: d
                                 .read_error
                                 .as_ref()
@@ -1040,6 +1048,13 @@ impl Tracker for Fake {
                 if !self.0.lock().unwrap().slices.contains_key(slice.as_str()) =>
             {
                 return Ok(Appended::Refused("no_such_slice".into()));
+            }
+            // As the tracker does: a read's proofs go in only from format 43.
+            WorkRecord::DocRead {
+                summary: Some(s), ..
+            } if self.0.lock().unwrap().state.format() < kbl_core::work::FORMAT_V43 => {
+                s.proofs.clear();
+                s.unproven.clear();
             }
             _ => {}
         }

@@ -624,6 +624,9 @@ const WHY: Readonly<Record<string, string>> = {
   viewer_required: 'Only a viewer and above can search the code.',
   no_such_slice: 'The tracker does not hold that part of the call graph. Read the page again.',
   too_long: 'A field is longer than the tracker takes.',
+  spec_unread: 'Ingest has not read that commit of the spec since the readiness gate came in. Publish the commit it read last, or wait for it to read this one.',
+  unproven: 'A section of the spec states a requirement and names no proof. Name a check or a holdout scenario in its kbl marker.',
+  unknown_proof: 'The spec names a holdout scenario this feature does not have. Add the scenario or fix the name.',
 };
 
 /** What a person reads for a refused or failed write: the plain sentence for a known `why`, then the tracker's own words. */

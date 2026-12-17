@@ -324,12 +324,60 @@ fn link_rows<'de, D: serde::Deserializer<'de>>(
     Ok(crate::logic::feature_docs::parse_links(Some(&v)))
 }
 
-/// What ingest read of the spec file: the commit, and the decisions its `kbl:` markers name.
+/// What ingest read of the spec file: the commit, the decisions its `kbl:` markers name, and
+/// what its markers name as proof.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct SpecRead {
     pub commit: String,
     pub covers: Vec<u32>,
+    /// The sections that state a requirement and name no proof; `top` is the text above the
+    /// first heading.
+    pub unproven: Vec<String>,
+    pub proofs: Vec<SpecProof>,
+    /// Read after the log took format 43, so the publish gate goes by it.
+    pub gated: bool,
+}
+
+/// A proof the spec's markers name, by section.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SpecProof {
+    pub section: String,
+    pub kind: String,
+    pub name: String,
+}
+
+/// Whether the read spec commit passes the readiness gate, in one sentence, or None for a read
+/// from before the gate.
+pub fn read_readiness(r: &SpecRead) -> Option<String> {
+    if !r.gated {
+        return None;
+    }
+    let short = short_commit(&r.commit);
+    Some(if r.unproven.is_empty() {
+        let n = r.proofs.len();
+        format!(
+            "At {short}, every requirement names its proof ({n} {}).",
+            if n == 1 { "proof" } else { "proofs" }
+        )
+    } else {
+        let parts: Vec<String> = r
+            .unproven
+            .iter()
+            .map(|u| {
+                if u == "top" {
+                    "the text above the first heading".into()
+                } else {
+                    plain(u)
+                }
+            })
+            .collect();
+        format!(
+            "At {short}, publishing is refused: these state a requirement and name no proof: {}.",
+            parts.join(", ")
+        )
+    })
 }
 
 impl FeaturePage {
@@ -1286,6 +1334,9 @@ fn why_text(why: &str) -> Option<String> {
         "over_budget" => "The feature’s budget cannot pay for it.".into(),
         "format" => "The log is at an older format. A person raises it first.".into(),
         "too_long" => "A field is longer than the tracker takes.".into(),
+        "spec_unread" => "Ingest has not read that commit of the spec since the readiness gate came in. Publish the commit it read last, or wait for it to read this one.".into(),
+        "unproven" => "A section of the spec states a requirement and names no proof. Name a check or a holdout scenario in its kbl marker.".into(),
+        "unknown_proof" => "The spec names a holdout scenario this feature does not have. Add the scenario or fix the name.".into(),
         _ => return None,
     })
 }
@@ -2470,6 +2521,7 @@ mod tests {
         p.spec_read = Some(SpecRead {
             commit: COMMIT.into(),
             covers: vec![2, 9],
+            ..Default::default()
         });
         assert_eq!(marker_covers(&p, Some(COMMIT)), Some(vec![2]));
         assert_eq!(marker_covers(&p, Some(&"b".repeat(40))), None);
@@ -2488,6 +2540,7 @@ mod tests {
         p.spec_read = Some(SpecRead {
             commit: read.clone(),
             covers: vec![2, 9],
+            ..Default::default()
         });
         assert_eq!(unpublished_read(&p), Some(read.as_str()));
         let (raw, covers, ticked, from) = publish_start(&p, "");
@@ -2559,5 +2612,39 @@ mod tests {
                 .ends_with("/reopen")
         );
         assert_eq!(reject_request("f1", 2, " no ").body["reason"], "no");
+    }
+
+    #[test]
+    fn the_read_spec_says_whether_it_passes_the_readiness_gate() {
+        let mut r = SpecRead {
+            commit: COMMIT.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            read_readiness(&r),
+            None,
+            "a read from before the gate says nothing"
+        );
+        r.gated = true;
+        r.proofs = vec![SpecProof {
+            section: "a".into(),
+            kind: "check".into(),
+            name: "dev/a.mjs".into(),
+        }];
+        assert!(
+            read_readiness(&r)
+                .unwrap()
+                .ends_with("every requirement names its proof (1 proof).")
+        );
+        r.unproven = vec!["top".into(), "limits".into()];
+        assert!(read_readiness(&r).unwrap().ends_with(
+            "these state a requirement and name no proof: the text above the first heading, limits."
+        ));
+        let o = Outcome::Refused {
+            why: "unproven".into(),
+            reason: "unproven".into(),
+            signed_out: false,
+        };
+        assert!(refusal_text(&o).starts_with("A section of the spec states a requirement"));
     }
 }

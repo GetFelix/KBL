@@ -2721,3 +2721,47 @@ fn the_forty_second_format_reads_a_saved_docs_pull_request() {
         )
     );
 }
+
+/// The forty-third format gates publishing on the spec's proofs. A read with
+/// proofs before the raise is refused; before the raise a commit publishes
+/// with no read of its proofs. After it, a publish needs ingest's read of that
+/// commit made after the raise, with no section that states a requirement and
+/// names no proof, and every scenario a proof names among the feature's
+/// holdout scenarios. Its folded state is pinned in
+/// `wasm/golden/format_43.state.json`.
+const FORMAT_43_LOG: &str = include_str!("work_format_43.jsonl");
+
+#[test]
+fn the_forty_third_format_gates_publish_on_the_specs_proofs() {
+    use kbl_core::names::ItemId;
+    assert_eq!(kbl_core::work::FORMAT_V43, 43);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V43) };
+    let log = entries(FORMAT_43_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let f1 = ItemId::new("f1").unwrap();
+    let s = fold(&log);
+    assert_eq!(
+        s.rejections
+            .iter()
+            .map(|r| (r.offset, r.why))
+            .collect::<Vec<_>>(),
+        [
+            (5, Reject::Format),
+            (9, Reject::SpecUnread),
+            (11, Reject::Unproven),
+            (13, Reject::UnknownProof),
+            (16, Reject::SpecUnread)
+        ]
+    );
+    let published: Vec<_> = s.features[&f1]
+        .published
+        .iter()
+        .map(|c| &c.commit[..4])
+        .collect();
+    assert_eq!(published, ["7c1e", "af4b"]);
+    let read = s.features[&f1].docs.docs[&1].read.clone().unwrap();
+    assert!(read.gated);
+    assert_eq!(read.summary.proofs.len(), 2);
+}

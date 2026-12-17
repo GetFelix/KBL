@@ -60,7 +60,8 @@
  ],
  "core/src/doc_read.rs#DocSummary::within_caps": [
   "&& self.nodes.len() <= MAX_FLOW_NODES",
-  "&& self.nodes.iter().all(FlowNode::plain)"
+  "&& self.nodes.iter().all(FlowNode::plain)",
+  "&& self.proofs.len() <= MAX_PROOFS"
  ],
  "core/src/flow.rs#Reader::label": [
   "self.flag(Feature::Html, line);"
@@ -398,7 +399,8 @@
   "if reason.len() > MAX_FEATURE_REASON {",
   "if self.open_analysis(item).is_none() {",
   "if held.pr != *pr {",
-  "(PrPhase::Open | PrPhase::Closed, Some(_)) => return Err(Reject::BadSpec),"
+  "(PrPhase::Open | PrPhase::Closed, Some(_)) => return Err(Reject::BadSpec),",
+  "gated: self.format() >= crate::work::FORMAT_V43,"
  ],
  "core/src/work_fold/docs.rs#State::link_accept_check": [
   "self.check_link(feature, link)?;"
@@ -472,7 +474,8 @@
   "if people().filter(mine).count() >= MAX_PROPOSALS_PER_PERSON",
   "|| people().filter(open).count() >= MAX_OPEN_PERSON_PROPOSALS",
   "|| people().filter(open).filter(mine).count() >= MAX_OPEN_PER_PERSON",
-  "if first && self.format() >= FORMAT_V31 && self.open_analysis(id).is_none() {"
+  "if first && self.format() >= FORMAT_V31 && self.open_analysis(id).is_none() {",
+  "self.publish_ready(id, f, commit)?;"
  ],
  "core/src/work_fold/feature.rs#State::is_stale": [
   ".is_some_and(|r| !self.finished(r))"
@@ -494,6 +497,11 @@
   "let pays = b.max_depth >= 1 && b.items_left > 0 && b.cost_left_micros > 0;",
   "self.flag_over_budget(id);",
   "if self.items.contains_key(&item_id) {"
+ ],
+ "core/src/work_fold/feature.rs#State::publish_ready": [
+  ".find(|r| r.commit == commit && r.gated)",
+  "return Err(Reject::Unproven);",
+  "return Err(Reject::UnknownProof);"
  ],
  "core/src/work_fold/feature.rs#State::published_split": [
   ".filter(|(_, i)| i.parent.as_ref() == Some(feature) && i.work == WorkKind::Split)"
@@ -1696,7 +1704,8 @@
   "if let WorkRecord::Closed {",
   "if let WorkRecord::Shipped { item, .. } = &record {",
   "let ours = core.recall.ingest_edges.contains(&edge);",
-  "TextRead::Text(old) if old == text => {"
+  "TextRead::Text(old) if old == text => {",
+  "if core.state.format() < kbl_core::work::FORMAT_V43"
  ],
  "tracker/src/tracker/ingest.rs#ingest_roots": [
   ".filter(|(source, _, _)| only.is_none_or(|o| o == *source))"

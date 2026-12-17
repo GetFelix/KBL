@@ -12,7 +12,7 @@ use crate::logic::features::{
     BuiltItem, FeaturePage, LIMIT_REASON, LIMIT_RULING, LIMIT_TITLE, Moved, PanelMode, ReasonKind,
     close_request, commit_from, field_problem, marker_covers, moved_rulings, panel_copy,
     panel_request, panel_said, preview_lines, publish_request, publish_start, published_said,
-    reason_copy, reject_request, short_commit, ticks_from,
+    read_readiness, reason_copy, reject_request, short_commit, ticks_from,
 };
 use crate::logic::plain::plain;
 
@@ -525,6 +525,13 @@ fn Publish(page: FeaturePage) -> Element {
                                 }
                             },
                             "Use {short_commit(&r.commit)}, the commit ingest last read"
+                        }
+                        if let Some(line) = read_readiness(&r) {
+                            p {
+                                class: if r.unproven.is_empty() { "note" } else { "note margin-unproven" },
+                                id: "publish-ready",
+                                "{line}"
+                            }
                         }
                     }
                 }

@@ -125,6 +125,11 @@ pub struct DocFile {
     pub digest: String,
     pub bytes: u64,
     pub summary: DocSummary,
+    /// Read after the log took format 43, so the summary's proofs and
+    /// unproven sections are known and the readiness gate can trust them. A
+    /// read from before the raise says nothing either way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gated: bool,
 }
 
 /// A failed read of a doc.
@@ -851,6 +856,7 @@ impl State {
                             digest: digest.clone().unwrap_or_default(),
                             bytes: *bytes,
                             summary: summary.clone(),
+                            gated: self.format() >= crate::work::FORMAT_V43,
                         };
                         if doc.read.as_ref() == Some(&file) && !doc.read_failing() {
                             return Err(Reject::NoChange);

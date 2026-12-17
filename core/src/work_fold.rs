@@ -1159,6 +1159,15 @@ pub enum Reject {
     /// Holdout scenarios with a repeated name or a name that is not one
     /// plain line, or a result for a scenario the verify item does not run.
     BadScenario,
+    /// A spec commit published before ingest read it as the feature's spec
+    /// doc. Format 43.
+    SpecUnread,
+    /// A spec commit with a section that states a requirement and names no
+    /// proof, in it or in a section above it. Format 43.
+    Unproven,
+    /// A spec commit whose markers name a holdout scenario the feature does
+    /// not have. Format 43.
+    UnknownProof,
     /// Lane rules the fold cannot read: a rule with no path and no label, a
     /// glob that names no path, or a default with no rules.
     BadLane,

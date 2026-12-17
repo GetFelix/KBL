@@ -378,3 +378,38 @@ async fn a_file_over_the_limit_or_not_text_keeps_the_last_good_summary() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_spec_is_read_again_once_after_the_raise_to_43_so_its_proofs_count() {
+    use kbl_core::work::FORMAT_V43;
+    const SPEC: &str = "# Retention\n<!-- kbl: scenario:\"Old orders go\" -->\nOrders MUST go after 90 days.\n# Export\nIt MUST be quick.\n";
+    let rig = featured_rig();
+    f1(&rig);
+    at_31(&rig);
+    doc(&rig, 1, DocKind::Spec, "GetFelix/felix", "docs/orders.md");
+    head_at(&rig, HEAD);
+    rig.gh.on("GET", "/contents/docs/orders.md?ref=", raw(SPEC));
+    let ingest = rig.ingest(json!([admit_rule()]));
+    ingest.poll(false).await.unwrap();
+    let read = |rig: &Rig| {
+        rig.tracker.state().features[&id("f1")].docs.docs[&1]
+            .read
+            .clone()
+            .unwrap()
+    };
+    // Below 43 the read goes in without its proofs.
+    assert!(read(&rig).summary.proofs.is_empty() && !read(&rig).gated);
+    ingest.poll(false).await.unwrap();
+    assert_eq!(contents(&rig).len(), 1);
+    // After the raise the same head is read once more, and that read counts.
+    rig.tracker
+        .person(WorkRecord::FormatRaised { to: FORMAT_V43 });
+    ingest.poll(false).await.unwrap();
+    assert_eq!(contents(&rig).len(), 2);
+    let r = read(&rig);
+    assert!(r.gated);
+    assert_eq!(r.summary.proofs[0].name, "Old orders go");
+    assert_eq!(r.summary.unproven, ["export"]);
+    ingest.poll(false).await.unwrap();
+    assert_eq!(contents(&rig).len(), 2);
+}

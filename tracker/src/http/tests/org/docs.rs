@@ -602,3 +602,57 @@ async fn a_triager_decides_link_proposals_and_only_an_agent_reads_or_proposes_on
         (&json!(true), &json!(false))
     );
 }
+
+#[tokio::test]
+async fn a_spec_reads_proofs_only_once_the_log_takes_them_and_is_read_again_after_the_raise() {
+    let (o, f, _, _) = app_at_31().await;
+    let link = json!({"feature": f, "doc_kind": "spec", "repo": "o/r", "path": "docs/s.md", "title": "Spec"});
+    let (status, body) = call(&o.app, "/v1/work/features/docs/link", Some("tok-ann"), link).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ingest = "/v1/ingest/records";
+    let read = json!({"record": {"kind": "doc_read", "item": f, "a": 1, "commit": COMMIT, "digest": DIGEST, "bytes": 3,
+        "summary": {"sections": ["a"], "proofs": [{"section": "a", "kind": "check", "name": "dev/check.mjs"}], "unproven": ["top"]}}});
+    // Below format 43 the read lands without its proofs, at the log's format.
+    let (status, body) = call(&o.app, ingest, Some("tok-i1"), read.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let shown = docs_of(&o.app, &f).await;
+    assert_eq!(shown["docs"][0]["read"]["found"]["proofs"], json!([]));
+    assert_eq!(shown["docs"][0]["read"]["found"]["unproven"], json!([]));
+    assert_eq!(shown["docs"][0]["read"]["gated"], false);
+    let listed = |o: &OrgApp| {
+        let app = o.app.clone();
+        async move {
+            get_json(&app, "/v1/ingest/features", Some("tok-i1"))
+                .await
+                .1
+        }
+    };
+    assert_eq!(
+        listed(&o).await["features"][0]["docs"][0]["read_commit"],
+        COMMIT
+    );
+    // After the raise the old read says nothing about proofs, so ingest reads the file again.
+    let raise = json!({"kind": "format_raised", "to": kbl_core::work::FORMAT_V43});
+    let (status, body) = post(&o.app, "tok-ops", &raise).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        listed(&o).await["features"][0]["docs"][0]["read_commit"],
+        Value::Null
+    );
+    let (status, body) = call(&o.app, ingest, Some("tok-i1"), read).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let shown = docs_of(&o.app, &f).await;
+    assert_eq!(
+        shown["docs"][0]["read"]["found"]["proofs"][0]["name"],
+        "dev/check.mjs"
+    );
+    assert_eq!(
+        shown["docs"][0]["read"]["found"]["unproven"],
+        json!(["top"])
+    );
+    assert_eq!(shown["docs"][0]["read"]["gated"], true);
+    assert_eq!(
+        listed(&o).await["features"][0]["docs"][0]["read_commit"],
+        COMMIT
+    );
+}

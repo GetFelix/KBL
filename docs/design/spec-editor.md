@@ -481,6 +481,31 @@ All of these come from the fold and the doc summaries. They write nothing and su
   `ruling_proposed` may carry `section` (a heading slug), and one without a section lists under "Not placed". Accept
   and reject appear for deciders, with the feature page's own button states.
 
+## Requirements and their proof
+
+A spec is ready to publish when every requirement in it says how it will be shown to hold. From format 43 the fold
+checks this at publish, so the split agent never starts from a spec whose requirements nothing will prove.
+
+- **A requirement** is a line with an RFC 2119 keyword in capitals as a word of its own: `MUST`, `SHALL` or
+  `REQUIRED`. Code spans, fenced code and HTML comments do not count, and neither does the lower case word. This is
+  deliberately mechanical: a requirement cannot slip past the gate because nobody tagged it.
+- **A proof** is named in a section's `kbl` marker, beside its rulings: `check:dev/check-export.mjs` for a check, or
+  `scenario:"Old orders go"` for one of the feature's [holdout scenarios](../work-tracker.md#holdout-scenarios). A
+  name with spaces goes in double quotes, and a quoted name is one word, so a `D5` inside it names no ruling. A
+  section's proof covers its subsections, and text above the first heading is the part named `top`.
+- **What ingest records.** The `doc_read` summary of a Markdown doc lists the proofs and the sections that state a
+  requirement and name none (`unproven`), from the same walk that finds the markers. The tracker drops both on a log
+  below 43, and after the raise reports each doc as unread once, so ingest reads it again and the fold marks that
+  read `gated`.
+- **The gate.** From format 43 `spec_published` is refused with `spec_unread` unless ingest's gated read is of that
+  very commit of the file the spec link names, with `unproven` while the read lists any section, and with
+  `unknown_proof` when a proof names a scenario the feature does not have. A check's name is not checked: the fold
+  never runs code, and the name is a pointer for the person and the verifying agent. Publishing a commit older than
+  the newest read is refused too, since the fold keeps one read per file; the publish dialog starts on that commit.
+- **In the editor.** The margin of the spec file says whether the text is ready, marks each section that states a
+  requirement with no proof, and lists the proofs a section names. The publish dialog says the same of the commit
+  ingest read, and its preview shows the refusal publish would give, since it runs the fold's own step.
+
 ## Flowcharts
 
 Flows are Mermaid files in the repo, with kind `flow`.

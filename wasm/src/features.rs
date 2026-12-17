@@ -170,7 +170,8 @@ fn under(state: &State, id: &ItemId) -> Vec<Value> {
 
 /// The newest good read of the linked spec doc that is the file the spec link
 /// names: its commit and the rulings its `kbl` markers name, which the publish
-/// dialog ticks for that commit. None until ingest has read it.
+/// dialog ticks for that commit, and its proofs and unproven sections, which
+/// the readiness gate goes by once `gated`. None until ingest has read it.
 fn spec_read(f: &Feature) -> Value {
     let Some(link) = &f.spec else {
         return Value::Null;
@@ -180,10 +181,15 @@ fn spec_read(f: &Feature) -> Value {
         .values()
         .filter(|d| d.repo == link.repo && d.path == link.path)
         .find_map(|d| d.read.as_ref())
-        .map_or(
-            Value::Null,
-            |r| json!({ "commit": r.commit, "covers": r.summary.covers }),
-        )
+        .map_or(Value::Null, |r| {
+            json!({
+                "commit": r.commit,
+                "covers": r.summary.covers,
+                "proofs": r.summary.proofs,
+                "unproven": r.summary.unproven,
+                "gated": r.gated,
+            })
+        })
 }
 
 /// Everything the page reads of feature `id` that the log holds, or None.

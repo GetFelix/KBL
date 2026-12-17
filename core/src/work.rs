@@ -449,8 +449,14 @@ pub const USAGE_REPORT_EVERY_MS: u64 = 60_000;
 /// is open, merged (with its merge commit) or closed without a merge.
 pub const FORMAT_V42: u32 = 42;
 
+/// The format of the readiness gate at publish: a Markdown `doc_read`'s
+/// `proofs` and `unproven`, and a `spec_published` the fold refuses unless
+/// ingest read that commit of the spec doc and every requirement in it names
+/// a proof (docs/design/spec-editor.md#requirements-and-their-proof).
+pub const FORMAT_V43: u32 = 43;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V42;
+pub const FORMAT: u32 = FORMAT_V43;
 
 /// Most live workers one supervisor may have, whatever the tracker's config says.
 pub const MAX_WORKERS_PER_SUPERVISOR: usize = 64;
@@ -3098,6 +3104,9 @@ impl WorkRecord {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
             WorkRecord::UsageReported { .. } => FORMAT_V41,
             WorkRecord::DocPrRead { .. } => FORMAT_V42,
+            WorkRecord::DocRead {
+                summary: Some(s), ..
+            } if !s.proofs.is_empty() || !s.unproven.is_empty() => FORMAT_V43,
             WorkRecord::RetroSet { .. }
             | WorkRecord::RetroProposed { .. }
             | WorkRecord::RetroAccepted { .. }

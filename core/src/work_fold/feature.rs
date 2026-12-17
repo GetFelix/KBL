@@ -18,9 +18,9 @@ use super::{Budget, Closure, DEFAULT_COST_MICROS, DEFAULT_REDOS, Item, Reject, S
 use crate::artifact::ArtifactId;
 use crate::names::{ItemId, Key};
 use crate::work::{
-    Actor, FORMAT_V31, MAX_AFFECTS, MAX_COMMIT, MAX_COVERS, MAX_FEATURE_DEPTH, MAX_FEATURE_FIELD,
-    MAX_FEATURE_ITEMS, MAX_FEATURE_REASON, MAX_FINDINGS_PER_AGENT, MAX_OPEN_AGENT_PROPOSALS,
-    MAX_OPEN_PER_AGENT, MAX_OPEN_PER_PERSON, MAX_OPEN_PERSON_PROPOSALS,
+    Actor, FORMAT_V31, FORMAT_V43, MAX_AFFECTS, MAX_COMMIT, MAX_COVERS, MAX_FEATURE_DEPTH,
+    MAX_FEATURE_FIELD, MAX_FEATURE_ITEMS, MAX_FEATURE_REASON, MAX_FINDINGS_PER_AGENT,
+    MAX_OPEN_AGENT_PROPOSALS, MAX_OPEN_PER_AGENT, MAX_OPEN_PER_PERSON, MAX_OPEN_PERSON_PROPOSALS,
     MAX_OPEN_UPSTREAM_PROPOSALS, MAX_PROPOSALS, MAX_PROPOSALS_PER_AGENT, MAX_PROPOSALS_PER_PERSON,
     MAX_PUBLISHED, MAX_RULING_TEXT, MAX_RULING_TITLE, MAX_RULINGS, MAX_THREAD_ENTRIES,
     MAX_THREAD_FINDINGS, MAX_THREAD_FINDINGS_PER_ATTEMPT, MAX_THREAD_TEXT, MAX_TITLE,
@@ -327,6 +327,45 @@ pub struct FeatureLight {
 }
 
 impl State {
+    /// Whether commit `commit` of feature `id`'s spec may be published: ingest
+    /// read it as the doc the spec link names after the log took format 43
+    /// (a read from before says nothing about proofs), and in that read every section
+    /// that states a requirement names a proof, and every scenario a proof
+    /// names is one the feature's holdout scenarios hold. Format 43.
+    pub(crate) fn publish_ready(
+        &self,
+        id: &ItemId,
+        f: &Feature,
+        commit: &str,
+    ) -> Result<(), Reject> {
+        let link = f.spec.as_ref().ok_or(Reject::MissingField)?;
+        let read = f
+            .docs
+            .docs
+            .values()
+            .filter(|d| d.repo == link.repo && d.path == link.path)
+            .filter_map(|d| d.read.as_ref())
+            .find(|r| r.commit == commit && r.gated)
+            .ok_or(Reject::SpecUnread)?;
+        if !read.summary.unproven.is_empty() {
+            return Err(Reject::Unproven);
+        }
+        let held = self
+            .holdouts
+            .get(id)
+            .map(|h| h.names.as_slice())
+            .unwrap_or_default();
+        if read
+            .summary
+            .proofs
+            .iter()
+            .any(|p| p.kind == crate::doc_read::ProofKind::Scenario && !held.contains(&p.name))
+        {
+            return Err(Reject::UnknownProof);
+        }
+        Ok(())
+    }
+
     /// The feature `item` belongs to: its root, when that is a feature.
     pub fn feature_of(&self, item: &ItemId) -> Option<&ItemId> {
         let root = &self.items.get(item)?.root;
@@ -834,6 +873,11 @@ impl State {
                 let unknown = covers.iter().any(|n| f.ruling(*n).is_none());
                 if !hex || repeats || unknown {
                     return Err(Reject::BadSpec);
+                }
+                // From format 43 a commit publishes only once ingest has read it
+                // as the spec doc and every requirement in it names its proof.
+                if self.format() >= FORMAT_V43 {
+                    self.publish_ready(id, f, commit)?;
                 }
                 // The same commit again says nothing new unless it covers more or asks to split.
                 let said = f.published.last().filter(|c| c.commit == *commit);

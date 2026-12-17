@@ -11,8 +11,8 @@ use crate::app::{self, FeatureDialog, Store};
 use crate::logic::feature_docs::DocRow;
 use crate::logic::features::{Control, PanelMode, ReasonKind};
 use crate::logic::spec_marks::{
-    MarginProposal, MarginRuling, is_spec_file, margin, margin_summary, read_cover, read_outline,
-    section_at, write_in,
+    MarginProposal, MarginRuling, is_spec_file, margin, margin_summary, proof_text, read_cover,
+    read_outline, readiness_text, section_at, write_in,
 };
 
 use super::feature_dialogs::{self, Said};
@@ -57,6 +57,7 @@ pub(super) fn SpecMargin(
     let spec = is_spec_file(page.as_ref(), &doc.repo, &doc.path);
     let m = margin(&o, page.as_ref(), &ctx, spec);
     let summary = margin_summary(&m);
+    let ready = readiness_text(&o);
     // The section Cover writes under: the person's pick, else the one the caret is in, else
     // the first. Moving the caret to another section drops the pick.
     let mut target = use_signal(String::new);
@@ -223,6 +224,15 @@ pub(super) fn SpecMargin(
             if let Some(h) = &here {
                 p { class: "note margin-caret", "At the caret: " span { dir: "auto", "{h.title}" } }
             }
+            if spec {
+                p { class: "note margin-ready", id: "margin-ready",
+                    "data-ready": "{o.unproven.is_empty()}",
+                    "{ready}"
+                }
+                if m.top_unproven {
+                    p { class: "note margin-unproven", "The text above the first heading states a requirement and names no proof." }
+                }
+            }
             if !has_page {
                 p { class: "note", "The feature page is not read yet, so the margin lists the markers alone." }
             }
@@ -253,6 +263,20 @@ pub(super) fn SpecMargin(
                                 span { class: "note", "Line {s.section.line}" }
                                 " "
                                 span { dir: "auto", "{s.section.title}" }
+                            }
+                            if spec && s.unproven {
+                                p { class: "note margin-unproven",
+                                    "States a requirement and names no proof. Add "
+                                    code { "check:NAME" }
+                                    " or "
+                                    code { "scenario:\"NAME\"" }
+                                    " to its marker."
+                                }
+                            }
+                            if spec && !s.section.proofs.is_empty() {
+                                p { class: "note margin-proofs",
+                                    "Proved by {s.section.proofs.iter().map(proof_text).collect::<Vec<_>>().join(\", \")}."
+                                }
                             }
                             if s.rulings.is_empty() {
                                 p { class: "note", "Names no decision." }

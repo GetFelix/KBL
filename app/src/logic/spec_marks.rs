@@ -25,6 +25,12 @@ pub struct OutlineSection {
     pub covers: Vec<u32>,
     /// Whether a marker line sits right under the heading.
     pub marker: bool,
+    /// The lines from this heading to the next one that state a requirement: an RFC 2119
+    /// keyword in capitals.
+    pub reqs: u32,
+    /// What the markers from this heading to the next one name as proof: `check` or
+    /// `scenario`, and the name.
+    pub proofs: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -35,6 +41,9 @@ pub struct Outline {
     pub before: Vec<u32>,
     /// Every decision the markers name: what ingest's summary will say the text covers.
     pub covers: Vec<u32>,
+    /// The sections that state a requirement and name no proof, in them or above them, with
+    /// `top` for the text above the first heading. Publishing refuses while any is listed.
+    pub unproven: Vec<String>,
 }
 
 /// The core's outline of `text`, with every title made plain; empty for an answer this build
@@ -44,6 +53,12 @@ pub fn read_outline(json: &str) -> Outline {
     for s in &mut o.sections {
         s.title = plain(&s.title);
         s.slug = plain(&s.slug);
+        for (_, name) in &mut s.proofs {
+            *name = plain(name);
+        }
+    }
+    for u in &mut o.unproven {
+        *u = plain(u);
     }
     o
 }
@@ -109,6 +124,8 @@ pub struct MarginProposal {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MarginSection {
     pub section: OutlineSection,
+    /// The section states a requirement that no proof, in it or above it, covers.
+    pub unproven: bool,
     pub rulings: Vec<MarginRuling>,
     pub proposals: Vec<MarginProposal>,
 }
@@ -123,6 +140,8 @@ pub struct Margin {
     pub unplaced: Vec<MarginProposal>,
     /// Whether proposals are placed here: only in the feature's own spec file.
     pub proposals: bool,
+    /// The text above the first heading states a requirement and names no proof.
+    pub top_unproven: bool,
 }
 
 /// The decisions `n` replaced, newest first, following `supersedes`.
@@ -203,6 +222,7 @@ pub fn margin(
             .iter()
             .map(|s| MarginSection {
                 section: s.clone(),
+                unproven: o.unproven.contains(&s.slug),
                 rulings: s.covers.iter().map(|&n| margin_ruling(page, n)).collect(),
                 proposals: rows
                     .iter()
@@ -225,6 +245,40 @@ pub fn margin(
             .cloned()
             .collect(),
         proposals: is_spec && page.is_some(),
+        top_unproven: o.unproven.iter().any(|u| u == TOP),
+    }
+}
+
+/// What the core names the text above the first heading in [`Outline::unproven`].
+pub const TOP: &str = "top";
+
+/// A proof as a person reads it: the check's name, or the scenario's in quotes.
+pub fn proof_text((kind, name): &(String, String)) -> String {
+    match kind.as_str() {
+        "scenario" => format!("scenario \u{201c}{name}\u{201d}"),
+        _ => format!("check {name}"),
+    }
+}
+
+/// Whether the text is ready to publish by its proofs, in one sentence: every requirement
+/// names its proof, or how many sections do not.
+pub fn readiness_text(o: &Outline) -> String {
+    let n = o.unproven.len();
+    let proofs: usize = o.sections.iter().map(|s| s.proofs.len()).sum();
+    match n {
+        0 if o.sections.iter().all(|s| s.reqs == 0) => {
+            "No line states a requirement (MUST, SHALL or REQUIRED), so nothing needs a proof."
+                .into()
+        }
+        0 => format!(
+            "Every requirement names its proof: {proofs} {}.",
+            if proofs == 1 { "proof" } else { "proofs" }
+        ),
+        1 => "1 part states a requirement and names no proof. Publishing refuses until it does."
+            .into(),
+        k => format!(
+            "{k} parts state a requirement and name no proof. Publishing refuses until they do."
+        ),
     }
 }
 
@@ -547,6 +601,7 @@ mod tests {
             line,
             covers: vec![],
             marker: false,
+            ..Default::default()
         }
     }
 
@@ -575,5 +630,34 @@ mod tests {
         assert!(out.ends_with("None.\n\nMore.\n"));
         assert!(write_in(text, &o, "nowhere", "x").is_none());
         assert!(write_in(text, &o, "limits", "  ").is_none());
+    }
+
+    #[test]
+    fn the_margin_marks_each_section_that_states_a_requirement_with_no_proof() {
+        let text = "Intro MUST hold.\n# Retention\n<!-- kbl: scenario:\"Old orders go\" -->\nOrders MUST go.\n## Limits\nA list SHALL hold 50.\n# Export\nIt MUST be quick.\n";
+        let o = read_outline(&kbl_wasm::spec_outline(text));
+        assert_eq!(o.unproven, [TOP, "export"]);
+        assert_eq!(o.sections[0].reqs, 1);
+        assert_eq!(
+            proof_text(&o.sections[0].proofs[0]),
+            "scenario \u{201c}Old orders go\u{201d}"
+        );
+        let m = margin(&o, None, &ControlContext::default(), false);
+        let flags: Vec<bool> = m.sections.iter().map(|s| s.unproven).collect();
+        assert_eq!(flags, [false, false, true]);
+        assert!(m.top_unproven);
+        assert_eq!(
+            readiness_text(&o),
+            "2 parts state a requirement and name no proof. Publishing refuses until they do."
+        );
+        let o = read_outline(&kbl_wasm::spec_outline(
+            "# A\n<!-- kbl: check:dev/a.mjs -->\nIt MUST.\n",
+        ));
+        assert_eq!(
+            readiness_text(&o),
+            "Every requirement names its proof: 1 proof."
+        );
+        let o = read_outline(&kbl_wasm::spec_outline("# A\nPlain.\n"));
+        assert!(readiness_text(&o).starts_with("No line states a requirement"));
     }
 }

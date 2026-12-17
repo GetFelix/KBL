@@ -626,7 +626,7 @@ the team's token file with no grant is `org_admin` when the tracker runs without
 | `POST /v1/work/features/code/link` `{feature, item, repo, symbol}`, `.../code/unlink` | `item_code_linked`, `item_code_unlinked`: the item changes the code symbol (a SCIP symbol, at most 256 bytes, no control characters), in a repo the team's work names (`unknown_repo`). At most 50 symbols an item and 1000 a feature (`limit_reached`). Each change moves the feature's links version, so ingest analyses the links again | A triager or above |
 | `POST /v1/work/features/code/symbols` `{feature, repo, query}` | None. At most 50 symbols of the repo's call graph in force whose full symbol or short name starts with `query` (at most 256 bytes), with the file and line of each, as `{repo, index, symbols}`; `index` is null while the repo has none. 60 searches a minute a person (`429` with `Retry-After`) | A viewer or above |
 | `POST /v1/work/features/code/slice` `{feature, repo}` | None. The stored slice of the analysis in force for the repo, as `{repo, digest, slice}`, or `slice: null` before ingest has analysed the links: the nodes out to two calls from the linked symbols, the calls between them, each code edge's call path, the linked symbols not in the graph and what was left out | Any person of the team |
-| `POST /v1/work/features/spec/publish` `{feature, commit, covers?, resplit?}` | `spec_published`: the spec is ready to build at `commit` (40 lowercase hex digits), and `covers` lists the ruling numbers it writes in (at most 40, each a ruling the feature has). The first commit after a link opens a `split` item, and from format 31 an `analysis` item too; `resplit: true` opens another split for a later commit. The answer carries `split`, the new item, or `split_refused: "over_budget"` when the budget could not pay for it. The publish still lands | A decider |
+| `POST /v1/work/features/spec/publish` `{feature, commit, covers?, resplit?}` | `spec_published`: the spec is ready to build at `commit` (40 lowercase hex digits), and `covers` lists the ruling numbers it writes in (at most 40, each a ruling the feature has). The first commit after a link opens a `split` item, and from format 31 an `analysis` item too; `resplit: true` opens another split for a later commit. The answer carries `split`, the new item, or `split_refused: "over_budget"` when the budget could not pay for it. The publish still lands. From format 43 it needs ingest's read of that commit of the spec file with every requirement naming its proof, and is `409` `spec_unread`, `unproven` or `unknown_proof` otherwise ([spec editor](design/spec-editor.md#requirements-and-their-proof)) | A decider |
 | `POST /v1/work/features/thread` `{feature, kind, text, reply_to?}` | `thread_entry`, numbered by the tracker. `kind` is `comment` or `question` | Reviewer or above |
 | `POST /v1/work/features/thread/resolve` `{feature, entry}` | `thread_resolved` | A decider |
 | `POST /v1/work/features/rulings/commit` `{feature, title, text, expected_version, affects?, from_proposal?}` | `ruling_committed`. `from_proposal` writes the ruling an accept reserved, when its own did not land. With a spec linked it also opens a `spec_update` item | A decider |
@@ -2360,6 +2360,13 @@ them and records what happened.
 
 A feature's scenarios take effect only for a root under it that reports a
 request, which no root does yet.
+
+From format 43 a feature's spec names its scenarios as the proof of its
+requirements, `<!-- kbl: scenario:"Old orders go" -->` under a heading, and
+publishing the spec is refused while a requirement names no proof or a
+scenario name is not one the feature holds
+([spec editor](design/spec-editor.md#requirements-and-their-proof)). The
+scenario's text stays where it is; the spec carries only the name.
 
 ### Check evidence on the head commit
 
