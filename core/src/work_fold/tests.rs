@@ -3224,6 +3224,7 @@ mod features;
 mod fix_check;
 mod fix_main;
 mod flakes;
+mod flips;
 mod flows;
 mod graph;
 mod held_unclear;

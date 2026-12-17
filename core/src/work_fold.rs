@@ -32,6 +32,7 @@ use crate::work::{
     WorkerEnvironment, plain_class_value,
 };
 
+mod check_flips;
 mod code;
 mod decide;
 mod docs;
@@ -56,6 +57,7 @@ pub use snapshots::{
 #[cfg(test)]
 mod tests;
 
+pub use check_flips::CheckFlips;
 pub use code::{CodeIndex, CodeRead, CodeWork, IndexError, IndexFile, ItemCode};
 pub use decide::{
     DecideCmd, DecideNote, LoginChallengeNote, LoginMap, Verdict, challenge_digest, decide_digest,
@@ -1385,6 +1387,13 @@ pub struct CheckFailure {
     /// `fix_main` that owns the break. No `fix_check` was opened. Format 45.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherited: Option<ItemId>,
+    /// The check later passed on this same head commit: a flip. Format 48.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flipped: bool,
+    /// The check was a flake suspect when it failed here, with this many
+    /// flips in its repo. Format 48.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub flips: u32,
 }
 
 /// A root's pull request that upstream showed conflicting with its base
@@ -1502,6 +1511,10 @@ pub struct State {
     /// The team's known flaky checks, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub flakes: BTreeMap<Key, Flake>,
+    /// Each repo's checks that failed and then passed on the same head
+    /// commit, most recently flipped last. Format 48.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub check_flips: Vec<CheckFlips>,
     /// Each followed repo's default branch, in the order first reported. Format 28.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mains: Vec<MainBranch>,
@@ -5161,9 +5174,10 @@ impl State {
                 if rec.actor != Actor::Person {
                     return Err(Reject::ActorNotAllowed);
                 }
-                if self.flakes.remove(flake).is_none() {
+                let Some(gone) = self.flakes.remove(flake) else {
                     return Err(Reject::BadFlake);
-                }
+                };
+                self.forget_flips(&gone.check);
             }
             WorkRecord::FlakeRetried {
                 item,
@@ -5301,11 +5315,13 @@ impl State {
     }
 
     /// How many `fix_check` items `root` had for `check` on `pr`, open or not.
+    /// From format 48 a failure that later passed on the same head is a flip,
+    /// not a failed fix, so its `fix_check` uses no try.
     pub fn fix_check_tries(&self, root: &ItemId, pr: &str, check: &str) -> usize {
         self.items.get(root).map_or(0, |r| {
             r.check_failures
                 .iter()
-                .filter(|f| f.fix.is_some() && f.pr == pr && f.check == check)
+                .filter(|f| f.fix.is_some() && !f.flipped && f.pr == pr && f.check == check)
                 .count()
         })
     }
@@ -5406,6 +5422,7 @@ impl State {
             checks: checks.to_vec(),
             at: offset,
         });
+        self.note_flips(offset, item, pr, head, checks);
         self.review_new_head(offset, item, pr);
         self.verify_new_head(offset, item);
         Ok(())
@@ -5543,6 +5560,10 @@ impl State {
             fix: None,
             semantic_conflict,
             inherited,
+            flipped: false,
+            flips: self
+                .repo_of(item)
+                .map_or(0, |t| self.suspect_flips(t, check)),
         };
         if open {
             let title: String = format!("Fix check {check}: {pr}")

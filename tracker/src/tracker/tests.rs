@@ -2797,6 +2797,7 @@ mod features;
 mod fit_hold;
 mod fix_check;
 mod fix_main;
+mod flake_suspects;
 mod fresh_log;
 mod holdouts;
 mod metrics;
