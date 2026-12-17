@@ -621,11 +621,14 @@ impl Builder {
             );
         }
         let signature = y["signature"].as_str().map(str::to_owned);
-        if signature.is_some() && !matches!(kind, Kind::Function | Kind::Method) {
+        if signature.is_some() && !kind.declared() {
             self.problem(
                 file,
                 Some(&id),
-                "has a `signature`, which only functions and methods take".into(),
+                format!(
+                    "has a `signature`, which only declared kinds take, and {} is not one",
+                    kind.with_article()
+                ),
             );
         }
         self.push(Element {
@@ -799,6 +802,21 @@ pub fn declares(text: &str, name: &str) -> bool {
     false
 }
 
+/// True when `text` holds `signature`, read without white space and without
+/// the trailing comma a formatter adds when it wraps a list, so
+/// `fn f(a: A, b: B)` matches the same function wrapped over four lines.
+pub fn signed(text: &str, signature: &str) -> bool {
+    let tight = |s: &str| {
+        let mut out: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+        for close in [")", ">", "}", "]"] {
+            out = out.replace(&format!(",{close}"), close);
+        }
+        out
+    };
+    let sig = tight(signature);
+    !sig.is_empty() && tight(text).contains(&sig)
+}
+
 fn is_word(text: &str, name: &str) -> bool {
     text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
         .any(|w| w == name)
@@ -880,6 +898,10 @@ pub fn check(arch: &Architecture, look: &mut dyn FnMut(&str) -> Found) -> Vec<Pr
                 "is {} named `{symbol}`, which `{path}` does not declare",
                 e.kind.with_article()
             )));
+        } else if let Some(sig) = e.signature.as_deref().filter(|s| !signed(text, s)) {
+            out.push(problem(format!(
+                "has signature `{sig}`, which `{path}` no longer holds"
+            )));
         }
     }
     out.sort();
@@ -890,7 +912,7 @@ mod calls;
 mod level;
 mod place;
 
-pub use calls::{Calls, MAX_EXAMPLES, Unbacked, Undescribed, Unlinked};
+pub use calls::{Calls, MAX_EXAMPLES, Unbacked, Undeclared, Undescribed, Unlinked};
 pub use level::{Crumb, Level, LevelLink, MAX_LEVEL_PARTS, Part, Side};
 pub use place::{
     By, MAX_FROM, MAX_PLACED_ITEMS, MAX_SPOTS, Placed, Places, Spot, Unplaced, Why, Work,

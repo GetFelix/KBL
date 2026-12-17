@@ -9,7 +9,9 @@
 //!   at the level the two parts first part ways;
 //! - `uses` in the files that no call in the graph backs, where the graph
 //!   covers both ends;
-//! - files with code in them that only a container, or nothing, holds.
+//! - files with code in them that only a container, or nothing, holds;
+//! - types whose methods other parts call that no file declares, the
+//!   interfaces and models a reader would want to find on the map.
 //!
 //! Each symbol goes to the element its file falls in, and to the declared
 //! element of its name when one sits inside that. A file in a Rust module's
@@ -53,6 +55,20 @@ pub struct Undescribed {
     pub symbols: usize,
 }
 
+/// A type that other parts call into, which no file declares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Undeclared {
+    /// The element its file falls in.
+    pub part: String,
+    pub name: String,
+    /// The file it is defined in.
+    pub file: String,
+    /// Calls into it from other parts.
+    pub calls: usize,
+    /// How many parts make them.
+    pub callers: usize,
+}
+
 /// What the call graph says about the files.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Calls {
@@ -65,6 +81,8 @@ pub struct Calls {
     pub unbacked: Vec<Unbacked>,
     /// Most symbols first.
     pub undescribed: Vec<Undescribed>,
+    /// Most calls first. Only a hint: a type may be fine left out.
+    pub undeclared: Vec<Undeclared>,
 }
 
 impl Calls {
@@ -166,6 +184,15 @@ impl Architecture {
         pick.or(in_file)
     }
 
+    /// Whether a declared element named `name` sits in `part` or names `file`.
+    fn declares_type(&self, part: &str, file: &str, name: &str) -> bool {
+        self.elements.iter().any(|e| {
+            e.kind.declared()
+                && name_parts(e.symbol.as_deref().unwrap_or(&e.name)).last() == Some(&name)
+                && (e.path.as_deref() == Some(file) || self.holds_id(part, &e.id))
+        })
+    }
+
     /// The two elements just under the innermost element holding both, or
     /// None when one holds the other.
     fn parting(&self, a: &str, b: &str) -> Option<(String, String)> {
@@ -210,6 +237,8 @@ impl Architecture {
         };
         let mut unlinked: BTreeMap<(String, String), Unlinked> = BTreeMap::new();
         let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+        type Reach = (usize, BTreeSet<String>);
+        let mut undeclared: BTreeMap<(String, String, String), Reach> = BTreeMap::new();
         for &(caller, callee) in &graph.edges {
             // A test reaching across parts says nothing about the design.
             if test_symbol(&graph.nodes[caller as usize]) {
@@ -231,6 +260,18 @@ impl Architecture {
             }
             out.between += 1;
             seen.insert((a.id.clone(), b.id.clone()));
+            if !b.kind.declared() {
+                let callee = &graph.nodes[callee as usize];
+                if let Some(name) =
+                    type_of(&callee.symbol).filter(|n| !self.declares_type(&b.id, &callee.file, n))
+                {
+                    let (calls, callers) = undeclared
+                        .entry((b.id.clone(), name.to_owned(), callee.file.clone()))
+                        .or_default();
+                    *calls += 1;
+                    callers.insert(top.0.clone());
+                }
+            }
             if self.covered(&a.id, &b.id, &top) {
                 continue;
             }
@@ -299,8 +340,36 @@ impl Architecture {
         }
         out.undescribed
             .sort_by(|x, y| y.symbols.cmp(&x.symbols).then_with(|| x.file.cmp(&y.file)));
+
+        out.undeclared = undeclared
+            .into_iter()
+            .map(|((part, name, file), (calls, callers))| Undeclared {
+                part,
+                name,
+                file,
+                calls,
+                callers: callers.len(),
+            })
+            .collect();
+        out.undeclared.sort_by(|x, y| {
+            (y.callers, y.calls)
+                .cmp(&(x.callers, x.calls))
+                .then_with(|| (&x.part, &x.name).cmp(&(&y.part, &y.name)))
+        });
         out
     }
+}
+
+/// The type a method symbol is on: `State` for `work_fold/State#apply().` or
+/// `` impl#[`State<B>`][Display]fmt(). ``; None for a free function.
+fn type_of(symbol: &str) -> Option<&str> {
+    let d = descriptors(symbol);
+    if !d.contains('#') {
+        return None;
+    }
+    let parts = name_parts(symbol);
+    let name = *parts.get(parts.len().checked_sub(2)?)?;
+    name.starts_with(char::is_uppercase).then_some(name)
 }
 
 /// A symbol defined in a test file or a `tests` module.
