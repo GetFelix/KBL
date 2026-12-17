@@ -22,6 +22,7 @@ pub mod keys;
 pub mod list;
 pub mod markdown;
 pub mod metrics;
+pub mod model_form;
 pub mod moving;
 pub mod numbers;
 pub mod overlap;

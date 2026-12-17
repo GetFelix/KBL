@@ -10,21 +10,26 @@ use dioxus::prelude::*;
 
 use crate::app::{self, Drafts, Store};
 use crate::logic::doc_editor::{
-    DraftStore, EDIT_MAX_BYTES, Mode, Problem, authorize_url, base_of, compare_url, decode_file,
-    draft_key, editor_controls, find_problems, has_preview, hold_draft, is_markdown, keep_draft,
-    line_of, load_draft, next_mode, next_problem, offset_of_line, opened_at, other_drafts,
-    problem_count, save_control, save_label, save_refusal, save_request, utf16_at,
+    DraftStore, EDIT_MAX_BYTES, MAX_PROBLEMS, Mode, Problem, authorize_url, base_of, compare_url,
+    decode_file, draft_key, editor_controls, find_problems, has_form, has_preview, hold_draft,
+    is_markdown, keep_draft, line_of, load_draft, next_mode, next_problem, offset_of_line,
+    opened_at, other_drafts, problem_count, save_control, save_label, save_refusal, save_request,
+    utf16_at,
 };
 use crate::logic::feature_docs::{DocKind, DocRow, DocsContext, DocsPage, save_state};
 use crate::logic::flow::{
     FlowPreview, bound_only, diagram_note, label_of, parse_flow_read, unsupported_words,
 };
 use crate::logic::keys::{KeyPress, editor_command_for};
+use crate::logic::model_form::{
+    linked_paths, merge_problems, model_form, model_graph, model_problems,
+};
 use crate::net;
 
 use super::feature_dialogs::{Said, typing};
 use super::feature_flows::StepList;
 use super::markdown_view::Markdown;
+use super::model_form::{ModelForm, ModelPreview};
 use super::spec_margin::SpecMargin;
 
 /// Whether this build saves: an app window cannot come back from GitHub yet.
@@ -40,6 +45,16 @@ fn byte_at_utf16(text: &str, u: usize) -> usize {
         n += c.len_utf16();
     }
     text.len()
+}
+
+/// The text box's problems, and for a model the core's as well.
+fn all_problems(text: &str, doc: &DocRow, docs: &[DocRow]) -> Vec<Problem> {
+    let base = find_problems(text, doc.kind, &doc.path);
+    if doc.kind != DocKind::Model {
+        return base;
+    }
+    let linked = linked_paths(doc, docs);
+    merge_problems(base, model_problems(&doc.path, text, &linked), MAX_PROBLEMS)
 }
 
 fn eval_focus(id: &str) {
@@ -110,8 +125,10 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
     let mut mode = use_signal(move || {
         // `mode=preview` opens the preview, for screenshots.
         #[cfg(feature = "fixture")]
-        if app::fixture_param("mode").as_deref() == Some("preview") && has_preview(doc_kind) {
-            return Mode::Preview;
+        match app::fixture_param("mode").as_deref() {
+            Some("preview") if has_preview(doc_kind) => return Mode::Preview,
+            Some("form") if has_form(doc_kind) => return Mode::Form,
+            _ => {}
         }
         Mode::Text
     });
@@ -133,7 +150,7 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
     let dirty = now != *original.read();
     let save = save_control(ctx, WEB, &doc, &person, &now);
     let (label_kind, label, label_detail) = save_label(&doc, dirty);
-    let problems = find_problems(&now, doc.kind, &doc.path);
+    let problems = all_problems(&now, &doc, &page.docs);
     let count = problems.len();
 
     // A change in the count is said once, not on every key.
@@ -169,9 +186,9 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
     });
 
     let kind = doc.kind;
-    let dpath = doc.path.clone();
+    let (drow, ddocs) = (doc.clone(), page.docs.clone());
     let next = use_callback(move |()| {
-        let dpath = dpath.clone();
+        let (drow, ddocs) = (drow.clone(), ddocs.clone());
         spawn(async move {
             let at: usize = document::eval(
                 "return document.getElementById('editor-text')?.selectionStart ?? 0",
@@ -181,7 +198,7 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
             .unwrap_or(0);
             let t = text.peek().clone();
             let line = line_of(&t, byte_at_utf16(&t, at));
-            let probs = find_problems(&t, kind, &dpath);
+            let probs = all_problems(&t, &drow, &ddocs);
             match next_problem(&probs, line) {
                 Some(p) => {
                     mode.set(Mode::Text);
@@ -262,6 +279,7 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
             mode.set(m);
             said.set(match m {
                 Mode::Text => "Text.".into(),
+                Mode::Form => "Form.".into(),
                 Mode::Preview => "Preview.".into(),
             });
         }
@@ -368,6 +386,11 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
         .zip(pr.as_ref())
         .and_then(|(r, p)| compare_url(&doc.repo, &r.commit, &p.head));
     let preview_on = has_preview(kind);
+    let form_on = has_form(kind);
+    let read = (form_on && mode() != Mode::Text).then(|| model_form(&doc.path, &now));
+    let graph = (form_on && mode() == Mode::Preview)
+        .then(|| model_graph(&doc.path, &now))
+        .flatten();
     let hint = format!(
         "Esc leaves the text box. {} Undo and redo work as in any text box{}",
         if tab_indents() {
@@ -375,10 +398,13 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
         } else {
             "Tab moves on; tick “Tab indents” to indent with it."
         },
-        if preview_on {
-            ". Ctrl or ⌘ with Alt and M switches between the text and the preview."
-        } else {
-            "."
+        match (form_on, preview_on) {
+            (true, _) =>
+                ". Ctrl or ⌘ with Alt and M goes from the text to the form to the preview.",
+            (false, true) => {
+                ". Ctrl or ⌘ with Alt and M switches between the text and the preview."
+            }
+            _ => ".",
         }
     );
     let older_now = older.read().first().cloned();
@@ -416,6 +442,16 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
                     "aria-pressed": if mode() == Mode::Text { "true" } else { "false" },
                     onclick: move |_| mode.set(Mode::Text),
                     "Text"
+                }
+                if form_on {
+                    button {
+                        class: "btn small",
+                        r#type: "button",
+                        id: "editor-form-mode",
+                        "aria-pressed": if mode() == Mode::Form { "true" } else { "false" },
+                        onclick: move |_| mode.set(Mode::Form),
+                        "Form"
+                    }
                 }
                 if preview_on {
                     button {
@@ -466,10 +502,15 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
             }
             div { class: "editor-main",
             div { class: "editor-pane",
-            div { class: "editor-text", hidden: mode() != Mode::Text,
+            // In Form mode the text box stays in the page, out of sight, because the form's
+            // changes are typed into it.
+            div {
+                class: if mode() == Mode::Form { "editor-text sr-only" } else { "editor-text" },
+                hidden: mode() == Mode::Preview,
                 label { class: "field-label", r#for: "editor-text", "Text of {doc.path}" }
                 textarea {
                     id: "editor-text",
+                    tabindex: if mode() == Mode::Form { "-1" } else { "0" },
                     class: "editor-box mono",
                     spellcheck: "false",
                     wrap: "off",
@@ -484,9 +525,22 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
                 }
                 p { class: "hint", id: "editor-hint", "{hint}" }
             }
+            if mode() == Mode::Form {
+                if let Some(read) = read.clone() {
+                    ModelForm {
+                        doc: doc.clone(),
+                        docs: page.docs.clone(),
+                        text: now.clone(),
+                        edit: edit.clone(),
+                        read,
+                    }
+                }
+            }
             if mode() == Mode::Preview {
                 div { class: "editor-preview", role: "region", aria_label: "Preview of {doc.path}",
-                    if kind == DocKind::Flow {
+                    if kind == DocKind::Model {
+                        ModelPreview { read: read.clone().unwrap_or_else(|| Err(String::new())), graph: graph.clone() }
+                    } else if kind == DocKind::Flow {
                         FlowPreviewView { feature: feature.clone(), doc: doc.clone(), text: now.clone() }
                     } else {
                         Markdown { text: now.clone() }

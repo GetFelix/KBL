@@ -406,6 +406,22 @@ does not need, so `cargo test` at the root stays as it was. It gets its own CI j
   margin says so. Decision: a hunk names its section by the newer text's heading title, not its slug.
   Decision: the built-in log holds two published commits with stored copies (`docs.json` "copies"), and the
   fixture link takes `compare=1` to compare them without a click.
+- **Model form (11a)** gives a model file a Form mode between Text and Preview, as the TypeScript editor
+  does. Each schema of the file (the whole file, then each definition) gets a description box, a fieldset per
+  field with its name, type, required box, description, format for a string, allowed values, what it refers
+  to and the type of each item for a list, then Remove, New field and New definition. Every change is the
+  core's own replacement (`model_edit`), typed into the text box with the browser's insert, so the draft keeps
+  it and the form's Undo and Redo are the text box's own history. The form is drawn again from the new text
+  each time, so it never holds a copy of the schema; a field or schema the core leaves to Text mode says why.
+  The preview shows each schema's fields as a table and the references between schemas with the dependency
+  graph's layout, with the same facts as a list. The model's problems join the text box's, once, and keep the
+  file the core says to link, for 11b's button. Decision: the keyboard goes back to the control that made a
+  change by an id hashed from the schema's pointer, the field's name and the control, so a rename or a new
+  field lands on its own control even though the form is redrawn; when that control never appears the first
+  control of the form takes it. Decision: in Form mode the text box stays in the page, out of sight and out of
+  the tab order, because the form's changes are typed into it and a hidden box cannot take focus or keep
+  history. Decision: the API form, its preview and the problems' link button come in 11b, so this part only
+  shows the problem's words.
 - **Light theme** waits: the tokens carry it, but the specimen is dark and the toggle comes with settings.
 
 ## Parts
