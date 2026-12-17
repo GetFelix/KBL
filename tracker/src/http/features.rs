@@ -135,6 +135,27 @@ pub(super) async fn spec_copy<B: Broker>(
     )
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DocTextBody {
+    feature: ItemId,
+    doc: u32,
+}
+
+/// The text ingest stored of a linked doc at its newest read, for the editor to
+/// start from. Any person of the team reads it, as the docs list that names the
+/// doc; it writes nothing.
+pub(super) async fn doc_text<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Json(b): Json<DocTextBody>,
+) -> Response {
+    if let Err(res) = role_of(&call, &headers) {
+        return *res;
+    }
+    reply(call.tracker().feature_doc_text(&b.feature, b.doc).await)
+}
+
 /// How many feature ids `mine` answers with at most.
 const MINE_CAP: usize = 200;
 

@@ -945,6 +945,42 @@ impl<B: Broker> Tracker<B> {
         }
     }
 
+    /// Stores a copy of a linked doc's text under its content hash and answers
+    /// with the hash, for the editor to start from the published text
+    /// (docs/design/spec-editor.md#opening-the-text). The gate is the log: some
+    /// open feature has a linked doc whose newest good read names this hash, so
+    /// only text ingest read and recorded is stored. The same bytes twice store
+    /// once, and a doc that is also a spec shares nothing with the spec copies.
+    pub(crate) async fn ingest_doc_put(&self, text: &str) -> Result<Value, Error> {
+        if text.len() > kbl_core::doc_read::MAX_DOC_BYTES {
+            return Err(refused("too_big"));
+        }
+        let digest = kbl_core::artifact::ArtifactId::of(text.as_bytes());
+        self.begin().await?;
+        let wanted = {
+            let core = self.0.core.lock().await;
+            core.state.features.values().any(|f| {
+                f.closed.is_none()
+                    && f.docs
+                        .docs
+                        .values()
+                        .any(|d| d.read.as_ref().is_some_and(|r| r.digest == digest.as_str()))
+            })
+        };
+        if !wanted {
+            return Err(refused("not_wanted"));
+        }
+        match self
+            .0
+            .broker
+            .cursor_put(&doc_name(digest.as_str()), text.as_bytes().to_vec(), None)
+            .await
+        {
+            Ok(_) => Ok(json!({ "digest": digest })),
+            Err(e) => Err(Error::Felix(e)),
+        }
+    }
+
     pub(crate) async fn ingest_state(&self, source: &str) -> Result<Value, Error> {
         let name = state_name(source)?;
         match self.0.broker.cursor_get(&name).await {
@@ -992,6 +1028,11 @@ fn merged_request_reported(state: &State, item: &ItemId) -> bool {
 /// `:`, so the two never meet.
 pub(super) fn spec_name(digest: &str) -> String {
     format!("spec:{digest}")
+}
+
+/// The cache name of a stored doc copy, beside the spec copies.
+pub(super) fn doc_name(digest: &str) -> String {
+    format!("doc:{digest}")
 }
 
 fn state_name(source: &str) -> Result<String, Error> {

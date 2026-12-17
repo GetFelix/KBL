@@ -316,6 +316,7 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/features/docs/get", post(features::docs_get::<B>))
         .route("/v1/work/features/docs/link", post(features::doc_link::<B>))
         .route("/v1/work/features/docs/save", post(saves::save::<B>))
+        .route("/v1/work/features/docs/text", post(features::doc_text::<B>))
         .route(
             "/v1/work/features/docs/unlink",
             post(features::doc_unlink::<B>),

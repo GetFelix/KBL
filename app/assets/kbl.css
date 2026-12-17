@@ -977,9 +977,26 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .editor-tab { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--text-sm); color: var(--muted); }
 .editor-text { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
 .editor-text[hidden] { display: none; }
-.editor-box { width: 100%; min-width: 0; box-sizing: border-box; min-height: 24rem; resize: vertical; padding: var(--space-3); border-radius: var(--radius-md); border: 1px solid var(--line-strong); background: var(--inset); color: var(--text); font-size: var(--text-sm); line-height: 1.55; tab-size: 2; white-space: pre; overflow: auto; }
-.editor-box:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The text box lies over .editor-backdrop, a copy of its lines in the same font, width and
+   wrapping: the copy gives the box its height and each line its number in the gutter, so a
+   wrapped line keeps one number. .editor-scroll scrolls the two together. */
+.editor-scroll { --gutter: 3.25rem; max-height: min(44rem, 72vh); min-height: 24rem; overflow: auto; border-radius: var(--radius-md); border: 1px solid var(--line-strong); background: var(--inset); }
+.editor-scroll:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* In Form mode the text box is out of sight and out of the tab order, so its frame does not
+   scroll either: a scrolling region with nothing to focus is unreachable by keyboard. */
+.editor-text.sr-only .editor-scroll { overflow: hidden; }
+.editor-lines { position: relative; width: max-content; min-width: 100%; min-height: 100%; }
+.editor-lines.wrap { width: 100%; }
+.editor-backdrop, .editor-box { margin: 0; box-sizing: border-box; padding: var(--space-3) var(--space-3) var(--space-3) calc(var(--gutter) + var(--space-2)); font-size: var(--text-sm); line-height: 1.55; tab-size: 2; letter-spacing: normal; white-space: pre; overflow-wrap: normal; word-break: normal; }
+.editor-lines.wrap .editor-backdrop, .editor-lines.wrap .editor-box { white-space: pre-wrap; overflow-wrap: anywhere; }
+.editor-backdrop { color: transparent; pointer-events: none; user-select: none; min-height: 24rem; }
+.editor-backdrop .ln { position: relative; }
+.editor-backdrop .ln::before { content: attr(data-n); position: absolute; left: calc(-1 * var(--gutter) - var(--space-2)); width: var(--gutter); padding-right: var(--space-2); box-sizing: border-box; text-align: right; color: var(--subtle); font-variant-numeric: tabular-nums; }
+.editor-box { position: absolute; inset: 0; width: 100%; height: 100%; min-width: 0; resize: none; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text); overflow: hidden; outline: none; }
 .editor-box[readonly] { color: var(--muted); }
+.editor-caret { margin-left: auto; font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) { .editor-scroll { --gutter: 2.5rem; min-height: 16rem; max-height: 60vh; } .editor-backdrop { min-height: 16rem; } }
+@media (forced-colors: active) { .editor-scroll { border-color: CanvasText; } .editor-backdrop .ln::before { color: GrayText; } }
 .editor-preview { padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--raised); overflow-wrap: anywhere; }
 .editor-older, .editor-confirm { padding: var(--space-2) var(--space-3); border: 1px solid var(--warn); border-radius: var(--radius-md); background: var(--raised); }
 .editor-older p, .editor-confirm p { margin: 0 0 var(--space-2); }

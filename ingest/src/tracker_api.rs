@@ -257,6 +257,10 @@ pub(crate) trait Tracker: Send + Sync {
     /// Stores a spec copy and returns its artifact id.
     fn put_spec(&self, text: &str) -> impl Future<Output = Result<String>> + Send;
 
+    /// Stores a copy of a linked doc's text that a recorded read names, and
+    /// returns its artifact id.
+    fn put_doc(&self, text: &str) -> impl Future<Output = Result<String>> + Send;
+
     /// Stores the call-graph file CI wrote for `commit` of `repo`, which the
     /// tracker checks again, and returns its digest and counts.
     fn put_callgraph(
@@ -511,6 +515,21 @@ impl Tracker for Http {
         match (status, body["digest"].as_str()) {
             (200, Some(d)) => Ok(d.to_owned()),
             _ => bail!("could not store a spec copy: {status}: {body}"),
+        }
+    }
+
+    async fn put_doc(&self, text: &str) -> Result<String> {
+        let (status, body) = self
+            .send(
+                "/v1/ingest/docs",
+                self.client
+                    .post(format!("{}/v1/ingest/docs", self.base))
+                    .json(&json!({ "text": text })),
+            )
+            .await?;
+        match (status, body["digest"].as_str()) {
+            (200, Some(d)) => Ok(d.to_owned()),
+            _ => bail!("could not store a doc copy: {status}: {body}"),
         }
     }
 

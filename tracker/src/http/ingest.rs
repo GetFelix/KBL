@@ -31,6 +31,7 @@ pub(super) fn routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/ingest/roots", get(roots::<B>))
         .route("/v1/ingest/features", get(features::<B>))
         .route("/v1/ingest/specs", post(spec_put::<B>))
+        .route("/v1/ingest/docs", post(doc_put::<B>))
         // A call-graph file is up to 16 MiB of JSON, sent as the raw body.
         .route(
             "/v1/ingest/callgraphs",
@@ -327,6 +328,15 @@ async fn prove_login<B: Broker>(call: Call<B>, Json(b): Json<ProveBody>) -> Resp
 async fn spec_put<B: Broker>(call: Call<B>, Json(body): Json<SpecBody>) -> Response {
     match call.worker() {
         Ok(_) => reply(call.tracker().ingest_spec_put(&body.text).await),
+        Err(d) => denied(d),
+    }
+}
+
+/// `POST /v1/ingest/docs` `{text}`: stores a copy of a linked doc's text that
+/// a recorded read names, and answers with its hash.
+async fn doc_put<B: Broker>(call: Call<B>, Json(body): Json<SpecBody>) -> Response {
+    match call.worker() {
+        Ok(_) => reply(call.tracker().ingest_doc_put(&body.text).await),
         Err(d) => denied(d),
     }
 }

@@ -2717,6 +2717,24 @@ pub async fn feature_send(
                 return Ok(serde_json::json!({ "commit": c, "text": text }));
             }
         }
+        // And the texts of its linked files at their reads, which the editor starts from.
+        if r.path == "/v1/work/features/docs/text" {
+            const PAGES: &str = include_str!("../fixtures/docs.json");
+            let all: serde_json::Value = serde_json::from_str(PAGES).unwrap_or_default();
+            let f = r.body["feature"].as_str().unwrap_or_default();
+            let a = r.body["doc"].as_u64().unwrap_or_default();
+            let doc = all[f]["docs"]
+                .as_array()
+                .and_then(|ds| ds.iter().find(|d| d["a"].as_u64() == Some(a)).cloned());
+            if let Some(d) = doc
+                && let (Some(path), Some(commit)) =
+                    (d["path"].as_str(), d["read"]["commit"].as_str())
+                && let Some(text) = all[f]["texts"][path].as_str()
+            {
+                return Ok(serde_json::json!({ "doc": a, "commit": commit, "text": text }));
+            }
+            return Err(("no copy".into(), serde_json::json!({ "why": "no_copy" })));
+        }
         return Err((
             "The built-in log has no tracker, so nothing was sent.".into(),
             serde_json::Value::Null,

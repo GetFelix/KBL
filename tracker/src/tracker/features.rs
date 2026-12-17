@@ -1320,6 +1320,42 @@ impl<B: Broker> Tracker<B> {
         Ok(json!({ "commit": commit, "digest": digest, "text": text }))
     }
 
+    /// The text of linked doc `doc` as ingest last read it, from the copy
+    /// stored under the read's digest, for the editor to start from
+    /// (docs/design/spec-editor.md#opening-the-text). It reads only the copy the
+    /// log's newest good read names and checks the bytes against the name;
+    /// nothing is stored. `no_copy` when ingest has not stored one yet.
+    pub(crate) async fn feature_doc_text(
+        &self,
+        feature: &ItemId,
+        doc: u32,
+    ) -> Result<Value, Error> {
+        let refused = |why: &str| Error::Refused { why: why.into() };
+        self.begin().await?;
+        let (commit, digest) = {
+            let core = self.0.core.lock().await;
+            let f = (core.state.features.get(feature)).ok_or_else(|| refused("not_a_feature"))?;
+            let d = f.docs.docs.get(&doc).ok_or_else(|| refused("not_a_doc"))?;
+            let r = d.read.as_ref().ok_or_else(|| refused("not_read"))?;
+            (r.commit.clone(), r.digest.clone())
+        };
+        let got = self
+            .io(
+                None,
+                self.0.broker.cursor_get(&super::ingest::doc_name(&digest)),
+            )
+            .await
+            .map_err(Error::Felix)?;
+        let Some((bytes, _)) = got else {
+            return Err(refused("no_copy"));
+        };
+        if ArtifactId::of(&bytes).as_str() != digest {
+            return Err(refused("no_copy"));
+        }
+        let text = String::from_utf8(bytes).map_err(|_| refused("no_copy"))?;
+        Ok(json!({ "doc": doc, "commit": commit, "digest": digest, "text": text }))
+    }
+
     /// The open features `person` is tied to: owner, assigned unfinished work
     /// under them, or allowed to decide by the same check the write routes run.
     /// At most `cap` ids in id order, and whether more were left out.

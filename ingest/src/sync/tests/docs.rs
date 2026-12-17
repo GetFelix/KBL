@@ -87,6 +87,22 @@ async fn a_linked_file_is_read_at_the_default_branch_head_and_summarised_once_pe
 }
 
 #[tokio::test]
+async fn a_good_read_stores_a_copy_of_the_text_under_the_read_digest() {
+    let rig = featured_rig();
+    f1(&rig);
+    at_31(&rig);
+    doc(&rig, 1, DocKind::Api, "GetFelix/felix", "api/orders.yaml");
+    head_at(&rig, HEAD);
+    rig.gh.on("GET", "/contents/api/orders.yaml?ref=", raw(API));
+    let ingest = rig.ingest(json!([admit_rule()]));
+    ingest.poll(false).await.unwrap();
+    let d = &rig.tracker.state().features[&id("f1")].docs.docs[&1];
+    let digest = &d.read.as_ref().unwrap().digest;
+    // The editor starts from this copy: the same bytes the read summarised.
+    assert_eq!(rig.tracker.doc_copy(digest).as_deref(), Some(API));
+}
+
+#[tokio::test]
 async fn a_flow_doc_is_read_for_its_step_bindings_alone() {
     let rig = featured_rig();
     f1(&rig);

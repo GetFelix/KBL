@@ -266,6 +266,7 @@ struct Inner {
     roots_show_open: bool,
     /// Spec copies stored, by artifact id.
     specs: BTreeMap<String, String>,
+    docs: BTreeMap<String, String>,
     /// Call-graph files stored, by artifact id, with their commit.
     graphs: BTreeMap<String, (String, Vec<u8>)>,
     /// Slices stored, by artifact id.
@@ -306,6 +307,7 @@ impl Default for Fake {
             refused: 0,
             roots_show_open: false,
             specs: BTreeMap::new(),
+            docs: BTreeMap::new(),
             graphs: BTreeMap::new(),
             slices: BTreeMap::new(),
             deciders: HashSet::new(),
@@ -647,6 +649,11 @@ impl Fake {
     pub(crate) fn spec(&self, digest: &str) -> Option<String> {
         self.0.lock().unwrap().specs.get(digest).cloned()
     }
+
+    /// The doc copy stored under `digest`.
+    pub(crate) fn doc_copy(&self, digest: &str) -> Option<String> {
+        self.0.lock().unwrap().docs.get(digest).cloned()
+    }
 }
 
 impl Tracker for Fake {
@@ -869,6 +876,28 @@ impl Tracker for Fake {
             .lock()
             .unwrap()
             .specs
+            .insert(digest.clone(), text.to_owned());
+        Ok(digest)
+    }
+
+    async fn put_doc(&self, text: &str) -> Result<String> {
+        let digest = kbl_core::artifact::ArtifactId::of(text.as_bytes())
+            .as_str()
+            .to_owned();
+        // As the tracker does: only text a recorded read names.
+        let named = self.0.lock().unwrap().state.features.values().any(|f| {
+            f.docs
+                .docs
+                .values()
+                .any(|d| d.read.as_ref().is_some_and(|r| r.digest == digest))
+        });
+        if !named {
+            anyhow::bail!("could not store a doc copy: not_wanted");
+        }
+        self.0
+            .lock()
+            .unwrap()
+            .docs
             .insert(digest.clone(), text.to_owned());
         Ok(digest)
     }
