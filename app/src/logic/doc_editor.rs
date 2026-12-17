@@ -23,12 +23,12 @@ pub fn is_markdown(kind: DocKind) -> bool {
 /// A Markdown file previews as a page and a flow as its steps in list form. A model and an
 /// API preview with their forms.
 pub fn has_preview(kind: DocKind) -> bool {
-    is_markdown(kind) || matches!(kind, DocKind::Flow | DocKind::Model)
+    is_markdown(kind) || matches!(kind, DocKind::Flow | DocKind::Model | DocKind::Api)
 }
 
-/// A model has a form; other kinds are edited as text. An API's form comes in part 11b.
+/// A model and an API have a form; other kinds are edited as text.
 pub fn has_form(kind: DocKind) -> bool {
-    kind == DocKind::Model
+    matches!(kind, DocKind::Model | DocKind::Api)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -788,6 +788,8 @@ mod tests {
         assert_eq!(next_mode(Mode::Form, Model), Mode::Preview);
         assert_eq!(next_mode(Mode::Preview, Model), Mode::Text);
         assert_eq!(next_mode(Mode::Text, Spec), Mode::Preview);
-        assert_eq!(next_mode(Mode::Text, Api), Mode::Text);
+        assert_eq!(next_mode(Mode::Text, Api), Mode::Form);
+        assert_eq!(next_mode(Mode::Form, Api), Mode::Preview);
+        assert_eq!(next_mode(Mode::Text, Flow), Mode::Preview);
     }
 }

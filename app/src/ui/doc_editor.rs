@@ -9,6 +9,7 @@
 use dioxus::prelude::*;
 
 use crate::app::{self, Drafts, Store};
+use crate::logic::api_form::{api_form, api_preview, api_problems, link_kind};
 use crate::logic::doc_editor::{
     DraftStore, EDIT_MAX_BYTES, MAX_PROBLEMS, Mode, Problem, authorize_url, base_of, compare_url,
     decode_file, draft_key, editor_controls, find_problems, has_form, has_preview, hold_draft,
@@ -16,7 +17,10 @@ use crate::logic::doc_editor::{
     opened_at, other_drafts, problem_count, save_control, save_label, save_refusal, save_request,
     utf16_at,
 };
-use crate::logic::feature_docs::{DocKind, DocRow, DocsContext, DocsPage, save_state};
+use crate::logic::feature_docs::{
+    DocKind, DocRow, DocsContext, DocsPage, doc_controls, link_request, save_state,
+};
+use crate::logic::features::Control;
 use crate::logic::flow::{
     FlowPreview, bound_only, diagram_note, label_of, parse_flow_read, unsupported_words,
 };
@@ -26,6 +30,7 @@ use crate::logic::model_form::{
 };
 use crate::net;
 
+use super::api_form::{ApiFormView, ApiPreviewView, LinkIt};
 use super::feature_dialogs::{Said, typing};
 use super::feature_flows::StepList;
 use super::markdown_view::Markdown;
@@ -47,14 +52,20 @@ fn byte_at_utf16(text: &str, u: usize) -> usize {
     text.len()
 }
 
-/// The text box's problems, and for a model the core's as well.
+/// The text box's problems, and for a model or an API the core's as well.
 fn all_problems(text: &str, doc: &DocRow, docs: &[DocRow]) -> Vec<Problem> {
     let base = find_problems(text, doc.kind, &doc.path);
-    if doc.kind != DocKind::Model {
-        return base;
-    }
-    let linked = linked_paths(doc, docs);
-    merge_problems(base, model_problems(&doc.path, text, &linked), MAX_PROBLEMS)
+    let core = match doc.kind {
+        DocKind::Model => model_problems(&doc.path, text, &linked_paths(doc, docs)),
+        DocKind::Api => api_problems(&doc.path, text, &linked_paths(doc, docs)),
+        _ => return base,
+    };
+    merge_problems(base, core, MAX_PROBLEMS)
+}
+
+/// The last segment of a path, which a file linked from the editor takes as its title.
+fn file_title(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_string()
 }
 
 fn eval_focus(id: &str) {
@@ -385,12 +396,46 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
         .as_ref()
         .zip(pr.as_ref())
         .and_then(|(r, p)| compare_url(&doc.repo, &r.commit, &p.head));
+    // Link it, from the problems or the API preview: the file joins this feature in the same
+    // repo with its last segment as the title, as on the artifacts list, and the docs are read
+    // again so the problem goes.
+    let link_ctl = doc_controls(ctx).0;
+    let (lf, lrepo, lctl) = (feature.clone(), doc.repo.clone(), link_ctl.clone());
+    let mut linking = use_signal(|| false);
+    let link_file = use_callback(move |path: String| {
+        if !lctl.enabled {
+            said.set(lctl.reason.clone());
+            return;
+        }
+        if linking() {
+            return;
+        }
+        let req = link_request(&lf, link_kind(&path), &lrepo, &path, &file_title(&path));
+        linking.set(true);
+        spawn(async move {
+            match app::feature_write(store, req).await {
+                Ok(()) => {
+                    said.set(format!("{path} linked."));
+                    app::reread_docs(store);
+                }
+                Err(why) => said.set(why),
+            }
+            linking.set(false);
+        });
+    });
+    let of = feature.clone();
+    let open_doc = use_callback(move |a: u32| store.editing.set(Some((of.clone(), a))));
     let preview_on = has_preview(kind);
     let form_on = has_form(kind);
-    let read = (form_on && mode() != Mode::Text).then(|| model_form(&doc.path, &now));
-    let graph = (form_on && mode() == Mode::Preview)
+    let model = kind == DocKind::Model && mode() != Mode::Text;
+    let read = model.then(|| model_form(&doc.path, &now));
+    let graph = (model && mode() == Mode::Preview)
         .then(|| model_graph(&doc.path, &now))
         .flatten();
+    let api_read =
+        (kind == DocKind::Api && mode() == Mode::Form).then(|| api_form(&doc.path, &now));
+    let api_shown = (kind == DocKind::Api && mode() == Mode::Preview)
+        .then(|| api_preview(&doc, &now, &page.docs));
     let hint = format!(
         "Esc leaves the text box. {} Undo and redo work as in any text box{}",
         if tab_indents() {
@@ -535,11 +580,28 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
                         read,
                     }
                 }
+                if let Some(read) = api_read.clone() {
+                    ApiFormView {
+                        doc: doc.clone(),
+                        docs: page.docs.clone(),
+                        text: now.clone(),
+                        edit: edit.clone(),
+                        read,
+                    }
+                }
             }
             if mode() == Mode::Preview {
                 div { class: "editor-preview", role: "region", aria_label: "Preview of {doc.path}",
                     if kind == DocKind::Model {
                         ModelPreview { read: read.clone().unwrap_or_else(|| Err(String::new())), graph: graph.clone() }
+                    } else if let Some(shown) = api_shown.clone() {
+                        ApiPreviewView {
+                            read: shown,
+                            docs: page.docs.clone(),
+                            link: link_ctl.clone(),
+                            on_link: move |p: String| link_file.call(p),
+                            on_open: move |a: u32| open_doc.call(a),
+                        }
                     } else if kind == DocKind::Flow {
                         FlowPreviewView { feature: feature.clone(), doc: doc.clone(), text: now.clone() }
                     } else {
@@ -564,7 +626,13 @@ pub(super) fn Editor(feature: String, doc: DocRow, page: DocsPage, checking: boo
                 }
             }
             }
-            Problems { problems, text: now.clone(), mode }
+            Problems {
+                problems,
+                text: now.clone(),
+                mode,
+                link: link_ctl.clone(),
+                on_link: move |p: String| link_file.call(p),
+            }
             div { class: "editor-save",
                 div { class: "btns",
                     button {
@@ -707,7 +775,13 @@ fn Older(
 
 /// The problems with the text, each a button that puts the caret on its line.
 #[component]
-fn Problems(problems: Vec<Problem>, text: String, mode: Signal<Mode>) -> Element {
+fn Problems(
+    problems: Vec<Problem>,
+    text: String,
+    mode: Signal<Mode>,
+    link: Control,
+    on_link: EventHandler<String>,
+) -> Element {
     let mut mode = mode;
     let n = problems.len();
     rsx! {
@@ -732,6 +806,10 @@ fn Problems(problems: Vec<Problem>, text: String, mode: Signal<Mode>) -> Element
                                 }
                             } else {
                                 span { "{p.message}" }
+                            }
+                            if let Some(path) = p.link.clone() {
+                                " "
+                                LinkIt { path, control: link.clone(), place: "problem-link", on_link }
                             }
                         }
                     }

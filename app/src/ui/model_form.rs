@@ -49,7 +49,7 @@ fn schema_key(pointer: &str) -> String {
 /// Types the replacement into the text box, then puts the keyboard on `focus` once the form is
 /// drawn again. The new control may not be there yet, so it is looked for a few times; when it
 /// never comes, the first control of the form takes the keyboard.
-fn type_and_focus(start: usize, end: usize, text: &str, focus: &str) {
+pub(super) fn type_and_focus(start: usize, end: usize, text: &str, focus: &str) {
     let t = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
     document::eval(&format!(
         "const b = document.getElementById('editor-text'); if (b) {{ b.focus({{ preventScroll: true }}); b.setSelectionRange({start}, {end}); \
@@ -69,7 +69,7 @@ fn focus_script(id: &str) -> String {
     )
 }
 
-fn focus_later(id: &str) {
+pub(super) fn focus_later(id: &str) {
     document::eval(&focus_script(id));
 }
 
@@ -97,6 +97,32 @@ pub(super) fn ModelForm(
             }
         }
     });
+    let locked = (!edit.enabled).then(|| edit.reason.clone());
+    let note = form_note(&read, &edit);
+    rsx! {
+        div { class: "model-form", id: "model-form", role: "region", aria_label: "Form",
+            FormHistory { edit: edit.clone() }
+            p { class: "note", "{note}" }
+            if let Ok(form) = &read {
+                fieldset { class: "model-form-body", disabled: locked.is_some(),
+                    legend { class: "sr-only", "Schemas" }
+                    for s in form.schemas.iter() {
+                        {
+                            let choices = ref_choices(&doc, form, &docs);
+                            rsx! { SchemaView { key: "{s.pointer}", schema: s.clone(), choices, apply } }
+                        }
+                    }
+                    AddDef { form: form.clone(), apply }
+                }
+            }
+        }
+    }
+}
+
+/// Undo and Redo for a form: the text box's own history, which holds the form's changes too.
+#[component]
+pub(super) fn FormHistory(edit: Control) -> Element {
+    let Said(mut said) = use_context();
     let ed = edit.clone();
     let history = use_callback(move |undo: bool| {
         if !ed.enabled {
@@ -122,46 +148,74 @@ pub(super) fn ModelForm(
             }
         });
     });
-    let locked = (!edit.enabled).then(|| edit.reason.clone());
-    let note = match (&read, &locked) {
-        (Err(why), _) => why.clone(),
-        (Ok(_), Some(why)) => why.clone(),
-        (Ok(_), None) => NOTE.into(),
-    };
+    let locked = !edit.enabled;
     rsx! {
-        div { class: "model-form", id: "model-form", role: "region", aria_label: "Form",
-            div { class: "editor-bar", role: "group", aria_label: "Form history",
-                button {
-                    class: "btn small",
-                    r#type: "button",
-                    id: "form-undo",
-                    "aria-disabled": locked.is_some().then_some("true"),
-                    onclick: move |_| history.call(true),
-                    "Undo"
-                }
-                button {
-                    class: "btn small",
-                    r#type: "button",
-                    id: "form-redo",
-                    "aria-disabled": locked.is_some().then_some("true"),
-                    onclick: move |_| history.call(false),
-                    "Redo"
-                }
+        div { class: "editor-bar", role: "group", aria_label: "Form history",
+            button {
+                class: "btn small",
+                r#type: "button",
+                id: "form-undo",
+                "aria-disabled": locked.then_some("true"),
+                onclick: move |_| history.call(true),
+                "Undo"
             }
-            p { class: "note", "{note}" }
-            if let Ok(form) = &read {
-                fieldset { class: "model-form-body", disabled: locked.is_some(),
-                    legend { class: "sr-only", "Schemas" }
-                    for s in form.schemas.iter() {
-                        {
-                            let choices = ref_choices(&doc, form, &docs);
-                            rsx! { SchemaView { key: "{s.pointer}", schema: s.clone(), choices, apply } }
-                        }
-                    }
-                    AddDef { form: form.clone(), apply }
+            button {
+                class: "btn small",
+                r#type: "button",
+                id: "form-redo",
+                "aria-disabled": locked.then_some("true"),
+                onclick: move |_| history.call(false),
+                "Redo"
+            }
+        }
+    }
+}
+
+/// A labelled menu of (value, label) choices that asks for a change when one is picked.
+#[component]
+pub(super) fn Choice(
+    id: String,
+    label: String,
+    value: String,
+    options: Vec<(String, String)>,
+    on_commit: EventHandler<String>,
+) -> Element {
+    rsx! {
+        div { class: "mf-control",
+            label { r#for: "{id}", "{label}" }
+            select {
+                id: "{id}",
+                onchange: move |e| on_commit.call(e.value()),
+                for (v, l) in options.iter() {
+                    option { key: "{v}", value: "{v}", selected: *v == value, "{l}" }
                 }
             }
         }
+    }
+}
+
+/// A labelled box to tick.
+#[component]
+pub(super) fn Check(id: String, label: String, on: bool, on_commit: EventHandler<bool>) -> Element {
+    rsx! {
+        div { class: "mf-control mf-check",
+            input {
+                id: "{id}",
+                r#type: "checkbox",
+                checked: on,
+                onchange: move |e| on_commit.call(e.checked()),
+            }
+            label { r#for: "{id}", "{label}" }
+        }
+    }
+}
+
+/// The note under a form's history: why there is no form, why it is read only, or how it works.
+pub(super) fn form_note<T>(read: &Result<T, String>, edit: &Control) -> String {
+    match read {
+        Err(why) => why.clone(),
+        Ok(_) if !edit.enabled => edit.reason.clone(),
+        Ok(_) => NOTE.into(),
     }
 }
 
@@ -231,7 +285,7 @@ fn SchemaView(
 }
 
 #[component]
-fn TextBox(
+pub(super) fn TextBox(
     id: String,
     label: String,
     value: String,
