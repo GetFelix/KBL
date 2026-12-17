@@ -205,6 +205,10 @@ services:
     build:
       context: ..
       dockerfile: dashboard/Dockerfile
+      # The Dioxus app at /app/ adds dx and a release wasm build to the cold build, so the quick
+      # start leaves it out; KBL_APP=1 docker compose build dashboard puts it in.
+      args:
+        KBL_APP: ${KBL_APP:-0}
     # nginx exits if the tracker's name does not resolve yet.
     restart: on-failure
     # The page's Content-Security-Policy allows these gateways: the dashboard's

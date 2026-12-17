@@ -1,5 +1,6 @@
 .git
 target
+app/target
 dev/state
 dashboard/node_modules
 dashboard/dist

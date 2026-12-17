@@ -463,6 +463,19 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
   fails on either call, so the next view cannot bring one back. Checked by serving the web build with the
   policy from `kbl-csp.sh` in WebKitGTK: the 12b build fails at start, this one draws, types a form change,
   undoes it, follows the system theme and sets the title with no refusal.
+- **Served at /app/ (12d)**: the dashboard image builds the app with `dx build --release --platform web
+  --base-path app` in its own stage and nginx serves it at `/app/`, beside the TypeScript page, under the same
+  Content-Security-Policy and the same `/v1` proxy, so the port can be used against a real tracker before it
+  replaces anything. The app keeps its views in the query string and asks the tracker at its own origin, so
+  nothing in it changed for the path. Decision: one image, not a second one, because the app needs the same
+  origin, policy and proxy as the page and a second image would duplicate the nginx setup. Decision: `dx` runs
+  with `NO_DOWNLOADS`, so it fetches nothing at build time: `dx` and wasm-bindgen-cli come from crates.io at
+  locked versions, wasm-opt from binaryen 129 checked against its published sha256, and esbuild from the
+  dashboard's package-lock; its usage report is turned off. Decision: `KBL_APP=0` skips the stage and `dev/compose.yml` sets it unless
+  `KBL_APP=1` is given, because installing `dx` and building the release wasm adds about ten minutes to the
+  quick start's cold build; the release images build it, and the release job checks `/app/index.html` is there.
+  Checked by serving the release build under `/app/` with the policy from `kbl-csp.sh`: Home draws with its
+  fonts and styles and nothing is refused.
 
 ## Parts
 
@@ -480,4 +493,4 @@ does not need, so `cargo test` at the root stays as it was. CI checks it in its 
 10. Docs and the spec editor.
 11. The model and API forms, the code view.
 12. Desktop and phone packages, CI jobs (12a), browser checks (axe, screenshots), light theme (12b), CSP (12c),
-    and retiring the TypeScript page.
+    serving it at `/app/` (12d) and retiring the TypeScript page.

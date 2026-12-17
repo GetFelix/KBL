@@ -296,6 +296,7 @@ jobs:
             docker run --rm --entrypoint kbl-ingest kbl-tracker:check --help > /dev/null
           else
             docker run --rm --entrypoint ls kbl-dashboard:check /usr/share/nginx/html/index.html
+            docker run --rm --entrypoint ls kbl-dashboard:check /usr/share/nginx/html/app/index.html
             test "$(docker run --rm --entrypoint id kbl-dashboard:check -u)" != 0
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

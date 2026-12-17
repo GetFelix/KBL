@@ -33,6 +33,37 @@ WORKDIR /src/dashboard
 # esbuild's install script only checks its binary; the platform package already carries it.
 RUN npm ci --ignore-scripts && npm run build
 
+# The Dioxus app (app/, docs/design/dioxus-port.md), served at /app/ beside the TypeScript page
+# while the port runs. KBL_APP=0 skips it (dev/compose.yml does, to keep the quick start's cold
+# build short). dx builds with NO_DOWNLOADS, so every tool it runs comes from here: dx itself and
+# wasm-bindgen-cli from crates.io at locked versions, wasm-opt from binaryen's release checked
+# against its published sha256, and esbuild from the dashboard's package-lock.
+# DX_TELEMETRY_ENABLED=0 keeps dx from reporting the build.
+FROM build AS app
+ARG KBL_APP=1
+ARG DIOXUS_CLI_VERSION=0.7.12
+ARG BINARYEN_VERSION=129
+ARG BINARYEN_SHA256_X86_64=50b9fa62b9abea752da92ec57e0c555fee578760cd237c40107957715d2976ba
+ARG BINARYEN_SHA256_AARCH64=81d46b86b10876ab615eec67e09fcc5615115a7b189cfe3d466725ee36c46ac2
+WORKDIR /src/app
+RUN set -eu; \
+    mkdir -p /out/app; \
+    if [ "$KBL_APP" != 1 ]; then exit 0; fi; \
+    case "$(uname -m)" in \
+      x86_64) arch=x86_64; sha="$BINARYEN_SHA256_X86_64" ;; \
+      aarch64) arch=aarch64; sha="$BINARYEN_SHA256_AARCH64" ;; \
+      *) echo "unsupported platform $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/binaryen.tar.gz "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-${arch}-linux.tar.gz"; \
+    echo "${sha}  /tmp/binaryen.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/binaryen.tar.gz -C /opt; \
+    rm /tmp/binaryen.tar.gz; \
+    cargo install dioxus-cli --locked --version "$DIOXUS_CLI_VERSION"; \
+    cargo install wasm-bindgen-cli --locked --version "$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"; \
+    PATH="/opt/binaryen-version_${BINARYEN_VERSION}/bin:/src/dashboard/node_modules/.bin:$PATH" NO_DOWNLOADS=1 DX_TELEMETRY_ENABLED=0 \
+      dx build --release --platform web --base-path app --cargo-args=--locked; \
+    cp -r target/dx/kbl-app/release/web/public/. /out/app/
+
 FROM public.ecr.aws/nginx/nginx-unprivileged:1-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
 # The base image renders templates into conf.d at start, after it has read the
 # container's resolvers into NGINX_LOCAL_RESOLVERS.
@@ -42,4 +73,5 @@ ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
 COPY --chmod=755 dashboard/kbl-csp.sh /docker-entrypoint.d/15-kbl-csp.sh
 COPY dashboard/nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=build /src/dashboard/dist /usr/share/nginx/html
+COPY --from=app /out/app /usr/share/nginx/html/app
 USER 101
