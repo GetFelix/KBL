@@ -309,3 +309,76 @@ fn the_tree_serialises_for_the_app() {
     );
     assert_eq!(v["relations"][1]["about"], "Folds the log it serves.");
 }
+
+#[test]
+fn a_level_lifts_links_to_its_parts_and_what_is_around_it() {
+    let (a, _) = sample();
+    let top = a.level("").unwrap();
+    assert_eq!(top.trail, vec![]);
+    let parts: Vec<(&str, Side, u32, usize)> = top
+        .parts
+        .iter()
+        .map(|p| (p.id.as_str(), p.side, p.col, p.inside))
+        .collect();
+    // tracker uses core, so it sits left of it.
+    assert_eq!(
+        parts,
+        [("tracker", Side::In, 0, 0), ("core", Side::In, 1, 6)]
+    );
+    assert_eq!(
+        top.links,
+        [LevelLink {
+            from: "tracker".into(),
+            to: "core".into(),
+            count: 1,
+            about: vec!["Folds the log it serves.".into()],
+        }]
+    );
+
+    // Inside core: Fold's use of core/graph is drawn between the two parts.
+    let core = a.level("core").unwrap();
+    let ids: Vec<&str> = core.trail.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(ids, ["KBL"]);
+    assert_eq!(
+        core.links
+            .iter()
+            .map(|l| (l.from.as_str(), l.to.as_str()))
+            .collect::<Vec<_>>(),
+        [("core/work-fold", "core/graph"), ("tracker", "core")]
+    );
+
+    // Inside the work fold, core/graph is outside, on the used side.
+    let fold = a.level("core/work-fold").unwrap();
+    let parts: Vec<(&str, Side)> = fold.parts.iter().map(|p| (p.id.as_str(), p.side)).collect();
+    assert_eq!(
+        parts,
+        [
+            ("core/work-fold/Fold", Side::In),
+            ("core/work-fold/State", Side::In),
+            ("core/graph", Side::Used),
+        ]
+    );
+    assert_eq!(fold.links.len(), 1);
+    assert_eq!(fold.links[0].from, "core/work-fold/Fold");
+
+    // The tracker's own use of core is drawn to core's edge.
+    let tracker_side: Vec<(&str, &str)> = core
+        .links
+        .iter()
+        .map(|l| (l.from.as_str(), l.to.as_str()))
+        .collect();
+    assert!(
+        tracker_side.contains(&("tracker", "core")),
+        "{tracker_side:?}"
+    );
+
+    // A leaf, with its own uses and users.
+    let leaf = a.level("core/work-fold/Fold").unwrap();
+    // A leaf has nothing inside; what it uses still shows around it.
+    assert!(leaf.parts.iter().all(|p| p.side != Side::In));
+    assert_eq!(leaf.parts.len(), 1);
+    assert_eq!(leaf.uses[0].id, "core/graph");
+    let core_level = a.level("core").unwrap();
+    assert_eq!(core_level.used_by[0].id, "tracker");
+    assert!(a.level("nope").is_none());
+}

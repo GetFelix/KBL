@@ -7,6 +7,7 @@ pub mod advice;
 pub mod api_form;
 #[cfg(feature = "native")]
 pub mod app_sign_in;
+pub mod arch;
 pub mod card;
 pub mod charts;
 pub mod code;

@@ -85,6 +85,26 @@ An element takes these keys, and no others:
 CI runs it on every pull request. `kbl-tool arch show` prints the files as one
 tree in JSON, as KBL reads them.
 
+## The map
+
+The app's Architecture page (under Plan) draws a repo's files one level at a
+time. The frame is the element you are in and holds its parts; within it, a
+part that uses another sits to its left. What uses the element from outside
+stands left of the frame and what it uses right of it, drawn dashed. Links are
+lifted the way C4 draws them: a method in `kbl-app` that calls a method in
+`kbl-tracker` shows as one arrow between the two containers at the top, and
+between the two components a level down. Select a box to see what it is, its
+path, its signature and what it links to; open it to go down a level, and the
+trail above climbs back. On a phone the level is listed.
+
+`kbl_wasm::architecture_level` cuts a level out of the tree that
+`kbl-tool arch show` prints; the app asks the tracker for that tree with
+`POST /v1/work/code/architecture` and the built-in log carries KBL's own.
+
+![The top level of KBL's own files](design/img/architecture-map.png)
+
+![Inside the work fold: what uses it on the left, what it uses on the right](design/img/architecture-map-component.png)
+
 ## Why this format
 
 C4 tools' formats (Structurizr's DSL and workspace JSON, LikeC4) stop at

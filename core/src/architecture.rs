@@ -51,7 +51,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use yaml_rust2::{Yaml, YamlLoader};
 
 /// The value every file's `format` key holds.
@@ -66,7 +66,7 @@ pub const MAX_FILES: usize = 256;
 pub const MAX_ELEMENTS: usize = 20_000;
 
 /// What an element is. The first three are C4's levels; the rest are code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// The whole software; the root, from the files' `name`.
@@ -153,39 +153,40 @@ impl Kind {
 }
 
 /// One part of the software.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Element {
     /// The full id: the parent's id, `/`, and the element's own key. The
     /// system's id is empty.
     pub id: String,
     pub kind: Kind,
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
     /// Where the element lives, from the repo root: its own `path`, or its
     /// parent's. A path ending in `/` is a directory.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// For a declared kind, the name to find declared at `path`: its
     /// `symbol`, or its name.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symbol: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<String>,
     /// The file under [`DIR`] that declares it.
+    #[serde(default)]
     pub file: String,
 }
 
 /// One element using another.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Relation {
     pub from: String,
     pub to: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
 }
 
@@ -201,10 +202,11 @@ pub struct Problem {
 }
 
 /// The files read together.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Architecture {
     /// Every element, the system first, each before its children.
     pub elements: Vec<Element>,
+    #[serde(default)]
     pub relations: Vec<Relation>,
 }
 
@@ -809,6 +811,10 @@ pub fn check(arch: &Architecture, look: &mut dyn FnMut(&str) -> Found) -> Vec<Pr
     out.sort();
     out
 }
+
+mod level;
+
+pub use level::{Crumb, Level, LevelLink, MAX_LEVEL_PARTS, Part, Side};
 
 #[cfg(test)]
 mod tests;

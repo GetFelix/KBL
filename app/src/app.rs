@@ -180,6 +180,8 @@ pub struct Store {
     pub graph: Signal<crate::logic::feature_graph::GraphView>,
     /// The work map's form, filters and selection, as the address has them.
     pub map: Signal<crate::logic::work_map::MapView>,
+    /// Where the architecture map is, as the address has it.
+    pub arch: Signal<crate::logic::arch::ArchView>,
 }
 
 /// A feature page's dialog: the commit panel, publishing a spec commit, or a reason for
@@ -450,6 +452,7 @@ impl Store {
             feature_said: Signal::new(String::new()),
             graph: Signal::new(crate::logic::feature_graph::decode_graph(&search)),
             map: Signal::new(crate::logic::work_map::decode_map(&search)),
+            arch: Signal::new(crate::logic::arch::decode_arch(&search)),
             activity: Signal::new(Rc::new(Activities::new())),
             fold: Signal::new(None),
             writes: Signal::new(Writes::default()),
@@ -1386,6 +1389,10 @@ pub fn show_spec(mut store: Store, spec: ViewSpec, push: bool) {
     if *store.map.peek() != map {
         store.map.set(map);
     }
+    let arch = crate::logic::arch::decode_arch(&search);
+    if *store.arch.peek() != arch {
+        store.arch.set(arch);
+    }
     store.view.set(spec.view);
     store.spec.set(spec);
     settle(store);
@@ -1527,6 +1534,10 @@ pub fn follow_history(mut store: Store) {
             let map = crate::logic::work_map::decode_map(&search);
             if *store.map.peek() != map {
                 store.map.set(map);
+            }
+            let arch = crate::logic::arch::decode_arch(&search);
+            if *store.arch.peek() != arch {
+                store.arch.set(arch);
             }
             let open = decode_item(&search);
             if *store.open.peek() != open {
@@ -2473,6 +2484,69 @@ pub fn set_map(mut store: Store, v: crate::logic::work_map::MapView) {
     let push = was.mode != v.mode;
     store.map.set(v);
     net::set_address(&search, push);
+}
+
+/// Moves the architecture map: another repo or element makes a history entry, so Back climbs
+/// out again; a selection or a form does not.
+pub fn set_arch(mut store: Store, v: crate::logic::arch::ArchView) {
+    let was = store.arch.peek().clone();
+    if was == v {
+        return;
+    }
+    let search = crate::logic::arch::encode_arch(&net::current_search(), &v);
+    let push = was.repo != v.repo || was.at != v.at;
+    store.arch.set(v);
+    net::set_address(&search, push);
+}
+
+/// Asks the tracker for the repos it has architecture files for (`repo` None) or for one repo's
+/// tree. A read, though the route is a POST; the built-in log answers from
+/// fixtures/architecture.json, KBL's own files.
+pub async fn arch_read(store: Store, repo: Option<String>) -> Result<serde_json::Value, String> {
+    let body = match &repo {
+        Some(r) => serde_json::json!({ "repo": r }),
+        None => serde_json::json!({}),
+    };
+    // The built-in log has its trees on board, signed in or not.
+    #[cfg(feature = "fixture")]
+    if matches!(*store.conn.peek(), Conn::Fixture)
+        || store
+            .tracker
+            .peek()
+            .as_ref()
+            .is_some_and(|t| t.is_fixture())
+    {
+        return Ok(fixture_arch(repo.as_deref()));
+    }
+    let r = crate::logic::features::Request {
+        path: "/v1/work/code/architecture".into(),
+        body,
+    };
+    feature_send(store, r).await.map_err(|(why, _)| why)
+}
+
+/// The built-in log's answer to an architecture read.
+#[cfg(feature = "fixture")]
+fn fixture_arch(repo: Option<&str>) -> serde_json::Value {
+    const TREES: &str = include_str!("../fixtures/architecture.json");
+    let all: serde_json::Value = serde_json::from_str(TREES).unwrap_or_default();
+    match repo {
+        None => serde_json::json!({
+            "repos": all.as_object().map(|o| o.iter().map(|(k, v)| serde_json::json!({
+                "repo": k,
+                "commit": v["commit"],
+                "problems": v["problems"].as_array().map_or(0, Vec::len),
+            })).collect::<Vec<_>>()).unwrap_or_default()
+        }),
+        Some(r) => {
+            let mut v = all[r].clone();
+            if v.is_null() {
+                v = serde_json::json!({ "tree": null, "problems": [] });
+            }
+            v["repo"] = serde_json::json!(r);
+            v
+        }
+    }
 }
 
 /// Every open item on one graph, as the log lays it out now. Reading the snapshot ties the map

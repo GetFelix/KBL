@@ -321,6 +321,7 @@ pub fn run(mut store: Store, id: &str) {
         "view-blocked" => app::open_view(store, View::Blocked),
         "view-features" => app::open_view(store, View::Features),
         "view-map" => app::open_view(store, View::Map),
+        "view-arch" => app::open_view(store, View::Arch),
         "metrics" => app::open_view(store, View::Metrics),
         "spend" => app::open_view(store, View::Spend),
         "prices" => app::open_view(store, View::Prices),
