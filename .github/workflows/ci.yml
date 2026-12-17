@@ -343,6 +343,8 @@ jobs:
       # promises about 10 minutes.
       - name: Quick start, cold
         run: |
+          # Without pipefail, tee hides a failed start and the next step fails instead.
+          set -o pipefail
           start=$SECONDS
           dev/quickstart.sh 2>&1 | tee quickstart.log
           took=$((SECONDS - start))
