@@ -64,6 +64,11 @@ pub(crate) struct Config {
     /// is refused, so a team admin cannot name another team's secret.
     #[serde(default)]
     pub(crate) allowed_secrets: Vec<String>,
+    /// The worker's own key, which opens a secret an org admin pastes on
+    /// the Sources page. `kbl-ingest key --file` makes it and prints the
+    /// line to register for the worker group.
+    #[serde(default)]
+    pub(crate) key_file: Option<std::path::PathBuf>,
 }
 
 fn default_poll() -> u64 {
@@ -362,8 +367,13 @@ impl Config {
             "budget_share must be above 0 and at most 1"
         );
         match (&cfg.github, &cfg.jira, &cfg.ado, &cfg.gitlab) {
+            // A tracker-managed worker may wait for the credential an org
+            // admin pastes on the Sources page.
             (Some(g), None, None, None) => ensure!(
-                g.token_file.is_some() || g.app.is_some() || g.token_env.is_some(),
+                g.token_file.is_some()
+                    || g.app.is_some()
+                    || g.token_env.is_some()
+                    || cfg.tracker_managed(),
                 "github needs a token_file, an app or a token_env"
             ),
             (None, Some(j), None, None) => cfg.check_jira(j)?,
@@ -480,6 +490,16 @@ impl Config {
     /// and its file has none.
     pub(crate) fn tracker_managed(&self) -> bool {
         self.tracker.group.is_some() && self.rules.is_empty()
+    }
+
+    /// Whether the worker's own file names a credential, for a connection
+    /// whose secret is `none`.
+    pub(crate) fn has_own_credential(&self) -> bool {
+        match &self.github {
+            Some(g) => g.token_file.is_some() || g.app.is_some() || g.token_env.is_some(),
+            // The other vendors' files must name one to load.
+            None => true,
+        }
     }
 
     /// The file a connection's secret reference names, or none for `none`.

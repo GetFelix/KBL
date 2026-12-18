@@ -18,6 +18,7 @@ mod features;
 mod leases;
 mod members;
 mod saves;
+mod secrets;
 mod sources;
 
 /// A tracker with teams on: `default` adopted, `tok-ops` its org admin and

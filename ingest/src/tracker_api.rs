@@ -444,6 +444,21 @@ impl Http {
         .await
     }
 
+    /// `GET /v1/ingest/secrets/{connection}`: the sealed secret at `version`.
+    pub(crate) async fn get_sealed_secret(
+        &self,
+        connection: &str,
+        version: u64,
+    ) -> Result<(u16, Value)> {
+        self.send(
+            "/v1/ingest/secrets/{connection}",
+            self.client
+                .get(format!("{}/v1/ingest/secrets/{connection}", self.base))
+                .query(&[("version", version)]),
+        )
+        .await
+    }
+
     /// `GET /v1/ingest/backoff/{pool}`: what is left of the pool's backoff.
     pub(crate) async fn pool_backoff_get(&self, pool: &str) -> Result<(u16, Value)> {
         self.send(

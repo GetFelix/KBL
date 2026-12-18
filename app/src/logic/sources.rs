@@ -58,10 +58,77 @@ pub struct Connection {
     pub vendor: Vendor,
     pub group: String,
     pub pool: String,
-    /// `none` or `file:<name>`: a name, never a secret.
+    /// `none`, `file:<name>` or `sealed:<connection>`: a name, never a secret.
     pub secret: String,
+    /// Moves on with each new secret; a pasted one is sealed at the next.
+    pub secret_version: u64,
+    /// The GitHub App the pasted private key belongs to.
+    pub app: Option<ConnectionApp>,
+    /// The worker keys registered for its group, which a paste is sealed to.
+    pub keys: Vec<WorkerKey>,
+    /// How its group's workers stand, when the tracker could tell.
+    pub workers: Option<Workers>,
+    /// The key ids its pasted secret is sealed to, when it is sealed.
+    pub sealed_to: Option<Vec<String>>,
     pub sources: u32,
     pub active_sources: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConnectionApp {
+    pub id: String,
+    /// The installation's id, or the organization or user it is installed on.
+    pub installation: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkerKey {
+    pub id: String,
+    pub public: String,
+    pub fingerprint: String,
+}
+
+/// The workers of a connection's group, from their heartbeats.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Workers {
+    pub live: u32,
+    /// Live workers that can poll: the ones the sources are leased to.
+    pub ready: u32,
+    /// Why the others cannot, by the name the worker reports, with a count.
+    pub problems: Vec<(String, u32)>,
+}
+
+impl Connection {
+    /// The secret was pasted on this page and sealed to worker keys.
+    pub fn sealed(&self) -> bool {
+        self.secret.starts_with("sealed:")
+    }
+
+    /// How the secret reads in the table: never a secret, only where it lives.
+    pub fn secret_text(&self) -> String {
+        if self.secret == "none" {
+            return "None set; the worker's own file may name one".into();
+        }
+        if !self.sealed() {
+            return self.secret.clone();
+        }
+        let what = if self.app.is_some() {
+            "App key"
+        } else {
+            "Token"
+        };
+        match &self.sealed_to {
+            Some(to) => {
+                let current = self.keys.iter().filter(|k| to.contains(&k.id)).count();
+                format!(
+                    "{what} pasted, sealed to {current} of {} worker {}",
+                    self.keys.len(),
+                    if self.keys.len() == 1 { "key" } else { "keys" }
+                )
+            }
+            None => format!("{what} pasted"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -211,6 +278,25 @@ pub fn parse_connections(body: &Value) -> Page<Connection> {
                     .and_then(Value::as_str)
                     .unwrap_or("none")
                     .to_string(),
+                secret_version: c.get("secret_version").and_then(Value::as_u64).unwrap_or(0),
+                app: c.get("app").and_then(app_of),
+                keys: objs(c.get("keys"))
+                    .iter()
+                    .filter_map(|k| {
+                        Some(WorkerKey {
+                            id: k.get("id")?.as_str()?.to_string(),
+                            public: str_of(k.get("public")),
+                            fingerprint: str_of(k.get("fingerprint")),
+                        })
+                    })
+                    .collect(),
+                workers: c.get("workers").and_then(workers_of),
+                sealed_to: c.get("sealed_to").and_then(Value::as_array).map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                }),
                 sources: count_of(c.get("sources")),
                 active_sources: count_of(c.get("active_sources")),
             })
@@ -220,6 +306,45 @@ pub fn parse_connections(body: &Value) -> Page<Connection> {
         rows,
         next: next_of(body),
     }
+}
+
+fn app_of(a: &Value) -> Option<ConnectionApp> {
+    let installation = match (a.get("installation_id"), a.get("installation_org")) {
+        (Some(n), _) if n.is_u64() => n.to_string(),
+        (_, Some(Value::String(o))) => o.clone(),
+        _ => return None,
+    };
+    Some(ConnectionApp {
+        id: a.get("id")?.as_str()?.to_string(),
+        installation,
+    })
+}
+
+fn workers_of(w: &Value) -> Option<Workers> {
+    let o = w.as_object()?;
+    let mut problems: Vec<(String, u32)> = o
+        .get("problems")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| (k.clone(), count_of(Some(v))))
+        .collect();
+    problems.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Some(Workers {
+        live: count_of(o.get("live")),
+        ready: count_of(o.get("ready")),
+        problems,
+    })
+}
+
+/// How each connection's workers stand, by connection name, as `GET .../sources` lists them.
+pub fn parse_workers(body: &Value) -> std::collections::BTreeMap<String, Workers> {
+    body.get("workers")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| Some((k.clone(), workers_of(v)?)))
+        .collect()
 }
 
 fn source_row(s: &Map<String, Value>) -> Option<SourceRow> {
@@ -389,16 +514,24 @@ pub enum State {
     Running,
     Paused,
     Failing,
+    /// No worker polls it: none serves its group, or none can sign in.
+    NotPolled,
 }
 
 impl State {
-    pub const ALL: [State; 3] = [State::Running, State::Paused, State::Failing];
+    pub const ALL: [State; 4] = [
+        State::Running,
+        State::Paused,
+        State::Failing,
+        State::NotPolled,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
             State::Running => "running",
             State::Paused => "paused",
             State::Failing => "failing",
+            State::NotPolled => "not-polled",
         }
     }
 
@@ -407,6 +540,7 @@ impl State {
             State::Running => "Running",
             State::Paused => "Paused",
             State::Failing => "Failing",
+            State::NotPolled => "Not polled",
         }
     }
 
@@ -415,14 +549,105 @@ impl State {
         match self {
             State::Running => "ok",
             State::Paused => "watch",
-            State::Failing => "bad",
+            State::Failing | State::NotPolled => "bad",
         }
     }
+}
+
+/// Why nothing polls a connection's sources, from its workers' heartbeats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blocked {
+    /// No worker serving its group has checked in for a minute.
+    NoWorker,
+    /// The workers have no credential: the secret is `none` and their files name none.
+    NoCredential,
+    /// The secret was pasted and the workers have no key to open it with.
+    NoWorkerKey,
+    /// The secret was sealed to other worker keys than theirs.
+    NotARecipient,
+    /// The pasted secret does not open.
+    SecretUnreadable,
+    /// The workers report something this page does not know.
+    Other,
+}
+
+impl Blocked {
+    /// The headline, said once on the page and on the source.
+    pub fn text(self) -> &'static str {
+        match self {
+            Blocked::NoWorker => "No ingest worker is running for this connection",
+            Blocked::NoCredential => "The worker has no access to the repository yet",
+            Blocked::NoWorkerKey => "The worker cannot open the pasted secret",
+            Blocked::NotARecipient => "The pasted secret was sealed to other workers",
+            Blocked::SecretUnreadable => "The worker cannot open the pasted secret",
+            Blocked::Other => "The worker cannot poll this connection",
+        }
+    }
+
+    /// What to do about it.
+    pub fn fix(self, group: &str) -> String {
+        match self {
+            Blocked::NoWorker => format!(
+                "Start kbl-ingest with tracker.group set to {group}. In the quick start, start the stack again."
+            ),
+            Blocked::NoCredential => {
+                "Open Connections, choose Set access on this connection and paste a token, or set up a GitHub App.".into()
+            }
+            Blocked::NoWorkerKey => {
+                "Set key_file in the worker's config, run kbl-ingest key, register the line it prints under Connections, then paste the secret again.".into()
+            }
+            Blocked::NotARecipient => {
+                "Register the worker's key under Connections (kbl-ingest key prints it), then paste the secret again.".into()
+            }
+            Blocked::SecretUnreadable => {
+                "Paste the secret again under Connections.".into()
+            }
+            Blocked::Other => "The worker's log says why.".into(),
+        }
+    }
+
+    fn of_problem(name: &str) -> Blocked {
+        match name {
+            "no_credential" => Blocked::NoCredential,
+            "no_worker_key" => Blocked::NoWorkerKey,
+            "not_a_recipient" => Blocked::NotARecipient,
+            "secret_unreadable" => Blocked::SecretUnreadable,
+            _ => Blocked::Other,
+        }
+    }
+}
+
+/// How a connection's workers read in its row.
+pub fn workers_text(w: Option<&Workers>) -> String {
+    match w {
+        None => "Unknown".into(),
+        Some(w) if w.live == 0 => "None running".into(),
+        Some(w) if w.ready == w.live => format!("{} polling", w.ready),
+        Some(w) => format!("{} polling, {} cannot", w.ready, w.live - w.ready),
+    }
+}
+
+/// Why no worker polls a connection, or none when one does or the tracker could not tell.
+pub fn blocked_of(workers: Option<&Workers>) -> Option<Blocked> {
+    let w = workers?;
+    if w.live == 0 {
+        return Some(Blocked::NoWorker);
+    }
+    if w.ready > 0 {
+        return None;
+    }
+    Some(
+        w.problems
+            .first()
+            .map_or(Blocked::Other, |(p, _)| Blocked::of_problem(p)),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Status {
     pub state: State,
+    /// Why nothing polls it, when that is so.
+    pub blocked: Option<Blocked>,
     /// The HTTP status the worker last got reading it, when it is failing.
     pub failing: Option<u32>,
     pub open: u32,
@@ -472,11 +697,25 @@ pub fn status_of(row: &SourceRow, places: &[Place], stalled: &[crate::model::Sta
     };
     Status {
         state,
+        blocked: None,
         failing: stall.map(|s| s.status),
         open,
         arrived,
         last_ms,
     }
+}
+
+/// `status` with what the source's connection says of its workers: a source nothing polls reads
+/// Not polled, unless it is paused.
+pub fn with_workers(mut status: Status, row: &SourceRow, workers: Option<&Workers>) -> Status {
+    let blocked = blocked_of(workers);
+    if let Some(b) = blocked
+        && !row.paused
+    {
+        status.state = State::NotPolled;
+        status.blocked = Some(b);
+    }
+    status
 }
 
 /// Rows whose id, connection or template holds `query`, and in `state` when one is given.
@@ -579,12 +818,122 @@ pub fn secret_problem(secret: &str) -> String {
         return String::new();
     }
     let Some(file) = secret.strip_prefix("file:") else {
-        return "Use none, or file: and the name of a file in the worker's secrets folder.".into();
+        return "Use none and paste the token afterwards with Set access, or file: and the name of a file in the worker's secrets folder.".into();
     };
     match key_problem(file) {
         "" => String::new(),
         why => format!("The file name: {why}"),
     }
+}
+
+// --- Pasted secrets ---
+
+/// What a person pastes for a connection: a token, or a GitHub App and its private key.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Paste {
+    Token(String),
+    App {
+        id: String,
+        /// The installation's id, or the organization or user it is installed on.
+        installation: String,
+        key: String,
+    },
+}
+
+/// Why `paste` cannot be sealed for `c`, or an empty string.
+pub fn paste_problem(c: &Connection, paste: &Paste) -> String {
+    if c.keys.is_empty() {
+        return format!(
+            "No worker of the group {} has registered a key, so nothing could open a pasted secret. Register one first.",
+            c.group
+        );
+    }
+    match paste {
+        Paste::Token(t) if t.trim().is_empty() => "Paste the token.".into(),
+        Paste::Token(t) if t.trim().contains(char::is_whitespace) => {
+            "A token is one word with no spaces.".into()
+        }
+        Paste::Token(_) => String::new(),
+        Paste::App { .. } if c.vendor != Vendor::Github => {
+            "Only a GitHub connection takes an App.".into()
+        }
+        Paste::App {
+            id,
+            installation,
+            key,
+        } => {
+            let id = id.trim();
+            if id.is_empty()
+                || id.len() > 64
+                || !id
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '.')
+            {
+                "The App id is the number, or client id, on the App's settings page.".into()
+            } else if installation.trim().is_empty() {
+                "Give the installation: its number, or the organization or user it is installed on."
+                    .into()
+            } else if !key.contains("PRIVATE KEY-----") {
+                "Paste the whole .pem private key, BEGIN and END lines included.".into()
+            } else {
+                String::new()
+            }
+        }
+    }
+}
+
+/// A worker key line as `kbl-ingest key` prints it, or the bare key: why it cannot be registered,
+/// or an empty string.
+pub fn key_line_problem(line: &str) -> String {
+    match kbl_wasm::sealed::PublicKey::parse(line.trim()) {
+        Ok(_) => String::new(),
+        Err(_) => "Paste the line kbl-ingest key prints, starting kbl-ingest-key.".into(),
+    }
+}
+
+/// The body of `PUT .../connections/{name}/secret`: `paste` sealed here, in the page, to exactly
+/// the connection's worker keys at its next secret version, so it leaves the page sealed.
+pub fn sealed_body(
+    team: &str,
+    c: &Connection,
+    paste: &Paste,
+    fill: &mut dyn FnMut(&mut [u8]),
+) -> Result<Value, String> {
+    use kbl_wasm::sealed::{PublicKey, seal};
+    let to: Vec<PublicKey> = c
+        .keys
+        .iter()
+        .filter_map(|k| PublicKey::from_base64(&k.public).ok())
+        .collect();
+    let (secret, app) = match paste {
+        Paste::Token(t) => (t.trim().to_string(), Value::Null),
+        Paste::App {
+            id,
+            installation,
+            key,
+        } => {
+            let installation = installation.trim();
+            let app = match installation.parse::<u64>() {
+                Ok(n) => json!({ "id": id.trim(), "installation_id": n }),
+                Err(_) => json!({ "id": id.trim(), "installation_org": installation }),
+            };
+            (key.trim().to_string() + "\n", app)
+        }
+    };
+    let envelope = seal(
+        team,
+        &c.name,
+        c.secret_version + 1,
+        &to,
+        secret.as_bytes(),
+        fill,
+    )
+    .map_err(|e| format!("Could not seal it: {e}."))?;
+    let mut body = json!({ "envelope": envelope });
+    if !app.is_null() {
+        body["app"] = app;
+    }
+    Ok(body)
 }
 
 /// The body of `PUT .../rules`, of a dry run's `draft`, or of a source in `POST .../sources`.
@@ -995,5 +1344,122 @@ mod tests {
             bulk_result(Bulk::Pause, 100, Some("Only an org admin can do this.")),
             "100 done; then the tracker refused: Only an org admin can do this."
         );
+    }
+
+    fn github_conn(keys: &[&kbl_wasm::sealed::SecretKey]) -> Connection {
+        let body = json!({ "connections": [{
+            "name": "gh", "vendor": "github", "group": "g1", "pool": "p1",
+            "secret": "none", "secret_version": 2,
+            "keys": keys.iter().map(|k| {
+                let p = k.public();
+                json!({ "id": p.id(), "public": p.to_base64(), "fingerprint": p.fingerprint() })
+            }).collect::<Vec<_>>(),
+            "workers": { "live": 1, "ready": 0, "problems": { "no_credential": 1 } },
+            "sources": 1, "active_sources": 1,
+        }] });
+        parse_connections(&body).rows.remove(0)
+    }
+
+    #[test]
+    fn a_connection_nothing_polls_says_why_and_what_to_do() {
+        let c = github_conn(&[]);
+        assert_eq!(blocked_of(c.workers.as_ref()), Some(Blocked::NoCredential));
+        let none = Workers::default();
+        assert_eq!(blocked_of(Some(&none)), Some(Blocked::NoWorker));
+        assert!(
+            Blocked::NoWorker
+                .fix("g1")
+                .contains("tracker.group set to g1")
+        );
+        let ok = Workers {
+            live: 2,
+            ready: 1,
+            problems: vec![("no_credential".into(), 1)],
+        };
+        assert_eq!(blocked_of(Some(&ok)), None, "one ready worker polls it");
+        assert_eq!(blocked_of(None), None, "unknown is not claimed");
+
+        let r = row("github:o/a", false);
+        let s = with_workers(status_of(&r, &[], &[]), &r, c.workers.as_ref());
+        assert_eq!(
+            (s.state, s.blocked),
+            (State::NotPolled, Some(Blocked::NoCredential))
+        );
+        let paused = row("github:o/a", true);
+        let s = with_workers(status_of(&paused, &[], &[]), &paused, c.workers.as_ref());
+        assert_eq!(s.state, State::Paused);
+
+        let listed = parse_workers(
+            &json!({ "workers": { "gh": { "live": 0, "ready": 0, "problems": {} } } }),
+        );
+        assert_eq!(blocked_of(listed.get("gh")), Some(Blocked::NoWorker));
+    }
+
+    #[test]
+    fn a_pasted_token_is_sealed_in_the_page_to_the_groups_keys() {
+        use kbl_wasm::sealed::{Envelope, SecretKey};
+        let (a, b) = (
+            SecretKey::from_bytes([1; 32]),
+            SecretKey::from_bytes([2; 32]),
+        );
+        let c = github_conn(&[&a, &b]);
+        assert!(
+            paste_problem(&github_conn(&[]), &Paste::Token("t".into()))
+                .contains("registered a key")
+        );
+        assert_eq!(
+            paste_problem(&c, &Paste::Token(" ".into())),
+            "Paste the token."
+        );
+        assert_eq!(paste_problem(&c, &Paste::Token("ghp_x\n".into())), "");
+        let mut n = 0u8;
+        let mut fill = |buf: &mut [u8]| {
+            buf.iter_mut().for_each(|x| {
+                n = n.wrapping_add(3);
+                *x = n;
+            })
+        };
+        let body = sealed_body("t1", &c, &Paste::Token("ghp_x\n".into()), &mut fill).unwrap();
+        assert!(body.get("app").is_none());
+        assert!(
+            !body.to_string().contains("ghp_x"),
+            "the token leaves sealed"
+        );
+        let e: Envelope = serde_json::from_value(body["envelope"].clone()).unwrap();
+        assert_eq!(
+            (e.team.as_str(), e.connection.as_str(), e.version),
+            ("t1", "gh", 3)
+        );
+        assert_eq!(e.open(&a).unwrap(), b"ghp_x");
+        assert_eq!(e.open(&b).unwrap(), b"ghp_x");
+
+        let app = Paste::App {
+            id: "123".into(),
+            installation: "GetFelix".into(),
+            key: "-----BEGIN RSA PRIVATE KEY-----\nx\n-----END RSA PRIVATE KEY-----".into(),
+        };
+        assert_eq!(paste_problem(&c, &app), "");
+        let body = sealed_body("t1", &c, &app, &mut fill).unwrap();
+        assert_eq!(
+            body["app"],
+            json!({ "id": "123", "installation_org": "GetFelix" })
+        );
+        assert!(key_line_problem(&a.public().line()).is_empty());
+        assert!(!key_line_problem("hello").is_empty());
+    }
+
+    #[test]
+    fn a_sealed_secret_reads_as_where_it_lives_never_the_secret() {
+        let a = kbl_wasm::sealed::SecretKey::from_bytes([1; 32]);
+        let mut c = github_conn(&[&a]);
+        assert_eq!(
+            c.secret_text(),
+            "None set; the worker's own file may name one"
+        );
+        c.secret = "sealed:gh".into();
+        c.sealed_to = Some(vec![a.public().id()]);
+        assert_eq!(c.secret_text(), "Token pasted, sealed to 1 of 1 worker key");
+        c.sealed_to = Some(vec![]);
+        assert_eq!(c.secret_text(), "Token pasted, sealed to 0 of 1 worker key");
     }
 }

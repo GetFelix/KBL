@@ -500,7 +500,10 @@ async fn in_team<B: Broker>(work: Router, app: Arc<App<B>>, req: Request) -> Res
         return res;
     }
     let head = rest.split('/').next().unwrap_or("");
-    if matches!(head, "connections" | "sources" | "rule-templates") {
+    if matches!(
+        head,
+        "connections" | "sources" | "rule-templates" | "worker-keys"
+    ) {
         let (team, rest) = (team.to_owned(), rest.to_owned());
         let method = req.method().clone();
         let started = std::time::Instant::now();

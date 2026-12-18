@@ -190,9 +190,18 @@ elements:
     id: managed
     name: Managed rules
     path: ingest/src/managed.rs
-    about: A tracker-managed worker's rules and secret, rebuilt when they change.
+    about: A tracker-managed worker's rules and secret, rebuilt when they change; opens a pasted secret with the worker's key, or names the problem that stops it polling.
     uses:
       - to: ingest/config
+      - to: ingest/worker-key
+      - to: core/sealed
+  - kind: component
+    id: worker-key
+    name: Worker key
+    path: ingest/src/worker_key.rs
+    about: kbl-ingest key, the worker's own key file, and the private files an opened secret is kept in.
+    uses:
+      - to: core/sealed
   - kind: component
     id: check
     name: Preflight check

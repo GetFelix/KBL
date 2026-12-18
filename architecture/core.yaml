@@ -269,6 +269,12 @@ elements:
     about: Known secret patterns, cut out of what an agent reports before it is logged.
 
   - kind: component
+    id: sealed
+    name: Sealed secrets
+    path: core/src/sealed.rs
+    about: A token or App key sealed in the browser to an ingest group's worker keys, so only those workers can open it.
+
+  - kind: component
     id: names
     name: Names
     path: core/src/names.rs

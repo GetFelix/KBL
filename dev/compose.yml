@@ -180,9 +180,10 @@ services:
         condition: service_completed_successfully
 
   # The ingest worker, from the tracker's image (which carries kbl-ingest, as
-  # deploy/helm/kbl runs it). dev/quickstart-ingest.mjs writes its config and
-  # token files into dev/state; with none it exits 0 at once, so the stack runs
-  # without it. A failed check exits 1 and is retried a few times, not forever.
+  # deploy/helm/kbl runs it). dev/quickstart-ingest.mjs writes its config, key and
+  # token files into dev/state. It always runs, polling the sources Settings >
+  # Sources holds; without a GitHub token from the host it waits for one pasted
+  # there. A failed check of the host's token exits 1 and is retried a few times.
   ingest:
     profiles: [quickstart]
     # The tracker service builds or pulls it; building it here too would build it twice.

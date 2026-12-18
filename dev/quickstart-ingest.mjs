@@ -1,27 +1,34 @@
 #!/usr/bin/env node
-// Sets up the quick start's ingest container (dev/up.sh runs this). It follows
-// the repositories in KBL_INGEST_REPOS (OWNER/NAME, comma-separated) and imports
-// every open issue of each, to wait in Triage for a person (mode propose). Two
-// variables narrow that: KBL_INGEST_LABELS takes only issues carrying every label
-// listed (default empty: no label filter), and KBL_INGEST_MODE=admit also queues
-// triage for agents at once (default propose). A rule holds at most 500 open issues;
-// KBL_INGEST_CAP raises it. The GitHub token is $GITHUB_TOKEN,
-// else `gh auth token`.
+// Sets up the quick start's ingest container (dev/up.sh runs this). The worker
+// always runs: it is tracker-managed (its file names the group "quickstart" and no
+// rules), so it polls whatever Settings > Sources holds for that group.
 //
-// With both, it writes into dev/state: github-token and ingest-tracker.token
-// (ingest's tracker token), mode 600, and ingest-quickstart.json (the config, which names
-// the token files). Without either, it writes none of them and the container
-// exits at once, saying so (dev/ingest-entrypoint.sh). The token is never printed.
+// Its GitHub credential comes from one of two places. A token on this machine
+// ($GITHUB_TOKEN, else `gh auth token`) goes into the worker's own file, as before.
+// Without one, the worker waits, and the Sources page says it needs a token: a
+// token or GitHub App key pasted under Connections is sealed in the page to the
+// worker's key and picked up within a minute, with no restart. The worker's key
+// is made here (X25519, dev/state/ingest-worker.key, mode 600) and its public half
+// registered for the group by --seed.
+//
+// KBL_INGEST_REPOS (OWNER/NAME, comma-separated) also adds those repositories as
+// sources, importing every open issue of each to wait in Triage for a person (mode
+// propose). KBL_INGEST_LABELS takes only issues carrying every label listed,
+// KBL_INGEST_MODE=admit also queues triage for agents, and KBL_INGEST_CAP raises the
+// rule's 500 open issue cap.
+//
+// It writes into dev/state: ingest-tracker.token, ingest-worker.key and, with a host
+// token, github-token, all mode 600; and ingest-quickstart.json (the config, which
+// names those files). No token or key is ever printed.
 //
 //   node dev/quickstart-ingest.mjs            write the files, print what ingest will do
 //   node dev/quickstart-ingest.mjs --summary  print it again from the files written
-//   node dev/quickstart-ingest.mjs --seed     add those repositories as sources through the tracker
+//   node dev/quickstart-ingest.mjs --seed     register the worker key, add the connection and any sources
 //
-// The worker is tracker-managed: its file names a group and no rules, so the
-// repositories are sources the tracker holds, and Settings > Sources can list,
-// add, pause and remove them. A worker with rules in its file would instead
-// keep the team's sources closed to the dashboard (config_conflict).
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+// A worker with rules in its file would instead keep the team's sources closed to
+// the dashboard (config_conflict).
+import { generateKeyPairSync } from "node:crypto";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -33,14 +40,19 @@ const configPath = join(state, "ingest-quickstart.json");
 const sourcesPath = join(state, "ingest-sources.json");
 const GROUP = "quickstart";
 const TRACKER = "http://127.0.0.1:8790";
-const enable =
-  "set KBL_INGEST_REPOS=OWNER/NAME[,OWNER/NAME] (optionally KBL_INGEST_LABELS=a,b to take only labelled issues, and KBL_INGEST_MODE=admit to let agents triage them), export GITHUB_TOKEN or run `gh auth login`, then run dev/quickstart.sh again";
+const keyPath = join(state, "ingest-worker.key");
+const publicPath = join(state, "ingest-worker.pub");
+const followHint = "set KBL_INGEST_REPOS=OWNER/NAME[,OWNER/NAME] (optionally KBL_INGEST_LABELS=a,b and KBL_INGEST_MODE=admit) before dev/quickstart.sh, or add sources in Settings > Sources";
 
 function describe() {
-  if (!existsSync(configPath)) return `ingest:         off; to follow GitHub issues, ${enable}`;
+  if (!existsSync(configPath)) return "ingest:         off; dev/quickstart.sh sets it up";
+  const access = existsSync(join(state, "github-token"))
+    ? "GitHub token from this machine"
+    : "no GitHub token yet: paste one under Settings > Sources > Connections > quickstart > Set access";
+  if (!existsSync(sourcesPath)) return `ingest:         running, no sources yet (${followHint}); ${access}`;
   const { rules } = JSON.parse(readFileSync(sourcesPath, "utf8"));
   const what = rules.map((r) => `${r.repo} (${r.labels_all.length ? `labels ${r.labels_all.join("+")}` : "every open issue"}, ${r.mode === "admit" ? "agents triage" : "review in Triage"})`);
-  return `ingest:         following ${what.join(", ")}; dev/logs.sh ingest shows its check and polls`;
+  return `ingest:         following ${what.join(", ")}; ${access}; dev/logs.sh ingest shows its polls`;
 }
 
 if (process.argv.includes("--seed")) {
@@ -50,22 +62,29 @@ if (process.argv.includes("--seed")) {
     if (!res.ok && res.status !== 409) throw new Error(`${method} ${path} -> ${res.status}: ${await res.text()}`);
     return res.status;
   };
-  // Sources need org format 3, and a new org log starts below it. The tracker may not hold
-  // the org's writer lease yet, which answers 503.
+  // Sources need org format 3 and worker keys format 5, and a new org log starts below
+  // both. The tracker may not hold the org's writer lease yet, which answers 503.
   for (let tries = 0; ; tries++) {
     try {
-      await call("POST", "/v1/org/records", { record: { kind: "format_raised", to: 3 } });
+      await call("POST", "/v1/org/records", { record: { kind: "format_raised", to: 5 } });
       break;
     } catch (e) {
       if (tries >= 30) throw e;
       await new Promise((r) => setTimeout(r, 1000));
     }
   }
-  if (!existsSync(sourcesPath)) process.exit(0);
   const me = await (await fetch(`${TRACKER}/v1/me`, { headers: { authorization: `Bearer ${person}` } })).json();
   const team = encodeURIComponent(me.teams[0].team);
+  await call("POST", `/v1/teams/${team}/worker-keys/${GROUP}`, { key: readFileSync(publicPath, "utf8").trim() });
+  // secret none: a host token is in the worker's own file; without one, the page's
+  // Set access seals one to the key just registered.
+  // Only once: a second run must not drop a token pasted since.
+  const listed = await (await fetch(`${TRACKER}/v1/teams/${team}/connections`, { headers: { authorization: `Bearer ${person}` } })).json();
+  if (!(listed.connections ?? []).some((c) => c.name === GROUP)) {
+    await call("POST", `/v1/teams/${team}/connections`, { name: GROUP, vendor: "github", group: GROUP, pool: GROUP, secret: "none" });
+  }
+  if (!existsSync(sourcesPath)) process.exit(0);
   const { rules } = JSON.parse(readFileSync(sourcesPath, "utf8"));
-  await call("POST", `/v1/teams/${team}/connections`, { name: GROUP, vendor: "github", group: GROUP, pool: GROUP, secret: "none" });
   await call("POST", `/v1/teams/${team}/sources`, {
     connection: GROUP,
     sources: rules.map((r) => ({ source: `github:${r.repo}`, level: "read", rules: [r] })),
@@ -81,11 +100,6 @@ if (process.argv.includes("--summary")) {
   process.exit(0);
 }
 
-const off = (why) => {
-  console.log(`quick start: ingest is off: ${why}`);
-  process.exit(0);
-};
-
 let rules;
 try {
   rules = buildRules({ repos: process.env.KBL_INGEST_REPOS, labels: process.env.KBL_INGEST_LABELS, mode: process.env.KBL_INGEST_MODE, cap: process.env.KBL_INGEST_CAP ? Number(process.env.KBL_INGEST_CAP) : undefined });
@@ -93,10 +107,6 @@ try {
   console.error(e.message.startsWith("KBL_") ? e.message : `KBL_INGEST_REPOS: ${e.message}`);
   process.exit(1);
 }
-if (!rules.length) off(`no repositories. To follow GitHub issues, ${enable}.`);
-
-const { token, from } = hostGithubToken();
-if (!token) off(`KBL_INGEST_REPOS is set but there is no GitHub token. Export GITHUB_TOKEN or run \`gh auth login\`, then run dev/quickstart.sh again.`);
 
 const trackerToken = ingestTrackerToken(join(state, "tracker-tokens.json"));
 if (!trackerToken) {
@@ -105,12 +115,24 @@ if (!trackerToken) {
 }
 
 const secret = (name, text) => writeFileSync(join(state, name), `${text}\n`, { mode: 0o600 });
-secret("github-token", token);
 secret("ingest-tracker.token", trackerToken);
-// The paths are the container's: dev/ingest-entrypoint.sh copies the token
-// into /run/kbl, where the unprivileged user can read it.
-const config = ingestConfig({ trackerUrl: "http://tracker:8790", github: { token_file: "/run/kbl/github-token" }, rules: [], group: GROUP });
+// The worker's key, as `kbl-ingest key` writes it: the X25519 secret, base64.
+const b64 = (s) => Buffer.from(s, "base64url").toString("base64");
+// Kept across runs, so a token pasted earlier still opens for this worker.
+if (!existsSync(keyPath) || !existsSync(publicPath)) {
+  const { publicKey, privateKey } = generateKeyPairSync("x25519");
+  secret("ingest-worker.key", b64(privateKey.export({ format: "jwk" }).d));
+  writeFileSync(publicPath, `${b64(publicKey.export({ format: "jwk" }).x)}\n`);
+}
+
+const { token, from } = hostGithubToken();
+if (token) secret("github-token", token);
+// The paths are the container's: dev/ingest-entrypoint.sh copies the files
+// into /run/kbl, where the unprivileged user can read them.
+const config = ingestConfig({ trackerUrl: "http://tracker:8790", github: token ? { token_file: "/run/kbl/github-token" } : {}, rules: [], group: GROUP });
+config.key_file = "/run/kbl/ingest-worker.key";
 writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
-writeFileSync(sourcesPath, `${JSON.stringify({ rules }, null, 2)}\n`);
-console.log(`quick start: ingest uses the GitHub token from ${from}`);
+if (rules.length) writeFileSync(sourcesPath, `${JSON.stringify({ rules }, null, 2)}\n`);
+else rmSync(sourcesPath, { force: true });
+console.log(token ? `quick start: ingest uses the GitHub token from ${from}` : "quick start: no GitHub token on this machine; ingest waits for one pasted in Settings > Sources");
 console.log(describe());

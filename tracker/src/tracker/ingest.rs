@@ -813,6 +813,39 @@ impl<B: Broker> Tracker<B> {
         }
     }
 
+    /// A connection's sealed secrets and the version to write them back at.
+    pub(crate) async fn sealed_secret<T: serde::de::DeserializeOwned>(
+        &self,
+        connection: &Key,
+    ) -> Result<Option<(T, u64)>, Error> {
+        match self.0.broker.sealed_secret_get(connection.as_str()).await {
+            Ok(Some((bytes, version))) => serde_json::from_slice(&bytes)
+                .map(|m| Some((m, version)))
+                .map_err(|e| Error::Felix(anyhow::anyhow!("a sealed secret is not JSON: {e}"))),
+            Ok(None) => Ok(None),
+            Err(e) => Err(Error::Felix(e)),
+        }
+    }
+
+    /// Writes a connection's sealed secrets if nobody wrote them since `version`.
+    pub(crate) async fn put_sealed_secret<T: serde::Serialize>(
+        &self,
+        connection: &Key,
+        value: &T,
+        version: Option<u64>,
+    ) -> Result<bool, Error> {
+        let bytes = serde_json::to_vec(value).map_err(|_| refused("invalid"))?;
+        match self
+            .0
+            .broker
+            .sealed_secret_put(connection.as_str(), bytes, version)
+            .await
+        {
+            Ok(put) => Ok(put.is_some()),
+            Err(e) => Err(Error::Felix(e)),
+        }
+    }
+
     /// The team's source checks and the version to write them back at.
     pub(crate) async fn source_checks<T: serde::de::DeserializeOwned>(
         &self,

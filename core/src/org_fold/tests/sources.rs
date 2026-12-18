@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::org::{Access, ConnectedSource as Connect, ORG_FORMAT_V3};
+use crate::org::{Access, ConnectedSource as Connect, ConnectionApp, ORG_FORMAT_V3};
 
 fn v3() -> OrgState {
     let mut s = raised();
@@ -17,6 +17,7 @@ fn conn(t: &str, name: &str, vendor: &str, secret: Option<&str>) -> OrgRecord {
         pool: key("pool"),
         sources: vec![],
         secret: secret.map(str::to_owned),
+        app: None,
     }
 }
 fn connect(t: &str, name: &str, sources: Vec<Connect>) -> OrgRecord {
@@ -271,7 +272,12 @@ fn pause_resume_and_remove_act_on_a_batch() {
 #[test]
 fn a_secret_is_a_reference_and_rotation_moves_on() {
     let mut s = v3();
-    for bad in ["sealed:abc", "file:../etc/passwd", "file:", "ghp_token"] {
+    // A sealed secret is format 5, so a format 3 org refuses it for that.
+    assert_eq!(
+        s.check(&log(conn("a", "gh", "github", Some("sealed:gh")))),
+        Err(OrgRefusal::Format)
+    );
+    for bad in ["file:../etc/passwd", "file:", "ghp_token"] {
         assert_eq!(
             s.check(&log(conn("a", "gh", "github", Some(bad)))),
             Err(OrgRefusal::BadSecret),
@@ -350,4 +356,164 @@ fn every_vendor_connects_with_its_own_rules_checked() {
         )
         .unwrap();
     assert!(why.contains("jql"), "{why}");
+}
+
+fn v5() -> OrgState {
+    let mut s = raised();
+    s.apply(&at(5, OrgRecord::FormatRaised { to: 5 })).unwrap();
+    s
+}
+fn worker_key(seed: u8) -> crate::sealed::PublicKey {
+    crate::sealed::SecretKey::from_bytes([seed; 32]).public()
+}
+fn add_key(t: &str, group: &str, public: &crate::sealed::PublicKey) -> OrgRecord {
+    OrgRecord::IngestKeyAdded {
+        team: team(t),
+        group: key(group),
+        key: key(&public.id()),
+        public: public.to_base64(),
+    }
+}
+
+#[test]
+fn a_sealed_secret_names_its_own_connection() {
+    let mut s = v5();
+    assert_eq!(
+        s.check(&log(conn("a", "gh", "github", Some("sealed:other")))),
+        Err(OrgRefusal::BadSecret)
+    );
+    s.apply(&log(conn("a", "gh", "github", Some("file:gh-token"))))
+        .unwrap();
+    s.apply(&log(conn("a", "gh", "github", Some("sealed:gh"))))
+        .unwrap();
+    let c = s.connection(&team("a"), &key("gh")).unwrap();
+    assert_eq!(
+        (c.secret.as_deref(), c.secret_version),
+        (Some("sealed:gh"), 2)
+    );
+    // A new paste is a rotation of the same reference.
+    let rotate = OrgRecord::ConnectionRotated {
+        team: team("a"),
+        name: key("gh"),
+        version: 3,
+    };
+    assert_eq!(s.apply(&log(rotate)), Ok(Applied::Changed));
+}
+
+#[test]
+fn an_app_needs_github_and_its_private_key() {
+    let mut s = v5();
+    let app = |secret: Option<&str>, vendor: &str, app: ConnectionApp| {
+        let mut r = conn("a", "gh", vendor, secret);
+        if let OrgRecord::ConnectionSet { app: a, .. } = &mut r {
+            *a = Some(app);
+        }
+        r
+    };
+    let good = ConnectionApp {
+        id: "123".into(),
+        installation_id: Some(456),
+        installation_org: None,
+    };
+    let by_org = ConnectionApp {
+        id: "123".into(),
+        installation_id: None,
+        installation_org: Some("acme".into()),
+    };
+    let neither = ConnectionApp {
+        id: "123".into(),
+        installation_id: None,
+        installation_org: None,
+    };
+    for (record, want) in [
+        (
+            app(None, "github", good.clone()),
+            Err(OrgRefusal::BadSecret),
+        ),
+        (
+            app(Some("none"), "github", good.clone()),
+            Err(OrgRefusal::BadSecret),
+        ),
+        (
+            app(Some("sealed:gh"), "gitlab", good.clone()),
+            Err(OrgRefusal::BadSecret),
+        ),
+        (
+            app(Some("sealed:gh"), "github", neither),
+            Err(OrgRefusal::BadSecret),
+        ),
+        (
+            app(Some("sealed:gh"), "github", by_org),
+            Ok(Applied::Changed),
+        ),
+        (
+            app(Some("sealed:gh"), "github", good.clone()),
+            Ok(Applied::Changed),
+        ),
+    ] {
+        assert_eq!(s.check(&log(record)), want);
+    }
+    s.apply(&log(app(Some("sealed:gh"), "github", good.clone())))
+        .unwrap();
+    let c = s.connection(&team("a"), &key("gh")).unwrap();
+    assert_eq!(c.app.as_ref(), Some(&good));
+}
+
+#[test]
+fn worker_keys_are_added_and_retired_per_group() {
+    let mut s = v5();
+    let one = worker_key(1);
+    let two = worker_key(2);
+    assert_eq!(s.apply(&log(add_key("a", "g", &one))), Ok(Applied::Changed));
+    assert_eq!(
+        s.apply(&log(add_key("a", "g", &one))),
+        Ok(Applied::Unchanged)
+    );
+    assert_eq!(s.apply(&log(add_key("a", "g", &two))), Ok(Applied::Changed));
+    let ids: Vec<_> = s
+        .group_keys(&team("a"), &key("g"))
+        .map(|(k, _)| k.as_str().to_owned())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&one.id()));
+    // Another team's group of the same name holds none of them.
+    assert_eq!(s.group_keys(&team("b"), &key("g")).count(), 0);
+    // A key whose id is not its own, or that is not a key, is refused.
+    let mut wrong = add_key("a", "g", &one);
+    if let OrgRecord::IngestKeyAdded { key: k, .. } = &mut wrong {
+        *k = key(&two.id());
+    }
+    assert_eq!(s.check(&log(wrong)), Err(OrgRefusal::BadKey));
+    let junk = OrgRecord::IngestKeyAdded {
+        team: team("a"),
+        group: key("g"),
+        key: key(&one.id()),
+        public: "not-a-key".into(),
+    };
+    assert_eq!(s.check(&log(junk)), Err(OrgRefusal::BadKey));
+    let retire = |k: &crate::sealed::PublicKey| OrgRecord::IngestKeyRetired {
+        team: team("a"),
+        group: key("g"),
+        key: key(&k.id()),
+    };
+    assert_eq!(s.apply(&log(retire(&one))), Ok(Applied::Changed));
+    assert_eq!(s.apply(&log(retire(&one))), Ok(Applied::Unchanged));
+    assert_eq!(s.group_keys(&team("a"), &key("g")).count(), 1);
+    // Format 3 orgs do not know keys yet.
+    assert_eq!(
+        v3().check(&log(add_key("a", "g", &one))),
+        Err(OrgRefusal::Format)
+    );
+}
+
+#[test]
+fn a_group_holds_a_bounded_number_of_keys() {
+    let mut s = v5();
+    for seed in 1..=crate::org::MAX_KEYS_PER_GROUP as u8 {
+        s.apply(&log(add_key("a", "g", &worker_key(seed)))).unwrap();
+    }
+    assert_eq!(
+        s.check(&log(add_key("a", "g", &worker_key(200)))),
+        Err(OrgRefusal::TooMany)
+    );
 }

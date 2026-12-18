@@ -60,6 +60,12 @@ fn group_members_key(group: &str) -> String {
 /// `:` and is no group or pool key, so it meets none of the keys around it.
 const SOURCE_CHECKS_KEY: &str = "ingest/checks";
 
+/// The key of a connection's sealed secret. A connection name is a key, so it
+/// never meets the group, lease or checks keys above.
+fn sealed_secret_key(connection: &str) -> String {
+    format!("ingest/secret/{connection}")
+}
+
 /// The key of a budget pool's shared backoff, in the org's cache. A pool is a
 /// key, so it never meets the keys above.
 fn pool_backoff_key(pool: &str) -> String {
@@ -269,6 +275,24 @@ pub(crate) trait Broker: Clone + Send + Sync + 'static {
         _expect: Option<u64>,
     ) -> impl Future<Output = Result<Option<u64>>> + Send {
         async { bail!("this broker keeps no source checks") }
+    }
+
+    /// A connection's sealed secret and its version.
+    fn sealed_secret_get(
+        &self,
+        _connection: &str,
+    ) -> impl Future<Output = Result<Option<(Vec<u8>, u64)>>> + Send {
+        async { bail!("this broker keeps no sealed secrets") }
+    }
+
+    /// Writes a connection's sealed secret if its version is still `expect`.
+    fn sealed_secret_put(
+        &self,
+        _connection: &str,
+        _value: Vec<u8>,
+        _expect: Option<u64>,
+    ) -> impl Future<Output = Result<Option<u64>>> + Send {
+        async { bail!("this broker keeps no sealed secrets") }
     }
 
     /// A worker group's live members and their version.
@@ -961,6 +985,20 @@ impl Broker for Felix {
 
     async fn source_checks_get(&self) -> Result<Option<(Vec<u8>, u64)>> {
         self.cache_get_key(SOURCE_CHECKS_KEY).await
+    }
+
+    async fn sealed_secret_get(&self, connection: &str) -> Result<Option<(Vec<u8>, u64)>> {
+        self.cache_get_key(&sealed_secret_key(connection)).await
+    }
+
+    async fn sealed_secret_put(
+        &self,
+        connection: &str,
+        value: Vec<u8>,
+        expect: Option<u64>,
+    ) -> Result<Option<u64>> {
+        self.cache_put_key(&sealed_secret_key(connection), value, expect)
+            .await
     }
 
     async fn source_checks_put(&self, value: Vec<u8>, expect: Option<u64>) -> Result<Option<u64>> {
