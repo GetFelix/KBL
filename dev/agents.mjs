@@ -2,7 +2,7 @@
 // Runs N MCP host sessions that each take work until the queue is empty. KBL makes
 // no model call: this starts the host the person already has (Claude Code by
 // default), once per session, with an .mcp.json that points at kbl-mcp with that
-// session's own tokens. See "Running agents in a loop" in the README.
+// session's own tokens. See "Running agents in a loop" in docs/agents.md.
 //
 //   node dev/agents.mjs --run demo --tokens tokens.json --ca-file dev/state/broker-cert.pem
 //

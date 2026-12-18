@@ -2,7 +2,7 @@
 # The quick start: Felix, felix-gateway, the work tracker, ingest and the dashboard,
 # built and run in containers on this machine (or pulled, with KBL_IMAGE_TAG
 # set to a release such as v0.6.0). Ingest follows the GitHub repositories in
-# KBL_INGEST_REPOS (dev/quickstart-ingest.mjs). See "Quick start" in README.md.
+# KBL_INGEST_REPOS (dev/quickstart-ingest.mjs). See README.md and docs/quick-start.md.
 set -euo pipefail
 cd "$(dirname "$0")"
 export KBL_QUICKSTART=1
