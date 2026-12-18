@@ -1,1 +1,0 @@
-The architecture map shows where open work fits: each item lands on the innermost element its `files` entry and code links fall in, every box counts the open items under it, and choosing an item marks the boxes that hold it. The work map's detail has a Where it fits button that opens the item there, and items that land nowhere are listed with the reason.

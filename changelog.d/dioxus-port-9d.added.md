@@ -1,1 +1,0 @@
-The Dioxus app shows a feature's dependency graph in a tab of its own: the fold's layout drawn as boxes and arrows, or the same items listed as Ready, Blocked, Held and Done, with status, blocked-only and critical-path filters, zoom, and keys to move along links. The tab, its form, its filters and the selected item are in the address.
