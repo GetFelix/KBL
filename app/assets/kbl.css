@@ -916,6 +916,7 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 @media (max-width: 720px) {
   .map-wide { display: none; }
   .map-narrow { display: block; }
+  .arch-all.auto { display: none; }
 }
 @media (forced-colors: active) {
   .map-canvas .mlane-edge { fill: CanvasText; }
@@ -953,6 +954,10 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .arch-problems summary { color: var(--warn); cursor: pointer; }
 /* Open work on the map: a count on each box in the second accent, so it never reads as the
    selection, and the boxes an item in focus sits in drawn in the same colour. */
+.arch-canvas .arch-count rect { fill: var(--raised); stroke: var(--accent); stroke-width: 1; }
+.arch-canvas .arch-count text { fill: var(--text); font-family: var(--font-mono); font-size: 11px; font-weight: var(--weight-bold); }
+.arch-canvas .gnode.pointed .gbox { stroke: var(--accent); stroke-width: 2; }
+.arch-canvas .gnode { cursor: pointer; }
 .arch-canvas .arch-work rect { fill: var(--accent-2); }
 .arch-canvas .arch-work text { fill: var(--bg); font-family: var(--font-mono); font-size: 11px; font-weight: var(--weight-bold); }
 .arch-canvas .gnode.holds-item .gbox { stroke: var(--accent-2-ink); stroke-width: 2; }
@@ -968,6 +973,8 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
   .arch-canvas .arch-frame-box { stroke: CanvasText; fill: Canvas; }
   .arch-canvas .arch-frame-title, .arch-canvas .arch-frame-sub, .arch-canvas .arch-side, .arch-canvas .arch-sig { fill: CanvasText; }
   .arch-canvas .arch-work rect { fill: Highlight; }
+  .arch-canvas .arch-count rect { fill: Canvas; stroke: CanvasText; }
+  .arch-canvas .arch-count text { fill: CanvasText; }
   .arch-canvas .arch-work text { fill: HighlightText; }
   .arch-canvas .gnode.holds-item .gbox { stroke: Highlight; stroke-width: 3; }
 }

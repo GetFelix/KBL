@@ -416,3 +416,116 @@ fn an_ask_with_no_stated_reason_is_read_again() {
     ));
     assert_eq!(REREAD_WAITS_MS.iter().sum::<u32>(), 6_000);
 }
+
+/// The first and last points of a drawn path.
+fn ends(path: &str) -> ((f64, f64), (f64, f64)) {
+    let nums: Vec<f64> = path
+        .split(|c: char| c.is_ascii_alphabetic() || c == ' ')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse().unwrap())
+        .collect();
+    let n = nums.len();
+    ((nums[0], nums[1]), (nums[n - 2], nums[n - 1]))
+}
+
+/// Whether a point sits on a rectangle's outline, give or take half a pixel.
+fn on_edge(p: (f64, f64), r: &Rect) -> bool {
+    let e = 0.6;
+    let within_x = p.0 >= r.x - e && p.0 <= r.x + r.w + e;
+    let within_y = p.1 >= r.y - e && p.1 <= r.y + r.h + e;
+    let on_side = (p.0 - r.x).abs() < e || (p.0 - (r.x + r.w)).abs() < e;
+    let on_top = (p.1 - r.y).abs() < e || (p.1 - (r.y + r.h)).abs() < e;
+    within_x && within_y && (on_side || on_top)
+}
+
+#[test]
+fn every_drawn_link_starts_and_ends_on_a_box_it_names_at_every_level() {
+    let tree = kbl_tree();
+    let all: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    let mut ats: Vec<Option<String>> = vec![None];
+    for e in all["elements"].as_array().unwrap() {
+        ats.push(Some(e["id"].as_str().unwrap().to_string()));
+    }
+    let mut drawn = 0;
+    for at in ats {
+        let Ok(level) = level_of(&tree, at.as_deref()) else {
+            continue;
+        };
+        // The whole level, as Show all links draws it, and each box's own links, as a selection
+        // or a pointer draws them.
+        let mut shown = vec![(level.clone(), None)];
+        for p in &level.parts {
+            shown.push((links_of(&level, Some(&p.id)), Some(p.id.clone())));
+        }
+        for (lv, one) in shown {
+            let d = layout_around(&lv, one.as_deref());
+            let rect = |id: &str| {
+                if id == level.at.id {
+                    Some(d.frame)
+                } else {
+                    d.boxes.iter().find(|(p, _)| p.id == id).map(|(_, r)| *r)
+                }
+            };
+            for l in &d.links {
+                let (a, b) = ends(&l.path);
+                let (ra, rb) = (rect(&l.from).unwrap(), rect(&l.to).unwrap());
+                let count = lv
+                    .links
+                    .iter()
+                    .find(|x| x.from == l.from && x.to == l.to)
+                    .unwrap()
+                    .count;
+                assert_eq!(l.count, count);
+                assert!(
+                    on_edge(a, &ra),
+                    "{at:?}: {} -> {} starts off {}: {a:?} {ra:?}",
+                    l.from,
+                    l.to,
+                    l.from
+                );
+                assert!(
+                    on_edge(b, &rb),
+                    "{at:?}: {} -> {} ends off {}: {b:?} {rb:?}",
+                    l.from,
+                    l.to,
+                    l.to
+                );
+                drawn += 1;
+            }
+            // With one box's links drawn, lines into it fan in to one arrowhead, and lines into
+            // any other box meet it apart, so no two arrowheads half cover each other. Show all
+            // links can crowd a busy box's edge.
+            for (i, x) in d.links.iter().enumerate().filter(|_| one.is_some()) {
+                for y in &d.links[i + 1..] {
+                    if x.to == y.to {
+                        let (a, b) = (ends(&x.path).1, ends(&y.path).1);
+                        let apart = (a.0 - b.0).abs() + (a.1 - b.1).abs();
+                        let same_edge = (a.0 - b.0).abs() < 0.1 || (a.1 - b.1).abs() < 0.1;
+                        assert!(
+                            !(0.1..8.0).contains(&apart) || !same_edge,
+                            "{at:?}: {} and {} meet {} at one point: {} / {}",
+                            x.from,
+                            y.from,
+                            x.to,
+                            x.path,
+                            y.path
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(drawn > 50, "{drawn}");
+}
+
+#[test]
+fn a_box_shows_only_its_own_links_and_nothing_shows_none() {
+    let level = level_of(&kbl_tree(), None).unwrap();
+    assert!(layout(&links_of(&level, None)).links.is_empty());
+    let mcp = layout(&links_of(&level, Some("mcp")));
+    assert!(!mcp.links.is_empty());
+    assert!(mcp.links.iter().all(|l| l.from == "mcp" || l.to == "mcp"));
+    // Two links from kbl-mcp to kbl-metrics are one line that says so.
+    let metrics = mcp.links.iter().find(|l| l.to == "metrics").unwrap();
+    assert_eq!(metrics.count, 2);
+}
