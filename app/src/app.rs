@@ -732,11 +732,19 @@ pub async fn request_pool(
 /// The issues of the shown project that wait for a person with no agent work, for Queue
 /// triage, or why the page cannot say.
 pub async fn admission_preview(store: Store) -> Result<crate::logic::admission::Waiting, String> {
+    let project = store.project.peek().clone();
+    admission_preview_in(store, project).await
+}
+
+/// The same for `project`, a page key such as `github:getfelix/kbl`.
+pub async fn admission_preview_in(
+    store: Store,
+    project: Option<String>,
+) -> Result<crate::logic::admission::Waiting, String> {
     use crate::logic::admission::{admission_body, admission_refusal, parse_waiting};
     let Some(t) = store.tracker.peek().clone() else {
         return Err("Not signed in to the tracker.".into());
     };
-    let project = store.project.peek().clone();
     let Some(body) = admission_body(project.as_deref(), None) else {
         return Err("Choose a project first: triage is queued for one project at a time.".into());
     };
@@ -770,13 +778,24 @@ pub async fn admission_backfill(
     store: Store,
     items: Vec<String>,
 ) -> Result<crate::logic::admission::Backfill, String> {
+    let project = store.project.peek().clone();
+    admission_backfill_in(store, project, items).await
+}
+
+/// Queues triage for `items` of `project`, a page key such as `github:getfelix/kbl`.
+pub async fn admission_backfill_in(
+    store: Store,
+    project: Option<String>,
+    items: Vec<String>,
+) -> Result<crate::logic::admission::Backfill, String> {
     use crate::logic::admission::{admission_body, admission_refusal, parse_backfill};
     let Some(t) = store.tracker.peek().clone() else {
         return Err("Not signed in to the tracker.".into());
     };
-    let project = store.project.peek().clone();
     let Some(body) = admission_body(project.as_deref(), Some(&items)) else {
-        return Err("Not signed in to the tracker.".into());
+        return Err(
+            "These issues belong to no project, so triage cannot be queued for them.".into(),
+        );
     };
     #[cfg(feature = "fixture")]
     if t.is_fixture() {
@@ -799,6 +818,23 @@ pub async fn admission_backfill(
         Outcome::Refused { why, reason, .. } => Err(admission_refusal(why == "404", &reason)),
         o => Err(o.reason()),
     }
+}
+
+/// Queues triage for a Triage selection, one call per project, and says what it did in a line:
+/// queued, then each reason for the rest. Roots an outside author opened are refused by the
+/// tracker for agents and reported, never queued.
+pub async fn queue_triage_for(store: Store, rows: Vec<(String, Option<String>)>) -> String {
+    use crate::logic::admission::{Backfill, bulk_line};
+    let (calls, no_project) = crate::logic::first_import::backfill_calls(&rows);
+    let mut done = Backfill::default();
+    let mut refused = Vec::new();
+    for (project, ids) in calls {
+        match admission_backfill_in(store, Some(project), ids).await {
+            Ok(b) => done.merge(b),
+            Err(why) => refused.push(why),
+        }
+    }
+    bulk_line(&done, no_project, &refused)
 }
 
 /// The built-in log's answer to a preview: the project's roots in Triage that nobody accepted

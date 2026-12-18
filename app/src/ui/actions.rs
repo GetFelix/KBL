@@ -524,7 +524,21 @@ pub fn BulkBar() -> Element {
     let close = take(WriteKind::Close);
     let flag = take(WriteKind::Flag);
     let unflag = take(WriteKind::Unflag);
+    // The marked roots in Triage with no triage queued yet: what Let agents triage takes. The
+    // tracker checks each again, and refuses an outside author's for agents.
+    let queue: Vec<(String, Option<String>)> = marked
+        .iter()
+        .filter(|i| {
+            i.root
+                && (i.stage == "triage" || i.stage == "proposed")
+                && i.triage.is_none()
+                && i.triage_skipped.is_none()
+        })
+        .map(|i| (i.id.clone(), i.project.clone()))
+        .collect();
     let tier = use_signal(|| "2".to_string());
+    let mut queuing = use_signal(|| false);
+    let mut queued = use_signal(String::new);
     if marked.is_empty() {
         return rsx! {};
     }
@@ -549,15 +563,43 @@ pub fn BulkBar() -> Element {
                     "Set tier"
                 }
             }
+            if signed && !queue.is_empty() {
+                button {
+                    r#type: "button",
+                    class: "btn small",
+                    "data-bulk-triage": "",
+                    disabled: *queuing.read(),
+                    title: "Queue a triage and an augment item for each, which agents take. Your decision still accepts the issue.",
+                    onclick: {
+                        let rows = queue.clone();
+                        move |_| {
+                            if *queuing.peek() {
+                                return;
+                            }
+                            queuing.set(true);
+                            queued.set(format!("Queuing triage for {}...", rows.len()));
+                            let rows = rows.clone();
+                            spawn(async move {
+                                let line = app::queue_triage_for(store, rows).await;
+                                queuing.set(false);
+                                queued.set(line);
+                            });
+                        }
+                    },
+                    "Let agents triage {queue.len()}"
+                }
+            }
             if signed && !accept.is_empty() {
                 button {
                     r#type: "button",
                     class: "btn small",
+                    "data-bulk-ready": "",
+                    title: "Accept as specified: no triage first. It is published for agents at once.",
                     onclick: {
                         let ids = accept.clone();
                         move |_| app::confirm(store, ConfirmKind::Accept, &ids)
                     },
-                    "Accept {accept.len()}\u{2026}"
+                    "Ready to fix {accept.len()}\u{2026}"
                 }
             }
             if signed && !close.is_empty() {
@@ -597,6 +639,7 @@ pub fn BulkBar() -> Element {
                 button { r#type: "button", class: "btn small", onclick: move |_| store.sign_in_open.set(true), "Sign in to act" }
             }
             button { r#type: "button", class: "btn ghost small", onclick: move |_| app::mark_all(store, false), "Clear selection" }
+            p { class: "bulk-note", role: "status", "{queued}" }
         }
     }
 }
