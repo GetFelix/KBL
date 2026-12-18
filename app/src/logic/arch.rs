@@ -130,6 +130,126 @@ pub struct ArchTree {
     /// None when the repo has no architecture files the tracker could read.
     pub tree: Option<String>,
     pub problems: Vec<ArchProblem>,
+    /// The architecture station's state for the repo; None before it has opened a pass.
+    pub station: Option<Station>,
+}
+
+/// One pass the architecture station opened, as the tree read names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StationPass {
+    pub item: String,
+    pub title: String,
+    /// `missing`, `sweep` or `asked`.
+    pub reason: Option<String>,
+    pub closed: bool,
+}
+
+/// The architecture station for one repo: how often it sweeps, whether it is off, the pass open
+/// now and the last one, and when the next sweep may open.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Station {
+    pub every_days: u32,
+    pub off: bool,
+    pub open: Option<StationPass>,
+    pub last: Option<StationPass>,
+    pub next_sweep_ms: Option<u64>,
+}
+
+fn parse_pass(v: &serde_json::Value) -> Option<StationPass> {
+    Some(StationPass {
+        item: v["item"].as_str()?.to_string(),
+        title: v["title"].as_str().unwrap_or_default().to_string(),
+        reason: v["reason"].as_str().map(str::to_string),
+        closed: v["closed"].as_bool().unwrap_or(false),
+    })
+}
+
+fn parse_station(v: &serde_json::Value) -> Option<Station> {
+    v.is_object().then(|| Station {
+        every_days: v["every_days"]
+            .as_u64()
+            .and_then(|d| u32::try_from(d).ok())
+            .unwrap_or(7),
+        off: v["off"].as_bool().unwrap_or(false),
+        open: parse_pass(&v["open"]),
+        last: parse_pass(&v["last"]),
+        next_sweep_ms: v["next_sweep_ms"].as_u64(),
+    })
+}
+
+/// What a pass is doing, in words.
+pub fn pass_doing(p: &StationPass) -> &'static str {
+    match p.reason.as_deref() {
+        Some("missing") => "drafting the files",
+        Some("sweep") => "checking the files against the code",
+        _ => "reviewing the files",
+    }
+}
+
+/// How long until `ms`, coarse: in hours under a day, else in days.
+fn until(ms: u64, now_ms: f64) -> String {
+    let h = ((ms as f64 - now_ms) / 3_600_000.0).ceil().max(1.0) as u64;
+    if h < 24 {
+        format!("{h} h")
+    } else {
+        let d = h.div_ceil(24);
+        format!("{d} {}", if d == 1 { "day" } else { "days" })
+    }
+}
+
+/// The station's line under the map's bar, for a repo with or without files. The open pass, if
+/// any, is linked beside it.
+pub fn station_line(s: Option<&Station>, has_files: bool, now_ms: f64) -> String {
+    let Some(s) = s else {
+        return if has_files {
+            "The architecture station sweeps these files once the code moves on. It has not opened a pass here yet.".into()
+        } else {
+            "The architecture station opens a first draft when it next reads this repo.".into()
+        };
+    };
+    if let Some(p) = &s.open {
+        return format!("A pass is open, {}:", pass_doing(p));
+    }
+    if s.off {
+        return "The station is off for this repo, so the files are reviewed only when someone asks.".into();
+    }
+    let every = if s.every_days == 1 {
+        "every day".to_string()
+    } else {
+        format!("every {} days", s.every_days)
+    };
+    match s.next_sweep_ms {
+        Some(due) if (due as f64) > now_ms => format!(
+            "Swept {every} when the code moves. The next sweep can open in {}.",
+            until(due, now_ms)
+        ),
+        _ => format!("Swept {every} when the code moves. The next sweep opens on the next push."),
+    }
+}
+
+/// Whether a person can ask for a review now: the repo's source is known and no pass is open.
+pub fn can_ask(t: &ArchTree) -> bool {
+    t.source.is_some() && t.station.as_ref().is_none_or(|s| s.open.is_none())
+}
+
+/// A person's ask for a review of `t`'s architecture files, or for a first draft when it has none.
+pub fn review_request(t: &ArchTree) -> Option<crate::logic::features::Request> {
+    Some(crate::logic::features::Request {
+        path: "/v1/work/architecture".into(),
+        body: serde_json::json!({ "source": t.source.as_deref()?, "repo": t.repo }),
+    })
+}
+
+/// A refused ask in words: the station's own refusals plainly, anything else as the tracker said it.
+pub fn review_refusal(why: Option<&str>, said: &str) -> String {
+    match why {
+        Some("duplicate") => "A pass on these files is already open.".into(),
+        Some("limit_reached") => {
+            "Too many architecture passes are open across the team. Ask again once one closes."
+                .into()
+        }
+        _ => said.to_string(),
+    }
 }
 
 pub fn parse_tree(v: &serde_json::Value) -> ArchTree {
@@ -148,6 +268,7 @@ pub fn parse_tree(v: &serde_json::Value) -> ArchTree {
                     .collect()
             })
             .unwrap_or_default(),
+        station: parse_station(&v["station"]),
     }
 }
 

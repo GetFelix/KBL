@@ -1,0 +1,1 @@
+The Architecture page shows where the architecture station stands for the repo on view: how often it sweeps the files, when the next sweep can open, and the pass open now or the last one, linked to its item. A signed-in person can ask for a review there, or for a first draft when the repo has no files yet, which sends `POST /v1/work/architecture`.

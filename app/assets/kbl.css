@@ -937,6 +937,9 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .arch-crumbs li + li::before { content: "/"; margin-right: var(--space-1); color: var(--subtle); }
 .arch-crumbs li[aria-current] { color: var(--text); font-weight: var(--weight-bold); }
 .arch-crumbs .btn.link-like { padding: 0 2px; min-height: 0; }
+.arch-station { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); margin: var(--space-2) 0 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--inset); }
+.arch-station .note { margin: 0; }
+.arch-station .note[role=status] { flex-basis: 100%; }
 .arch-about { max-width: 90ch; margin: var(--space-1) 0; color: var(--text); }
 .arch-repo { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--text); }
 .arch-detail { display: grid; gap: var(--space-1); max-width: 90ch; }
