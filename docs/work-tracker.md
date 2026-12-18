@@ -2769,7 +2769,8 @@ opens an `architecture` item when the files need more than that, and its agent
 brings them in line in a pull request a person reviews.
 
 - **A first draft.** When ingest reads a repo's default branch and finds no
-  `architecture/`, it writes `architecture_requested` with reason `missing`
+  `.yaml` file under `architecture/` (a missing directory, or one that holds
+  only a README), it writes `architecture_requested` with reason `missing`
   and the head. The fold opens one draft a repo, ever: once it has, a repo
   still with no files waits for a sweep or a person. Its holder runs
   `kbl-tool arch draft` on a call graph of the checkout, which prints one
@@ -2782,7 +2783,11 @@ brings them in line in a pull request a person reviews.
   repo's interval has run out since the last pass opened: 7 days, or what a
   person set with `POST /v1/work/architecture/settings {source, repo,
   every_days?, off?}` (`architecture_set`, 1 to 90; `bad_architecture`
-  otherwise). Too soon is refused as `not_due`, and ingest forgets it. Its
+  otherwise). A repo with no pass behind it has no last pass to count from,
+  so the first sweep ask only starts its clock (the scope's `first_seen_ms`)
+  and opens nothing: a sweep falls due one interval after that, and raising
+  the format does not open a pass in every repo at once. Too soon is refused
+  as `not_due`, and ingest forgets it. Its
   holder runs `kbl-tool arch check` and `kbl-tool arch calls` and fixes what
   they name, or finishes with no pull request when nothing drifted. Only a
   checkout can run those two, so the station opens on time and change and
@@ -2797,6 +2802,9 @@ brings them in line in a pull request a person reviews.
   20 (`limit_reached`); another request while one is open is `duplicate`. At
   most 500 repos keep station settings. Ingest asks only for a repo of its own
   source that some item of the team's is in (`not_wanted`, `wrong_source`).
+  Ingest drops these answers and `duplicate`, `not_due`, `station_off`,
+  `limit_reached` and `format` without a log line; any other refusal is
+  logged.
 - **The item.** An accepted root at the lowest tier, with its own budget,
   ready at once, titled for what it does. Its claim reply carries
   `architecture`: the repo, the reason and the head. The `kbl-architecture`
@@ -2807,7 +2815,8 @@ brings them in line in a pull request a person reviews.
 The single-repo read of `POST /v1/work/code/architecture` carries `station`:
 the source, `every_days`, `off`, the pass open now and the last one (item,
 title, reason, whether closed), the head the last pass opened for and
-`next_sweep_ms`, or null where the station never ran.
+`next_sweep_ms` (one interval after the last pass opened or the first sweep
+ask), or null where the station never ran.
 
 | Record | Written by | Holds |
 | --- | --- | --- |

@@ -40,7 +40,13 @@ pub struct ArchitectureScope {
     /// When the last pass opened, so a sweep waits out the interval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_opened_ms: Option<u64>,
-    /// The head the last sweep or draft was opened for.
+    /// When ingest first asked for a sweep of a repo that had no pass yet.
+    /// That ask opens nothing; it starts the interval, so a sweep falls due
+    /// one interval later and a raise of the format does not open a pass in
+    /// every repo at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_seen_ms: Option<u64>,
+    /// The head the last sweep or draft was opened for, or first seen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_commit: Option<String>,
     /// A first draft was opened once: a repo still with no files after it
@@ -58,6 +64,7 @@ impl ArchitectureScope {
             open: None,
             last: None,
             last_opened_ms: None,
+            first_seen_ms: None,
             last_commit: None,
             drafted: false,
         }
@@ -67,9 +74,10 @@ impl ArchitectureScope {
         self.every_days.unwrap_or(ARCHITECTURE_EVERY_DAYS)
     }
 
-    /// When the next sweep may open, if one has opened before.
+    /// When the next sweep may open, if a pass has opened or a sweep has
+    /// been asked for before.
     pub fn next_sweep_ms(&self) -> Option<u64> {
-        let at = self.last_opened_ms?;
+        let at = self.last_opened_ms.or(self.first_seen_ms)?;
         Some(at.saturating_add(u64::from(self.every_days()) * DAY_MS))
     }
 }
@@ -170,6 +178,19 @@ impl State {
                 }
                 _ => {}
             }
+        }
+        // The first sweep ask of a repo with no pass behind it starts the
+        // clock and opens nothing.
+        if reason == ArchitectureReason::Sweep
+            && self
+                .architecture_scope(target)
+                .is_none_or(|s| s.next_sweep_ms().is_none())
+        {
+            let i = self.architecture_scope_index(target)?;
+            let scope = &mut self.architectures[i];
+            scope.first_seen_ms = Some(rec.at_ms);
+            scope.last_commit = commit.map(str::to_string);
+            return Ok(());
         }
         let open = self
             .architectures

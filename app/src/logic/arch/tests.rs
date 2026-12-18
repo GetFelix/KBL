@@ -281,9 +281,9 @@ fn the_station_reads_its_pass_and_says_when_the_next_sweep_can_open() {
     });
     let t = parse_tree(&read);
     let s = t.station.clone().unwrap();
-    assert_eq!(s.every_days, 7);
+    assert_eq!(s.every_days, Some(7));
     assert!(s.open.is_none());
-    assert_eq!(s.last.as_ref().unwrap().item, "wA");
+    assert_eq!(s.last.as_ref().unwrap().item.as_deref(), Some("wA"));
     assert!(s.last.as_ref().unwrap().closed);
     let now = (3 * day) as f64;
     assert_eq!(
@@ -298,7 +298,10 @@ fn the_station_reads_its_pass_and_says_when_the_next_sweep_can_open() {
         station_line(Some(&s), true, (11 * day) as f64),
         "Swept every 7 days when the code moves. The next sweep opens on the next push."
     );
-    assert!(can_ask(&t));
+    assert!(can_ask(&t, true, false));
+    // Signed out, or on the built-in log, there is nothing to ask.
+    assert!(!can_ask(&t, false, false));
+    assert!(!can_ask(&t, true, true));
     let r = review_request(&t).unwrap();
     assert_eq!(r.path, "/v1/work/architecture");
     assert_eq!(
@@ -309,7 +312,7 @@ fn the_station_reads_its_pass_and_says_when_the_next_sweep_can_open() {
     // An open pass is named, and a second ask waits for it.
     let open = Station {
         open: Some(StationPass {
-            item: "wB".into(),
+            item: Some("wB".into()),
             title: "Review".into(),
             reason: Some("asked".into()),
             closed: false,
@@ -324,7 +327,7 @@ fn the_station_reads_its_pass_and_says_when_the_next_sweep_can_open() {
         station: Some(open),
         ..t.clone()
     };
-    assert!(!can_ask(&busy));
+    assert!(!can_ask(&busy, true, false));
 
     // Off, and before the station has opened anything.
     let off = Station { off: true, ..s };
@@ -337,7 +340,7 @@ fn the_station_reads_its_pass_and_says_when_the_next_sweep_can_open() {
         station: None,
         ..t
     };
-    assert!(!can_ask(&unread));
+    assert!(!can_ask(&unread, true, false));
     assert!(review_request(&unread).is_none());
 }
 
@@ -350,4 +353,66 @@ fn a_refused_ask_reads_plainly() {
     assert!(review_refusal(Some("limit_reached"), "x").starts_with("Too many"));
     assert_eq!(review_refusal(Some("forbidden"), "No role"), "No role");
     assert_eq!(review_refusal(None, "Offline"), "Offline");
+}
+
+#[test]
+fn a_station_read_with_gaps_is_not_filled_in() {
+    let tree = |station: serde_json::Value| {
+        parse_tree(&serde_json::json!({ "repo": "o/r", "source": "github", "station": station }))
+    };
+    // No interval, or zero, is unknown, not a week.
+    for read in [
+        serde_json::json!({ "off": false }),
+        serde_json::json!({ "every_days": 0 }),
+        serde_json::json!({ "every_days": "7" }),
+    ] {
+        let s = tree(read).station.unwrap();
+        assert_eq!(s.every_days, None);
+        assert_eq!(
+            station_line(Some(&s), true, 0.0),
+            "Swept when the code moves. The next sweep opens on the next push."
+        );
+    }
+    let one = tree(serde_json::json!({ "every_days": 1 }))
+        .station
+        .unwrap();
+    assert!(station_line(Some(&one), true, 0.0).starts_with("Swept every day when"));
+
+    // A pass the read names without an item is still open.
+    let t = tree(
+        serde_json::json!({ "every_days": 7, "open": { "title": "Review", "reason": "asked" } }),
+    );
+    let open = t.station.as_ref().unwrap().open.as_ref().unwrap();
+    assert_eq!(open.item, None);
+    assert!(pass_open(&t));
+    assert!(!can_ask(&t, true, false));
+    assert_eq!(
+        station_line(t.station.as_ref(), true, 0.0),
+        "A pass is open, reviewing the files:"
+    );
+
+    // No station, null, or something that is not an object: none, and the ask is open.
+    for read in [
+        serde_json::Value::Null,
+        serde_json::json!("on"),
+        serde_json::json!(3),
+        serde_json::json!([1]),
+    ] {
+        let t = tree(read);
+        assert!(t.station.is_none());
+        assert!(can_ask(&t, true, false));
+    }
+    let absent = parse_tree(&serde_json::json!({ "repo": "o/r", "source": "github" }));
+    assert!(absent.station.is_none());
+    // An open that is not an object is no pass.
+    assert!(!pass_open(&tree(serde_json::json!({ "open": "x" }))));
+}
+
+#[test]
+fn an_ask_with_no_stated_reason_is_read_again() {
+    assert!(ask_may_have_landed(&serde_json::Value::Null));
+    assert!(!ask_may_have_landed(
+        &serde_json::json!({ "why": "duplicate" })
+    ));
+    assert_eq!(REREAD_WAITS_MS.iter().sum::<u32>(), 6_000);
 }

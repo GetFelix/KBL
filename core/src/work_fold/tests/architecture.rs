@@ -109,22 +109,67 @@ fn a_repo_with_no_files_gets_one_first_draft() {
 }
 
 #[test]
+fn the_first_sweep_ask_starts_the_clock_and_opens_nothing() {
+    let mut l = raised();
+    l.tracker(asked(A, ArchitectureReason::Sweep, head('a')));
+    at(&mut l, DAY);
+    assert_eq!(said(&l), None);
+    let s = fold(&l.0);
+    assert!(open(&s).is_empty(), "no pass opens on first sight");
+    let scope = s.architecture_scope(&target(A)).unwrap();
+    assert_eq!(scope.first_seen_ms, Some(DAY));
+    assert_eq!(scope.last_opened_ms, None);
+    assert_eq!(scope.next_sweep_ms(), Some(8 * DAY));
+    // Every repo the raise finds waits its own interval.
+    l.tracker(asked(B, ArchitectureReason::Sweep, head('a')));
+    at(&mut l, 2 * DAY);
+    assert_eq!(said(&l), None);
+    assert!(open(&fold(&l.0)).is_empty());
+    // Not due until an interval after it was first seen, and the head it
+    // saw is not news.
+    l.tracker(asked(A, ArchitectureReason::Sweep, head('b')));
+    at(&mut l, 8 * DAY - 1);
+    assert_eq!(said(&l), Some(Reject::NotDue));
+    l.tracker(asked(A, ArchitectureReason::Sweep, head('a')));
+    at(&mut l, 9 * DAY);
+    assert_eq!(said(&l), Some(Reject::Duplicate));
+    l.tracker(asked(A, ArchitectureReason::Sweep, head('b')));
+    at(&mut l, 8 * DAY);
+    assert_eq!(said(&l), None);
+    assert_eq!(open(&fold(&l.0)).len(), 1);
+}
+
+#[test]
+fn a_draft_and_a_review_are_not_held_back_by_the_clock() {
+    let mut l = raised();
+    l.tracker(asked(A, ArchitectureReason::Missing, head('a')));
+    assert_eq!(said(&l), None);
+    assert_eq!(open(&fold(&l.0)).len(), 1);
+    l.person(asked(B, ArchitectureReason::Asked, None));
+    assert_eq!(said(&l), None);
+    assert_eq!(open(&fold(&l.0)).len(), 2);
+}
+
+#[test]
 fn a_sweep_opens_once_the_interval_ran_out_and_the_head_moved() {
     let mut l = raised();
     l.tracker(asked(A, ArchitectureReason::Sweep, head('a')));
     at(&mut l, DAY);
     assert_eq!(said(&l), None);
+    l.tracker(asked(A, ArchitectureReason::Sweep, head('b')));
+    at(&mut l, 8 * DAY);
+    assert_eq!(said(&l), None);
     finish(&mut l);
     // Six days on: not due yet.
-    l.tracker(asked(A, ArchitectureReason::Sweep, head('b')));
-    at(&mut l, 7 * DAY - 1);
+    l.tracker(asked(A, ArchitectureReason::Sweep, head('c')));
+    at(&mut l, 15 * DAY - 1);
     assert_eq!(said(&l), Some(Reject::NotDue));
     // Seven days on, at the head the last one read: nothing moved.
-    l.tracker(asked(A, ArchitectureReason::Sweep, head('a')));
-    at(&mut l, 8 * DAY);
-    assert_eq!(said(&l), Some(Reject::Duplicate));
     l.tracker(asked(A, ArchitectureReason::Sweep, head('b')));
-    at(&mut l, 8 * DAY);
+    at(&mut l, 16 * DAY);
+    assert_eq!(said(&l), Some(Reject::Duplicate));
+    l.tracker(asked(A, ArchitectureReason::Sweep, head('c')));
+    at(&mut l, 16 * DAY);
     assert_eq!(said(&l), None);
     let s = fold(&l.0);
     let pass = open(&s);
@@ -135,7 +180,7 @@ fn a_sweep_opens_once_the_interval_ran_out_and_the_head_moved() {
     );
     assert_eq!(
         s.architecture_scope(&target(A)).unwrap().last_commit,
-        head('b')
+        head('c')
     );
     // A sweep needs the head it is for, and a head is a hash.
     l.tracker(asked(B, ArchitectureReason::Sweep, None));
@@ -154,7 +199,6 @@ fn a_person_sets_the_interval_and_turns_the_station_off_but_can_still_ask() {
     l.person(set(A, Some(2), false));
     l.tracker(asked(A, ArchitectureReason::Sweep, head('a')));
     at(&mut l, DAY);
-    finish(&mut l);
     l.tracker(asked(A, ArchitectureReason::Sweep, head('b')));
     at(&mut l, 3 * DAY);
     assert_eq!(said(&l), None, "two days is the interval now");

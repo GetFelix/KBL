@@ -3120,7 +3120,8 @@ fn the_fifty_third_format_records_deploys_rollbacks_and_reverts() {
 
 /// The fifty-fourth format adds the architecture station. Its two records
 /// are refused before the raise. After it ingest opens a first draft for a
-/// repo with no files once, and a sweep for one whose head moved; a person
+/// repo with no files once, and a sweep for one whose head moved once its
+/// first sweep ask started the clock and the interval ran out; a person
 /// sets a repo's interval, turns it off, and asks for a review, which opens
 /// even after the draft closed. One pass a repo is open at a time, and an
 /// agent writes neither record. Its folded state is pinned in
@@ -3146,9 +3147,9 @@ fn the_fifty_fourth_format_runs_the_architecture_station() {
             (1, Reject::Format),
             (4, Reject::ActorNotAllowed),
             (5, Reject::Duplicate),
-            (8, Reject::Duplicate),
             (10, Reject::StationOff),
             (14, Reject::Duplicate),
+            (18, Reject::Duplicate),
         ]
     );
     let target = |repo: &str| Target {
@@ -3166,7 +3167,8 @@ fn the_fifty_fourth_format_runs_the_architecture_station() {
         open,
         [
             ("GetFelix/felix", ArchitectureReason::Asked, Some(TIERS - 2)),
-            ("GetFelix/kbl", ArchitectureReason::Sweep, Some(TIERS - 1)),
+            ("GetFelix/kbl", ArchitectureReason::Asked, Some(TIERS - 2)),
+            ("GetFelix/api", ArchitectureReason::Sweep, Some(TIERS - 1)),
         ]
     );
     let felix = s.architecture_scope(&target("GetFelix/felix")).unwrap();
@@ -3178,4 +3180,12 @@ fn the_fifty_fourth_format_runs_the_architecture_station() {
     assert_eq!(kbl.every_days(), 3);
     assert_eq!(kbl.last_commit.as_deref().map(|c| &c[..4]), Some("bbbb"));
     assert!(s.architecture_scope(&target("GetFelix/web")).unwrap().off);
+    // The first sweep ask of a repo starts its clock and opens nothing; the
+    // next one a day later, at the interval a person set, opens a pass.
+    assert_eq!(kbl.first_seen_ms, Some(1070));
+    assert_eq!(kbl.last_opened_ms, Some(1080));
+    let api = s.architecture_scope(&target("GetFelix/api")).unwrap();
+    assert_eq!(api.first_seen_ms, Some(1160));
+    assert_eq!(api.last_opened_ms, Some(86_401_160));
+    assert_eq!(api.last_commit.as_deref().map(|c| &c[..4]), Some("eeee"));
 }

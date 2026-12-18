@@ -137,7 +137,8 @@ pub struct ArchTree {
 /// One pass the architecture station opened, as the tree read names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StationPass {
-    pub item: String,
+    /// The pass's item; none when the read named a pass without one, which still counts as open.
+    pub item: Option<String>,
     pub title: String,
     /// `missing`, `sweep` or `asked`.
     pub reason: Option<String>,
@@ -148,7 +149,8 @@ pub struct StationPass {
 /// now and the last one, and when the next sweep may open.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Station {
-    pub every_days: u32,
+    /// Days between sweeps; none when the read did not say.
+    pub every_days: Option<u32>,
     pub off: bool,
     pub open: Option<StationPass>,
     pub last: Option<StationPass>,
@@ -156,8 +158,8 @@ pub struct Station {
 }
 
 fn parse_pass(v: &serde_json::Value) -> Option<StationPass> {
-    Some(StationPass {
-        item: v["item"].as_str()?.to_string(),
+    v.is_object().then(|| StationPass {
+        item: v["item"].as_str().map(str::to_string),
         title: v["title"].as_str().unwrap_or_default().to_string(),
         reason: v["reason"].as_str().map(str::to_string),
         closed: v["closed"].as_bool().unwrap_or(false),
@@ -169,7 +171,7 @@ fn parse_station(v: &serde_json::Value) -> Option<Station> {
         every_days: v["every_days"]
             .as_u64()
             .and_then(|d| u32::try_from(d).ok())
-            .unwrap_or(7),
+            .filter(|d| *d > 0),
         off: v["off"].as_bool().unwrap_or(false),
         open: parse_pass(&v["open"]),
         last: parse_pass(&v["last"]),
@@ -213,23 +215,38 @@ pub fn station_line(s: Option<&Station>, has_files: bool, now_ms: f64) -> String
     if s.off {
         return "The station is off for this repo, so the files are reviewed only when someone asks.".into();
     }
-    let every = if s.every_days == 1 {
-        "every day".to_string()
-    } else {
-        format!("every {} days", s.every_days)
+    let swept = match s.every_days {
+        Some(1) => "Swept every day when the code moves.".to_string(),
+        Some(d) => format!("Swept every {d} days when the code moves."),
+        None => "Swept when the code moves.".to_string(),
     };
     match s.next_sweep_ms {
-        Some(due) if (due as f64) > now_ms => format!(
-            "Swept {every} when the code moves. The next sweep can open in {}.",
-            until(due, now_ms)
-        ),
-        _ => format!("Swept {every} when the code moves. The next sweep opens on the next push."),
+        Some(due) if (due as f64) > now_ms => {
+            format!("{swept} The next sweep can open in {}.", until(due, now_ms))
+        }
+        _ => format!("{swept} The next sweep opens on the next push."),
     }
 }
 
-/// Whether a person can ask for a review now: the repo's source is known and no pass is open.
-pub fn can_ask(t: &ArchTree) -> bool {
-    t.source.is_some() && t.station.as_ref().is_none_or(|s| s.open.is_none())
+/// Whether the page offers the ask: a signed-in person on a real tracker (the built-in log has
+/// none to write to), the repo's source is known, and no pass is open.
+pub fn can_ask(t: &ArchTree, signed_in: bool, fixture: bool) -> bool {
+    signed_in && !fixture && t.source.is_some() && !pass_open(t)
+}
+
+/// Whether the read shows a pass open for the repo.
+pub fn pass_open(t: &ArchTree) -> bool {
+    t.station.as_ref().is_some_and(|s| s.open.is_some())
+}
+
+/// The waits, in milliseconds, before the page reads again after an ask the tracker took, while no
+/// pass shows as open: the pass is opened by the fold a moment after the record lands.
+pub const REREAD_WAITS_MS: [u32; 2] = [2_000, 4_000];
+
+/// Whether a failed ask may still have been written: the tracker did not say why it refused, so
+/// the page reads again to see.
+pub fn ask_may_have_landed(body: &serde_json::Value) -> bool {
+    body["why"].as_str().is_none()
 }
 
 /// A person's ask for a review of `t`'s architecture files, or for a first draft when it has none.

@@ -120,12 +120,19 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
         };
         match self.tracker.append(&record).await? {
             Appended::Written => {}
-            // Open already, drafted once, not due, turned off, at the cap or
-            // before the raise: the station's own answers.
+            // Open already, drafted once, not due, turned off, at the cap,
+            // before the raise, a repo no item of the team's is in, or one
+            // of another source: the station's own answers.
             Appended::Refused(why)
                 if matches!(
                     why.as_str(),
-                    "duplicate" | "not_due" | "station_off" | "limit_reached" | "format"
+                    "duplicate"
+                        | "not_due"
+                        | "station_off"
+                        | "limit_reached"
+                        | "format"
+                        | "not_wanted"
+                        | "wrong_source"
                 ) => {}
             Appended::Refused(why) => {
                 eprintln!("kbl-ingest: repo {repo}: the architecture station refused: {why}");
