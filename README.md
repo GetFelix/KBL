@@ -35,6 +35,15 @@ through an MCP server, `kbl-mcp`; people supervise from the dashboard. KBL itsel
 > **Status:** M0, M1 and M2 are done. The current focus is supervision, measured
 > ([plan](docs/design/supervision.md)). See [how KBL works](docs/overview.md#status) for the milestones.
 
+## A software factory
+
+KBL treats software delivery as a line of stations: spec, plan, intake, build, checks, review, merge, and what happens
+after the merge. Each station is work an agent or a person claims, and between stations is a gate that a person or
+evidence the author did not write must pass: a spec publishes only when every requirement names its proof, a plan runs
+only once a person approves it, check results come from CI rather than the agent, and a reviewer is never the author.
+A person merges. Every step lands on the log, so how any change was made can be read back.
+[KBL as a software factory](docs/software-factory.md) walks the line station by station.
+
 ## Quick start
 
 This runs the whole of KBL on one machine, in containers built from this checkout. It is a local, single-user stack,
@@ -76,6 +85,7 @@ between starts, and troubleshooting.
 ## Where to go next
 
 - [How KBL works](docs/overview.md): what it proves about Felix, what you can do with it, and each milestone
+- [KBL as a software factory](docs/software-factory.md): each station from spec to deploy, and the gate between them
 - [The quick start in detail](docs/quick-start.md): sign-in, GitHub ingest, keeping KBL between starts, troubleshooting
 - [Giving an agent its tools](docs/agents.md): `kbl-mcp`, release binaries, running agents in a loop, supervising a pool
 - [The dev stack and runs](docs/dev-stack.md): Felix on its own, and creating a run
