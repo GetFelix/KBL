@@ -1,1 +1,0 @@
-The Dioxus app's item panel can act on items: accept, reject, close, flag, block, assign, set needs, set the tier, answer a question, send a note to the agent, redo from a decision and mark a summary, each through the same confirm and dialog as the web page, with an activity line that offers Undo for tier changes.

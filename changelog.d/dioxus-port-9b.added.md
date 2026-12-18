@@ -1,1 +1,0 @@
-The Dioxus feature page can commit, supersede and accept decisions, write the decision for an accepted proposal, publish a spec commit with a preview of the split it opens and the budget it costs, reject a proposal, and close or reopen the feature. A commit that meets a newer set of decisions keeps what was typed and shows what changed.

@@ -1,1 +1,0 @@
-The Dioxus app has a feature's Artifacts tab: the linked files by kind with what ingest read of each, the links analysis agents propose with Accept and Reject, how the artifacts relate, which items touch which artifact, the dependencies, and the forms that link a file, relate two files, link an item to a file and add a dependency by hand.

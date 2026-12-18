@@ -1,1 +1,0 @@
-The Dioxus app opens a feature's linked artifact in an editor: the text with its problems, a preview of Markdown and of flowcharts with each bound step's items, a draft kept in this browser, a copy opened from the computer, and Save as pull request in the browser.

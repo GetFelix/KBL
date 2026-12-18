@@ -1,1 +1,0 @@
-The Dioxus app can create a feature from the Features list, with the team's connected sources to pick from, and a feature page can link its spec file, change its owner and raise its work budget. Each form says what is wrong next to the field and keeps what was typed when the tracker refuses.

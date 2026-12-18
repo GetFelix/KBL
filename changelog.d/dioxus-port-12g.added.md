@@ -1,1 +1,0 @@
-The tracker signs in desktop and phone apps: an app's login opens in the system browser, ends at the app's loopback listener or `kbl://signed-in` with a one-time code, and the app trades the code with its PKCE verifier at `POST /v1/auth/app/token`. `POST /v1/auth/app/refresh` and `/app/logout` take the refresh token in the body instead of a cookie.

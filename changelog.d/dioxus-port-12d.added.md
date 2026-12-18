@@ -1,1 +1,0 @@
-The dashboard image serves the Dioxus port of the page at `/app/`, beside the TypeScript page and under the same Content-Security-Policy. The build arg `KBL_APP=0` leaves it out, and the dev quick start does unless `KBL_APP=1` is set.
