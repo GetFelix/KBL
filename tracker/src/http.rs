@@ -22,9 +22,9 @@ use kbl_core::content::Content;
 use kbl_core::names::{AgentName, ItemId, Key};
 use kbl_core::org::TokenHash;
 use kbl_core::work::{
-    Actor, Assignee, CloseWhy, DoneWhen, Evidence, FindingVerdict, HumanKind, MergeVerdict, Phase,
-    PriceUnit, ProcedureRef, ReleaseWhy, RequestKey, RevertCheck, Severity, Target, Unclear, Usage,
-    WorkKind, WorkRecord, WorkerEnvironment,
+    Actor, ArchitectureReason, Assignee, CloseWhy, DoneWhen, Evidence, FindingVerdict, HumanKind,
+    MergeVerdict, Phase, PriceUnit, ProcedureRef, ReleaseWhy, RequestKey, RevertCheck, Severity,
+    Target, Unclear, Usage, WorkKind, WorkRecord, WorkerEnvironment,
 };
 use kbl_core::work_fold::Stage;
 use serde::Deserialize;
@@ -418,6 +418,11 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/review-checks", post(review_checks::<B>))
         .route("/v1/work/contenders", post(contenders::<B>))
         .route("/v1/work/retro", post(retro_set::<B>))
+        .route("/v1/work/architecture", post(architecture_ask::<B>))
+        .route(
+            "/v1/work/architecture/settings",
+            post(architecture_set::<B>),
+        )
         .route("/v1/work/retro/propose", post(retro_propose::<B>))
         .route("/v1/work/retro/accept", post(retro_accept::<B>))
         .route("/v1/work/retro/reject", post(retro_reject::<B>))
@@ -1268,6 +1273,28 @@ struct RetroSetBody {
     /// Signals before a retro opens; the default when left out.
     #[serde(default)]
     threshold: Option<u32>,
+    #[serde(default)]
+    off: bool,
+}
+
+/// A person asks for a review of a repo's architecture files. Format 54.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchitectureAskBody {
+    source: String,
+    repo: String,
+}
+
+/// A person sets how often a repo's architecture files are swept, or turns
+/// the station off for it. Format 54.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchitectureSetBody {
+    source: String,
+    repo: String,
+    /// Days between sweeps; the default when left out.
+    #[serde(default)]
+    every_days: Option<u32>,
     #[serde(default)]
     off: bool,
 }
@@ -2283,6 +2310,39 @@ async fn retro_set<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<RetroSetBody>) 
             repo: b.repo,
         },
         threshold: b.threshold,
+        off: b.off,
+    };
+    as_person(&call, rk, record).await
+}
+
+/// A person asks for a review of a repo's architecture files: the fold
+/// opens an `architecture` item for it unless one is open.
+async fn architecture_ask<B: Broker>(
+    call: Call<B>,
+    Keyed(b, rk): Keyed<ArchitectureAskBody>,
+) -> Response {
+    let record = WorkRecord::ArchitectureRequested {
+        target: Target {
+            source: b.source,
+            repo: b.repo,
+        },
+        reason: ArchitectureReason::Asked,
+        commit: None,
+    };
+    as_person(&call, rk, record).await
+}
+
+/// A person sets a repo's architecture sweep interval or turns its station off.
+async fn architecture_set<B: Broker>(
+    call: Call<B>,
+    Keyed(b, rk): Keyed<ArchitectureSetBody>,
+) -> Response {
+    let record = WorkRecord::ArchitectureSet {
+        target: Target {
+            source: b.source,
+            repo: b.repo,
+        },
+        every_days: b.every_days,
         off: b.off,
     };
     as_person(&call, rk, record).await

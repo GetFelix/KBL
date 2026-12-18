@@ -1,0 +1,15 @@
+{"v":53,"at_ms":1000,"by":"gabriel","actor":"person","kind":"format_raised","to":53}
+{"v":54,"at_ms":1010,"by":"ingest","actor":"tracker","kind":"architecture_requested","target":{"source":"github","repo":"GetFelix/felix"},"reason":"missing","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"v":54,"at_ms":1020,"by":"gabriel","actor":"person","kind":"format_raised","to":54}
+{"v":54,"at_ms":1030,"by":"ingest","actor":"tracker","kind":"architecture_requested","target":{"source":"github","repo":"GetFelix/felix"},"reason":"missing","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"v":54,"at_ms":1040,"by":"w1","actor":"agent","kind":"architecture_requested","target":{"source":"github","repo":"GetFelix/kbl"},"reason":"sweep","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"v":54,"at_ms":1050,"by":"ingest","actor":"tracker","kind":"architecture_requested","target":{"source":"github","repo":"GetFelix/felix"},"reason":"missing","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+{"v":54,"at_ms":1060,"by":"gabriel","actor":"person","kind":"architecture_set","target":{"source":"github","repo":"GetFelix/kbl"},"every_days":3}
+{"v":54,"at_ms":1070,"by":"ingest","actor":"tracker","kind":"architecture_requested","target":{"source":"github","repo":"GetFelix/kbl"},"reason":"sweep","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+{"v":54,"at_ms":1080,"by":"gabriel","actor":"person","kind":"architecture_requested","target":{"source":"github","repo":"GetFelix/kbl"},"reason":"asked"}
+{"v":54,"at_ms":1090,"by":"gabriel","actor":"person","kind":"architecture_set","target":{"source":"github","repo":"GetFelix/web"},"off":true}
+{"v":54,"at_ms":1100,"by":"ingest","actor":"tracker","kind":"architecture_requested","target":{"source":"github","repo":"GetFelix/web"},"reason":"missing","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"v":54,"at_ms":1110,"by":"w1","actor":"agent","kind":"claimed","item":"wT5C_DEpTlQZDE1655ukl","attempt":1,"deadline_ms":1800000090000}
+{"v":54,"at_ms":1120,"by":"w1","actor":"agent","kind":"done","item":"wT5C_DEpTlQZDE1655ukl","attempt":1,"cost_micros":0}
+{"v":54,"at_ms":1130,"by":"gabriel","actor":"person","kind":"architecture_requested","target":{"source":"github","repo":"GetFelix/felix"},"reason":"asked"}
+{"v":54,"at_ms":1140,"by":"ingest","actor":"tracker","kind":"architecture_requested","target":{"source":"github","repo":"GetFelix/kbl"},"reason":"sweep","commit":"cccccccccccccccccccccccccccccccccccccccc"}

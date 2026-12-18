@@ -29,6 +29,7 @@ fn every_supported_kind_has_a_procedure_and_the_skills_name_both_tools() {
             "test",
             "resume",
             "retro",
+            "architecture",
         ]
     );
     for k in kinds() {
@@ -65,6 +66,9 @@ fn every_supported_kind_has_a_procedure_and_the_skills_name_both_tools() {
         ("retro", "work_context"),
         ("retro", "work_retro_propose"),
         ("retro", "work_complete"),
+        ("architecture", "kbl-tool arch draft"),
+        ("architecture", "kbl-tool arch calls"),
+        ("architecture", "work_complete"),
     ] {
         assert!(
             lib.for_kind(kind).unwrap().text.contains(tool),

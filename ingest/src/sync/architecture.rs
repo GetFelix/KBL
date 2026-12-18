@@ -4,13 +4,18 @@
 //!
 //! A few repos a poll, in turn, and only when the head moved. The directory
 //! listing names each file's git id, so a head whose files did not change is
-//! not read again. Nothing goes on `work.events`.
+//! not read again. The files themselves never go on `work.events`.
+//!
+//! Each head that moved also tells the architecture station (format 54): a
+//! repo with no files asks for a first draft, any other for a sweep. The fold
+//! decides whether it is due, so most of these are refused and forgotten.
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::Ordering;
 
 use kbl_core::architecture;
+use kbl_core::work::{ArchitectureReason, Target};
 
 use super::*;
 use crate::source::{FileRead, Source as Upstream};
@@ -80,16 +85,51 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
                     .unwrap()
                     .get(repo)
                     .is_some_and(|(_, l)| l.is_none());
+            let missing = files.as_ref().is_some_and(Vec::is_empty);
             if let Some(files) = files.filter(|_| !unchanged)
                 && let Err(e) = self.tracker.put_architecture(repo, &head, &files).await
             {
                 eprintln!("kbl-ingest: repo {repo}: {e:#}");
                 continue;
             }
+            self.ask_station(repo, &head, missing).await?;
             self.arch_read
                 .lock()
                 .unwrap()
                 .insert(repo.clone(), (head, listing));
+        }
+        Ok(())
+    }
+
+    /// Asks the architecture station for a pass on `repo` at `head`: a first
+    /// draft when it has no files, else a sweep. The fold decides whether
+    /// one is due; on a log below format 54 it refuses them all, and the
+    /// next head that moves after the raise asks again.
+    async fn ask_station(&self, repo: &str, head: &str, missing: bool) -> Result<(), SourceError> {
+        let record = WorkRecord::ArchitectureRequested {
+            target: Target {
+                source: self.source.name().to_owned(),
+                repo: repo.to_owned(),
+            },
+            reason: if missing {
+                ArchitectureReason::Missing
+            } else {
+                ArchitectureReason::Sweep
+            },
+            commit: Some(head.to_owned()),
+        };
+        match self.tracker.append(&record).await? {
+            Appended::Written => {}
+            // Open already, drafted once, not due, turned off, at the cap or
+            // before the raise: the station's own answers.
+            Appended::Refused(why)
+                if matches!(
+                    why.as_str(),
+                    "duplicate" | "not_due" | "station_off" | "limit_reached" | "format"
+                ) => {}
+            Appended::Refused(why) => {
+                eprintln!("kbl-ingest: repo {repo}: the architecture station refused: {why}");
+            }
         }
         Ok(())
     }

@@ -32,6 +32,7 @@ use crate::work::{
     WorkerEnvironment, plain_class_value,
 };
 
+mod architecture;
 mod check_flips;
 mod code;
 mod contenders;
@@ -60,6 +61,7 @@ pub use snapshots::{
 #[cfg(test)]
 mod tests;
 
+pub use architecture::{ArchitectureNote, ArchitectureScope};
 pub use check_flips::CheckFlips;
 pub use code::{CodeIndex, CodeRead, CodeWork, IndexError, IndexFile, ItemCode};
 pub use contenders::Selection;
@@ -1118,6 +1120,10 @@ pub struct Item {
     /// change its holder proposed. Format 40.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retro: Option<RetroNote>,
+    /// On an `architecture` item: the repo, why it opened and the head it
+    /// was opened for. Format 54.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architecture: Option<ArchitectureNote>,
     /// What the current claim's extensions reported and were charged before
     /// the report that ends it. Format 41.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1281,6 +1287,13 @@ pub enum Reject {
     /// retro does not list or naming a procedure that is not one, or a
     /// decision on a retro with no proposal.
     BadRetro,
+    /// An architecture record the fold cannot take: a sweep interval of 0
+    /// or over the most, or a commit that is not a hex hash.
+    BadArchitecture,
+    /// A station request for a repo whose station a person turned off.
+    StationOff,
+    /// A sweep before the repo's interval since its last pass ran out.
+    NotDue,
     /// A policy `accepted` or `admission_undone` that the item's state does
     /// not allow: a triage answer that asks a person something, was edited
     /// or went stale, or an item a person already decided on or that work
@@ -1584,6 +1597,9 @@ pub struct State {
     /// next retro. Format 40.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retros: Vec<RetroScope>,
+    /// Each repo's architecture station settings and its last pass. Format 54.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub architectures: Vec<ArchitectureScope>,
     /// Each repo's call graph as ingest last read it, for the repos whose code
     /// a feature links. Format 31.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -2837,6 +2853,7 @@ impl State {
             changes: None,
             lane_at_merge: None,
             retro: None,
+            architecture: None,
             reported: None,
             workers: Vec::new(),
         }
@@ -3067,6 +3084,7 @@ impl State {
         self.track_waiting_since(offset, rec);
         self.refresh_derived(offset, rec);
         self.track_retro(offset, rec);
+        self.settle_architecture(rec);
         if let Some(item) = rec.record.item() {
             self.settle_fix_check(item);
             self.settle_fix_main(item);
@@ -5002,6 +5020,16 @@ impl State {
                 threshold,
                 off,
             } => self.retro_set(offset, rec, target, *threshold, *off)?,
+            WorkRecord::ArchitectureRequested {
+                target,
+                reason,
+                commit,
+            } => self.architecture_requested(offset, rec, target, *reason, commit.as_deref())?,
+            WorkRecord::ArchitectureSet {
+                target,
+                every_days,
+                off,
+            } => self.architecture_set(rec, target, *every_days, *off)?,
             WorkRecord::ReviewChecksSet { target, checks } => {
                 self.review_checks_set(offset, rec, target, checks)?
             }
@@ -6387,8 +6415,8 @@ impl State {
             return Err(Reject::Duplicate);
         }
         // Only `feature_created` makes a feature, and only the fold makes a
-        // `spec_update`, a `rework`, an `analysis` or a `retro`, so no generic
-        // route can open one.
+        // `spec_update`, a `rework`, an `analysis`, a `retro` or an
+        // `architecture`, so no generic route can open one.
         if matches!(
             work,
             WorkKind::Feature
@@ -6396,6 +6424,7 @@ impl State {
                 | WorkKind::Rework
                 | WorkKind::Analysis
                 | WorkKind::Retro
+                | WorkKind::Architecture
         ) {
             return Err(Reject::FeatureItem);
         }

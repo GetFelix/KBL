@@ -3117,3 +3117,65 @@ fn the_fifty_third_format_records_deploys_rollbacks_and_reverts() {
         (1, 1, 1, 1)
     );
 }
+
+/// The fifty-fourth format adds the architecture station. Its two records
+/// are refused before the raise. After it ingest opens a first draft for a
+/// repo with no files once, and a sweep for one whose head moved; a person
+/// sets a repo's interval, turns it off, and asks for a review, which opens
+/// even after the draft closed. One pass a repo is open at a time, and an
+/// agent writes neither record. Its folded state is pinned in
+/// `wasm/golden/format_54.state.json`.
+const FORMAT_54_LOG: &str = include_str!("work_format_54.jsonl");
+
+#[test]
+fn the_fifty_fourth_format_runs_the_architecture_station() {
+    use kbl_core::work::{ArchitectureReason, TIERS, Target, WorkKind};
+    assert_eq!(kbl_core::work::FORMAT_V54, 54);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V54) };
+    let log = entries(FORMAT_54_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    assert_eq!(
+        s.rejections
+            .iter()
+            .map(|r| (r.offset, r.why))
+            .collect::<Vec<_>>(),
+        [
+            (1, Reject::Format),
+            (4, Reject::ActorNotAllowed),
+            (5, Reject::Duplicate),
+            (8, Reject::Duplicate),
+            (10, Reject::StationOff),
+            (14, Reject::Duplicate),
+        ]
+    );
+    let target = |repo: &str| Target {
+        source: "github".into(),
+        repo: repo.into(),
+    };
+    let open: Vec<_> = s
+        .open_architecture()
+        .map(|i| {
+            let n = i.architecture.as_ref().unwrap();
+            (n.target.repo.as_str(), n.reason, i.tier)
+        })
+        .collect();
+    assert_eq!(
+        open,
+        [
+            ("GetFelix/felix", ArchitectureReason::Asked, Some(TIERS - 2)),
+            ("GetFelix/kbl", ArchitectureReason::Sweep, Some(TIERS - 1)),
+        ]
+    );
+    let felix = s.architecture_scope(&target("GetFelix/felix")).unwrap();
+    assert!(felix.drafted);
+    let draft = &s.items[felix.last.as_ref().unwrap()];
+    assert_eq!(draft.work, WorkKind::Architecture);
+    assert!(draft.closed.is_some());
+    let kbl = s.architecture_scope(&target("GetFelix/kbl")).unwrap();
+    assert_eq!(kbl.every_days(), 3);
+    assert_eq!(kbl.last_commit.as_deref().map(|c| &c[..4]), Some("bbbb"));
+    assert!(s.architecture_scope(&target("GetFelix/web")).unwrap().off);
+}
