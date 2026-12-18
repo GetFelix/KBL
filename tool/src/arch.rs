@@ -1,10 +1,13 @@
-//! `arch check` and `arch show`: the architecture files a repo keeps under
-//! `architecture/` (see `kbl_core::architecture` and docs/architecture.md).
+//! `arch check`, `arch show`, `arch calls` and `arch draft`: the architecture
+//! files a repo keeps under `architecture/` (see `kbl_core::architecture` and
+//! docs/architecture.md).
 //!
 //! `check` reads them against the checkout they are in and fails when one
 //! names a path that is gone or a name its file no longer declares, so CI
 //! catches a description that has drifted from the code. `show` prints the
-//! tree as JSON, as the app draws it. Neither talks to Felix or the tracker.
+//! tree as JSON, as the app draws it. `calls` holds them against a call
+//! graph, and `draft` writes a first file from one for a repo that has none.
+//! None of them talks to Felix or the tracker.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -25,6 +28,28 @@ pub(crate) enum ArchCommand {
     /// with no `uses` for them, `uses` no call backs, and files with code no
     /// part describes.
     Calls(CallsArgs),
+    /// Print a first `architecture/` file for a repo that has none: one
+    /// container per top-level code directory, linked by the calls between
+    /// them. A person or agent then names what each is for and splits it.
+    Draft(DraftArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct DraftArgs {
+    /// The repo's root; its directory name is the system's name unless
+    /// `--name` gives one.
+    #[arg(long, default_value = ".")]
+    root: PathBuf,
+    /// The system's name.
+    #[arg(long)]
+    name: Option<String>,
+    /// The call-graph file `code-index` writes, as on the `kbl-index` branch.
+    #[arg(long, conflicts_with = "scip", required_unless_present = "scip")]
+    index: Option<PathBuf>,
+    /// A SCIP index of the checkout, such as `index.scip` from
+    /// `rust-analyzer scip .`, read in place of a call-graph file.
+    #[arg(long)]
+    scip: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -85,6 +110,26 @@ pub(crate) fn run(command: ArchCommand) -> Result<()> {
             Ok(())
         }
         ArchCommand::Calls(args) => run_calls(args),
+        ArchCommand::Draft(args) => {
+            if args.root.join(architecture::DIR).exists() {
+                bail!(
+                    "{} already exists; `arch calls` says what it is missing",
+                    args.root.join(architecture::DIR).display()
+                );
+            }
+            let graph = read_graph(args.index.as_deref(), args.scip.as_deref())?;
+            let name = match args.name {
+                Some(n) => n,
+                None => args
+                    .root
+                    .canonicalize()
+                    .ok()
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .unwrap_or_else(|| "system".to_owned()),
+            };
+            print!("{}", draft(&name, &graph));
+            Ok(())
+        }
     }
 }
 
@@ -98,21 +143,7 @@ fn run_calls(args: CallsArgs) -> Result<()> {
     for p in &problems {
         eprintln!("{}", line(p));
     }
-    let graph = match (&args.index, &args.scip) {
-        (Some(path), _) => {
-            let bytes = crate::code::read_bounded(path, callgraph::MAX_INDEX_BYTES)?;
-            callgraph::parse(&bytes, None)
-                .map_err(|c| anyhow::anyhow!("{} is refused: {}", path.display(), c.as_str()))?
-        }
-        (None, Some(path)) => {
-            let bytes = crate::code::read_bounded(path, scip::MAX_SCIP_BYTES)?;
-            let docs = scip::read(&bytes).context("read the SCIP index")?;
-            scip::to_callgraph(&docs, &"0".repeat(40))
-                .context("build the call graph")?
-                .0
-        }
-        (None, None) => bail!("give --index or --scip"),
-    };
+    let graph = read_graph(args.index.as_deref(), args.scip.as_deref())?;
     let report = arch.calls(&graph);
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -128,6 +159,178 @@ fn run_calls(args: CallsArgs) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The call graph from a `code-index` file or a SCIP index.
+fn read_graph(index: Option<&Path>, scip_path: Option<&Path>) -> Result<callgraph::CallGraph> {
+    Ok(match (index, scip_path) {
+        (Some(path), _) => {
+            let bytes = crate::code::read_bounded(path, callgraph::MAX_INDEX_BYTES)?;
+            callgraph::parse(&bytes, None)
+                .map_err(|c| anyhow::anyhow!("{} is refused: {}", path.display(), c.as_str()))?
+        }
+        (None, Some(path)) => {
+            let bytes = crate::code::read_bounded(path, scip::MAX_SCIP_BYTES)?;
+            let docs = scip::read(&bytes).context("read the SCIP index")?;
+            scip::to_callgraph(&docs, &"0".repeat(40))
+                .context("build the call graph")?
+                .0
+        }
+        (None, None) => bail!("give --index or --scip"),
+    })
+}
+
+/// The deepest directory level `draft` groups code by.
+const MAX_DRAFT_DEPTH: usize = 3;
+
+/// The directory a file is grouped under at `depth`: its first `depth`
+/// segments with a trailing `/`, or none when it sits higher than that.
+fn group_of(file: &str, depth: usize) -> Option<String> {
+    let segs: Vec<&str> = file.split('/').collect();
+    (segs.len() > depth).then(|| format!("{}/", segs[..depth].join("/")))
+}
+
+/// An element id from a directory name: letters, digits, `_`, `-` and `.`.
+fn draft_id(dir: &str) -> String {
+    let last = dir.trim_end_matches('/').rsplit('/').next().unwrap_or(dir);
+    let id: String = last
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if id.is_empty() || id.starts_with('.') {
+        format!("part{id}")
+    } else {
+        id
+    }
+}
+
+/// A symbol as a person reads it: its last path segment.
+fn short_symbol(symbol: &str) -> &str {
+    let s = symbol.trim_end_matches(['.', '#', '(', ')', '/']);
+    s.rsplit(['/', '#', '.', ':', ' '])
+        .find(|p| !p.is_empty())
+        .unwrap_or(symbol)
+}
+
+fn yaml_str(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// A first architecture file from a call graph. Files are grouped by the
+/// shallowest directory level that splits the code in two or more; each
+/// group is a container, and the calls from one group into another are its
+/// `uses`, the most made first. The `about`s are left for a person.
+pub(crate) fn draft(name: &str, graph: &callgraph::CallGraph) -> String {
+    use std::collections::BTreeMap;
+    use std::fmt::Write as _;
+    let mut depth = 1;
+    let groups = |depth: usize| -> BTreeMap<String, usize> {
+        let mut g = BTreeMap::new();
+        for n in &graph.nodes {
+            if let Some(dir) = group_of(&n.file, depth) {
+                *g.entry(dir).or_insert(0) += 1;
+            }
+        }
+        g
+    };
+    let mut by = groups(depth);
+    while by.len() < 2 && depth < MAX_DRAFT_DEPTH {
+        let deeper = groups(depth + 1);
+        if deeper.len() < 2 {
+            break;
+        }
+        depth += 1;
+        by = deeper;
+    }
+    // Two names can come out the same once cleaned; the later gets a number.
+    let mut ids: BTreeMap<String, String> = BTreeMap::new();
+    let mut taken = std::collections::BTreeSet::new();
+    for dir in by.keys() {
+        let base = draft_id(dir);
+        let mut id = base.clone();
+        let mut n = 2;
+        while !taken.insert(id.clone()) {
+            id = format!("{base}-{n}");
+            n += 1;
+        }
+        ids.insert(dir.clone(), id);
+    }
+    // Calls from one group into another: how many, and one to show, from
+    // code other than tests where there is one.
+    let test = |file: &str| {
+        file.split('/')
+            .any(|s| s == "tests" || s == "test" || s == "tests.rs" || s.ends_with("_test.rs"))
+    };
+    let mut uses: BTreeMap<(String, String), (usize, String, String, bool)> = BTreeMap::new();
+    for &(a, b) in &graph.edges {
+        let (Some(na), Some(nb)) = (graph.nodes.get(a as usize), graph.nodes.get(b as usize))
+        else {
+            continue;
+        };
+        let (Some(ga), Some(gb)) = (group_of(&na.file, depth), group_of(&nb.file, depth)) else {
+            continue;
+        };
+        if ga == gb {
+            continue;
+        }
+        let from_test = test(&na.file);
+        let example = || {
+            (
+                short_symbol(&na.symbol).to_owned(),
+                short_symbol(&nb.symbol).to_owned(),
+            )
+        };
+        let e = uses.entry((ga, gb)).or_insert_with(|| {
+            let (a, b) = example();
+            (0, a, b, from_test)
+        });
+        e.0 += 1;
+        if e.3 && !from_test {
+            (e.1, e.2) = example();
+            e.3 = false;
+        }
+    }
+    let mut out = String::new();
+    let _ = writeln!(out, "format: {}", architecture::FORMAT);
+    let _ = writeln!(out, "name: {}", yaml_str(name));
+    let _ = writeln!(
+        out,
+        "# Drafted from a call graph by `kbl-tool arch draft`. Say what the system\n\
+         # and each part is for in `about`, split large parts into components, and\n\
+         # run `kbl-tool arch check` and `kbl-tool arch calls`."
+    );
+    let _ = writeln!(out, "elements:");
+    for (dir, symbols) in &by {
+        let id = &ids[dir];
+        let _ = writeln!(out, "  - kind: container");
+        let _ = writeln!(out, "    id: {id}");
+        let _ = writeln!(out, "    name: {}", yaml_str(id));
+        let _ = writeln!(out, "    path: {}", yaml_str(dir));
+        let _ = writeln!(out, "    # {symbols} symbols in the call graph");
+        let mut mine: Vec<_> = uses.iter().filter(|((a, _), _)| a == dir).collect();
+        mine.sort_by(|x, y| y.1.0.cmp(&x.1.0).then_with(|| x.0.cmp(y.0)));
+        if !mine.is_empty() {
+            let _ = writeln!(out, "    uses:");
+            for ((_, to), (calls, a, b, _)) in mine {
+                let _ = writeln!(out, "      - to: {}", ids[to]);
+                let _ = writeln!(
+                    out,
+                    "        about: {}",
+                    yaml_str(&format!(
+                        "{calls} call{}, such as {a} -> {b}",
+                        if *calls == 1 { "" } else { "s" }
+                    ))
+                );
+            }
+        }
+    }
+    out
 }
 
 /// The report as a person reads it: what to add first, then what may be

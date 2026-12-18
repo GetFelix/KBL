@@ -1,0 +1,262 @@
+//! The architecture station (format 54). A repo's `architecture/` files say
+//! what its parts are and how they call each other; agents keep them up as
+//! part of ordinary work. This station opens an `architecture` root when they
+//! need more than that: ingest finds a repo with no files (a first draft from
+//! its call graph), or finds the code moved on its head since the last pass
+//! and the repo is due for a sweep, or a person asks for a review. The holder
+//! runs `kbl-tool arch check` and `kbl-tool arch calls` and proposes the edit
+//! as an ordinary change request. KBL runs no model here either.
+
+use serde::{Deserialize, Serialize};
+
+use super::{Budget, Item, Reject, State, is_false};
+use crate::artifact::ArtifactId;
+use crate::names::ItemId;
+use crate::work::{
+    ARCHITECTURE_EVERY_DAYS, Actor, ArchitectureReason, MAX_ARCHITECTURE_EVERY_DAYS,
+    MAX_ARCHITECTURE_SCOPES, MAX_OPEN_ARCHITECTURE, TIERS, Target, WorkKind, WorkLogged,
+};
+
+const DAY_MS: u64 = 86_400_000;
+const MAX_COMMIT: usize = 64;
+
+/// A repo's architecture settings and where its last pass left it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchitectureScope {
+    pub target: Target,
+    /// A person's sweep interval in days; none is [`ARCHITECTURE_EVERY_DAYS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_days: Option<u32>,
+    /// A person turned the station off for the repo: ingest opens nothing,
+    /// though a person can still ask for a review.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub off: bool,
+    /// The pass open for the repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<ItemId>,
+    /// The last pass that closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<ItemId>,
+    /// When the last pass opened, so a sweep waits out the interval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_opened_ms: Option<u64>,
+    /// The head the last sweep or draft was opened for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_commit: Option<String>,
+    /// A first draft was opened once: a repo still with no files after it
+    /// waits for a sweep or a person.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub drafted: bool,
+}
+
+impl ArchitectureScope {
+    fn new(target: Target) -> Self {
+        ArchitectureScope {
+            target,
+            every_days: None,
+            off: false,
+            open: None,
+            last: None,
+            last_opened_ms: None,
+            last_commit: None,
+            drafted: false,
+        }
+    }
+
+    pub fn every_days(&self) -> u32 {
+        self.every_days.unwrap_or(ARCHITECTURE_EVERY_DAYS)
+    }
+
+    /// When the next sweep may open, if one has opened before.
+    pub fn next_sweep_ms(&self) -> Option<u64> {
+        let at = self.last_opened_ms?;
+        Some(at.saturating_add(u64::from(self.every_days()) * DAY_MS))
+    }
+}
+
+/// On an `architecture` item: the repo, why it opened, and the head it was
+/// opened for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchitectureNote {
+    pub target: Target,
+    pub reason: ArchitectureReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+}
+
+/// The id of the pass the fold opens for a repo at `at`: the same on every replay.
+fn architecture_id(target: &Target, at: u64) -> ItemId {
+    let hash = ArtifactId::of(
+        format!("architecture\n{}\n{}\n{at}", target.source, target.repo).as_bytes(),
+    );
+    ItemId::new(format!("w{}", &hash.as_str()[2..22])).expect("hash characters are valid")
+}
+
+impl State {
+    /// The architecture scope of `target`, if it has one.
+    pub fn architecture_scope(&self, target: &Target) -> Option<&ArchitectureScope> {
+        self.architectures.iter().find(|s| &s.target == target)
+    }
+
+    /// The architecture passes open now, in scope order.
+    pub fn open_architecture(&self) -> impl Iterator<Item = &Item> {
+        self.architectures
+            .iter()
+            .filter_map(|r| r.open.as_ref())
+            .filter_map(|id| self.items.get(id))
+    }
+
+    fn architecture_scope_index(&mut self, target: &Target) -> Result<usize, Reject> {
+        match self.architectures.iter().position(|r| &r.target == target) {
+            Some(i) => Ok(i),
+            None if self.architectures.len() >= MAX_ARCHITECTURE_SCOPES => {
+                Err(Reject::LimitReached)
+            }
+            None => {
+                self.architectures
+                    .push(ArchitectureScope::new(target.clone()));
+                Ok(self.architectures.len() - 1)
+            }
+        }
+    }
+
+    /// Ingest found a repo with no files or a head that moved, or a person
+    /// asks for a review: open a pass if the repo is due for one.
+    pub(super) fn architecture_requested(
+        &mut self,
+        offset: u64,
+        rec: &WorkLogged,
+        target: &Target,
+        reason: ArchitectureReason,
+        commit: Option<&str>,
+    ) -> Result<(), Reject> {
+        if target.source.is_empty() || target.repo.is_empty() {
+            return Err(Reject::MissingField);
+        }
+        let by_person = rec.actor == Actor::Person;
+        let by_tracker = rec.actor == Actor::Tracker;
+        match reason {
+            ArchitectureReason::Asked if !by_person => return Err(Reject::ActorNotAllowed),
+            ArchitectureReason::Missing | ArchitectureReason::Sweep if !by_tracker => {
+                return Err(Reject::ActorNotAllowed);
+            }
+            _ => {}
+        }
+        if let Some(c) = commit
+            && (c.is_empty() || c.len() > MAX_COMMIT || !c.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(Reject::BadArchitecture);
+        }
+        if reason == ArchitectureReason::Sweep && commit.is_none() {
+            return Err(Reject::MissingField);
+        }
+        // Check before a scope is made, so a refused record leaves no trace.
+        if let Some(scope) = self.architecture_scope(target) {
+            if scope.open.is_some() {
+                return Err(Reject::Duplicate);
+            }
+            if scope.off && reason != ArchitectureReason::Asked {
+                return Err(Reject::StationOff);
+            }
+            match reason {
+                ArchitectureReason::Missing if scope.drafted => return Err(Reject::Duplicate),
+                ArchitectureReason::Sweep => {
+                    if scope.last_commit.as_deref() == commit {
+                        return Err(Reject::Duplicate);
+                    }
+                    if scope.next_sweep_ms().is_some_and(|due| rec.at_ms < due) {
+                        return Err(Reject::NotDue);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let open = self
+            .architectures
+            .iter()
+            .filter(|r| r.open.is_some())
+            .count();
+        if open >= MAX_OPEN_ARCHITECTURE {
+            return Err(Reject::LimitReached);
+        }
+        let id = architecture_id(target, offset);
+        if self.items.contains_key(&id) {
+            return Err(Reject::Duplicate);
+        }
+        let i = self.architecture_scope_index(target)?;
+        let scope = &mut self.architectures[i];
+        scope.open = Some(id.clone());
+        scope.last_opened_ms = Some(rec.at_ms);
+        if commit.is_some() {
+            scope.last_commit = commit.map(str::to_string);
+        }
+        if reason == ArchitectureReason::Missing {
+            scope.drafted = true;
+        }
+        let what = match reason {
+            ArchitectureReason::Missing => "Draft the architecture files for",
+            ArchitectureReason::Sweep => "Bring the architecture files up to date on",
+            ArchitectureReason::Asked => "Review the architecture files of",
+        };
+        let title: String = format!("{what} {}", target.repo)
+            .chars()
+            .take(200)
+            .collect();
+        let mut r: Item = Self::blank(&id, WorkKind::Architecture, &title);
+        r.accepted = true;
+        // Upkeep, never in the way of the work it describes; a person's
+        // request goes ahead of the station's own.
+        r.tier = Some(if by_person { TIERS - 2 } else { TIERS - 1 });
+        r.target = Some(target.clone());
+        r.architecture = Some(ArchitectureNote {
+            target: target.clone(),
+            reason,
+            commit: commit.map(str::to_string),
+        });
+        self.budgets.insert(id.clone(), Budget::for_new_root());
+        self.new_item(r);
+        Ok(())
+    }
+
+    /// A person sets a repo's sweep interval, or turns the station off for it.
+    pub(super) fn architecture_set(
+        &mut self,
+        rec: &WorkLogged,
+        target: &Target,
+        every_days: Option<u32>,
+        off: bool,
+    ) -> Result<(), Reject> {
+        if rec.actor != Actor::Person {
+            return Err(Reject::ActorNotAllowed);
+        }
+        if target.source.is_empty() || target.repo.is_empty() {
+            return Err(Reject::MissingField);
+        }
+        if every_days.is_some_and(|d| d == 0 || d > MAX_ARCHITECTURE_EVERY_DAYS) {
+            return Err(Reject::BadArchitecture);
+        }
+        let i = self.architecture_scope_index(target)?;
+        let scope = &mut self.architectures[i];
+        scope.every_days = every_days;
+        scope.off = off;
+        Ok(())
+    }
+
+    /// Frees the repo of a pass `rec` closed, so the next one can open.
+    pub(super) fn settle_architecture(&mut self, rec: &WorkLogged) {
+        let Some(id) = rec.record.item() else {
+            return;
+        };
+        let closed = self
+            .items
+            .get(id)
+            .is_some_and(|i| i.work == WorkKind::Architecture && i.closed.is_some());
+        if !closed {
+            return;
+        }
+        if let Some(scope) = (self.architectures.iter_mut()).find(|r| r.open.as_ref() == Some(id)) {
+            scope.open = None;
+            scope.last = Some(id.clone());
+        }
+    }
+}

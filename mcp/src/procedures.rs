@@ -34,7 +34,7 @@ const SKILLS: [(&str, &str, &str); 2] = [
 
 /// The procedure for each kind of work: (file, name, kinds, built-in text).
 /// A pool takes only these kinds; work of any other kind has no procedure.
-const BY_KIND: [(&str, &str, &[&str], &str); 14] = [
+const BY_KIND: [(&str, &str, &[&str], &str); 15] = [
     (
         "triage.md",
         "kbl-triage",
@@ -118,6 +118,12 @@ const BY_KIND: [(&str, &str, &[&str], &str); 14] = [
         "kbl-retro",
         &["retro"],
         include_str!("../procedures/retro.md"),
+    ),
+    (
+        "architecture.md",
+        "kbl-architecture",
+        &["architecture"],
+        include_str!("../procedures/architecture.md"),
     ),
 ];
 

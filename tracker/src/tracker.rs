@@ -3983,6 +3983,9 @@ fn purpose(work: WorkKind) -> Option<&'static str> {
         WorkKind::Retro => Some(
             "Retro: the repo in retro.target kept failing. Read each signal with work_context (one entry per signal, retro.signals says what each is), find the one cause behind most of them, and propose with work_retro_propose the smallest rules text, rules check or procedure edit that would have prevented them, citing the signals. A person accepts or rejects it. If no shared cause stands out, complete without a proposal.",
         ),
+        WorkKind::Architecture => Some(
+            "Architecture: bring the repo in architecture.target's architecture/ files in line with its code at its default branch. With no files (reason missing), run `kbl-tool arch draft --scip index.scip` from a SCIP index of the checkout and write it to architecture/, then say what each part is for and split the large ones into components. Otherwise run `kbl-tool arch check` and `kbl-tool arch calls` and fix what they name. Change only files under architecture/, keep `arch check` passing, and open a pull request for a person to review. If nothing has drifted, complete without one.",
+        ),
         WorkKind::Analysis => Some(
             "Analysis: map the feature's docs. Read them with work_docs, then propose with work_propose_link which docs each item changes or reads (item_doc), which item must wait for which (edge), files that should be linked (doc), how two docs relate (doc_rel) and the code symbols an item will change (item_code). Each proposal binds nothing until a person accepts it, so give a short plain reason and the docs it rests on. Flowcharts go in a pull request that adds Mermaid files. Do not edit docs or link anything yourself.",
         ),
@@ -4095,6 +4098,9 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
                 "count": r.count,
                 "threshold": r.threshold,
             })),
+            // The repo whose architecture files to draft or bring up to
+            // date, why the pass opened and the head it opened for.
+            "architecture": item.and_then(|i| i.architecture.as_ref()),
             "context": item.map(|i| i.context.keys().collect::<Vec<_>>()),
             "purpose": item.and_then(purpose_of),
         },

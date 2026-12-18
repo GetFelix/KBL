@@ -6,7 +6,8 @@ use kbl_core::artifact::INLINE_LIMIT;
 use kbl_core::content::Content;
 use kbl_core::names::{ItemId, Key};
 use kbl_core::work::{
-    Actor, CloseWhy, PrPhase, ReviewPass, ReviewSpec, Source, WorkKind, WorkRecord,
+    Actor, ArchitectureReason, CloseWhy, PrPhase, ReviewPass, ReviewSpec, Source, WorkKind,
+    WorkRecord,
 };
 use kbl_core::work_fold::{State, WriteBackState};
 use serde_json::{Value, json};
@@ -62,6 +63,11 @@ fn allowed(record: &WorkRecord) -> bool {
         // A policy acceptance is the tracker's own write, never ingest's.
         WorkRecord::Accepted { admitted_by, .. } => admitted_by.is_none(),
         WorkRecord::IntakeTier { .. } => true,
+        // A repo with no architecture files, or whose head moved; never a person's review.
+        WorkRecord::ArchitectureRequested { reason, .. } => matches!(
+            reason,
+            ArchitectureReason::Missing | ArchitectureReason::Sweep
+        ),
         WorkRecord::Imported { .. }
         | WorkRecord::Context { .. }
         | WorkRecord::Linked { .. }
@@ -191,6 +197,9 @@ fn source_ids(state: &kbl_core::work_fold::State, record: &WorkRecord) -> Vec<St
             }
         }
         WorkRecord::MainStatus { source, repo, .. } => ids.push(format!("{source}:{repo}")),
+        WorkRecord::ArchitectureRequested { target, .. } => {
+            ids.push(format!("{}:{}", target.source, target.repo))
+        }
         _ => {}
     }
     ids
@@ -350,11 +359,12 @@ impl<B: Broker> Tracker<B> {
             return Err(refused("not_allowed"));
         }
         // A worker tied to a source imports only that source's issues, and
-        // reports only that source's default branches.
+        // reports only that source's default branches and architecture.
         let imports = match &record {
             WorkRecord::Imported { source, .. } | WorkRecord::MainStatus { source, .. } => {
                 Some(source.as_str())
             }
+            WorkRecord::ArchitectureRequested { target, .. } => Some(target.source.as_str()),
             _ => None,
         };
         if source.is_some() && imports.is_some() && imports != source {
@@ -459,6 +469,18 @@ impl<B: Broker> Tracker<B> {
                     .any(|id| closed.contains(&id.to_ascii_lowercase()))
             {
                 return Err(refused("source_closed"));
+            }
+            // The station runs only for a repo the team has work in.
+            if let WorkRecord::ArchitectureRequested { target, .. } = &record
+                && Self::architecture_repo_wanted(
+                    &core.state,
+                    &target.repo,
+                    Some(&target.source),
+                    closed,
+                )
+                .is_none()
+            {
+                return Err(refused("not_wanted"));
             }
             if let WorkRecord::Closed {
                 item,

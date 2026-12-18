@@ -221,6 +221,29 @@ needs an index, so it is not a gate yet.
 
 ![An interface with its signature and a link to its code](design/img/architecture-types.png)
 
+### A first draft
+
+A repo with no files starts from `kbl-tool arch draft`, which reads the same
+call graph (`--index` or `--scip`) and prints a first `architecture/` file:
+the system, named from `--name` or the checkout's directory, and one
+container per top-level directory with code. When all the code sits under
+one directory, such as `src/`, it groups one level deeper, down to three.
+Each container gets a `uses` for every container it calls, the most called
+first, with the count and one call that isn't from a test. The `about`s are
+left for a person or agent to write, and a container with many symbols is
+the place to split into components. It refuses to run where `architecture/`
+already exists, since `arch calls` is the tool there.
+
+### The station
+
+Workers keep the files true inside ordinary work, which misses a repo with
+no files and drift nobody's change touched. The [architecture
+station](work-tracker.md#architecture-station) opens an `architecture` item
+for those: a first draft when ingest finds no files, a sweep every 7 days
+once the head moved, and a review whenever a person presses Review on the
+Architecture page. Its agent runs these commands and opens a pull request
+that touches only `architecture/`.
+
 ## Why this format
 
 C4 tools' formats (Structurizr's DSL and workspace JSON, LikeC4) stop at
