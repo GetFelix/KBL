@@ -159,3 +159,45 @@ async fn a_repo_with_no_architecture_is_said_once_and_not_listed_again_at_its_he
         vec![(REPO.to_owned(), H1.to_owned(), vec![])]
     );
 }
+
+#[tokio::test]
+async fn each_head_that_moved_asks_the_station_for_a_draft_or_a_sweep() {
+    use kbl_core::work::{ArchitectureReason, FORMAT_V54};
+    let rig = featured_rig();
+    rig.tracker
+        .person(WorkRecord::FormatRaised { to: FORMAT_V54 });
+    head_at(&rig, H1);
+    let ingest = rig.ingest(json!([admit_rule()]));
+    ingest.poll(false).await.unwrap();
+    let asked: Vec<_> = rig
+        .tracker
+        .records()
+        .into_iter()
+        .filter_map(|r| match r {
+            WorkRecord::ArchitectureRequested {
+                target,
+                reason,
+                commit,
+            } => Some((target.source, target.repo, reason, commit)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        [(
+            "github".to_owned(),
+            REPO.to_owned(),
+            ArchitectureReason::Missing,
+            Some(H1.to_owned())
+        )]
+    );
+    // The same head asks nothing; a new one asks for a sweep, which the
+    // open draft holds back, and nothing more is written.
+    ingest.poll(false).await.unwrap();
+    let refused = rig.tracker.refused();
+    head_at(&rig, H2);
+    serve(&rig, H2, A);
+    ingest.poll(false).await.unwrap();
+    assert_eq!(rig.tracker.count("architecture_requested"), 1);
+    assert_eq!(rig.tracker.refused(), refused + 1);
+}

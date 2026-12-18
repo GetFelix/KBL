@@ -492,6 +492,19 @@
   "if it.parent.is_some() {",
   "if it.closed.is_some() {"
  ],
+ "core/src/work_fold/architecture.rs#State::architecture_requested": [
+  "ArchitectureReason::Asked if !by_person => return Err(Reject::ActorNotAllowed),",
+  "ArchitectureReason::Missing | ArchitectureReason::Sweep if !by_tracker => {",
+  "if scope.off && reason != ArchitectureReason::Asked {",
+  "ArchitectureReason::Missing if scope.drafted => return Err(Reject::Duplicate),",
+  "if scope.next_sweep_ms().is_some_and(|due| rec.at_ms < due) {",
+  "if open >= MAX_OPEN_ARCHITECTURE {",
+  "r.tier = Some(if by_person { TIERS - 2 } else { TIERS - 1 });"
+ ],
+ "core/src/work_fold/architecture.rs#State::architecture_set": [
+  "if rec.actor != Actor::Person {",
+  "if every_days.is_some_and(|d| d == 0 || d > MAX_ARCHITECTURE_EVERY_DAYS) {"
+ ],
  "core/src/work_fold/code.rs#State::check_item_code": [
   "if !plain_repo(repo) || check_symbol(symbol).is_err() {",
   "if mine.len() >= MAX_ITEM_CODE || all >= MAX_FEATURE_ITEM_CODE {"
@@ -1349,6 +1362,13 @@
  "tracker/src/http.rs#answer": [
   "if b.moves_to.is_some() {"
  ],
+ "tracker/src/http.rs#architecture_ask": [
+  "reason: ArchitectureReason::Asked,",
+  "as_person(&call, rk, record).await"
+ ],
+ "tracker/src/http.rs#architecture_set": [
+  "as_person(&call, rk, record).await"
+ ],
  "tracker/src/http.rs#as_person": [
   "} => (!call.teams.is_member(&call.team, to)).then_some(\"that person is not in this team\"),",
   "(!call.teams.is_team_agent(&call.team, to)).then_some(\"that agent is not in this team\")"
@@ -1907,7 +1927,8 @@
   ".filter(|h| h.at == v.scenarios)"
  ],
  "tracker/src/tracker/ingest.rs#allowed": [
-  "fn allowed(record: &WorkRecord) -> bool {"
+  "fn allowed(record: &WorkRecord) -> bool {",
+  "ArchitectureReason::Missing | ArchitectureReason::Sweep"
  ],
  "tracker/src/tracker/ingest.rs#ingest_doc_put": [
   "if text.len() > kbl_core::doc_read::MAX_DOC_BYTES {",
@@ -1931,7 +1952,8 @@
   "let ours = core.recall.ingest_edges.contains(&edge);",
   "TextRead::Text(old) if old == text => {",
   "s.fit_to(core.state.format());",
-  "| WorkRecord::Reverted { item, .. } = &record"
+  "| WorkRecord::Reverted { item, .. } = &record",
+  "&& Self::architecture_repo_wanted("
  ],
  "tracker/src/tracker/ingest.rs#ingest_roots": [
   ".filter(|(source, _, _)| only.is_none_or(|o| o == *source))"

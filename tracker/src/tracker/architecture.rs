@@ -68,7 +68,7 @@ fn commit_ok(commit: &str) -> bool {
 impl<B: Broker> Tracker<B> {
     /// Whether some item of `source` (when the worker is tied to one) is
     /// in `repo`, and its source is not closed to this team.
-    fn architecture_repo_wanted(
+    pub(super) fn architecture_repo_wanted(
         state: &State,
         repo: &str,
         source: Option<&str>,
@@ -230,8 +230,18 @@ impl<B: Broker> Tracker<B> {
             return Ok(json!({ "repos": repos }));
         };
         let Some(entry) = list.repos.into_iter().find(|r| r.repo == repo) else {
-            return Ok(json!({ "repo": repo, "commit": null, "tree": null, "problems": [] }));
+            let station = self.architecture_station(None, repo).await;
+            return Ok(json!({
+                "repo": repo,
+                "commit": null,
+                "tree": null,
+                "problems": [],
+                "station": station,
+            }));
         };
+        let station = self
+            .architecture_station(Some(&entry.source), &entry.repo)
+            .await;
         let tree = match &entry.digest {
             None => Value::Null,
             Some(d) => self
@@ -248,7 +258,42 @@ impl<B: Broker> Tracker<B> {
             "tree": tree,
             "problems": entry.problems,
             "problem_count": entry.problem_count,
+            "station": station,
         }))
+    }
+
+    /// Where the architecture station stands for a repo: its sweep interval,
+    /// whether a person turned it off, the pass open now and the last one,
+    /// and when the next sweep may open. Null when it has never run there.
+    async fn architecture_station(&self, source: Option<&str>, repo: &str) -> Value {
+        let core = self.0.core.lock().await;
+        let state = &core.state;
+        let Some(scope) = state
+            .architectures
+            .iter()
+            .find(|s| s.target.repo == repo && source.is_none_or(|src| s.target.source == src))
+        else {
+            return Value::Null;
+        };
+        let pass = |id: &Option<kbl_core::names::ItemId>| {
+            id.as_ref().and_then(|id| state.items.get(id)).map(|it| {
+                json!({
+                    "item": it.id,
+                    "title": it.title,
+                    "reason": it.architecture.as_ref().map(|n| n.reason.as_str()),
+                    "closed": it.closed.is_some(),
+                })
+            })
+        };
+        json!({
+            "source": scope.target.source,
+            "every_days": scope.every_days(),
+            "off": scope.off,
+            "open": pass(&scope.open),
+            "last": pass(&scope.last),
+            "last_commit": scope.last_commit,
+            "next_sweep_ms": scope.next_sweep_ms(),
+        })
     }
 }
 

@@ -2,7 +2,7 @@
 //! per repo in place of the last, and a person reads the list or one tree.
 
 use kbl_core::org::Role;
-use kbl_core::work::{FORMAT_V30, FORMAT_V31};
+use kbl_core::work::{ArchitectureReason, FORMAT_V30, FORMAT_V31, FORMAT_V54};
 
 use super::*;
 use crate::tracker::features::NewFeature;
@@ -148,4 +148,101 @@ async fn only_a_repo_with_work_and_plain_files_are_taken() {
         .ingest_architecture_put(Some("github"), Some(&closed), "o/r", C1, ok)
         .await;
     assert_eq!(why(shut.unwrap_err()), "not_wanted");
+}
+
+fn station(reason: ArchitectureReason, commit: Option<&str>) -> WorkRecord {
+    WorkRecord::ArchitectureRequested {
+        target: kbl_core::work::Target {
+            source: "github".into(),
+            repo: "o/r".into(),
+        },
+        reason,
+        commit: commit.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+async fn ingest_asks_the_station_for_a_draft_and_a_person_for_a_review() {
+    let fake = Fake::default();
+    let t = with_repo(&fake).await;
+    t.person_record(key("gab"), WorkRecord::FormatRaised { to: FORMAT_V54 })
+        .await
+        .unwrap();
+    // Ingest never asks for a person's review, and a worker tied to one
+    // source never asks for another's repo.
+    let e = t
+        .ingest_record(key("ingest-gh"), station(ArchitectureReason::Asked, None))
+        .await
+        .unwrap_err();
+    assert_eq!(why(e), "not_allowed");
+    let e = t
+        .ingest_record_in(
+            key("ingest-gl"),
+            Some("gitlab"),
+            station(ArchitectureReason::Missing, Some(C1)),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(why(e), "wrong_source");
+    // Nor for a repo the team has no work in.
+    let mut elsewhere = station(ArchitectureReason::Missing, Some(C1));
+    if let WorkRecord::ArchitectureRequested { target, .. } = &mut elsewhere {
+        target.repo = "o/other".into();
+    }
+    let e = t
+        .ingest_record(key("ingest-gh"), elsewhere)
+        .await
+        .unwrap_err();
+    assert_eq!(why(e), "not_wanted");
+    assert_eq!(
+        t.architecture_read(Some("o/r")).await.unwrap()["station"],
+        Value::Null
+    );
+
+    t.ingest_record(
+        key("ingest-gh"),
+        station(ArchitectureReason::Missing, Some(C1)),
+    )
+    .await
+    .unwrap();
+    let e = t
+        .ingest_record(
+            key("ingest-gh"),
+            station(ArchitectureReason::Missing, Some(C2)),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(why(e), "duplicate");
+    let one = t.architecture_read(Some("o/r")).await.unwrap();
+    let s = &one["station"];
+    assert_eq!(s["source"], "github");
+    assert_eq!(s["every_days"], 7);
+    assert_eq!(s["off"], false);
+    assert_eq!(s["open"]["reason"], "missing");
+    assert_eq!(s["open"]["title"], "Draft the architecture files for o/r");
+    assert_eq!(s["last_commit"], C1);
+    assert!(s["next_sweep_ms"].as_u64().is_some());
+
+    // The agent that claims it reads the repo, the reason and its purpose.
+    let got = t.next_for(&agent("w1"), Duration::ZERO, &[]).await.unwrap();
+    assert_eq!(got["item"]["architecture"]["reason"], "missing", "{got}");
+    assert_eq!(got["item"]["architecture"]["target"]["repo"], "o/r");
+    assert!(
+        got["item"]["purpose"]
+            .as_str()
+            .unwrap()
+            .contains("kbl-tool arch draft")
+    );
+    let pass = ItemId::new(got["item"]["id"].as_str().unwrap()).unwrap();
+    t.complete(&agent("w1"), &pass, None, Vec::new())
+        .await
+        .unwrap();
+
+    // A person's ask opens a review now that the draft closed.
+    t.person_record(key("gab"), station(ArchitectureReason::Asked, None))
+        .await
+        .unwrap();
+    let s = &t.architecture_read(Some("o/r")).await.unwrap()["station"];
+    assert_eq!(s["open"]["reason"], "asked");
+    assert_eq!(s["last"]["closed"], true);
 }

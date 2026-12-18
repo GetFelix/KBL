@@ -1368,6 +1368,8 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::AnalysisRequested { .. }
         | WorkRecord::AnalysisAccepted { .. }
         | WorkRecord::RetroSet { .. }
+        | WorkRecord::ArchitectureRequested { .. }
+        | WorkRecord::ArchitectureSet { .. }
         | WorkRecord::RetroAccepted { .. }
         // Model names are checked plain names and counts are numbers, as on `done`.
         | WorkRecord::UsageReported { .. }

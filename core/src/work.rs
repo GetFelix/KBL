@@ -528,8 +528,25 @@ pub const FORMAT_V52: u32 = 52;
 /// (docs/work-tracker.md#deploys-and-reverts).
 pub const FORMAT_V53: u32 = 53;
 
+/// The format of the architecture station: the fold opens an `architecture`
+/// root for a repo that has no architecture files, for a sweep of one whose
+/// default branch moved since its files were last checked, and when a person
+/// asks for a review (`architecture_requested`); a person sets how often a
+/// repo is swept, or turns its sweeps off (`architecture_set`)
+/// (docs/work-tracker.md#architecture-station).
+pub const FORMAT_V54: u32 = 54;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V53;
+pub const FORMAT: u32 = FORMAT_V54;
+
+/// Days between two sweeps of a repo's architecture files unless a person
+/// set another, and the most a person may set.
+pub const ARCHITECTURE_EVERY_DAYS: u32 = 7;
+pub const MAX_ARCHITECTURE_EVERY_DAYS: u32 = 90;
+/// Repos with architecture station settings or history, and architecture
+/// items open at once across the team.
+pub const MAX_ARCHITECTURE_SCOPES: usize = 500;
+pub const MAX_OPEN_ARCHITECTURE: usize = 20;
 
 /// The longest environment name a deploy record takes.
 pub const MAX_ENV: usize = 64;
@@ -851,6 +868,10 @@ pub enum WorkKind {
     /// procedure change a person decides. A root only the fold opens, once
     /// the repo's signals reach its threshold. Format 40.
     Retro,
+    /// Draft a repo's architecture files, or bring them up to its code, as a
+    /// pull request. A root only the fold opens, from an
+    /// `architecture_requested`. Format 54.
+    Architecture,
 }
 
 impl WorkKind {
@@ -988,6 +1009,30 @@ pub enum RetroChange {
     /// An edit to the work procedure `procedure` (such as `kbl-fix`), as text
     /// the person applies to the procedures the repo's pools load.
     Procedure { procedure: String, text: String },
+}
+
+/// Why the architecture station opened work for a repo. Format 54.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchitectureReason {
+    /// Ingest found no `architecture/` at the default branch's head: draft
+    /// the files.
+    Missing,
+    /// The default branch moved since the files were last checked: run the
+    /// checks and bring the files up to the code.
+    Sweep,
+    /// A person asked for a review of the files.
+    Asked,
+}
+
+impl ArchitectureReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ArchitectureReason::Missing => "missing",
+            ArchitectureReason::Sweep => "sweep",
+            ArchitectureReason::Asked => "asked",
+        }
+    }
 }
 
 impl RetroChange {
@@ -2444,6 +2489,28 @@ pub enum WorkRecord {
     /// A person turns the proposal on retro item `item` down. The retro
     /// closes. Format 40.
     RetroRejected { item: ItemId, reason: String },
+    /// Work on `target`'s architecture files: ingest, as the tracker's role,
+    /// for a repo with none (`missing`) or one whose default branch moved to
+    /// `commit` (`sweep`), or a person (`asked`). The fold opens an
+    /// `architecture` root unless one is open, the repo's sweeps are off, or
+    /// a sweep is not yet due. Format 54.
+    ArchitectureRequested {
+        target: Target,
+        reason: ArchitectureReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+    },
+    /// A person sets how many days pass between two sweeps of `target`'s
+    /// architecture files, or turns its sweeps and drafts off. The latest
+    /// record for a repo replaces the earlier; no days means the default.
+    /// Format 54.
+    ArchitectureSet {
+        target: Target,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        every_days: Option<u32>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        off: bool,
+    },
     /// The holder of `item` on `attempt` reported, with an extension of its
     /// claim, what each model used since the claim or its last ask: the whole
     /// so far, not the change. The fold charges the rise over the claim's
@@ -2964,6 +3031,8 @@ impl WorkRecord {
             WorkRecord::RetroProposed { .. } => "retro_proposed",
             WorkRecord::RetroAccepted { .. } => "retro_accepted",
             WorkRecord::RetroRejected { .. } => "retro_rejected",
+            WorkRecord::ArchitectureRequested { .. } => "architecture_requested",
+            WorkRecord::ArchitectureSet { .. } => "architecture_set",
             WorkRecord::UsageReported { .. } => "usage_reported",
             WorkRecord::MainStatus { .. } => "main_status",
             WorkRecord::WorkerStopped { .. } => "worker_stopped",
@@ -3150,6 +3219,8 @@ impl WorkRecord {
             | WorkRecord::SourceStalled { .. }
             | WorkRecord::LanesSet { .. }
             | WorkRecord::RetroSet { .. }
+            | WorkRecord::ArchitectureRequested { .. }
+            | WorkRecord::ArchitectureSet { .. }
             | WorkRecord::ReviewChecksSet { .. }
             | WorkRecord::ResourceLifted { .. }
             | WorkRecord::PriceSet { .. }
@@ -3281,6 +3352,12 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::ArchitectureRequested { .. }
+            | WorkRecord::ArchitectureSet { .. }
+            | WorkRecord::Proposed {
+                work: WorkKind::Architecture,
+                ..
+            } => FORMAT_V54,
             WorkRecord::Deployed { .. }
             | WorkRecord::RolledBack { .. }
             | WorkRecord::Reverted { .. } => FORMAT_V53,

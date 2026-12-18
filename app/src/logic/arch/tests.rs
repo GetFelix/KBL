@@ -260,3 +260,94 @@ fn a_link_that_would_cross_boxes_runs_along_the_gap_between_rows() {
     }
     assert!(routed > 0, "ingest has links that need routing");
 }
+
+#[test]
+fn the_station_reads_its_pass_and_says_when_the_next_sweep_can_open() {
+    let day = 86_400_000u64;
+    let read = serde_json::json!({
+        "repo": "GetFelix/KBL",
+        "source": "github",
+        "tree": null,
+        "problems": [],
+        "station": {
+            "source": "github",
+            "every_days": 7,
+            "off": false,
+            "open": null,
+            "last": { "item": "wA", "title": "Draft the architecture files for GetFelix/KBL", "reason": "missing", "closed": true },
+            "last_commit": "ab12",
+            "next_sweep_ms": 10 * day
+        }
+    });
+    let t = parse_tree(&read);
+    let s = t.station.clone().unwrap();
+    assert_eq!(s.every_days, 7);
+    assert!(s.open.is_none());
+    assert_eq!(s.last.as_ref().unwrap().item, "wA");
+    assert!(s.last.as_ref().unwrap().closed);
+    let now = (3 * day) as f64;
+    assert_eq!(
+        station_line(Some(&s), true, now),
+        "Swept every 7 days when the code moves. The next sweep can open in 7 days."
+    );
+    assert_eq!(
+        station_line(Some(&s), true, (10 * day - 2 * 3_600_000) as f64),
+        "Swept every 7 days when the code moves. The next sweep can open in 2 h."
+    );
+    assert_eq!(
+        station_line(Some(&s), true, (11 * day) as f64),
+        "Swept every 7 days when the code moves. The next sweep opens on the next push."
+    );
+    assert!(can_ask(&t));
+    let r = review_request(&t).unwrap();
+    assert_eq!(r.path, "/v1/work/architecture");
+    assert_eq!(
+        r.body,
+        serde_json::json!({ "source": "github", "repo": "GetFelix/KBL" })
+    );
+
+    // An open pass is named, and a second ask waits for it.
+    let open = Station {
+        open: Some(StationPass {
+            item: "wB".into(),
+            title: "Review".into(),
+            reason: Some("asked".into()),
+            closed: false,
+        }),
+        ..s.clone()
+    };
+    assert_eq!(
+        station_line(Some(&open), true, now),
+        "A pass is open, reviewing the files:"
+    );
+    let busy = ArchTree {
+        station: Some(open),
+        ..t.clone()
+    };
+    assert!(!can_ask(&busy));
+
+    // Off, and before the station has opened anything.
+    let off = Station { off: true, ..s };
+    assert!(station_line(Some(&off), true, now).starts_with("The station is off"));
+    assert!(station_line(None, false, now).contains("first draft"));
+
+    // A repo the tracker read from no known source can't be asked about.
+    let unread = ArchTree {
+        source: None,
+        station: None,
+        ..t
+    };
+    assert!(!can_ask(&unread));
+    assert!(review_request(&unread).is_none());
+}
+
+#[test]
+fn a_refused_ask_reads_plainly() {
+    assert_eq!(
+        review_refusal(Some("duplicate"), "x"),
+        "A pass on these files is already open."
+    );
+    assert!(review_refusal(Some("limit_reached"), "x").starts_with("Too many"));
+    assert_eq!(review_refusal(Some("forbidden"), "No role"), "No role");
+    assert_eq!(review_refusal(None, "Offline"), "Offline");
+}

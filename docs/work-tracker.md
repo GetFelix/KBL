@@ -558,6 +558,8 @@ record if the fold accepts it:
 | `POST /v1/work/retro` `{source, repo, threshold?, off?}` (person token) | `retro_set`: the signals a repo collects before a [retro](#retro) opens, 1 to 50, the default 5 when left out, or `off: true` to open none. Format 40 |
 | `POST /v1/work/retro/accept` `{item}` (person token) | `retro_accepted`: accepts the proposal of a finished retro. A rules or check proposal becomes the repo's rules at this record; a procedure edit is recorded. `409` with `not_ready` while an agent holds it, `stale_proposal` when the repo's rules text moved since the proposal. Format 40 |
 | `POST /v1/work/retro/reject` `{item, reason?}` (person token) | `retro_rejected`: turns a retro's proposal down and closes the retro. Format 40 |
+| `POST /v1/work/architecture` `{source, repo}` (person token) | `architecture_requested` with reason `asked`: opens a review of the repo's [architecture files](#architecture-station) unless one is open (`duplicate`). Format 54 |
+| `POST /v1/work/architecture/settings` `{source, repo, every_days?, off?}` (person token) | `architecture_set`: days between the station's sweeps of the repo, 1 to 90, the default 7 when left out, or `off: true` to stop ingest's drafts and sweeps. Format 54 |
 | `POST /v1/work/flag` `{item}` | `flagged` with `flagged: true`: the item moves to Needs you and is not handed out. See [Flagging an item for a person](#flagging-an-item-for-a-person) |
 | `POST /v1/work/unflag` `{item}` | `flagged` with `flagged: false`: the item leaves Needs you, unless it waits there for another reason |
 | `POST /v1/work/retry` `{item}` | `retried`: an item that used its tries gets a fresh set. See [Card actions on My queue](#card-actions-on-my-queue) |
@@ -2758,6 +2760,60 @@ agent changes rules.
 | `retro_accepted` | A person | The retro whose proposal becomes the repo's rules, or is recorded. Format 40 |
 | `retro_rejected` | A person | The retro and an optional reason. Format 40 |
 
+### Architecture station
+
+A repo's [architecture files](architecture.md) are kept up in the same pull
+requests that change the code, but code moves on without them: a repo starts
+with none, and a part grows past what its file says. From format 54 a station
+opens an `architecture` item when the files need more than that, and its agent
+brings them in line in a pull request a person reviews.
+
+- **A first draft.** When ingest reads a repo's default branch and finds no
+  `architecture/`, it writes `architecture_requested` with reason `missing`
+  and the head. The fold opens one draft a repo, ever: once it has, a repo
+  still with no files waits for a sweep or a person. Its holder runs
+  `kbl-tool arch draft` on a call graph of the checkout, which prints one
+  container per top-level code directory and a `uses` for each pair that
+  calls each other, with the count and one call, then says what each part is
+  for and splits the large ones.
+- **A sweep.** Each time ingest sees the head move on a repo with files, it
+  writes `architecture_requested` with reason `sweep` and the head. The fold
+  opens a pass when the head is not the one the last pass opened for and the
+  repo's interval has run out since the last pass opened: 7 days, or what a
+  person set with `POST /v1/work/architecture/settings {source, repo,
+  every_days?, off?}` (`architecture_set`, 1 to 90; `bad_architecture`
+  otherwise). Too soon is refused as `not_due`, and ingest forgets it. Its
+  holder runs `kbl-tool arch check` and `kbl-tool arch calls` and fixes what
+  they name, or finishes with no pull request when nothing drifted. Only a
+  checkout can run those two, so the station opens on time and change and
+  the holder judges the drift.
+- **A person asks.** `POST /v1/work/architecture {source, repo}` writes
+  `architecture_requested` with reason `asked`, which opens a review at
+  once, one tier above the station's own passes, even with the station off.
+  The Architecture page's Review button sends it.
+- **Off.** `off: true` stops ingest's drafts and sweeps for the repo; a
+  person's ask still opens one. Settings match the repo exactly.
+- **One at a time.** A repo has at most one open pass, and the team at most
+  20 (`limit_reached`); another request while one is open is `duplicate`. At
+  most 500 repos keep station settings. Ingest asks only for a repo of its own
+  source that some item of the team's is in (`not_wanted`, `wrong_source`).
+- **The item.** An accepted root at the lowest tier, with its own budget,
+  ready at once, titled for what it does. Its claim reply carries
+  `architecture`: the repo, the reason and the head. The `kbl-architecture`
+  procedure says what done means: one pull request that touches only
+  `architecture/` and keeps `arch check` passing, or none. When it closes,
+  the next pass can open.
+
+The single-repo read of `POST /v1/work/code/architecture` carries `station`:
+the source, `every_days`, `off`, the pass open now and the last one (item,
+title, reason, whether closed), the head the last pass opened for and
+`next_sweep_ms`, or null where the station never ran.
+
+| Record | Written by | Holds |
+| --- | --- | --- |
+| `architecture_requested` | Ingest (`missing`, `sweep`), a person (`asked`) | The repo, the reason and, from ingest, the head it read. Format 54 |
+| `architecture_set` | A person | A repo's sweep interval in days, or `off`. Format 54 |
+
 ### Kinds of work
 
 | Kind | Claimed by | The answer comes back as |
@@ -2773,6 +2829,7 @@ agent changes rules.
 | `fix_check` | A coding agent | A push to the root's pull request that makes the failed check pass. Only the tracker creates it, from a failed check. See [Failed checks become fix work](#failed-checks-become-fix-work) |
 | `fix_main` | A coding agent | A pull request that makes the repo's default branch green. Only the tracker creates it, from a red `main_status`. See [A red default branch becomes fix work](#a-red-default-branch-becomes-fix-work) |
 | `retro` | Any agent | One proposal, a rules text, a check or a procedure edit, that a person accepts or rejects, or none when the signals share no cause. Only the fold creates it, when a repo's failure signals reach its threshold (format 40). See [Retro](#retro) |
+| `architecture` | Any agent | A pull request that changes only `architecture/`, or none when nothing drifted. Only the fold creates it, from ingest's draft and sweep requests or a person's ask (format 54). See [Architecture station](#architecture-station) |
 | `update_branch` | A coding agent | A push to the root's pull request that merges the default branch in and resolves the conflicts. Only the tracker creates it, from a `pr_status` that shows the request conflicting. See [A stalled pull request becomes update work](#a-stalled-pull-request-becomes-update-work) |
 | `spec_update` | A coding agent | A pull request that writes a committed ruling into the feature's spec. Only the fold creates it, under the feature, when a ruling is committed with a spec linked (format 30). See [Feature spaces](design/feature-spaces.md#updating-the-spec-after-a-decision) |
 | `rework` | A coding agent | Redo an item a ruling or a person made stale, so it matches the current rulings. Only the fold creates it, beside the stale item. See [Stale work](#stale-work) |
