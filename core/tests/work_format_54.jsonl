@@ -13,3 +13,7 @@
 {"v":54,"at_ms":1120,"by":"w1","actor":"agent","kind":"done","item":"wT5C_DEpTlQZDE1655ukl","attempt":1,"cost_micros":0}
 {"v":54,"at_ms":1130,"by":"gabriel","actor":"person","kind":"architecture_requested","target":{"source":"github","repo":"GetFelix/felix"},"reason":"asked"}
 {"v":54,"at_ms":1140,"by":"ingest","actor":"tracker","kind":"architecture_requested","target":{"source":"github","repo":"GetFelix/kbl"},"reason":"sweep","commit":"cccccccccccccccccccccccccccccccccccccccc"}
+{"v":54,"at_ms":1150,"by":"gabriel","actor":"person","kind":"architecture_set","target":{"source":"github","repo":"GetFelix/api"},"every_days":1}
+{"v":54,"at_ms":1160,"by":"ingest","actor":"tracker","kind":"architecture_requested","target":{"source":"github","repo":"GetFelix/api"},"reason":"sweep","commit":"dddddddddddddddddddddddddddddddddddddddd"}
+{"v":54,"at_ms":86401160,"by":"ingest","actor":"tracker","kind":"architecture_requested","target":{"source":"github","repo":"GetFelix/api"},"reason":"sweep","commit":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}
+{"v":54,"at_ms":86401170,"by":"ingest","actor":"tracker","kind":"architecture_requested","target":{"source":"github","repo":"GetFelix/api"},"reason":"sweep","commit":"ffffffffffffffffffffffffffffffffffffffff"}

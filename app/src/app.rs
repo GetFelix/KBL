@@ -2024,6 +2024,24 @@ pub fn signed_in(store: Store) -> Option<String> {
     }
 }
 
+/// Whether the page is showing the built-in log, which has no tracker to write to.
+pub fn on_fixture(store: Store) -> bool {
+    #[cfg(feature = "fixture")]
+    {
+        matches!(*store.conn.peek(), Conn::Fixture)
+            || store
+                .tracker
+                .peek()
+                .as_ref()
+                .is_some_and(|t| t.is_fixture())
+    }
+    #[cfg(not(feature = "fixture"))]
+    {
+        let _ = store;
+        false
+    }
+}
+
 /// The item `id` as the log has it now.
 pub fn item_now(store: Store, id: &str) -> Option<crate::model::ItemRow> {
     store

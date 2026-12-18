@@ -11,10 +11,10 @@ use super::Top;
 use super::panel::ItemLink;
 use crate::app::{self, Store};
 use crate::logic::arch::{
-    ArchTree, ArchView, FRAME_TOP, Level, Part, Places, Side, can_ask, code_href, kind_label,
-    layout, level_of, link_text, near, parse_repos, parse_tree, part_lines, part_text,
-    parts_holding, parts_word, review_refusal, review_request, spot_reason, spots_of, station_line,
-    summary, unplaced_reason, work_badge, work_in,
+    ArchTree, ArchView, FRAME_TOP, Level, Part, Places, REREAD_WAITS_MS, Side, ask_may_have_landed,
+    can_ask, code_href, kind_label, layout, level_of, link_text, near, parse_repos, parse_tree,
+    part_lines, part_text, parts_holding, parts_word, pass_open, review_refusal, review_request,
+    spot_reason, spots_of, station_line, summary, unplaced_reason, work_badge, work_in,
 };
 use crate::logic::feature_graph::geometry::{H, W};
 use crate::logic::feature_graph::plural;
@@ -103,6 +103,45 @@ pub fn ArchMap() -> Element {
 fn Repo(repo: String, repos: Vec<String>) -> Element {
     let store: Store = use_context();
     let mut again = use_signal(|| 0u32);
+    let mut asked = use_signal(|| false);
+    let mut sending = use_signal(|| false);
+    let mut said = use_signal(|| None::<String>);
+    let ask = use_callback(move |r: crate::logic::features::Request| {
+        sending.set(true);
+        said.set(None);
+        spawn(async move {
+            match app::feature_send(store, r).await {
+                Ok(_) => {
+                    asked.set(true);
+                    said.set(Some(
+                        "Asked. The pass is on the board and is named here once it opens.".into(),
+                    ));
+                    sending.set(false);
+                    again += 1;
+                    // The fold opens the pass a moment after the record lands.
+                    for wait in REREAD_WAITS_MS {
+                        crate::net::sleep(wait).await;
+                        again += 1;
+                    }
+                    asked.set(false);
+                    return;
+                }
+                Err((why, body)) => {
+                    said.set(Some(review_refusal(body["why"].as_str(), &why)));
+                    if ask_may_have_landed(&body) {
+                        again += 1;
+                    }
+                }
+            }
+            sending.set(false);
+        });
+    });
+    use_context_provider(|| AskState {
+        asked,
+        sending,
+        said,
+        ask,
+    });
     let read_repo = repo.clone();
     let tree = use_resource(move || {
         let r = read_repo.clone();
@@ -245,13 +284,26 @@ fn Bar(t: ArchTree, repos: Vec<String>, v: ArchView, level: Option<Level>) -> El
     }
 }
 
+/// What the Ask button remembers across a re-read of the page: it lives with the repo's map, so
+/// reading the tree again does not lose it.
+#[derive(Clone, Copy)]
+struct AskState {
+    /// An ask was taken and the page has not yet shown the pass it opens.
+    asked: Signal<bool>,
+    sending: Signal<bool>,
+    said: Signal<Option<String>>,
+    /// Sends the ask from the map's own scope: its task outlives a swap of the row and ends with
+    /// the map.
+    ask: Callback<crate::logic::features::Request>,
+}
+
 /// The architecture station's line for the repo: how often it sweeps the files, the pass open
 /// now, and a button to ask for a review (or a first draft, with no files) between sweeps.
 #[component]
 fn StationRow(t: ArchTree, reread: EventHandler<()>) -> Element {
     let store: Store = use_context();
-    let mut sending = use_signal(|| false);
-    let mut said = use_signal(|| None::<String>);
+    let st: AskState = use_context();
+    let (asked, sending, said) = (st.asked, st.sending, st.said);
     let has_files = t.tree.is_some();
     let now = *store.now.read();
     let line = station_line(t.station.as_ref(), has_files, now);
@@ -261,33 +313,27 @@ fn StationRow(t: ArchTree, reread: EventHandler<()>) -> Element {
         .as_ref()
         .filter(|s| s.open.is_none())
         .and_then(|s| s.last.clone());
-    let signed_in = store.tracker.read().is_some();
-    let ask = can_ask(&t) && signed_in;
-    let label = if has_files {
+    let can = can_ask(&t, app::signed_in(store).is_some(), app::on_fixture(store));
+    // Once the page shows the pass, the ask is done and its words with it.
+    let waiting = *asked.read() && !pass_open(&t);
+    let ask = can || waiting;
+    let busy = *sending.read();
+    let label = if waiting {
+        "Asked"
+    } else if has_files {
         "Ask for a review"
     } else {
         "Ask for a first draft"
     };
+    let heard = if pass_open(&t) {
+        String::new()
+    } else {
+        said.read().clone().unwrap_or_default()
+    };
     let send = move |_| {
-        let Some(r) = review_request(&t) else {
-            return;
-        };
-        sending.set(true);
-        said.set(None);
-        spawn(async move {
-            match app::feature_send(store, r).await {
-                Ok(_) => {
-                    said.set(Some(
-                        "Asked. The pass is on the board and is named here once it opens.".into(),
-                    ));
-                    reread.call(());
-                }
-                Err((why, body)) => {
-                    said.set(Some(review_refusal(body["why"].as_str(), &why)));
-                }
-            }
-            sending.set(false);
-        });
+        if let Some(r) = review_request(&t) {
+            st.ask.call(r);
+        }
     };
     rsx! {
         div { class: "arch-station", role: "group", aria_label: "Architecture station",
@@ -295,11 +341,13 @@ fn StationRow(t: ArchTree, reread: EventHandler<()>) -> Element {
                 "{line}"
                 if let Some(p) = open {
                     " "
-                    ItemLink { id: p.item.clone(), label: Some(p.title.clone()) }
+                    if let Some(id) = p.item.clone() {
+                        ItemLink { id, label: Some(p.title.clone()) }
+                    }
                 }
-                if let Some(p) = last {
+                if let Some(p) = last.filter(|p| p.item.is_some()) {
                     " Last pass: "
-                    ItemLink { id: p.item.clone(), label: Some(p.title.clone()) }
+                    ItemLink { id: p.item.clone().unwrap_or_default(), label: Some(p.title.clone()) }
                     "."
                 }
             }
@@ -307,13 +355,17 @@ fn StationRow(t: ArchTree, reread: EventHandler<()>) -> Element {
                 button {
                     class: "btn small",
                     r#type: "button",
-                    disabled: *sending.read(),
+                    disabled: busy || waiting,
                     onclick: send,
-                    if *sending.read() { "Asking" } else { "{label}" }
+                    if busy { "Asking" } else { "{label}" }
                 }
             }
-            if let Some(m) = said.read().clone() {
-                p { class: "note", role: "status", "{m}" }
+            // Always in the page, so a screen reader hears the text when it is filled in.
+            p {
+                class: "note",
+                role: "status",
+                aria_busy: if busy { "true" } else { "false" },
+                "{heard}"
             }
         }
     }

@@ -111,9 +111,9 @@ pub(crate) fn run(command: ArchCommand) -> Result<()> {
         }
         ArchCommand::Calls(args) => run_calls(args),
         ArchCommand::Draft(args) => {
-            if args.root.join(architecture::DIR).exists() {
+            if has_files(&args.root) {
                 bail!(
-                    "{} already exists; `arch calls` says what it is missing",
+                    "{} already holds architecture files; `arch calls` says what it is missing",
                     args.root.join(architecture::DIR).display()
                 );
             }
@@ -131,6 +131,14 @@ pub(crate) fn run(command: ArchCommand) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// Whether `root/architecture` holds a `.yaml` or `.yml` file, the way
+/// ingest counts them: a directory with only a README or a `.gitkeep` is
+/// still a repo with no files, and a draft may go into it. A file that
+/// cannot be read counts as one, so a draft never sits beside it.
+fn has_files(root: &Path) -> bool {
+    root.join(architecture::DIR).is_dir() && read_files(root).map_or(true, |f| !f.is_empty())
 }
 
 /// Most lines of each list `arch calls` prints; `--json` has them all.

@@ -124,3 +124,17 @@ fn a_draft_keeps_two_directories_whose_names_clean_to_one_id_apart() {
     let (_, problems) = kbl_core::architecture::parse(&[("system.yaml".into(), text)]);
     assert!(problems.is_empty(), "{problems:?}");
 }
+
+#[test]
+fn a_draft_goes_into_a_directory_with_no_yaml_and_not_beside_one() {
+    let root = temp_repo("draft-dir", &[("src/a.rs", "\n")]);
+    assert!(!has_files(&root), "no architecture/ at all");
+    let dir = root.join("architecture");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("README.md"), "notes\n").unwrap();
+    std::fs::write(dir.join(".gitkeep"), "").unwrap();
+    assert!(!has_files(&root), "a README and .gitkeep are not files");
+    std::fs::write(dir.join("system.yaml"), "x: 1\n").unwrap();
+    assert!(has_files(&root));
+    std::fs::remove_dir_all(root).unwrap();
+}
