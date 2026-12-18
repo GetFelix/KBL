@@ -11,9 +11,10 @@ use super::Top;
 use super::panel::ItemLink;
 use crate::app::{self, Store};
 use crate::logic::arch::{
-    ArchTree, ArchView, FRAME_TOP, Level, Part, Places, Side, code_href, kind_label, layout,
-    level_of, link_text, near, parse_repos, parse_tree, part_lines, part_text, parts_holding,
-    parts_word, spot_reason, spots_of, summary, unplaced_reason, work_badge, work_in,
+    ArchTree, ArchView, FRAME_TOP, Level, Part, Places, Side, can_ask, code_href, kind_label,
+    layout, level_of, link_text, near, parse_repos, parse_tree, part_lines, part_text,
+    parts_holding, parts_word, review_refusal, review_request, spot_reason, spots_of, station_line,
+    summary, unplaced_reason, work_badge, work_in,
 };
 use crate::logic::feature_graph::geometry::{H, W};
 use crate::logic::feature_graph::plural;
@@ -115,17 +116,18 @@ fn Repo(repo: String, repos: Vec<String>) -> Element {
             p { class: "note", "{why}" }
             button { class: "btn small", r#type: "button", onclick: move |_| again += 1, "Try again" }
         },
-        Some(Ok(t)) => rsx! { Tree { t, repos } },
+        Some(Ok(t)) => rsx! { Tree { t, repos, reread: move |_| again += 1 } },
     }
 }
 
 #[component]
-fn Tree(t: ArchTree, repos: Vec<String>) -> Element {
+fn Tree(t: ArchTree, repos: Vec<String>, reread: EventHandler<()>) -> Element {
     let store: Store = use_context();
     let v = store.arch.read().clone();
     let Some(text) = t.tree.clone() else {
         return rsx! {
             Bar { t: t.clone(), repos, v, level: None }
+            StationRow { t: t.clone(), reread }
             p { class: "note", "The tracker has no architecture files for {t.repo} yet." }
             Problems { t }
         };
@@ -138,6 +140,7 @@ fn Tree(t: ArchTree, repos: Vec<String>) -> Element {
     match level {
         Err(why) => rsx! {
             Bar { t: t.clone(), repos, v, level: None }
+            StationRow { t: t.clone(), reread }
             p { class: "note", "{why} " }
             button { class: "btn small", r#type: "button", onclick: move |_| go(store, None), "Go to the top" }
         },
@@ -146,6 +149,7 @@ fn Tree(t: ArchTree, repos: Vec<String>) -> Element {
             let mode = v.mode;
             rsx! {
                 Bar { t: t.clone(), repos, v: v.clone(), level: Some(level.clone()) }
+                StationRow { t: t.clone(), reread }
                 Crumbs { level: level.clone() }
                 h2 { class: "title", id: "arch-title", "{kind_label(&level.at.kind)}: {level.at.name}" }
                 p { class: "note", "{line}" }
@@ -236,6 +240,80 @@ fn Bar(t: ArchTree, repos: Vec<String>, v: ArchView, level: Option<Level>) -> El
                     },
                     "Up one level"
                 }
+            }
+        }
+    }
+}
+
+/// The architecture station's line for the repo: how often it sweeps the files, the pass open
+/// now, and a button to ask for a review (or a first draft, with no files) between sweeps.
+#[component]
+fn StationRow(t: ArchTree, reread: EventHandler<()>) -> Element {
+    let store: Store = use_context();
+    let mut sending = use_signal(|| false);
+    let mut said = use_signal(|| None::<String>);
+    let has_files = t.tree.is_some();
+    let now = *store.now.read();
+    let line = station_line(t.station.as_ref(), has_files, now);
+    let open = t.station.as_ref().and_then(|s| s.open.clone());
+    let last = t
+        .station
+        .as_ref()
+        .filter(|s| s.open.is_none())
+        .and_then(|s| s.last.clone());
+    let signed_in = store.tracker.read().is_some();
+    let ask = can_ask(&t) && signed_in;
+    let label = if has_files {
+        "Ask for a review"
+    } else {
+        "Ask for a first draft"
+    };
+    let send = move |_| {
+        let Some(r) = review_request(&t) else {
+            return;
+        };
+        sending.set(true);
+        said.set(None);
+        spawn(async move {
+            match app::feature_send(store, r).await {
+                Ok(_) => {
+                    said.set(Some(
+                        "Asked. The pass is on the board and is named here once it opens.".into(),
+                    ));
+                    reread.call(());
+                }
+                Err((why, body)) => {
+                    said.set(Some(review_refusal(body["why"].as_str(), &why)));
+                }
+            }
+            sending.set(false);
+        });
+    };
+    rsx! {
+        div { class: "arch-station", role: "group", aria_label: "Architecture station",
+            p { class: "note",
+                "{line}"
+                if let Some(p) = open {
+                    " "
+                    ItemLink { id: p.item.clone(), label: Some(p.title.clone()) }
+                }
+                if let Some(p) = last {
+                    " Last pass: "
+                    ItemLink { id: p.item.clone(), label: Some(p.title.clone()) }
+                    "."
+                }
+            }
+            if ask {
+                button {
+                    class: "btn small",
+                    r#type: "button",
+                    disabled: *sending.read(),
+                    onclick: send,
+                    if *sending.read() { "Asking" } else { "{label}" }
+                }
+            }
+            if let Some(m) = said.read().clone() {
+                p { class: "note", role: "status", "{m}" }
             }
         }
     }
