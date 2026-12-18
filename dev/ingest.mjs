@@ -2,7 +2,7 @@
 // Brings GitHub issues into the quick start's tracker. It writes an ingest
 // config for one repository and label, runs `kbl-ingest check` against it, and
 // then runs the worker on the host (ingest reads a token file and talks to the
-// tracker on loopback, so it needs no container). See "Quick start" in README.md.
+// tracker on loopback, so it needs no container). See "Running ingest on the host" in docs/quick-start.md.
 //
 //   node dev/ingest.mjs --repo OWNER/NAME [--token-file FILE] [--labels agent-ok,bug]
 //                       [--exclude-label wontfix,blocked] [--milestone NAME] [--cap N]

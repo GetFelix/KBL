@@ -1,5 +1,4 @@
-//! Where the agent's Felix token comes from. Docs: README "Giving an agent
-//! its tools".
+//! Where the agent's Felix token comes from. Docs: docs/agents.md.
 //!
 //! A fixed token (`KBL_FELIX_TOKEN`) is used as it is and stops working when it
 //! expires. A renewable credential is an ID token that `kbl-mcp` reads again

@@ -4,7 +4,7 @@
 // token in a file of its own that kbl-mcp trades for a Felix token and renews
 // from. With --fixed-token it holds a Felix token instead, which kbl-mcp cannot
 // renew. Both files are mode 0600, paths are absolute, and nothing is printed
-// that contains a token. See "Quick start" in README.md.
+// that contains a token. See "Connecting an agent" in docs/quick-start.md.
 //
 //   node dev/connect.mjs [agent1] [--out .mcp.json] [--mcp /path/to/kbl-mcp] [--fixed-token]
 import { existsSync, readFileSync, writeFileSync, chmodSync, renameSync } from "node:fs";
