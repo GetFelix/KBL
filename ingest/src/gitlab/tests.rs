@@ -916,6 +916,7 @@ fn engine(lab: &Lab, tracker: &Fake, extra: Value) -> Ingest<Gitlab<Lab>, Fake> 
             repos,
             reconcile_period: None,
             release_compares: 20,
+            deploy_reads: 20,
             decide_commands: true,
         },
     )

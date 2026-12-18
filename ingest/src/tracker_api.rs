@@ -55,6 +55,26 @@ pub(crate) struct Root {
     /// A link waits for its release.
     #[serde(default)]
     pub(crate) awaits_release: bool,
+    /// When the tracker saw the request merge. An older tracker sends none,
+    /// and a root without it is not read for deploys.
+    #[serde(default)]
+    pub(crate) merged_at_ms: Option<u64>,
+    /// The environments the merge reached, as the log holds them.
+    #[serde(default)]
+    pub(crate) deploys: Vec<RootDeploy>,
+    /// A later request reverted it.
+    #[serde(default)]
+    pub(crate) reverted: bool,
+}
+
+/// One environment a merged root's merge reached, as the log holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct RootDeploy {
+    pub(crate) env: String,
+    pub(crate) sha: String,
+    /// Set once the environment went back to a commit without the merge.
+    #[serde(default)]
+    pub(crate) rolled_back: Option<serde_json::Value>,
 }
 
 /// A prerequisite a person accepted that has no upstream issue yet.

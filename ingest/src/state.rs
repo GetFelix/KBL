@@ -150,6 +150,11 @@ pub(crate) struct State {
     /// not read again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) mains: BTreeMap<String, MainSeen>,
+    /// For each watched merged root, by upstream id: the commit each
+    /// environment ran when the deploy step last compared it, so an
+    /// environment is compared again only once it runs something else.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) deploys_seen: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// A default branch's last recorded state and the head it was read on.

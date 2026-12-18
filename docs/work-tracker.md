@@ -1546,6 +1546,25 @@ What it does with GitHub:
   requests. A tag that is later moved or deleted is not looked at again, and a
   fix that reaches a release only by a cherry-pick is never found: a person
   records `shipped` for those.
+- **Deploys.** From format 53 the worker watches each repo's 50 most recently
+  merged roots whose request it followed to the merge. Each poll it lists the
+  repo's deployments (one page of 100, newest first) and, for each of up to 8
+  environments, takes the newest deployment whose latest status is `success`
+  as what that environment runs, reading at most 3 deployments' statuses per
+  environment. When an environment's live commit has changed since the last
+  look, it compares the root's merge commit with it: `ahead` or `identical`
+  writes `deployed` for that environment, and a live commit without the merge
+  writes `rolled_back` where the root's entry for that environment was live. A
+  commit already compared is not compared again. It also lists the repo's
+  recently closed pull requests (one page of 100) while any watched root is
+  unreverted, and writes `reverted` when a request merged into the default
+  branch has a line `Reverts owner/repo#N` or `Reverts #N` naming the root's
+  request, the body GitHub's Revert button writes. One poll makes at most
+  `deploy_reads_per_poll` requests in this step (default 20); the rest wait
+  for the next poll. Deployments made without the Deployments API (a push to a
+  host that never reports back), and a revert written by hand without that
+  line, are not seen: a person or an agent records those with the same
+  records. The token needs read access to deployments.
 - **Links.** Blocked-by and sub-issues become `linked` edges once both issues
   are imported, in the same repo or another one the rules import. A link to
   an issue no rule imports waits until one does. When a dependency is removed

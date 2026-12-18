@@ -289,6 +289,24 @@ pub(crate) struct Release {
     pub(crate) published_ms: u64,
 }
 
+/// What an environment runs now: its newest deployment whose latest status
+/// is success.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LiveDeploy {
+    pub(crate) env: String,
+    /// The deployed commit, 40 lowercase hex digits.
+    pub(crate) sha: String,
+}
+
+/// A merged request that says it reverts another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RevertPr {
+    /// The reverting request, `owner/repo#number`.
+    pub(crate) pr: String,
+    /// The request it reverts.
+    pub(crate) reverts: IssueRef,
+}
+
 /// One listing of a repo's releases.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Releases {
@@ -476,6 +494,31 @@ pub(crate) trait Source: Send + Sync {
         tag: &str,
         sha: &str,
     ) -> impl Future<Output = Result<bool, SourceError>> + Send;
+    /// What each of `repo`'s environments runs now, the most recently
+    /// deployed first, at most [`kbl_core::work::MAX_DEPLOY_ENVS`] of them,
+    /// and the requests that took. It makes at most `budget` requests and
+    /// leaves out the environments it had no budget left for. A source that
+    /// has no deployments lists none.
+    fn live_deploys(
+        &self,
+        repo: &str,
+        budget: u32,
+    ) -> impl Future<Output = Result<(Vec<LiveDeploy>, u32), SourceError>> + Send {
+        let _ = (repo, budget);
+        async { Ok((Vec::new(), 0)) }
+    }
+
+    /// The recently closed requests in `repo` that merged and say they
+    /// revert another request in it, newest first, from one listing. A
+    /// source that cannot tell lists none.
+    fn reverts(
+        &self,
+        repo: &str,
+    ) -> impl Future<Output = Result<Vec<RevertPr>, SourceError>> + Send {
+        let _ = repo;
+        async { Ok(Vec::new()) }
+    }
+
     /// Re-runs the failed jobs of the check at `url` in `repo` and says
     /// whether the re-run was started. A source that cannot re-run a check
     /// says no.
