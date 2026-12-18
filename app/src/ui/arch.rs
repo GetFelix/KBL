@@ -12,16 +12,17 @@ use super::panel::ItemLink;
 use crate::app::{self, Store};
 use crate::logic::arch::{
     ArchTree, ArchView, FRAME_TOP, Level, Part, Places, REREAD_WAITS_MS, Side, ask_may_have_landed,
-    can_ask, code_href, kind_label, layout, level_of, link_text, near, parse_repos, parse_tree,
-    part_lines, part_text, parts_holding, parts_word, pass_open, review_refusal, review_request,
-    spot_reason, spots_of, station_line, summary, unplaced_reason, work_badge, work_in,
+    can_ask, code_href, kind_label, layout_around, level_of, link_text, links_of, near,
+    parse_repos, parse_tree, part_lines, part_text, parts_holding, parts_word, pass_open,
+    review_refusal, review_request, spot_reason, spots_of, station_line, summary, unplaced_reason,
+    work_badge, work_in,
 };
 use crate::logic::feature_graph::geometry::{H, W};
 use crate::logic::feature_graph::plural;
 use crate::logic::stages::stage_label;
 use crate::logic::work_map::MapMode;
 
-const LEGEND: &str = "The frame is the element you are in, holding its parts. An arrow runs from a part to what it uses; what uses this element from outside stands on the left of the frame and what it uses on the right. The number on a box counts the open items whose files or code links land inside it. Select a box to see what it is, what it links to and the work in it; open it to see inside. The files live in the repo under architecture/ and are checked against the code in CI.";
+const LEGEND: &str = "Point at a box or select it to draw what it uses and what uses it; Show all links draws every one. What uses this element stands left of the frame and what it uses right. A number on a box counts its open items. Open a box to see inside.";
 
 fn set(store: Store, change: impl FnOnce(&mut ArchView)) {
     let mut v = store.arch.peek().clone();
@@ -162,10 +163,12 @@ fn Repo(repo: String, repos: Vec<String>) -> Element {
 #[component]
 fn Tree(t: ArchTree, repos: Vec<String>, reread: EventHandler<()>) -> Element {
     let store: Store = use_context();
+    // Every link drawn at once, for the whole picture; off, only the box in focus has lines.
+    let all = use_signal(|| false);
     let v = store.arch.read().clone();
     let Some(text) = t.tree.clone() else {
         return rsx! {
-            Bar { t: t.clone(), repos, v, level: None }
+            Bar { t: t.clone(), repos, v, level: None, all }
             StationRow { t: t.clone(), reread }
             p { class: "note", "The tracker has no architecture files for {t.repo} yet." }
             Problems { t }
@@ -178,7 +181,7 @@ fn Tree(t: ArchTree, repos: Vec<String>, reread: EventHandler<()>) -> Element {
         .unwrap_or_default();
     match level {
         Err(why) => rsx! {
-            Bar { t: t.clone(), repos, v, level: None }
+            Bar { t: t.clone(), repos, v, level: None, all }
             StationRow { t: t.clone(), reread }
             p { class: "note", "{why} " }
             button { class: "btn small", r#type: "button", onclick: move |_| go(store, None), "Go to the top" }
@@ -187,7 +190,7 @@ fn Tree(t: ArchTree, repos: Vec<String>, reread: EventHandler<()>) -> Element {
             let line = summary(&level);
             let mode = v.mode;
             rsx! {
-                Bar { t: t.clone(), repos, v: v.clone(), level: Some(level.clone()) }
+                Bar { t: t.clone(), repos, v: v.clone(), level: Some(level.clone()), all }
                 StationRow { t: t.clone(), reread }
                 Crumbs { level: level.clone() }
                 h2 { class: "title", id: "arch-title", "{kind_label(&level.at.kind)}: {level.at.name}" }
@@ -201,13 +204,13 @@ fn Tree(t: ArchTree, repos: Vec<String>, reread: EventHandler<()>) -> Element {
                 match mode {
                     MapMode::Graph => rsx! {
                         p { class: "note graph-legend", "{LEGEND}" }
-                        Drawing { level: level.clone(), v: v.clone(), places: places.clone() }
+                        Drawing { level: level.clone(), v: v.clone(), places: places.clone(), all: *all.read() }
                     },
                     MapMode::List => rsx! { List { level: level.clone(), places: places.clone() } },
                     MapMode::Auto => rsx! {
                         div { class: "map-wide",
                             p { class: "note graph-legend", "{LEGEND}" }
-                            Drawing { level: level.clone(), v: v.clone(), places: places.clone() }
+                            Drawing { level: level.clone(), v: v.clone(), places: places.clone(), all: *all.read() }
                         }
                         div { class: "map-narrow", List { level: level.clone(), places: places.clone() } }
                     },
@@ -221,7 +224,13 @@ fn Tree(t: ArchTree, repos: Vec<String>, reread: EventHandler<()>) -> Element {
 }
 
 #[component]
-fn Bar(t: ArchTree, repos: Vec<String>, v: ArchView, level: Option<Level>) -> Element {
+fn Bar(
+    t: ArchTree,
+    repos: Vec<String>,
+    v: ArchView,
+    level: Option<Level>,
+    mut all: Signal<bool>,
+) -> Element {
     let store: Store = use_context();
     let mode = move |want: MapMode, label: &'static str| {
         let on = v.mode == want;
@@ -244,6 +253,18 @@ fn Bar(t: ArchTree, repos: Vec<String>, v: ArchView, level: Option<Level>) -> El
             span { class: "graph-modes", role: "group", aria_label: "Show as",
                 {mode(MapMode::Graph, "Map")}
                 {mode(MapMode::List, "List")}
+            }
+            if level.as_ref().is_some_and(|l| !l.links.is_empty()) && v.mode != MapMode::List {
+                button {
+                    class: if v.mode == MapMode::Auto { "btn small arch-all auto" } else { "btn small arch-all" },
+                    r#type: "button",
+                    "aria-pressed": if *all.read() { "true" } else { "false" },
+                    onclick: move |_| {
+                        let on = *all.peek();
+                        all.set(!on);
+                    },
+                    "Show all links"
+                }
             }
             if repos.len() > 1 {
                 label { class: "select",
@@ -401,14 +422,30 @@ fn Crumbs(level: Level) -> Element {
 }
 
 #[component]
-fn Drawing(level: Level, v: ArchView, places: Places) -> Element {
-    let d = layout(&level);
-    let (w, h) = (d.width, d.height);
+fn Drawing(level: Level, v: ArchView, places: Places, all: bool) -> Element {
+    let mut hover = use_signal(|| None::<String>);
     let sel = v
         .part
         .clone()
         .filter(|p| level.parts.iter().any(|x| &x.id == p));
-    let (near_parts, near_links) = sel.as_deref().map(|s| near(&level, s)).unwrap_or_default();
+    // The box in focus: the one selected, else the one pointed at or tabbed to.
+    let pointed = hover
+        .read()
+        .clone()
+        .filter(|p| level.parts.iter().any(|x| &x.id == p));
+    let focus_id = sel.clone().or(pointed);
+    let (near_parts, _) = focus_id
+        .as_deref()
+        .map(|s| near(&level, s))
+        .unwrap_or_default();
+    // Without Show all links, only the box in focus has lines, laid out for just those.
+    let shown = if all {
+        level.clone()
+    } else {
+        links_of(&level, focus_id.as_deref())
+    };
+    let d = layout_around(&shown, focus_id.as_deref());
+    let (w, h) = (d.width, d.height);
     // An item in focus marks the boxes its places are in, at every level down to them.
     let focus = v
         .item
@@ -424,14 +461,19 @@ fn Drawing(level: Level, v: ArchView, places: Places) -> Element {
     let inside_word = parts_word(&level.at.kind);
     let empty = !level.parts.iter().any(|p| p.side == Side::In);
     let sig = d.signature.clone();
+    let touches = |l: &crate::logic::arch::DrawnLink| {
+        focus_id
+            .as_deref()
+            .is_some_and(|f| l.from == f || l.to == f)
+    };
     let paths: Vec<(usize, String, String, String)> = d
         .links
         .iter()
         .enumerate()
         .map(|(i, l)| {
-            let class = if near_links.is_empty() {
+            let class = if focus_id.is_none() {
                 "edge"
-            } else if near_links.contains(&i) {
+            } else if touches(l) {
                 "edge in-chain"
             } else {
                 "edge dim"
@@ -444,6 +486,14 @@ fn Drawing(level: Level, v: ArchView, places: Places) -> Element {
                 .unwrap_or_default();
             (i, l.path.clone(), class.to_string(), title)
         })
+        .collect();
+    // A line that stands for more than one link says how many, on the lines in focus.
+    let counts: Vec<(usize, f64, f64, String)> = d
+        .links
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.count > 1 && (focus_id.is_none() || touches(l)))
+        .map(|(i, l)| (i, l.mid.0, l.mid.1, format!("\u{d7}{}", l.count)))
         .collect();
     rsx! {
         div {
@@ -463,8 +513,9 @@ fn Drawing(level: Level, v: ArchView, places: Places) -> Element {
                         view_box: "0 0 10 10",
                         ref_x: "9",
                         ref_y: "5",
-                        marker_width: "8",
-                        marker_height: "8",
+                        marker_width: "9",
+                        marker_height: "9",
+                        "markerUnits": "userSpaceOnUse",
                         orient: "auto-start-reverse",
                         path { d: "M0 0L10 5L0 10z", class: "arrowhead" }
                     }
@@ -497,6 +548,12 @@ fn Drawing(level: Level, v: ArchView, places: Places) -> Element {
                         title { "{title}" }
                     }
                 }
+                for (i, x, y, n) in counts {
+                    g { key: "c{i}", class: "arch-count",
+                        rect { x: "{x - 14.0}", y: "{y - 9.0}", width: "28", height: "18", rx: "9" }
+                        text { x: "{x}", y: "{y + 4.0}", text_anchor: "middle", "{n}" }
+                    }
+                }
                 for (p, r) in d.boxes.iter().cloned() {
                     PartBox {
                         key: "{p.id}",
@@ -504,6 +561,8 @@ fn Drawing(level: Level, v: ArchView, places: Places) -> Element {
                             let mut c = format!("gnode arch-part k-{} side-{}", p.kind, side_key(p.side));
                             if sel.as_deref() == Some(p.id.as_str()) {
                                 c.push_str(" selected");
+                            } else if focus_id.as_deref() == Some(p.id.as_str()) {
+                                c.push_str(" pointed");
                             } else if near_parts.contains(&p.id) {
                                 c.push_str(" in-chain");
                             } else if !near_parts.is_empty() {
@@ -527,12 +586,17 @@ fn Drawing(level: Level, v: ArchView, places: Places) -> Element {
                         pressed: sel.as_deref() == Some(p.id.as_str()),
                         x: r.x,
                         y: r.y,
+                        onpoint: move |id: Option<String>| hover.set(id),
                         p,
                     }
                 }
             }
         }
     }
+}
+
+fn id_of(p: &Part) -> String {
+    p.id.clone()
 }
 
 fn side_key(s: Side) -> &'static str {
@@ -552,9 +616,11 @@ fn PartBox(
     x: f64,
     y: f64,
     work: usize,
+    onpoint: EventHandler<Option<String>>,
 ) -> Element {
     let store: Store = use_context();
     let (l1, l2) = part_lines(&p);
+    let (enter, focused) = (id_of(&p), id_of(&p));
     let id = p.id.clone();
     let pick = id.clone();
     let open = id.clone();
@@ -573,6 +639,10 @@ fn PartBox(
                 set(store, |x| x.part = if x.part.as_deref() == Some(id.as_str()) { None } else { Some(id) });
             },
             ondoubleclick: move |_| go(store, Some(open.clone())),
+            onmouseenter: move |_| onpoint.call(Some(enter.clone())),
+            onmouseleave: move |_| onpoint.call(None),
+            onfocus: move |_| onpoint.call(Some(focused.clone())),
+            onblur: move |_| onpoint.call(None),
             onkeydown: move |e: KeyboardEvent| {
                 if e.key() == Key::Enter {
                     e.prevent_default();

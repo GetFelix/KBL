@@ -493,12 +493,25 @@ impl Rect {
     }
 }
 
-/// One drawn link.
+/// One drawn link: every link between the same two boxes is one line, with their count.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawnLink {
     pub from: String,
     pub to: String,
     pub path: String,
+    pub count: usize,
+    /// About the middle of the line, where its count is drawn.
+    pub mid: (f64, f64),
+}
+
+/// The level with only the links that touch `id`, or with none for None. The map draws a box's
+/// links only while it is selected or pointed at, so the boxes read first and the lines are
+/// laid out for the few that show.
+pub fn links_of(level: &Level, id: Option<&str>) -> Level {
+    let mut out = level.clone();
+    out.links
+        .retain(|l| id.is_some_and(|id| l.from == id || l.to == id));
+    out
 }
 
 /// A level laid out: the frame around the element's own parts, a column of what uses it on the
@@ -528,6 +541,13 @@ const FRAME_MIN_H: f64 = 96.0;
 pub const SIDE_TOP: f64 = 28.0;
 
 pub fn layout(level: &Level) -> Drawing {
+    layout_around(level, None)
+}
+
+/// The level laid out with the links of `focus` meeting it at one point on each of its edges,
+/// so lines into or out of the box in focus fan in to a single arrowhead rather than stacking
+/// many along a crowded edge.
+pub fn layout_around(level: &Level, focus: Option<&str>) -> Drawing {
     let users: Vec<&Part> = level
         .parts
         .iter()
@@ -666,9 +686,51 @@ pub fn layout(level: &Level) -> Drawing {
         ends.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
         let n = ends.len() as f64;
         for (k, (_, i)) in ends.iter().enumerate() {
-            let y = r.y + r.h * (k as f64 + 1.0) / (n + 1.0);
+            let y = if focus == Some(id.as_str()) {
+                r.mid_y()
+            } else {
+                r.y + r.h * (k as f64 + 1.0) / (n + 1.0)
+            };
             let from = routes[*i].0.from == id;
             end_y.insert((*i, from), y);
+        }
+    }
+    // Links that go down or up a column meet a box's top or bottom, spread along it the same
+    // way, in the order of the boxes they lead to.
+    let mut tops: std::collections::BTreeMap<(String, bool), Vec<(f64, usize)>> =
+        std::collections::BTreeMap::new();
+    for (i, (l, a, b, route)) in routes.iter().enumerate() {
+        let down = match route {
+            Route::Down => true,
+            Route::Up => false,
+            _ => continue,
+        };
+        let mid_x = |r: &Rect| r.x + r.w / 2.0;
+        if !on_frame(&l.from) {
+            tops.entry((l.from.clone(), down))
+                .or_default()
+                .push((mid_x(b), i));
+        }
+        if !on_frame(&l.to) {
+            tops.entry((l.to.clone(), !down))
+                .or_default()
+                .push((mid_x(a), i));
+        }
+    }
+    let mut end_x: std::collections::BTreeMap<(usize, bool), f64> =
+        std::collections::BTreeMap::new();
+    for ((id, _), mut ends) in tops {
+        let Some(r) = rect_of(&id) else { continue };
+        ends.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+        let n = ends.len() as f64;
+        for (k, (_, i)) in ends.iter().enumerate() {
+            let x = if focus == Some(id.as_str()) {
+                r.x + r.w / 2.0
+            } else {
+                r.x + r.w * (k as f64 + 1.0) / (n + 1.0)
+            };
+            let from = routes[*i].0.from == id;
+            end_x.insert((*i, from), x);
         }
     }
     // A link that would run straight through other boxes goes along the gap between two rows
@@ -723,37 +785,41 @@ pub fn layout(level: &Level) -> Drawing {
     for (i, (l, a, b, route)) in routes.iter().enumerate() {
         let ay = end_y.get(&(i, true)).copied();
         let by = end_y.get(&(i, false)).copied();
-        // An end on the frame meets it level with the other end.
+        // An end on the frame meets it level with the other end, kept on the frame's side when
+        // the other end sits above or below the frame, as a tall side column's can.
         let (ay, by) = match (ay, by) {
             (Some(x), Some(y)) => (x, y),
             (Some(x), None) => (x, x),
             (None, Some(y)) => (y, y),
             (None, None) => (a.mid_y(), b.mid_y()),
         };
+        let on_side = |y: f64| y.clamp(frame.y + FRAME_TOP, frame.y + frame.h - FRAME_PAD);
+        let ay = if on_frame(&l.from) { on_side(ay) } else { ay };
+        let by = if on_frame(&l.to) { on_side(by) } else { by };
+        let ax = end_x.get(&(i, true)).copied().unwrap_or(a.x + a.w / 2.0);
+        let bx = end_x.get(&(i, false)).copied().unwrap_or(b.x + b.w / 2.0);
+        let mid = match (route, lane.get(&i)) {
+            (Route::Right, Some(&y)) => ((a.right() + b.x) / 2.0, y),
+            (Route::Left, Some(&y)) => ((a.x + b.right()) / 2.0, y),
+            (Route::Right, None) => ((a.right() + b.x) / 2.0, (ay + by) / 2.0),
+            (Route::Left, None) => ((a.x + b.right()) / 2.0, (ay + by) / 2.0),
+            (Route::Down, _) => ((ax + bx) / 2.0, (a.y + a.h + b.y) / 2.0),
+            (Route::Up, _) => ((ax + bx) / 2.0, (a.y + b.y + b.h) / 2.0),
+        };
         let path = match (route, lane.get(&i)) {
             (Route::Right, Some(&y)) => along(a.right(), ay, b.x, by, y),
             (Route::Left, Some(&y)) => along(a.x, ay, b.right(), by, y),
             (Route::Right, None) => curve(a.right(), ay, b.x, by),
             (Route::Left, None) => curve(a.x, ay, b.right(), by),
-            (Route::Down, _) => format!(
-                "M{:.1} {:.1}L{:.1} {:.1}",
-                a.x + a.w / 2.0,
-                a.y + a.h,
-                b.x + b.w / 2.0,
-                b.y
-            ),
-            (Route::Up, _) => format!(
-                "M{:.1} {:.1}L{:.1} {:.1}",
-                a.x + a.w / 2.0,
-                a.y,
-                b.x + b.w / 2.0,
-                b.y + b.h
-            ),
+            (Route::Down, _) => format!("M{ax:.1} {:.1}L{bx:.1} {:.1}", a.y + a.h, b.y),
+            (Route::Up, _) => format!("M{ax:.1} {:.1}L{bx:.1} {:.1}", a.y, b.y + b.h),
         };
         links.push(DrawnLink {
             from: l.from.clone(),
             to: l.to.clone(),
             path,
+            count: l.count,
+            mid,
         });
     }
 
