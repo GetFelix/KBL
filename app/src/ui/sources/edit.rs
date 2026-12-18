@@ -10,7 +10,9 @@ use serde_json::{Map, Value, json};
 use super::{Dry, DryResult, Page, fixture};
 use crate::app::{self, Store};
 use crate::logic::admission::Waiting;
-use crate::logic::first_import::{Import, effective_of, offer_text, propose_to_admit, start_rules};
+use crate::logic::first_import::{
+    Import, added_line, effective_of, offer_text, propose_to_admit, queue_note, start_rules,
+};
 use crate::logic::signin::encode_component;
 use crate::logic::sources::{
     MAX_CONNECT, RuleChoice, SourceDetail, Template, Vendor, choice_body, key_problem,
@@ -329,6 +331,7 @@ pub(super) fn RulesPane(page: Page, detail: SourceDetail, now: f64) -> Element {
         });
     };
     let offered = offer.read().clone();
+    let click_offer = offered.clone();
     let queue_src = source.clone();
     let done_src = source.clone();
     rsx! {
@@ -344,7 +347,7 @@ pub(super) fn RulesPane(page: Page, detail: SourceDetail, now: f64) -> Element {
                 if let Some(w) = offered.clone() {
                     div { class: "src-offer", "data-backfill-offer": "{w.waiting}",
                         p { "{offer_text(w.waiting)}" }
-                        p { class: "note", "They wait in Triage with no agent work. Queuing gives each a triage and an augment item for agents; your decision still accepts the issue." }
+                        p { class: "note", "They wait in Triage with no agent work. Queuing gives each a triage and an augment item for agents; your decision still accepts the issue. {queue_note(w.waiting)}" }
                         if offer_line.read().is_empty() {
                             div { class: "btns",
                                 button {
@@ -356,14 +359,11 @@ pub(super) fn RulesPane(page: Page, detail: SourceDetail, now: f64) -> Element {
                                         if *queueing.peek() {
                                             return;
                                         }
+                                        let Some(first) = click_offer.clone() else { return };
                                         queueing.set(true);
-                                        let ids: Vec<String> = w.items.iter().map(|(i, _)| i.clone()).collect();
                                         let project = queue_src.clone();
                                         spawn(async move {
-                                            let line = match app::admission_backfill_in(store, Some(project), ids).await {
-                                                Ok(b) => crate::logic::admission::bulk_line(&b, 0, &[]),
-                                                Err(why) => why,
-                                            };
+                                            let line = app::queue_waiting(store, project, first, |p| offer_line.set(p)).await;
                                             queueing.set(false);
                                             offer_line.set(line);
                                         });
@@ -642,15 +642,16 @@ pub(super) fn AddSources(page: Page) -> Element {
                     return;
                 }
                 let k = chosen.len();
-                let s = if k == 1 { "" } else { "s" };
                 adding.set(false);
                 if !start {
-                    status.set(format!("Added {k} source{s}, paused. Resume {} to start reading.", if k == 1 { "it" } else { "them" }));
+                    status.set(added_line(k, false, None));
                     page.load(store, false);
                     return;
                 }
-                // Saved paused; the resume is a second record, so a failure leaves them added
-                // and paused, and the line says so.
+                // Saved paused; the resume is a second record. It takes all of its sources or
+                // none, so a refusal leaves them all added and paused.
+                status.set(format!("Added {k}; starting to read..."));
+                page.load(store, false);
                 let (r, _) = app::sources_call(
                     store,
                     "POST",
@@ -658,11 +659,8 @@ pub(super) fn AddSources(page: Page) -> Element {
                     Some(json!({ "sources": chosen })),
                 )
                 .await;
-                status.set(if matches!(r, Outcome::Ok { .. }) {
-                    format!("Added {k} source{s} and started reading. Their open issues arrive in Triage within a poll.")
-                } else {
-                    format!("Added {k} source{s}, paused: starting them failed ({}). Resume them from the list.", refusal_message(&r))
-                });
+                let failure = (!matches!(r, Outcome::Ok { .. })).then(|| refusal_message(&r));
+                status.set(added_line(k, true, failure.as_deref()));
                 page.load(store, false);
             });
         }

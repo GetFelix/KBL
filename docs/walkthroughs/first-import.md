@@ -14,6 +14,9 @@ Connect a repository, see every open issue, then choose what runs. This is the p
   - **Only issues with a label**: the same, for issues carrying any label you name.
   - **Let agents triage everything**: every open issue arrives with a triage and an augment item for agents.
 
+  A form-made rule holds at most 500 open issues at a time (its Cap field raises it); matches over it wait upstream
+  until some close.
+
   Press **Add and import**. The sources are saved and resumed at once. **Add, paused** saves them without reading
   anything, to check with a dry run first.
 
@@ -23,9 +26,10 @@ Each source row shows the open issues imported from it, the last import and the 
 row names the first reason that applies, in this order:
 
 1. It is paused.
-2. No worker is reading it: the gateway reports no completed read for its vendor.
-3. The last read failed, with the HTTP status.
-4. Its rule's filter matched no open issue (the filter is named; open the source to see it).
+2. The last read failed, with the HTTP status.
+3. No worker is reading it: the gateway reports no completed read for its vendor.
+4. Its rule's filter matched no open issue (the filter is named; open the source to see it). Until a read has
+   completed since the source was added or changed, the row says it is waiting for the first read instead.
 5. Its rule's cap is 0.
 
 The gateway reports reads per vendor, not per repository, so "no worker" means no worker of that vendor has read. When

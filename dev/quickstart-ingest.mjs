@@ -4,7 +4,8 @@
 // every open issue of each, to wait in Triage for a person (mode propose). Two
 // variables narrow that: KBL_INGEST_LABELS takes only issues carrying every label
 // listed (default empty: no label filter), and KBL_INGEST_MODE=admit also queues
-// triage for agents at once (default propose). The GitHub token is $GITHUB_TOKEN,
+// triage for agents at once (default propose). A rule holds at most 500 open issues;
+// KBL_INGEST_CAP raises it. The GitHub token is $GITHUB_TOKEN,
 // else `gh auth token`.
 //
 // With both, it writes into dev/state: github-token and ingest-tracker.token
@@ -87,7 +88,7 @@ const off = (why) => {
 
 let rules;
 try {
-  rules = buildRules({ repos: process.env.KBL_INGEST_REPOS, labels: process.env.KBL_INGEST_LABELS, mode: process.env.KBL_INGEST_MODE });
+  rules = buildRules({ repos: process.env.KBL_INGEST_REPOS, labels: process.env.KBL_INGEST_LABELS, mode: process.env.KBL_INGEST_MODE, cap: process.env.KBL_INGEST_CAP ? Number(process.env.KBL_INGEST_CAP) : undefined });
 } catch (e) {
   console.error(e.message.startsWith("KBL_") ? e.message : `KBL_INGEST_REPOS: ${e.message}`);
   process.exit(1);

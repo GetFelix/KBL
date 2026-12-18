@@ -95,7 +95,8 @@ no children, then gives each the triage and augment items `admit` would have, wi
 `<root>-a`). Each root is checked again when written, so one a person accepted, rejected or closed since the preview
 is skipped and their decision stands, and a retry creates nothing twice. The answer lists what was created, skipped
 and failed. **Let agents triage** on a Triage selection sends the chosen roots in that same call, one call per project
-and at most 200 roots each. A root an outside author opened is skipped with `outside_author`, so a bulk queue never puts
+and at most 200 roots each (a longer selection is sent in several calls). The offer after a rule change repeats the
+preview and backfill for up to 10 rounds, so one press reaches 2,000 issues. A root an outside author opened is skipped with `outside_author`, so a bulk queue never puts
 an outside author's text in front of an agent.
 
 With `admit` and `"triage": "skip"`, a match is imported already accepted and ready to fix, with no triage or augment
@@ -475,7 +476,7 @@ KBL_INGEST_REPOS=OWNER/NAME,OWNER/OTHER dev/quickstart.sh
 `dev/quickstart-ingest.mjs` saves one rule per repository. By default it takes
 every open issue (`KBL_INGEST_LABELS` is empty, so no label filter) in `propose`
 mode, so each issue waits in Triage for you and nothing is queued for agents.
-Set `KBL_INGEST_LABELS=a,b` to take only issues carrying every label listed, and
+Each rule has `"cap": 500` (`KBL_INGEST_CAP` sets it): ingest counts a rule's open roots and leaves matches over it upstream until roots close, which bounds Triage on a large repository. Set `KBL_INGEST_LABELS=a,b` to take only issues carrying every label listed, and
 `KBL_INGEST_MODE=admit` to queue triage for agents as issues arrive. The worker's
 file is `dev/state/ingest-quickstart.json`. The GitHub
 token is `GITHUB_TOKEN`, else `gh auth token`; it is written to

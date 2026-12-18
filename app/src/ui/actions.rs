@@ -528,12 +528,7 @@ pub fn BulkBar() -> Element {
     // tracker checks each again, and refuses an outside author's for agents.
     let queue: Vec<(String, Option<String>)> = marked
         .iter()
-        .filter(|i| {
-            i.root
-                && (i.stage == "triage" || i.stage == "proposed")
-                && i.triage.is_none()
-                && i.triage_skipped.is_none()
-        })
+        .filter(|i| crate::logic::first_import::triage_eligible(i))
         .map(|i| (i.id.clone(), i.project.clone()))
         .collect();
     let tier = use_signal(|| "2".to_string());

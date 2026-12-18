@@ -76,7 +76,7 @@ KBL_INGEST_REPOS=OWNER/NAME,OWNER/OTHER dev/quickstart.sh
 Every open issue of each repository arrives in Triage, where it waits for you: ingest runs in `propose` mode with no
 label filter, so nothing is queued for agents until you choose. Open **Triage**, select the issues you want worked,
 and press **Let agents triage** (a triage and an augment item for agents) or **Ready to fix** (accept as specified).
-To narrow what is imported, set `KBL_INGEST_LABELS=a,b` (an issue needs every label listed). To have agents triage
+Each repository holds at most 500 open issues at a time (`KBL_INGEST_CAP` raises it); the rest wait upstream until some close. To narrow what is imported, set `KBL_INGEST_LABELS=a,b` (an issue needs every label listed). To have agents triage
 what arrives without waiting for you, set `KBL_INGEST_MODE=admit`. See the [first import walkthrough](docs/walkthroughs/first-import.md). The GitHub token is `GITHUB_TOKEN` when it is set, else `gh auth token` when
 the GitHub CLI is signed in; it needs read access to those issues. The script copies it to `dev/state/github-token`
 (mode 600, never printed, deleted by `dev/down.sh`) and mounts it read-only into the ingest container. Ingest runs

@@ -400,6 +400,7 @@ fn reading_of(store: Store, r: &SourceRow, s: &Status) -> Reading {
             .and_then(|x| sync_of(r.vendor.key(), &x.sources.sources)),
         open: s.open,
         last_import_ms: s.last_ms,
+        changed_ms: r.changed_ms,
     }
 }
 

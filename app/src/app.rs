@@ -837,6 +837,60 @@ pub async fn queue_triage_for(store: Store, rows: Vec<(String, Option<String>)>)
     bulk_line(&done, no_project, &refused)
 }
 
+/// Queues triage for everything waiting in `project`, in rounds: each queues the preview's
+/// first 200 roots, then the preview is read again, until nothing waits, a round queues
+/// nothing, or `MAX_ROUNDS` rounds are done. `progress` gets a line after each round.
+pub async fn queue_waiting(
+    store: Store,
+    project: String,
+    first: crate::logic::admission::Waiting,
+    mut progress: impl FnMut(String),
+) -> String {
+    use crate::logic::admission::{Backfill, bulk_line};
+    let total = first.waiting;
+    let mut done = Backfill::default();
+    let mut refused = Vec::new();
+    let mut now = first;
+    for round in 1..=crate::logic::first_import::MAX_ROUNDS {
+        let ids: Vec<String> = now.items.iter().map(|(i, _)| i.clone()).collect();
+        if ids.is_empty() {
+            break;
+        }
+        match admission_backfill_in(store, Some(project.clone()), ids).await {
+            Ok(b) => {
+                let made = b.created.len();
+                done.merge(b);
+                progress(format!(
+                    "Queued {} of {total} (round {round})...",
+                    done.created.len()
+                ));
+                if made == 0 {
+                    break;
+                }
+            }
+            Err(why) => {
+                refused.push(why);
+                break;
+            }
+        }
+        if !now.more {
+            break;
+        }
+        match admission_preview_in(store, Some(project.clone())).await {
+            Ok(w) => now = w,
+            Err(why) => {
+                refused.push(why);
+                break;
+            }
+        }
+    }
+    let mut line = bulk_line(&done, 0, &refused);
+    if now.more && done.created.len() as u64 >= crate::logic::first_import::queue_plan(total).1 {
+        line.push_str(" More still wait; run it again for the rest.");
+    }
+    line
+}
+
 /// The built-in log's answer to a preview: the project's roots in Triage that nobody accepted
 /// and that have no triage work of their own, as the tracker would count them.
 #[cfg(feature = "fixture")]
