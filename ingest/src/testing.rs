@@ -249,6 +249,8 @@ struct Inner {
     append_fails: bool,
     /// Appends of this record kind fail; every other kind lands.
     fail_kind: Option<&'static str>,
+    /// Records of this kind are refused, as a log below their format does.
+    refuse_kind: Option<&'static str>,
     /// The roots omit `closed_by_merge`, as a tracker that predates it.
     old_tracker: bool,
     roots_calls: usize,
@@ -301,6 +303,7 @@ impl Default for Fake {
             save_fails: false,
             append_fails: false,
             fail_kind: None,
+            refuse_kind: None,
             old_tracker: false,
             roots_calls: 0,
             race_next_save: false,
@@ -555,6 +558,12 @@ impl Fake {
     /// Whether every later append fails, as if the tracker went away.
     pub(crate) fn fail_appends(&self, fail: bool) {
         self.0.lock().unwrap().append_fails = fail;
+    }
+
+    /// Appends of one record kind are refused, as a log below its format
+    /// would. `None` lifts it.
+    pub(crate) fn refuse_kind(&self, kind: Option<&'static str>) {
+        self.0.lock().unwrap().refuse_kind = kind;
     }
 
     /// Appends of one record kind fail, as if the tracker went away between
@@ -1021,6 +1030,9 @@ impl Tracker for Fake {
             self.0.lock().unwrap().fail_kind != Some(record.kind()),
             "the tracker is unreachable"
         );
+        if self.0.lock().unwrap().refuse_kind == Some(record.kind()) {
+            return Ok(Appended::Refused("format".into()));
+        }
         self.spend_write()?;
         // The tracker's ingest gate: ingest links and unlinks only edges its
         // own link made.

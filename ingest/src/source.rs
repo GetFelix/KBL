@@ -296,6 +296,46 @@ pub(crate) struct LiveDeploy {
     pub(crate) env: String,
     /// The deployed commit, 40 lowercase hex digits.
     pub(crate) sha: String,
+    /// The id of the environment's newest deployment when this was read.
+    pub(crate) newest: u64,
+    /// The newest deployment had reached a final status, so `sha` stays the
+    /// answer for as long as `newest` is the newest. A deployment that is
+    /// still pending may yet go live, so it is read again.
+    pub(crate) settled: bool,
+}
+
+/// What a deploy read starts from.
+#[derive(Debug, Default)]
+pub(crate) struct DeployQuery {
+    /// The environments to watch. Empty: every one that is not transient,
+    /// production first.
+    pub(crate) only: Vec<String>,
+    /// Each environment's newest deployment id and the commit it resolved
+    /// to when it was settled. An environment whose newest deployment is
+    /// still that one costs no status reads.
+    pub(crate) known: BTreeMap<String, (u64, String)>,
+}
+
+/// What one deploy read found, and what it spent.
+#[derive(Debug, Default)]
+pub(crate) struct LiveRead {
+    pub(crate) live: Vec<LiveDeploy>,
+    /// The requests made, even when the read then failed.
+    pub(crate) used: u32,
+    /// A failure that is not a rate limit; `live` is then incomplete.
+    pub(crate) failed: Option<String>,
+}
+
+/// How a commit and a tag compare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Compared {
+    /// The tag has the commit.
+    Contains,
+    /// The tag is without the commit.
+    Without,
+    /// The vendor could not say, for example a 404 for a commit it does not
+    /// have. Nothing may be concluded.
+    Unknown,
 }
 
 /// A merged request that says it reverts another.
@@ -494,18 +534,37 @@ pub(crate) trait Source: Send + Sync {
         tag: &str,
         sha: &str,
     ) -> impl Future<Output = Result<bool, SourceError>> + Send;
-    /// What each of `repo`'s environments runs now, the most recently
-    /// deployed first, at most [`kbl_core::work::MAX_DEPLOY_ENVS`] of them,
-    /// and the requests that took. It makes at most `budget` requests and
+    /// Like [`Source::contains`], but says when the vendor could not tell.
+    /// A source that cannot tell answers as `contains` does.
+    fn compare(
+        &self,
+        repo: &str,
+        tag: &str,
+        sha: &str,
+    ) -> impl Future<Output = Result<Compared, SourceError>> + Send {
+        async move {
+            Ok(if self.contains(repo, tag, sha).await? {
+                Compared::Contains
+            } else {
+                Compared::Without
+            })
+        }
+    }
+    /// What each of `repo`'s environments runs now, production environments
+    /// first and then the most recently deployed, at most
+    /// [`kbl_core::work::MAX_DEPLOY_ENVS`] of them, and the requests that
+    /// took. Transient environments are left out, and so is any the query's
+    /// `only` list does not name. It makes at most `budget` requests and
     /// leaves out the environments it had no budget left for. A source that
     /// has no deployments lists none.
     fn live_deploys(
         &self,
         repo: &str,
         budget: u32,
-    ) -> impl Future<Output = Result<(Vec<LiveDeploy>, u32), SourceError>> + Send {
-        let _ = (repo, budget);
-        async { Ok((Vec::new(), 0)) }
+        query: &DeployQuery,
+    ) -> impl Future<Output = Result<LiveRead, SourceError>> + Send {
+        let _ = (repo, budget, query);
+        async { Ok(LiveRead::default()) }
     }
 
     /// The recently closed requests in `repo` that merged and say they

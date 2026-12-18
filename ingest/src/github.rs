@@ -19,9 +19,9 @@ use kbl_core::work::{
 };
 
 use crate::source::{
-    ChangedPaths, Changes, Closed, Comment, Cursor, Decided, DirEntry, Failure, Fetched, FileRead,
-    HeadLabels, Issue, IssueRef, Links, LiveDeploy, MainRun, Marked, PullRequest, Release,
-    Releases, RevertPr, Source, SourceError, Thread, WriteBack,
+    ChangedPaths, Changes, Closed, Comment, Compared, Cursor, Decided, DeployQuery, DirEntry,
+    Failure, Fetched, FileRead, HeadLabels, Issue, IssueRef, Links, LiveDeploy, LiveRead, MainRun,
+    Marked, PullRequest, Release, Releases, RevertPr, Source, SourceError, Thread, WriteBack,
 };
 use crate::sync::tail;
 use kbl_core::work::MAX_DEPLOY_ENVS;
@@ -1578,20 +1578,46 @@ impl<T: Transport> Source for Github<T> {
         &self,
         repo: &str,
         budget: u32,
-    ) -> Result<(Vec<LiveDeploy>, u32), SourceError> {
+        query: &DeployQuery,
+    ) -> Result<LiveRead, SourceError> {
+        let mut out = LiveRead::default();
         if budget == 0 {
-            return Ok((Vec::new(), 0));
+            return Ok(out);
+        }
+        // A failure that is not a rate limit ends the read but keeps the
+        // count of what it spent, so the caller charges for it.
+        macro_rules! fail {
+            ($e:expr) => {
+                match $e {
+                    Ok(v) => v,
+                    Err(e) => match SourceError::from(e) {
+                        e @ SourceError::RateLimited { .. } => return Err(e),
+                        e => {
+                            out.failed = Some(e.to_string());
+                            return Ok(out);
+                        }
+                    },
+                }
+            };
         }
         let url = format!("{}/repos/{repo}/deployments?per_page=100", self.api);
-        let res = self.call(Req::get(url)).await?;
-        let mut used = 1;
+        out.used = 1;
+        let res = fail!(self.call(Req::get(url)).await);
         match res.status {
             200 => {}
-            404 => return Ok((Vec::new(), used)),
-            s => return Err(anyhow!("GitHub answered {s} for the deployments of {repo}").into()),
+            404 => return Ok(out),
+            s => {
+                out.failed = Some(format!("GitHub answered {s} for the deployments of {repo}"));
+                return Ok(out);
+            }
         }
         // Newest first; each environment keeps its deployments in that order.
-        let mut envs: Vec<(String, Vec<(u64, String)>)> = Vec::new();
+        struct Env {
+            name: String,
+            production: bool,
+            list: Vec<(u64, String)>,
+        }
+        let mut envs: Vec<Env> = Vec::new();
         for d in res.body.as_array().into_iter().flatten() {
             let (Some(env), Some(id), Some(sha)) = (
                 d["environment"].as_str(),
@@ -1600,49 +1626,88 @@ impl<T: Transport> Source for Github<T> {
             ) else {
                 continue;
             };
-            if !env_ok(env) || !sha_ok(sha) {
+            // A preview environment per pull request would push the real
+            // ones out of the cap, and one shared between branches shows
+            // another branch's commit.
+            if !env_ok(env)
+                || !sha_ok(sha)
+                || d["transient_environment"].as_bool() == Some(true)
+                || (!query.only.is_empty() && !query.only.iter().any(|o| o == env))
+            {
                 continue;
             }
-            match envs.iter().position(|(e, _)| e == env) {
-                Some(i) => envs[i].1.push((id, sha.to_owned())),
-                None if envs.len() < MAX_DEPLOY_ENVS => {
-                    envs.push((env.to_owned(), vec![(id, sha.to_owned())]));
-                }
-                None => {}
+            match envs.iter().position(|e| e.name == env) {
+                Some(i) => envs[i].list.push((id, sha.to_owned())),
+                None => envs.push(Env {
+                    name: env.to_owned(),
+                    production: d["production_environment"].as_bool() == Some(true),
+                    list: vec![(id, sha.to_owned())],
+                }),
             }
         }
-        let mut live = Vec::new();
-        'envs: for (env, list) in envs {
-            for (id, sha) in list.into_iter().take(DEPLOY_STATUS_READS) {
-                if used >= budget {
+        // Production first; the sort is stable, so each group stays in the
+        // order of its newest deployment.
+        envs.sort_by_key(|e| !e.production);
+        envs.truncate(MAX_DEPLOY_ENVS);
+        'envs: for Env {
+            name: env, list, ..
+        } in envs
+        {
+            let newest = list[0].0;
+            if let Some((id, sha)) = query.known.get(&env)
+                && *id == newest
+            {
+                out.live.push(LiveDeploy {
+                    env,
+                    sha: sha.clone(),
+                    newest,
+                    settled: true,
+                });
+                continue;
+            }
+            let mut newest_final = false;
+            for (i, (id, sha)) in list.into_iter().take(DEPLOY_STATUS_READS).enumerate() {
+                if out.used >= budget {
                     break 'envs;
                 }
-                used += 1;
+                out.used += 1;
                 let url = format!(
                     "{}/repos/{repo}/deployments/{id}/statuses?per_page=1",
                     self.api
                 );
-                let res = self.call(Req::get(url)).await?;
+                let res = fail!(self.call(Req::get(url)).await);
                 match res.status {
                     200 => {}
                     404 => continue,
                     s => {
-                        return Err(anyhow!(
+                        out.failed = Some(format!(
                             "GitHub answered {s} for the statuses of a deployment in {repo}"
-                        )
-                        .into());
+                        ));
+                        return Ok(out);
                     }
                 }
                 // The latest status says what the deployment is now: an
                 // inactive one was replaced, a failed one never ran, and a
                 // pending one is not live yet. Each sends us to the one before.
-                if res.body[0]["state"].as_str() == Some("success") {
-                    live.push(LiveDeploy { env, sha });
+                let state = res.body[0]["state"].as_str();
+                if i == 0 {
+                    // A final status of the newest deployment does not change
+                    // while it stays the newest; a pending one may yet go live.
+                    newest_final =
+                        matches!(state, Some("success" | "failure" | "error" | "inactive"));
+                }
+                if state == Some("success") {
+                    out.live.push(LiveDeploy {
+                        env,
+                        sha,
+                        newest,
+                        settled: newest_final,
+                    });
                     continue 'envs;
                 }
             }
         }
-        Ok((live, used))
+        Ok(out)
     }
 
     async fn reverts(&self, repo: &str) -> Result<Vec<RevertPr>, SourceError> {
@@ -1671,32 +1736,40 @@ impl<T: Transport> Source for Github<T> {
             let (Some(n), Some(body)) = (pull["number"].as_u64(), pull["body"].as_str()) else {
                 continue;
             };
-            let Some(reverts) = reverted_by(repo, body) else {
-                continue;
-            };
-            if reverts.number != n {
-                out.push(RevertPr {
-                    pr: format!("{repo}#{n}"),
-                    reverts,
-                });
+            for reverts in reverted_by(repo, body) {
+                if reverts.number != n {
+                    out.push(RevertPr {
+                        pr: format!("{repo}#{n}"),
+                        reverts,
+                    });
+                }
             }
         }
         Ok(out)
     }
 
     async fn contains(&self, repo: &str, tag: &str, sha: &str) -> Result<bool, SourceError> {
+        Ok(self.compare(repo, tag, sha).await? == Compared::Contains)
+    }
+
+    async fn compare(&self, repo: &str, tag: &str, sha: &str) -> Result<Compared, SourceError> {
         if !plain_ref(tag) || !plain_ref(sha) {
-            return Ok(false);
+            return Ok(Compared::Without);
         }
         // One commit per page: only the status is read.
         let url = format!("{}/repos/{repo}/compare/{sha}...{tag}?per_page=1", self.api);
         let res = self.call(Req::get(url)).await?;
         match res.status {
-            200 => Ok(matches!(
-                res.body["status"].as_str(),
-                Some("ahead" | "identical")
-            )),
-            404 => Ok(false),
+            // `behind` and `diverged` are both a tag without the commit: a
+            // diverged one is running without the merge, whatever else it has.
+            200 => Ok(match res.body["status"].as_str() {
+                Some("ahead" | "identical") => Compared::Contains,
+                _ => Compared::Without,
+            }),
+            // GitHub does not have the commit or the tag (a force-push, a
+            // deleted branch, a repo it cannot read): it says nothing about
+            // whether the tag has the commit.
+            404 => Ok(Compared::Unknown),
             s => Err(anyhow!("GitHub answered {s} comparing {sha} with {tag} in {repo}").into()),
         }
     }
@@ -1706,21 +1779,52 @@ impl<T: Transport> Source for Github<T> {
 /// first, for the one that is live.
 const DEPLOY_STATUS_READS: usize = 3;
 
-/// The request a revert's body names, in the words GitHub's Revert button
-/// writes: a line `Reverts owner/repo#N` (or `Reverts #N`) for this repo.
-pub(crate) fn reverted_by(repo: &str, body: &str) -> Option<IssueRef> {
-    body.lines().find_map(|line| {
-        let named = line.trim().strip_prefix("Reverts ")?.trim();
-        let (r, n) = named.split_once('#')?;
-        if !(r.is_empty() || r.eq_ignore_ascii_case(repo)) {
-            return None;
+/// The requests a revert's body names, in the words GitHub's Revert button
+/// writes: a line that is exactly `Reverts owner/repo#N` or `Reverts #N` for
+/// this repo, with at most a final period. A batch revert has one line per
+/// request. Lines inside a fenced code block are quoted text, not claims.
+pub(crate) fn reverted_by(repo: &str, body: &str) -> Vec<IssueRef> {
+    let mut out: Vec<IssueRef> = Vec::new();
+    let mut fence: Option<char> = None;
+    for line in body.lines() {
+        let line = line.trim();
+        let mark = ["```", "~~~"]
+            .iter()
+            .find(|f| line.starts_with(**f))
+            .and_then(|f| f.chars().next());
+        match (fence, mark) {
+            (None, Some(c)) => {
+                fence = Some(c);
+                continue;
+            }
+            (Some(open), Some(c)) if open == c => {
+                fence = None;
+                continue;
+            }
+            (Some(_), _) => continue,
+            _ => {}
         }
-        let digits = n.split(|c: char| !c.is_ascii_digit()).next()?;
-        if digits.is_empty() {
-            return None;
+        let Some(named) = line.strip_prefix("Reverts ") else {
+            continue;
+        };
+        let named = named.trim();
+        let named = named.strip_suffix('.').unwrap_or(named);
+        let Some((r, digits)) = named.split_once('#') else {
+            continue;
+        };
+        if !(r.is_empty() || r.eq_ignore_ascii_case(repo))
+            || digits.is_empty()
+            || !digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            continue;
         }
-        IssueRef::parse(&format!("{repo}#{digits}"))
-    })
+        if let Some(i) = IssueRef::parse(&format!("{repo}#{digits}"))
+            && !out.contains(&i)
+        {
+            out.push(i);
+        }
+    }
+    out
 }
 
 /// A tag or commit that can go into a URL path as it is.

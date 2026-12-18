@@ -164,3 +164,22 @@ fn outside_authors_is_a_github_setting_that_defaults_to_proposing() {
     let err = check_rules("gitlab", &[open]).unwrap_err();
     assert!(err.contains("outside_authors is for github"), "{err}");
 }
+
+#[test]
+fn deploy_environments_are_valid_names_and_at_most_eight() {
+    let with = |envs: serde_json::Value| {
+        rule(serde_json::json!({
+            "name": "a", "repo": "o/r", "mode": "admit", "deploy_environments": envs
+        }))
+    };
+    assert!(
+        check_rules(
+            "github",
+            &[with(serde_json::json!(["production", "staging"]))]
+        )
+        .is_ok()
+    );
+    assert!(check_rules("github", &[with(serde_json::json!(["bad env!"]))]).is_err());
+    let nine: Vec<String> = (0..9).map(|i| format!("e{i}")).collect();
+    assert!(check_rules("github", &[with(serde_json::json!(nine))]).is_err());
+}

@@ -1404,7 +1404,12 @@ fn labels_are_bounded_and_a_dropped_one_cuts_the_list() {
 
 #[test]
 fn a_revert_names_the_request_it_undoes_in_the_same_repo() {
-    let r = |body: &str| reverted_by("GetFelix/felix", body).map(|i| i.to_string());
+    let r = |body: &str| {
+        reverted_by("GetFelix/felix", body)
+            .into_iter()
+            .next()
+            .map(|i| i.to_string())
+    };
     assert_eq!(
         r("Reverts GetFelix/felix#2210\n\nBroke staging."),
         Some("GetFelix/felix#2210".to_owned())
@@ -1413,13 +1418,46 @@ fn a_revert_names_the_request_it_undoes_in_the_same_repo() {
         r("Reverts getfelix/FELIX#7"),
         Some("GetFelix/felix#7".to_owned())
     );
-    assert_eq!(
-        r("  Reverts #12 (flaky)"),
-        Some("GetFelix/felix#12".to_owned())
-    );
+    assert_eq!(r("  Reverts #12."), Some("GetFelix/felix#12".to_owned()));
     assert_eq!(r("Reverts GetFelix/other#2210"), None);
     assert_eq!(r("This reverts commit c0ffee."), None);
     assert_eq!(r("Reverts #"), None);
+}
+
+#[test]
+fn a_revert_line_is_the_whole_line() {
+    let r = |body: &str| -> Vec<String> {
+        reverted_by("GetFelix/felix", body)
+            .iter()
+            .map(|i| i.to_string())
+            .collect()
+    };
+    assert!(r("Reverts #12 partially").is_empty());
+    assert!(r("Reverts #12 (flaky)").is_empty());
+    assert!(r("Reverts #12..").is_empty());
+    assert!(r("Reverts #12abc").is_empty());
+    assert!(r("Revert of Reverts #12").is_empty());
+    assert_eq!(r("Reverts #12  \n"), ["GetFelix/felix#12"]);
+}
+
+#[test]
+fn a_batch_revert_names_every_request_and_quoted_text_names_none() {
+    let r = |body: &str| -> Vec<String> {
+        reverted_by("GetFelix/felix", body)
+            .iter()
+            .map(|i| i.to_string())
+            .collect()
+    };
+    assert_eq!(
+        r("Reverts #3\nReverts GetFelix/felix#4.\nReverts #3\nReverts GetFelix/other#5"),
+        ["GetFelix/felix#3", "GetFelix/felix#4"]
+    );
+    assert_eq!(
+        r("Quoting the old one:\n```\nReverts #9\n```\nReverts #10\n~~~\nReverts #11\n~~~"),
+        ["GetFelix/felix#10"]
+    );
+    // An unclosed fence quotes the rest.
+    assert!(r("```\nReverts #9").is_empty());
 }
 
 #[tokio::test]
@@ -1452,10 +1490,11 @@ async fn each_environment_runs_its_newest_successful_deployment() {
         "/deployments/3/statuses",
         ok(json!([{ "state": "success" }])),
     );
-    let (live, used) = github(&gh)
-        .live_deploys("GetFelix/felix", 20)
+    let read = github(&gh)
+        .live_deploys("GetFelix/felix", 20, &DeployQuery::default())
         .await
         .unwrap();
+    let (live, used) = (read.live, read.used);
     let got: Vec<_> = live
         .iter()
         .map(|d| (d.env.as_str(), d.sha.clone()))
@@ -1463,9 +1502,12 @@ async fn each_environment_runs_its_newest_successful_deployment() {
     assert_eq!(got, [("production", sha('c')), ("staging", sha('b'))]);
     assert_eq!(used, 4);
     // A budget of two reads the listing and one status.
-    let (live, used) = github(&gh).live_deploys("GetFelix/felix", 2).await.unwrap();
-    assert!(live.is_empty());
-    assert_eq!(used, 2);
+    let read = github(&gh)
+        .live_deploys("GetFelix/felix", 2, &DeployQuery::default())
+        .await
+        .unwrap();
+    assert!(read.live.is_empty());
+    assert_eq!(read.used, 2);
 }
 
 #[tokio::test]
@@ -1498,5 +1540,162 @@ async fn reverts_are_merged_requests_into_the_default_branch() {
     assert_eq!(
         got,
         [("GetFelix/felix#9".to_owned(), "GetFelix/felix#3".to_owned())]
+    );
+}
+
+fn sha(c: char) -> String {
+    c.to_string().repeat(40)
+}
+
+async fn live(gh: &Script, budget: u32, query: &DeployQuery) -> LiveRead {
+    github(gh)
+        .live_deploys("GetFelix/felix", budget, query)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn transient_environments_are_skipped_and_production_survives_the_cap() {
+    let gh = Script::default();
+    // Ten preview environments deployed after production.
+    let mut list: Vec<Value> = (0..10)
+        .map(|i| {
+            json!({ "id": 100 - i, "environment": format!("pr-{i}"), "sha": sha('a'),
+                    "transient_environment": true, "production_environment": false })
+        })
+        .collect();
+    // Eight more that are not marked transient, newer than production.
+    list.extend((0..8).map(|i| {
+        json!({ "id": 50 - i, "environment": format!("qa-{i}"), "sha": sha('b'),
+                "transient_environment": false, "production_environment": false })
+    }));
+    list.push(
+        json!({ "id": 1, "environment": "production", "sha": sha('c'),
+                      "transient_environment": false, "production_environment": true }),
+    );
+    gh.on("GET", "/deployments?per_page=100", ok(Value::Array(list)));
+    gh.on("GET", "/statuses", ok(json!([{ "state": "success" }])));
+    let read = live(&gh, 50, &DeployQuery::default()).await;
+    let names: Vec<_> = read.live.iter().map(|d| d.env.as_str()).collect();
+    assert_eq!(names.len(), kbl_core::work::MAX_DEPLOY_ENVS);
+    assert_eq!(names[0], "production");
+    assert!(names.iter().all(|n| !n.starts_with("pr-")), "{names:?}");
+}
+
+#[tokio::test]
+async fn an_allowlist_watches_only_the_named_environments() {
+    let gh = Script::default();
+    gh.on(
+        "GET",
+        "/deployments?per_page=100",
+        ok(json!([
+            { "id": 3, "environment": "staging", "sha": sha('a') },
+            { "id": 2, "environment": "production", "sha": sha('b') },
+            { "id": 1, "environment": "sandbox", "sha": sha('c') },
+        ])),
+    );
+    gh.on("GET", "/statuses", ok(json!([{ "state": "success" }])));
+    let query = DeployQuery {
+        only: vec!["production".to_owned()],
+        ..DeployQuery::default()
+    };
+    let read = live(&gh, 50, &query).await;
+    let names: Vec<_> = read.live.iter().map(|d| d.env.as_str()).collect();
+    assert_eq!(names, ["production"]);
+    assert_eq!(read.used, 2);
+}
+
+#[tokio::test]
+async fn an_environment_whose_newest_deployment_is_unchanged_costs_no_status_reads() {
+    let gh = Script::default();
+    gh.on(
+        "GET",
+        "/deployments?per_page=100",
+        ok(json!([
+            { "id": 7, "environment": "production", "sha": sha('a') },
+            { "id": 6, "environment": "staging", "sha": sha('b') },
+        ])),
+    );
+    gh.on(
+        "GET",
+        "/deployments/7/statuses",
+        ok(json!([{ "state": "success" }])),
+    );
+    gh.on(
+        "GET",
+        "/deployments/6/statuses",
+        ok(json!([{ "state": "pending" }])),
+    );
+    let mut query = DeployQuery::default();
+    query.known.insert("production".to_owned(), (7, sha('a')));
+    query.known.insert("staging".to_owned(), (5, sha('z')));
+    let read = live(&gh, 50, &query).await;
+    // Production came from the cache: the listing and staging's one status
+    // read are all it cost, and staging is not live yet.
+    assert_eq!(read.live.len(), 1);
+    assert_eq!(read.used, 2);
+    let prod = read.live.iter().find(|d| d.env == "production").unwrap();
+    assert_eq!(prod.sha, sha('a'));
+}
+
+#[tokio::test]
+async fn a_pending_newest_deployment_is_not_cached_as_settled() {
+    let gh = Script::default();
+    gh.on(
+        "GET",
+        "/deployments?per_page=100",
+        ok(json!([
+            { "id": 7, "environment": "production", "sha": sha('a') },
+            { "id": 6, "environment": "production", "sha": sha('b') },
+        ])),
+    );
+    gh.on(
+        "GET",
+        "/deployments/7/statuses",
+        ok(json!([{ "state": "in_progress" }])),
+    );
+    gh.on(
+        "GET",
+        "/deployments/6/statuses",
+        ok(json!([{ "state": "success" }])),
+    );
+    let read = live(&gh, 50, &DeployQuery::default()).await;
+    let d = &read.live[0];
+    assert_eq!((d.sha.clone(), d.newest, d.settled), (sha('b'), 7, false));
+}
+
+#[tokio::test]
+async fn a_failed_read_still_reports_the_requests_it_made() {
+    let gh = Script::default();
+    gh.on(
+        "GET",
+        "/deployments?per_page=100",
+        ok(json!([{ "id": 7, "environment": "production", "sha": sha('a') }])),
+    );
+    gh.on("GET", "/deployments/7/statuses", status(500, &[]));
+    let read = live(&gh, 50, &DeployQuery::default()).await;
+    assert_eq!(read.used, 2);
+    assert!(read.failed.is_some());
+}
+
+#[tokio::test]
+async fn a_compare_github_cannot_answer_is_unknown_not_without() {
+    let gh = Script::default();
+    gh.on("GET", "/compare/aaa...bbb", status(404, &[]));
+    let g = github(&gh);
+    assert_eq!(
+        g.compare("GetFelix/felix", "bbb", "aaa").await.unwrap(),
+        Compared::Unknown
+    );
+    // A release lookup still reads that as not containing it.
+    assert!(!g.contains("GetFelix/felix", "bbb", "aaa").await.unwrap());
+    gh.on(
+        "GET",
+        "/compare/ccc...bbb",
+        ok(json!({ "status": "diverged" })),
+    );
+    assert_eq!(
+        g.compare("GetFelix/felix", "bbb", "ccc").await.unwrap(),
+        Compared::Without
     );
 }

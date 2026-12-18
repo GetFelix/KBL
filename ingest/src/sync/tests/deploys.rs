@@ -2,6 +2,7 @@
 //! that went back to a commit without it, and the request that reverted it.
 
 use super::*;
+use crate::testing::status;
 
 const MERGE: &str = "c0ffee1234c0ffee1234c0ffee1234c0ffee1234";
 const LIVE: &str = "1111111111111111111111111111111111111111";
@@ -164,4 +165,110 @@ async fn below_format_53_the_deploy_step_writes_nothing() {
     rig.compare_live(LIVE, "ahead");
     ingest.poll(false).await.unwrap();
     assert_eq!(rig.tracker.count("deployed"), 0);
+}
+
+#[test]
+fn the_repo_the_deploy_step_starts_with_rotates() {
+    let order = |turn| rotated(vec!["a", "b", "c"], turn);
+    assert_eq!(order(0), ["a", "b", "c"]);
+    assert_eq!(order(1), ["b", "c", "a"]);
+    assert_eq!(order(5), ["c", "a", "b"]);
+    assert_eq!(order(3), ["a", "b", "c"]);
+    assert!(rotated(Vec::<u8>::new(), 7).is_empty());
+}
+
+#[tokio::test]
+async fn a_compare_github_cannot_answer_writes_no_rollback_and_is_tried_again() {
+    let rig = rig_at(kbl_core::work::FORMAT_V53);
+    let (ingest, item) = rig.merged_root().await;
+    rig.gh.on(
+        "GET",
+        "/deployments?per_page=100",
+        ok(json!([deployment(2, "production", LIVE)])),
+    );
+    state(&rig, 2, "success");
+    rig.compare_live(LIVE, "ahead");
+    ingest.poll(false).await.unwrap();
+    assert_eq!(rig.tracker.count("deployed"), 1);
+    // Production now runs a commit GitHub has no compare for.
+    rig.gh.on(
+        "GET",
+        "/deployments?per_page=100",
+        ok(json!([deployment(3, "production", OLD)])),
+    );
+    state(&rig, 3, "success");
+    rig.gh.on(
+        "GET",
+        &format!("/compare/{MERGE}...{OLD}"),
+        status(404, &[]),
+    );
+    let before = rig.compares();
+    ingest.poll(false).await.unwrap();
+    ingest.poll(false).await.unwrap();
+    assert_eq!(rig.tracker.count("rolled_back"), 0);
+    assert_eq!(rig.tracker.state().items[&item].rollbacks, 0);
+    // Nothing was cached: each poll asked again.
+    assert_eq!(rig.compares(), before + 2);
+    // Once GitHub answers, the rollback is real.
+    rig.compare_live(OLD, "behind");
+    ingest.poll(false).await.unwrap();
+    assert_eq!(rig.tracker.count("rolled_back"), 1);
+}
+
+#[tokio::test]
+async fn a_refused_revert_is_not_asked_for_again_every_poll() {
+    let rig = rig_at(kbl_core::work::FORMAT_V53);
+    let (ingest, _) = rig.merged_root().await;
+    rig.gh.on(
+        "GET",
+        "/pulls?state=closed",
+        ok(json!([{
+            "number": 2292, "body": "Reverts GetFelix/felix#2210",
+            "merged_at": "2027-01-16T10:00:00Z",
+            "base": { "ref": "main", "repo": { "default_branch": "main" } }
+        }])),
+    );
+    rig.tracker.refuse_kind(Some("reverted"));
+    let listings = || {
+        rig.gh
+            .sent()
+            .iter()
+            .filter(|r| r.url.contains("/pulls?state=closed"))
+            .count()
+    };
+    let before = listings();
+    ingest.poll(false).await.unwrap();
+    ingest.poll(false).await.unwrap();
+    ingest.poll(false).await.unwrap();
+    assert_eq!(listings(), before + 1);
+    assert_eq!(rig.tracker.count("reverted"), 0);
+}
+
+#[tokio::test]
+async fn the_rules_for_a_repo_name_the_environments_to_watch() {
+    let rig = rig();
+    let rule = |name: &str, envs: Value| {
+        json!({ "name": name, "repo": "GetFelix/felix", "mode": "admit",
+                "labels_all": [name], "deploy_environments": envs })
+    };
+    let only = |rules: Value| rig.ingest(rules).deploy_environments("getfelix/FELIX");
+    assert_eq!(
+        only(json!([rule("a", json!(["production"]))])),
+        ["production"]
+    );
+    assert_eq!(
+        only(json!([
+            rule("a", json!(["production"])),
+            rule("b", json!(["staging", "production"]))
+        ])),
+        ["production", "staging"]
+    );
+    // A rule with no list watches everything, so the union is everything.
+    assert!(
+        only(json!([
+            rule("a", json!(["production"])),
+            rule("b", json!([]))
+        ]))
+        .is_empty()
+    );
 }

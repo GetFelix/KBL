@@ -27,8 +27,8 @@ use tracing::Instrument as _;
 use crate::config::{Mode, Rule, Triage};
 use crate::rules::{RuleExt as _, first_match};
 use crate::source::{
-    ChangedPaths, Changes, Closed, Comment, Failure, Fetched, Issue, IssueRef, LiveDeploy,
-    Releases, Source, SourceError, WriteBack,
+    ChangedPaths, Changes, Closed, Comment, Compared, DeployQuery, Failure, Fetched, Issue,
+    IssueRef, LiveDeploy, Releases, Source, SourceError, WriteBack,
 };
 use crate::state::{Awaiting, Rerun, State, Tracked};
 use crate::tracker_api::{Appended, Flake, Prerequisite, Root, Tracker};
@@ -1706,12 +1706,19 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             .map(|(_, k, _, _, _)| k.clone())
             .collect();
         p.state.deploys_seen.retain(|k, _| watched.contains(k));
+        p.state.reverts_refused.retain(|k| watched.contains(k));
+        p.state.deploys_known.retain(|r, _| by_repo.contains_key(r));
         let mut budget = self.settings.deploy_reads;
-        for (repo, roots) in by_repo {
-            // Reverts first: one listing per repo, while any root is unreverted.
-            let unreverted = roots
-                .iter()
-                .any(|(_, k, _, _, _)| p.roots.get(k).is_some_and(|r| !r.reverted));
+        // The repo the step starts with rotates each poll, so a small budget
+        // that runs out in one repo does not starve the ones after it.
+        let repos = rotated(by_repo.into_iter().collect(), p.state.deploy_turns);
+        p.state.deploy_turns = p.state.deploy_turns.wrapping_add(1);
+        for (repo, roots) in repos {
+            // Reverts first: one listing per repo, while any root is unreverted
+            // and the tracker has not refused its `reverted`.
+            let unreverted = roots.iter().any(|(_, k, _, _, _)| {
+                !p.state.reverts_refused.contains(k) && p.roots.get(k).is_some_and(|r| !r.reverted)
+            });
             if unreverted && budget > 0 {
                 budget -= 1;
                 match self.source.reverts(&repo).await {
@@ -1723,17 +1730,23 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                             else {
                                 continue;
                             };
-                            if p.roots.get(key).is_none_or(|r| r.reverted) {
+                            if p.roots.get(key).is_none_or(|r| r.reverted)
+                                || p.state.reverts_refused.contains(key)
+                            {
                                 continue;
                             }
                             let rec = WorkRecord::Reverted {
                                 item: item.clone(),
                                 pr: rv.pr.clone(),
                             };
-                            if self.write(&rec).await?
-                                && let Some(r) = p.roots.get_mut(key)
-                            {
-                                r.reverted = true;
+                            if self.write(&rec).await? {
+                                if let Some(r) = p.roots.get_mut(key) {
+                                    r.reverted = true;
+                                }
+                            } else {
+                                // A log that refuses the record refuses it
+                                // again: do not ask every poll.
+                                p.state.reverts_refused.insert(key.clone());
                             }
                         }
                     }
@@ -1744,10 +1757,32 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             if budget == 0 {
                 return Ok(());
             }
-            let live = match self.source.live_deploys(&repo, budget).await {
-                Ok((live, used)) => {
-                    budget = budget.saturating_sub(used);
-                    live
+            let query = DeployQuery {
+                only: self.deploy_environments(&repo),
+                known: p
+                    .state
+                    .deploys_known
+                    .get(&repo)
+                    .cloned()
+                    .unwrap_or_default(),
+            };
+            let live = match self.source.live_deploys(&repo, budget, &query).await {
+                Ok(read) => {
+                    // The requests were made whether or not the read finished.
+                    budget = budget.saturating_sub(read.used);
+                    if let Some(why) = read.failed {
+                        eprintln!("kbl-ingest: could not read the deployments of {repo}: {why}");
+                        continue;
+                    }
+                    let known = p.state.deploys_known.entry(repo.clone()).or_default();
+                    for d in &read.live {
+                        if d.settled {
+                            known.insert(d.env.clone(), (d.newest, d.sha.clone()));
+                        } else {
+                            known.remove(&d.env);
+                        }
+                    }
+                    read.live
                 }
                 Err(e @ SourceError::RateLimited { .. }) => return Err(e),
                 Err(e) => {
@@ -1755,6 +1790,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                     continue;
                 }
             };
+            let mut unknown: HashSet<&str> = HashSet::new();
             for (_, key, item, _, merge) in &roots {
                 for env in &live {
                     let seen = p.state.deploys_seen.get(key).and_then(|m| m.get(&env.env));
@@ -1775,20 +1811,32 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                         return Ok(());
                     }
                     budget -= 1;
-                    let rec = match self.source.contains(&repo, &env.sha, merge).await {
-                        Ok(true) if holds.is_none() => Some(WorkRecord::Deployed {
+                    let rec = match self.source.compare(&repo, &env.sha, merge).await {
+                        Ok(Compared::Contains) if holds.is_none() => Some(WorkRecord::Deployed {
                             item: item.clone(),
                             env: env.env.clone(),
                             sha: env.sha.clone(),
                         }),
                         // The environment ran the merge and now runs a commit
                         // without it.
-                        Ok(false) if holds.is_some() => Some(WorkRecord::RolledBack {
+                        Ok(Compared::Without) if holds.is_some() => Some(WorkRecord::RolledBack {
                             item: item.clone(),
                             env: env.env.clone(),
                             sha: env.sha.clone(),
                         }),
-                        Ok(_) => None,
+                        Ok(Compared::Contains | Compared::Without) => None,
+                        // GitHub could not say. Writing a rollback on that
+                        // would be a claim nothing supports, and it never
+                        // clears, so write nothing and look again next poll.
+                        Ok(Compared::Unknown) => {
+                            if unknown.insert(env.env.as_str()) {
+                                eprintln!(
+                                    "kbl-ingest: GitHub could not compare {merge} with {} for {} in {repo}; trying again next poll",
+                                    env.sha, env.env
+                                );
+                            }
+                            continue;
+                        }
                         Err(e @ SourceError::RateLimited { .. }) => return Err(e),
                         Err(e) => {
                             eprintln!(
@@ -2211,6 +2259,28 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
     /// The pull request comes from an agent, so it is trusted only in the
     /// repo of the issue it works on, and only if a rule takes that repo. The
     /// adapter also checks its author against our own logins.
+    /// The environments the rules for `repo` watch for deploys: the union
+    /// of their `deploy_environments`, or none (every non-transient one)
+    /// when any rule for the repo sets no list.
+    fn deploy_environments(&self, repo: &str) -> Vec<String> {
+        let rules: Vec<_> = self
+            .settings
+            .rules
+            .iter()
+            .filter(|r| r.repo.eq_ignore_ascii_case(repo))
+            .collect();
+        if rules.iter().any(|r| r.deploy_environments.is_empty()) {
+            return Vec::new();
+        }
+        let mut only: Vec<String> = rules
+            .iter()
+            .flat_map(|r| r.deploy_environments.iter().cloned())
+            .collect();
+        only.sort();
+        only.dedup();
+        only
+    }
+
     fn may_write_to(&self, key: &str, pr: &IssueRef) -> bool {
         let Some(issue) = IssueRef::parse(key) else {
             return false;
@@ -2568,6 +2638,15 @@ pub(crate) const DEPLOY_WATCH: usize = 50;
 /// A merged root the deploy step watches: merged at, key, item, request and
 /// merge commit.
 type Watched = (u64, String, ItemId, String, String);
+
+/// `items` starting at the one `turn` picks, wrapping around.
+fn rotated<T>(mut items: Vec<T>, turn: u64) -> Vec<T> {
+    if !items.is_empty() {
+        let by = (turn % items.len() as u64) as usize;
+        items.rotate_left(by);
+    }
+    items
+}
 
 /// Notes that `key` was compared with what `env` runs now.
 fn see(p: &mut Poll, key: &str, env: &LiveDeploy) {

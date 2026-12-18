@@ -155,6 +155,23 @@ pub(crate) struct State {
     /// environment is compared again only once it runs something else.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) deploys_seen: BTreeMap<String, BTreeMap<String, String>>,
+    /// For each repo's environment: the id of its newest deployment and the
+    /// live commit that resolved to, so an unchanged environment costs no
+    /// status reads.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) deploys_known: BTreeMap<String, BTreeMap<String, (u64, String)>>,
+    /// Watched roots whose `reverted` the tracker refused, so the refusal is
+    /// not asked for again every poll.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) reverts_refused: BTreeSet<String>,
+    /// Polls that ran the deploy step. The repo it starts with rotates, so a
+    /// small budget does not always go to the same repos.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(crate) deploy_turns: u64,
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 /// A default branch's last recorded state and the head it was read on.

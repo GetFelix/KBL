@@ -1368,7 +1368,7 @@ ingest closed it.
 ```
 
 A rule's `repo`, `labels_all`, `labels_any`, `labels_excluded`, `milestone`,
-`assignee` and `type` are ANDed; `mode` is `admit` or `propose`; `triage` is `run` (the default) or `skip`, which with `admit` imports a root with no triage or augment item; `outside_authors` (GitHub only) is unset, which only proposes an issue whose author cannot write to the repo, or `admit`, which treats every author alike ([outside authors](#outside-authors)); `cap` limits
+`assignee` and `type` are ANDed; `mode` is `admit` or `propose`; `triage` is `run` (the default) or `skip`, which with `admit` imports a root with no triage or augment item; `deploy_environments` (GitHub only) names the deployment environments watched for the repo's merged roots ([deploys](#running-the-ingest-worker)); `outside_authors` (GitHub only) is unset, which only proposes an issue whose author cannot write to the repo, or `admit`, which treats every author alike ([outside authors](#outside-authors)); `cap` limits
 open roots; `target_repo` names where agents work (default: the issue's repo).
 The first rule that matches takes the issue.
 
@@ -1553,20 +1553,37 @@ What it does with GitHub:
   repo's deployments (one page of 100, newest first) and, for each of up to 8
   environments, takes the newest deployment whose latest status is `success`
   as what that environment runs, reading at most 3 deployments' statuses per
-  environment. When an environment's live commit has changed since the last
+  environment. Environments marked transient (GitHub's per-pull-request
+  previews) are never watched, and of the rest production environments come
+  first, then the most recently deployed, up to the cap. A rule's
+  `deploy_environments`, a list of up to 8 environment names, watches only
+  those; when several rules name the same repo, every one of them must set it,
+  and the lists are joined. An environment whose newest deployment has the
+  same id as last poll, and a final status, is not read again.
+  When an environment's live commit has changed since the last
   look, it compares the root's merge commit with it: `ahead` or `identical`
-  writes `deployed` for that environment, and a live commit without the merge
-  writes `rolled_back` where the root's entry for that environment was live. A
-  commit already compared is not compared again. It also lists the repo's
-  recently closed pull requests (one page of 100) while any watched root is
-  unreverted, and writes `reverted` when a request merged into the default
-  branch has a line `Reverts owner/repo#N` or `Reverts #N` naming the root's
-  request, the body GitHub's Revert button writes. One poll makes at most
-  `deploy_reads_per_poll` requests in this step (default 20); the rest wait
-  for the next poll. Deployments made without the Deployments API (a push to a
-  host that never reports back), and a revert written by hand without that
-  line, are not seen: a person or an agent records those with the same
-  records. The token needs read access to deployments.
+  writes `deployed` for that environment, and a live commit that `behind` or
+  `diverged` says is without the merge writes `rolled_back` where the root's
+  entry for that environment was live. A compare GitHub answers 404 for (a
+  commit or branch it no longer has) writes nothing and is tried again on a
+  later poll. A commit already compared is not compared again. It also lists
+  the repo's recently closed pull requests (one page of 100, the most
+  recently updated) while any watched root is unreverted, and writes
+  `reverted` when a request merged into the default branch has a line that is
+  exactly `Reverts owner/repo#N` or `Reverts #N` (a final period is allowed)
+  naming the root's request, the body GitHub's Revert button writes. Every
+  such line counts, so a batch revert marks each root, and a line inside a
+  fenced code block does not. Only one page is read, so a revert merged while
+  ingest was down for a long time, or on a repo so busy that 100 other pull
+  requests were updated since, is not seen: a person or an agent records it
+  with `reverted`. A record the log refuses (a log below format 53) is not
+  asked for again. One poll makes at most
+  `deploy_reads_per_poll` requests in this step (default 20), including those
+  of a failed read; the repo the step starts with changes every poll, so the
+  rest are served in turn. Deployments made without the Deployments API (a
+  push to a host that never reports back), and a revert written by hand
+  without that line, are not seen: a person or an agent records those with the
+  same records. The token needs read access to deployments.
 - **Links.** Blocked-by and sub-issues become `linked` edges once both issues
   are imported, in the same repo or another one the rules import. A link to
   an issue no rule imports waits until one does. When a dependency is removed

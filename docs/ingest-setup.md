@@ -98,6 +98,12 @@ reads it until a person accepts it, since anyone can open an issue on a public r
 on a rule to turn this off, for example on a private repo. Ingest reads each author's permission once per worker run,
 which the token's read access to the repo covers ([outside authors](work-tracker.md#outside-authors)).
 
+From format 53 ingest also records where merged work was deployed, from the repo's GitHub deployments. It watches
+up to 8 environments, production ones first, and never a transient (per-pull-request preview) environment. To watch
+only some, name them on the repo's rule: `"deploy_environments": ["production", "staging"]`. With more than one rule
+for a repo, every one of them must set it, or all environments are watched. The token needs read access to
+deployments.
+
 The file is plain JSON, which has no comments, so the fields are explained in
 [the reference](work-tracker.md#running-the-ingest-worker). The starter holds
 no secrets: it names the environment variables that will.
