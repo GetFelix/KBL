@@ -133,6 +133,12 @@ pub struct Rule {
     /// private repo's issue is never named in a public one.
     #[serde(default)]
     pub link_waiter: bool,
+    /// GitHub: the deployment environments ingest watches for this repo's
+    /// merged roots (`production`, `staging`). Unset, it watches up to 8,
+    /// production environments first and transient (per-pull-request)
+    /// ones never. A name must be a valid environment name; at most 8.
+    #[serde(default)]
+    pub deploy_environments: Vec<String>,
 }
 
 fn default_tier() -> u8 {
@@ -188,6 +194,13 @@ pub fn check_rules(vendor: &str, rules: &[Rule]) -> Result<(), String> {
 /// One rule's checks for a worker of `vendor`.
 pub fn check_rule(vendor: &str, r: &Rule) -> Result<(), String> {
     let fail = |why: &str| Err(format!("rule {:?}: {why}", r.name));
+    if r.deploy_environments.len() > crate::work::MAX_DEPLOY_ENVS
+        || r.deploy_environments
+            .iter()
+            .any(|e| !crate::work_fold::env_ok(e))
+    {
+        return fail("deploy_environments takes at most 8 valid environment names");
+    }
     if r.name.is_empty() || r.name.chars().any(char::is_control) {
         return fail("a name is not empty and has no control characters");
     }
