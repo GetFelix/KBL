@@ -1249,3 +1249,9 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .sources-list { position: absolute; z-index: 5; margin: var(--space-1) 0 0; padding: var(--space-2) var(--space-3); list-style: none; display: grid; gap: var(--space-1); min-width: 280px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius-md); box-shadow: var(--shadow); font-size: var(--text-sm); }
 .flow-footer { margin: var(--space-5) 0 0; padding-top: var(--space-3); border-top: 1px solid var(--line); }
 .inbox-elsewhere { margin: var(--space-3) 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.bulk-note { margin: 0; font-size: var(--text-sm); }
+.bulk-note:not(:empty) { flex-basis: 100%; }
+.src-why { margin: 4px 0 0; max-width: 32ch; }
+.src-offer { display: grid; gap: var(--space-2); margin: var(--space-3) 0; padding: 8px 14px; border: 1px solid var(--accent); border-radius: var(--radius-md); background: var(--accent-soft); }
+.src-offer p { margin: 0; }
+.src-add-hint { margin: 2px 0 var(--space-3); }

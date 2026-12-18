@@ -30,15 +30,23 @@ export function buildRule({ repo, labels, excludeLabel, milestone, cap, mode = "
 
 /**
  * One rule per repository in `repos` (comma-separated OWNER/NAME), each with
- * the same labels. Rule names must differ, so each starts with its repo.
- * Throws on a name that is not OWNER/NAME.
+ * the same labels and mode, and a cap of 500 open roots (matches over it wait upstream until
+ * roots close; `cap` raises it). With no labels the rule has no label filter, and with
+ * the default mode, `propose`, every open issue waits in Triage for a person: the
+ * quick start imports everything, and you choose what runs. `labels` narrows it;
+ * `mode: "admit"` also queues triage for agents. Rule names must differ, so each
+ * starts with its repo. Throws on a name that is not OWNER/NAME or a mode that is
+ * neither propose nor admit.
  */
-export function buildRules({ repos, labels }) {
+export function buildRules({ repos, labels, mode, cap = 500 }) {
   const names = [...new Set(list(repos))];
   const bad = names.filter((r) => !REPO_PATTERN.test(r));
   if (bad.length) throw new Error(`not OWNER/NAME: ${bad.join(", ")}`);
+  if (!Number.isInteger(cap) || cap < 1) throw new Error(`KBL_INGEST_CAP is a whole number of 1 or more, not ${cap}`);
+  const m = (mode ?? "").trim() || "propose";
+  if (m !== "propose" && m !== "admit") throw new Error(`KBL_INGEST_MODE is propose or admit, not ${m}`);
   return names.map((repo) => {
-    const rule = buildRule({ repo, labels });
+    const rule = buildRule({ repo, labels: labels ?? "", mode: m, cap });
     if (rule.name !== repo) rule.name = `${repo} ${rule.name}`;
     return rule;
   });

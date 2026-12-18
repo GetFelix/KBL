@@ -22,7 +22,7 @@ fn rules_resolve_for_the_source_with_their_findings() {
         "github:GetFelix/felix",
         "read",
         "",
-        json!([{ "name": "all", "mode": "propose" }]),
+        json!([{ "name": "all", "mode": "admit" }]),
     );
     assert_eq!(r["ok"], true);
     assert_eq!(r["effective"][0]["repo"], "GetFelix/felix");
@@ -33,6 +33,19 @@ fn rules_resolve_for_the_source_with_their_findings() {
             .unwrap()
             .contains("every open issue")
     );
+}
+
+#[test]
+fn an_open_filter_that_proposes_has_no_finding() {
+    let r = checked(
+        "github",
+        "github:GetFelix/felix",
+        "read",
+        "",
+        json!([{ "name": "all", "mode": "propose" }]),
+    );
+    assert_eq!(r["ok"], true);
+    assert_eq!(r["findings"].as_array().unwrap().len(), 0);
 }
 
 #[test]

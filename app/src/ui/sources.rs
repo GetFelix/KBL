@@ -13,6 +13,7 @@ use super::Top;
 use super::palette::typing;
 use crate::app::{self, Store};
 use crate::logic::activity::since;
+use crate::logic::first_import::{Reading, sync_of, why_text, zero_reason};
 use crate::logic::signin::encode_component;
 use crate::logic::sources::{
     Access, Bulk, Check, CheckReport, Connection, Level, RuleChoice, SourceDetail, SourceRow,
@@ -387,6 +388,32 @@ fn statuses(store: Store, rows: &[SourceRow]) -> Vec<(SourceRow, Status)> {
         .collect()
 }
 
+/// What the page knows of one source's reading: from its row, the worker's stall for its
+/// repository, and the gateway's sync for its vendor (never per repository).
+fn reading_of(store: Store, r: &SourceRow, s: &Status) -> Reading {
+    let snap = store.snap.read();
+    Reading {
+        paused: r.paused,
+        failing: s.failing,
+        sync: snap
+            .as_ref()
+            .and_then(|x| sync_of(r.vendor.key(), &x.sources.sources)),
+        open: s.open,
+        last_import_ms: s.last_ms,
+        changed_ms: r.changed_ms,
+    }
+}
+
+/// When the vendor's worker last read, from the gateway's sync: None while it reports none.
+fn last_read(store: Store, r: &SourceRow) -> Option<f64> {
+    store
+        .snap
+        .read()
+        .as_ref()
+        .and_then(|x| sync_of(r.vendor.key(), &x.sources.sources))
+        .and_then(|k| k.last_ms)
+}
+
 fn ago(ms: f64, now: f64) -> String {
     if ms > 0.0 {
         since(ms, now)
@@ -532,7 +559,7 @@ fn SourcesTab(page: Page, now: f64) -> Element {
                     p { class: "field-error", "The sources are not known: {why}" }
                 } else if lists.rows.is_empty() {
                     p { class: "title", "No sources yet" }
-                    p { class: "note", "Add a connection, then add the repositories or projects it reads. They start paused." }
+                    p { class: "note", "Add a connection, then add the repositories or projects it reads. Add and import reads them at once and brings every open issue to Triage." }
                 } else {
                     div { class: "table-wrap",
                         table { class: "numbers src-table",
@@ -560,15 +587,18 @@ fn SourcesTab(page: Page, now: f64) -> Element {
                                     th { scope: "col", "Source" }
                                     th { scope: "col", "Status" }
                                     th { scope: "col", "Rules" }
-                                    th { scope: "col", "Open" }
+                                    th { scope: "col", "Imported, open" }
                                     th { scope: "col", "In, day" }
                                     th { scope: "col", "Last import" }
+                                    th { scope: "col", "Last read" }
                                 }
                             }
                             tbody {
                                 for r in shown.iter().cloned() {
                                     {
                                         let s = status(&r);
+                                        let why = zero_reason(&reading_of(store, &r, &s), None).map(|w| why_text(&w));
+                                        let read_at = last_read(store, &r);
                                         let on = current.as_deref() == Some(r.source.as_str());
                                         let id = r.source.clone();
                                         let pick = r.source.clone();
@@ -599,11 +629,23 @@ fn SourcesTab(page: Page, now: f64) -> Element {
                                                     }
                                                     div { class: "note", "via {r.connection}" }
                                                 }
-                                                td { StateChip { status: s } }
+                                                td {
+                                                    StateChip { status: s }
+                                                    if let Some(w) = why {
+                                                        p { class: "note src-why", "data-why": "", "{w}" }
+                                                    }
+                                                }
                                                 td { class: "src-rules", "{rules_text(&r)}" }
                                                 td { "{s.open}" }
                                                 td { "{s.arrived}" }
                                                 td { if s.last_ms > 0.0 { "{since(s.last_ms, now)}" } else { "-" } }
+                                                td {
+                                                    if let Some(at) = read_at {
+                                                        "{since(at, now)}"
+                                                    } else {
+                                                        span { title: "The gateway reports no read time for this source's vendor", "not reported" }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -635,7 +677,7 @@ fn SourcesTab(page: Page, now: f64) -> Element {
             }
         }
         p { class: "note spend-foot",
-            "Last import is when the latest item came in. A source starts paused, and a worker reads it once it is resumed. Failing means its worker got an error reading it on its last poll."
+            "Imported counts the source's open items. Last import is when the latest item came in; last read is when its vendor's worker last polled, which the gateway reports per vendor. A source added paused is read once it is resumed. Failing means its worker got an error reading it on its last poll. A source with nothing imported says why."
         }
     }
 }
@@ -716,6 +758,9 @@ fn Detail(page: Page, now: f64) -> Element {
         Some(t) => format!("Template {t}, with overrides"),
         None => format!("{} of its own", d.choice.rules.len()),
     };
+    let why =
+        zero_reason(&reading_of(store, &d.row, &s), d.effective.as_deref()).map(|w| why_text(&w));
+    let read_at = last_read(store, &d.row);
     let busy = *page.busy.read() || *page.dry.read() == Dry::Asking;
     let source = d.row.source.clone();
     let (pause, remove, dry) = (source.clone(), source.clone(), source.clone());
@@ -745,6 +790,14 @@ fn Detail(page: Page, now: f64) -> Element {
                 dd { "{s.arrived}" }
                 dt { "Last import" }
                 dd { "{ago(s.last_ms, now)}" }
+                dt { "Last read" }
+                dd {
+                    if let Some(at) = read_at { "{since(at, now)}" } else { "not reported by the gateway" }
+                }
+                if let Some(w) = why {
+                    dt { "Nothing imported" }
+                    dd { "{w}" }
+                }
                 dt { "Changed" }
                 dd { "{ago(d.row.changed_ms, now)}" }
             }

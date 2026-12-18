@@ -9,13 +9,17 @@ use serde_json::{Map, Value, json};
 
 use super::{Dry, DryResult, Page, fixture};
 use crate::app::{self, Store};
+use crate::logic::admission::Waiting;
+use crate::logic::first_import::{
+    Import, added_line, effective_of, offer_text, propose_to_admit, queue_note, start_rules,
+};
 use crate::logic::signin::encode_component;
 use crate::logic::sources::{
     MAX_CONNECT, RuleChoice, SourceDetail, Template, Vendor, choice_body, key_problem,
     refusal_message,
 };
 use crate::logic::sources_form::{
-    Editor, Field, ForSource, blank_rule, fields_for, source_problem, typed_sources,
+    Editor, Field, ForSource, fields_for, source_problem, typed_sources,
 };
 use crate::tracker::Outcome;
 use crate::ui::palette::typing;
@@ -274,11 +278,23 @@ pub(super) fn RulesPane(page: Page, detail: SourceDetail, now: f64) -> Element {
     let source = d.row.source.clone();
     let (dry_src, save_src) = (source.clone(), source.clone());
     let paused = d.row.paused;
+    // After a save that turns a proposing rule into an admitting one: the issues already waiting
+    // in Triage, and what queuing triage for them did.
+    let mut offer = use_signal(|| None::<Waiting>);
+    let mut offer_line = use_signal(String::new);
+    let mut queueing = use_signal(|| false);
+    let old_rules = d
+        .effective
+        .clone()
+        .unwrap_or_else(|| effective_of(&d.choice, &templates));
+    let save_templates = templates.clone();
     let save = move |_| {
         let Ok(c) = editor.peek().choice() else {
             return;
         };
         let src = save_src.clone();
+        let old_rules = old_rules.clone();
+        let new_rules = effective_of(&c, &save_templates);
         saving.set(true);
         error.set(String::new());
         spawn(async move {
@@ -294,8 +310,16 @@ pub(super) fn RulesPane(page: Page, detail: SourceDetail, now: f64) -> Element {
                 let mut page = page;
                 let still = if paused { "; it is still paused" } else { "" };
                 page.status.set(format!("Saved the rules of {src}{still}."));
-                page.open(store, src);
                 page.load(store, false);
+                // Changing the mode re-reads nothing: issues imported under `propose` wait.
+                if propose_to_admit(&old_rules, &new_rules)
+                    && let Ok(w) = app::admission_preview_in(store, Some(src.clone())).await
+                    && w.waiting > 0
+                {
+                    offer.set(Some(w));
+                    return;
+                }
+                page.open(store, src);
             } else if bad_rules(&o) {
                 error.set(format!(
                     "The tracker refused the rules: {}",
@@ -306,6 +330,10 @@ pub(super) fn RulesPane(page: Page, detail: SourceDetail, now: f64) -> Element {
             }
         });
     };
+    let offered = offer.read().clone();
+    let click_offer = offered.clone();
+    let queue_src = source.clone();
+    let done_src = source.clone();
     rsx! {
         section { class: "surface span-5 src-side", aria_labelledby: "src-side-title", "data-rules": "{source}",
             div { class: "row head",
@@ -314,6 +342,46 @@ pub(super) fn RulesPane(page: Page, detail: SourceDetail, now: f64) -> Element {
             RulesEditor { editor, on: Some(on), templates }
             if !error.read().is_empty() {
                 p { class: "field-error", role: "alert", "{error}" }
+            }
+            div { class: "src-offer-live", role: "status", aria_live: "polite",
+                if let Some(w) = offered.clone() {
+                    div { class: "src-offer", "data-backfill-offer": "{w.waiting}",
+                        p { "{offer_text(w.waiting)}" }
+                        p { class: "note", "They wait in Triage with no agent work. Queuing gives each a triage and an augment item for agents; your decision still accepts the issue. {queue_note(w.waiting)}" }
+                        if offer_line.read().is_empty() {
+                            div { class: "btns",
+                                button {
+                                    class: "btn small primary",
+                                    r#type: "button",
+                                    "data-backfill-queue": "",
+                                    disabled: *queueing.read(),
+                                    onclick: move |_| {
+                                        if *queueing.peek() {
+                                            return;
+                                        }
+                                        let Some(first) = click_offer.clone() else { return };
+                                        queueing.set(true);
+                                        let project = queue_src.clone();
+                                        spawn(async move {
+                                            let line = app::queue_waiting(store, project, first, |p| offer_line.set(p)).await;
+                                            queueing.set(false);
+                                            offer_line.set(line);
+                                        });
+                                    },
+                                    "Queue triage for {w.waiting}"
+                                }
+                                button {
+                                    class: "btn small ghost",
+                                    r#type: "button",
+                                    onclick: move |_| offer.set(None),
+                                    "Not now"
+                                }
+                            }
+                        } else {
+                            p { "{offer_line}" }
+                        }
+                    }
+                }
             }
             div { class: "btns",
                 button {
@@ -329,14 +397,25 @@ pub(super) fn RulesPane(page: Page, detail: SourceDetail, now: f64) -> Element {
                     "Dry run"
                 }
                 span { class: "src-spacer" }
-                button { class: "btn small ghost", r#type: "button", onclick: move |_| page.edit(false), "Cancel" }
-                button {
-                    class: "btn small primary",
-                    r#type: "button",
-                    "data-save-rules": "",
-                    disabled: !ok || busy,
-                    onclick: save,
-                    "Save rules"
+                if offered.is_some() {
+                    button {
+                        class: "btn small primary",
+                        r#type: "button",
+                        onclick: move |_| {
+                            page.open(store, done_src.clone());
+                        },
+                        "Done"
+                    }
+                } else {
+                    button { class: "btn small ghost", r#type: "button", onclick: move |_| page.edit(false), "Cancel" }
+                    button {
+                        class: "btn small primary",
+                        r#type: "button",
+                        "data-save-rules": "",
+                        disabled: !ok || busy,
+                        onclick: save,
+                        "Save rules"
+                    }
                 }
             }
             DryResult { page, source: source.clone(), now }
@@ -478,8 +557,9 @@ pub(super) fn AddSources(page: Page) -> Element {
     let mut unpicked = use_signal(BTreeSet::<String>::new);
     let mut filter = use_signal(String::new);
     let mut write = use_signal(|| false);
-    let mut tmpl = use_signal(String::new);
-    let mut resume = use_signal(|| false);
+    // What the rules start as: an `Import` key, or `t:NAME` for a template.
+    let mut rules_pick = use_signal(|| Import::All.key().to_string());
+    let mut label = use_signal(String::new);
     let mut error = use_signal(String::new);
     let mut saving = use_signal(|| false);
     let mut adding = page.adding;
@@ -503,33 +583,39 @@ pub(super) fn AddSources(page: Page) -> Element {
         .collect();
     let every = !shown.is_empty() && shown.iter().all(|id| !unpicked.read().contains(id));
     let n = picked.len();
-    let label = if n > 0 {
-        format!("Add {n}, paused")
+    let (go_label, paused_label) = if n > 0 {
+        (format!("Add and import {n}"), format!("Add {n}, paused"))
     } else {
-        "Add, paused".to_string()
+        ("Add and import".to_string(), "Add, paused".to_string())
     };
-    let them = if n == 1 { "it" } else { "them" };
+    let pick = rules_pick.read().clone();
+    let import = Import::parse(&pick);
+    let hint = import.map_or(
+        "The template's rules, each with the source's repository.",
+        Import::hint,
+    );
     let admin = *store.org_admin.read();
-    let save = {
+    let mut save = {
         let picked = picked.clone();
-        move |_| {
+        move |start: bool| {
             if picked.is_empty() || picked.len() > MAX_CONNECT || *saving.peek() {
                 return;
             }
             let chosen = picked.clone();
-            let t = tmpl.peek().clone();
-            let rules = if t.is_empty() {
-                // One rule that proposes: every import waits for a person.
-                let mut r = blank_rule(0);
-                r.insert("mode".into(), json!("propose"));
-                RuleChoice {
-                    rules: vec![r],
+            let pick = rules_pick.peek().clone();
+            let rules = match pick.strip_prefix("t:") {
+                Some(t) => RuleChoice {
+                    template: Some(t.to_string()),
                     ..RuleChoice::default()
-                }
-            } else {
-                RuleChoice {
-                    template: Some(t),
-                    ..RuleChoice::default()
+                },
+                None => {
+                    match start_rules(Import::parse(&pick).unwrap_or_default(), &label.peek()) {
+                        Ok(r) => r,
+                        Err(why) => {
+                            error.set(why.to_string());
+                            return;
+                        }
+                    }
                 }
             };
             let level = if *write.peek() { "write" } else { "read" };
@@ -545,10 +631,9 @@ pub(super) fn AddSources(page: Page) -> Element {
                 })
                 .collect();
             let body = json!({ "connection": *conn.peek(), "sources": items });
-            let then_resume = *resume.peek();
             saving.set(true);
             error.set(String::new());
-            // In the page's scope: Add sources closes while the dry runs go on.
+            // In the page's scope: Add sources closes while the resume goes on.
             page.spawn(async move {
                 let (o, _) = app::sources_call(store, "POST", "sources".into(), Some(body)).await;
                 saving.set(false);
@@ -557,44 +642,36 @@ pub(super) fn AddSources(page: Page) -> Element {
                     return;
                 }
                 let k = chosen.len();
-                let s = if k == 1 { "" } else { "s" };
                 adding.set(false);
-                status.set(format!("Added {k} source{s}, paused."));
-                page.load(store, false);
-                if then_resume {
-                    let mut ok = Vec::new();
-                    for src in &chosen {
-                        status.set(format!("Dry run of {src}..."));
-                        if let Some(Ok(c)) = app::dry_run(store, src.clone(), None, || true).await
-                            && c.report.as_ref().is_some_and(|r| r.ok)
-                        {
-                            ok.push(src.clone());
-                        }
-                    }
-                    if !ok.is_empty() {
-                        app::sources_call(
-                            store,
-                            "POST",
-                            "sources/resume".into(),
-                            Some(json!({ "sources": ok })),
-                        )
-                        .await;
-                    }
-                    status.set(format!(
-                        "Added {k}; resumed the {} whose dry run passed.",
-                        ok.len()
-                    ));
+                if !start {
+                    status.set(added_line(k, false, None));
                     page.load(store, false);
+                    return;
                 }
+                // Saved paused; the resume is a second record. It takes all of its sources or
+                // none, so a refusal leaves them all added and paused.
+                status.set(format!("Added {k}; starting to read..."));
+                page.load(store, false);
+                let (r, _) = app::sources_call(
+                    store,
+                    "POST",
+                    "sources/resume".into(),
+                    Some(json!({ "sources": chosen })),
+                )
+                .await;
+                let failure = (!matches!(r, Outcome::Ok { .. })).then(|| refusal_message(&r));
+                status.set(added_line(k, true, failure.as_deref()));
+                page.load(store, false);
             });
         }
     };
+    let mut save_go = save.clone();
     let shown_ids = shown.clone();
     rsx! {
         div { class: "src-add", role: "group", aria_labelledby: "src-add-title", "data-add": "",
             p { class: "title", id: "src-add-title", "Add sources" }
             p { class: "note",
-                "Org admins only. Sources are saved paused: check the rules with a dry run, then resume them."
+                "Org admins only. Add and import saves the sources and starts reading them at once; Add, paused saves them to check with a dry run first."
                 if !admin { " You are not an org admin, so the tracker will refuse this." }
             }
             div { class: "src-add-grid",
@@ -620,16 +697,36 @@ pub(super) fn AddSources(page: Page) -> Element {
                     }
                 }
                 label { class: "field",
-                    span { class: "field-label", "Rules" }
+                    span { class: "field-label", "What to import" }
                     select {
                         class: "field-select",
                         id: "src-add-template",
-                        onchange: move |ev| tmpl.set(ev.value()),
-                        option { value: "", selected: tmpl.read().is_empty(), "Own rules: one that proposes" }
+                        aria_describedby: "src-add-rules-hint",
+                        onchange: move |ev| rules_pick.set(ev.value()),
+                        for i in Import::ALL {
+                            option { key: "{i.key()}", value: i.key(), selected: pick == i.key(), "{i.text()}" }
+                        }
                         for t in lists.templates.iter() {
-                            option { key: "{t.name}", value: "{t.name}", selected: *tmpl.read() == t.name, "Template: {t.name}" }
+                            option { key: "{t.name}", value: "t:{t.name}", selected: pick == format!("t:{}", t.name), "Template: {t.name}" }
                         }
                     }
+                }
+            }
+            p { class: "hint src-add-hint", id: "src-add-rules-hint", "{hint}" }
+            if import == Some(Import::Label) {
+                label { class: "field",
+                    span { class: "field-label", "Label" }
+                    input {
+                        class: "mono",
+                        id: "src-add-label",
+                        autocomplete: "off",
+                        placeholder: "bug",
+                        value: "{label}",
+                        onfocus: move |_| typing(store, true),
+                        onblur: move |_| typing(store, false),
+                        oninput: move |ev| label.set(ev.value()),
+                    }
+                    span { class: "hint", "One or more, separated by commas. An issue with any of them is imported." }
                 }
             }
             label { class: "field",
@@ -721,10 +818,6 @@ pub(super) fn AddSources(page: Page) -> Element {
             if n > MAX_CONNECT {
                 p { class: "field-error", "At most {MAX_CONNECT} at a time." }
             }
-            label { class: "src-radio",
-                input { r#type: "checkbox", id: "src-add-resume", checked: *resume.read(), onchange: move |ev| resume.set(ev.checked()) }
-                " Resume {them} after a dry run passes"
-            }
             if !error.read().is_empty() {
                 p { class: "field-error", role: "alert", "{error}" }
             }
@@ -732,12 +825,20 @@ pub(super) fn AddSources(page: Page) -> Element {
                 span { class: "src-spacer" }
                 button { class: "btn small ghost", r#type: "button", onclick: move |_| adding.set(false), "Cancel" }
                 button {
+                    class: "btn small",
+                    r#type: "button",
+                    "data-add-paused": "",
+                    disabled: n == 0 || n > MAX_CONNECT || *saving.read(),
+                    onclick: move |_| save(false),
+                    "{paused_label}"
+                }
+                button {
                     class: "btn small primary",
                     r#type: "button",
                     "data-add-save": "",
                     disabled: n == 0 || n > MAX_CONNECT || *saving.read(),
-                    onclick: save,
-                    "{label}"
+                    onclick: move |_| save_go(true),
+                    "{go_label}"
                 }
             }
         }

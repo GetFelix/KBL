@@ -69,10 +69,16 @@ test("an explicit empty --labels means no label filter, and the repo names the r
   assert.equal(r.name, "o/r");
 });
 
-test("the quick start's repos get one rule each, named apart, with the shared labels", () => {
+test("the quick start's repos get one rule each, named apart, with no label filter and propose", () => {
   const rules = buildRules({ repos: " o/a, o/b ,o/a,", labels: undefined });
-  assert.deepEqual(rules.map((r) => r.name), ["o/a agent-ok", "o/b agent-ok"]);
-  assert.equal(buildRules({ repos: "o/a", labels: "" })[0].name, "o/a");
+  assert.deepEqual(rules.map((r) => r.name), ["o/a", "o/b"]);
+  assert.deepEqual(rules.map((r) => [r.mode, r.labels_all]), [["propose", []], ["propose", []]]);
+  assert.deepEqual(buildRules({ repos: "o/a", labels: "bug,ready" }).map((r) => [r.name, r.labels_all, r.mode]), [["o/a bug+ready", ["bug", "ready"], "propose"]]);
+  assert.equal(buildRules({ repos: "o/a", labels: "", mode: "admit" })[0].mode, "admit");
+  assert.deepEqual(rules.map((r) => r.cap), [500, 500]);
+  assert.equal(buildRules({ repos: "o/a", cap: 2000 })[0].cap, 2000);
+  assert.equal(buildRules({ repos: "o/a", mode: " " })[0].mode, "propose");
+  assert.throws(() => buildRules({ repos: "o/a", mode: "yolo" }), /propose or admit, not yolo/);
   assert.deepEqual(buildRules({ repos: undefined }), []);
   assert.throws(() => buildRules({ repos: "o/a,nope" }), /not OWNER\/NAME: nope/);
 });

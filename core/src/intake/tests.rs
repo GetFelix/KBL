@@ -183,3 +183,16 @@ fn deploy_environments_are_valid_names_and_at_most_eight() {
     let nine: Vec<String> = (0..9).map(|i| format!("e{i}")).collect();
     assert!(check_rules("github", &[with(serde_json::json!(nine))]).is_err());
 }
+
+#[test]
+fn an_open_filter_warns_under_admit_and_not_under_propose() {
+    let open = |mode: &str| rule(serde_json::json!({ "name": "all", "repo": "o/r", "mode": mode }));
+    let warns = |r: Rule| {
+        rule_findings("github", &[r])
+            .iter()
+            .any(|f| f.message.contains("takes every open issue"))
+    };
+    assert!(warns(open("admit")));
+    // Every import waits in Triage for a person, so reading everything is the intended start.
+    assert!(!warns(open("propose")));
+}

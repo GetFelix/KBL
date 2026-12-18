@@ -462,7 +462,9 @@ pub fn rule_findings(vendor: &str, rules: &[Rule]) -> Vec<Finding> {
                 "cap is 0: nothing will be imported",
             ));
         }
-        if vendor == "github" && is_open_filter(r) {
+        // Under `propose` an open filter is the first-run setup: every issue waits in Triage for a
+        // person, and no agent reads one before it is accepted. Only `admit` hands them to agents.
+        if vendor == "github" && is_open_filter(r) && r.mode == Mode::Admit {
             out.push(Finding::new(
                 Level::Warn,
                 &scope,

@@ -74,13 +74,30 @@ With `propose`, the match waits in Triage for a person before anything is queued
 it, so a supervisor pool sits idle however many issues come in. The dashboard's rule form calls the two modes **Review
 imports myself** (`propose`) and **Let agents triage** (`admit`), and a new rule has neither until you choose.
 
-Changing a rule from `propose` to `admit` affects issues imported from then on; it re-reads nothing. For the issues
-already waiting, Home's Why nothing is moving offers **Queue triage for existing issues** for the shown project
+Importing everything for review is the intended first run: a `propose` rule with no filter reads every open issue into
+Triage, where each waits for a person. `kbl-ingest check` does not warn about an open filter under `propose`; under
+`admit` it does, since every open issue would go to agents. The dashboard's Add sources form leads with **Import all
+open issues for review** (this rule), then **Only issues with a label** and **Let agents triage everything**
+(`admit`), and its **Add and import** button saves the sources and resumes them at once; **Add, paused** saves them
+without reading anything. Select issues in Triage and press **Let agents triage** to queue triage and augment for
+them, or **Ready to fix** to accept them as specified. Both act only on the person's say, and an issue from an author
+without write access is never queued for agents in bulk (see below).
+
+A source with no imports says why on the Sources page: paused, no worker has read, the last read failed (with its HTTP
+status), or its rule's filter matched nothing (naming the filter). The page uses what the tracker reports: the
+gateway's last read time is per vendor, not per repository, and when it reports none the page says so.
+
+Changing a rule from `propose` to `admit` affects issues imported from then on; it re-reads nothing. Saving such a
+rule in the dashboard offers "Also queue triage for N issues already waiting?" with the same backfill. For the issues
+already waiting, Home's Why nothing is moving also offers **Queue triage for existing issues** for the shown project
 (`POST /v1/work/admission/preview` and `/backfill`). It lists the project's imported roots that wait in Triage with
 no children, then gives each the triage and augment items `admit` would have, with the same ids (`<root>-t`,
 `<root>-a`). Each root is checked again when written, so one a person accepted, rejected or closed since the preview
 is skipped and their decision stands, and a retry creates nothing twice. The answer lists what was created, skipped
-and failed.
+and failed. **Let agents triage** on a Triage selection sends the chosen roots in that same call, one call per project
+and at most 200 roots each (a longer selection is sent in several calls). The offer after a rule change repeats the
+preview and backfill for up to 10 rounds, so one press reaches 2,000 issues. A root an outside author opened is skipped with `outside_author`, so a bulk queue never puts
+an outside author's text in front of an agent.
 
 With `admit` and `"triage": "skip"`, a match is imported already accepted and ready to fix, with no triage or augment
 item. Use it for issues that are already well specified, such as a curated milestone or an `agent-ok` label a person
@@ -456,9 +473,12 @@ for you. Name the GitHub repositories when you start it:
 KBL_INGEST_REPOS=OWNER/NAME,OWNER/OTHER dev/quickstart.sh
 ```
 
-`dev/quickstart-ingest.mjs` writes one rule per repository, each taking the
-issues that carry every label in `KBL_INGEST_LABELS` (default `agent-ok`; empty
-means no label filter), into `dev/state/ingest-quickstart.json`. The GitHub
+`dev/quickstart-ingest.mjs` saves one rule per repository. By default it takes
+every open issue (`KBL_INGEST_LABELS` is empty, so no label filter) in `propose`
+mode, so each issue waits in Triage for you and nothing is queued for agents.
+Each rule has `"cap": 500` (`KBL_INGEST_CAP` sets it): ingest counts a rule's open roots and leaves matches over it upstream until roots close, which bounds Triage on a large repository. Set `KBL_INGEST_LABELS=a,b` to take only issues carrying every label listed, and
+`KBL_INGEST_MODE=admit` to queue triage for agents as issues arrive. The worker's
+file is `dev/state/ingest-quickstart.json`. The GitHub
 token is `GITHUB_TOKEN`, else `gh auth token`; it is written to
 `dev/state/github-token` with mode 600 and never printed. The ingest container
 runs from the tracker's image, as the Helm chart does: it runs `kbl-ingest

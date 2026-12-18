@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 // Sets up the quick start's ingest container (dev/up.sh runs this). It follows
-// the repositories in KBL_INGEST_REPOS (OWNER/NAME, comma-separated) and takes
-// their issues carrying every label in KBL_INGEST_LABELS (default agent-ok;
-// empty means no label filter). The GitHub token is $GITHUB_TOKEN, else
-// `gh auth token`.
+// the repositories in KBL_INGEST_REPOS (OWNER/NAME, comma-separated) and imports
+// every open issue of each, to wait in Triage for a person (mode propose). Two
+// variables narrow that: KBL_INGEST_LABELS takes only issues carrying every label
+// listed (default empty: no label filter), and KBL_INGEST_MODE=admit also queues
+// triage for agents at once (default propose). A rule holds at most 500 open issues;
+// KBL_INGEST_CAP raises it. The GitHub token is $GITHUB_TOKEN,
+// else `gh auth token`.
 //
 // With both, it writes into dev/state: github-token and ingest-tracker.token
 // (ingest's tracker token), mode 600, and ingest-quickstart.json (the config, which names
@@ -31,12 +34,12 @@ const sourcesPath = join(state, "ingest-sources.json");
 const GROUP = "quickstart";
 const TRACKER = "http://127.0.0.1:8790";
 const enable =
-  "set KBL_INGEST_REPOS=OWNER/NAME[,OWNER/NAME] (and KBL_INGEST_LABELS, default agent-ok), export GITHUB_TOKEN or run `gh auth login`, then run dev/quickstart.sh again";
+  "set KBL_INGEST_REPOS=OWNER/NAME[,OWNER/NAME] (optionally KBL_INGEST_LABELS=a,b to take only labelled issues, and KBL_INGEST_MODE=admit to let agents triage them), export GITHUB_TOKEN or run `gh auth login`, then run dev/quickstart.sh again";
 
 function describe() {
   if (!existsSync(configPath)) return `ingest:         off; to follow GitHub issues, ${enable}`;
   const { rules } = JSON.parse(readFileSync(sourcesPath, "utf8"));
-  const what = rules.map((r) => (r.labels_all.length ? `${r.repo} (labels ${r.labels_all.join("+")})` : `${r.repo} (every issue)`));
+  const what = rules.map((r) => `${r.repo} (${r.labels_all.length ? `labels ${r.labels_all.join("+")}` : "every open issue"}, ${r.mode === "admit" ? "agents triage" : "review in Triage"})`);
   return `ingest:         following ${what.join(", ")}; dev/logs.sh ingest shows its check and polls`;
 }
 
@@ -85,9 +88,9 @@ const off = (why) => {
 
 let rules;
 try {
-  rules = buildRules({ repos: process.env.KBL_INGEST_REPOS, labels: process.env.KBL_INGEST_LABELS });
+  rules = buildRules({ repos: process.env.KBL_INGEST_REPOS, labels: process.env.KBL_INGEST_LABELS, mode: process.env.KBL_INGEST_MODE, cap: process.env.KBL_INGEST_CAP ? Number(process.env.KBL_INGEST_CAP) : undefined });
 } catch (e) {
-  console.error(`KBL_INGEST_REPOS: ${e.message}`);
+  console.error(e.message.startsWith("KBL_") ? e.message : `KBL_INGEST_REPOS: ${e.message}`);
   process.exit(1);
 }
 if (!rules.length) off(`no repositories. To follow GitHub issues, ${enable}.`);
