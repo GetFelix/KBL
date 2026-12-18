@@ -999,6 +999,16 @@
  "ingest/src/sync.rs#foreign_pull_requests": [
   ".any(|repo| repo.eq_ignore_ascii_case(&pr.repo));"
  ],
+ "ingest/src/github.rs#live_deploys": [
+  "|| d[\"transient_environment\"].as_bool() == Some(true)",
+  "envs.sort_by_key(|e| !e.production);"
+ ],
+ "ingest/src/github.rs#compare": [
+  "404 => Ok(Compared::Unknown),"
+ ],
+ "ingest/src/github.rs#reverted_by": [
+  "let Some(named) = line.strip_prefix(\"Reverts \") else {"
+ ],
  "ingest/src/sync.rs#outside": [
   "if rule.outside_authors == Some(Mode::Admit)",
   "Ok(writes == Some(false))"
