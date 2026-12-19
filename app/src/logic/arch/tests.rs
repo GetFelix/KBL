@@ -529,3 +529,47 @@ fn a_box_shows_only_its_own_links_and_nothing_shows_none() {
     let metrics = mcp.links.iter().find(|l| l.to == "metrics").unwrap();
     assert_eq!(metrics.count, 2);
 }
+
+#[test]
+fn a_slice_says_what_was_cut_and_why_an_item_sits_nowhere() {
+    let s = parse_slice(
+        r#"{"spots":[{"element":"core","by":"files","from":["core/"]}],
+            "elements":[{"id":"core","kind":"container","name":"Core","role":"spot",
+                         "uses":[{"other":"wasm"}]},
+                        {"id":"wasm","kind":"container","name":"Wasm","role":"neighbour"}],
+            "cut":{"elements":12,"links":1}}"#,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        s.cut_text().as_deref(),
+        Some("12 more parts and 1 link not sent")
+    );
+    assert_eq!(s.name_of("wasm"), "Wasm");
+    assert_eq!(s.name_of("gone"), "gone");
+    assert_eq!(s.in_role("spot").count(), 1);
+    assert!(s.unplaced_text().is_none());
+    let one = AgentSlice {
+        cut: SliceCut {
+            elements: 1,
+            links: 0,
+        },
+        ..AgentSlice::default()
+    };
+    assert_eq!(one.cut_text().as_deref(), Some("1 more part not sent"));
+    assert!(AgentSlice::default().cut_text().is_none());
+    let outside = parse_slice(
+        r#"{"spots":[],"elements":[],"unplaced":{"why":"outside","from":["docs/a.md"]},"cut":{"elements":0,"links":0}}"#,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        outside.unplaced_text().as_deref(),
+        Some("The agent was told its work sits on no part: nothing on the map holds docs/a.md.")
+    );
+    assert_eq!(parse_slice("null"), Ok(None));
+    assert!(parse_slice(r#"{"error":"bad_tree"}"#).is_err());
+    // The pulse is a class the stylesheet turns into an outline under reduced motion.
+    assert_eq!(spot_class(true), "slice-box slice-spot held");
+    assert_eq!(spot_class(false), "slice-box slice-spot");
+}

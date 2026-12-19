@@ -2704,6 +2704,19 @@ pub fn arch_places(
     Some(fold.borrow().architecture_places(repo, tree))
 }
 
+/// The slice of `repo`'s architecture `tree` that `item`'s work touches, as its agent is given
+/// it. Reading the snapshot ties it to new records. None before the log is read.
+pub fn arch_slice(
+    store: Store,
+    repo: &str,
+    tree: &str,
+    item: &str,
+) -> Option<Result<Option<crate::logic::arch::AgentSlice>, String>> {
+    let _ = store.snap.read();
+    let fold = store.fold.peek().clone()?;
+    Some(fold.borrow().architecture_slice(repo, tree, item))
+}
+
 /// Opens the architecture map at `v`: from another view, as one step in the history.
 pub fn show_arch(mut store: Store, v: crate::logic::arch::ArchView) {
     let spec = ViewSpec {

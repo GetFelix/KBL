@@ -182,7 +182,9 @@ missing a part.
 The agent holding an item is given the same placing: `work_context` carries
 the item's spots with their parent, parts and neighbours, and the claim names
 the spots in its purpose
-([the architecture slice](work-tracker.md#the-architecture-slice)).
+([the architecture slice](work-tracker.md#the-architecture-slice)). The item
+panel shows people the same slice under "What the agent was given", and each
+box opens the map at that part.
 
 ![KBL's open work on its own map](design/img/architecture-place.png)
 

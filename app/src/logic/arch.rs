@@ -1027,6 +1027,127 @@ pub fn unplaced_reason(u: &Unplaced) -> String {
     }
 }
 
+/// One element of the slice an agent is given (`kbl_core::architecture::SliceElement`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SliceElement {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub role: String,
+    #[serde(default)]
+    pub about: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub signature: Option<String>,
+    #[serde(default)]
+    pub uses: Vec<SliceLink>,
+    #[serde(default)]
+    pub used_by: Vec<SliceLink>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SliceLink {
+    pub other: String,
+    #[serde(default)]
+    pub about: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct SliceCut {
+    #[serde(default)]
+    pub elements: usize,
+    #[serde(default)]
+    pub links: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct SliceUnplaced {
+    pub why: String,
+    #[serde(default)]
+    pub from: Vec<String>,
+}
+
+/// The part of the map an agent holding the item is given with its work, as the fold builds it
+/// (`Folder::architecture_slice_json`): the same slice `work_context` answers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct AgentSlice {
+    #[serde(default)]
+    pub spots: Vec<Spot>,
+    #[serde(default)]
+    pub elements: Vec<SliceElement>,
+    #[serde(default)]
+    pub unplaced: Option<SliceUnplaced>,
+    #[serde(default)]
+    pub cut: SliceCut,
+}
+
+pub fn parse_slice(text: &str) -> Result<Option<AgentSlice>, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(text).map_err(|_| "The slice did not read.".to_string())?;
+    if v.is_null() {
+        return Ok(None);
+    }
+    if v["error"].is_string() {
+        return Err("The architecture files did not read.".into());
+    }
+    serde_json::from_value(v)
+        .map(Some)
+        .map_err(|_| "The slice did not read.".to_string())
+}
+
+impl AgentSlice {
+    /// The elements in one role (`spot`, `parent`, `child`, `neighbour`), nearest first.
+    pub fn in_role<'a>(&'a self, role: &'a str) -> impl Iterator<Item = &'a SliceElement> + 'a {
+        self.elements.iter().filter(move |e| e.role == role)
+    }
+
+    /// An element's name, or its id when the slice does not hold it.
+    pub fn name_of<'a>(&'a self, id: &'a str) -> &'a str {
+        self.elements
+            .iter()
+            .find(|e| e.id == id)
+            .map_or(id, |e| e.name.as_str())
+    }
+
+    /// What the bounds left out, in words: "12 more parts and 3 links not sent". None when
+    /// nothing was cut.
+    pub fn cut_text(&self) -> Option<String> {
+        let SliceCut { elements, links } = self.cut;
+        let parts = (elements > 0).then(|| plural(elements, "more part"));
+        let links = (links > 0).then(|| plural(links, "link"));
+        match (parts, links) {
+            (None, None) => None,
+            (Some(p), None) => Some(format!("{p} not sent")),
+            (None, Some(l)) => Some(format!("{l} not sent")),
+            (Some(p), Some(l)) => Some(format!("{p} and {l} not sent")),
+        }
+    }
+
+    /// Why the item sits on no part, in words, for the panel.
+    pub fn unplaced_text(&self) -> Option<String> {
+        let u = self.unplaced.as_ref()?;
+        Some(if u.why == "undeclared" {
+            "The agent was told its work sits on no part: the item has no files entry and no code links.".into()
+        } else {
+            format!(
+                "The agent was told its work sits on no part: nothing on the map holds {}.",
+                u.from.join(", ")
+            )
+        })
+    }
+}
+
+/// The class of a spot's box: it pulses while an agent holds the item, and the stylesheet turns
+/// the pulse into a steady outline where the reader asked for less motion.
+pub fn spot_class(held: bool) -> &'static str {
+    if held {
+        "slice-box slice-spot held"
+    } else {
+        "slice-box slice-spot"
+    }
+}
+
 /// The badge on a box: how many open items sit inside it.
 pub fn work_badge(count: usize) -> Option<String> {
     match count {

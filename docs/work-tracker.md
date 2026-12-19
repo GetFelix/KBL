@@ -3079,6 +3079,12 @@ what depends on them.
   description, from anyone who can push to its default branch, and the
   procedures tell the agent so. The tracker keeps the last 8 trees it read
   back in memory, by digest.
+- **People see it too.** The item panel's "What the agent was given" shows
+  the same slice, built by the fold in the app from the tree the map reads:
+  each spot as a box with what it uses and what uses it, what holds it and
+  what it declares, and what was cut. A spot's box pulses while an agent
+  holds the item, or keeps a steady outline where the reader asked for less
+  motion, and opens the map at that part with the item marked.
 
 ### Kinds of work
 
