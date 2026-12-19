@@ -1098,6 +1098,7 @@ pub fn check(arch: &Architecture, look: &mut dyn FnMut(&str) -> Found) -> Vec<Pr
 
 mod calls;
 mod diff;
+mod drift;
 mod level;
 mod place;
 mod rules;
@@ -1106,6 +1107,7 @@ mod structure;
 
 pub use calls::{Calls, MAX_EXAMPLES, Unbacked, Undeclared, Undescribed, Unlinked};
 pub use diff::{Added, Delta, DeltaCounts, Link, MAX_DELTA_ENTRIES, Moved, diff};
+pub use drift::{Drift, DriftCounts, DriftPart, MAX_DRIFT_PARTS};
 pub use level::{Crumb, Level, LevelLink, LevelRule, MAX_LEVEL_PARTS, Part, Side};
 pub use place::{
     By, MAX_FROM, MAX_PLACED_ITEMS, MAX_SPOTS, Placed, Places, Spot, Unplaced, Why, Work,

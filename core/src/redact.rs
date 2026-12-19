@@ -1390,6 +1390,8 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::IncidentSettingsSet { .. }
         // Ids, kinds and paths of the parts; their text stays in the tree.
         | WorkRecord::ArchitectureChanged { .. }
+        // Digests, part ids and counts; no symbol or file names.
+        | WorkRecord::ArchitectureDrift { .. }
         | WorkRecord::RetroAccepted { .. }
         // Model names are checked plain names and counts are numbers, as on `done`.
         | WorkRecord::UsageReported { .. }

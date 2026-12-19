@@ -74,7 +74,7 @@ fn refused(why: &str) -> Error {
 }
 
 /// The cache name of a stored call-graph file (or its manifest) or a part of it.
-fn index_name(id: &str) -> String {
+pub(super) fn index_name(id: &str) -> String {
     format!("callgraph:{id}")
 }
 
@@ -229,7 +229,20 @@ impl<B: Broker> Tracker<B> {
         )
         .await
         .map_err(Error::Felix)?;
-        Ok(json!({ "digest": digest, "symbols": meta.symbols, "edges": meta.edges }))
+        // A tree read at the same commit, now or later, gives the repo's drift.
+        let drift = match self.drift_index_put(repo, commit, digest.as_str()).await {
+            Ok(()) => self.drift_write(repo, commit).await,
+            Err(e) => {
+                tracing::warn!(repo, error = %e, "noting the newest call graph failed");
+                "unavailable"
+            }
+        };
+        Ok(json!({
+            "digest": digest,
+            "symbols": meta.symbols,
+            "edges": meta.edges,
+            "drift": drift,
+        }))
     }
 
     async fn index_meta(&self, digest: &str) -> Result<Option<IndexMeta>, Error> {

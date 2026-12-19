@@ -292,6 +292,8 @@ impl<B: Broker> Tracker<B> {
         let history = self
             .architecture_history_write(&target, commit, digest.as_deref(), &tree)
             .await;
+        drop(tree);
+        let drift = self.drift_write(repo, commit).await;
         Ok(json!({
             "repo": repo,
             "commit": commit,
@@ -299,6 +301,7 @@ impl<B: Broker> Tracker<B> {
             "elements": elements,
             "problems": kept,
             "history": history,
+            "drift": drift,
         }))
     }
 
@@ -904,6 +907,8 @@ impl<B: Broker> Tracker<B> {
         })
     }
 }
+
+mod drift;
 
 #[cfg(test)]
 mod tests {
