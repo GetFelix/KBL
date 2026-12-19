@@ -101,6 +101,71 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
         Ok(())
     }
 
+    /// Sends the call graph CI wrote for the head of one repo whose
+    /// architecture files this run read, so the tracker can count the repo's
+    /// drift (docs/architecture.md#drift). One read a poll. The same tries
+    /// as a feature's index: a file still missing is asked for at the same
+    /// head a few polls, and a head already read, by this step or for a
+    /// feature, is not read again until it moves.
+    pub(super) async fn drift_index(&self) -> Result<(), SourceError> {
+        let mut with_files: Vec<(String, String)> = self
+            .arch_read
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, (_, listing))| listing.is_some())
+            .map(|(r, (h, _))| (r.clone(), h.clone()))
+            .collect();
+        with_files.sort();
+        for (repo, head) in with_files {
+            if !self.settings.repos.contains(&repo) {
+                continue;
+            }
+            if self.pages_left() < 3 {
+                break;
+            }
+            let tries_left = match self.code_tried.lock().unwrap().get(&repo) {
+                Some((h, left)) if *h == head => *left,
+                _ => super::features::MISSING_INDEX_TRIES,
+            };
+            if tries_left == 0 {
+                continue;
+            }
+            self.spend_pages(1);
+            self.code_tried
+                .lock()
+                .unwrap()
+                .insert(repo.clone(), (head.clone(), 0));
+            match self
+                .source
+                .read_index(&repo, &head, kbl_core::callgraph::MAX_INDEX_BYTES)
+                .await?
+            {
+                FileRead::Missing => {
+                    self.code_tried
+                        .lock()
+                        .unwrap()
+                        .insert(repo.clone(), (head, tries_left - 1));
+                }
+                // The tracker checks the file and counts the drift.
+                FileRead::Text(text) => {
+                    if let Err(e) = self
+                        .tracker
+                        .put_callgraph(&repo, &head, text.as_bytes())
+                        .await
+                    {
+                        eprintln!("kbl-ingest: repo {repo}: call graph: {e:#}");
+                    }
+                }
+                FileRead::TooLarge | FileRead::NotText => {
+                    eprintln!("kbl-ingest: repo {repo}: the call graph at {head} is not usable");
+                }
+            }
+            break;
+        }
+        Ok(())
+    }
+
     /// Sends the architecture files of a request's head, and of its merge
     /// base when the tracker asks for them, so the tracker records what the
     /// request does to the structure (docs/work-tracker.md#structural-changes).

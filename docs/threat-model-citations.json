@@ -1195,6 +1195,10 @@
  "ingest/src/sync.rs#write_back": [
   ".filter(|pr| self.may_write_to(&key, pr));"
  ],
+ "ingest/src/sync/architecture.rs#Ingest::drift_index": [
+  ".filter(|(_, (_, listing))| listing.is_some())",
+  "if tries_left == 0 {"
+ ],
  "ingest/src/sync/architecture.rs#Ingest::read_architecture": [
   "if listed == MAX_DIRS {",
   "if was == Some(listing) {",
@@ -2036,6 +2040,10 @@
  "tool/src/backup.rs#work_records": [
   "let backup = parse_backup(Log::Work, &text)?;"
  ],
+ "tracker/src/tracker/architecture/drift.rs#Tracker::drift_repo_wanted": [
+  "state.format() >= kbl_core::work::FORMAT_V62",
+  "&& h.digest.is_some()"
+ ],
  "tracker/src/tracker/architecture/drift.rs#Tracker::drift_write": [
   "if tree_commit != commit {",
   "Ok(Some(i)) if i.commit == commit => i,",
@@ -2061,7 +2069,7 @@
   "let Ok(graph) = callgraph::parse(&bytes, None) else {"
  ],
  "tracker/src/tracker/code.rs#Tracker::ingest_callgraph_put": [
-  "if !Self::code_repo_wanted(&core.state, repo, source, closed) {",
+  "if !Self::code_repo_wanted(&core.state, repo, source, closed)",
   "let graph = callgraph::parse(&bytes, Some(commit)).map_err(|c| refused(c.as_str()))?;"
  ],
  "tracker/src/tracker/code.rs#Tracker::ingest_slice_put": [

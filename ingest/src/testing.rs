@@ -402,6 +402,17 @@ impl Fake {
         self.0.lock().unwrap().architectures.clone()
     }
 
+    /// The commits of the call graphs stored, in digest order.
+    pub(crate) fn graph_commits(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .graphs
+            .values()
+            .map(|(c, _)| c.clone())
+            .collect()
+    }
+
     /// Requests' architecture sent, in order: request, head, base and
     /// whether the base files came with it.
     pub(crate) fn structures(&self) -> Vec<(String, String, String, bool)> {

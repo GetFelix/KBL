@@ -27,6 +27,28 @@ fn latest_index_name(repo: &str) -> String {
 }
 
 impl<B: Broker> Tracker<B> {
+    /// Whether the tracker counts drift for `repo`: from format 62, when its
+    /// architecture history holds files, for a source the worker may serve
+    /// and that is not closed to this team. Ingest then sends the repo's
+    /// call graph whether or not a feature reads code in it.
+    pub(in crate::tracker) fn drift_repo_wanted(
+        state: &State,
+        repo: &str,
+        source: Option<&str>,
+        closed: Option<&BTreeSet<String>>,
+    ) -> bool {
+        state.format() >= kbl_core::work::FORMAT_V62
+            && state.architecture_histories.iter().any(|h| {
+                let t = &h.target;
+                t.repo == repo
+                    && h.digest.is_some()
+                    && source.is_none_or(|s| s == t.source)
+                    && !closed.is_some_and(|c| {
+                        c.contains(&format!("{}:{repo}", t.source).to_ascii_lowercase())
+                    })
+            })
+    }
+
     /// Notes `digest` as `repo`'s newest call graph, at `commit`, so a tree
     /// read later can find it.
     pub(in crate::tracker) async fn drift_index_put(
