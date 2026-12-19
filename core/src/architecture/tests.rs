@@ -360,6 +360,8 @@ fn a_level_lifts_links_to_its_parts_and_what_is_around_it() {
             to: "core".into(),
             count: 1,
             about: vec!["Folds the log it serves.".into()],
+            planned: false,
+            violates: vec![],
         }]
     );
 

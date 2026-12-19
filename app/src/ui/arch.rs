@@ -194,7 +194,9 @@ fn Tree(t: ArchTree, repos: Vec<String>, reread: EventHandler<()>) -> Element {
             button { class: "btn small", r#type: "button", onclick: move |_| go(store, None), "Go to the top" }
         },
         Ok(level) => {
+            let level = crate::logic::arch::for_target(&level, v.target);
             let line = summary(&level);
+            let target_line = crate::logic::arch::target_line(&level);
             let mode = v.mode;
             rsx! {
                 Bar { t: t.clone(), repos, v: v.clone(), level: Some(level.clone()), all }
@@ -202,6 +204,9 @@ fn Tree(t: ArchTree, repos: Vec<String>, reread: EventHandler<()>) -> Element {
                 Crumbs { level: level.clone() }
                 h2 { class: "title", id: "arch-title", "{kind_label(&level.at.kind)}: {level.at.name}" }
                 p { class: "note", "{line}" }
+                if let Some(t) = target_line {
+                    p { class: "note arch-target-line", "{t}" }
+                }
                 if let Some(item) = v.item.clone() {
                     Focus { tree: text.clone(), places: places.clone(), item }
                 }
@@ -263,6 +268,23 @@ fn Bar(
             span { class: "graph-modes", role: "group", aria_label: "Show as",
                 {mode(MapMode::Graph, "Map")}
                 {mode(MapMode::List, "List")}
+            }
+            span { class: "graph-modes", role: "group", aria_label: "Target",
+                for m in crate::logic::arch::TargetMode::ALL {
+                    button {
+                        key: "{m.key()}",
+                        class: "btn small",
+                        r#type: "button",
+                        "aria-pressed": if v.target == m { "true" } else { "false" },
+                        title: match m {
+                            crate::logic::arch::TargetMode::Actual => "Only what is built",
+                            crate::logic::arch::TargetMode::Both => "What is built and what is planned",
+                            crate::logic::arch::TargetMode::Target => "The planned and retiring parts, with the rest faded",
+                        },
+                        onclick: move |_| set(store, |x| x.target = m),
+                        "{m.label()}"
+                    }
+                }
             }
             if level.as_ref().is_some_and(|l| !l.links.is_empty()) && v.mode != MapMode::List {
                 button {
@@ -505,15 +527,41 @@ fn Drawing(
             } else {
                 "edge dim"
             };
-            let title = level
+            let own = level
                 .links
                 .iter()
-                .find(|x| x.from == l.from && x.to == l.to)
-                .map(|x| link_text(&level, x))
-                .unwrap_or_default();
-            (i, l.path.clone(), class.to_string(), title)
+                .find(|x| x.from == l.from && x.to == l.to && !x.pending);
+            let mut class = class.to_string();
+            if own.is_some_and(|x| x.planned) {
+                class.push_str(" planned");
+            }
+            let breaks = own.and_then(|x| crate::logic::arch::breaks_text(&level, x));
+            if breaks.is_some() {
+                class.push_str(" breaks");
+            }
+            let title = match (own, breaks) {
+                (Some(x), Some(b)) => format!("{b}. {}", link_text(&level, x)),
+                (Some(x), None) => link_text(&level, x),
+                _ => String::new(),
+            };
+            (i, l.path.clone(), class, title)
         })
         .collect();
+    // A link that breaks a rule carries a mark on the line, whatever is in focus.
+    let broken: Vec<(usize, f64, f64, String)> = d
+        .links
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            let own = level
+                .links
+                .iter()
+                .find(|x| x.from == l.from && x.to == l.to && !x.pending)?;
+            let b = crate::logic::arch::breaks_text(&level, own)?;
+            Some((i, l.mid.0, l.mid.1, b))
+        })
+        .collect();
+    let target_mode = v.target;
     // Each waiting line carries its mark in words, so colour and dashes are not the only sign.
     let marks: Vec<(usize, f64, f64)> = d
         .links
@@ -554,6 +602,25 @@ fn Drawing(
                         orient: "auto-start-reverse",
                         path { d: "M0 0L10 5L0 10z", class: "arrowhead" }
                     }
+                    marker {
+                        id: "arch-arrow-open",
+                        view_box: "0 0 10 10",
+                        ref_x: "9",
+                        ref_y: "5",
+                        marker_width: "9",
+                        marker_height: "9",
+                        "markerUnits": "userSpaceOnUse",
+                        orient: "auto-start-reverse",
+                        path { d: "M0 0L10 5L0 10", class: "arrowhead-open", fill: "none" }
+                    }
+                    pattern {
+                        id: "arch-hatch",
+                        width: "8",
+                        height: "8",
+                        "patternUnits": "userSpaceOnUse",
+                        "patternTransform": "rotate(45)",
+                        line { class: "arch-hatch-line", x1: "0", y1: "0", x2: "0", y2: "8" }
+                    }
                 }
                 if users {
                     text { class: "arch-side", x: "16", y: "{heading_y}", "Uses it" }
@@ -577,10 +644,18 @@ fn Drawing(
                     path {
                         key: "{i}",
                         d: "{path}",
+                        marker_end: if class.contains("planned") { "url(#arch-arrow-open)" } else { "url(#arch-arrow)" },
                         class: "{class}",
                         fill: "none",
-                        marker_end: "url(#arch-arrow)",
+                        "aria-label": "{title}",
                         title { "{title}" }
+                    }
+                }
+                for (i, x, y, b) in broken {
+                    g { key: "b{i}", class: "arch-breaks",
+                        circle { cx: "{x}", cy: "{y}", r: "10" }
+                        text { x: "{x}", y: "{y + 5.0}", text_anchor: "middle", "\u{2298}" }
+                        title { "{b}" }
                     }
                 }
                 for (i, x, y) in marks {
@@ -612,6 +687,16 @@ fn Drawing(
                                 c.push_str(" holds-item");
                             } else if !focus.is_empty() {
                                 c.push_str(" dim");
+                            }
+                            match p.state {
+                                Some(crate::logic::arch::PartState::Planned) => c.push_str(" state-planned"),
+                                Some(crate::logic::arch::PartState::Retiring) => c.push_str(" state-retiring"),
+                                None => {}
+                            }
+                            if target_mode == crate::logic::arch::TargetMode::Target
+                                && crate::logic::arch::faded_in_target(&p)
+                            {
+                                c.push_str(" target-fade");
                             }
                             c
                         },
@@ -661,6 +746,13 @@ fn PartBox(
 ) -> Element {
     let store: Store = use_context();
     let (l1, l2) = part_lines(&p);
+    let tag = crate::logic::arch::state_tag(&p);
+    let l1 = match tag {
+        Some(t) => format!("{t} \u{b7} {l1}"),
+        None => l1,
+    };
+    let retiring = p.state == Some(crate::logic::arch::PartState::Retiring);
+    let broken = p.violations;
     let (enter, focused) = (id_of(&p), id_of(&p));
     let id = p.id.clone();
     let pick = id.clone();
@@ -695,12 +787,21 @@ fn PartBox(
                 }
             },
             rect { class: "gbox", width: "{W}", height: "{H}", rx: "6" }
+            if retiring {
+                rect { class: "arch-hatch", width: "{W}", height: "{H}", rx: "6", fill: "url(#arch-hatch)" }
+            }
             text { class: "gline1", x: "10", y: "20", "{l1}" }
             text { class: "gline2", x: "10", y: "38", "{l2}" }
             if let Some(b) = work_badge(work) {
                 g { class: "arch-work",
                     rect { x: "{W - 38.0}", y: "-9", width: "32", height: "18", rx: "9" }
                     text { x: "{W - 22.0}", y: "4", text_anchor: "middle", "{b}" }
+                }
+            }
+            if broken > 0 {
+                g { class: "arch-broken",
+                    rect { x: "{W - 80.0}", y: "-9", width: "38", height: "18", rx: "9" }
+                    text { x: "{W - 61.0}", y: "4", text_anchor: "middle", "\u{2298} {broken}" }
                 }
             }
             title { "{label}" }
@@ -749,6 +850,7 @@ fn Detail(level: Level, v: ArchView, places: Places, t: ArchTree) -> Element {
                         if let Some(s) = &p.signature {
                             pre { class: "arch-signature", code { "{s}" } }
                         }
+                        RulesOf { level: level.clone(), part: p.clone() }
                         if !links.is_empty() {
                             ul { class: "arch-links",
                                 for l in links {
@@ -777,6 +879,21 @@ fn Detail(level: Level, v: ArchView, places: Places, t: ArchTree) -> Element {
                     }
                     if !level.used_by.is_empty() {
                         p { span { class: "note", "Used by " } {names(&level.used_by)} }
+                    }
+                    if level.rules.iter().any(|r| r.here) {
+                        div { class: "arch-rules",
+                            p { class: "note", "Rules that cover {level.at.name}:" }
+                            ul { class: "arch-links",
+                                for r in level.rules.iter().filter(|r| r.here) {
+                                    li { key: "{r.deny.join(\",\")}>{r.uses.join(\",\")}",
+                                        "Must not use {r.uses.join(\", \")}"
+                                        if let Some(a) = &r.about {
+                                            span { class: "note", ": {a}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     p { class: "note", "Select a box to see what it is and what it links to. Double-click or press Enter to open it." }
                     WorkHere { id: level.at.id.clone(), name: level.at.name.clone(), places: places.clone() }
@@ -856,6 +973,12 @@ fn Row(level: Level, p: Part, work: usize) -> Element {
     let store: Store = use_context();
     let (uses, used) = crate::logic::arch::link_counts(&level, &p.id);
     let mut bits = vec![kind_label(&p.kind)];
+    if let Some(t) = crate::logic::arch::state_tag(&p) {
+        bits.insert(0, t.to_owned());
+    }
+    if p.violations > 0 {
+        bits.insert(0, format!("Breaks {}", plural(p.violations, "rule")));
+    }
     if p.inside > 0 {
         bits.push(format!("{} inside", p.inside));
     }
@@ -1095,6 +1218,49 @@ fn WaitingLinks(waiting: Vec<crate::logic::structure::Waiting>) -> Element {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// What a part must not use, from the files' rules, and how many of its uses break one. Calls
+/// in the code are not held to the rules here; CI does that with a call graph.
+#[component]
+fn RulesOf(level: Level, part: Part) -> Element {
+    let rules: Vec<crate::logic::arch::LevelRule> = part
+        .rules
+        .iter()
+        .filter_map(|i| level.rules.get(*i).cloned())
+        .collect();
+    if rules.is_empty() && part.violations == 0 {
+        return rsx! {};
+    }
+    let broken = format!(
+        "\u{2298} {} in the files {} a rule.",
+        plural(part.violations, "use"),
+        if part.violations == 1 {
+            "breaks"
+        } else {
+            "break"
+        }
+    );
+    rsx! {
+        div { class: "arch-rules",
+            if part.violations > 0 {
+                p { class: "arch-rules-broken", "{broken}" }
+            }
+            if !rules.is_empty() {
+                ul { class: "arch-links",
+                    for r in rules {
+                        li { key: "{r.deny.join(\",\")}>{r.uses.join(\",\")}",
+                            "Must not use {r.uses.join(\", \")}"
+                            if let Some(a) = &r.about {
+                                span { class: "note", ": {a}" }
+                            }
+                        }
+                    }
+                }
+                p { class: "note", "Calls in the code are not checked here; CI checks them." }
             }
         }
     }

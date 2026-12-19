@@ -257,6 +257,8 @@ pub fn drawn_waiting(level: &Level, waiting: &[Waiting]) -> Vec<(LevelLink, Vec<
                     count: 1,
                     about: Vec::new(),
                     pending: true,
+                    planned: false,
+                    violates: Vec::new(),
                 },
                 vec![w.clone()],
             )),
