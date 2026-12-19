@@ -203,6 +203,8 @@ pub struct ItemRow {
     pub rework_of: Option<String>,
     /// The incidents a person named this merged root the cause of.
     pub incidents: Vec<crate::logic::incidents::IncidentKey>,
+    /// What the root's request does to the structure on its head (format 61).
+    pub structure: Option<crate::logic::structure::StructureRow>,
     pub semantic_conflict: bool,
     pub check_tries: Vec<CheckTry>,
     /// The log's format when the page read it, the same for every row.

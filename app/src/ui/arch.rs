@@ -179,6 +179,13 @@ fn Tree(t: ArchTree, repos: Vec<String>, reread: EventHandler<()>) -> Element {
     let places = app::arch_places(store, &t.repo, &text)
         .and_then(Result::ok)
         .unwrap_or_default();
+    // Links open requests add that no person has covered, drawn apart and listed below.
+    let waiting = store
+        .snap
+        .read()
+        .as_ref()
+        .map(|s| crate::logic::structure::waiting_in(&s.items, &t.repo))
+        .unwrap_or_default();
     match level {
         Err(why) => rsx! {
             Bar { t: t.clone(), repos, v, level: None, all }
@@ -204,16 +211,19 @@ fn Tree(t: ArchTree, repos: Vec<String>, reread: EventHandler<()>) -> Element {
                 match mode {
                     MapMode::Graph => rsx! {
                         p { class: "note graph-legend", "{LEGEND}" }
-                        Drawing { level: level.clone(), v: v.clone(), places: places.clone(), all: *all.read() }
+                        Drawing { level: level.clone(), v: v.clone(), places: places.clone(), all: *all.read(), waiting: waiting.clone() }
                     },
                     MapMode::List => rsx! { List { level: level.clone(), places: places.clone() } },
                     MapMode::Auto => rsx! {
                         div { class: "map-wide",
                             p { class: "note graph-legend", "{LEGEND}" }
-                            Drawing { level: level.clone(), v: v.clone(), places: places.clone(), all: *all.read() }
+                            Drawing { level: level.clone(), v: v.clone(), places: places.clone(), all: *all.read(), waiting: waiting.clone() }
                         }
                         div { class: "map-narrow", List { level: level.clone(), places: places.clone() } }
                     },
+                }
+                if !waiting.is_empty() {
+                    WaitingLinks { waiting }
                 }
                 Detail { level, v, places: places.clone(), t: t.clone() }
                 NotPlaced { places }
@@ -422,7 +432,13 @@ fn Crumbs(level: Level) -> Element {
 }
 
 #[component]
-fn Drawing(level: Level, v: ArchView, places: Places, all: bool) -> Element {
+fn Drawing(
+    level: Level,
+    v: ArchView,
+    places: Places,
+    all: bool,
+    waiting: Vec<crate::logic::structure::Waiting>,
+) -> Element {
     let mut hover = use_signal(|| None::<String>);
     let sel = v
         .part
@@ -439,11 +455,14 @@ fn Drawing(level: Level, v: ArchView, places: Places, all: bool) -> Element {
         .map(|s| near(&level, s))
         .unwrap_or_default();
     // Without Show all links, only the box in focus has lines, laid out for just those.
-    let shown = if all {
+    let mut shown = if all {
         level.clone()
     } else {
         links_of(&level, focus_id.as_deref())
     };
+    // A link waiting on a ruling always shows: it is what a person has to look at.
+    let pending = crate::logic::structure::drawn_waiting(&level, &waiting);
+    shown.links.extend(pending.iter().map(|(l, _)| l.clone()));
     let d = layout_around(&shown, focus_id.as_deref());
     let (w, h) = (d.width, d.height);
     // An item in focus marks the boxes its places are in, at every level down to them.
@@ -471,6 +490,14 @@ fn Drawing(level: Level, v: ArchView, places: Places, all: bool) -> Element {
         .iter()
         .enumerate()
         .map(|(i, l)| {
+            if l.pending {
+                let title = pending
+                    .iter()
+                    .find(|(x, _)| x.from == l.from && x.to == l.to)
+                    .map(|(_, ws)| crate::logic::structure::waiting_title(ws))
+                    .unwrap_or_default();
+                return (i, l.path.clone(), "edge pending".to_string(), title);
+            }
             let class = if focus_id.is_none() {
                 "edge"
             } else if touches(l) {
@@ -486,6 +513,14 @@ fn Drawing(level: Level, v: ArchView, places: Places, all: bool) -> Element {
                 .unwrap_or_default();
             (i, l.path.clone(), class.to_string(), title)
         })
+        .collect();
+    // Each waiting line carries its mark in words, so colour and dashes are not the only sign.
+    let marks: Vec<(usize, f64, f64)> = d
+        .links
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.pending)
+        .map(|(i, l)| (i, l.mid.0, l.mid.1))
         .collect();
     // A line that stands for more than one link says how many, on the lines in focus.
     let counts: Vec<(usize, f64, f64, String)> = d
@@ -546,6 +581,12 @@ fn Drawing(level: Level, v: ArchView, places: Places, all: bool) -> Element {
                         fill: "none",
                         marker_end: "url(#arch-arrow)",
                         title { "{title}" }
+                    }
+                }
+                for (i, x, y) in marks {
+                    g { key: "m{i}", class: "arch-pending",
+                        rect { x: "{x - 54.0}", y: "{y - 9.0}", width: "108", height: "18", rx: "9" }
+                        text { x: "{x}", y: "{y + 4.0}", text_anchor: "middle", "needs a ruling" }
                     }
                 }
                 for (i, x, y, n) in counts {
@@ -1021,6 +1062,37 @@ fn NotPlaced(places: Places) -> Element {
                         ItemLink { id: u.item.clone(), label: u.item.clone() }
                         span { dir: "auto", " {u.title}: " }
                         span { class: "note", "{unplaced_reason(&u)}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The links open requests add here that no person has covered yet, in words: the map draws
+/// the ones it can place at this level, and this lists every one with the item that adds it.
+#[component]
+fn WaitingLinks(waiting: Vec<crate::logic::structure::Waiting>) -> Element {
+    use crate::logic::structure::link_text;
+    let store: Store = use_context();
+    rsx! {
+        section { class: "arch-waiting", aria_labelledby: "arch-waiting-title",
+            h3 { class: "panel-sec", id: "arch-waiting-title", "Links waiting on a person" }
+            p { class: "note", "Open requests add these links between components. Each needs an approval or a ruling before its request can merge." }
+            ul { class: "child-list",
+                for w in waiting {
+                    li { key: "{w.item}:{w.link.from}>{w.link.to}",
+                        span { class: "structure-link", "{link_text(&w.link.from, &w.link.to)}" }
+                        " "
+                        button {
+                            class: "since-link",
+                            r#type: "button",
+                            onclick: {
+                                let id = w.item.clone();
+                                move |_| app::open_item(store, Some(id.clone()))
+                            },
+                            "{w.title}"
+                        }
                     }
                 }
             }

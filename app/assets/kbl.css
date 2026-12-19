@@ -915,6 +915,11 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .map-canvas .edge.k-split { stroke: var(--muted); stroke-width: 2; stroke-dasharray: 1 5; stroke-linecap: round; }
 .map-canvas .edge.k-shares { stroke: var(--warn); stroke-dasharray: 7 4; }
 .map-canvas .edge.k-related { stroke: var(--magenta); stroke-dasharray: 2 6; stroke-linecap: round; }
+.arch-canvas .edge.pending { stroke: var(--warn); stroke-width: 2; stroke-dasharray: 6 4; opacity: 1; }
+.arch-pending rect { fill: var(--panel); stroke: var(--warn); stroke-width: 1; }
+.arch-pending text { fill: var(--warn); font-size: var(--text-xs); }
+.structure-link { font-family: var(--font-mono); font-size: var(--text-sm); }
+.structure-links li[data-covered=false] .child-holder { color: var(--warn); }
 .map-canvas .edge.k-split.in-chain, .map-canvas .edge.k-shares.in-chain, .map-canvas .edge.k-related.in-chain { stroke-width: 2.5; opacity: 1; }
 .map-kinds { display: inline-flex; flex-wrap: wrap; gap: var(--space-3); }
 .map-kind { display: inline-flex; align-items: center; gap: var(--space-1); }
@@ -985,6 +990,9 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
   .arch-canvas .arch-frame-title, .arch-canvas .arch-frame-sub, .arch-canvas .arch-side, .arch-canvas .arch-sig { fill: CanvasText; }
   .arch-canvas .arch-work rect { fill: Highlight; }
   .arch-canvas .arch-count rect { fill: Canvas; stroke: CanvasText; }
+  .arch-canvas .edge.pending { stroke: CanvasText; }
+  .arch-pending rect { fill: Canvas; stroke: CanvasText; }
+  .arch-pending text { fill: CanvasText; }
   .arch-canvas .arch-count text { fill: CanvasText; }
   .arch-canvas .arch-work text { fill: HighlightText; }
   .arch-canvas .gnode.holds-item .gbox { stroke: Highlight; stroke-width: 3; }

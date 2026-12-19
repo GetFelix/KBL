@@ -357,6 +357,10 @@ pub struct LevelLink {
     pub count: usize,
     #[serde(default)]
     pub about: Vec<String>,
+    /// A link an open request adds that no person has covered yet: not in the files on the
+    /// default branch, drawn apart.
+    #[serde(default)]
+    pub pending: bool,
 }
 
 /// What the map shows at one element: kbl-core's `Level`.
@@ -502,6 +506,8 @@ pub struct DrawnLink {
     pub count: usize,
     /// About the middle of the line, where its count is drawn.
     pub mid: (f64, f64),
+    /// A link waiting on a person's ruling.
+    pub pending: bool,
 }
 
 /// The level with only the links that touch `id`, or with none for None. The map draws a box's
@@ -820,6 +826,7 @@ pub fn layout_around(level: &Level, focus: Option<&str>) -> Drawing {
             path,
             count: l.count,
             mid,
+            pending: l.pending,
         });
     }
 

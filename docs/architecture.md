@@ -108,6 +108,13 @@ parts use each other, one of the two links is left out of that count, so a
 cycle keeps them side by side. A link that would cross another box runs along
 the gap between two rows, and links that share a gap sit a few pixels apart.
 
+A link an open request adds between components that no person has covered
+yet is not in the files on the default branch, but the map draws it anyway,
+between the boxes that hold its two ends, as a dashed warning line marked
+"needs a ruling", whether or not its box is selected. Below the map each such
+link is listed with the item that adds it
+([structural changes](work-tracker.md#structural-changes)).
+
 `kbl_wasm::architecture_level` cuts a level out of the tree that
 `kbl-tool arch show` prints; the app asks the tracker for that tree with
 `POST /v1/work/code/architecture` and the built-in log carries KBL's own.
