@@ -373,6 +373,10 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
             post(features::architecture::<B>),
         )
         .route(
+            "/v1/work/code/architecture/history",
+            post(features::architecture_history::<B>),
+        )
+        .route(
             "/v1/work/features/analysis/request",
             post(features::analysis_request::<B>),
         )

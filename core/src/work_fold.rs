@@ -33,6 +33,7 @@ use crate::work::{
 };
 
 mod architecture;
+mod architecture_history;
 mod auto_merge;
 mod check_flips;
 mod code;
@@ -64,6 +65,9 @@ pub use snapshots::{
 mod tests;
 
 pub use architecture::{ArchitectureNote, ArchitectureScope};
+pub use architecture_history::{
+    ArchitectureChange, ArchitectureHistory, MAX_ARCHITECTURE_CHANGES, MAX_CHANGE_ROOTS,
+};
 pub use auto_merge::{AutoMerge, AutoMergeNote, Trip, TripWhy};
 pub use check_flips::CheckFlips;
 pub use code::{CodeIndex, CodeRead, CodeWork, IndexError, IndexFile, ItemCode};
@@ -1308,6 +1312,9 @@ pub enum Reject {
     NotDue,
     /// Auto-merge turned on for a repo whose lane gate is not open.
     GateClosed,
+    /// An `architecture_changed` that does not start from the tree the fold
+    /// holds for the repo.
+    StaleTree,
     /// An `auto_merge_started` for a root a lane-based merge would not merge
     /// now, or not at that request and head.
     NotDueToMerge,
@@ -1603,6 +1610,9 @@ pub struct State {
     /// Each repo's auto-merge, once a person set it. Format 57.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto_merges: Vec<AutoMerge>,
+    /// Each repo's architecture history. Format 58.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub architecture_histories: Vec<ArchitectureHistory>,
     /// Feature roots by item. Format 30.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<ItemId, Feature>,
@@ -4999,6 +5009,7 @@ impl State {
                 }
                 if merged_now {
                     self.note_merge(offset, item, &status.pr);
+                    self.architecture_merged(item);
                     if let (Some(view), Some(it)) = (shadow, self.items.get_mut(item)) {
                         it.lane_at_merge = Some(LaneOutcome::of(view, offset, rec.at_ms));
                     }
@@ -5060,6 +5071,21 @@ impl State {
                 every_days,
                 off,
             } => self.architecture_set(rec, target, *every_days, *off)?,
+            WorkRecord::ArchitectureChanged {
+                target,
+                commit,
+                from_digest,
+                digest,
+                delta,
+            } => self.architecture_changed(
+                offset,
+                rec,
+                target,
+                commit,
+                from_digest.as_deref(),
+                digest.as_deref(),
+                delta,
+            )?,
             WorkRecord::AutoMergeSet { target, on } => {
                 self.auto_merge_set(offset, rec, target, *on)?
             }

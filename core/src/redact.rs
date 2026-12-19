@@ -1374,6 +1374,8 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::LineSet { .. }
         | WorkRecord::AutoMergeSet { .. }
         | WorkRecord::AutoMergeStarted { .. }
+        // Ids, kinds and paths of the parts; their text stays in the tree.
+        | WorkRecord::ArchitectureChanged { .. }
         | WorkRecord::RetroAccepted { .. }
         // Model names are checked plain names and counts are numbers, as on `done`.
         | WorkRecord::UsageReported { .. }

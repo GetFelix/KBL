@@ -2,7 +2,7 @@
 //! per repo in place of the last, and a person reads the list or one tree.
 
 use kbl_core::org::Role;
-use kbl_core::work::{ArchitectureReason, FORMAT_V30, FORMAT_V31, FORMAT_V54};
+use kbl_core::work::{ArchitectureReason, FORMAT_V30, FORMAT_V31, FORMAT_V54, FORMAT_V58};
 
 use super::*;
 use crate::tracker::features::NewFeature;
@@ -245,4 +245,115 @@ async fn ingest_asks_the_station_for_a_draft_and_a_person_for_a_review() {
     let s = &t.architecture_read(Some("o/r")).await.unwrap()["station"];
     assert_eq!(s["open"]["reason"], "asked");
     assert_eq!(s["last"]["closed"], true);
+}
+
+#[tokio::test]
+async fn from_format_58_a_changed_tree_goes_on_the_log_with_what_changed() {
+    let fake = Fake::default();
+    let t = with_repo(&fake).await;
+    // Below 58 nothing goes on the log.
+    let put = t
+        .ingest_architecture_put(Some("github"), None, "o/r", C1, files(&[("kbl.yaml", TOP)]))
+        .await
+        .unwrap();
+    assert_eq!(put["history"], "off");
+    t.person_record(key("gab"), WorkRecord::FormatRaised { to: FORMAT_V58 })
+        .await
+        .unwrap();
+    let changed = |fake: &Fake| {
+        fake.kinds()
+            .iter()
+            .filter(|k| *k == "architecture_changed")
+            .count()
+    };
+
+    // The first read at 58 starts the history from nothing.
+    let put = t
+        .ingest_architecture_put(Some("github"), None, "o/r", C1, files(&[("kbl.yaml", TOP)]))
+        .await
+        .unwrap();
+    assert_eq!(put["history"], "recorded");
+    assert_eq!(changed(&fake), 1);
+    let one = t.architecture_read(Some("o/r")).await.unwrap();
+    assert_eq!(one["history"]["count"], 1);
+    assert_eq!(one["history"]["last"]["counts"]["added"], 2);
+
+    // The same tree at a newer commit is no change.
+    let put = t
+        .ingest_architecture_put(Some("github"), None, "o/r", C2, files(&[("kbl.yaml", TOP)]))
+        .await
+        .unwrap();
+    assert_eq!(put["history"], "unchanged");
+    assert_eq!(changed(&fake), 1);
+
+    // A new part is one added, and the read names it.
+    let more = format!("{TOP}  - kind: container\n    id: app\n    name: app\n    path: app/\n");
+    let put = t
+        .ingest_architecture_put(
+            Some("github"),
+            None,
+            "o/r",
+            C2,
+            files(&[("kbl.yaml", &more)]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put["history"], "recorded");
+    let h = t
+        .architecture_history_read("o/r", None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(h["count"], 2);
+    assert_eq!(h["changes"][0]["commit"], C2, "newest first: {h}");
+    assert_eq!(h["changes"][0]["counts"]["added"], 1);
+    assert_eq!(h["changes"][1]["commit"], C1);
+    assert_eq!(h["more"], false);
+    let at = h["changes"][0]["at"].as_u64().unwrap();
+    let one = t
+        .architecture_history_read("o/r", None, None, Some(at))
+        .await
+        .unwrap();
+    assert_eq!(one["delta"]["added"][0]["id"], "app", "{one}");
+
+    // A page of one says there is more, and `before` reads on.
+    let page = t
+        .architecture_history_read("o/r", None, Some(1), None)
+        .await
+        .unwrap();
+    assert_eq!(page["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(page["more"], true);
+    let next = t
+        .architecture_history_read("o/r", Some(at), Some(1), None)
+        .await
+        .unwrap();
+    assert_eq!(next["changes"][0]["commit"], C1);
+    assert_eq!(next["more"], false);
+    assert_eq!(
+        why(t
+            .architecture_history_read("o/r", None, None, Some(at + 1))
+            .await
+            .unwrap_err()),
+        "no_such_change"
+    );
+
+    // Files gone: the change removes everything, and the history stays.
+    let put = t
+        .ingest_architecture_put(Some("github"), None, "o/r", C2, vec![])
+        .await
+        .unwrap();
+    assert_eq!(put["history"], "recorded");
+    let h = t
+        .architecture_history_read("o/r", None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(h["count"], 3);
+    assert_eq!(h["changes"][0]["counts"]["removed"], 3);
+    assert_eq!(h["digest"], Value::Null);
+
+    // A repo with no history reads as none.
+    let none = t
+        .architecture_history_read("o/other", None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(none["count"], 0);
 }

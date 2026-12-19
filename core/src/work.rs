@@ -554,8 +554,14 @@ pub const FORMAT_V56: u32 = 56;
 /// (docs/work-tracker.md#auto-merge).
 pub const FORMAT_V57: u32 = 57;
 
+/// The format of architecture history: each read of a repo's architecture
+/// files whose tree differs from the last goes on the log as
+/// `architecture_changed`, with what changed and the roots merged since the
+/// last change (docs/work-tracker.md#architecture-history).
+pub const FORMAT_V58: u32 = 58;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V57;
+pub const FORMAT: u32 = FORMAT_V58;
 
 /// The longest reason a line stop and its restart take, and how many ended
 /// stops a repo's line keeps.
@@ -2538,6 +2544,20 @@ pub enum WorkRecord {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         off: bool,
     },
+    /// The tracker read `target`'s architecture files at `commit`, and the tree
+    /// differs from the one the fold holds for the repo (`from_digest`, none
+    /// for its first record). `delta` says what changed; `digest` names the
+    /// new tree in the team cache, none when the repo has no files now. The
+    /// fold adds the roots merged in the repo since the last change. Format 58.
+    ArchitectureChanged {
+        target: Target,
+        commit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_digest: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        digest: Option<String>,
+        delta: crate::architecture::Delta,
+    },
     /// A person turns a lane-based merge on or off for `target`. On needs the
     /// repo's lane gate open; turning it on again after the kill switch
     /// tripped is a person's choice. Format 57.
@@ -3090,6 +3110,7 @@ impl WorkRecord {
             WorkRecord::RetroRejected { .. } => "retro_rejected",
             WorkRecord::ArchitectureRequested { .. } => "architecture_requested",
             WorkRecord::ArchitectureSet { .. } => "architecture_set",
+            WorkRecord::ArchitectureChanged { .. } => "architecture_changed",
             WorkRecord::AutoMergeSet { .. } => "auto_merge_set",
             WorkRecord::AutoMergeStarted { .. } => "auto_merge_started",
             WorkRecord::LineStopped { .. } => "line_stopped",
@@ -3288,6 +3309,7 @@ impl WorkRecord {
             | WorkRecord::LineRestarted { .. }
             | WorkRecord::LineSet { .. }
             | WorkRecord::AutoMergeSet { .. }
+            | WorkRecord::ArchitectureChanged { .. }
             | WorkRecord::ReviewChecksSet { .. }
             | WorkRecord::ResourceLifted { .. }
             | WorkRecord::PriceSet { .. }
@@ -3419,6 +3441,7 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::ArchitectureChanged { .. } => FORMAT_V58,
             WorkRecord::AutoMergeSet { .. } | WorkRecord::AutoMergeStarted { .. } => FORMAT_V57,
             WorkRecord::LineStopped { .. }
             | WorkRecord::LineRestarted { .. }

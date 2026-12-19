@@ -3321,3 +3321,45 @@ fn the_fifty_seventh_format_gates_auto_merge() {
     assert_eq!((gate.shadow, gate.open), (1, false));
     assert!(s.auto_merges_due().is_empty());
 }
+
+/// The fifty-eighth format puts a repo's architecture changes on the log.
+/// The record is refused before the raise. After it, the first read starts
+/// the history, an agent's record is refused, a read of the same tree is
+/// `duplicate`, and one that does not start from the tree the history ends
+/// at is `stale_tree`. A change after a merge names the root merged since
+/// the change before. Its folded state is pinned in
+/// `wasm/golden/format_58.state.json`.
+const FORMAT_58_LOG: &str = include_str!("work_format_58.jsonl");
+
+#[test]
+fn the_fifty_eighth_format_keeps_architecture_history() {
+    use kbl_core::work::Target;
+    assert_eq!(kbl_core::work::FORMAT_V58, 58);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V58) };
+    let log = entries(FORMAT_58_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    let whys: Vec<Reject> = s.rejections.iter().map(|r| r.why).collect();
+    assert_eq!(
+        whys,
+        [
+            Reject::Format,
+            Reject::ActorNotAllowed,
+            Reject::Duplicate,
+            Reject::StaleTree,
+        ]
+    );
+    let felix = Target {
+        source: "github".into(),
+        repo: "GetFelix/felix".into(),
+    };
+    let h = s.architecture_history(&felix).unwrap();
+    assert_eq!(h.count, 2);
+    assert_eq!(h.digest.as_deref(), Some("b".repeat(64).as_str()));
+    assert!(h.changes[0].roots.is_empty());
+    let r1 = kbl_core::names::ItemId::new("r1".to_owned()).unwrap();
+    assert_eq!(h.changes[1].roots, [r1]);
+    assert_eq!(h.changes[1].counts.uses_added, 1);
+}
