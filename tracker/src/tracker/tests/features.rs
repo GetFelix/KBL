@@ -683,6 +683,65 @@ async fn extend_says_the_set_moved_and_an_ack_clears_it() {
 }
 
 #[tokio::test]
+async fn progress_and_context_say_the_set_moved_and_a_proposal_does_not() {
+    use kbl_core::content::Content;
+    let fake = Fake::default();
+    let (t, f, t1) = built(&fake).await;
+    let was = claim(&t, "w1").await["rulings_version"].as_u64().unwrap();
+    let w1 = agent("w1");
+    let plan = || Content::Text("the plan".into());
+    // Nothing moved: the answers carry no versions.
+    let calm = t.progress(&w1, &t1, plan(), None, None).await.unwrap();
+    assert!(calm.get("rulings_moved").is_none(), "{calm}");
+    assert!(calm.get("rulings_version").is_none());
+    assert!(
+        t.context_read(&w1, &t1)
+            .await
+            .unwrap()
+            .get("rulings_moved")
+            .is_none()
+    );
+    // A proposal waits for a decider, so it moves nothing the holder builds on.
+    act(&t, Role::OrgAdmin, &f, propose("A draft"))
+        .await
+        .unwrap();
+    assert!(
+        t.progress(&w1, &t1, plan(), None, None)
+            .await
+            .unwrap()
+            .get("rulings_moved")
+            .is_none()
+    );
+    // A committed ruling does: the next answer says so, with the versions.
+    act(&t, Role::OrgAdmin, &f, commit("D2", was))
+        .await
+        .unwrap();
+    let now = version(&t, &f).await;
+    let moved = t.progress(&w1, &t1, plan(), None, None).await.unwrap();
+    assert_eq!(moved["rulings_moved"], true);
+    assert_eq!(
+        (
+            moved["rulings_version"].as_u64(),
+            moved["built_on"].as_u64()
+        ),
+        (Some(now), Some(was))
+    );
+    let context = t.context_read(&w1, &t1).await.unwrap();
+    assert_eq!(context["rulings_moved"], true);
+    assert_eq!(context["rulings_version"], now);
+    // The answer carries versions only, never the ruling's text.
+    assert!(!moved.to_string().contains("D2"), "{moved}");
+    // The holder's work is as it was: still held, still built on the old set.
+    let state = t.0.core.lock().await.state.clone();
+    assert_eq!(state.items[&t1].rulings_built_on, Some(was));
+    assert!(state.items[&t1].hold.is_some());
+    // Once it reads and acks the set, the answers go quiet again.
+    t.rulings_read(&w1, &t1, true).await.unwrap();
+    let after = t.progress(&w1, &t1, plan(), None, None).await.unwrap();
+    assert!(after.get("rulings_moved").is_none());
+}
+
+#[tokio::test]
 async fn only_the_holder_reads_rulings_and_only_under_a_feature() {
     let fake = Fake::default();
     let (t, _f, t1) = built(&fake).await;

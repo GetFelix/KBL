@@ -168,7 +168,9 @@ route with `403`.
 ## The claim contract
 
 All seven points are built. Points 1 to 3 are `feature` and `rulings_version` on the claim reply, `rulings_version` on
-`claimed`, `rulings_moved` on the `work_extend` reply, and `work_rulings` with `ack`. Points 4 to 7 are `affects`, the
+`claimed`, `rulings_moved` on the `work_extend` reply and, until the holder acks, on the answer to `work_progress`,
+`work_context` and every other write about the item, and `work_rulings` with `ack`. These carry versions only: a ruling's
+text reaches the holder through `work_rulings`, and a proposal no decider has accepted moves nothing. Points 4 to 7 are `affects`, the
 stale fold and the `rework` item.
 
 Decided in the build for agent proposals: an agent's `ruling_proposed` and `finding` carry a `source` of the agent from

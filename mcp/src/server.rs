@@ -1029,7 +1029,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Read the ruling set of the feature the item you hold is under: its version, the spec commit, and every current ruling with its text. The claim carried the set; work_extend says `rulings_moved` when a decider has changed it since. Read it again here, then set `ack` to true to say you did, which moves the item's built-on version up. Read only otherwise. Refused for an item under no feature."
+        description = "Read the ruling set of the feature the item you hold is under: its version, the spec commit, and every current ruling with its text. The claim carried the set; work_extend, work_progress, work_context and every other write about the item say `rulings_moved` when a decider has changed it since. Read it again here, then set `ack` to true to say you did, which moves the item's built-on version up. Read only otherwise. Refused for an item under no feature."
     )]
     async fn work_rulings(
         &self,
@@ -1231,7 +1231,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Read what is known about an item (context entries and notes people left), or add a context entry with `entry` and `text`. Read before you start."
+        description = "Read what is known about an item (context entries and notes people left), or add a context entry with `entry` and `text`. Read before you start. Under a feature, the read says `rulings_moved` when a decider changed the ruling set since your work began."
     )]
     async fn work_context(
         &self,
@@ -1266,7 +1266,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Record a plan, a branch or a pull request on the item you hold, so a person can see how it is going. Give `usage`, what each model used so far, as you go: the claim's extensions carry it and the tracker charges it against the root's budget. With only `usage` nothing is recorded but the usage. Once the budget is spent the tracker ends the claim."
+        description = "Record a plan, a branch or a pull request on the item you hold, so a person can see how it is going. Under a feature, the answer says `rulings_moved` when a decider changed the ruling set since your work began: read it with work_rulings before you go on. Give `usage`, what each model used so far, as you go: the claim's extensions carry it and the tracker charges it against the root's budget. With only `usage` nothing is recorded but the usage. Once the budget is spent the tracker ends the claim."
     )]
     async fn work_progress(
         &self,
