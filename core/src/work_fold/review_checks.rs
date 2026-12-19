@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Reject, State, cut_chars, derived_id, lanes::glob_matches};
+use super::{ChangesNote, Reject, State, cut_chars, derived_id, lanes::glob_matches};
 use crate::names::ItemId;
 use crate::overlap::normalise;
 use crate::work::{
@@ -50,6 +50,71 @@ pub struct CheckBrief {
     pub version: u64,
 }
 
+/// The review checks a `review_checks_set` for `target` would keep, checked
+/// as the fold checks them: bounds, names, text, tiers and globs. A policy
+/// replay judges a candidate with the same checks.
+pub fn check_review_checks(
+    target: &Target,
+    checks: &[ReviewCheck],
+) -> Result<Vec<ReviewCheck>, Reject> {
+    if target.source.is_empty() || target.repo.is_empty() {
+        return Err(Reject::MissingField);
+    }
+    if target.source.len() > MAX_PR_REF || target.repo.len() > MAX_PR_REF {
+        return Err(Reject::TooLong);
+    }
+    if checks.len() > MAX_REVIEW_CHECKS
+        || checks
+            .iter()
+            .any(|c| c.paths.len() > MAX_REVIEW_CHECK_GLOBS)
+    {
+        return Err(Reject::LimitReached);
+    }
+    if checks.iter().any(|c| {
+        c.name.len() > MAX_REVIEW_CHECK_NAME
+            || c.text.len() > MAX_REVIEW_CHECK_TEXT
+            || c.paths.iter().any(|g| g.len() > MAX_LANE_GLOB)
+    }) {
+        return Err(Reject::TooLong);
+    }
+    let mut kept: Vec<ReviewCheck> = Vec::with_capacity(checks.len());
+    for c in checks {
+        let name = c.name.trim();
+        if name.is_empty()
+            || name.chars().any(char::is_control)
+            || c.text.trim().is_empty()
+            || c.paths.is_empty()
+            || c.tier.as_deref().is_some_and(|t| !valid_review_tier(t))
+            || kept.iter().any(|k| k.name == name)
+        {
+            return Err(Reject::BadReviewCheck);
+        }
+        let mut paths = Vec::with_capacity(c.paths.len());
+        for g in &c.paths {
+            paths.push(normalise(g.trim()).ok_or(Reject::BadReviewCheck)?);
+        }
+        kept.push(ReviewCheck {
+            name: name.to_owned(),
+            paths,
+            tier: c.tier.clone(),
+            text: c.text.clone(),
+        });
+    }
+    Ok(kept)
+}
+
+/// The changed paths of `changes` that `check` covers, or None when it
+/// covers none. Truncated changes match every check, with the paths that
+/// were kept, since the paths that were cut may be the ones it covers.
+pub fn check_matches<'a>(check: &ReviewCheck, changes: &'a ChangesNote) -> Option<Vec<&'a String>> {
+    let matched: Vec<&String> = changes
+        .paths
+        .iter()
+        .filter(|p| check.paths.iter().any(|g| glob_matches(g, p)))
+        .collect();
+    (!matched.is_empty() || changes.truncated).then_some(matched)
+}
+
 impl State {
     /// The review checks for a repo, if a person set any.
     pub fn review_checks_for(&self, target: &Target) -> Option<&ReviewChecks> {
@@ -68,49 +133,7 @@ impl State {
         if rec.actor != Actor::Person {
             return Err(Reject::ActorNotAllowed);
         }
-        if target.source.is_empty() || target.repo.is_empty() {
-            return Err(Reject::MissingField);
-        }
-        if target.source.len() > MAX_PR_REF || target.repo.len() > MAX_PR_REF {
-            return Err(Reject::TooLong);
-        }
-        if checks.len() > MAX_REVIEW_CHECKS
-            || checks
-                .iter()
-                .any(|c| c.paths.len() > MAX_REVIEW_CHECK_GLOBS)
-        {
-            return Err(Reject::LimitReached);
-        }
-        if checks.iter().any(|c| {
-            c.name.len() > MAX_REVIEW_CHECK_NAME
-                || c.text.len() > MAX_REVIEW_CHECK_TEXT
-                || c.paths.iter().any(|g| g.len() > MAX_LANE_GLOB)
-        }) {
-            return Err(Reject::TooLong);
-        }
-        let mut kept: Vec<ReviewCheck> = Vec::with_capacity(checks.len());
-        for c in checks {
-            let name = c.name.trim();
-            if name.is_empty()
-                || name.chars().any(char::is_control)
-                || c.text.trim().is_empty()
-                || c.paths.is_empty()
-                || c.tier.as_deref().is_some_and(|t| !valid_review_tier(t))
-                || kept.iter().any(|k| k.name == name)
-            {
-                return Err(Reject::BadReviewCheck);
-            }
-            let mut paths = Vec::with_capacity(c.paths.len());
-            for g in &c.paths {
-                paths.push(normalise(g.trim()).ok_or(Reject::BadReviewCheck)?);
-            }
-            kept.push(ReviewCheck {
-                name: name.to_owned(),
-                paths,
-                tier: c.tier.clone(),
-                text: c.text.clone(),
-            });
-        }
+        let kept = check_review_checks(target, checks)?;
         let at = self.review_checks.iter().position(|c| c.target == *target);
         if kept.is_empty() {
             let Some(i) = at else {
@@ -191,14 +214,9 @@ impl State {
             if opened.iter().any(|(p, n)| *p == pr && *n == check.name) {
                 continue;
             }
-            let matched: Vec<&String> = changes
-                .paths
-                .iter()
-                .filter(|p| check.paths.iter().any(|g| glob_matches(g, p)))
-                .collect();
-            if matched.is_empty() && !changes.truncated {
+            let Some(matched) = check_matches(check, &changes) else {
                 continue;
-            }
+            };
             let Some(tier) = check.tier.clone().or_else(|| final_tier.clone()) else {
                 continue;
             };

@@ -830,6 +830,9 @@
  "core/src/work_fold/lanes.rs#check_lane_rules": [
   "return Err(Reject::BadLane);"
  ],
+ "core/src/work_fold/review_checks.rs#check_review_checks": [
+  "return Err(Reject::BadReviewCheck);"
+ ],
  "core/src/work_fold/lanes.rs#State::lanes_set": [
   "if rec.actor != Actor::Person {",
   "return Err(Reject::BadLane);"
@@ -2347,11 +2350,11 @@
  ],
  "core/src/work_fold/review_checks.rs#State::review_checks_set": [
   "if rec.actor != Actor::Person {",
-  "return Err(Reject::BadReviewCheck);"
+  "let kept = check_review_checks(target, checks)?;"
  ],
  "core/src/work_fold/review_checks.rs#State::open_check_reviews": [
   "if for_request >= MAX_CHECK_REVIEWS_PER_REQUEST",
-  "if matched.is_empty() && !changes.truncated {"
+  "let Some(matched) = check_matches(check, &changes) else {"
  ],
  "ingest/src/sync.rs#Ingest::auto_merges": [
   "if !self.settings.merge_due {",

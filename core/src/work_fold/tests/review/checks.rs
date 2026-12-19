@@ -334,3 +334,62 @@ fn only_the_fold_opens_a_check_review() {
     l.tracker(review_rec("v3", ReviewPass::Check, "fast"));
     assert_eq!(last(&l), Some(Reject::Format));
 }
+
+#[test]
+fn a_replay_lists_checks_added_and_the_fixes_a_dropped_check_raised() {
+    use crate::replay::{checks_candidate, replay_checks};
+    let mut l = with_checks();
+    l.tracker(changes(
+        HEAD,
+        &["db/migrations/0042.sql", "docs/a.md"],
+        false,
+    ));
+    let c = checks_of(&l)[0].0.to_string();
+    l.agent("w4", claimed(&c, 1));
+    l.agent("w4", finding(&c, FindingVerdict::Fix));
+    l.agent("w4", done(&c, 1, 0));
+    assert_eq!(state(&l).rejections, vec![]);
+    let fix = fix_of(&l, &c);
+
+    // The candidate drops migrations and adds docs.
+    let candidate = checks_candidate(
+        &target(),
+        &[
+            check("docs", &["docs/"], None),
+            check("wire", &["src/proto/**/*.rs", "proto/*.proto"], None),
+        ],
+    )
+    .unwrap();
+    let r = replay_checks(&l.0, &target(), &candidate, 0, u64::MAX);
+    assert_eq!(r.requests, 1);
+    let names: Vec<&str> = r.checks.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["docs", "migrations"]);
+    let docs = &r.checks[0];
+    assert_eq!((docs.added_count, docs.dropped_count), (1, 0));
+    assert_eq!(docs.added[0].pr, PR);
+    let migrations = &r.checks[1];
+    assert_eq!((migrations.added_count, migrations.dropped_count), (0, 1));
+    assert_eq!(migrations.dropped_fixes, 1);
+    assert_eq!(migrations.dropped[0].fixes, [fix]);
+
+    // The checks in force replay to nothing.
+    let same = state(&l)
+        .review_checks_for(&target())
+        .unwrap()
+        .checks
+        .clone();
+    assert!(
+        replay_checks(&l.0, &target(), &same, 0, u64::MAX)
+            .checks
+            .is_empty()
+    );
+    // A candidate the route would refuse is refused with its reason.
+    assert_eq!(
+        checks_candidate(&target(), &[check("docs", &[], None)]),
+        Err(Reject::BadReviewCheck)
+    );
+    assert_eq!(
+        checks_candidate(&target(), &[]),
+        Err(Reject::BadReviewCheck)
+    );
+}

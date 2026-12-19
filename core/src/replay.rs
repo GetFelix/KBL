@@ -1,17 +1,29 @@
 //! Policy replay: what a repo's past would have looked like under candidate
-//! lane rules (docs/work-tracker.md#replaying-a-policy).
+//! lane rules or review checks (docs/work-tracker.md#replaying-a-policy).
 //!
 //! Lane rules are read on every read of a root's lane and nowhere else, so
 //! folding the log a second time with the candidate in force over any
 //! `lanes_set` changes only the lanes, `lane_at_merge`, and what reads them:
 //! the gate, the auto-merges due, and the baselines. The replay folds twice
 //! and compares. It writes nothing.
+//!
+//! Review checks open items, so a second fold with other checks would open
+//! reviews nobody worked and refuse the records of the ones that never
+//! opened. They are matched instead: the real fold is stepped, and at each
+//! `pr_changes` the candidate's checks are matched against the request's
+//! changed paths, with the same matching the fold opens check reviews by.
 
 use serde::Serialize;
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::names::ItemId;
-use crate::work::{Lane, LaneRule, Target, WorkLogged};
-use crate::work_fold::{LaneGate, LaneRules, Reject, State, check_lane_rules, fold};
+use crate::work::{
+    Lane, LaneRule, ReviewCheck, ReviewPass, Target, WorkKind, WorkLogged, WorkRecord,
+};
+use crate::work_fold::{
+    LaneGate, LaneRules, Reject, State, check_lane_rules, check_matches, check_review_checks, fold,
+};
 
 /// The most rows one section of a replay lists; its counts stay whole.
 pub const MAX_REPLAY_ROWS: usize = 500;
@@ -235,6 +247,173 @@ pub fn replay_lanes(
             candidate: with.rejections.len(),
         },
         target,
+    }
+}
+
+/// One request a check would have reviewed, or did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CheckRequest {
+    pub root: ItemId,
+    pub title: String,
+    pub pr: String,
+    /// For a dropped check: the fix items its review of this request raised.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fixes: Vec<ItemId>,
+}
+
+/// What one check name would have changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CheckChange {
+    pub name: String,
+    /// Requests the candidate's check would have reviewed and no check of
+    /// that name did, at most [`MAX_REPLAY_ROWS`], and how many in all.
+    pub added: Vec<CheckRequest>,
+    pub added_count: usize,
+    /// Requests a check of that name reviewed that the candidate would not
+    /// have, with what those reviews raised.
+    pub dropped: Vec<CheckRequest>,
+    pub dropped_count: usize,
+    /// The fix items the dropped reviews raised, in all.
+    pub dropped_fixes: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CheckReplay {
+    pub target: Target,
+    pub from_ms: u64,
+    pub to_ms: u64,
+    /// Requests whose changes ingest recorded in the window.
+    pub requests: u64,
+    /// By check name; a name with nothing added or dropped is left out.
+    pub checks: Vec<CheckChange>,
+}
+
+/// The candidate checks as the fold would keep them, or the fold's reason.
+pub fn checks_candidate(
+    target: &Target,
+    checks: &[ReviewCheck],
+) -> Result<Vec<ReviewCheck>, Reject> {
+    let kept = check_review_checks(target, checks)?;
+    if kept.is_empty() {
+        return Err(Reject::BadReviewCheck);
+    }
+    Ok(kept)
+}
+
+/// Replays `candidate` review checks for `target` over the requests whose
+/// changes were recorded in `from_ms..to_ms`.
+pub fn replay_checks(
+    log: &[(u64, WorkLogged)],
+    target: &Target,
+    candidate: &[ReviewCheck],
+    from_ms: u64,
+    to_ms: u64,
+) -> CheckReplay {
+    // (root, request) -> the candidate's check names that matched any of
+    // the request's recorded changes in the window.
+    let mut would: BTreeMap<(ItemId, String), BTreeSet<String>> = BTreeMap::new();
+    let mut s = State::default();
+    for (offset, rec) in log {
+        s.apply(*offset, rec);
+        let WorkRecord::PrChanges { item, .. } = &rec.record else {
+            continue;
+        };
+        if !(from_ms..to_ms).contains(&rec.at_ms) {
+            continue;
+        }
+        let Some(r) = s.items.get(item) else { continue };
+        let (Some(changes), Some(t)) = (&r.changes, &r.target) else {
+            continue;
+        };
+        if t != target || r.parent.is_some() || changes.at != *offset {
+            continue;
+        }
+        let names = would.entry((item.clone(), changes.pr.clone())).or_default();
+        for c in candidate {
+            if check_matches(c, changes).is_some() {
+                names.insert(c.name.clone());
+            }
+        }
+    }
+    // What did open: each request's check reviews by name, with the fix
+    // items their findings raised.
+    let mut did: BTreeMap<(ItemId, String), BTreeMap<String, Vec<ItemId>>> = BTreeMap::new();
+    for key in would.keys() {
+        let Some(r) = s.items.get(&key.0) else {
+            continue;
+        };
+        let by_name = did.entry(key.clone()).or_default();
+        for c in &r.children {
+            let Some(it) = s.items.get(c) else { continue };
+            let (Some(spec), Some(brief)) = (&it.review, &it.check) else {
+                continue;
+            };
+            if spec.pass != ReviewPass::Check || spec.pr != key.1 {
+                continue;
+            }
+            let fixes: Vec<ItemId> = r
+                .children
+                .iter()
+                .filter_map(|f| s.items.get(f))
+                .filter(|f| {
+                    f.work == WorkKind::Fix && f.finding.is_some_and(|o| it.findings.contains(&o))
+                })
+                .map(|f| f.id.clone())
+                .collect();
+            by_name.entry(brief.name.clone()).or_default().extend(fixes);
+        }
+    }
+    let mut changes: BTreeMap<String, CheckChange> = BTreeMap::new();
+    let entry = |changes: &mut BTreeMap<String, CheckChange>, name: &str| {
+        changes
+            .entry(name.to_owned())
+            .or_insert_with(|| CheckChange {
+                name: name.to_owned(),
+                added: Vec::new(),
+                added_count: 0,
+                dropped: Vec::new(),
+                dropped_count: 0,
+                dropped_fixes: 0,
+            })
+            .clone()
+    };
+    for (key, names) in &would {
+        let title = s
+            .items
+            .get(&key.0)
+            .map(|r| r.title.clone())
+            .unwrap_or_default();
+        let opened = did.get(key).cloned().unwrap_or_default();
+        let request = |fixes: Vec<ItemId>| CheckRequest {
+            root: key.0.clone(),
+            title: title.clone(),
+            pr: key.1.clone(),
+            fixes,
+        };
+        for name in names.iter().filter(|n| !opened.contains_key(*n)) {
+            let mut c = entry(&mut changes, name);
+            c.added_count += 1;
+            if c.added.len() < MAX_REPLAY_ROWS {
+                c.added.push(request(Vec::new()));
+            }
+            changes.insert(name.clone(), c);
+        }
+        for (name, fixes) in opened.iter().filter(|(n, _)| !names.contains(*n)) {
+            let mut c = entry(&mut changes, name);
+            c.dropped_count += 1;
+            c.dropped_fixes += fixes.len();
+            if c.dropped.len() < MAX_REPLAY_ROWS {
+                c.dropped.push(request(fixes.clone()));
+            }
+            changes.insert(name.clone(), c);
+        }
+    }
+    CheckReplay {
+        target: target.clone(),
+        from_ms,
+        to_ms,
+        requests: would.len() as u64,
+        checks: changes.into_values().collect(),
     }
 }
 
