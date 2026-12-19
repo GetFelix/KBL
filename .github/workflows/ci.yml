@@ -89,6 +89,100 @@ jobs:
         env:
           KBL_SWEEP_SEEDS: 400
 
+  # Calls the architecture files leave out, from a rust-analyzer index of the checkout:
+  # docs/architecture.md, "The gate in CI". It is its own job so `rust` keeps its timeout.
+  architecture:
+    name: architecture calls
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: rustup component add rust-analyzer
+      - name: Index the checkout
+        run: rust-analyzer scip . --output "$RUNNER_TEMP/index.scip"
+      - run: cargo build --locked -q -p kbl-tool
+      - name: The report, for the pull request
+        if: always()
+        run: target/debug/kbl-tool arch calls --scip "$RUNNER_TEMP/index.scip" --json > "$RUNNER_TEMP/arch-calls.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: arch-calls
+          path: ${{ runner.temp }}/arch-calls.json
+          if-no-files-found: ignore
+      # Warn-only for its first week, while open branches catch up; then remove continue-on-error.
+      - name: arch calls --strict
+        id: strict
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          target/debug/kbl-tool arch calls --scip "$RUNNER_TEMP/index.scip" --strict 2>&1 | tee "$RUNNER_TEMP/arch-calls.txt"
+      - name: Say what the files leave out
+        if: always()
+        env:
+          OUTCOME: ${{ steps.strict.outcome }}
+        run: |
+          { echo '```'; cat "$RUNNER_TEMP/arch-calls.txt" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$OUTCOME" = failure ]; then
+            echo "::warning title=architecture calls::architecture/ leaves out calls or files this change has; see the job summary. This fails the build once the warning week ends."
+          fi
+      # On main, the call graph goes to kbl-index for ingest, as docs/ingest-setup.md tells other repos to do.
+      - name: Write the call graph
+        if: github.event_name == 'push'
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          target/debug/kbl-tool code-index --scip "$RUNNER_TEMP/index.scip" \
+            --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/out/$GITHUB_SHA.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'push'
+        with:
+          name: kbl-callgraph
+          path: ${{ runner.temp }}/out/
+          retention-days: 1
+
+  # Only this job may write, and only to kbl-index; the index is built above with read access.
+  kbl-index:
+    name: kbl index
+    needs: architecture
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: kbl-index
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: kbl-callgraph
+          path: ${{ runner.temp }}/out
+      - name: Commit it to kbl-index
+        run: |
+          git config user.name "kbl-index"
+          git config user.email "kbl-index@users.noreply.github.com"
+          # A later merge's run writes its own file; an older one must not replace it.
+          git fetch --depth 1 origin main
+          if [ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]; then
+            echo "main moved past $GITHUB_SHA; the newer run writes the index"
+            exit 0
+          fi
+          if git fetch --depth 1 origin kbl-index; then
+            git worktree add "$RUNNER_TEMP/index" FETCH_HEAD
+          else
+            git worktree add --orphan -b kbl-index "$RUNNER_TEMP/index"
+          fi
+          cd "$RUNNER_TEMP/index"
+          # Ingest reads only the head's file, so the branch keeps the newest.
+          git rm -rq --ignore-unmatch index
+          mkdir -p index
+          cp "$RUNNER_TEMP/out/$GITHUB_SHA.json" index/
+          git add index
+          git commit -qm "Call graph of $GITHUB_SHA"
+          git push origin HEAD:kbl-index
+
   # The released Windows binaries must keep building and passing their tests.
   windows:
     name: rust (windows)
