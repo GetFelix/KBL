@@ -967,6 +967,7 @@ async fn the_ado_dry_run_picks_what_the_worker_imports() {
             release_compares: 20,
             deploy_reads: 20,
             decide_commands: true,
+            merge_due: false,
         },
     );
     worker.poll(false).await.unwrap();
@@ -1249,6 +1250,7 @@ async fn the_gitlab_check_sends_no_write_and_the_dry_run_matches_the_worker() {
             release_compares: 20,
             deploy_reads: 20,
             decide_commands: true,
+            merge_due: false,
         },
     );
     worker.poll(false).await.unwrap();

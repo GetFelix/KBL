@@ -918,6 +918,7 @@ fn engine(lab: &Lab, tracker: &Fake, extra: Value) -> Ingest<Gitlab<Lab>, Fake> 
             release_compares: 20,
             deploy_reads: 20,
             decide_commands: true,
+            merge_due: false,
         },
     )
 }

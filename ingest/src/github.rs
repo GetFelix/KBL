@@ -21,7 +21,8 @@ use kbl_core::work::{
 use crate::source::{
     ChangedPaths, Changes, Closed, Comment, Compared, Cursor, Decided, DeployQuery, DirEntry,
     Failure, Fetched, FileRead, HeadLabels, Issue, IssueRef, Links, LiveDeploy, LiveRead, MainRun,
-    Marked, PullRequest, Release, Releases, RevertPr, Source, SourceError, Thread, WriteBack,
+    Marked, MergeAnswer, PullRequest, Release, Releases, RevertPr, Source, SourceError, Thread,
+    WriteBack,
 };
 use crate::sync::tail;
 use kbl_core::work::MAX_DEPLOY_ENVS;
@@ -1268,6 +1269,36 @@ impl<T: Transport> Source for Github<T> {
         match (out.status, number) {
             (201, Some(n)) => Ok(IssueRef::new(repo, n)),
             (s, _) => Err(anyhow!("could not open an issue in {repo}: {s}").into()),
+        }
+    }
+
+    async fn merge_pr(&self, pr: &IssueRef, head: &str) -> Result<MergeAnswer, SourceError> {
+        let out = self
+            .call(Req::put(
+                format!("{}/repos/{}/pulls/{}/merge", self.api, pr.repo, pr.number),
+                json!({ "sha": head, "merge_method": "squash" }),
+            ))
+            .await?;
+        match out.status {
+            200 => Ok(MergeAnswer::Merged),
+            // The head is not the one asked for.
+            409 => Ok(MergeAnswer::HeadMoved),
+            // Not mergeable: protection, a conflict, a draft or a closed request.
+            405 | 422 => {
+                eprintln!(
+                    "kbl-ingest: GitHub would not merge {pr}: {}",
+                    out.body["message"].as_str().unwrap_or("not mergeable")
+                );
+                Ok(MergeAnswer::NotMergeable)
+            }
+            403 | 404 => {
+                eprintln!(
+                    "kbl-ingest: the credential may not merge {pr}: {}",
+                    out.status
+                );
+                Ok(MergeAnswer::NotAllowed)
+            }
+            s => Err(anyhow!("could not merge {pr}: {s}").into()),
         }
     }
 

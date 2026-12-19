@@ -469,6 +469,7 @@ fn ingest_as(rig: &Rig, own: &[&str]) -> Ingest<Github<Script>, Fake> {
             release_compares: cfg.release_compares_per_poll,
             deploy_reads: cfg.deploy_reads_per_poll,
             decide_commands: true,
+            merge_due: false,
         },
     )
 }

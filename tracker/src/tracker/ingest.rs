@@ -83,6 +83,9 @@ fn allowed(record: &WorkRecord) -> bool {
         | WorkRecord::MainStatus { .. }
         | WorkRecord::Reopened { .. }
         | WorkRecord::Shipped { .. } => true,
+        // The start of a lane-based merge, which the fold takes only for a
+        // root that is due at that request and head.
+        WorkRecord::AutoMergeStarted { .. } => true,
         // Where a merged request's merge went, and the request that undid it.
         WorkRecord::Deployed { .. }
         | WorkRecord::RolledBack { .. }
@@ -680,6 +683,11 @@ impl<B: Broker> Tracker<B> {
                         "merged_at_ms": it.lane_at_merge.as_ref().map(|o| o.at_ms),
                         "deploys": it.deploys,
                         "reverted": it.reverted.is_some(),
+                        // The head a lane-based merge would merge now
+                        // (format 57), and whether its start is recorded.
+                        "auto_merge": core.state.auto_merge_ready(item).map(|(pr, head, started)| {
+                            json!({ "pr": pr, "head": head, "started": started })
+                        }),
                     }))
                 })
                 .collect();

@@ -2771,6 +2771,14 @@ without a person, once the shadow numbers say the lane rules are right.
   merge itself is the forge's, for that exact head, so a push after the
   record cannot merge in its place. A root whose request merged at the head
   it recorded is auto-merged.
+- **Who merges.** The GitHub worker, only when its config sets `merge_due`
+  ([ingest setup](ingest-setup.md#merging-what-auto-merge-says-is-due)). The
+  roots it reads carry `auto_merge {pr, head, started}` while a lane-based
+  merge would merge them. Each poll it takes up to 3, writes
+  `auto_merge_started` unless `started` says it is on the log already, and
+  asks GitHub to squash-merge that head only once the tracker took the
+  record. A merge GitHub refused is asked again on the next poll while the
+  root is still due on that head.
 - **The kill switch.** A `reverted` or `rolled_back` on an auto-merged root,
   or a red default branch whose only suspect it is, turns the repo's
   auto-merge off with the trip (`tripped`: when, the root and why) and

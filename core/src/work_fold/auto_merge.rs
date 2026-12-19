@@ -133,11 +133,12 @@ impl State {
         Ok(())
     }
 
-    /// The head a lane-based merge would merge `root`'s request at now, if
+    /// The request and head a lane-based merge would merge `root` at now, if
     /// it would: the root is open with its request open, low and
     /// `merge_ready`, its repo has auto-merge on under the rules in force,
-    /// and its line runs. None once the tracker started merging that head.
-    pub fn auto_merge_due(&self, root: &ItemId) -> Option<(String, String)> {
+    /// and its line runs. `true` once the tracker recorded that it started
+    /// merging that head, so a merge the forge did not finish is asked again.
+    pub fn auto_merge_ready(&self, root: &ItemId) -> Option<(String, String, bool)> {
         let it = self.items.get(root)?;
         if it.parent.is_some() || it.closed.is_some() {
             return None;
@@ -159,14 +160,20 @@ impl State {
         if self.line(target).is_some_and(|l| l.stop.is_some()) {
             return None;
         }
-        if it
+        let started = it
             .auto_merge
             .as_ref()
-            .is_some_and(|n| n.pr == view.pr && n.head == head)
-        {
-            return None;
+            .is_some_and(|n| n.pr == view.pr && n.head == head);
+        Some((view.pr, head, started))
+    }
+
+    /// The request and head a lane-based merge would merge `root` at now, if
+    /// it would and the tracker has not yet started merging that head.
+    pub fn auto_merge_due(&self, root: &ItemId) -> Option<(String, String)> {
+        match self.auto_merge_ready(root)? {
+            (pr, head, false) => Some((pr, head)),
+            _ => None,
         }
-        Some((view.pr, head))
     }
 
     /// Roots a lane-based merge would merge now, with the request and head.
