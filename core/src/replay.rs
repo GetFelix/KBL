@@ -1,5 +1,6 @@
 //! Policy replay: what a repo's past would have looked like under candidate
-//! lane rules or review checks (docs/work-tracker.md#replaying-a-policy).
+//! lane rules, review checks or triage policy
+//! (docs/work-tracker.md#replaying-a-policy).
 //!
 //! Lane rules are read on every read of a root's lane and nowhere else, so
 //! folding the log a second time with the candidate in force over any
@@ -12,17 +13,22 @@
 //! opened. They are matched instead: the real fold is stepped, and at each
 //! `pr_changes` the candidate's checks are matched against the request's
 //! changed paths, with the same matching the fold opens check reviews by.
+//!
+//! The triage policy only accepts what the fold already lets it accept, so
+//! it is asked, record by record, the question the tracker's sweep asks.
 
 use serde::Serialize;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::names::ItemId;
+use crate::triage_policy::TriagePolicy;
 use crate::work::{
     Lane, LaneRule, ReviewCheck, ReviewPass, Target, WorkKind, WorkLogged, WorkRecord,
 };
 use crate::work_fold::{
-    LaneGate, LaneRules, Reject, State, check_lane_rules, check_matches, check_review_checks, fold,
+    Closure, LaneGate, LaneRules, Reject, State, check_lane_rules, check_matches,
+    check_review_checks, fold,
 };
 
 /// The most rows one section of a replay lists; its counts stay whole.
@@ -414,6 +420,284 @@ pub fn replay_checks(
         to_ms,
         requests: would.len() as u64,
         checks: changes.into_values().collect(),
+    }
+}
+
+/// What happened to a root the candidate policy would have accepted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "outcome")]
+pub enum TriageOutcome {
+    /// The policy in force accepted it too; `undone` if a person then took
+    /// that acceptance back.
+    Policy { rule: String, undone: bool },
+    /// A person accepted it this long after the candidate would have, and
+    /// whether they set a tier other than the triage's.
+    Person { after_ms: u64, tier_changed: bool },
+    /// It closed unaccepted: a person rejected or dismissed what the
+    /// candidate would have sent to work.
+    Closed { how: Closure },
+    /// It still waits for an acceptance.
+    Waiting,
+}
+
+/// A root the candidate policy would have accepted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TriageRow {
+    pub item: ItemId,
+    pub title: String,
+    /// When the candidate would have accepted it, and by which rule.
+    pub would_ms: u64,
+    pub rule: String,
+    #[serde(flatten)]
+    pub outcome: TriageOutcome,
+}
+
+/// A root the policy in force accepted that the candidate would have left
+/// for a person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TriageDropped {
+    pub item: ItemId,
+    pub title: String,
+    pub accepted_ms: u64,
+    pub rule: String,
+    /// A person took the acceptance back.
+    pub undone: bool,
+}
+
+/// Counts of [`TriageOutcome`] over the window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct TriageCounts {
+    pub policy: u64,
+    pub policy_undone: u64,
+    pub person: u64,
+    pub person_tier_changed: u64,
+    pub closed: u64,
+    pub waiting: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TriageReplay {
+    /// Roots of this repo only; none for every repo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<Target>,
+    pub from_ms: u64,
+    pub to_ms: u64,
+    /// When the log reached the policy's format. Before it no triage answer
+    /// counts, so with none the replay has nothing to say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_from_ms: Option<u64>,
+    /// Roots the candidate would have accepted in the window.
+    pub would_accept: u64,
+    pub counts: TriageCounts,
+    /// The middle wait a person's acceptance took after the candidate's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub median_person_after_ms: Option<u64>,
+    /// The candidate's acceptances, the ones a person disagreed with first,
+    /// then newest first, at most [`MAX_REPLAY_ROWS`].
+    pub rows: Vec<TriageRow>,
+    /// Acceptances the policy in force made that the candidate would not
+    /// have, at most [`MAX_REPLAY_ROWS`], and how many in all.
+    pub dropped: Vec<TriageDropped>,
+    pub dropped_count: usize,
+}
+
+fn root_of(s: &State, item: &ItemId) -> ItemId {
+    let mut id = item.clone();
+    while let Some(p) = s.items.get(&id).and_then(|it| it.parent.clone()) {
+        id = p;
+    }
+    id
+}
+
+/// How much a row says about the candidate: a person's disagreement first.
+fn concern(o: &TriageOutcome) -> u8 {
+    match o {
+        TriageOutcome::Closed { .. } => 0,
+        TriageOutcome::Policy { undone: true, .. } => 1,
+        TriageOutcome::Person {
+            tier_changed: true, ..
+        } => 2,
+        TriageOutcome::Person { .. } => 3,
+        TriageOutcome::Waiting => 4,
+        TriageOutcome::Policy { .. } => 5,
+    }
+}
+
+/// Replays `candidate` as the triage acceptance policy over `log`, for the
+/// roots of `target` (every repo with none) the candidate would have
+/// accepted in `from_ms..to_ms`.
+///
+/// The policy only accepts; whether a root may be accepted at all is the
+/// fold's (`State::policy_blocker`). So the real fold is stepped, and after
+/// each record its root is asked what the tracker's sweep asks: is it free
+/// for the policy, and does the candidate match it. The first yes is when
+/// the candidate would have accepted it. What the log then shows for that
+/// root is the outcome: the policy in force took it too, a person accepted
+/// it later, or a person closed it. From the candidate's acceptance on, the
+/// log is not a counterfactual: work that would have started did not.
+pub fn replay_triage(
+    log: &[(u64, WorkLogged)],
+    target: Option<&Target>,
+    candidate: &TriagePolicy,
+    from_ms: u64,
+    to_ms: u64,
+) -> TriageReplay {
+    let mut s = State::default();
+    // Root -> when and by which rule the candidate would have accepted it,
+    // and what happened once the log decided it.
+    let mut would: BTreeMap<ItemId, (u64, String, Option<TriageOutcome>)> = BTreeMap::new();
+    let mut dropped: BTreeMap<ItemId, TriageDropped> = BTreeMap::new();
+    let mut policy_from_ms = None;
+    for (offset, rec) in log {
+        let before = match &rec.record {
+            WorkRecord::Accepted { item, tier, .. } => s.items.get(item).map(|it| {
+                let triage_tier = it.proposal.as_ref().map(|p| p.tier);
+                (it.accepted, tier.is_some_and(|t| Some(t) != triage_tier))
+            }),
+            _ => None,
+        };
+        let held = match &rec.record {
+            WorkRecord::AdmissionUndone { item } => s.items.get(item).is_some_and(|it| it.accepted),
+            _ => false,
+        };
+        s.apply(*offset, rec);
+        if policy_from_ms.is_none() && s.policy_from().is_some() {
+            policy_from_ms = Some(rec.at_ms);
+        }
+        let Some(item) = rec.record.item() else {
+            continue;
+        };
+        let root = root_of(&s, item);
+        let Some(it) = s.items.get(&root) else {
+            continue;
+        };
+        if target.is_some_and(|t| it.target.as_ref() != Some(t)) {
+            continue;
+        }
+        match &rec.record {
+            WorkRecord::Accepted {
+                item, admitted_by, ..
+            } if *item == root && it.accepted && before.is_some_and(|(was, _)| !was) => {
+                let tier_changed = before.is_some_and(|(_, c)| c);
+                match (would.get_mut(&root), admitted_by) {
+                    (Some((_, _, o @ None)), Some(rule)) => {
+                        *o = Some(TriageOutcome::Policy {
+                            rule: rule.clone(),
+                            undone: false,
+                        });
+                    }
+                    (Some((at, _, o @ None)), None) => {
+                        *o = Some(TriageOutcome::Person {
+                            after_ms: rec.at_ms.saturating_sub(*at),
+                            tier_changed,
+                        });
+                    }
+                    (None, Some(rule)) if (from_ms..to_ms).contains(&rec.at_ms) => {
+                        dropped.insert(
+                            root.clone(),
+                            TriageDropped {
+                                item: root.clone(),
+                                title: it.title.clone(),
+                                accepted_ms: rec.at_ms,
+                                rule: rule.clone(),
+                                undone: false,
+                            },
+                        );
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            WorkRecord::AdmissionUndone { item } if *item == root && held && !it.accepted => {
+                if let Some((_, _, Some(TriageOutcome::Policy { undone, .. }))) =
+                    would.get_mut(&root)
+                {
+                    *undone = true;
+                }
+                if let Some(d) = dropped.get_mut(&root) {
+                    d.undone = true;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        match would.get_mut(&root) {
+            Some((_, _, o @ None)) => {
+                if let (Some(how), false) = (it.closed, it.accepted) {
+                    *o = Some(TriageOutcome::Closed { how });
+                }
+            }
+            Some(_) => {}
+            None => {
+                if !it.accepted
+                    && (from_ms..to_ms).contains(&rec.at_ms)
+                    && s.policy_blocker(&root).is_ok()
+                    && let Some(rule) = candidate.matching(it)
+                {
+                    would.insert(root, (rec.at_ms, rule.to_owned(), None));
+                }
+            }
+        }
+    }
+    let mut counts = TriageCounts::default();
+    let mut waits: Vec<u64> = Vec::new();
+    let mut rows: Vec<TriageRow> = Vec::with_capacity(would.len());
+    for (item, (at, rule, outcome)) in would {
+        let outcome = outcome.unwrap_or(TriageOutcome::Waiting);
+        match &outcome {
+            TriageOutcome::Policy { undone, .. } => {
+                counts.policy += 1;
+                counts.policy_undone += u64::from(*undone);
+            }
+            TriageOutcome::Person {
+                after_ms,
+                tier_changed,
+            } => {
+                counts.person += 1;
+                counts.person_tier_changed += u64::from(*tier_changed);
+                waits.push(*after_ms);
+            }
+            TriageOutcome::Closed { .. } => counts.closed += 1,
+            TriageOutcome::Waiting => counts.waiting += 1,
+        }
+        let title = s
+            .items
+            .get(&item)
+            .map(|it| it.title.clone())
+            .unwrap_or_default();
+        rows.push(TriageRow {
+            item,
+            title,
+            would_ms: at,
+            rule,
+            outcome,
+        });
+    }
+    waits.sort_unstable();
+    rows.sort_by(|a, b| {
+        (concern(&a.outcome), std::cmp::Reverse(a.would_ms), &a.item).cmp(&(
+            concern(&b.outcome),
+            std::cmp::Reverse(b.would_ms),
+            &b.item,
+        ))
+    });
+    let would_accept = rows.len() as u64;
+    rows.truncate(MAX_REPLAY_ROWS);
+    let mut dropped: Vec<TriageDropped> = dropped.into_values().collect();
+    dropped.sort_by(|a, b| (b.accepted_ms, &b.item).cmp(&(a.accepted_ms, &a.item)));
+    let dropped_count = dropped.len();
+    dropped.truncate(MAX_REPLAY_ROWS);
+    TriageReplay {
+        target: target.cloned(),
+        from_ms,
+        to_ms,
+        policy_from_ms,
+        would_accept,
+        counts,
+        median_person_after_ms: waits.get(waits.len() / 2).copied(),
+        rows,
+        dropped,
+        dropped_count,
     }
 }
 

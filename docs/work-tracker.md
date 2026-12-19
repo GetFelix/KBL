@@ -2834,8 +2834,33 @@ not apply the per-request caps or wait for a final review's tier, so it
 says what the checks match, not whether a review would have opened by a
 given time.
 
-Replaying the triage policy is planned in
-[#761](https://github.com/GetFelix/KBL/issues/761).
+**Triage policy.** `--triage-policy policy.json` takes the file
+`KBL_TRIAGE_POLICY_FILE` names ([accepting routine triage by
+policy](#accepting-routine-triage-by-policy)), refused with the tracker's own
+reason when it would not start with it; an empty policy is refused too.
+`--repo` is optional here: without it every repo's roots count. The policy
+only accepts what the fold already lets a policy accept, so the real fold is
+stepped and after each record its root is asked what the tracker's sweep
+asks: does `policy_blocker` free it, and does a candidate rule match. The
+first yes in the window (`--days`; `--last` counts merges and is refused) is
+when the candidate would have accepted it, and the log after it says what
+happened:
+
+- **The policy in force accepted it too**, and whether a person then took
+  that back (`admission_undone`).
+- **A person accepted it later**, how much later, and whether at another
+  tier than triage chose. The report gives the median wait the candidate
+  would have saved.
+- **A person closed it unaccepted**: the candidate would have sent to work
+  something a person rejected or dismissed. These rows come first.
+- **It still waits.**
+
+It also lists the acceptances the policy in force made that the candidate
+would have left for a person. From a candidate's acceptance on the log is
+not a counterfactual: work that would have started did not, so it says how
+the candidate's answer compares with a person's, not what the work would
+have cost. A log that never reached format 25 has no triage answer a policy
+may read, and the report says so.
 
 ### Auto-merge
 

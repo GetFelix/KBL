@@ -285,6 +285,9 @@
   "if old.len() > MAX_DOC_BYTES || new.len() > MAX_DOC_BYTES {",
   "let Some(script) = script(&a, &b) else {"
  ],
+ "core/src/triage_policy.rs#TriagePolicy::parse": [
+  "if rule.tiers.iter().any(|t| *t >= TIERS) {"
+ ],
  "core/src/work.rs#ProcedureRef::is_valid": [
   "&& self.name.len() <= MAX_PROCEDURE_NAME",
   "&& self.revision.len() <= MAX_PROCEDURE_REVISION"

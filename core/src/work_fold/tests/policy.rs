@@ -478,3 +478,101 @@ fn the_intake_tier_is_the_last_choice() {
     l.tracker(intake(2));
     assert_eq!(last_rejection(&l), Some(Reject::NotAdmissible));
 }
+
+/// Roots r1 to r4, each triaged plainly at tier 2 and finished.
+fn four_triaged() -> Log {
+    let mut l = Log::default();
+    l.person(WorkRecord::FormatRaised { to: 25 });
+    for n in 1..=4 {
+        let (r, t) = (format!("r{n}"), format!("t{n}"));
+        l.tracker(imported(&r));
+        l.tracker(proposed(&t, Some(&r), &t, WorkKind::Triage));
+        l.agent("w2", claimed(&t, 1));
+        l.agent("w2", triaged(&r, |_| {}));
+        l.agent("w2", done(&t, 1, 0));
+    }
+    l
+}
+
+#[test]
+fn a_policy_replay_shows_what_happened_to_each_root_the_candidate_would_accept() {
+    use crate::replay::{TriageOutcome, replay_triage};
+    use crate::triage_policy::TriagePolicy;
+    let mut l = four_triaged();
+    // r1 a person accepts later at another tier; r2 the policy in force
+    // accepts and a person takes back; r3 a person dismisses; r4 waits.
+    l.person(WorkRecord::Accepted {
+        item: id("r1"),
+        tier: Some(0),
+        triage_skipped: None,
+        admitted_by: None,
+    });
+    l.tracker(by_rule("r2", "docs-only"));
+    l.person(WorkRecord::AdmissionUndone { item: id("r2") });
+    l.person(WorkRecord::Closed {
+        item: id("r3"),
+        why: CloseWhy::Dismissed,
+    });
+    assert!(fold(&l.0).rejections.is_empty());
+    let candidate =
+        TriagePolicy::parse(r#"{"rules": [{"name": "tier 2", "tiers": [2]}]}"#).unwrap();
+    let r = replay_triage(&l.0, None, &candidate, 0, u64::MAX);
+    assert_eq!(r.policy_from_ms, Some(0));
+    assert_eq!(r.would_accept, 4);
+    let c = r.counts;
+    assert_eq!(
+        (
+            c.policy,
+            c.policy_undone,
+            c.person,
+            c.person_tier_changed,
+            c.closed,
+            c.waiting
+        ),
+        (1, 1, 1, 1, 1, 1)
+    );
+    // The disagreements come first.
+    let order: Vec<&str> = r.rows.iter().map(|w| w.item.as_str()).collect();
+    assert_eq!(order, ["r3", "r2", "r1", "r4"]);
+    assert_eq!(
+        r.rows[0].outcome,
+        TriageOutcome::Closed {
+            how: Closure::Dismissed
+        }
+    );
+    // r1's triage finished at offset 5 (50 ms); the person accepted at 210.
+    let TriageOutcome::Person { after_ms, .. } = r.rows[2].outcome else {
+        panic!("{:?}", r.rows[2]);
+    };
+    assert_eq!((r.rows[2].would_ms, after_ms), (50, 160));
+    assert_eq!(r.median_person_after_ms, Some(160));
+    assert!(r.dropped.is_empty());
+
+    // A candidate that matches nothing would have left r2 for a person.
+    let none = TriagePolicy::parse(r#"{"rules": [{"name": "urgent", "tiers": [0]}]}"#).unwrap();
+    let r = replay_triage(&l.0, None, &none, 0, u64::MAX);
+    assert_eq!(r.would_accept, 0);
+    assert_eq!(r.dropped_count, 1);
+    assert_eq!(
+        (
+            r.dropped[0].item.as_str(),
+            r.dropped[0].rule.as_str(),
+            r.dropped[0].undone
+        ),
+        ("r2", "docs-only", true)
+    );
+    // Outside the window, nothing.
+    let r = replay_triage(&l.0, None, &candidate, 0, 50);
+    assert_eq!(r.would_accept, 0);
+}
+
+#[test]
+fn a_policy_replay_of_a_log_below_the_policy_format_says_so() {
+    use crate::replay::replay_triage;
+    use crate::triage_policy::TriagePolicy;
+    let mut l = Log::default();
+    l.tracker(imported("r1"));
+    let candidate = TriagePolicy::parse(r#"{"rules": [{"name": "any", "tiers": [2]}]}"#).unwrap();
+    let r = replay_triage(&l.0, None, &candidate, 0, u64::MAX);
+    assert_eq!((r.policy_from_ms, r.would_accept), (None, 0));
+}

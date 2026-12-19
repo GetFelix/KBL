@@ -7007,6 +7007,12 @@ impl State {
         }
     }
 
+    /// The offset from which a triage answer counts for the triage policy:
+    /// where the log reached its format. None before.
+    pub fn policy_from(&self) -> Option<u64> {
+        self.policy_since
+    }
+
     /// Why the triage policy may not accept `item` now, or Ok when it may.
     /// The fold and the tracker both ask, so a rule can only accept a root
     /// whose triage finished with a plain answer and that nobody has decided on.

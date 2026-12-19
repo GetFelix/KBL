@@ -53,5 +53,6 @@ pub mod spec_marks;
 pub mod stored;
 pub mod story;
 pub mod task;
+pub mod triage_policy;
 pub mod work;
 pub mod work_fold;
