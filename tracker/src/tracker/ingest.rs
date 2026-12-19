@@ -6,8 +6,8 @@ use kbl_core::artifact::INLINE_LIMIT;
 use kbl_core::content::Content;
 use kbl_core::names::{ItemId, Key};
 use kbl_core::work::{
-    Actor, ArchitectureReason, CloseWhy, PrPhase, ReviewPass, ReviewSpec, Source, WorkKind,
-    WorkRecord,
+    Actor, ArchitectureReason, CloseWhy, IncidentSource, PrPhase, ReviewPass, ReviewSpec, Source,
+    WorkKind, WorkRecord,
 };
 use kbl_core::work_fold::{State, WriteBackState};
 use serde_json::{Value, json};
@@ -90,6 +90,9 @@ fn allowed(record: &WorkRecord) -> bool {
         WorkRecord::Deployed { .. }
         | WorkRecord::RolledBack { .. }
         | WorkRecord::Reverted { .. } => true,
+        // An incident read from an incident source; a hand-written one is a
+        // person's, and which roots caused it is a person's call.
+        WorkRecord::Incident { source, .. } => *source != IncidentSource::Manual,
         // Whether it opens fix work is the tracker's call, under `auto_fix_tries`.
         WorkRecord::CheckFailed { fix, .. } => !fix,
         // Upstream's labels and milestone and a rule's class; never a person's title or tier.

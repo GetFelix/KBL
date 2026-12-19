@@ -19,6 +19,9 @@ pub(crate) struct Config {
     pub(crate) jira: Option<JiraConfig>,
     pub(crate) ado: Option<AdoConfig>,
     pub(crate) gitlab: Option<GitlabConfig>,
+    /// Incidents from PagerDuty, written beside the source's own records.
+    #[serde(default)]
+    pub(crate) pagerduty: Option<crate::pagerduty::PagerdutyConfig>,
     /// The least seconds between polls when no webhook wakes it, and never
     /// below 60. The worker stretches the gap when the request budget needs it.
     #[serde(default = "default_poll")]
@@ -334,6 +337,9 @@ impl Config {
             !cfg.rules.is_empty() || cfg.tracker.group.is_some(),
             "there are no intake rules; a worker takes them from the tracker only with tracker.group set"
         );
+        if let Some(pd) = &cfg.pagerduty {
+            pd.check().context("pagerduty")?;
+        }
         for name in &cfg.allowed_secrets {
             ensure!(
                 is_secret_name(name),

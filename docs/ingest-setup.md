@@ -182,6 +182,34 @@ conflict, a draft) and a credential that may not merge (403 or 404) are logged, 
 root is still due on that head the merge is asked again on the next poll; a push makes the new head due only once its
 own checks and review make it `merge_ready`.
 
+### Incidents from PagerDuty
+
+Ingest can read incidents from PagerDuty and write them as [incidents](work-tracker.md#incidents), so a person can
+name the merged roots that caused one. Add a `pagerduty` block to `ingest.json`:
+
+```json
+"pagerduty": {
+  "token_env": "PAGERDUTY_TOKEN",
+  "services": [
+    { "service_id": "P1ABCDE", "env": "production", "repos": ["github:GetFelix/felix"] }
+  ]
+}
+```
+
+- **The key** is a PagerDuty REST API key that can read incidents and nothing else, in the variable `token_env`
+  names or the file `token_file` names (exactly one). Ingest only lists incidents: it never creates, acknowledges or
+  resolves one, and never pages anyone.
+- **`services`** maps each PagerDuty service to the environment its incidents happen in (the same name its deploys
+  use) and the repos, as `source:owner/name`, whose merges may cause them, 1 to 8. Only mapped services are asked
+  for; an incident of any other service is never read.
+- **Each poll** lists the mapped services' incidents created in the last `lookback_days` (default 7, up to 90), at
+  most `incident_reads_per_poll` pages of 100 (default 5, up to 20), and writes the ones this run has not written as
+  they stand: a new incident, or one whose resolution moved. A refusal or a 429 from PagerDuty is logged and the rest
+  of the poll goes on; the next poll reads again. These requests are not counted in the source's request budget.
+- **Titles** stay off the log unless `"keep_titles": true`: an incident's title can name a customer. Kept, a title
+  is cut to 200 bytes and redacted like a note. The id, start, resolution, environment and link always go on.
+- `api` defaults to `https://api.pagerduty.com`; set it for an EU account (`https://api.eu.pagerduty.com`).
+
 ### Code index for the call graph
 
 A feature's call-graph edges come from a file the repo's own CI writes, never from ingest or an agent
