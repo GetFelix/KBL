@@ -598,7 +598,7 @@ A person's token can also read the team's work. These calls write nothing:
 | `GET /v1/work/items/{item}/provenance` | A merged root's [provenance statement](#provenance): an in-toto statement for the commit its request merged as. `409` with `not_merged`, `not_a_root`, `no_commit` or `unknown_item` when there is none |
 | `GET /v1/work/metrics/time-to-human` | Time to first human action over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.count`, `p50_ms` and `p90_ms` of the waits a person ended in the window, the same per reason in `by_kind` (`proposal`, `question`, `failure`, `review`, `other`), `open` (items waiting now with no person action yet) and `oldest_open_since_ms`. `truncated` is true, with `complete_since_ms`, when the oldest finished waits were dropped past the 20,000 kept, or the tracker restored its state from a snapshot, and the window reaches back before what the fold has seen. Open waits are not in the percentiles. See [Time to first human action](#time-to-first-human-action) |
 | `GET /v1/work/metrics/summary-trust` | How often the summaries people marked were marked accurate over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.rated` (attempts whose standing mark was written in the window), `accurate`, `not_accurate`, `accurate_permille` (null with nothing rated), `unrated` (finished attempts with no mark now, whatever the window), `min_sample` (10) and `undated`. A person only. See [Summary trust](#summary-trust) |
-| `GET /v1/work/metrics/lanes` | The [risk lanes](#risk-lanes) over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.lanes`, per lane, `merged` (requests merged in the window, by the lane they had), `would_merge` (those a low-lane auto-merge would have taken), `open`, and from format 53 `deployed`, `rolled_back` and `reverted` among the merged; `open` lists each open root with its lane; `rules` the repos' rules. Person only |
+| `GET /v1/work/metrics/lanes` | The [risk lanes](#risk-lanes) over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.lanes`, per lane, `merged` (requests merged in the window, by the lane they had), `would_merge` (those a low-lane auto-merge would have taken), `open`, from format 53 `deployed`, `rolled_back` and `reverted` among the merged, and `disagreed` and `would_merge_disagreed`, the merges whose [disagreement](#risk-lanes) signals show the lane misjudged them; `stats.disagreed` lists those merges and `stats.gates` each repo's gate for a lane-based merge; `open` lists each open root with its lane; `rules` the repos' rules. Person only |
 
 An unknown item answers `409` with `why: unknown_item`, like the agent calls.
 A path that is not a valid item id is a `400`.
@@ -2668,6 +2668,28 @@ exactly as without lanes.
   repos' rules. From format 53 it also counts, of the merged ones, those
   [deployed](#deploys-and-reverts), those an environment rolled back and
   those a later request reverted.
+- **Disagreement.** A merged root disagreed with its lane when something on
+  its request or after its merge showed the lane misjudged it, read from the
+  log with no record written for the purpose: a review finding sent back as
+  a `fix` (`review_fix`), a holdout scenario that failed (`holdout_failed`),
+  a person's send-back for changes, counted from format 55
+  (`changes_requested`), a red default branch with the root's merge as the
+  only one since green (`broke_main`), a rollback (`rolled_back`) and a
+  revert (`reverted`). The first three show a reviewer caught something on a
+  change the rules called safe; with auto-merge that catch would not happen.
+  Per lane, `disagreed` counts the merged roots with any signal (once each)
+  and each signal on its own, and `would_merge_disagreed` the disagreeing
+  roots a lane-based merge would have taken. `stats.disagreed` lists the
+  window's disagreeing merges, newest first, at most 50, with their signals.
+  A later fix that only touches the same files is not counted.
+- **The gate.** `stats.gates` gives each repo with rules a gate for a
+  lane-based merge: `shadow`, the low-lane merges under the current rules
+  that a lane-based merge would have taken, whatever the window; `disagreed`
+  among them, with up to 20 of those roots, newest first; `needed`, 30; and
+  `open`, true when `shadow` reaches `needed` with none disagreeing. New
+  rules are a new `version`, so the count starts again: the earlier merges
+  were sorted by other rules. Nothing reads the gate yet; a low-lane
+  auto-merge will be offered only for a repo whose gate is open.
 
 | Record | Written by | Holds |
 | --- | --- | --- |

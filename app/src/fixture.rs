@@ -55,6 +55,31 @@ pub fn trust(days: u32) -> crate::logic::numbers::Trust {
     }
 }
 
+/// A sample answer to the lane metrics read: a low lane that sorted most merges right, one
+/// that a review caught and one that was reverted, and a repo short of its gate.
+#[cfg_attr(not(feature = "fixture"), allow(dead_code))]
+pub fn lane_metrics(days: u32) -> crate::logic::lanes::LaneMetrics {
+    let body = serde_json::json!({ "days": days, "stats": {
+        "lanes": [
+            { "lane": "low", "merged": 14, "would_merge": 12, "open": 3,
+              "disagreed": { "roots": 2, "review_fix": 1, "reverted": 1 } },
+            { "lane": "medium", "merged": 9, "would_merge": 0, "open": 4,
+              "disagreed": { "roots": 1, "changes_requested": 1 } },
+            { "lane": "high", "merged": 5, "would_merge": 0, "open": 2 }
+        ],
+        "disagreed": [
+            { "item": "w-fixture-reverted", "lane": "low", "signals": { "reverted": true } },
+            { "item": "w-fixture-reviewed", "lane": "low", "signals": { "review_fix": true } }
+        ],
+        "gates": [
+            { "target": { "source": "github", "repo": "GetFelix/KBL" }, "version": 7,
+              "shadow": 12, "disagreed": 2, "needed": 30, "open": false,
+              "roots": ["w-fixture-reverted", "w-fixture-reviewed"] }
+        ]
+    }});
+    crate::logic::lanes::parse_lane_metrics(&body).expect("the sample reads")
+}
+
 /// A sample answer to the Workers page's pool read: the fixture's supervisor running its pool,
 /// and a second one that stopped checking in.
 #[cfg_attr(not(feature = "fixture"), allow(dead_code))]

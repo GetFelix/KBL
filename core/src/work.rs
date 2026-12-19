@@ -536,8 +536,17 @@ pub const FORMAT_V53: u32 = 53;
 /// (docs/work-tracker.md#architecture-station).
 pub const FORMAT_V54: u32 = 54;
 
+/// The format of shadow disagreement: a root keeps how many times a person
+/// sent its request back for changes, which lane metrics count with the other
+/// signals that the lane misjudged a merge (docs/work-tracker.md#risk-lanes).
+pub const FORMAT_V55: u32 = 55;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V54;
+pub const FORMAT: u32 = FORMAT_V55;
+
+/// Low-lane merges under a repo's current lane rules, with no disagreement,
+/// before a lane-based merge may be offered for the repo.
+pub const LANE_GATE_MERGES: u64 = 30;
 
 /// Days between two sweeps of a repo's architecture files unless a person
 /// set another, and the most a person may set.

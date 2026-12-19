@@ -7,6 +7,7 @@ use dioxus::prelude::*;
 
 use super::Top;
 use crate::app::{self, Store};
+use crate::logic::lanes::{disagreed_text, gate_text, lane_name, root_signals};
 use crate::logic::numbers::{Row, WINDOWS, metrics_text, trust_text};
 use crate::tracker::Outcome;
 
@@ -85,6 +86,7 @@ pub fn Metrics() -> Element {
                             Table { head: vec!["Week".into(), "Done".into()], rows: t.weeks.clone(), empty: "No weeks in this window." }
                         }
                         Trust { days: d }
+                        Lanes { days: d }
                         section { class: "surface span-6",
                             div { class: "row", span { class: "title", "Time in each stage" } }
                             Table {
@@ -243,6 +245,110 @@ fn Trust(days: u32) -> Element {
         section { class: "surface span-12 trust",
             div { class: "row", span { class: "title", "Trust in summaries" } }
             {body}
+        }
+    }
+}
+
+/// Risk lanes in shadow mode, from the tracker: per lane, the merges and how many disagreed
+/// with the lane, and per repo whether a lane-based merge may be offered. Raw counts only.
+#[component]
+fn Lanes(days: u32) -> Element {
+    let mut store: Store = use_context();
+    let mut asked = use_signal(|| 0u32);
+    let read = use_resource(move || {
+        let tracker = store.tracker.read().clone();
+        let _ = asked.read();
+        async move {
+            match tracker {
+                None => None,
+                Some(t) => Some(t.lane_metrics(days).await),
+            }
+        }
+    });
+    let body = match &*read.read() {
+        None => rsx! { p { class: "note", "Reading the tracker." } },
+        Some(None) => rsx! {
+            p { class: "note", "Risk lanes come from the tracker, which shows them to people signed in." }
+            button { class: "btn small", r#type: "button", onclick: move |_| store.sign_in_open.set(true), "Sign in" }
+        },
+        Some(Some(Err(o))) => {
+            let why = match o {
+                Outcome::Refused { why, .. } => why.clone(),
+                Outcome::Failed { reason } => reason.clone(),
+                _ => "The tracker did not answer.".to_string(),
+            };
+            rsx! {
+                p { class: "note", "{why}" }
+                button { class: "btn small", r#type: "button", onclick: move |_| asked += 1, "Try again" }
+            }
+        }
+        Some(Some(Ok(m))) => {
+            let rows: Vec<Row> = m
+                .lanes
+                .iter()
+                .map(|l| Row {
+                    label: lane_name(&l.lane).to_string(),
+                    cells: vec![
+                        l.merged.to_string(),
+                        l.would_merge.to_string(),
+                        disagreed_text(l),
+                    ],
+                })
+                .collect();
+            let gates: Vec<String> = m.gates.iter().map(gate_text).collect();
+            let roots = m.disagreed.clone();
+            rsx! {
+                Table {
+                    head: vec!["Lane".into(), "Merged".into(), "Would auto-merge".into(), "Disagreed".into()],
+                    rows,
+                    empty: "No lanes in this window.",
+                }
+                if gates.is_empty() {
+                    p { class: "note", "No repo has lane rules, so no repo has a gate for auto-merge." }
+                }
+                for (i , g) in gates.iter().enumerate() {
+                    p { key: "{i}", class: "metrics-note", "{g}" }
+                }
+                if !roots.is_empty() {
+                    p { class: "note", "Merges that disagreed with their lane, newest first:" }
+                    ul { class: "child-list",
+                        for r in roots {
+                            DisagreedRow { key: "{r.item}", root: r }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    rsx! {
+        section { class: "surface span-12 lane-metrics",
+            div { class: "row", span { class: "title", "Risk lanes" } }
+            p { class: "note", "A merge disagreed with its lane when a review sent back a fix, a holdout failed, a person sent it back, it was the only merge before main went red, or it was rolled back or reverted. Nothing merges by a lane yet." }
+            {body}
+        }
+    }
+}
+
+#[component]
+fn DisagreedRow(root: crate::logic::lanes::DisagreedRoot) -> Element {
+    let store: Store = use_context();
+    let title = app::item_now(store, &root.item)
+        .map(|r| r.title)
+        .unwrap_or_else(|| root.item.clone());
+    let id = root.item.clone();
+    let signals = root_signals(&root);
+    let lane = lane_name(&root.lane).to_string();
+    rsx! {
+        li {
+            span { class: "child-kind", "{lane}" }
+            button {
+                r#type: "button",
+                class: "btn small",
+                "data-id": "{root.item}",
+                onclick: move |_| app::open_item(store, Some(id.clone())),
+                "{title}"
+            }
+            span { class: "child-holder", "{signals}" }
         }
     }
 }

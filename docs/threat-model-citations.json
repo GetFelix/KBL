@@ -791,6 +791,9 @@
   "None => (Lane::High, LaneWhy::by(LaneBy::NoChanges)),",
   "let would_merge = lane == Lane::Low && changes.is_some() && self.merge_ready(root);"
  ],
+ "core/src/work_fold/lanes.rs#State::lane_stats": [
+  "let d = self.disagreement_with(&it.id, &broke);"
+ ],
  "core/src/work_fold/lanes.rs#State::lanes_set": [
   "if rec.actor != Actor::Person {",
   "return Err(Reject::BadLane);"

@@ -25,6 +25,7 @@ pub mod header;
 pub mod home;
 pub mod inbox;
 pub mod keys;
+pub mod lanes;
 pub mod list;
 pub mod markdown;
 pub mod metrics;

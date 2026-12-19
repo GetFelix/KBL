@@ -3189,3 +3189,45 @@ fn the_fifty_fourth_format_runs_the_architecture_station() {
     assert_eq!(api.last_opened_ms, Some(86_401_160));
     assert_eq!(api.last_commit.as_deref().map(|c| &c[..4]), Some("eeee"));
 }
+
+/// The fifty-fifth format keeps on a root how many times a person sent its
+/// request back for changes, which lane metrics count with the other signals
+/// that the lane misjudged a merge. The log raises from 54, so the root's
+/// lane rules and changes are older than the raise; an agent's send-back is
+/// refused and a second one on the same request changes nothing. Its folded
+/// state is pinned in `wasm/golden/format_55.state.json`.
+const FORMAT_55_LOG: &str = include_str!("work_format_55.jsonl");
+
+#[test]
+fn the_fifty_fifth_format_counts_requested_changes_as_a_disagreement() {
+    use kbl_core::work::{Lane, Target};
+    assert_eq!(kbl_core::work::FORMAT_V55, 55);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V55) };
+    let log = entries(FORMAT_55_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    assert_eq!(
+        s.rejections
+            .iter()
+            .map(|r| (r.offset, r.why))
+            .collect::<Vec<_>>(),
+        [(19, Reject::ActorNotAllowed), (21, Reject::NoChange)]
+    );
+    let r1 = kbl_core::names::ItemId::new("r1".to_owned()).unwrap();
+    assert_eq!(s.items[&r1].changes_asked, 1);
+    let d = s.disagreement(&r1).unwrap();
+    assert!(d.changes_requested && d.reverted && !d.review_fix);
+    let stats = s.lane_stats(0, u64::MAX);
+    let low = stats.lanes[Lane::Low as usize];
+    assert_eq!((low.merged, low.disagreed.roots), (1, 1));
+    assert_eq!(stats.disagreed.len(), 1);
+    let gate = s
+        .lane_gate(&Target {
+            source: "github".into(),
+            repo: "GetFelix/felix".into(),
+        })
+        .unwrap();
+    assert!(!gate.open);
+}

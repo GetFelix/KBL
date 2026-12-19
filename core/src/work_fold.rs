@@ -15,7 +15,7 @@ use crate::names::{AgentName, ItemId, Key};
 use crate::work::{
     Actor, Assignee, CloseWhy, DoneWhen, Evidence, FORMAT, FORMAT_V1, FORMAT_V4, FORMAT_V5,
     FORMAT_V6, FORMAT_V8, FORMAT_V13, FORMAT_V14, FORMAT_V21, FORMAT_V25, FORMAT_V27, FORMAT_V30,
-    FORMAT_V38, FORMAT_V41, FORMAT_V45, FORMAT_V46, FindingVerdict, MAX_ASK_OPTION_LEN,
+    FORMAT_V38, FORMAT_V41, FORMAT_V45, FORMAT_V46, FORMAT_V55, FindingVerdict, MAX_ASK_OPTION_LEN,
     MAX_ASK_OPTIONS, MAX_BLOCK_REASON, MAX_BLOCK_RESOURCE, MAX_CHECK_BYTES, MAX_FINDING_FILE,
     MAX_FINDING_TITLE, MAX_FINDINGS, MAX_MAIN_REPOS, MAX_MAIN_SUSPECTS, MAX_POOL_REASON,
     MAX_PR_REF, MAX_RELATED, MAX_REVERT_TEST, MAX_REVIEWER, MAX_REVIEWS_PER_ROOT, MAX_RULE_CHECKS,
@@ -84,8 +84,9 @@ pub use graph::{EdgeKind, FeatureGraph, GraphEdge, NotApplied};
 pub use holdouts::{HoldoutOutcome, HoldoutResults, Holdouts, VerifySpec};
 pub use human_wait::{HumanWaitStats, KindStats, QueueEntry, WaitKind};
 pub use lanes::{
-    BUILT_IN_HIGH, ChangesNote, LaneBy, LaneCount, LaneOutcome, LaneRules, LaneStats, LaneView,
-    LaneWhy, glob_matches,
+    BUILT_IN_HIGH, ChangesNote, Disagreed, Disagreement, DisagreementCount, LaneBy, LaneCount,
+    LaneGate, LaneOutcome, LaneRules, LaneStats, LaneView, LaneWhy, MAX_DISAGREED, MAX_GATE_ROOTS,
+    glob_matches,
 };
 pub use projects::{MAX_ANCESTORS, Project, ProjectCount};
 pub use retro::{
@@ -921,6 +922,10 @@ pub struct Item {
     /// A person sent the open pull request back for changes. Cleared like `review_ask`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes_ask: Option<ChangesAsk>,
+    /// How many times a person sent the root's request back for changes.
+    /// Never cleared. Format 55.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub changes_asked: u32,
     /// A person recorded the merge. While the item is closed as merged this is
     /// who said so; if upstream then shows the request open or closed unmerged,
     /// the item reopens into Needs you with this still set. Cleared by a
@@ -2787,6 +2792,7 @@ impl State {
             block: None,
             review_ask: None,
             changes_ask: None,
+            changes_asked: 0,
             merge_marked: None,
             assignee: None,
             left_scope_by_sync: false,
@@ -4433,6 +4439,8 @@ impl State {
                 if rec.actor != Actor::Person {
                     return Err(Reject::ActorNotAllowed);
                 }
+                // Older logs kept only the open ask, and fold as they did.
+                let counted = self.format() >= FORMAT_V55;
                 let it = self.item_mut(item)?;
                 if it.closed.is_some() {
                     return Err(Reject::Closed);
@@ -4456,6 +4464,9 @@ impl State {
                 });
                 // The ask was answered.
                 it.review_ask = None;
+                if counted {
+                    it.changes_asked = it.changes_asked.saturating_add(1);
+                }
             }
             WorkRecord::MergeMarked { item } => {
                 if rec.actor != Actor::Person {
