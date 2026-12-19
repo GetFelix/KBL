@@ -48,6 +48,13 @@ pub(crate) struct Config {
     /// recently merged roots. The rest wait for the next poll.
     #[serde(default = "default_deploy_reads")]
     pub(crate) deploy_reads_per_poll: u32,
+    /// Whether ingest merges the pull requests the tracker says a lane-based
+    /// merge would merge now (auto-merge, format 57). Off unless set, so a
+    /// person turning auto-merge on for a repo merges nothing until the
+    /// deployment also allows it; the credential then needs pull request and
+    /// contents write.
+    #[serde(default)]
+    pub(crate) merge_due: bool,
     /// Whether ingest reads `/decide` and `/kbl-link` comments on a
     /// feature's issue and relays them. Off unless set: proposals still sync.
     #[serde(default)]

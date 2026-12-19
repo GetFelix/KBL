@@ -15,7 +15,7 @@ use crate::names::{AgentName, ItemId, Key};
 use crate::work::{
     Actor, Assignee, CloseWhy, DoneWhen, Evidence, FORMAT, FORMAT_V1, FORMAT_V4, FORMAT_V5,
     FORMAT_V6, FORMAT_V8, FORMAT_V13, FORMAT_V14, FORMAT_V21, FORMAT_V25, FORMAT_V27, FORMAT_V30,
-    FORMAT_V38, FORMAT_V41, FORMAT_V45, FORMAT_V46, FindingVerdict, MAX_ASK_OPTION_LEN,
+    FORMAT_V38, FORMAT_V41, FORMAT_V45, FORMAT_V46, FORMAT_V55, FindingVerdict, MAX_ASK_OPTION_LEN,
     MAX_ASK_OPTIONS, MAX_BLOCK_REASON, MAX_BLOCK_RESOURCE, MAX_CHECK_BYTES, MAX_FINDING_FILE,
     MAX_FINDING_TITLE, MAX_FINDINGS, MAX_MAIN_REPOS, MAX_MAIN_SUSPECTS, MAX_POOL_REASON,
     MAX_PR_REF, MAX_RELATED, MAX_REVERT_TEST, MAX_REVIEWER, MAX_REVIEWS_PER_ROOT, MAX_RULE_CHECKS,
@@ -33,6 +33,9 @@ use crate::work::{
 };
 
 mod architecture;
+mod architecture_history;
+mod auto_merge;
+mod baselines;
 mod check_flips;
 mod code;
 mod contenders;
@@ -45,6 +48,7 @@ mod graph;
 mod holdouts;
 mod human_wait;
 mod lanes;
+mod lines;
 mod projects;
 mod retro;
 mod review_checks;
@@ -62,6 +66,13 @@ pub use snapshots::{
 mod tests;
 
 pub use architecture::{ArchitectureNote, ArchitectureScope};
+pub use architecture_history::{
+    ArchitectureChange, ArchitectureHistory, MAX_ARCHITECTURE_CHANGES, MAX_CHANGE_ROOTS,
+};
+pub use auto_merge::{AutoMerge, AutoMergeNote, Trip, TripWhy};
+pub use baselines::{
+    Baseline, Baselines, LaneBaseline, MAX_REWORK_PATHS, MAX_REWORKED, Reworked, StationBaseline,
+};
 pub use check_flips::CheckFlips;
 pub use code::{CodeIndex, CodeRead, CodeWork, IndexError, IndexFile, ItemCode};
 pub use contenders::Selection;
@@ -84,14 +95,18 @@ pub use graph::{EdgeKind, FeatureGraph, GraphEdge, NotApplied};
 pub use holdouts::{HoldoutOutcome, HoldoutResults, Holdouts, VerifySpec};
 pub use human_wait::{HumanWaitStats, KindStats, QueueEntry, WaitKind};
 pub use lanes::{
-    BUILT_IN_HIGH, ChangesNote, LaneBy, LaneCount, LaneOutcome, LaneRules, LaneStats, LaneView,
-    LaneWhy, glob_matches,
+    BUILT_IN_HIGH, ChangesNote, Disagreed, Disagreement, DisagreementCount, LaneBy, LaneCount,
+    LaneGate, LaneOutcome, LaneRules, LaneStats, LaneView, LaneWhy, MAX_DISAGREED, MAX_GATE_ROOTS,
+    check_lane_rules, glob_matches,
 };
+pub use lines::{Line, LineCause, LineStint, LineStop};
 pub use projects::{MAX_ANCESTORS, Project, ProjectCount};
 pub use retro::{
     RetroDecision, RetroNote, RetroProposal, RetroScope, RetroSignal, SignalKind, retro_count,
 };
-pub use review_checks::{CheckBrief, MAX_CHECK_PATHS, ReviewChecks};
+pub use review_checks::{
+    CheckBrief, MAX_CHECK_PATHS, ReviewChecks, check_matches, check_review_checks,
+};
 pub use trust::{MIN_SAMPLE, TrustStats};
 pub use usage::Reported;
 pub use waiting_since::WaitingSince;
@@ -921,6 +936,13 @@ pub struct Item {
     /// A person sent the open pull request back for changes. Cleared like `review_ask`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes_ask: Option<ChangesAsk>,
+    /// How many times a person sent the root's request back for changes.
+    /// Never cleared. Format 55.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub changes_asked: u32,
+    /// On a root: the head the tracker started merging by its lane. Format 57.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_merge: Option<AutoMergeNote>,
     /// A person recorded the merge. While the item is closed as merged this is
     /// who said so; if upstream then shows the request open or closed unmerged,
     /// the item reopens into Needs you with this still set. Cleared by a
@@ -1294,6 +1316,17 @@ pub enum Reject {
     StationOff,
     /// A sweep before the repo's interval since its last pass ran out.
     NotDue,
+    /// Auto-merge turned on for a repo whose lane gate is not open.
+    GateClosed,
+    /// An `architecture_changed` that does not start from the tree the fold
+    /// holds for the repo.
+    StaleTree,
+    /// A backfilled `architecture_changed` for a repo whose history already
+    /// has a change from ingest's reads.
+    HistoryStarted,
+    /// An `auto_merge_started` for a root a lane-based merge would not merge
+    /// now, or not at that request and head.
+    NotDueToMerge,
     /// A policy `accepted` or `admission_undone` that the item's state does
     /// not allow: a triage answer that asks a person something, was edited
     /// or went stale, or an item a person already decided on or that work
@@ -1580,6 +1613,15 @@ pub struct State {
     /// Each followed repo's default branch, in the order first reported. Format 28.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mains: Vec<MainBranch>,
+    /// Each repo's line: whether it is stopped and why. Format 56.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<Line>,
+    /// Each repo's auto-merge, once a person set it. Format 57.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_merges: Vec<AutoMerge>,
+    /// Each repo's architecture history. Format 58.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub architecture_histories: Vec<ArchitectureHistory>,
     /// Feature roots by item. Format 30.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<ItemId, Feature>,
@@ -1590,6 +1632,10 @@ pub struct State {
     /// Each repo's risk lane rules, the latest record per repo. Format 38.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lanes: Vec<LaneRules>,
+    /// A replay's candidate lane rules, in force over `lanes` for their repo.
+    /// Set only by [`State::with_lane_candidate`], never by a record.
+    #[serde(skip)]
+    pub lane_candidate: Option<LaneRules>,
     /// Each repo's review checks, the latest record per repo. Format 47.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub review_checks: Vec<ReviewChecks>,
@@ -2787,6 +2833,8 @@ impl State {
             block: None,
             review_ask: None,
             changes_ask: None,
+            changes_asked: 0,
+            auto_merge: None,
             merge_marked: None,
             assignee: None,
             left_scope_by_sync: false,
@@ -4433,6 +4481,8 @@ impl State {
                 if rec.actor != Actor::Person {
                     return Err(Reject::ActorNotAllowed);
                 }
+                // Older logs kept only the open ask, and fold as they did.
+                let counted = self.format() >= FORMAT_V55;
                 let it = self.item_mut(item)?;
                 if it.closed.is_some() {
                     return Err(Reject::Closed);
@@ -4456,6 +4506,9 @@ impl State {
                 });
                 // The ask was answered.
                 it.review_ask = None;
+                if counted {
+                    it.changes_asked = it.changes_asked.saturating_add(1);
+                }
             }
             WorkRecord::MergeMarked { item } => {
                 if rec.actor != Actor::Person {
@@ -4969,6 +5022,7 @@ impl State {
                 }
                 if merged_now {
                     self.note_merge(offset, item, &status.pr);
+                    self.architecture_merged(item);
                     if let (Some(view), Some(it)) = (shadow, self.items.get_mut(item)) {
                         it.lane_at_merge = Some(LaneOutcome::of(view, offset, rec.at_ms));
                     }
@@ -5030,6 +5084,40 @@ impl State {
                 every_days,
                 off,
             } => self.architecture_set(rec, target, *every_days, *off)?,
+            WorkRecord::ArchitectureChanged {
+                target,
+                commit,
+                from_digest,
+                digest,
+                delta,
+                committed_ms,
+                backfill,
+            } => self.architecture_changed(
+                offset,
+                rec,
+                target,
+                commit,
+                (*committed_ms, *backfill),
+                from_digest.as_deref(),
+                digest.as_deref(),
+                delta,
+            )?,
+            WorkRecord::AutoMergeSet { target, on } => {
+                self.auto_merge_set(offset, rec, target, *on)?
+            }
+            WorkRecord::AutoMergeStarted { item, pr, head } => {
+                self.auto_merge_started(offset, rec, item, pr, head)?
+            }
+            WorkRecord::LineStopped {
+                target,
+                reason,
+                fix,
+            } => self.line_stopped(offset, rec, target, reason, fix.as_ref())?,
+            WorkRecord::LineRestarted { target, why } => self.line_restarted(rec, target, why)?,
+            WorkRecord::LineSet {
+                target,
+                on_main_red,
+            } => self.line_set(rec, target, *on_main_red)?,
             WorkRecord::ReviewChecksSet { target, checks } => {
                 self.review_checks_set(offset, rec, target, checks)?
             }
@@ -6121,6 +6209,22 @@ impl State {
                 self.new_item(f);
             }
         }
+        if state == MainState::Red {
+            let sole = self.mains.get(i).and_then(|m| match m.merged.as_slice() {
+                [one] => Some(one.item.clone()),
+                _ => None,
+            });
+            if let Some(root) = sole {
+                self.trip_auto_merge(offset, rec.at_ms, &root, TripWhy::BrokeMain);
+            }
+            let fix = self.mains[i].fix.clone();
+            let target = Target {
+                source: source.clone(),
+                repo: repo.clone(),
+            };
+            let check = check.cloned().unwrap_or_default();
+            self.line_on_red(offset, rec.at_ms, &target, &check, fix);
+        }
         Ok(())
     }
 
@@ -6901,6 +7005,12 @@ impl State {
                 .map(Some)
                 .ok_or(Reject::NotHolder),
         }
+    }
+
+    /// The offset from which a triage answer counts for the triage policy:
+    /// where the log reached its format. None before.
+    pub fn policy_from(&self) -> Option<u64> {
+        self.policy_since
     }
 
     /// Why the triage policy may not accept `item` now, or Ok when it may.

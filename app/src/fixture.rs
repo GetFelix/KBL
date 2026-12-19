@@ -55,6 +55,47 @@ pub fn trust(days: u32) -> crate::logic::numbers::Trust {
     }
 }
 
+/// A sample answer to the lane metrics read: a low lane that sorted most merges right, one
+/// that a review caught and one that was reverted, and a repo short of its gate.
+#[cfg_attr(not(feature = "fixture"), allow(dead_code))]
+pub fn lane_metrics(days: u32) -> crate::logic::lanes::LaneMetrics {
+    let body = serde_json::json!({ "days": days,
+      "baselines": { "from_ms": 0, "to_ms": 1, "within_days": 14,
+        "lanes": [
+            { "lane": "low", "settled": 11, "reverted": 1, "reworked": 2, "pending": 3 },
+            { "lane": "medium", "settled": 7, "reverted": 0, "reworked": 1, "pending": 2 },
+            { "lane": "high", "settled": 4, "reverted": 0, "reworked": 1, "pending": 1 }
+        ],
+        "stations": [
+            { "work": "architecture", "settled": 2, "reverted": 0, "reworked": 0, "pending": 0 },
+            { "work": "fix", "settled": 18, "reverted": 1, "reworked": 4, "pending": 6 },
+            { "work": "fix_main", "settled": 2, "reverted": 0, "reworked": 0, "pending": 0 }
+        ] },
+      "auto_merge": [
+        { "target": { "source": "github", "repo": "GetFelix/KBL" }, "on": false,
+          "tripped": { "at": 40, "at_ms": 1_765_890_000_000u64, "item": "w-fixture-reverted", "why": "reverted" } }
+      ],
+      "stats": {
+        "lanes": [
+            { "lane": "low", "merged": 14, "would_merge": 12, "open": 3,
+              "disagreed": { "roots": 2, "review_fix": 1, "reverted": 1 } },
+            { "lane": "medium", "merged": 9, "would_merge": 0, "open": 4,
+              "disagreed": { "roots": 1, "changes_requested": 1 } },
+            { "lane": "high", "merged": 5, "would_merge": 0, "open": 2 }
+        ],
+        "disagreed": [
+            { "item": "w-fixture-reverted", "lane": "low", "signals": { "reverted": true } },
+            { "item": "w-fixture-reviewed", "lane": "low", "signals": { "review_fix": true } }
+        ],
+        "gates": [
+            { "target": { "source": "github", "repo": "GetFelix/KBL" }, "version": 7,
+              "shadow": 12, "disagreed": 2, "needed": 30, "open": false,
+              "roots": ["w-fixture-reverted", "w-fixture-reviewed"] }
+        ]
+    }});
+    crate::logic::lanes::parse_lane_metrics(&body).expect("the sample reads")
+}
+
 /// A sample answer to the Workers page's pool read: the fixture's supervisor running its pool,
 /// and a second one that stopped checking in.
 #[cfg_attr(not(feature = "fixture"), allow(dead_code))]
@@ -213,6 +254,42 @@ mod tests {
         assert!(places.unplaced.iter().any(|u| u.item == "gh-2260"));
         assert!(places.unplaced.iter().all(|u| u.why == "undeclared"));
         assert!(at("gh-2219").is_empty() && !places.unplaced.iter().any(|u| u.item == "gh-2219"));
+    }
+
+    #[test]
+    fn the_home_fixtures_agent_is_given_the_slice_its_item_sits_in() {
+        let f = Fixture::home();
+        let mut b = Board::new();
+        for (n, r) in f.records.iter().enumerate() {
+            b.apply(n as u64, r).unwrap();
+        }
+        let all: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/architecture.json")).unwrap();
+        let tree = crate::logic::arch::parse_tree(&all["GetFelix/KBL"])
+            .tree
+            .unwrap();
+        let s = b
+            .architecture_slice("GetFelix/KBL", &tree, "gh-2244")
+            .unwrap()
+            .unwrap();
+        let spots: Vec<&str> = s.in_role("spot").map(|e| e.id.as_str()).collect();
+        assert_eq!(spots, ["core/work-fold", "wasm/folder"]);
+        assert!(s.in_role("spot").all(|e| e.about.is_some()));
+        assert!(s.in_role("parent").any(|e| e.id == "core"));
+        assert!(s.in_role("neighbour").count() > 0);
+        assert!(s.unplaced.is_none());
+        // An item with no files is given no part, and says why.
+        let none = b
+            .architecture_slice("GetFelix/KBL", &tree, "gh-2260")
+            .unwrap()
+            .unwrap();
+        assert!(none.unplaced_text().unwrap().contains("no files entry"));
+        // An item of another repo is not in this one.
+        assert!(
+            b.architecture_slice("GetFelix/KBL", &tree, "gh-2219")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

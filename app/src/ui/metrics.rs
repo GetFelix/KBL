@@ -7,6 +7,10 @@ use dioxus::prelude::*;
 
 use super::Top;
 use crate::app::{self, Store};
+use crate::logic::lanes::{
+    GateLine, auto_merge_on, auto_merge_request, auto_merge_text, disagreed_text, gate_text,
+    lane_name, root_signals, share_text, station_name,
+};
 use crate::logic::numbers::{Row, WINDOWS, metrics_text, trust_text};
 use crate::tracker::Outcome;
 
@@ -85,6 +89,7 @@ pub fn Metrics() -> Element {
                             Table { head: vec!["Week".into(), "Done".into()], rows: t.weeks.clone(), empty: "No weeks in this window." }
                         }
                         Trust { days: d }
+                        Lanes { days: d }
                         section { class: "surface span-6",
                             div { class: "row", span { class: "title", "Time in each stage" } }
                             Table {
@@ -243,6 +248,205 @@ fn Trust(days: u32) -> Element {
         section { class: "surface span-12 trust",
             div { class: "row", span { class: "title", "Trust in summaries" } }
             {body}
+        }
+    }
+}
+
+/// Risk lanes in shadow mode, from the tracker: per lane, the merges and how many disagreed
+/// with the lane, and per repo whether a lane-based merge may be offered. Raw counts only.
+#[component]
+fn Lanes(days: u32) -> Element {
+    let mut store: Store = use_context();
+    let mut asked = use_signal(|| 0u32);
+    let read = use_resource(move || {
+        let tracker = store.tracker.read().clone();
+        let _ = asked.read();
+        async move {
+            match tracker {
+                None => None,
+                Some(t) => Some(t.lane_metrics(days).await),
+            }
+        }
+    });
+    let body = match &*read.read() {
+        None => rsx! { p { class: "note", "Reading the tracker." } },
+        Some(None) => rsx! {
+            p { class: "note", "Risk lanes come from the tracker, which shows them to people signed in." }
+            button { class: "btn small", r#type: "button", onclick: move |_| store.sign_in_open.set(true), "Sign in" }
+        },
+        Some(Some(Err(o))) => {
+            let why = match o {
+                Outcome::Refused { why, .. } => why.clone(),
+                Outcome::Failed { reason } => reason.clone(),
+                _ => "The tracker did not answer.".to_string(),
+            };
+            rsx! {
+                p { class: "note", "{why}" }
+                button { class: "btn small", r#type: "button", onclick: move |_| asked += 1, "Try again" }
+            }
+        }
+        Some(Some(Ok(m))) => {
+            let rows: Vec<Row> = m
+                .lanes
+                .iter()
+                .map(|l| Row {
+                    label: lane_name(&l.lane).to_string(),
+                    cells: vec![
+                        l.merged.to_string(),
+                        l.would_merge.to_string(),
+                        disagreed_text(l),
+                    ],
+                })
+                .collect();
+            let gates: Vec<(GateLine, String, Option<String>, bool)> = m
+                .gates
+                .iter()
+                .map(|g| {
+                    (
+                        g.clone(),
+                        gate_text(g),
+                        auto_merge_text(m, &g.repo),
+                        auto_merge_on(m, &g.repo),
+                    )
+                })
+                .collect();
+            let roots = m.disagreed.clone();
+            let baseline_rows = |lines: &[crate::logic::lanes::BaselineLine],
+                                 name: &dyn Fn(&str) -> String|
+             -> Vec<Row> {
+                lines
+                    .iter()
+                    .map(|b| Row {
+                        label: name(&b.name),
+                        cells: vec![
+                            share_text(b.reverted, b.settled),
+                            share_text(b.reworked, b.settled),
+                            b.pending.to_string(),
+                        ],
+                    })
+                    .collect()
+            };
+            let baselines = m.baselines.clone().map(|b| {
+                (
+                    b.within_days,
+                    baseline_rows(&b.lanes, &|n| lane_name(n).to_string()),
+                    baseline_rows(&b.stations, &|n| station_name(n)),
+                )
+            });
+            let baseline_head = |first: &str| -> Vec<String> {
+                vec![
+                    first.into(),
+                    "Reverted".into(),
+                    "Reworked".into(),
+                    "Too recent".into(),
+                ]
+            };
+            rsx! {
+                Table {
+                    head: vec!["Lane".into(), "Merged".into(), "Would auto-merge".into(), "Disagreed".into()],
+                    rows,
+                    empty: "No lanes in this window.",
+                }
+                if let Some((within, lanes, stations)) = baselines {
+                    p { class: "note",
+                        "Within {within} days of each merge: reverted by a later request, or changed again by a later merge to the same files. A merge counts once its {within} days have passed."
+                    }
+                    Table { head: baseline_head("Lane"), rows: lanes, empty: "No merges in this window." }
+                    Table { head: baseline_head("Station"), rows: stations, empty: "No merges in this window." }
+                }
+                if gates.is_empty() {
+                    p { class: "note", "No repo has lane rules, so no repo has a gate for auto-merge." }
+                }
+                for (g , text , auto , on) in gates {
+                    GateRow { key: "{g.repo}", gate: g, text, auto, on, reread: move |_| asked += 1 }
+                }
+                if !roots.is_empty() {
+                    p { class: "note", "Merges that disagreed with their lane, newest first:" }
+                    ul { class: "child-list",
+                        for r in roots {
+                            DisagreedRow { key: "{r.item}", root: r }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    rsx! {
+        section { class: "surface span-12 lane-metrics",
+            div { class: "row", span { class: "title", "Risk lanes" } }
+            p { class: "note", "A merge disagreed with its lane when a review sent back a fix, a holdout failed, a person sent it back, it was the only merge before main went red, or it was rolled back or reverted. Nothing merges by a lane yet." }
+            {body}
+        }
+    }
+}
+
+#[component]
+fn DisagreedRow(root: crate::logic::lanes::DisagreedRoot) -> Element {
+    let store: Store = use_context();
+    let title = app::item_now(store, &root.item)
+        .map(|r| r.title)
+        .unwrap_or_else(|| root.item.clone());
+    let id = root.item.clone();
+    let signals = root_signals(&root);
+    let lane = lane_name(&root.lane).to_string();
+    rsx! {
+        li {
+            span { class: "child-kind", "{lane}" }
+            button {
+                r#type: "button",
+                class: "btn small",
+                "data-id": "{root.item}",
+                onclick: move |_| app::open_item(store, Some(id.clone())),
+                "{title}"
+            }
+            span { class: "child-holder", "{signals}" }
+        }
+    }
+}
+
+/// One repo's gate line, its auto-merge in words, and the switch: on only through an open gate.
+#[component]
+fn GateRow(
+    gate: GateLine,
+    text: String,
+    auto: Option<String>,
+    on: bool,
+    reread: EventHandler<()>,
+) -> Element {
+    let store: Store = use_context();
+    let mut sending = use_signal(|| false);
+    let mut said = use_signal(|| None::<String>);
+    let signed_in = app::signed_in(store).is_some();
+    let can = signed_in && (on || gate.open);
+    let busy = *sending.read();
+    let flip = move |_| {
+        let r = auto_merge_request(&gate, !on);
+        sending.set(true);
+        said.set(None);
+        spawn(async move {
+            match app::feature_send(store, r).await {
+                Ok(_) => reread.call(()),
+                Err((why, _)) => said.set(Some(why)),
+            }
+            sending.set(false);
+        });
+    };
+    rsx! {
+        div { class: "gate-row",
+            p { class: "metrics-note", "{text}" }
+            if let Some(a) = auto {
+                p { class: "note", "{a}" }
+            }
+            if can {
+                button {
+                    class: "btn small",
+                    r#type: "button",
+                    disabled: busy,
+                    onclick: flip,
+                    if on { "Turn auto-merge off" } else { "Turn auto-merge on" }
+                }
+            }
+            p { class: "note", role: "status", "{said.read().clone().unwrap_or_default()}" }
         }
     }
 }

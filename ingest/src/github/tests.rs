@@ -1528,7 +1528,34 @@ async fn reverts_are_merged_requests_into_the_default_branch() {
             pr(8, false, "main", "Reverts GetFelix/felix#4"),
             pr(7, true, "release", "Reverts GetFelix/felix#5"),
             pr(6, true, "main", "Fixes the build"),
+            pr(
+                10,
+                true,
+                "main",
+                &format!("Revert \"Speed up\"\n\nThis reverts commit {}.", sha('a'))
+            ),
+            pr(
+                11,
+                true,
+                "main",
+                &format!("This reverts commit {}.", sha('b'))
+            ),
         ])),
+    );
+    // A `git revert` names a commit: GitHub says which merged request brought it in.
+    gh.on(
+        "GET",
+        &format!("/commits/{}/pulls", sha('a')),
+        ok(json!([
+            pr(1, false, "main", ""),
+            pr(2, true, "main", "Speed up"),
+        ])),
+    );
+    // A commit that came in by no request names none.
+    gh.on(
+        "GET",
+        &format!("/commits/{}/pulls", sha('b')),
+        ok(json!([])),
     );
     let got: Vec<_> = github(&gh)
         .reverts("GetFelix/felix")
@@ -1539,7 +1566,33 @@ async fn reverts_are_merged_requests_into_the_default_branch() {
         .collect();
     assert_eq!(
         got,
-        [("GetFelix/felix#9".to_owned(), "GetFelix/felix#3".to_owned())]
+        [
+            ("GetFelix/felix#9".to_owned(), "GetFelix/felix#3".to_owned()),
+            (
+                "GetFelix/felix#10".to_owned(),
+                "GetFelix/felix#2".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_git_revert_names_the_full_commit_and_quoted_text_names_none() {
+    let full = "c0ffee".repeat(6) + "c0ff";
+    assert_eq!(
+        reverted_commits(&format!("This reverts commit {full}.")),
+        [full.as_str()]
+    );
+    // A short hash or a quoted one is not a claim.
+    assert!(reverted_commits("This reverts commit c0ffee.").is_empty());
+    assert!(reverted_commits(&format!("```\nThis reverts commit {full}.\n```")).is_empty());
+    // Twice is once.
+    assert_eq!(
+        reverted_commits(&format!(
+            "This reverts commit {full}.\nThis reverts commit {full}."
+        ))
+        .len(),
+        1
     );
 }
 

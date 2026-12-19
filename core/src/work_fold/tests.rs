@@ -3217,6 +3217,7 @@ fn chained_answers_stop_at_the_depth_cap() {
 mod agent_notes;
 mod analysis;
 mod architecture;
+mod architecture_history;
 mod asks;
 mod assignee;
 mod blocks;
@@ -3238,6 +3239,7 @@ mod held_unclear;
 mod human_wait;
 mod inbox;
 mod inherited;
+mod lines;
 mod needs;
 mod outside;
 mod plan;

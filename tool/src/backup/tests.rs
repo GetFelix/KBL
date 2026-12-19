@@ -379,3 +379,43 @@ async fn a_retry_that_finds_another_record_at_the_offset_stops() {
         .unwrap_err();
     assert!(err.to_string().contains("holds something else"), "{err}");
 }
+
+#[test]
+fn a_read_only_command_reads_a_work_backup_with_no_network() {
+    let log: Vec<(u64, Vec<u8>)> = include_str!("../../../core/tests/work_format_58.jsonl")
+        .lines()
+        .enumerate()
+        .map(|(i, l)| (i as u64 + 3, l.as_bytes().to_vec()))
+        .collect();
+    let tip = log.last().unwrap().0 + 1;
+    let (text, _) = render(Log::Work, &log, tip).unwrap();
+    let dir = std::env::temp_dir().join(format!("kbl-replay-backup-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("work.backup");
+    std::fs::write(&path, &text).unwrap();
+    assert_eq!(work_records(&path).unwrap(), log);
+
+    // The lane replay runs on it: the rules in force change nothing.
+    let decoded = crate::replay::decode(&work_records(&path).unwrap()).unwrap();
+    let felix = kbl_core::work::Target {
+        source: "github".into(),
+        repo: "GetFelix/felix".into(),
+    };
+    let rules = crate::replay::read_lanes(
+        r#"{"rules": [{"paths": ["docs/"], "lane": "low"}], "default": "high"}"#,
+        &felix,
+    )
+    .unwrap();
+    let r = kbl_core::replay::replay_lanes(&decoded, rules, 0, u64::MAX);
+    assert_eq!(r.changed_merged_count, 0);
+    let report = crate::replay::markdown(&r, true);
+    assert!(
+        report.contains("# Lane replay for github:GetFelix/felix"),
+        "{report}"
+    );
+    assert!(report.contains("## Gate for auto-merge under the candidate"));
+    // An edited file is refused.
+    std::fs::write(&path, text.replacen("tracker", "trackex", 1)).unwrap();
+    assert!(work_records(&path).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

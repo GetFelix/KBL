@@ -3189,3 +3189,216 @@ fn the_fifty_fourth_format_runs_the_architecture_station() {
     assert_eq!(api.last_opened_ms, Some(86_401_160));
     assert_eq!(api.last_commit.as_deref().map(|c| &c[..4]), Some("eeee"));
 }
+
+/// The fifty-fifth format keeps on a root how many times a person sent its
+/// request back for changes, which lane metrics count with the other signals
+/// that the lane misjudged a merge. The log raises from 54, so the root's
+/// lane rules and changes are older than the raise; an agent's send-back is
+/// refused and a second one on the same request changes nothing. Its folded
+/// state is pinned in `wasm/golden/format_55.state.json`.
+const FORMAT_55_LOG: &str = include_str!("work_format_55.jsonl");
+
+#[test]
+fn the_fifty_fifth_format_counts_requested_changes_as_a_disagreement() {
+    use kbl_core::work::{Lane, Target};
+    assert_eq!(kbl_core::work::FORMAT_V55, 55);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V55) };
+    let log = entries(FORMAT_55_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    assert_eq!(
+        s.rejections
+            .iter()
+            .map(|r| (r.offset, r.why))
+            .collect::<Vec<_>>(),
+        [(19, Reject::ActorNotAllowed), (21, Reject::NoChange)]
+    );
+    let r1 = kbl_core::names::ItemId::new("r1".to_owned()).unwrap();
+    assert_eq!(s.items[&r1].changes_asked, 1);
+    let d = s.disagreement(&r1).unwrap();
+    assert!(d.changes_requested && d.reverted && !d.review_fix);
+    let stats = s.lane_stats(0, u64::MAX);
+    let low = stats.lanes[Lane::Low as usize];
+    assert_eq!((low.merged, low.disagreed.roots), (1, 1));
+    assert_eq!(stats.disagreed.len(), 1);
+    let gate = s
+        .lane_gate(&Target {
+            source: "github".into(),
+            repo: "GetFelix/felix".into(),
+        })
+        .unwrap();
+    assert!(!gate.open);
+}
+
+/// The fifty-sixth format stops a repo's line. Its records are refused
+/// before the raise and from an agent. After it a person opts the repo in, a
+/// red default branch stops the line naming its `fix_main`, a second stop is
+/// `no_change`, green leaves it stopped until a person restarts it, and a
+/// person's own stop and restart follow. Its folded state is pinned in
+/// `wasm/golden/format_56.state.json`.
+const FORMAT_56_LOG: &str = include_str!("work_format_56.jsonl");
+
+#[test]
+fn the_fifty_sixth_format_stops_the_line() {
+    use kbl_core::work::Target;
+    use kbl_core::work_fold::LineCause;
+    assert_eq!(kbl_core::work::FORMAT_V56, 56);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V56) };
+    let log = entries(FORMAT_56_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    assert_eq!(
+        s.rejections
+            .iter()
+            .map(|r| (r.offset, r.why))
+            .collect::<Vec<_>>(),
+        [
+            (1, Reject::Format),
+            (6, Reject::ActorNotAllowed),
+            (9, Reject::NoChange),
+        ]
+    );
+    let line = s
+        .line(&Target {
+            source: "github".into(),
+            repo: "GetFelix/felix".into(),
+        })
+        .unwrap();
+    assert!(line.on_main_red);
+    let stop = line.stop.as_ref().unwrap();
+    assert_eq!(
+        (stop.cause, stop.reason.as_str()),
+        (LineCause::Person, "holding for the release")
+    );
+    assert_eq!(
+        line.history.iter().map(|h| h.cause).collect::<Vec<_>>(),
+        [LineCause::MainRed, LineCause::Person]
+    );
+    let r1 = kbl_core::names::ItemId::new("r1".to_owned()).unwrap();
+    assert!(s.line_holds(&r1).is_some());
+}
+
+/// The fifty-seventh format turns auto-merge on for a repo through its lane
+/// gate. Both records are refused before the raise. After it, with one
+/// low-lane merge, turning it on is `gate_closed`, off is `no_change`, an
+/// agent's switch is refused, and the tracker's merge of a ready root is
+/// `not_due_to_merge` while auto-merge is off. Its folded state is pinned in
+/// `wasm/golden/format_57.state.json`; the gate opening and the kill switch
+/// are covered by the fold's own tests.
+const FORMAT_57_LOG: &str = include_str!("work_format_57.jsonl");
+
+#[test]
+fn the_fifty_seventh_format_gates_auto_merge() {
+    use kbl_core::work::Target;
+    assert_eq!(kbl_core::work::FORMAT_V57, 57);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V57) };
+    let log = entries(FORMAT_57_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    let whys: Vec<Reject> = s.rejections.iter().map(|r| r.why).collect();
+    assert_eq!(
+        whys,
+        [
+            Reject::Format,
+            Reject::GateClosed,
+            Reject::NoChange,
+            Reject::ActorNotAllowed,
+            Reject::NotDueToMerge,
+        ]
+    );
+    let felix = Target {
+        source: "github".into(),
+        repo: "GetFelix/felix".into(),
+    };
+    assert!(s.auto_merge(&felix).is_none());
+    let gate = s.lane_gate(&felix).unwrap();
+    assert_eq!((gate.shadow, gate.open), (1, false));
+    assert!(s.auto_merges_due().is_empty());
+}
+
+/// The fifty-eighth format puts a repo's architecture changes on the log.
+/// The record is refused before the raise. After it, the first read starts
+/// the history, an agent's record is refused, a read of the same tree is
+/// `duplicate`, and one that does not start from the tree the history ends
+/// at is `stale_tree`. A change after a merge names the root merged since
+/// the change before. Its folded state is pinned in
+/// `wasm/golden/format_58.state.json`.
+const FORMAT_58_LOG: &str = include_str!("work_format_58.jsonl");
+
+#[test]
+fn the_fifty_eighth_format_keeps_architecture_history() {
+    use kbl_core::work::Target;
+    assert_eq!(kbl_core::work::FORMAT_V58, 58);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V58) };
+    let log = entries(FORMAT_58_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    let whys: Vec<Reject> = s.rejections.iter().map(|r| r.why).collect();
+    assert_eq!(
+        whys,
+        [
+            Reject::Format,
+            Reject::ActorNotAllowed,
+            Reject::Duplicate,
+            Reject::StaleTree,
+        ]
+    );
+    let felix = Target {
+        source: "github".into(),
+        repo: "GetFelix/felix".into(),
+    };
+    let h = s.architecture_history(&felix).unwrap();
+    assert_eq!(h.count, 2);
+    assert_eq!(h.digest.as_deref(), Some("b".repeat(64).as_str()));
+    assert!(h.changes[0].roots.is_empty());
+    let r1 = kbl_core::names::ItemId::new("r1".to_owned()).unwrap();
+    assert_eq!(h.changes[1].roots, [r1]);
+    assert_eq!(h.changes[1].counts.uses_added, 1);
+}
+
+/// The fifty-ninth format lets a person backfill a repo's architecture
+/// history from git. A backfill is refused before the raise; after it, only
+/// a person backfills, and only until the repo's first change from ingest's
+/// reads, which goes on from the backfilled tree. Its folded state is pinned
+/// in `wasm/golden/format_59.state.json`.
+const FORMAT_59_LOG: &str = include_str!("work_format_59.jsonl");
+
+#[test]
+fn the_fifty_ninth_format_backfills_architecture_history() {
+    use kbl_core::work::Target;
+    assert_eq!(kbl_core::work::FORMAT_V59, 59);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V59) };
+    let log = entries(FORMAT_59_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    let whys: Vec<Reject> = s.rejections.iter().map(|r| r.why).collect();
+    assert_eq!(
+        whys,
+        [
+            Reject::Format,
+            Reject::ActorNotAllowed,
+            Reject::HistoryStarted,
+        ]
+    );
+    let felix = Target {
+        source: "github".into(),
+        repo: "GetFelix/felix".into(),
+    };
+    let h = s.architecture_history(&felix).unwrap();
+    assert_eq!(h.count, 3);
+    assert!(h.live());
+    let backfilled: Vec<bool> = h.changes.iter().map(|c| c.backfill).collect();
+    assert_eq!(backfilled, [true, true, false]);
+    assert_eq!(h.changes[1].committed_ms, Some(950));
+    assert_eq!(h.digest.as_deref(), Some("c".repeat(64).as_str()));
+}

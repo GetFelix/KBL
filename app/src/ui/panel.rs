@@ -151,6 +151,9 @@ fn PanelFor(id: String) -> Element {
                             StorySection { item: item.clone(), story }
                         }
                         Linked { item: item.clone() }
+                        if let Some(repo) = item.repo.clone() {
+                            AgentSliceBlock { item: item.clone(), repo }
+                        }
                         Timeline { events: events.clone(), now }
                         History { item: item.clone(), events, story, now }
                     }
@@ -161,6 +164,118 @@ fn PanelFor(id: String) -> Element {
                         h2 { class: "panel-title", id: "panel-title", "No such item" }
                         p { class: "muted", "{why}" }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// What an agent holding the item is given of its repo's architecture map, as the fold builds
+/// the same slice the tracker hands out: the parts the work sits in with what they use and what
+/// uses them, what holds them and what they declare. A box opens the full map there. Nothing
+/// shows for a repo with no map.
+#[component]
+fn AgentSliceBlock(item: ItemRow, repo: String) -> Element {
+    let store: Store = use_context();
+    let read_repo = repo.clone();
+    let tree = use_resource(move || {
+        let r = read_repo.clone();
+        async move {
+            app::arch_read(store, Some(r))
+                .await
+                .map(|v| crate::logic::arch::parse_tree(&v).tree)
+        }
+    });
+    let Some(Ok(Some(tree))) = tree.read().clone() else {
+        return rsx! {};
+    };
+    let Some(Ok(Some(slice))) = app::arch_slice(store, &repo, &tree, &item.id) else {
+        return rsx! {};
+    };
+    let held = item.held_attempt.is_some();
+    let open = move |at: Option<String>, part: Option<String>| {
+        let repo = repo.clone();
+        let item = item.id.clone();
+        move |_| {
+            app::show_arch(
+                store,
+                crate::logic::arch::ArchView {
+                    repo: Some(repo.clone()),
+                    at: at.clone(),
+                    part: part.clone(),
+                    item: Some(item.clone()),
+                    ..Default::default()
+                },
+            )
+        }
+    };
+    let spots: Vec<_> = slice.in_role("spot").cloned().collect();
+    let parents: Vec<_> = slice.in_role("parent").cloned().collect();
+    let children: Vec<_> = slice.in_role("child").cloned().collect();
+    let cut = slice.cut_text();
+    rsx! {
+        section { class: "panel-block", aria_labelledby: "slice-title",
+            h3 { class: "panel-sec", id: "slice-title", "What the agent was given" }
+            if let Some(why) = slice.unplaced_text() {
+                p { class: "muted", "{why}" }
+            }
+            if !parents.is_empty() {
+                p { class: "muted",
+                    "In "
+                    {parents.iter().map(|p| p.name.clone()).collect::<Vec<_>>().join(", ")}
+                }
+            }
+            div { class: "slice-map",
+                for e in spots.iter() {
+                    {
+                        let parent = e.id.rsplit_once('/').map(|(p, _)| p.to_owned());
+                        let uses: Vec<String> = e.uses.iter().map(|l| slice.name_of(&l.other).to_owned()).collect();
+                        let users: Vec<String> = e.used_by.iter().map(|l| slice.name_of(&l.other).to_owned()).collect();
+                        rsx! {
+                            div { key: "{e.id}", class: "slice-row",
+                                div { class: "slice-side",
+                                    if !users.is_empty() {
+                                        span { class: "muted", "Used by " }
+                                        "{users.join(\", \")}"
+                                    }
+                                }
+                                button {
+                                    class: crate::logic::arch::spot_class(held),
+                                    r#type: "button",
+                                    title: "Open the map at {e.name}",
+                                    onclick: open(parent.clone(), Some(e.id.clone())),
+                                    strong { "{e.name}" }
+                                    span { class: "muted", " {crate::logic::arch::kind_label(&e.kind)}" }
+                                    if let Some(about) = &e.about {
+                                        span { class: "slice-about", "{about}" }
+                                    }
+                                }
+                                div { class: "slice-side",
+                                    if !uses.is_empty() {
+                                        span { class: "muted", "Uses " }
+                                        "{uses.join(\", \")}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !children.is_empty() {
+                p { class: "muted",
+                    "Declares "
+                    {children.iter().map(|c| c.name.clone()).collect::<Vec<_>>().join(", ")}
+                }
+            }
+            p {
+                if let Some(cut) = cut {
+                    span { class: "muted", "{cut}. " }
+                }
+                button {
+                    class: "btn small link-like",
+                    r#type: "button",
+                    onclick: open(None, None),
+                    "Open the full map"
                 }
             }
         }

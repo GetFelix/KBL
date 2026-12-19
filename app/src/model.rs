@@ -274,6 +274,33 @@ pub struct MainRow {
     pub fix: Option<String>,
 }
 
+/// A repo a line belongs to.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct RepoRef {
+    pub source: String,
+    pub repo: String,
+}
+
+/// Why a repo's line is stopped, and the item that fixes it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct LineStopRow {
+    /// `person` or `main_red`.
+    pub cause: String,
+    pub reason: String,
+    #[serde(default)]
+    pub fix: Option<String>,
+}
+
+/// A repo's line: stopped or running, and how many items the stop holds back.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct LineRow {
+    pub target: RepoRef,
+    #[serde(default)]
+    pub stop: Option<LineStopRow>,
+    #[serde(default)]
+    pub waiting: u32,
+}
+
 /// The team's time in one stage.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct StageTime {

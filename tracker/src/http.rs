@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{FromRequest, FromRequestParts, MatchedPath, Path, Query, Request, State};
+use axum::extract::{
+    DefaultBodyLimit, FromRequest, FromRequestParts, MatchedPath, Path, Query, Request, State,
+};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::{Next, from_fn_with_state};
@@ -373,6 +375,10 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
             post(features::architecture::<B>),
         )
         .route(
+            "/v1/work/code/architecture/history",
+            post(features::architecture_history::<B>),
+        )
+        .route(
             "/v1/work/features/analysis/request",
             post(features::analysis_request::<B>),
         )
@@ -418,7 +424,18 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/review-checks", post(review_checks::<B>))
         .route("/v1/work/contenders", post(contenders::<B>))
         .route("/v1/work/retro", post(retro_set::<B>))
+        .route("/v1/work/auto-merge", post(auto_merge_set::<B>))
+        .route("/v1/work/line/stop", post(line_stop::<B>))
+        .route("/v1/work/line/restart", post(line_restart::<B>))
+        .route("/v1/work/line/settings", post(line_settings::<B>))
+        .route("/v1/work/lines", get(lines::<B>))
         .route("/v1/work/architecture", post(architecture_ask::<B>))
+        .route(
+            "/v1/work/architecture/backfill",
+            post(architecture_backfill::<B>).layer(DefaultBodyLimit::max(
+                2 * crate::tracker::MAX_BACKFILL_BYTES + (256 << 10),
+            )),
+        )
         .route(
             "/v1/work/architecture/settings",
             post(architecture_set::<B>),
@@ -1278,6 +1295,45 @@ struct RetroSetBody {
     threshold: Option<u32>,
     #[serde(default)]
     off: bool,
+}
+
+/// A person turns auto-merge on or off for a repo. Format 57.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AutoMergeBody {
+    source: String,
+    repo: String,
+    on: bool,
+}
+
+/// A person stops a repo's line. Format 56.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LineStopBody {
+    source: String,
+    repo: String,
+    reason: String,
+    /// The item that fixes the cause; it stays claimable.
+    #[serde(default)]
+    fix: Option<ItemId>,
+}
+
+/// A person restarts a repo's line. Format 56.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LineRestartBody {
+    source: String,
+    repo: String,
+    why: String,
+}
+
+/// A person sets whether a red default branch stops a repo's line. Format 56.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LineSettingsBody {
+    source: String,
+    repo: String,
+    on_main_red: bool,
 }
 
 /// A person asks for a review of a repo's architecture files. Format 54.
@@ -2318,6 +2374,69 @@ async fn retro_set<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<RetroSetBody>) 
     as_person(&call, rk, record).await
 }
 
+/// A person turns a lane-based merge on for a repo whose lane gate is open,
+/// or off.
+async fn auto_merge_set<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<AutoMergeBody>) -> Response {
+    let record = WorkRecord::AutoMergeSet {
+        target: Target {
+            source: b.source,
+            repo: b.repo,
+        },
+        on: b.on,
+    };
+    as_person(&call, rk, record).await
+}
+
+/// A person stops a repo's line: claims of work that would push to it wait
+/// until a person restarts it.
+async fn line_stop<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<LineStopBody>) -> Response {
+    let record = WorkRecord::LineStopped {
+        target: Target {
+            source: b.source,
+            repo: b.repo,
+        },
+        reason: b.reason,
+        fix: b.fix,
+    };
+    as_person(&call, rk, record).await
+}
+
+/// A person restarts a repo's line.
+async fn line_restart<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<LineRestartBody>) -> Response {
+    let record = WorkRecord::LineRestarted {
+        target: Target {
+            source: b.source,
+            repo: b.repo,
+        },
+        why: b.why,
+    };
+    as_person(&call, rk, record).await
+}
+
+/// A person sets whether a red default branch stops a repo's line.
+async fn line_settings<B: Broker>(
+    call: Call<B>,
+    Keyed(b, rk): Keyed<LineSettingsBody>,
+) -> Response {
+    let record = WorkRecord::LineSet {
+        target: Target {
+            source: b.source,
+            repo: b.repo,
+        },
+        on_main_red: b.on_main_red,
+    };
+    as_person(&call, rk, record).await
+}
+
+/// Each repo's line: stopped or running, why, how many items wait on it and
+/// its last stops.
+async fn lines<B: Broker>(call: Call<B>) -> Response {
+    match call.person() {
+        Ok(_) => reply(call.tracker().lines().await),
+        Err(d) => denied(d),
+    }
+}
+
 /// A person asks for a review of a repo's architecture files: the fold
 /// opens an `architecture` item for it unless one is open.
 async fn architecture_ask<B: Broker>(
@@ -2333,6 +2452,59 @@ async fn architecture_ask<B: Broker>(
         commit: None,
     };
     as_person(&call, rk, record).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackfillFile {
+    path: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackfillCommitBody {
+    commit: String,
+    committed_ms: u64,
+    files: Vec<BackfillFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchitectureBackfillBody {
+    source: String,
+    repo: String,
+    commits: Vec<BackfillCommitBody>,
+}
+
+/// A person sends a repo's architecture files as they were at each commit of
+/// its history, oldest first, to start its architecture history from them.
+async fn architecture_backfill<B: Broker>(
+    call: Call<B>,
+    Json(b): Json<ArchitectureBackfillBody>,
+) -> Response {
+    let p = match call.person() {
+        Ok(p) => p,
+        Err(d) => return denied(d),
+    };
+    let target = Target {
+        source: b.source,
+        repo: b.repo,
+    };
+    let commits = b
+        .commits
+        .into_iter()
+        .map(|c| crate::tracker::BackfillCommit {
+            commit: c.commit,
+            committed_ms: c.committed_ms,
+            files: c.files.into_iter().map(|f| (f.path, f.text)).collect(),
+        })
+        .collect();
+    reply(
+        call.tracker()
+            .architecture_backfill(p, &target, commits)
+            .await,
+    )
 }
 
 /// A person sets a repo's architecture sweep interval or turns its station off.
@@ -2785,15 +2957,27 @@ async fn summary_trust<B: Broker>(call: Call<B>, Query(q): Query<WindowQuery>) -
     }
 }
 
-/// Merges per risk lane over the last `days` days, and the open requests'
-/// lanes now. Shadow only.
-async fn lane_metrics<B: Broker>(call: Call<B>, Query(q): Query<WindowQuery>) -> Response {
+#[derive(Deserialize)]
+struct LaneQuery {
+    days: Option<u64>,
+    /// Days after each merge in which a revert or a rework counts.
+    within: Option<u64>,
+}
+
+/// The most days after a merge a revert or a rework is counted in.
+const MAX_WITHIN_DAYS: u64 = 90;
+
+/// Merges per risk lane over the last `days` days, their revert and rework
+/// baselines `within` days of each merge, and the open requests' lanes now.
+/// Shadow only.
+async fn lane_metrics<B: Broker>(call: Call<B>, Query(q): Query<LaneQuery>) -> Response {
     let days = q
         .days
         .unwrap_or(30)
         .clamp(1, crate::tracker::reads::MAX_WINDOW_DAYS);
+    let within = q.within.unwrap_or(14).clamp(1, MAX_WITHIN_DAYS);
     match call.person() {
-        Ok(_) => reply(call.tracker().lane_metrics(days).await),
+        Ok(_) => reply(call.tracker().lane_metrics(days, within).await),
         Err(d) => denied(d),
     }
 }

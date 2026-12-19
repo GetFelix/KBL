@@ -752,6 +752,7 @@ fn engine(org: &Org, tracker: &Fake, extra: Value) -> Ingest<Ado<Org>, Fake> {
             release_compares: 20,
             deploy_reads: 20,
             decide_commands: true,
+            merge_due: false,
         },
     )
 }

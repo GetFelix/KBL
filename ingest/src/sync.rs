@@ -28,7 +28,7 @@ use crate::config::{Mode, Rule, Triage};
 use crate::rules::{RuleExt as _, first_match};
 use crate::source::{
     ChangedPaths, Changes, Closed, Comment, Compared, DeployQuery, Failure, Fetched, Issue,
-    IssueRef, LiveDeploy, Releases, Source, SourceError, WriteBack,
+    IssueRef, LiveDeploy, MergeAnswer, Releases, Source, SourceError, WriteBack,
 };
 use crate::state::{Awaiting, Rerun, State, Tracked};
 use crate::tracker_api::{Appended, Flake, Prerequisite, Root, Tracker};
@@ -62,6 +62,9 @@ pub(crate) struct Settings {
     /// Whether comments are read for `/decide` and `/kbl-link` commands.
     /// Off, proposals still sync and no command is read or relayed.
     pub(crate) decide_commands: bool,
+    /// Whether due auto-merges are merged. Off, ingest writes and merges
+    /// nothing for them.
+    pub(crate) merge_due: bool,
 }
 
 pub(crate) struct Ingest<S, T> {
@@ -299,6 +302,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         self.open_prerequisites(p, reconciled).await?;
         prune(p);
         p.state.cursors.extend(cursors);
+        self.auto_merges(p).await?;
         // Last, so a rate limit here holds up nothing else.
         self.releases(p).await?;
         self.deploys(p).await?;
@@ -598,6 +602,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                 merged_at_ms: None,
                 deploys: Vec::new(),
                 reverted: false,
+                auto_merge: None,
             },
         );
         let mut t = tracked(&item, &rule, issue);
@@ -1658,6 +1663,52 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         Ok(())
     }
 
+    /// Merges the requests the tracker says a lane-based merge would merge
+    /// now, at most [`MERGES_PER_POLL`] a poll. It records the start first,
+    /// so the merge is on the log before the forge does it, and asks the
+    /// forge to merge only that head. A start already recorded is asked
+    /// again, so a merge the forge did not finish is tried on the next poll
+    /// while the root is still due; a moved head is due again only once its
+    /// own checks and review make it so.
+    async fn auto_merges(&self, p: &mut Poll) -> Result<(), SourceError> {
+        if !self.settings.merge_due {
+            return Ok(());
+        }
+        let due: Vec<(String, ItemId, crate::tracker_api::RootAutoMerge)> = p
+            .roots
+            .iter()
+            .filter_map(|(k, r)| Some((k.clone(), r.item.clone(), r.auto_merge.clone()?)))
+            .collect();
+        for (key, item, due) in due.into_iter().take(MERGES_PER_POLL) {
+            let Some(pr) = IssueRef::parse(&due.pr) else {
+                continue;
+            };
+            if !self.may_write_to(&key, &pr) {
+                continue;
+            }
+            if !due.started {
+                let rec = WorkRecord::AutoMergeStarted {
+                    item,
+                    pr: due.pr.clone(),
+                    head: due.head.clone(),
+                };
+                if !self.write(&rec).await? {
+                    continue;
+                }
+            }
+            match self.source.merge_pr(&pr, &due.head).await {
+                Ok(MergeAnswer::Merged) => {
+                    eprintln!("kbl-ingest: merged {pr} at {} by its lane", due.head);
+                }
+                Ok(MergeAnswer::Unsupported) => return Ok(()),
+                Ok(_) => {}
+                Err(e @ SourceError::RateLimited { .. }) => return Err(e),
+                Err(e) => eprintln!("kbl-ingest: could not merge {pr}: {e}"),
+            }
+        }
+        Ok(())
+    }
+
     /// Records where recently merged roots went: which environments run a
     /// commit that carries the merge, which went back to one that does not,
     /// and which merged request reverted them (docs/work-tracker.md, Deploys). Each
@@ -2481,6 +2532,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                 merged_at_ms: None,
                 deploys: Vec::new(),
                 reverted: false,
+                auto_merge: None,
             },
         );
         Ok(true)
@@ -2634,6 +2686,10 @@ const RELEASE_BACKOFF_POLLS: u32 = 10;
 
 /// How many of a repo's most recently merged roots the deploy step watches.
 pub(crate) const DEPLOY_WATCH: usize = 50;
+
+/// Due auto-merges one poll asks the forge for. The rest wait a poll, so a
+/// repo that just turned auto-merge on does not land a burst of merges at once.
+pub(crate) const MERGES_PER_POLL: usize = 3;
 
 /// A merged root the deploy step watches: merged at, key, item, request and
 /// merge commit.

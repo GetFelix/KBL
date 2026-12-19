@@ -399,6 +399,40 @@ impl Tracker {
 }
 
 impl Tracker {
+    /// The risk lanes over `days` (`/v1/work/metrics/lanes`): merges per lane, the ones that
+    /// disagreed with their lane, and each repo's gate for a lane-based merge, or why the
+    /// tracker would not say.
+    pub async fn lane_metrics(
+        &self,
+        days: u32,
+    ) -> Result<crate::logic::lanes::LaneMetrics, Outcome> {
+        // The built-in fixture's tracker answers with a sample, so the page can be seen whole.
+        #[cfg(feature = "fixture")]
+        if self.base == crate::fixture::TRACKER {
+            return Ok(crate::fixture::lane_metrics(days));
+        }
+        let path = format!("/v1/work/metrics/lanes?days={days}");
+        let r = self
+            .send("GET", &route(&path, self.team.as_deref()), None)
+            .await;
+        if r.network == TIMED_OUT {
+            return Err(Outcome::Failed {
+                reason: "No answer from the tracker.".into(),
+            });
+        }
+        match outcome(r.status, &r.body, &r.network) {
+            Outcome::Ok { .. } => crate::logic::lanes::parse_lane_metrics(&r.body)
+                .ok_or(Outcome::Failed {
+                reason:
+                    "The tracker answered with numbers this page does not read. Reload the page."
+                        .into(),
+            }),
+            o => Err(o),
+        }
+    }
+}
+
+impl Tracker {
     /// Each supervisor's project, whether it is online, its pool and its latest request
     /// (`/v1/work/pools`), or why the tracker would not say.
     pub async fn pools(&self) -> Result<Vec<crate::logic::pools::PoolRow>, Outcome> {

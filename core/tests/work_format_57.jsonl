@@ -1,0 +1,34 @@
+{"v":56,"at_ms":1000,"by":"gabriel","actor":"person","kind":"format_raised","to":56}
+{"v":57,"at_ms":1010,"by":"gabriel","actor":"person","kind":"auto_merge_set","target":{"source":"github","repo":"GetFelix/felix"},"on":true}
+{"v":57,"at_ms":1020,"by":"gabriel","actor":"person","kind":"format_raised","to":57}
+{"v":57,"at_ms":1030,"by":"gabriel","actor":"person","kind":"lanes_set","target":{"source":"github","repo":"GetFelix/felix"},"rules":[{"paths":["docs/"],"lane":"low"}],"default":"high"}
+{"v":57,"at_ms":1040,"by":"tracker","actor":"tracker","kind":"imported","item":"r1","source":"github","upstream_id":"GetFelix/felix#1","title":"bug 1"}
+{"v":57,"at_ms":1050,"by":"gabriel","actor":"person","kind":"accepted","item":"r1"}
+{"v":57,"at_ms":1060,"by":"w1","actor":"agent","kind":"claimed","item":"r1","attempt":1,"deadline_ms":90000}
+{"v":57,"at_ms":1070,"by":"w1","actor":"agent","kind":"progress","item":"r1","attempt":1,"note":{"text":"fixed"},"pr":"GetFelix/felix#1"}
+{"v":57,"at_ms":1080,"by":"w1","actor":"agent","kind":"done","item":"r1","attempt":1,"cost_micros":0}
+{"v":57,"at_ms":1090,"by":"tracker","actor":"tracker","kind":"pr_status","item":"r1","status":{"pr":"GetFelix/felix#1","phase":"open","review":"unreviewed","checks":"green"}}
+{"v":57,"at_ms":1100,"by":"tracker","actor":"tracker","kind":"check_evidence","item":"r1","pr":"GetFelix/felix#1","head":"0000000000000000000000000000000000000001","checks":[{"name":"test","result":"passed","url":"https://github.com/GetFelix/felix/runs/1"}]}
+{"v":57,"at_ms":1110,"by":"tracker","actor":"tracker","kind":"proposed","item":"v1","parent":"r1","key":"v1","work":"review","title":"review v1","review":{"pass":"final","tier":"deep","pr":"GetFelix/felix#1"}}
+{"v":57,"at_ms":1120,"by":"w3","actor":"agent","kind":"claimed","item":"v1","attempt":1,"deadline_ms":90000}
+{"v":57,"at_ms":1130,"by":"w3","actor":"agent","kind":"review_verdict","item":"v1","attempt":1,"verdict":"merge","why":"reads fine"}
+{"v":57,"at_ms":1140,"by":"w3","actor":"agent","kind":"done","item":"v1","attempt":1,"cost_micros":0}
+{"v":57,"at_ms":1150,"by":"tracker","actor":"tracker","kind":"pr_changes","item":"r1","pr":"GetFelix/felix#1","head":"0000000000000000000000000000000000000001","paths":["docs/a.md"]}
+{"v":57,"at_ms":1160,"by":"tracker","actor":"tracker","kind":"pr_status","item":"r1","status":{"pr":"GetFelix/felix#1","phase":"merged","review":"unreviewed","checks":"green"}}
+{"v":57,"at_ms":1170,"by":"tracker","actor":"tracker","kind":"closed","item":"r1","why":"merged"}
+{"v":57,"at_ms":1180,"by":"tracker","actor":"tracker","kind":"imported","item":"r2","source":"github","upstream_id":"GetFelix/felix#2","title":"bug 2"}
+{"v":57,"at_ms":1190,"by":"gabriel","actor":"person","kind":"accepted","item":"r2"}
+{"v":57,"at_ms":1200,"by":"w1","actor":"agent","kind":"claimed","item":"r2","attempt":1,"deadline_ms":90000}
+{"v":57,"at_ms":1210,"by":"w1","actor":"agent","kind":"progress","item":"r2","attempt":1,"note":{"text":"fixed"},"pr":"GetFelix/felix#2"}
+{"v":57,"at_ms":1220,"by":"w1","actor":"agent","kind":"done","item":"r2","attempt":1,"cost_micros":0}
+{"v":57,"at_ms":1230,"by":"tracker","actor":"tracker","kind":"pr_status","item":"r2","status":{"pr":"GetFelix/felix#2","phase":"open","review":"unreviewed","checks":"green"}}
+{"v":57,"at_ms":1240,"by":"tracker","actor":"tracker","kind":"check_evidence","item":"r2","pr":"GetFelix/felix#2","head":"0000000000000000000000000000000000000002","checks":[{"name":"test","result":"passed","url":"https://github.com/GetFelix/felix/runs/1"}]}
+{"v":57,"at_ms":1250,"by":"tracker","actor":"tracker","kind":"proposed","item":"v2","parent":"r2","key":"v2","work":"review","title":"review v2","review":{"pass":"final","tier":"deep","pr":"GetFelix/felix#2"}}
+{"v":57,"at_ms":1260,"by":"w3","actor":"agent","kind":"claimed","item":"v2","attempt":1,"deadline_ms":90000}
+{"v":57,"at_ms":1270,"by":"w3","actor":"agent","kind":"review_verdict","item":"v2","attempt":1,"verdict":"merge","why":"reads fine"}
+{"v":57,"at_ms":1280,"by":"w3","actor":"agent","kind":"done","item":"v2","attempt":1,"cost_micros":0}
+{"v":57,"at_ms":1290,"by":"tracker","actor":"tracker","kind":"pr_changes","item":"r2","pr":"GetFelix/felix#2","head":"0000000000000000000000000000000000000002","paths":["docs/b.md"]}
+{"v":57,"at_ms":1300,"by":"gabriel","actor":"person","kind":"auto_merge_set","target":{"source":"github","repo":"GetFelix/felix"},"on":true}
+{"v":57,"at_ms":1310,"by":"gabriel","actor":"person","kind":"auto_merge_set","target":{"source":"github","repo":"GetFelix/felix"},"on":false}
+{"v":57,"at_ms":1320,"by":"w1","actor":"agent","kind":"auto_merge_set","target":{"source":"github","repo":"GetFelix/felix"},"on":true}
+{"v":57,"at_ms":1330,"by":"tracker","actor":"tracker","kind":"auto_merge_started","item":"r2","pr":"GetFelix/felix#2","head":"0000000000000000000000000000000000000002"}

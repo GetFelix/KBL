@@ -335,44 +335,57 @@ impl State {
         files_text: impl Fn(u64) -> Option<&'a str>,
     ) -> Vec<Work> {
         let mut out = Vec::new();
-        for (id, item) in &self.items {
-            if self.features.contains_key(id) {
-                continue;
-            }
+        for id in self.items.keys() {
             let stage = self.stage(id);
             if !stage.is_some_and(|s| !matches!(s, Stage::Done | Stage::Closed)) {
                 continue;
             }
-            let in_repo = self.repo_of(id).is_some_and(|t| t.repo == repo);
-            let code: Vec<String> = self
-                .features
-                .get(&item.root)
-                .and_then(|f| f.docs.item_code.get(id))
-                .map(|list| {
-                    list.iter()
-                        .filter(|c| c.repo == repo)
-                        .map(|c| c.symbol.clone())
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !in_repo && code.is_empty() {
-                continue;
-            }
-            // An item of another repo linked to code here: its files are that repo's.
-            let files = files_offset(item)
-                .filter(|_| in_repo)
-                .and_then(&files_text)
-                .map(parse_files)
-                .unwrap_or_default();
-            out.push(Work {
-                item: id.clone(),
-                title: item.title.clone(),
-                stage,
-                files,
-                code,
-            });
+            out.extend(self.architecture_work_of(repo, id, &files_text));
         }
         out
+    }
+
+    /// What one item says about where its work lands in `repo`, open or
+    /// not: none for a feature, or an item neither in the repo nor linked to
+    /// code there.
+    pub fn architecture_work_of<'a>(
+        &self,
+        repo: &str,
+        id: &ItemId,
+        files_text: impl Fn(u64) -> Option<&'a str>,
+    ) -> Option<Work> {
+        if self.features.contains_key(id) {
+            return None;
+        }
+        let item = self.items.get(id)?;
+        let in_repo = self.repo_of(id).is_some_and(|t| t.repo == repo);
+        let code: Vec<String> = self
+            .features
+            .get(&item.root)
+            .and_then(|f| f.docs.item_code.get(id))
+            .map(|list| {
+                list.iter()
+                    .filter(|c| c.repo == repo)
+                    .map(|c| c.symbol.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !in_repo && code.is_empty() {
+            return None;
+        }
+        // An item of another repo linked to code here: its files are that repo's.
+        let files = files_offset(item)
+            .filter(|_| in_repo)
+            .and_then(files_text)
+            .map(parse_files)
+            .unwrap_or_default();
+        Some(Work {
+            item: id.clone(),
+            title: item.title.clone(),
+            stage: self.stage(id),
+            files,
+            code,
+        })
     }
 }
 

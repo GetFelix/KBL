@@ -932,6 +932,35 @@ pub(super) async fn architecture<B: Broker>(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct ArchitectureHistoryBody {
+    repo: String,
+    #[serde(default)]
+    before: Option<u64>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    at: Option<u64>,
+}
+
+/// A repo's architecture changes, newest first, or one change with what it
+/// changed. Any person of the team; it writes nothing.
+pub(super) async fn architecture_history<B: Broker>(
+    call: Call<B>,
+    headers: HeaderMap,
+    Json(b): Json<ArchitectureHistoryBody>,
+) -> Response {
+    if let Err(res) = role_of(&call, &headers) {
+        return *res;
+    }
+    reply(
+        call.tracker()
+            .architecture_history_read(&b.repo, b.before, b.limit, b.at)
+            .await,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct SliceBody {
     feature: ItemId,
     repo: String,

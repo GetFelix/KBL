@@ -6,10 +6,15 @@
 //! with the same [`architecture::parse`] `kbl-tool arch` uses, stores the tree
 //! in the team cache under its digest, and keeps one small list naming, per
 //! repo, the commit read, the tree's digest and the problems the parse found.
-//! Nothing here goes on `work.events`: the files are the record, and a newer
-//! read replaces an older one.
+//! A newer read replaces an older one. From format 58 a read whose tree
+//! differs from the last also goes on `work.events` as `architecture_changed`,
+//! with what changed, so the history of the map can be read back
+//! (docs/work-tracker.md#architecture-history).
 
 use kbl_core::architecture::{self, Architecture, file_path_ok};
+use kbl_core::content::Content;
+use kbl_core::names::ItemId;
+use kbl_core::work::Target;
 
 use super::*;
 
@@ -22,6 +27,10 @@ const MAX_PROBLEMS: usize = 100;
 /// The most bytes a stored tree may be. Files of at most
 /// [`architecture::MAX_TOTAL_BYTES`] parse to well under this.
 const MAX_TREE_BYTES: usize = 16 << 20;
+/// How many parsed trees the tracker keeps in memory for agents' slices.
+const TREES_KEPT: usize = 8;
+/// The most changes one history read returns.
+const MAX_HISTORY_PAGE: usize = 100;
 /// The cache name of a stored tree, or of a part of one.
 fn tree_name(id: &str) -> String {
     format!("architecture:{id}")
@@ -29,6 +38,61 @@ fn tree_name(id: &str) -> String {
 
 fn refused(why: &str) -> Error {
     Error::Refused { why: why.into() }
+}
+
+/// An item's slice of its repo's architecture, as an agent reads it.
+pub(crate) struct Slice {
+    pub(crate) repo: String,
+    pub(crate) source: String,
+    pub(crate) commit: String,
+    pub(crate) slice: architecture::Slice,
+}
+
+impl Slice {
+    /// The slice as `work_context` answers it, marked as the repo's own text.
+    pub(crate) fn to_json(&self) -> Value {
+        let mut v = serde_json::to_value(&self.slice).expect("plain data serializes");
+        v["source"] = json!("repo");
+        v["repo"] = json!(self.repo);
+        v["commit"] = json!(self.commit);
+        v["forge"] = json!(self.source);
+        v
+    }
+
+    /// The parts the work is in, for the claim: ids and names only.
+    pub(crate) fn parts(&self) -> Value {
+        let parts: Vec<Value> = self
+            .slice
+            .spot_names()
+            .into_iter()
+            .map(|(id, name)| json!({ "id": id, "name": name }))
+            .collect();
+        json!(parts)
+    }
+
+    /// One sentence naming the parts, for the end of the claim's purpose.
+    pub(crate) fn purpose_line(&self) -> Option<String> {
+        let names: Vec<String> = self
+            .slice
+            .spot_names()
+            .into_iter()
+            .map(|(id, name)| {
+                if id.is_empty() {
+                    format!("the whole system ({name})")
+                } else {
+                    format!("{id} ({name})")
+                }
+            })
+            .collect();
+        let list = match names.as_slice() {
+            [] => return None,
+            [one] => one.clone(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        };
+        Some(format!(
+            " You are working in {list} on the repo's architecture map; work_context has the slice."
+        ))
+    }
 }
 
 /// One problem the parse found, as the app shows it.
@@ -57,6 +121,35 @@ struct RepoTree {
 struct List {
     repos: Vec<RepoTree>,
 }
+
+/// The checks on one commit's files, as ingest or a backfill sends them.
+fn files_ok(commit: &str, files: &[(String, String)]) -> Result<(), Error> {
+    if !commit_ok(commit) {
+        return Err(refused("bad_commit"));
+    }
+    if files.len() > architecture::MAX_FILES {
+        return Err(refused("too_many_files"));
+    }
+    if files.iter().map(|(_, t)| t.len()).sum::<usize>() > architecture::MAX_TOTAL_BYTES {
+        return Err(refused("too_large"));
+    }
+    if files.iter().any(|(p, _)| !file_path_ok(p)) {
+        return Err(refused("bad_path"));
+    }
+    Ok(())
+}
+
+/// One commit of a backfill: its files as they were at that commit.
+pub(crate) struct BackfillCommit {
+    pub(crate) commit: String,
+    pub(crate) committed_ms: u64,
+    pub(crate) files: Vec<(String, String)>,
+}
+
+/// The most commits one backfill call takes.
+pub(crate) const MAX_BACKFILL_COMMITS: usize = 50;
+/// The most text one backfill call takes across its commits.
+pub(crate) const MAX_BACKFILL_BYTES: usize = 8 << 20;
 
 fn commit_ok(commit: &str) -> bool {
     commit.len() == 40
@@ -108,18 +201,7 @@ impl<B: Broker> Tracker<B> {
         commit: &str,
         files: Vec<(String, String)>,
     ) -> Result<Value, Error> {
-        if !commit_ok(commit) {
-            return Err(refused("bad_commit"));
-        }
-        if files.len() > architecture::MAX_FILES {
-            return Err(refused("too_many_files"));
-        }
-        if files.iter().map(|(_, t)| t.len()).sum::<usize>() > architecture::MAX_TOTAL_BYTES {
-            return Err(refused("too_large"));
-        }
-        if files.iter().any(|(p, _)| !file_path_ok(p)) {
-            return Err(refused("bad_path"));
-        }
+        files_ok(commit, &files)?;
         self.begin().await?;
         let found_source = {
             let core = self.0.core.lock().await;
@@ -143,7 +225,6 @@ impl<B: Broker> Tracker<B> {
             }
             Some(self.put_blob(tree_name, bytes).await?.as_str().to_owned())
         };
-        drop(tree);
         let entry = RepoTree {
             source: found_source,
             repo: repo.to_owned(),
@@ -200,13 +281,347 @@ impl<B: Broker> Tracker<B> {
                 "the list of architecture trees kept changing".into(),
             ));
         }
+        let target = Target {
+            source: entry.source.clone(),
+            repo: repo.to_owned(),
+        };
+        let history = self
+            .architecture_history_write(&target, commit, digest.as_deref(), &tree)
+            .await;
         Ok(json!({
             "repo": repo,
             "commit": commit,
             "digest": digest,
             "elements": elements,
             "problems": kept,
+            "history": history,
         }))
+    }
+
+    /// Puts `architecture_changed` on the log when the tree just stored
+    /// differs from the one the repo's records end at
+    /// (docs/work-tracker.md#architecture-history). Best effort: the stored
+    /// tree is the read, and a record that cannot go on is logged and named
+    /// in the reply. The caller holds the architecture lock, so this
+    /// tracker's records for a repo go on in turn.
+    async fn architecture_history_write(
+        &self,
+        target: &Target,
+        commit: &str,
+        digest: Option<&str>,
+        new: &Architecture,
+    ) -> &'static str {
+        let from = {
+            let core = self.0.core.lock().await;
+            if core.state.format() < kbl_core::work::FORMAT_V58 {
+                return "off";
+            }
+            let h = core.state.architecture_history(target);
+            let from = h.and_then(|h| h.digest.clone());
+            if h.is_some() && from.as_deref() == digest {
+                return "unchanged";
+            }
+            // A repo whose files declare nothing has no history to start.
+            if h.is_none() && digest.is_none() {
+                return "unchanged";
+            }
+            from
+        };
+        // The tree the records end at. A tree gone from the cache leaves the
+        // change listing everything as added, and says so.
+        let mut rebased = false;
+        let old = match &from {
+            None => Architecture::default(),
+            Some(d) => match self.get_blob(tree_name, d, MAX_TREE_BYTES).await {
+                Ok(Some(b)) => match serde_json::from_slice::<Architecture>(&b) {
+                    Ok(t) => t,
+                    Err(_) => {
+                        rebased = true;
+                        Architecture::default()
+                    }
+                },
+                Ok(None) => {
+                    rebased = true;
+                    Architecture::default()
+                }
+                Err(e) => {
+                    tracing::warn!(repo = %target.repo, error = %e, "reading the last architecture tree failed; no change recorded");
+                    return "unavailable";
+                }
+            },
+        };
+        let delta = architecture::diff(&old, new);
+        drop(old);
+        let record = WorkRecord::ArchitectureChanged {
+            target: target.clone(),
+            commit: commit.to_owned(),
+            from_digest: from.clone(),
+            digest: digest.map(str::to_owned),
+            delta,
+            committed_ms: None,
+            backfill: false,
+        };
+        let mut core = self.0.core.lock().await;
+        // Checked again under the lock the write takes.
+        if core
+            .state
+            .architecture_history(target)
+            .and_then(|h| h.digest.as_deref())
+            != from.as_deref()
+        {
+            return "stale";
+        }
+        match self
+            .append(&mut core, Actor::Tracker, self.0.me.clone(), record)
+            .await
+        {
+            Ok(_) if rebased => "rebased",
+            Ok(_) => "recorded",
+            Err(e) => {
+                tracing::warn!(repo = %target.repo, error = %e, "recording an architecture change failed");
+                "refused"
+            }
+        }
+    }
+
+    /// `POST /v1/work/architecture/backfill`: a person sends a repo's
+    /// architecture files as they were at each commit, oldest first, and the
+    /// tracker writes an `architecture_changed` with `backfill` for each one
+    /// whose tree differs from the last (docs/work-tracker.md#backfill-from-git).
+    /// Only before the repo's first change from ingest's reads. Commits up to
+    /// the last one the history holds are skipped, so a history sent again
+    /// writes nothing twice. It stops at the first commit the fold refuses
+    /// and says which; the ones before it stay written.
+    pub(crate) async fn architecture_backfill(
+        &self,
+        person: Key,
+        target: &Target,
+        commits: Vec<BackfillCommit>,
+    ) -> Result<Value, Error> {
+        if commits.is_empty() {
+            return Err(Error::Invalid("commits: give at least one".into()));
+        }
+        if commits.len() > MAX_BACKFILL_COMMITS {
+            return Err(refused("too_many_commits"));
+        }
+        if commits
+            .iter()
+            .flat_map(|c| &c.files)
+            .map(|(_, t)| t.len())
+            .sum::<usize>()
+            > MAX_BACKFILL_BYTES
+        {
+            return Err(refused("too_large"));
+        }
+        for c in &commits {
+            files_ok(&c.commit, &c.files)?;
+        }
+        self.begin().await?;
+        let from = {
+            let core = self.0.core.lock().await;
+            if core.state.format() < kbl_core::work::FORMAT_V59 {
+                return Err(Error::Format(format!(
+                    "a backfill needs work log format {}; this log is at {}. A person raises it",
+                    kbl_core::work::FORMAT_V59,
+                    core.state.format()
+                )));
+            }
+            if Self::architecture_repo_wanted(&core.state, &target.repo, Some(&target.source), None)
+                .is_none()
+            {
+                return Err(refused("not_wanted"));
+            }
+            let h = core.state.architecture_history(target);
+            if h.is_some_and(|h| h.live()) {
+                return Err(refused("history_started"));
+            }
+            h.map(|h| {
+                (
+                    true,
+                    h.digest.clone(),
+                    h.changes.last().map(|c| c.commit.clone()),
+                )
+            })
+        };
+        let _one = self.0.architecture.lock().await;
+        let (mut started, mut at, last) = from.unwrap_or((false, None, None));
+        // Commits up to the last one the history has are already in it, so
+        // the same history sent again writes nothing.
+        let mut skip = last.filter(|l| commits.iter().any(|c| c.commit == *l));
+        let mut already = 0usize;
+        let mut old = match &at {
+            None => Architecture::default(),
+            Some(d) => self
+                .get_blob(tree_name, d, MAX_TREE_BYTES)
+                .await?
+                .and_then(|b| serde_json::from_slice::<Architecture>(&b).ok())
+                .ok_or_else(|| refused("no_such_tree"))?,
+        };
+        let (mut written, mut unchanged) = (0usize, 0usize);
+        let mut last_written: Option<String> = None;
+        for c in commits {
+            if let Some(l) = &skip {
+                if c.commit == *l {
+                    skip = None;
+                }
+                already += 1;
+                continue;
+            }
+            let (tree, _problems) = if c.files.is_empty() {
+                (Architecture::default(), Vec::new())
+            } else {
+                architecture::parse(&c.files)
+            };
+            let digest = if tree.elements.is_empty() {
+                None
+            } else {
+                let bytes = serde_json::to_vec(&tree).expect("plain data serializes");
+                if bytes.len() > MAX_TREE_BYTES {
+                    return Err(refused("too_large"));
+                }
+                Some(self.put_blob(tree_name, bytes).await?.as_str().to_owned())
+            };
+            if (started && digest == at) || (!started && digest.is_none()) {
+                unchanged += 1;
+                continue;
+            }
+            let record = WorkRecord::ArchitectureChanged {
+                target: target.clone(),
+                commit: c.commit.clone(),
+                from_digest: at.clone(),
+                digest: digest.clone(),
+                delta: architecture::diff(&old, &tree),
+                committed_ms: Some(c.committed_ms),
+                backfill: true,
+            };
+            let mut core = self.0.core.lock().await;
+            if let Err(e) = self
+                .append(&mut core, Actor::Person, person.clone(), record)
+                .await
+            {
+                drop(core);
+                let why = match &e {
+                    Error::Refused { why } => why.clone(),
+                    e => e.to_string(),
+                };
+                return Ok(json!({
+                    "repo": target.repo,
+                    "written": written,
+                    "unchanged": unchanged,
+                    "already": already,
+                    "stopped_at": { "commit": c.commit, "why": why },
+                }));
+            }
+            drop(core);
+            written += 1;
+            last_written = Some(c.commit);
+            started = true;
+            at = digest;
+            old = tree;
+        }
+        Ok(json!({
+            "repo": target.repo,
+            "written": written,
+            "unchanged": unchanged,
+            "already": already,
+            "digest": at,
+            "last": last_written,
+        }))
+    }
+
+    /// The tree ingest last read for `repo`, with its source and commit. A
+    /// tree read back is kept in memory by digest, so a claim does not parse
+    /// it again.
+    pub(super) async fn architecture_tree(
+        &self,
+        repo: &str,
+    ) -> Result<Option<(String, String, Arc<Architecture>)>, Error> {
+        let (list, _) = self.architecture_list().await?;
+        let Some(entry) = list.repos.into_iter().find(|r| r.repo == repo) else {
+            return Ok(None);
+        };
+        let Some(digest) = entry.digest else {
+            return Ok(None);
+        };
+        let kept = {
+            let trees = self.0.architecture_trees.lock().expect("not poisoned");
+            trees
+                .iter()
+                .find(|(d, _)| *d == digest)
+                .map(|(_, t)| t.clone())
+        };
+        let tree = match kept {
+            Some(t) => t,
+            None => {
+                let Some(tree) = self
+                    .get_blob(tree_name, &digest, MAX_TREE_BYTES)
+                    .await?
+                    .and_then(|b| serde_json::from_slice::<Architecture>(&b).ok())
+                else {
+                    return Ok(None);
+                };
+                let tree = Arc::new(tree);
+                let mut trees = self.0.architecture_trees.lock().expect("not poisoned");
+                trees.retain(|(d, _)| *d != digest);
+                trees.push((digest, tree.clone()));
+                if trees.len() > TREES_KEPT {
+                    trees.remove(0);
+                }
+                tree
+            }
+        };
+        Ok(Some((entry.source, entry.commit, tree)))
+    }
+
+    /// The slice of its repo's architecture that `item`'s work touches, for
+    /// its holder (docs/work-tracker.md#the-architecture-slice): none when
+    /// the item has no repo or the repo no tree. Read-only and best effort:
+    /// a failed read leaves the slice out.
+    pub(super) async fn architecture_slice(&self, item: &ItemId) -> Option<Slice> {
+        let (repo, files_at) = {
+            let core = self.0.core.lock().await;
+            let repo = core.state.repo_of(item)?.repo.clone();
+            let it = core.state.items.get(item)?;
+            (repo, kbl_core::overlap::files_offset(it))
+        };
+        let files = match files_at {
+            None => None,
+            Some(o) => {
+                let cached = {
+                    let mut core = self.0.core.lock().await;
+                    Self::cached_text(&mut core, o)
+                };
+                match cached {
+                    Some(t) => Some(t),
+                    None => match self.read_texts(&[o]).await.ok()?.remove(&o) {
+                        Some(TextRead::Text(t)) => Some(t),
+                        _ => None,
+                    },
+                }
+            }
+        };
+        let (source, commit, tree) = match self.architecture_tree(&repo).await {
+            Ok(Some(t)) => t,
+            Ok(None) => return None,
+            Err(e) => {
+                tracing::warn!(%repo, error = %e, "reading the architecture tree for a slice failed");
+                return None;
+            }
+        };
+        let work = {
+            let core = self.0.core.lock().await;
+            let text = |_: u64| match &files {
+                Some(Content::Text(t)) => Some(t.as_str()),
+                _ => None,
+            };
+            core.state.architecture_work_of(&repo, item, text)?
+        };
+        Some(Slice {
+            repo,
+            source,
+            commit,
+            slice: tree.slice(&work),
+        })
     }
 
     /// `POST /v1/work/code/architecture`: with no repo, the repos that have
@@ -242,6 +657,21 @@ impl<B: Broker> Tracker<B> {
         let station = self
             .architecture_station(Some(&entry.source), &entry.repo)
             .await;
+        let history = {
+            let core = self.0.core.lock().await;
+            let target = Target {
+                source: entry.source.clone(),
+                repo: entry.repo.clone(),
+            };
+            core.state
+                .architecture_history(&target)
+                .map_or(Value::Null, |h| {
+                    json!({
+                        "count": h.count,
+                        "last": h.changes.last(),
+                    })
+                })
+        };
         let tree = match &entry.digest {
             None => Value::Null,
             Some(d) => self
@@ -259,6 +689,69 @@ impl<B: Broker> Tracker<B> {
             "problems": entry.problems,
             "problem_count": entry.problem_count,
             "station": station,
+            "history": history,
+        }))
+    }
+
+    /// `POST /v1/work/code/architecture/history`: a repo's architecture
+    /// changes, newest first, `limit` of them (at most
+    /// [`MAX_HISTORY_PAGE`]) before offset `before`. With `at`, the one
+    /// change at that offset with its delta read back from the log. Any
+    /// person of the team.
+    pub(crate) async fn architecture_history_read(
+        &self,
+        repo: &str,
+        before: Option<u64>,
+        limit: Option<usize>,
+        at: Option<u64>,
+    ) -> Result<Value, Error> {
+        let limit = limit.unwrap_or(20).clamp(1, MAX_HISTORY_PAGE);
+        let (history, one) = {
+            let core = self.0.core.lock().await;
+            let Some(h) = core
+                .state
+                .architecture_histories
+                .iter()
+                .find(|h| h.target.repo == repo)
+            else {
+                return Ok(json!({ "repo": repo, "count": 0, "changes": [] }));
+            };
+            let one = at.map(|at| h.changes.iter().find(|c| c.at == at).cloned());
+            (h.clone(), one)
+        };
+        if let Some(one) = one {
+            let Some(change) = one else {
+                return Err(refused("no_such_change"));
+            };
+            let delta = match self.record_at(change.at).await? {
+                Some(WorkRecord::ArchitectureChanged { delta, .. }) => delta,
+                _ => return Err(refused("no_such_change")),
+            };
+            return Ok(json!({
+                "repo": repo,
+                "source": history.target.source,
+                "change": change,
+                "delta": delta,
+            }));
+        }
+        let changes: Vec<_> = history
+            .changes
+            .iter()
+            .rev()
+            .filter(|c| before.is_none_or(|b| c.at < b))
+            .take(limit)
+            .collect();
+        let more = history
+            .changes
+            .iter()
+            .any(|c| changes.last().is_some_and(|l| c.at < l.at));
+        Ok(json!({
+            "repo": repo,
+            "source": history.target.source,
+            "digest": history.digest,
+            "count": history.count,
+            "changes": changes,
+            "more": more,
         }))
     }
 

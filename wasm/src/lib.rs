@@ -851,6 +851,27 @@ impl Folder {
         serde_json::to_string(&arch.place(&work)).expect("plain data serializes")
     }
 
+    /// The slice of `repo`'s architecture that `item`'s work touches, as the
+    /// tracker gives it to the agent holding the item: `{spots, elements,
+    /// unplaced?, cut}`. See `kbl_core::architecture::Slice`. `null` when the
+    /// item is not in the repo or linked to code there; `{"error":
+    /// "bad_tree"}` for a tree that does not read.
+    pub fn architecture_slice_json(&self, repo: &str, tree: &str, item: &str) -> String {
+        let Ok(arch) = serde_json::from_str::<kbl_core::architecture::Architecture>(tree) else {
+            return json!({ "error": "bad_tree" }).to_string();
+        };
+        let Ok(id) = kbl_core::names::ItemId::new(item.to_owned()) else {
+            return "null".into();
+        };
+        let Some(work) = self
+            .state
+            .architecture_work_of(repo, &id, |o| self.files.get(&o).map(String::as_str))
+        else {
+            return "null".into();
+        };
+        serde_json::to_string(&arch.slice(&work)).expect("plain data serializes")
+    }
+
     /// The story of every item with a recorded decision, as `{item: story}`:
     /// `rev` (changes whenever the item takes a record), `groups` (decisions by
     /// phase, each with its `edits` and `evidence`), `people`, `attempts` and
@@ -968,6 +989,25 @@ impl Folder {
     /// and `while_red` marks one merged while it was red. `fix` is the `fix_main` item.
     pub fn mains_json(&self) -> String {
         serde_json::to_string(&self.state.mains).expect("plain data serializes")
+    }
+
+    /// Each repo's line as `{target, on_main_red, stop?, waiting}`: `stop` is `{cause, reason,
+    /// at, at_ms, fix?}` while the line is stopped, and `waiting` counts the items it holds back.
+    pub fn lines_json(&self) -> String {
+        let s = &self.state;
+        let lines: Vec<serde_json::Value> = s
+            .lines
+            .iter()
+            .map(|l| {
+                serde_json::json!({
+                    "target": l.target,
+                    "on_main_red": l.on_main_red,
+                    "stop": l.stop,
+                    "waiting": s.line_waiting(&l.target),
+                })
+            })
+            .collect();
+        serde_json::to_string(&lines).expect("plain data serializes")
     }
 
     /// Whether no feature row or page has been built, as on a log nobody opened the features of.

@@ -6,7 +6,9 @@ use super::*;
 use crate::work::{
     FORMAT_V38, Lane, LaneRule, MAX_CHANGED_PATHS, MAX_LANE_GLOB, MAX_LANE_RULES, Target,
 };
-use crate::work_fold::{LaneBy, glob_matches};
+use crate::work_fold::{
+    Disagreement, DisagreementCount, LaneBy, LaneCount, LaneGate, glob_matches,
+};
 
 fn target() -> Target {
     Target {
@@ -349,4 +351,341 @@ fn replay_reads_the_same_lane() {
     let wire = serde_json::to_string(&once).unwrap();
     let back: State = serde_json::from_str(&wire).unwrap();
     assert_eq!(back.lane(&id("r1")), once.lane(&id("r1")));
+}
+
+fn merged_status() -> WorkRecord {
+    WorkRecord::PrStatus {
+        item: id("r1"),
+        status: PrSnapshot {
+            pr: PR.into(),
+            phase: PrPhase::Merged,
+            review: PrReview::Approved,
+            checks: PrChecks::Green,
+            failing: None,
+            mergeable: None,
+            merged_as: None,
+        },
+    }
+}
+
+fn closed_merged() -> WorkRecord {
+    WorkRecord::Closed {
+        item: id("r1"),
+        why: CloseWhy::Merged,
+    }
+}
+
+/// [`ready`] at format 55 with docs changes, merged: low, and a lane-based
+/// merge would have taken it.
+fn merged_low() -> Log {
+    let mut l = ready();
+    l.person(WorkRecord::FormatRaised {
+        to: crate::work::FORMAT_V55,
+    });
+    l.tracker(changes(HEAD, &["docs/a.md"], &[]));
+    l.tracker(merged_status());
+    l.tracker(closed_merged());
+    let s = state(&l);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let o = s.items[&id("r1")].lane_at_merge.clone().unwrap();
+    assert_eq!((o.lane, o.would_merge), (Lane::Low, true));
+    l
+}
+
+fn signals(l: &Log) -> Disagreement {
+    state(l)
+        .disagreement(&id("r1"))
+        .expect("merged with a lane")
+}
+
+fn low(s: &State) -> LaneCount {
+    s.lane_stats(0, u64::MAX).lanes[Lane::Low as usize]
+}
+
+fn gate(s: &State) -> LaneGate {
+    s.lane_gate(&target()).expect("the repo has rules")
+}
+
+#[test]
+fn a_clean_low_merge_disagrees_with_nothing_and_counts_toward_the_gate() {
+    let l = merged_low();
+    let s = state(&l);
+    assert_eq!(signals(&l), Disagreement::default());
+    let c = low(&s);
+    assert_eq!((c.merged, c.would_merge), (1, 1));
+    assert_eq!(c.disagreed, DisagreementCount::default());
+    assert_eq!(c.would_merge_disagreed, 0);
+    let g = gate(&s);
+    assert_eq!((g.shadow, g.disagreed, g.needed), (1, 0, 30));
+    assert!(!g.open, "one merge is short of the gate");
+    assert_eq!(s.lane_stats(0, u64::MAX).gates, [g]);
+    assert!(s.lane_stats(0, u64::MAX).disagreed.is_empty());
+    // A root that never merged has no disagreement to read.
+    assert!(s.disagreement(&id("v2")).is_none());
+}
+
+#[test]
+fn the_gate_opens_at_its_count_with_no_disagreement() {
+    let l = merged_low();
+    let s = state(&l);
+    let rules = s.lanes_for(&target()).unwrap();
+    let g = s.gate_with(rules, &s.sole_suspects(), 1);
+    assert!(g.open);
+    let g = s.gate_with(rules, &s.sole_suspects(), 2);
+    assert!(!g.open);
+    // One disagreement keeps it shut whatever the count.
+    let mut l = merged_low();
+    l.tracker(WorkRecord::Reverted {
+        item: id("r1"),
+        pr: "GetFelix/felix#12".into(),
+    });
+    let s = state(&l);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let rules = s.lanes_for(&target()).unwrap();
+    let g = s.gate_with(rules, &s.sole_suspects(), 1);
+    assert_eq!((g.shadow, g.disagreed, g.open), (1, 1, false));
+    assert_eq!(g.roots, [id("r1")]);
+}
+
+#[test]
+fn a_review_fix_before_the_merge_is_a_disagreement() {
+    let mut l = reviewed();
+    l.person(WorkRecord::FormatRaised { to: FORMAT_V38 });
+    l.person(team_rules());
+    l.agent("w2", claimed("v1", 1));
+    l.agent("w2", finding("v1", FindingVerdict::Fix));
+    l.agent("w2", done("v1", 1, 0));
+    let fix = fix_of(&l, "v1").to_string();
+    l.agent("w1", claimed(&fix, 1));
+    l.agent("w1", done(&fix, 1, 0));
+    l.agent("w3", claimed("v2", 1));
+    l.agent("w3", verdict("v2", MergeVerdict::Merge));
+    l.agent("w3", done("v2", 1, 0));
+    l.tracker(changes(HEAD, &["docs/a.md"], &[]));
+    l.tracker(merged_status());
+    let s = state(&l);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    assert!(
+        s.items[&id("r1")]
+            .lane_at_merge
+            .as_ref()
+            .unwrap()
+            .would_merge
+    );
+    assert_eq!(
+        signals(&l),
+        Disagreement {
+            review_fix: true,
+            ..Disagreement::default()
+        }
+    );
+    let c = low(&s);
+    assert_eq!((c.disagreed.roots, c.disagreed.review_fix), (1, 1));
+    assert_eq!(c.would_merge_disagreed, 1);
+    let g = gate(&s);
+    assert_eq!((g.shadow, g.disagreed), (1, 1));
+    assert_eq!(g.roots, [id("r1")]);
+    let listed = s.lane_stats(0, u64::MAX).disagreed;
+    assert_eq!(listed.len(), 1);
+    assert_eq!((&listed[0].item, listed[0].lane), (&id("r1"), Lane::Low));
+}
+
+#[test]
+fn a_failed_holdout_is_a_disagreement_and_not_a_review_fix() {
+    use crate::work::{Holdout, ScenarioResult};
+    let mut l = at_final();
+    l.person(WorkRecord::FormatRaised { to: FORMAT_V38 });
+    l.person(team_rules());
+    l.person(WorkRecord::ScenariosSet {
+        item: id("r1"),
+        scenarios: vec![Holdout {
+            name: "a".into(),
+            text: "secret steps".into(),
+        }],
+    });
+    l.agent("w3", verdict("v2", MergeVerdict::Merge));
+    let v = state(&l).open_verify(&id("r1")).unwrap().id.clone();
+    l.agent("w4", claimed(v.as_str(), 1));
+    l.agent(
+        "w4",
+        WorkRecord::ScenarioResult {
+            item: v.clone(),
+            attempt: 1,
+            head: HEAD.into(),
+            scenario: "a".into(),
+            result: ScenarioResult::Failed,
+            note: String::new(),
+            url: String::new(),
+        },
+    );
+    l.tracker(changes(HEAD, &["docs/a.md"], &[]));
+    // A person merges in spite of it.
+    l.tracker(merged_status());
+    let s = state(&l);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    assert_eq!(
+        signals(&l),
+        Disagreement {
+            holdout_failed: true,
+            ..Disagreement::default()
+        }
+    );
+    assert_eq!(low(&s).disagreed.holdout_failed, 1);
+}
+
+#[test]
+fn reverts_and_rollbacks_count_in_the_lane_the_root_merged_in() {
+    let mut l = merged_low();
+    l.tracker(WorkRecord::Reverted {
+        item: id("r1"),
+        pr: "GetFelix/felix#12".into(),
+    });
+    l.tracker(WorkRecord::Deployed {
+        item: id("r1"),
+        env: "prod".into(),
+        sha: "1111111111111111111111111111111111111111".into(),
+    });
+    l.tracker(WorkRecord::RolledBack {
+        item: id("r1"),
+        env: "prod".into(),
+        sha: "2222222222222222222222222222222222222222".into(),
+    });
+    let s = state(&l);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let d = signals(&l);
+    assert!(d.reverted && d.rolled_back && !d.review_fix);
+    let c = low(&s);
+    assert_eq!(
+        (
+            c.disagreed.roots,
+            c.disagreed.reverted,
+            c.disagreed.rolled_back
+        ),
+        (1, 1, 1)
+    );
+    // The same on a medium root leaves the low lane alone.
+    let mut l = ready();
+    l.person(WorkRecord::FormatRaised {
+        to: crate::work::FORMAT_V55,
+    });
+    l.tracker(changes(HEAD, &["src/a.rs"], &[]));
+    l.tracker(merged_status());
+    l.tracker(closed_merged());
+    l.tracker(WorkRecord::Reverted {
+        item: id("r1"),
+        pr: "GetFelix/felix#12".into(),
+    });
+    let s = state(&l);
+    assert_eq!(low(&s).disagreed.roots, 0);
+    let medium = s.lane_stats(0, u64::MAX).lanes[Lane::Medium as usize];
+    assert_eq!(
+        (medium.disagreed.roots, medium.would_merge_disagreed),
+        (1, 0)
+    );
+    assert_eq!(gate(&s).shadow, 0);
+}
+
+fn main_status(head: &str, state: crate::work::MainState) -> WorkRecord {
+    let red = state == crate::work::MainState::Red;
+    WorkRecord::MainStatus {
+        source: "github".into(),
+        repo: "GetFelix/felix".into(),
+        head: head.into(),
+        state,
+        check: red.then(|| "ci".into()),
+        url: red.then(|| "https://example.test/ci".into()),
+        log: red.then(|| "error: broken".into()),
+    }
+}
+
+#[test]
+fn a_red_main_counts_against_its_only_suspect() {
+    use crate::work::MainState;
+    let mut l = ready();
+    l.person(WorkRecord::FormatRaised {
+        to: crate::work::FORMAT_V55,
+    });
+    l.tracker(main_status("a1", MainState::Green));
+    l.tracker(changes(HEAD, &["docs/a.md"], &[]));
+    l.tracker(merged_status());
+    l.tracker(main_status("b2", MainState::Red));
+    let s = state(&l);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    assert!(signals(&l).broke_main);
+    assert_eq!(low(&s).disagreed.broke_main, 1);
+
+    // With another merge since green, the red is not this root's alone.
+    let mut l = ready();
+    l.person(WorkRecord::FormatRaised {
+        to: crate::work::FORMAT_V55,
+    });
+    l.tracker(main_status("a1", MainState::Green));
+    l.tracker(changes(HEAD, &["docs/a.md"], &[]));
+    l.tracker(merged_status());
+    l.tracker(imported_in_felix("r9"));
+    l.person(WorkRecord::Accepted {
+        item: id("r9"),
+        tier: Some(1),
+        triage_skipped: None,
+        admitted_by: None,
+    });
+    l.agent("w9", claimed("r9", 1));
+    l.agent(
+        "w9",
+        WorkRecord::Progress {
+            item: id("r9"),
+            attempt: 1,
+            note: text("opened"),
+            branch: None,
+            pr: Some("GetFelix/felix#10".into()),
+        },
+    );
+    l.agent("w9", done("r9", 1, 0));
+    let mut snap = snapshot("GetFelix/felix#10", PrChecks::Green, PrReview::Approved);
+    snap.phase = PrPhase::Merged;
+    l.tracker(pr_status("r9", snap));
+    l.tracker(main_status("b2", MainState::Red));
+    let s = state(&l);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let fix = s
+        .items
+        .values()
+        .find(|i| i.work == WorkKind::FixMain)
+        .unwrap();
+    assert_eq!(fix.fix_main.as_ref().unwrap().suspects.len(), 2);
+    assert!(!signals(&l).broke_main);
+}
+
+#[test]
+fn requested_changes_are_kept_from_format_55() {
+    let mut l = ready();
+    l.person(WorkRecord::FormatRaised {
+        to: crate::work::FORMAT_V55,
+    });
+    l.person(WorkRecord::ChangesRequested { item: id("r1") });
+    let s = state(&l);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    assert_eq!(s.items[&id("r1")].changes_asked, 1);
+    l.tracker(changes(HEAD, &["docs/a.md"], &[]));
+    l.tracker(merged_status());
+    assert!(signals(&l).changes_requested);
+    assert_eq!(low(&state(&l)).disagreed.changes_requested, 1);
+    // Before format 55 only the open ask was kept, so older logs fold as they did.
+    let mut l = ready();
+    l.person(WorkRecord::ChangesRequested { item: id("r1") });
+    let s = state(&l);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    assert_eq!(s.items[&id("r1")].changes_asked, 0);
+}
+
+#[test]
+fn new_lane_rules_start_the_gate_again() {
+    let mut l = merged_low();
+    assert_eq!(gate(&state(&l)).shadow, 1);
+    l.person(lanes(vec![rule(&["docs/"], &[], Lane::Low)], None));
+    let s = state(&l);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    assert_eq!(gate(&s).shadow, 0);
+    // The window still counts the merge, under the rules it merged by.
+    assert_eq!(low(&s).merged, 1);
 }

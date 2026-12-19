@@ -21,7 +21,8 @@ use kbl_core::work::{
 use crate::source::{
     ChangedPaths, Changes, Closed, Comment, Compared, Cursor, Decided, DeployQuery, DirEntry,
     Failure, Fetched, FileRead, HeadLabels, Issue, IssueRef, Links, LiveDeploy, LiveRead, MainRun,
-    Marked, PullRequest, Release, Releases, RevertPr, Source, SourceError, Thread, WriteBack,
+    Marked, MergeAnswer, PullRequest, Release, Releases, RevertPr, Source, SourceError, Thread,
+    WriteBack,
 };
 use crate::sync::tail;
 use kbl_core::work::MAX_DEPLOY_ENVS;
@@ -206,6 +207,30 @@ struct CommentPage {
 }
 
 impl<T: Transport> Github<T> {
+    /// The merged request into the default branch that brought `sha` in, if
+    /// GitHub knows one.
+    async fn request_of(&self, repo: &str, sha: &str) -> Result<Option<IssueRef>, SourceError> {
+        let url = format!("{}/repos/{repo}/commits/{sha}/pulls", self.api);
+        let res = self.call(Req::get(url)).await?;
+        match res.status {
+            200 => {}
+            // A commit GitHub does not have, or one that came by no request.
+            404 | 422 => return Ok(None),
+            s => {
+                return Err(
+                    anyhow!("GitHub answered {s} for the requests of {sha} in {repo}").into(),
+                );
+            }
+        }
+        Ok(res
+            .body
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| merged_into_default(p))
+            .find_map(|p| IssueRef::parse(&format!("{repo}#{}", p["number"].as_u64()?))))
+    }
+
     /// One page of comments. None when the thread is not ours to read.
     async fn comment_page(&self, url: String) -> Result<Option<CommentPage>, SourceError> {
         let res = self.call(Req::get(url.clone())).await?;
@@ -1271,6 +1296,36 @@ impl<T: Transport> Source for Github<T> {
         }
     }
 
+    async fn merge_pr(&self, pr: &IssueRef, head: &str) -> Result<MergeAnswer, SourceError> {
+        let out = self
+            .call(Req::put(
+                format!("{}/repos/{}/pulls/{}/merge", self.api, pr.repo, pr.number),
+                json!({ "sha": head, "merge_method": "squash" }),
+            ))
+            .await?;
+        match out.status {
+            200 => Ok(MergeAnswer::Merged),
+            // The head is not the one asked for.
+            409 => Ok(MergeAnswer::HeadMoved),
+            // Not mergeable: protection, a conflict, a draft or a closed request.
+            405 | 422 => {
+                eprintln!(
+                    "kbl-ingest: GitHub would not merge {pr}: {}",
+                    out.body["message"].as_str().unwrap_or("not mergeable")
+                );
+                Ok(MergeAnswer::NotMergeable)
+            }
+            403 | 404 => {
+                eprintln!(
+                    "kbl-ingest: the credential may not merge {pr}: {}",
+                    out.status
+                );
+                Ok(MergeAnswer::NotAllowed)
+            }
+            s => Err(anyhow!("could not merge {pr}: {s}").into()),
+        }
+    }
+
     async fn rerun_failed(&self, repo: &str, url: &str) -> Result<bool, SourceError> {
         let Some(run) = actions_run(repo, url) else {
             return Ok(false);
@@ -1726,17 +1781,30 @@ impl<T: Transport> Source for Github<T> {
             }
         }
         let mut out = Vec::new();
+        let mut lookups = 0;
         for pull in res.body.as_array().into_iter().flatten() {
             // Only a merge into the default branch undoes anything.
-            let into_default = pull["base"]["ref"].as_str().is_some()
-                && pull["base"]["ref"] == pull["base"]["repo"]["default_branch"];
-            if pull["merged_at"].is_null() || !into_default {
+            if !merged_into_default(pull) {
                 continue;
             }
             let (Some(n), Some(body)) = (pull["number"].as_u64(), pull["body"].as_str()) else {
                 continue;
             };
-            for reverts in reverted_by(repo, body) {
+            let mut named = reverted_by(repo, body);
+            // `git revert` writes the commit it undoes, not the request: ask
+            // GitHub which merged request brought that commit in.
+            for sha in reverted_commits(body) {
+                if lookups == MAX_REVERT_LOOKUPS {
+                    break;
+                }
+                lookups += 1;
+                if let Some(i) = self.request_of(repo, &sha).await?
+                    && !named.contains(&i)
+                {
+                    named.push(i);
+                }
+            }
+            for reverts in named {
                 if reverts.number != n {
                     out.push(RevertPr {
                         pr: format!("{repo}#{n}"),
@@ -1778,6 +1846,46 @@ impl<T: Transport> Source for Github<T> {
 /// How many deployments of one environment the deploy read looks at, newest
 /// first, for the one that is live.
 const DEPLOY_STATUS_READS: usize = 3;
+
+/// Commits one reverts read looks up, so a burst of `git revert`s costs a
+/// bounded number of calls; the rest are read on a later poll.
+const MAX_REVERT_LOOKUPS: usize = 5;
+
+/// Whether a pull request merged into its repo's default branch.
+fn merged_into_default(pull: &Value) -> bool {
+    !pull["merged_at"].is_null()
+        && pull["base"]["ref"].as_str().is_some()
+        && pull["base"]["ref"] == pull["base"]["repo"]["default_branch"]
+}
+
+/// The commits a revert's body names in the words `git revert` writes: a
+/// line `This reverts commit <sha>.` with the full 40-digit hash. Lines
+/// inside a fenced code block are quoted text, not claims.
+pub(crate) fn reverted_commits(body: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut fenced = false;
+    for line in body.lines() {
+        let line = line.trim();
+        if line.starts_with("```") || line.starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("This reverts commit ") else {
+            continue;
+        };
+        let sha = rest.trim().trim_end_matches('.');
+        if sha.len() == 40
+            && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && !out.iter().any(|s| s == sha)
+        {
+            out.push(sha.to_owned());
+        }
+    }
+    out
+}
 
 /// The requests a revert's body names, in the words GitHub's Revert button
 /// writes: a line that is exactly `Reverts owner/repo#N` or `Reverts #N` for

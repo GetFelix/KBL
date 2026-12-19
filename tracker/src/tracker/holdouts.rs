@@ -40,7 +40,7 @@ impl<B: Broker> Tracker<B> {
     }
 
     /// The record at `offset` of the log, read back with no lock held.
-    async fn record_at(&self, offset: u64) -> Result<Option<WorkRecord>, Error> {
+    pub(super) async fn record_at(&self, offset: u64) -> Result<Option<WorkRecord>, Error> {
         let mut from = offset;
         loop {
             let (records, next) = self

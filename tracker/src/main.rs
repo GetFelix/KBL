@@ -234,7 +234,7 @@ async fn serve() -> Result<()> {
     };
     let ttl = Duration::from_millis(cli.lease_ttl_ms);
     let policy = match &cli.triage_policy_file {
-        Some(path) => TriagePolicy::load(path)?,
+        Some(path) => policy::load(path)?,
         None => TriagePolicy::default(),
     };
     let start = starter(&cli, team.clone(), tokens.grants(), policy);

@@ -17,7 +17,8 @@ audited and replayed.
 2. **Plan.** Publishing opens a `split` item. Its agent posts the plan, and none of it runs until a person approves the
    whole cut, its order and its cost ([approving the plan](design/feature-spaces.md#approving-the-plan)).
 3. **Intake.** Issues come in from GitHub, Azure DevOps, Jira and GitLab once each. Triage and gathering context are
-   work an agent claims, and a person accepts the result, by hand or by a [triage policy](work-tracker.md#accepting-routine-triage-by-policy).
+   work an agent claims, and a person accepts the result, by hand or by a [triage policy](work-tracker.md#accepting-routine-triage-by-policy), which can be
+   [replayed](work-tracker.md#replaying-a-policy) against past triage before it is set.
    An issue from someone without write access waits for a person before any agent reads it
    ([outside authors](work-tracker.md#outside-authors)).
 4. **Build.** Each attempt has exactly one holder. Every claim carries the repo's

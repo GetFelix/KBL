@@ -10,9 +10,10 @@ use super::card::{Beat, beat, lead};
 use super::inbox::{Waiting, inbox_for, inbox_kind, oldest_first};
 use super::list::nested_ids;
 use super::metrics::{AgeTone, Baseline, Baselines, age_tone, dur, slowest_stage, stage_age};
+use super::plural;
 use super::stages::stage_label;
 use super::workers::{WorkerState, state_of};
-use crate::model::{ItemRow, MainRow, WorkerRow};
+use crate::model::{ItemRow, LineRow, MainRow, WorkerRow};
 
 /// The stages work moves through, left to right, then the two where it waits on someone.
 pub const FLOW: [&str; 5] = ["triage", "proposed", "ready", "held", "in_review"];
@@ -373,6 +374,43 @@ pub fn root_blockers(items: &[ItemRow], n: usize) -> Vec<&ItemRow> {
     rows
 }
 
+/// The repos whose line is stopped.
+pub fn stopped_lines(rows: &[LineRow]) -> Vec<&LineRow> {
+    rows.iter().filter(|l| l.stop.is_some()).collect()
+}
+
+/// A stopped line in words: why, and how much waits on it.
+pub fn stopped_text(l: &LineRow) -> String {
+    let Some(stop) = &l.stop else {
+        return String::new();
+    };
+    let reason = stop.reason.trim().trim_end_matches('.');
+    let why = match stop.cause.as_str() {
+        "person" => format!("Stopped by a person: {reason}."),
+        _ => format!("{reason}."),
+    };
+    let waiting = match l.waiting {
+        0 => "Nothing waits on it.".to_string(),
+        n => format!(
+            "{} until someone restarts the line.",
+            plural(n as usize, "item waits", "items wait")
+        ),
+    };
+    format!("{why} {waiting}")
+}
+
+/// A person's restart of `l`'s line from Home.
+pub fn restart_request(l: &LineRow) -> crate::logic::features::Request {
+    crate::logic::features::Request {
+        path: "/v1/work/line/restart".into(),
+        body: serde_json::json!({
+            "source": l.target.source,
+            "repo": l.target.repo,
+            "why": "Restarted from Home.",
+        }),
+    }
+}
+
 /// The default branches that are red: one blocks every merge into its repo.
 pub fn red_mains(rows: &[MainRow]) -> Vec<&MainRow> {
     rows.iter().filter(|m| m.state == "red").collect()
@@ -560,5 +598,40 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["b", "d", "a"]
         );
+    }
+
+    #[test]
+    fn a_stopped_line_says_why_and_what_waits() {
+        use crate::model::{LineStopRow, RepoRef};
+        let mut l = LineRow {
+            target: RepoRef {
+                source: "github".into(),
+                repo: "GetFelix/KBL".into(),
+            },
+            stop: Some(LineStopRow {
+                cause: "main_red".into(),
+                reason: "The default branch is red on ci.".into(),
+                fix: None,
+            }),
+            waiting: 6,
+        };
+        assert_eq!(
+            stopped_text(&l),
+            "The default branch is red on ci. 6 items wait until someone restarts the line."
+        );
+        l.stop = Some(LineStopRow {
+            cause: "person".into(),
+            reason: "bad deploy".into(),
+            fix: None,
+        });
+        l.waiting = 0;
+        assert_eq!(
+            stopped_text(&l),
+            "Stopped by a person: bad deploy. Nothing waits on it."
+        );
+        assert_eq!(stopped_lines(std::slice::from_ref(&l)).len(), 1);
+        let r = restart_request(&l);
+        assert_eq!(r.path, "/v1/work/line/restart");
+        assert_eq!(r.body["repo"], "GetFelix/KBL");
     }
 }

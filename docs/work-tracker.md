@@ -39,7 +39,7 @@ operations as MCP tools in `kbl-mcp` for agents:
 | `work_next` | Claims the highest-priority ready item the agent can take, roots taking turns, optionally narrowed by kind, tier, repo or excluded roots. The reply carries the [standing rules](#standing-rules) in effect, the `target` repo (a triage or augment child takes it from its root) and a `loop` line telling the host to call `work_next` again after each item and to stop when nothing is ready. With `review_tiers` it also takes [reviews](#review-as-work) of those tiers |
 | `work_peek` | Lists the next items `work_next` would hand out, in order, with their kind, tier and root. Claims nothing. Both take `kinds`, `tiers`, `repo` and `exclude_roots`; see [Choosing what to take](#choosing-what-to-take) |
 | `work_extend` | Keeps the claim while the agent works (sent by `kbl-mcp` every 30 seconds), with the latest `usage` the agent gave; see [Usage as the claim goes](#usage-as-the-claim-goes) |
-| `work_context` | Reads or adds context on an item. A read also returns the context entries of the item's ancestors up to the root, each labelled with `from`, and the `target` (source and repo) of the nearest ancestor that has one, because ingest writes `issue` and `intake` on the root. The agent still has to hold the item or its parent; it cannot read other roots. The reply is bounded by distinct entry keys per ancestor, times the ancestors, times 4 KiB of inline text each |
+| `work_context` | Reads or adds context on an item. A read also returns the context entries of the item's ancestors up to the root, each labelled with `from`, and the `target` (source and repo) of the nearest ancestor that has one, because ingest writes `issue` and `intake` on the root. The agent still has to hold the item or its parent; it cannot read other roots. The reply is bounded by distinct entry keys per ancestor, times the ancestors, times 4 KiB of inline text each. When the item's repo has an architecture map, the read also carries `architecture`, the part of the map the work is in ([the architecture slice](#the-architecture-slice)), at most 16 KiB |
 | `work_link` | Adds a dependency between items in one tree |
 | `work_post` | Creates a child under the item the agent holds: `split`, `augment`, `question` or `test`. Anything else is a proposal, except `prerequisite`, which is work another repo must do first |
 | `work_rules` | Reads the standing rules in effect for the held item. Read-only |
@@ -467,7 +467,7 @@ does not parse, an unknown kind of work or text over the inline limit is a
 | `POST /v1/work/rulings/finding` `{item, text}` | Agent only. Writes a `finding` thread entry, never a reply, and answers `{n, feature, offset}`. At most 5 an attempt and 100 on a feature (`limit_reached`) |
 | `POST /v1/work/docs` `{item}` | Agent only, for the holder of an `analysis` item. Reads the feature's docs, rels, items, edges, link proposals and `code_index`, as `work_docs` says. `409` with `why: not_analysis` for any other item |
 | `POST /v1/work/docs/propose` `{item, link, reason, docs?}` | Agent only, for the holder of an `analysis` item. Writes `analysis_proposed` on the feature above it, as the token's agent, and answers `{proposal, feature, offset}`. The link is checked by the rules of the record an accept would write, so `409` with `cycle`, `outside_feature`, `unknown_doc`, `duplicate`, `no_change` or `bad_path` writes nothing; `unknown_repo` for a proposed doc in a repo the team's work does not name; `limit_reached` past 40 open from this agent, 100 open from agents, 200 ever from this agent or 1000 on the feature |
-| `POST /v1/work/context` `{item}` | Reads an item's context entries and the notes people left for the attempt |
+| `POST /v1/work/context` `{item}` | Reads an item's context entries and the notes people left for the attempt, and the [architecture slice](#the-architecture-slice) when its repo has a map |
 | `POST /v1/work/context/add` `{item, entry, text}` | Writes a context entry on an item the agent holds, or on the parent of a child it holds. An agent replaces only entries it wrote itself: upstream text, the fold's entries and a person's notes stay as written |
 | `POST /v1/work/progress` `{item, note, branch, pr}` | Records progress on the held item |
 | `POST /v1/work/decide` | A decision: `phase`, `so_far`, `why` and `commit` are required; `evidence` is a list of `{stream, offset}` (see Evidence below) |
@@ -560,6 +560,11 @@ record if the fold accepts it:
 | `POST /v1/work/retro/reject` `{item, reason?}` (person token) | `retro_rejected`: turns a retro's proposal down and closes the retro. Format 40 |
 | `POST /v1/work/architecture` `{source, repo}` (person token) | `architecture_requested` with reason `asked`: opens a review of the repo's [architecture files](#architecture-station) unless one is open (`duplicate`). Format 54 |
 | `POST /v1/work/architecture/settings` `{source, repo, every_days?, off?}` (person token) | `architecture_set`: days between the station's sweeps of the repo, 1 to 90, the default 7 when left out, or `off: true` to stop ingest's drafts and sweeps. Format 54 |
+| `POST /v1/work/architecture/backfill` `{source, repo, commits: [{commit, committed_ms, files}]}` (person token) | `architecture_changed` with `backfill`, one for each commit whose architecture tree differs from the last, oldest first, before the repo's first live change (`history_started`). At most 50 commits and 8 MiB of text. See [backfill from git](#backfill-from-git). Format 59 |
+| `POST /v1/work/auto-merge` `{source, repo, on}` (person token) | `auto_merge_set`: turns [auto-merge](#auto-merge) on for a repo whose lane gate is open (`gate_closed` otherwise), or off. Format 57 |
+| `POST /v1/work/line/stop` `{source, repo, reason, fix?}` (person token) | `line_stopped`: [stops the repo's line](#stopping-the-line), so claims of work that would push to it wait. `fix` names an open item that fixes the cause, which stays claimable. Format 56 |
+| `POST /v1/work/line/restart` `{source, repo, why}` (person token) | `line_restarted`: restarts the repo's line. Format 56 |
+| `POST /v1/work/line/settings` `{source, repo, on_main_red}` (person token) | `line_set`: whether a red default branch stops the repo's line. Off by default. Format 56 |
 | `POST /v1/work/flag` `{item}` | `flagged` with `flagged: true`: the item moves to Needs you and is not handed out. See [Flagging an item for a person](#flagging-an-item-for-a-person) |
 | `POST /v1/work/unflag` `{item}` | `flagged` with `flagged: false`: the item leaves Needs you, unless it waits there for another reason |
 | `POST /v1/work/retry` `{item}` | `retried`: an item that used its tries gets a fresh set. See [Card actions on My queue](#card-actions-on-my-queue) |
@@ -592,13 +597,14 @@ A person's token can also read the team's work. These calls write nothing:
 | `GET /v1/work/pools` (a person's token) | `{supervisors: [{supervisor, project, online, seen_ms, live, target, paused, busy, request}], at}`: each supervisor that polled since the tracker started or was asked, whether it polled in the last minute, its pool as it last said, how many of its workers hold work, and its latest request with the answer (`ack`) |
 | `POST /v1/work/pools/poll` `{project?, live, target, paused?}` (a supervisor's token) | The supervisor says it is online, with its binding and pool; the answer is `{request}`, its latest request not yet answered, or null. `kbl-mcp` polls every 5 seconds |
 | `POST /v1/work/pools/ack` `{request, applied, reason?, live}` (a supervisor's token) | `pool_acknowledged`, once, for the supervisor's latest request. [Format 34](upgrades.md#formats) |
-| `GET /v1/work/eligibility` | Why each agent that asked for work since the tracker started gets none: `{ready, paused, agents: [{agent, asked_ms, stale, project, steps: [{constraint, left}], eligible, first_unmet}], at}`. `steps` narrows the ready set one constraint at a time, in the order claims test them (`blocked`, `refused`, `assigned_elsewhere`, `review_lane`, `review_full`, then the filter's `project`, `repo`, `kinds`, `tiers`, `capabilities`, `fit`, `facets`, `excluded`); `first_unmet` is the first that leaves none, `none_ready` with nothing ready, and `claims_paused` or `revoked` ahead of any. `stale` is true when the agent last asked over ten minutes ago. Person token |
+| `GET /v1/work/eligibility` | Why each agent that asked for work since the tracker started gets none: `{ready, paused, agents: [{agent, asked_ms, stale, project, steps: [{constraint, left}], eligible, first_unmet}], at}`. `steps` narrows the ready set one constraint at a time, in the order claims test them (`blocked`, `line_stopped`, `refused`, `assigned_elsewhere`, `review_lane`, `review_full`, then the filter's `project`, `repo`, `kinds`, `tiers`, `capabilities`, `fit`, `facets`, `excluded`); `first_unmet` is the first that leaves none, `none_ready` with nothing ready, and `claims_paused` or `revoked` ahead of any. `stale` is true when the agent last asked over ten minutes ago. Person token |
 | `GET /v1/work/agents` | The names of the team's agents an item can be assigned to, as `{agents}`: the token file's, and those added with `kbl-tool agent add` and not revoked. The dashboard's assign picker lists them |
 | `GET /v1/work/items/{item}/history` | The records about the item, oldest first, each as `{offset, record}`: every record that names it, and those that point at it (a link to it, a prerequisite that created it or waits on it, a triage answer that calls it a duplicate). One answer holds at most 500 records and reads at most 20,000; `next` is the offset to pass as `?from=` for the rest, or null at the end of the log. A `from` past the end of the log is an empty answer with `next` null. A record the fold refused carries `rejected` with the reason, as of `at`, the log offset the tracker's state has reached |
 | `GET /v1/work/items/{item}/provenance` | A merged root's [provenance statement](#provenance): an in-toto statement for the commit its request merged as. `409` with `not_merged`, `not_a_root`, `no_commit` or `unknown_item` when there is none |
 | `GET /v1/work/metrics/time-to-human` | Time to first human action over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.count`, `p50_ms` and `p90_ms` of the waits a person ended in the window, the same per reason in `by_kind` (`proposal`, `question`, `failure`, `review`, `other`), `open` (items waiting now with no person action yet) and `oldest_open_since_ms`. `truncated` is true, with `complete_since_ms`, when the oldest finished waits were dropped past the 20,000 kept, or the tracker restored its state from a snapshot, and the window reaches back before what the fold has seen. Open waits are not in the percentiles. See [Time to first human action](#time-to-first-human-action) |
 | `GET /v1/work/metrics/summary-trust` | How often the summaries people marked were marked accurate over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.rated` (attempts whose standing mark was written in the window), `accurate`, `not_accurate`, `accurate_permille` (null with nothing rated), `unrated` (finished attempts with no mark now, whatever the window), `min_sample` (10) and `undated`. A person only. See [Summary trust](#summary-trust) |
-| `GET /v1/work/metrics/lanes` | The [risk lanes](#risk-lanes) over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.lanes`, per lane, `merged` (requests merged in the window, by the lane they had), `would_merge` (those a low-lane auto-merge would have taken), `open`, and from format 53 `deployed`, `rolled_back` and `reverted` among the merged; `open` lists each open root with its lane; `rules` the repos' rules. Person only |
+| `GET /v1/work/lines` | Each repo's [line](#stopping-the-line): `{lines: [{target, on_main_red, stop, waiting, history}], at}`. `stop` is `{cause, reason, at, at_ms, fix?}` while the line is stopped, `waiting` counts the items it holds back now, and `history` lists the last 20 stops with when and why each ended. Person only |
+| `GET /v1/work/metrics/lanes` | The [risk lanes](#risk-lanes) over the last `?days=` days (default 30, from 1 to 366), for the team, with the [baselines](#baselines) counted `?within=` days after each merge (default 14, from 1 to 90): `stats.lanes`, per lane, `merged` (requests merged in the window, by the lane they had), `would_merge` (those a low-lane auto-merge would have taken), `open`, from format 53 `deployed`, `rolled_back` and `reverted` among the merged, and `disagreed` and `would_merge_disagreed`, the merges whose [disagreement](#risk-lanes) signals show the lane misjudged them; `stats.disagreed` lists those merges and `stats.gates` each repo's gate for a lane-based merge; `open` lists each open root with its lane; `rules` the repos' rules; from format 57 `auto_merge`, each repo's [auto-merge](#auto-merge) with the kill switch's last trip, and `due`, the roots a lane-based merge would merge now with their request and head. Person only |
 
 An unknown item answers `409` with `why: unknown_item`, like the agent calls.
 A path that is not a valid item id is a `400`.
@@ -632,6 +638,7 @@ the team's token file with no grant is `org_admin` when the tracker runs without
 | `POST /v1/work/features/code/link` `{feature, item, repo, symbol}`, `.../code/unlink` | `item_code_linked`, `item_code_unlinked`: the item changes the code symbol (a SCIP symbol, at most 256 bytes, no control characters), in a repo the team's work names (`unknown_repo`). At most 50 symbols an item and 1000 a feature (`limit_reached`). Each change moves the feature's links version, so ingest analyses the links again | A triager or above |
 | `POST /v1/work/features/code/symbols` `{feature, repo, query}` | None. At most 50 symbols of the repo's call graph in force whose full symbol or short name starts with `query` (at most 256 bytes), with the file and line of each, as `{repo, index, symbols}`; `index` is null while the repo has none. 60 searches a minute a person (`429` with `Retry-After`) | A viewer or above |
 | `POST /v1/work/features/code/slice` `{feature, repo}` | None. The stored slice of the analysis in force for the repo, as `{repo, digest, slice}`, or `slice: null` before ingest has analysed the links: the nodes out to two calls from the linked symbols, the calls between them, each code edge's call path, the linked symbols not in the graph and what was left out | Any person of the team |
+| `POST /v1/work/code/architecture/history` `{repo, before?, limit?, at?}` | None. A repo's [architecture changes](#architecture-history) newest first, with their counts, commit, time and the roots merged since the change before, or with `at` one change and its delta read back from the log | Any person of the team |
 | `POST /v1/work/features/spec/publish` `{feature, commit, covers?, resplit?}` | `spec_published`: the spec is ready to build at `commit` (40 lowercase hex digits), and `covers` lists the ruling numbers it writes in (at most 40, each a ruling the feature has). The first commit after a link opens a `split` item, and from format 31 an `analysis` item too; `resplit: true` opens another split for a later commit. The answer carries `split`, the new item, or `split_refused: "over_budget"` when the budget could not pay for it. The publish still lands. From format 43 it needs ingest's read of that commit of the spec file with every requirement naming its proof, and is `409` `spec_unread`, `unproven` or `unknown_proof` otherwise ([spec editor](design/spec-editor.md#requirements-and-their-proof)). From format 52 a spec that asks for the EARS shapes is `409` `unshaped` while a requirement in it is in none ([spec editor](design/spec-editor.md#requirement-shape)) | A decider |
 | `POST /v1/work/features/thread` `{feature, kind, text, reply_to?}` | `thread_entry`, numbered by the tracker. `kind` is `comment` or `question` | Reviewer or above |
 | `POST /v1/work/features/thread/resolve` `{feature, entry}` | `thread_resolved` | A decider |
@@ -1571,9 +1578,13 @@ What it does with GitHub:
   recently updated) while any watched root is unreverted, and writes
   `reverted` when a request merged into the default branch has a line that is
   exactly `Reverts owner/repo#N` or `Reverts #N` (a final period is allowed)
-  naming the root's request, the body GitHub's Revert button writes. Every
-  such line counts, so a batch revert marks each root, and a line inside a
-  fenced code block does not. Only one page is read, so a revert merged while
+  naming the root's request, the body GitHub's Revert button writes. A
+  request whose body has a line `This reverts commit <sha>.` with the full
+  40-digit hash, which `git revert` writes, is read too: ingest asks GitHub
+  which merged request into the default branch brought that commit in
+  (`/commits/<sha>/pulls`, at most 5 lookups a read) and marks that root.
+  Every such line counts, so a batch revert marks each root, and a line
+  inside a fenced code block does not. Only one page is read, so a revert merged while
   ingest was down for a long time, or on a repo so busy that 100 other pull
   requests were updated since, is not seen: a person or an agent records it
   with `reverted`. A record the log refuses (a log below format 53) is not
@@ -2019,6 +2030,53 @@ tied to a source reports only that source's branches (`wrong_source`).
 The dashboard's header shows each red default branch with its failing check,
 and counts the merges made while it was red. It shows nothing while every
 branch is green.
+
+### Stopping the line
+
+A red default branch already becomes `fix_main` work, but agents keep
+claiming new fixes for the repo and pushing branches that fail on the same
+break, which fills CI and the review pile. From
+[format 56](upgrades.md#formats) a repo's line can be stopped: new work that
+would push to the repo waits until a person restarts it.
+
+- **Who stops it.** A person at any time, with `POST /v1/work/line/stop`
+  (`line_stopped`, a reason of up to 500 bytes and an optional `fix` item), or
+  from Home. A repo opted in with `POST /v1/work/line/settings
+  {on_main_red: true}` (`line_set`, off by default) is stopped by the fold
+  itself when it applies a red `main_status`, with cause `main_red`, naming
+  the `fix_main` the red opened or found. The stop is part of folding that
+  record, so a replay gives the same stop. A stop on a stopped line is
+  `no_change`, and an agent can write none of the three records.
+- **What waits.** Claims of `fix`, `test`, `update_branch`, `rework` and
+  `spec_update` items whose root targets the repo, and of `fix_check` except
+  under a `main_red` stop, where the failure is the request's own and its fix
+  lands on its branch. Never held: the stop's `fix` and everything in its
+  tree, any `fix_main`, and a review's fix on a request that is already open,
+  which would strand the request. Triage, questions, reviews, analysis,
+  architecture and retro carry on. A held item stays Ready; it is not Blocked
+  and does not go to Needs you. Work an agent already holds is not taken back.
+- **Where it shows.** Eligibility names `line_stopped` for an agent whose
+  only Ready work is held, and `work_next` answers an agent that found
+  nothing with `lines_stopped`: each stopped repo holding Ready work, with
+  its reason. Home shows the stop above everything else, with what waits,
+  the fix and Restart, and the header says "line stopped" in place of "main
+  red" for that repo.
+- **Restart.** A person writes `line_restarted` with why, from
+  `POST /v1/work/line/restart` or Home. A green default branch does not
+  restart a line on its own: a green after a flaky failure may not mean the
+  cause is gone. The line keeps its last 20 stops with when and why each
+  ended (`GET /v1/work/lines`).
+
+KBL does not control git: a person can still merge in GitHub while the line
+is stopped. From format 57 the [auto-merge](#auto-merge) kill switch stops
+a line too, with cause `kill_switch`. A stop by CI queue depth is planned
+(#452).
+
+| Record | Written by | Holds |
+| --- | --- | --- |
+| `line_stopped` | A person | The repo, the reason and an optional fix item. Format 56 |
+| `line_restarted` | A person | The repo and why. Format 56 |
+| `line_set` | A person | The repo and `on_main_red`. Format 56 |
 
 ### Failures inherited from the default branch
 
@@ -2667,12 +2725,189 @@ exactly as without lanes.
   taken, and the open ones, and lists the open roots with their lanes and the
   repos' rules. From format 53 it also counts, of the merged ones, those
   [deployed](#deploys-and-reverts), those an environment rolled back and
-  those a later request reverted.
+  those a later request reverted. It also carries the
+  [baselines](#baselines).
+- **Disagreement.** A merged root disagreed with its lane when something on
+  its request or after its merge showed the lane misjudged it, read from the
+  log with no record written for the purpose: a review finding sent back as
+  a `fix` (`review_fix`), a holdout scenario that failed (`holdout_failed`),
+  a person's send-back for changes, counted from format 55
+  (`changes_requested`), a red default branch with the root's merge as the
+  only one since green (`broke_main`), a rollback (`rolled_back`) and a
+  revert (`reverted`). The first three show a reviewer caught something on a
+  change the rules called safe; with auto-merge that catch would not happen.
+  Per lane, `disagreed` counts the merged roots with any signal (once each)
+  and each signal on its own, and `would_merge_disagreed` the disagreeing
+  roots a lane-based merge would have taken. `stats.disagreed` lists the
+  window's disagreeing merges, newest first, at most 50, with their signals.
+  A later fix that only touches the same files is not counted.
+- **The gate.** `stats.gates` gives each repo with rules a gate for a
+  lane-based merge: `shadow`, the low-lane merges under the current rules
+  that a lane-based merge would have taken, whatever the window; `disagreed`
+  among them, with up to 20 of those roots, newest first; `needed`, 30; and
+  `open`, true when `shadow` reaches `needed` with none disagreeing. New
+  rules are a new `version`, so the count starts again: the earlier merges
+  were sorted by other rules. Nothing reads the gate yet; a low-lane
+  auto-merge will be offered only for a repo whose gate is open.
 
 | Record | Written by | Holds |
 | --- | --- | --- |
 | `lanes_set` | A person | A repo's rules and default lane. Format 38 |
 | `pr_changes` | The tracker, for ingest | One request's head, its paths and labels, and `truncated`. Format 38 |
+
+
+#### Baselines
+
+A lane-based merge is held against what happened to merges before it. The
+lane metrics carry `baselines`, read from the log with no record written for
+the purpose, over the merges in the window, each counted `?within=` days
+after it merged (default 14, from 1 to 90):
+
+- **Settled.** A merge counts once its days have passed by the window's
+  end; one too recent to say is counted as `pending` and in nothing else, so
+  yesterday's merge does not read as one nobody reworked.
+- **Reverted.** Of the settled merges, those a later request reverted within
+  the days ([deploys and reverts](#deploys-and-reverts)).
+- **Reworked.** Of the settled merges, those a later merge in the same repo
+  changed again within the days: its request touched one of the same paths
+  ingest recorded on the earlier request's head. That is a first
+  approximation: a rework in other files is missed, and a follow-up that
+  only touched the same file for another reason counts.
+- **Per lane and per station.** `baselines.lanes` counts by the lane each
+  merge had; `baselines.stations` by the kind of work that made the merged
+  root (`fix`, `architecture`, `retro`, `fix_main` and the like), for the
+  kinds with a merge in the window. `baselines.reworked` lists up to 50
+  reworked merges, newest first, with the merge that reworked it, how long
+  after, and up to 5 shared paths.
+
+The Metrics page shows both as counts out of the settled merges. Nothing
+gates on them yet; they are what a later gate or retro reads.
+### Replaying a policy
+
+A change to a repo's lane rules can be judged against its past before a
+person sets it. `kbl-tool work replay --repo github:owner/name --lanes
+lanes.json` reads `work.events` (or `--backup FILE`, a `work export` file,
+with no network), folds it once as it is and once with the candidate in
+force for the whole window, and prints the difference. It writes nothing.
+
+- **The candidate.** `lanes.json` takes the body of `POST /v1/work/lanes`
+  (`source` and `repo` may be left out). Rules the fold would refuse are
+  refused with its reason (`bad_lane`, `too_long`, `limit_reached`), so a
+  replay never judges rules that could not be set; an empty list is refused
+  too, since it replays nothing.
+- **Why two folds are enough.** Lane rules are read on every read of a
+  root's lane and nowhere else: `merge_ready`, claims and reviews do not
+  read them. So the second fold differs only in each root's lane,
+  `lane_at_merge`, and what reads those: the gate, the auto-merges due and
+  the baselines.
+- **The window.** Merges in the last `--days` (default 90, 1 to 366) up to
+  `--to-ms`, or the repo's last `--last` merged roots (1 to 2000).
+- **What it prints.** For the rules in force and for the candidate: how many
+  merged requests a lane-based merge would have taken, and of those how many
+  were later reverted, rolled back, or had any
+  [disagreement](#risk-lanes) signal. Then every merged root in the window
+  whose lane or would-merge differs, newest first, and every open root whose
+  lane differs now, at most 500 rows each with the counts whole. `--gate`
+  adds the repo's [gate](#auto-merge) under the candidate. `--format json`
+  prints all of it as JSON.
+- **After auto-merge.** Once a lane-based merge acted in the window, the
+  past is no longer a pure counterfactual: a merge happened or did not. The
+  report gives the date it started from, and its counts from then say only
+  which of the merges that happened the candidate would have taken. When
+  the two folds refuse a different number of records (an auto-merge the
+  candidate would not have allowed), it says so.
+
+**Review checks.** `--review-checks checks.json` takes the body of
+`POST /v1/work/review-checks`, refused with the fold's reason
+(`bad_review_check`, `too_long`, `limit_reached`) when the route would
+refuse it. Checks open review items, so a second fold would open reviews
+nobody worked; instead the real fold is stepped, and at each `pr_changes` in
+the window the candidate's checks are matched against the request's changed
+paths with the same matching the fold opens check reviews by (truncated
+changes match every check). Per check name the report lists the requests
+the candidate would have reviewed that no check of that name did (added),
+and the requests a check of that name reviewed that the candidate would not
+have, with the fix items those reviews raised (dropped): "dropping
+`migrations` would have lost 3 fix findings". It compares by name, so a
+check renamed in the candidate reads as one dropped and one added. It does
+not apply the per-request caps or wait for a final review's tier, so it
+says what the checks match, not whether a review would have opened by a
+given time.
+
+**Triage policy.** `--triage-policy policy.json` takes the file
+`KBL_TRIAGE_POLICY_FILE` names ([accepting routine triage by
+policy](#accepting-routine-triage-by-policy)), refused with the tracker's own
+reason when it would not start with it; an empty policy is refused too.
+`--repo` is optional here: without it every repo's roots count. The policy
+only accepts what the fold already lets a policy accept, so the real fold is
+stepped and after each record its root is asked what the tracker's sweep
+asks: does `policy_blocker` free it, and does a candidate rule match. The
+first yes in the window (`--days`; `--last` counts merges and is refused) is
+when the candidate would have accepted it, and the log after it says what
+happened:
+
+- **The policy in force accepted it too**, and whether a person then took
+  that back (`admission_undone`).
+- **A person accepted it later**, how much later, and whether at another
+  tier than triage chose. The report gives the median wait the candidate
+  would have saved.
+- **A person closed it unaccepted**: the candidate would have sent to work
+  something a person rejected or dismissed. These rows come first.
+- **It still waits.**
+
+It also lists the acceptances the policy in force made that the candidate
+would have left for a person. From a candidate's acceptance on the log is
+not a counterfactual: work that would have started did not, so it says how
+the candidate's answer compares with a person's, not what the work would
+have cost. A log that never reached format 25 has no triage answer a policy
+may read, and the report says so.
+
+### Auto-merge
+
+From [format 57](upgrades.md#formats) a repo's low-lane requests can merge
+without a person, once the shadow numbers say the lane rules are right.
+
+- **Turned on through the gate.** A person writes `auto_merge_set` with
+  `POST /v1/work/auto-merge {source, repo, on}`. On is refused as
+  `gate_closed` unless the repo's [gate](#risk-lanes) is open: 30 low-lane
+  merges under the current rules that a lane-based merge would have taken,
+  none of them disagreeing. Off by default, per repo, and off at any time.
+- **What is due.** A root is due when it is open with its request open, its
+  lane is low and it is `merge_ready` on the head the lane read, its repo has
+  auto-merge on under the lane rules it was turned on under, and its line is
+  not [stopped](#stopping-the-line). New lane rules stop merges until a person
+  turns auto-merge on again under them. The lane metrics read lists the due
+  roots with their request and head.
+- **The tracker records the merge.** Before it asks the forge to merge, the
+  tracker writes `auto_merge_started {item, pr, head}`. The fold takes it only
+  for a root that is due at that request and head (`not_due_to_merge`
+  otherwise), once per head (`duplicate`), and from the tracker alone. The
+  merge itself is the forge's, for that exact head, so a push after the
+  record cannot merge in its place. A root whose request merged at the head
+  it recorded is auto-merged.
+- **Who merges.** The GitHub worker, only when its config sets `merge_due`
+  ([ingest setup](ingest-setup.md#merging-what-auto-merge-says-is-due)). The
+  roots it reads carry `auto_merge {pr, head, started}` while a lane-based
+  merge would merge them. Each poll it takes up to 3, writes
+  `auto_merge_started` unless `started` says it is on the log already, and
+  asks GitHub to squash-merge that head only once the tracker took the
+  record. A merge GitHub refused is asked again on the next poll while the
+  root is still due on that head.
+- **The kill switch.** A `reverted` or `rolled_back` on an auto-merged root,
+  or a red default branch whose only suspect it is, turns the repo's
+  auto-merge off with the trip (`tripped`: when, the root and why) and
+  [stops the repo's line](#stopping-the-line) with cause `kill_switch`. Both
+  happen while the fold applies the record that showed it, so a replay gives
+  the same trip. The disagreement also shuts the gate, so turning auto-merge
+  on again waits for 30 clean merges under the rules, or new rules.
+- **Where it shows.** The Metrics page shows, beside each repo's gate line,
+  whether auto-merge is on and why it last turned itself off, with a switch
+  that turns it on only through an open gate.
+
+| Record | Written by | Holds |
+| --- | --- | --- |
+| `auto_merge_set` | A person | The repo and `on`. Format 57 |
+| `auto_merge_started` | The tracker | The root, its request and the head being merged. Format 57 |
 
 ### Deploys and reverts
 
@@ -2839,6 +3074,129 @@ ask), or null where the station never ran.
 | --- | --- | --- |
 | `architecture_requested` | Ingest (`missing`, `sweep`), a person (`asked`) | The repo, the reason and, from ingest, the head it read. Format 54 |
 | `architecture_set` | A person | A repo's sweep interval in days, or `off`. Format 54 |
+
+### Architecture history
+
+The tracker keeps one tree per repo, the last read
+([where the map reads them](architecture.md#where-the-map-reads-them)). From
+format 58 each read whose tree differs from the one before also goes on the
+log, so a person can see how the map moved and which merges moved it.
+
+- **The record.** When ingest sends a repo's files and the parsed tree's
+  digest is not the one the repo's history ends at, the tracker compares the
+  two trees and writes `architecture_changed`: the repo, the commit read,
+  the digest it starts from and the one it ends at, and a delta. The delta
+  lists the elements added (id, kind, path), removed and edited (by id),
+  the ones moved (an element whose id changed while its kind, key and path
+  stayed, or a declared kind's symbol stayed), and the `uses` links added
+  and removed, with a count of each. Text (`about`, `signature`, `symbol`)
+  stays in the stored tree; an edit names only the id. Past 2,000 entries
+  the lists stop, the counts stay whole and `truncated` says so.
+- **From nothing.** A repo's first record starts from no tree and lists every
+  element as added. Files that declare nothing end the history at no tree,
+  and a repo that never had a tree gets no record. When the tree the history
+  ends at is gone from the team cache, the tracker compares against nothing
+  and the reply to ingest says `rebased`.
+- **In order.** The fold takes a record only from the tracker
+  (`actor_not_allowed`), only when it starts from the digest the history
+  ends at (`stale_tree`), and refuses one that ends there too (`duplicate`).
+  A commit is 40 lowercase hex digits (`bad_architecture`). At most 64 repos
+  keep a history.
+- **The merges it carries.** The fold names, on each change after the first,
+  the roots merged in the repo after the change before it, up to 50. That is
+  a window, not proof: a change with none came from a push no root made, and
+  ingest reads a repo two at a time a poll, so one read can carry several
+  merges.
+- **What is kept.** The fold keeps a repo's last 200 changes, with their
+  counts, commit, time, digest and roots, and the count of all of them. The
+  full delta stays on the log and is read back by offset.
+- **Best effort.** The tree is stored before the record is written, and a
+  record the fold refuses is logged and named in ingest's reply (`history`:
+  `recorded`, `unchanged`, `rebased`, `stale`, `refused`, `unavailable`, or
+  `off` below 58). The next read starts from wherever the history ends.
+
+The single-repo read of `POST /v1/work/code/architecture` carries `history`:
+the count of changes and the last one, or null. `POST
+/v1/work/code/architecture/history {repo, before?, limit?}` answers the
+repo's kept changes newest first, `limit` of them (default 20, at most 100)
+with an offset below `before`, and `more` when older ones are kept. With
+`{repo, at}` it answers the one change at that offset and its delta, read
+back from the log (`no_such_change`). Any person of the team may read both.
+
+#### Backfill from git
+
+A repo's history starts at the first read after the raise unless a person
+sends the commits before it. From format 59, `kbl-tool arch history --source
+github --repo owner/name` in a checkout reads the first-parent history of the
+branch it is on (`--until`, default `HEAD`) for commits that touched
+`architecture/`, reads the `.yaml` and `.yml` files at each commit with git,
+as ingest would read them at that head, and sends them oldest first to
+`POST /v1/work/architecture/backfill {source, repo, commits: [{commit,
+committed_ms, files: [{path, text}]}]}` with a person's token, 50 commits or
+8 MiB of text a call. `--since <commit>` starts after a commit, and
+`--dry-run` prints each commit's files and elements and sends nothing.
+
+The tracker takes the same files and bounds as from ingest, parses each
+commit's files, stores the tree and writes `architecture_changed` with
+`backfill` and the commit's time, as the person, for each commit whose tree
+differs from the last; a commit with no files before the first and one that
+changed nothing are counted as `unchanged`. The fold takes a backfill only
+from a person and a live change only from the tracker
+(`actor_not_allowed`), and a backfill only until the repo's first change from
+ingest's reads (`history_started`), so the history's order is commit order.
+Commits up to the last one the history holds are skipped (`already`), and the
+tool asks where the history ends before it sends, so a run sent again picks
+up after it. A refused commit stops the call; the reply names it in
+`stopped_at`, and the ones before it stay. Backfilled changes name no merged
+roots. Run it before ingest's first read of the repo after the raise; the
+first live change then starts from the backfilled tree.
+
+| Record | Written by | Holds |
+| --- | --- | --- |
+| `architecture_changed` | The tracker; a person, for a backfill | The repo, the commit read, the digests it starts from and ends at, and the delta. Format 58. From format 59 a backfill's also has `backfill` and `committed_ms` |
+
+### The architecture slice
+
+An agent that claims work in a repo with an [architecture map](architecture.md)
+is handed the part of the map its work is in, so it does not have to read
+`architecture/` to learn which parts it is changing, what they are for and
+what depends on them.
+
+- **Where.** The tracker places the item as the map does
+  ([where work fits](architecture.md#where-work-fits)): its `files` entry
+  and its code links, on the tree ingest last read for the item's repo.
+- **What.** `work_context` answers `architecture` with the `repo`, the
+  `commit` the tree was read at, `forge` (the source), `source: "repo"`,
+  the `spots`, and `elements` nearest first by `role`: each spot with its
+  `about`, `path`, `signature`, `trail` (the ids from the system down), its
+  own `uses` and `used_by`, and `lifted`, its links as the map draws them at
+  that element; then each spot's parent, its declared parts (types,
+  methods and the like, with signatures), and the elements one `uses` link
+  away in either direction, with name, kind and `about` only. An item that
+  lands nowhere gets `unplaced` with why (`undeclared` or `outside`) and the
+  paths that missed.
+- **Bounds.** At most 8 spots, 40 elements, 80 links and 16 KiB of JSON;
+  `about` is cut to 300 bytes and a signature to 400. Past the bounds the
+  furthest elements go first, never a spot, and `cut` counts the elements
+  and links left out.
+- **The claim.** A claim's `item` carries `parts`, the spots' ids and
+  names, and its `purpose` ends by naming them ("You are working in
+  core/work-fold (Work fold) on the repo's architecture map; work_context
+  has the slice."). A kind with no purpose of its own gets that sentence
+  alone.
+- **No map, no key.** A repo with no tree, or an item with no repo, gets
+  no `architecture` and no `parts`. The read writes nothing, and a failed
+  read of the tree leaves the slice out rather than failing the call.
+- **Whose text.** The names, `about` and signatures are the repo's own
+  description, from anyone who can push to its default branch, and the
+  procedures tell the agent so. The tracker keeps the last 8 trees it read
+  back in memory, by digest.
+- **People see it too.** The item panel's "What the agent was given" shows
+  the same slice, built by the fold in the app from the tree the map reads:
+  each spot as a box with what it uses and what uses it, what holds it and
+  what it declares, and what was cut. A spot's box pulses while an agent
+  holds the item, or keeps a steady outline where the reader asked for less
+  motion, and opens the map at that part with the item marked.
 
 ### Kinds of work
 

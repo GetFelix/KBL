@@ -116,7 +116,7 @@ impl<B: Broker> Tracker<B> {
     /// and how many open requests sit in each lane now, with each open
     /// request's lane and the repos' lane rules. Shadow only: nothing merges
     /// by a lane.
-    pub(crate) async fn lane_metrics(&self, days: u64) -> Result<Value, Error> {
+    pub(crate) async fn lane_metrics(&self, days: u64, within: u64) -> Result<Value, Error> {
         self.begin().await?;
         let core = self.0.core.lock().await;
         let s = &core.state;
@@ -128,13 +128,44 @@ impl<B: Broker> Tracker<B> {
             .filter(|it| it.closed.is_none())
             .filter_map(|it| Some(json!({ "item": it.id, "lane": s.lane(&it.id)? })))
             .collect();
+        let due: Vec<Value> = s
+            .auto_merges_due()
+            .into_iter()
+            .map(|(item, pr, head)| json!({ "item": item, "pr": pr, "head": head }))
+            .collect();
         Ok(json!({
             "days": days,
             "stats": s.lane_stats(from, to),
+            // Revert and rework within `within` days of each merge in the window.
+            "baselines": s.baselines(from, to, within),
             "open": open,
             "rules": s.lanes,
+            "auto_merge": s.auto_merges,
+            "due": due,
             "at": s.at,
         }))
+    }
+
+    /// Each repo's line: whether a red default branch stops it, its stop if
+    /// it is stopped, the items the stop holds back now and its last stops.
+    pub(crate) async fn lines(&self) -> Result<Value, Error> {
+        self.begin().await?;
+        let core = self.0.core.lock().await;
+        let s = &core.state;
+        let lines: Vec<Value> = s
+            .lines
+            .iter()
+            .map(|l| {
+                json!({
+                    "target": l.target,
+                    "on_main_red": l.on_main_red,
+                    "stop": l.stop,
+                    "waiting": s.line_waiting(&l.target),
+                    "history": l.history,
+                })
+            })
+            .collect();
+        Ok(json!({ "lines": lines, "at": s.at }))
     }
 
     /// One item as the fold holds it, with its stage and why it needs a person.

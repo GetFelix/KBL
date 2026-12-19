@@ -536,8 +536,48 @@ pub const FORMAT_V53: u32 = 53;
 /// (docs/work-tracker.md#architecture-station).
 pub const FORMAT_V54: u32 = 54;
 
+/// The format of shadow disagreement: a root keeps how many times a person
+/// sent its request back for changes, which lane metrics count with the other
+/// signals that the lane misjudged a merge (docs/work-tracker.md#risk-lanes).
+pub const FORMAT_V55: u32 = 55;
+
+/// The format of the line stop: a person stops a repo's line, or a red
+/// default branch stops it for a repo that opted in, and claims of work that
+/// would push to the repo wait until a person restarts it
+/// (docs/work-tracker.md#stopping-the-line).
+pub const FORMAT_V56: u32 = 56;
+
+/// The format of auto-merge: a person turns a lane-based merge on for a repo
+/// whose gate is open, the tracker records that it is merging a low-lane
+/// request that is `merge_ready`, and a revert, a rollback or a red default
+/// branch from an auto-merged request turns it off and stops the repo's line
+/// (docs/work-tracker.md#auto-merge).
+pub const FORMAT_V57: u32 = 57;
+
+/// The format of architecture history: each read of a repo's architecture
+/// files whose tree differs from the last goes on the log as
+/// `architecture_changed`, with what changed and the roots merged since the
+/// last change (docs/work-tracker.md#architecture-history).
+pub const FORMAT_V58: u32 = 58;
+
+/// The format of architecture backfill: a person sends a repo's architecture
+/// files as they were at each commit of its history, and the tracker writes
+/// them as `architecture_changed` with `backfill` and the commit's time,
+/// before the repo's first read from ingest
+/// (docs/work-tracker.md#backfill-from-git).
+pub const FORMAT_V59: u32 = 59;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V54;
+pub const FORMAT: u32 = FORMAT_V59;
+
+/// The longest reason a line stop and its restart take, and how many ended
+/// stops a repo's line keeps.
+pub const MAX_LINE_REASON: usize = 500;
+pub const MAX_LINE_HISTORY: usize = 20;
+
+/// Low-lane merges under a repo's current lane rules, with no disagreement,
+/// before a lane-based merge may be offered for the repo.
+pub const LANE_GATE_MERGES: u64 = 30;
 
 /// Days between two sweeps of a repo's architecture files unless a person
 /// set another, and the most a person may set.
@@ -2511,6 +2551,56 @@ pub enum WorkRecord {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         off: bool,
     },
+    /// The tracker read `target`'s architecture files at `commit`, and the tree
+    /// differs from the one the fold holds for the repo (`from_digest`, none
+    /// for its first record). `delta` says what changed; `digest` names the
+    /// new tree in the team cache, none when the repo has no files now. The
+    /// fold adds the roots merged in the repo since the last change. Format 58.
+    /// From format 59 a person's backfill writes it too, with `backfill` set
+    /// and the commit's time in `committed_ms`, written by that person.
+    ArchitectureChanged {
+        target: Target,
+        commit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_digest: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        digest: Option<String>,
+        delta: crate::architecture::Delta,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        committed_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        backfill: bool,
+    },
+    /// A person turns a lane-based merge on or off for `target`. On needs the
+    /// repo's lane gate open; turning it on again after the kill switch
+    /// tripped is a person's choice. Format 57.
+    AutoMergeSet { target: Target, on: bool },
+    /// The tracker is merging `item`'s request `pr` at `head` by its lane: the
+    /// root is low, `merge_ready` on `head`, its repo has auto-merge on and its
+    /// line runs. Format 57.
+    AutoMergeStarted {
+        item: ItemId,
+        pr: String,
+        head: String,
+    },
+    /// A person stops `target`'s line: new claims of work that would push to
+    /// the repo wait until a person restarts it. `fix` names the item that
+    /// fixes the cause, which stays claimable. Format 56.
+    LineStopped {
+        target: Target,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fix: Option<ItemId>,
+    },
+    /// A person restarts `target`'s line. Format 56.
+    LineRestarted { target: Target, why: String },
+    /// A person sets whether a red default branch stops `target`'s line.
+    /// Format 56.
+    LineSet {
+        target: Target,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        on_main_red: bool,
+    },
     /// The holder of `item` on `attempt` reported, with an extension of its
     /// claim, what each model used since the claim or its last ask: the whole
     /// so far, not the change. The fold charges the rise over the claim's
@@ -3033,6 +3123,12 @@ impl WorkRecord {
             WorkRecord::RetroRejected { .. } => "retro_rejected",
             WorkRecord::ArchitectureRequested { .. } => "architecture_requested",
             WorkRecord::ArchitectureSet { .. } => "architecture_set",
+            WorkRecord::ArchitectureChanged { .. } => "architecture_changed",
+            WorkRecord::AutoMergeSet { .. } => "auto_merge_set",
+            WorkRecord::AutoMergeStarted { .. } => "auto_merge_started",
+            WorkRecord::LineStopped { .. } => "line_stopped",
+            WorkRecord::LineRestarted { .. } => "line_restarted",
+            WorkRecord::LineSet { .. } => "line_set",
             WorkRecord::UsageReported { .. } => "usage_reported",
             WorkRecord::MainStatus { .. } => "main_status",
             WorkRecord::WorkerStopped { .. } => "worker_stopped",
@@ -3209,7 +3305,8 @@ impl WorkRecord {
             | WorkRecord::DocPrRead { item, .. }
             | WorkRecord::ItemCodeLinked { item, .. }
             | WorkRecord::ItemCodeUnlinked { item, .. }
-            | WorkRecord::CodeAnalysisRead { item, .. } => Some(item),
+            | WorkRecord::CodeAnalysisRead { item, .. }
+            | WorkRecord::AutoMergeStarted { item, .. } => Some(item),
             WorkRecord::RulesSet { root, .. } | WorkRecord::Refused { item: root, .. } => {
                 root.as_ref()
             }
@@ -3221,6 +3318,11 @@ impl WorkRecord {
             | WorkRecord::RetroSet { .. }
             | WorkRecord::ArchitectureRequested { .. }
             | WorkRecord::ArchitectureSet { .. }
+            | WorkRecord::LineStopped { .. }
+            | WorkRecord::LineRestarted { .. }
+            | WorkRecord::LineSet { .. }
+            | WorkRecord::AutoMergeSet { .. }
+            | WorkRecord::ArchitectureChanged { .. }
             | WorkRecord::ReviewChecksSet { .. }
             | WorkRecord::ResourceLifted { .. }
             | WorkRecord::PriceSet { .. }
@@ -3352,6 +3454,21 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::ArchitectureChanged {
+                committed_ms,
+                backfill,
+                ..
+            } => {
+                if *backfill || committed_ms.is_some() {
+                    FORMAT_V59
+                } else {
+                    FORMAT_V58
+                }
+            }
+            WorkRecord::AutoMergeSet { .. } | WorkRecord::AutoMergeStarted { .. } => FORMAT_V57,
+            WorkRecord::LineStopped { .. }
+            | WorkRecord::LineRestarted { .. }
+            | WorkRecord::LineSet { .. } => FORMAT_V56,
             WorkRecord::ArchitectureRequested { .. }
             | WorkRecord::ArchitectureSet { .. }
             | WorkRecord::Proposed {

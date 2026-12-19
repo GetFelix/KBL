@@ -10,7 +10,9 @@ Required result: a pull request that meets the item and the rules, linked with `
    add one with `work_context` naming the files you expect to change.
 5. Make the smallest complete change. Add or update the tests that show it works.
 6. If the repository keeps an `architecture/` directory, keep it true in the same change: add, move
-   or remove the parts, types, methods and `uses` links your change adds, moves or removes. Run
+   or remove the parts, types, methods and `uses` links your change adds, moves or removes. Start
+   from the `architecture` slice in `work_context`: a call your change adds between two parts that
+   no `uses` there covers, and none in `lifted`, is a link to add. Run
    `kbl-tool arch check`, and `kbl-tool arch calls` where you can index the code; its list of calls
    with no link and files no part describes is what to add. When you change a declared type's or
    method's signature, change its `signature` too; declare a type `arch calls` names as one other

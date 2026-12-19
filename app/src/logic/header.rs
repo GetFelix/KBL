@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use super::features::{FeatureRow, light_word, needs_person};
 use super::inbox::inbox_for;
-use crate::model::{ItemRow, MainRow, ReviewLoad, Sources};
+use crate::model::{ItemRow, LineRow, MainRow, ReviewLoad, Sources};
 
 /// The tab's title: the viewer's queue in front, so it shows without opening the tab.
 pub fn tab_title(queued: usize) -> String {
@@ -37,11 +37,45 @@ pub fn review_full(load: &ReviewLoad, limit: u32) -> Option<String> {
     ))
 }
 
-/// One line for every red default branch, or None while all are green.
-pub fn main_line(rows: &[MainRow]) -> Option<String> {
+/// One line for every stopped line, which takes the place of its repo's red-main line, or None
+/// while every line runs.
+pub fn line_stopped(rows: &[LineRow]) -> Option<String> {
+    let stopped: Vec<String> = rows
+        .iter()
+        .filter_map(|l| {
+            let stop = l.stop.as_ref()?;
+            let cause = match stop.cause.as_str() {
+                "main_red" => "main red",
+                "kill_switch" => "auto-merge turned itself off",
+                _ => "stopped by a person",
+            };
+            let waiting = if l.waiting == 0 {
+                String::new()
+            } else {
+                format!(", {} waiting", l.waiting)
+            };
+            Some(format!(
+                "line stopped on {} ({cause}){waiting}",
+                l.target.repo
+            ))
+        })
+        .collect();
+    (!stopped.is_empty()).then(|| stopped.join("; "))
+}
+
+/// Whether `repo`'s line is stopped.
+pub fn is_stopped(lines: &[LineRow], repo: &str) -> bool {
+    lines
+        .iter()
+        .any(|l| l.target.repo == repo && l.stop.is_some())
+}
+
+/// One line for every red default branch, or None while all are green. A repo whose line is
+/// stopped says so in [`line_stopped`] instead.
+pub fn main_line(rows: &[MainRow], lines: &[LineRow]) -> Option<String> {
     let red: Vec<String> = rows
         .iter()
-        .filter(|m| m.state == "red")
+        .filter(|m| m.state == "red" && !is_stopped(lines, &m.repo))
         .map(|m| {
             let late = m.merged.iter().filter(|x| x.while_red).count();
             let merged = if late == 0 {
@@ -141,7 +175,7 @@ pub fn light_changes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Merged, SourceCount, Stalled};
+    use crate::model::{LineStopRow, Merged, RepoRef, SourceCount, Stalled};
 
     #[test]
     fn the_tab_title_counts_the_queue() {
@@ -191,11 +225,33 @@ mod tests {
             state: "green".into(),
             ..MainRow::default()
         };
-        assert_eq!(main_line(std::slice::from_ref(&green)), None);
+        assert_eq!(main_line(std::slice::from_ref(&green), &[]), None);
         assert_eq!(
-            main_line(&[red, green]).as_deref(),
+            main_line(&[red.clone(), green.clone()], &[]).as_deref(),
             Some("main red on a/b (ci), 1 merged since")
         );
+        // A stopped line says it instead.
+        let stopped = LineRow {
+            target: RepoRef {
+                source: "github".into(),
+                repo: "a/b".into(),
+            },
+            stop: Some(LineStopRow {
+                cause: "main_red".into(),
+                reason: "The default branch is red on ci.".into(),
+                fix: Some("w1".into()),
+            }),
+            waiting: 6,
+        };
+        assert_eq!(
+            main_line(&[red, green], std::slice::from_ref(&stopped)),
+            None
+        );
+        assert_eq!(
+            line_stopped(&[stopped]).as_deref(),
+            Some("line stopped on a/b (main red), 6 waiting")
+        );
+        assert_eq!(line_stopped(&[]), None);
     }
 
     #[test]

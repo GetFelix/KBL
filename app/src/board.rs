@@ -14,8 +14,8 @@ use crate::logic::overlap::{Overlaps, overlap_notes};
 use crate::logic::story::Stories;
 use crate::logic::writes::Answered;
 use crate::model::{
-    BlockedRow, CumulativeFlow, FeatureSpecRow, ItemRow, MainRow, MetricsHead, ReviewLoad, Sources,
-    StageTime, WaitOnPerson, WorkerRow,
+    BlockedRow, CumulativeFlow, FeatureSpecRow, ItemRow, LineRow, MainRow, MetricsHead, ReviewLoad,
+    Sources, StageTime, WaitOnPerson, WorkerRow,
 };
 
 /// Days the cumulative flow covers.
@@ -49,6 +49,8 @@ pub struct Snapshot {
     pub handoffs: Handoffs,
     pub workers: Vec<WorkerRow>,
     pub mains: Vec<MainRow>,
+    /// Each repo's line, stopped or running.
+    pub lines: Vec<LineRow>,
     pub stage_times: Vec<StageTime>,
     pub wait_on_person: Option<WaitOnPerson>,
     pub review_load: ReviewLoad,
@@ -204,6 +206,17 @@ impl Board {
         crate::logic::arch::parse_places(&self.folder.architecture_places_json(repo, tree))
     }
 
+    /// The slice of `repo`'s architecture `tree` that `item`'s work touches, as its agent is
+    /// given it. None when the item is not in the repo.
+    pub fn architecture_slice(
+        &self,
+        repo: &str,
+        tree: &str,
+        item: &str,
+    ) -> Result<Option<crate::logic::arch::AgentSlice>, String> {
+        crate::logic::arch::parse_slice(&self.folder.architecture_slice_json(repo, tree, item))
+    }
+
     /// How many times the fold has laid a graph out, so a test can see a status change lays out
     /// nothing.
     #[cfg(test)]
@@ -258,6 +271,7 @@ impl Board {
             handoffs: serde_json::from_str(&self.folder.handoffs_json()).unwrap_or_default(),
             workers: parse(&self.folder.workers_json()),
             mains: parse(&self.folder.mains_json()),
+            lines: parse(&self.folder.lines_json()),
             stage_times: metrics
                 .as_ref()
                 .map(|m| m.stages.clone())
