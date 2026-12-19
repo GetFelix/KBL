@@ -324,6 +324,17 @@ fn the_station_reads_its_pass_and_says_when_the_next_sweep_can_open() {
         station_line(Some(&open), true, now),
         "A pass is open, reviewing the files:"
     );
+    let drifted = Station {
+        open: Some(StationPass {
+            reason: Some("drift".into()),
+            ..open.open.clone().unwrap()
+        }),
+        ..s.clone()
+    };
+    assert_eq!(
+        station_line(Some(&drifted), true, now),
+        "A pass is open, catching the files up with new calls and files:"
+    );
     let busy = ArchTree {
         station: Some(open),
         ..t.clone()

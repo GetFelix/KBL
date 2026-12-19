@@ -3191,6 +3191,17 @@ brings them in line in a pull request a person reviews.
   they name, or finishes with no pull request when nothing drifted. Only a
   checkout can run those two, so the station opens on time and change and
   the holder judges the drift.
+- **Drift rose.** From format 62 the tracker counts each repo's
+  [drift](architecture.md#drift) itself. When a pass closes, the scope keeps
+  the repo's drift at that moment (`swept`: links with no `uses` plus files
+  no part describes, in total and per part). An `architecture_drift` whose
+  total is above that opens a pass with reason `drift` even before the
+  interval runs out, at most one a repo a day (`drift_opened_ms`), and never
+  while one is open, with the station off or with the team's 20 open. The
+  pass's `architecture` names the parts whose count rose in `rose`. No record
+  may ask for one: the fold opens it from the tracker's count alone. A repo
+  whose passes all closed before its first drift has no measure yet, so its
+  next pass sets one.
 - **A person asks.** `POST /v1/work/architecture {source, repo}` writes
   `architecture_requested` with reason `asked`, which opens a review at
   once, one tier above the station's own passes, even with the station off.
