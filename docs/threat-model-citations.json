@@ -827,6 +827,9 @@
  "core/src/work_fold/lanes.rs#State::lane_stats": [
   "let d = self.disagreement_with(&it.id, &broke);"
  ],
+ "core/src/work_fold/lanes.rs#check_lane_rules": [
+  "return Err(Reject::BadLane);"
+ ],
  "core/src/work_fold/lanes.rs#State::lanes_set": [
   "if rec.actor != Actor::Person {",
   "return Err(Reject::BadLane);"
@@ -834,6 +837,9 @@
  "core/src/work_fold/lanes.rs#State::pr_changes": [
   "if rec.actor != Actor::Tracker {",
   "if paths.len() > MAX_CHANGED_PATHS || labels.len() > MAX_LABELS {"
+ ],
+ "core/src/work_fold/lanes.rs#State::with_lane_candidate": [
+  "self.lane_candidate = Some(rules);"
  ],
  "core/src/work_fold/lines.rs#State::line_holds": [
   "WorkKind::FixCheck => stop.cause != LineCause::MainRed,"
@@ -1955,6 +1961,9 @@
   "return Err(refused(\"not_wanted\"));",
   "return Err(refused(\"too_many_repos\"));",
   ".io(None, self.0.broker.cursor_put(LIST, bytes, version))"
+ ],
+ "tool/src/backup.rs#work_records": [
+  "let backup = parse_backup(Log::Work, &text)?;"
  ],
  "tracker/src/tracker/code.rs#Tracker::check_code_record": [
   "Some(meta) if meta == want => Ok(()),",

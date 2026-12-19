@@ -97,7 +97,7 @@ pub use human_wait::{HumanWaitStats, KindStats, QueueEntry, WaitKind};
 pub use lanes::{
     BUILT_IN_HIGH, ChangesNote, Disagreed, Disagreement, DisagreementCount, LaneBy, LaneCount,
     LaneGate, LaneOutcome, LaneRules, LaneStats, LaneView, LaneWhy, MAX_DISAGREED, MAX_GATE_ROOTS,
-    glob_matches,
+    check_lane_rules, glob_matches,
 };
 pub use lines::{Line, LineCause, LineStint, LineStop};
 pub use projects::{MAX_ANCESTORS, Project, ProjectCount};
@@ -1630,6 +1630,10 @@ pub struct State {
     /// Each repo's risk lane rules, the latest record per repo. Format 38.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lanes: Vec<LaneRules>,
+    /// A replay's candidate lane rules, in force over `lanes` for their repo.
+    /// Set only by [`State::with_lane_candidate`], never by a record.
+    #[serde(skip)]
+    pub lane_candidate: Option<LaneRules>,
     /// Each repo's review checks, the latest record per repo. Format 47.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub review_checks: Vec<ReviewChecks>,

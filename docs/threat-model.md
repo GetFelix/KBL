@@ -529,6 +529,22 @@ address is set ([metrics.md](metrics.md)). The API listener never serves it.
 | `/metrics` | Anyone who can reach the port. No token | Nothing: it is read only. It could leak what the metrics hold, or be used to count calls and watch timing | Loopback only unless `--metrics-allow-remote` says the port is the scraper's alone (`metrics/src/serve.rs#check_listen`). The flag is a promise the process cannot check. Labels are route templates, tool names, the source adapter's name, team names and fixed result words, so an item id, title, agent or person name, repo, issue text and token never reach the exposition (`tracker/src/http.rs#observe`, `mcp/src/metrics.rs#tool_finished`). A client cannot mint labels: an unknown tool is `unknown` and an unusual method is `other`. The feature metrics add three more words per series, an act, an outcome and a light, each one of a fixed set, and no feature, ruling or person (`tracker/src/tracker/features.rs#count_act`). The spec editor's add a doc kind, an edge state, a proposal kind and state, and a save's outcome, each one of a fixed set, and no feature, doc, symbol or person (`tracker/src/tracker/doc_metrics.rs#Tracker::sample_docs`, `tracker/src/tracker/doc_metrics.rs#count_save`). Residual: team names and per-route counts are visible to a scraper, and a scraper learns when agents are busy |
 
 
+## Policy replay
+
+`kbl-tool work replay` reads `work.events` with the same Felix sign-in as
+`work export`, or a backup file with no network, and prints what candidate
+lane rules would have changed ([replaying a policy](work-tracker.md#replaying-a-policy)).
+It writes nothing to Felix or the tracker: the candidate stays a local file,
+and the fold it runs it in is a second, local fold (`core/src/replay.rs`).
+The candidate is checked as the fold checks a `lanes_set`
+(`core/src/work_fold/lanes.rs#check_lane_rules`), so a file the route would
+refuse is refused. A backup file is read only after its header, offsets and
+checksum agree (`tool/src/backup.rs#work_records`). The report prints item
+ids, titles and request references a person of the team can already read.
+The candidate's override is a field no record sets and the state never
+serializes, so it cannot reach a live fold, a snapshot or a digest
+(`core/src/work_fold/lanes.rs#State::with_lane_candidate`).
+
 ## Ingest
 
 | Route | Who can call it | What it could steer | Check |
