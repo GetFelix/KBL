@@ -783,6 +783,7 @@ fn the_graph_draws_derived_edges_with_their_reason_and_lists_what_it_left_out() 
 fn a_ruling_proposal_may_name_the_section_it_is_about() {
     let mut l = base();
     let with = |section: Option<&str>| WorkRecord::RulingProposed {
+        edges: Vec::new(),
         item: id("f1"),
         p: 1,
         title: "T".into(),

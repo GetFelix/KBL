@@ -63,6 +63,10 @@ pub struct CoveredEdge {
     #[serde(flatten)]
     pub edge: Edge,
     pub covered: bool,
+    /// The current ruling of the root's feature that names the link, when
+    /// one does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ruling: Option<u32>,
 }
 
 /// Whether `paths` touch the architecture files.
@@ -71,7 +75,7 @@ fn touches_architecture(paths: &[String]) -> bool {
     paths.iter().any(|p| p.starts_with(&dir))
 }
 
-fn edge_ok(e: &Edge) -> bool {
+pub(super) fn edge_ok(e: &Edge) -> bool {
     let ok =
         |s: &str| !s.is_empty() && s.len() <= MAX_EDGE_ID && !s.chars().any(|c| c.is_control());
     ok(&e.from) && ok(&e.to) && e.from != e.to
@@ -178,6 +182,18 @@ impl State {
         Ok(())
     }
 
+    /// The current ruling of the feature `root` is, or is under, that names
+    /// `edge`: the newest, when more than one does. A superseded ruling
+    /// covers nothing.
+    fn ruling_covering(&self, root: &ItemId, edge: &Edge) -> Option<u32> {
+        self.features
+            .get(self.feature_of(root)?)?
+            .current()
+            .filter(|r| r.edges.contains(edge))
+            .map(|r| r.n)
+            .max()
+    }
+
     /// The head the root's request stands on now: CI's evidence's, else the
     /// one its changes were read on.
     fn structure_head(&self, root: &ItemId) -> Option<String> {
@@ -245,9 +261,13 @@ impl State {
             edges: s
                 .edges_added
                 .iter()
-                .map(|e| CoveredEdge {
-                    edge: e.clone(),
-                    covered: r.structure_approved.contains(e),
+                .map(|e| {
+                    let ruling = self.ruling_covering(root, e);
+                    CoveredEdge {
+                        edge: e.clone(),
+                        covered: ruling.is_some() || r.structure_approved.contains(e),
+                        ruling,
+                    }
                 })
                 .collect(),
             edges_removed: s.edges_removed.clone(),

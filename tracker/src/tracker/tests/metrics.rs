@@ -132,6 +132,7 @@ async fn feature_writes_upstream_relays_and_lights_are_counted_without_naming_an
     let f = ItemId::new(made["item"].as_str().unwrap()).unwrap();
     let act = |role, a| t.feature_act(key("ana"), role, None, &f, a);
     let propose = || FeatureAct::Propose {
+        edges: Vec::new(),
         title: "Windows".into(),
         text: "One per stream.".into(),
         section: None,
@@ -143,6 +144,7 @@ async fn feature_writes_upstream_relays_and_lights_are_counted_without_naming_an
     };
     act(Role::Reviewer, reject).await.unwrap();
     let stale_commit = FeatureAct::Commit {
+        edges: Vec::new(),
         title: "T".into(),
         text: "x".into(),
         expected_version: 99,
@@ -152,6 +154,7 @@ async fn feature_writes_upstream_relays_and_lights_are_counted_without_naming_an
     };
     assert!(act(Role::Reviewer, stale_commit).await.is_err());
     let upstream = |source: Option<Source>| WorkRecord::RulingProposed {
+        edges: Vec::new(),
         section: None,
         item: f.clone(),
         p: 0,

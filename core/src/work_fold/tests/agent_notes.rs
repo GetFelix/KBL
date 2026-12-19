@@ -20,6 +20,7 @@ fn src(agent: &str, item: &str, attempt: u32) -> Source {
 
 fn proposal(p: u32, source: Option<Source>) -> WorkRecord {
     WorkRecord::RulingProposed {
+        edges: Vec::new(),
         section: None,
         item: id("f1"),
         p,
@@ -300,6 +301,7 @@ fn an_agent_writes_no_other_feature_record() {
     l.agent("w1", proposal(1, Some(src("w1", "t1", 1))));
     let others = [
         WorkRecord::RulingCommitted {
+            edges: Vec::new(),
             item: id("f1"),
             n: 1,
             title: "D1".into(),
@@ -377,6 +379,7 @@ fn an_oversized_agent_proposal_is_refused_whole() {
     l.agent(
         "w1",
         WorkRecord::RulingProposed {
+            edges: Vec::new(),
             section: None,
             item: id("f1"),
             p: 1,

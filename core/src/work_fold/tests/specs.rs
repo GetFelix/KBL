@@ -38,6 +38,7 @@ fn publish(commit: &str, covers: Vec<u32>, resplit: bool) -> WorkRecord {
 
 fn commit(n: u32, version: u64) -> WorkRecord {
     WorkRecord::RulingCommitted {
+        edges: Vec::new(),
         item: id("f1"),
         n,
         title: format!("D{n}"),
@@ -227,6 +228,7 @@ fn a_ruling_with_a_linked_spec_opens_a_spec_update_that_reads_it() {
     assert!(u.title.contains("D1"));
     // A supersede is a ruling too.
     l.person(WorkRecord::RulingCommitted {
+        edges: Vec::new(),
         item: id("f1"),
         n: 2,
         title: "D2".into(),
@@ -396,6 +398,7 @@ fn evicted_covers_stay_bounded_by_the_current_rulings() {
     l.person(publish(&format!("{:040x}", 1), vec![1], false));
     let v = fold(&l.0).features[&id("f1")].version;
     l.person(WorkRecord::RulingCommitted {
+        edges: Vec::new(),
         item: id("f1"),
         n: 2,
         title: "D2".into(),

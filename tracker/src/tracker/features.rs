@@ -82,6 +82,8 @@ pub(crate) enum FeatureAct {
         supersedes: Option<u32>,
         from_proposal: Option<u32>,
         affects: Vec<ItemId>,
+        /// Links between components the ruling decides.
+        edges: Vec<kbl_core::architecture::Edge>,
     },
     /// Marks built items stale by hand; each gets a `rework` item.
     Stale {
@@ -98,12 +100,15 @@ pub(crate) enum FeatureAct {
         text: String,
         /// The heading slug of the spec section the proposal is about.
         section: Option<String>,
+        edges: Vec<kbl_core::architecture::Edge>,
     },
     Accept {
         proposal: u32,
         expected_version: u64,
         text: Option<String>,
         affects: Vec<ItemId>,
+        /// Links to commit instead of the proposal's.
+        edges: Option<Vec<kbl_core::architecture::Edge>>,
     },
     Reject {
         proposal: u32,
@@ -437,8 +442,10 @@ fn records_for(
             supersedes,
             from_proposal,
             affects,
+            edges,
         } => {
             let rec = WorkRecord::RulingCommitted {
+                edges,
                 item,
                 n: ruling,
                 title,
@@ -459,10 +466,12 @@ fn records_for(
             title,
             text,
             section,
+            edges,
         } => {
             let p = next(f.proposals.len());
             (
                 vec![WorkRecord::RulingProposed {
+                    edges,
                     section,
                     item,
                     p,
@@ -478,6 +487,7 @@ fn records_for(
             expected_version,
             text,
             affects,
+            edges,
         } => {
             let prop = f.proposal(proposal).ok_or_else(|| Error::Refused {
                 why: "unknown_entry".into(),
@@ -489,6 +499,7 @@ fn records_for(
             };
             // The decider may commit an edited text; the proposal keeps its own.
             let committed = WorkRecord::RulingCommitted {
+                edges: edges.unwrap_or_else(|| prop.edges.clone()),
                 item,
                 n: ruling,
                 title: prop.title.clone(),
@@ -833,11 +844,13 @@ impl<B: Broker> Tracker<B> {
         title: String,
         text: String,
         section: Option<String>,
+        edges: Vec<kbl_core::architecture::Edge>,
     ) -> Result<Value, Error> {
         let result = self
             .agent_feature_note(agent, item, "ruling_proposed", |f, feature, source| {
                 let p = next(f.proposals.len());
                 let rec = WorkRecord::RulingProposed {
+                    edges,
                     section,
                     item: feature,
                     p,
@@ -1427,7 +1440,7 @@ impl<B: Broker> Tracker<B> {
             "owner": f.owner == *person,
             "decide": can(FeatureAct::Resolve { entry: 1 }),
             "comment": can(FeatureAct::Thread { kind: ThreadKind::Comment, text: String::new(), reply_to: None }),
-            "propose": can(FeatureAct::Propose { title: String::new(), text: String::new(), section: None }),
+            "propose": can(FeatureAct::Propose { title: String::new(), text: String::new(), section: None, edges: Vec::new() }),
             "close": can(FeatureAct::Close { reason: String::new() }),
             "retry": can(FeatureAct::RetryWriteback { ruling: 1 }),
         });

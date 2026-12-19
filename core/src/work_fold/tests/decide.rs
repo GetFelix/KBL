@@ -36,6 +36,7 @@ fn last(l: &Log) -> Option<Reject> {
 
 fn proposal(l: &mut Log, p: u32) {
     l.tracker(WorkRecord::RulingProposed {
+        edges: Vec::new(),
         section: None,
         item: id("f1"),
         p,

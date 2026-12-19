@@ -589,6 +589,8 @@ pub const FORMAT: u32 = FORMAT_V61;
 /// The most links one `structure_approved` names, and its longest reason.
 pub const MAX_APPROVED_EDGES: usize = 20;
 pub const MAX_APPROVAL_WHY: usize = 1000;
+/// The most links one ruling or proposal names.
+pub const MAX_RULING_EDGES: usize = 20;
 
 /// The longest incident reference, url and title an `incident` takes.
 pub const MAX_INCIDENT_ID: usize = 200;
@@ -2796,6 +2798,11 @@ pub enum WorkRecord {
         /// [`MAX_AFFECTS`]. Each turns stale and gets a `rework` item.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         affects: Vec<ItemId>,
+        /// Links between components this ruling decides, by their lifted
+        /// ids, at most [`MAX_RULING_EDGES`]. While it is current it covers
+        /// each in the feature's requests. Format 61.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        edges: Vec<crate::architecture::Edge>,
     },
     /// A person, an agent or ingest suggests a ruling as proposal `p`,
     /// numbered from one. It commits nothing until a person accepts it. An
@@ -2812,6 +2819,11 @@ pub enum WorkRecord {
         /// Format 31.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         section: Option<String>,
+        /// Links between components the proposal would decide, at most
+        /// [`MAX_RULING_EDGES`]. An accept carries them to the ruling.
+        /// Format 61.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        edges: Vec<crate::architecture::Edge>,
     },
     /// Ingest read the spec file at published `commit` and stored it under
     /// `digest`, an artifact id. Written only by ingest. Format 30.
@@ -3558,6 +3570,12 @@ impl WorkRecord {
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
             WorkRecord::PrArchitecture { .. } | WorkRecord::StructureApproved { .. } => FORMAT_V61,
+            WorkRecord::RulingCommitted { edges, .. }
+            | WorkRecord::RulingProposed { edges, .. }
+                if !edges.is_empty() =>
+            {
+                FORMAT_V61
+            }
             WorkRecord::LanesSet { rules, .. } if rules.iter().any(|r| !r.elements.is_empty()) => {
                 FORMAT_V61
             }

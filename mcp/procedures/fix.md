@@ -17,6 +17,10 @@ Required result: a pull request that meets the item and the rules, linked with `
    with no link and files no part describes is what to add. When you change a declared type's or
    method's signature, change its `signature` too; declare a type `arch calls` names as one other
    parts call into when your change adds it or its callers.
+   A `uses` link your change adds between two components or containers is a structural change,
+   which a person decides: the request does not merge until one covers it. When the item is under
+   a feature, propose a ruling with `work_propose_ruling` that names each such link in `edges` and
+   says why the dependency should exist, then go on. Prefer a change that needs no new link.
 7. Run the checks the rules name and the repository's own checks. Fix what fails; do not skip them.
 8. Review your diff against the item and the rules, then open the pull request with what you ran
    and what it showed, and report it with `work_progress`.

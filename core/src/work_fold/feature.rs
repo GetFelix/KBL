@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::decide::DecideNote;
 use super::docs::{DerivedEdge, DocSpace};
 use super::{Budget, Closure, DEFAULT_COST_MICROS, DEFAULT_REDOS, Item, Reject, Stage, State};
+use crate::architecture::Edge;
 use crate::artifact::ArtifactId;
 use crate::names::{ItemId, Key};
 use crate::work::{
@@ -22,11 +23,11 @@ use crate::work::{
     MAX_FEATURE_DEPTH, MAX_FEATURE_FIELD, MAX_FEATURE_ITEMS, MAX_FEATURE_REASON,
     MAX_FINDINGS_PER_AGENT, MAX_OPEN_AGENT_PROPOSALS, MAX_OPEN_PER_AGENT, MAX_OPEN_PER_PERSON,
     MAX_OPEN_PERSON_PROPOSALS, MAX_OPEN_UPSTREAM_PROPOSALS, MAX_PROPOSALS, MAX_PROPOSALS_PER_AGENT,
-    MAX_PROPOSALS_PER_PERSON, MAX_PUBLISHED, MAX_RULING_TEXT, MAX_RULING_TITLE, MAX_RULINGS,
-    MAX_THREAD_ENTRIES, MAX_THREAD_FINDINGS, MAX_THREAD_FINDINGS_PER_ATTEMPT, MAX_THREAD_TEXT,
-    MAX_TITLE, MAX_UPSTREAM_NAME, MAX_UPSTREAM_PROPOSALS_PER_MARKER, MAX_UPSTREAM_URL,
-    MAX_WRITEBACK_RETRIES, Source, SourceChange, Target, ThreadKind, WorkKind, WorkLogged,
-    WorkRecord,
+    MAX_PROPOSALS_PER_PERSON, MAX_PUBLISHED, MAX_RULING_EDGES, MAX_RULING_TEXT, MAX_RULING_TITLE,
+    MAX_RULINGS, MAX_THREAD_ENTRIES, MAX_THREAD_FINDINGS, MAX_THREAD_FINDINGS_PER_ATTEMPT,
+    MAX_THREAD_TEXT, MAX_TITLE, MAX_UPSTREAM_NAME, MAX_UPSTREAM_PROPOSALS_PER_MARKER,
+    MAX_UPSTREAM_URL, MAX_WRITEBACK_RETRIES, Source, SourceChange, Target, ThreadKind, WorkKind,
+    WorkLogged, WorkRecord,
 };
 
 /// A feature as its records left it.
@@ -155,6 +156,9 @@ pub struct Ruling {
     /// The upstream comment whose `/decide` committed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// Links between components it decides. Format 61.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<Edge>,
 }
 
 /// A suggested ruling.
@@ -181,6 +185,9 @@ pub struct RulingProposal {
     /// How an upstream proposal's comment differs now. The proposal keeps its text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_change: Option<SourceChange>,
+    /// Links between components it would decide. Format 61.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<Edge>,
 }
 
 /// Why an item is stale and the `rework` item that redoes it. The item is
@@ -1016,10 +1023,12 @@ impl State {
                 from_proposal,
                 expected_version,
                 affects,
+                edges,
                 ..
             } => {
                 check_text(title, MAX_RULING_TITLE)?;
                 check_text(text, MAX_RULING_TEXT)?;
+                check_ruling_edges(edges)?;
                 // The committer must have read the set as it is now, so two
                 // deciders cannot commit past each other unseen.
                 if *expected_version != f.version {
@@ -1068,6 +1077,7 @@ impl State {
                     superseded_by: None,
                     from_proposal: *from_proposal,
                     via: None,
+                    edges: edges.clone(),
                 });
                 f.version = offset;
                 // Only a feature with an upstream issue has anyone to tell.
@@ -1125,10 +1135,17 @@ impl State {
                 text,
                 source,
                 section,
+                edges,
                 ..
             } => {
                 if *p != count(f.proposals.len()) {
                     return Err(Reject::BadNumber);
+                }
+                check_ruling_edges(edges)?;
+                // An upstream comment names no links: only a person or an
+                // agent working the feature proposes structure.
+                if !edges.is_empty() && matches!(source, Some(Source::Upstream { .. })) {
+                    return Err(Reject::ActorNotAllowed);
                 }
                 super::docs::check_section(section)?;
                 check_text(title, MAX_RULING_TITLE)?;
@@ -1184,6 +1201,7 @@ impl State {
                     state: ProposalState::Open,
                     decided_at: None,
                     source_change: None,
+                    edges: edges.clone(),
                 });
             }
             WorkRecord::SpecFetched { commit, digest, .. } => {
@@ -1766,4 +1784,20 @@ fn derived_feature_id(tag: &str, item: &ItemId, at: u64) -> ItemId {
     let hash = ArtifactId::of(format!("feature_item\n{tag}\n{item}\n{at}").as_bytes());
     ItemId::new(format!("{DERIVED_ID_PREFIX}{}", &hash.as_str()[2..22]))
         .expect("hash characters are valid")
+}
+
+/// At most [`MAX_RULING_EDGES`] links, each with two different, short ends,
+/// none twice.
+fn check_ruling_edges(edges: &[Edge]) -> Result<(), Reject> {
+    if edges.len() > MAX_RULING_EDGES {
+        return Err(Reject::LimitReached);
+    }
+    if !edges.iter().all(super::structure::edge_ok) {
+        return Err(Reject::BadArchitecture);
+    }
+    let unique: std::collections::BTreeSet<&Edge> = edges.iter().collect();
+    if unique.len() != edges.len() {
+        return Err(Reject::Duplicate);
+    }
+    Ok(())
 }
