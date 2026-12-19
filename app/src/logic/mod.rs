@@ -24,6 +24,7 @@ pub mod handoff;
 pub mod header;
 pub mod home;
 pub mod inbox;
+pub mod incidents;
 pub mod keys;
 pub mod lanes;
 pub mod list;

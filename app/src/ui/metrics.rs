@@ -90,6 +90,7 @@ pub fn Metrics() -> Element {
                         }
                         Trust { days: d }
                         Lanes { days: d }
+                        Incidents {}
                         section { class: "surface span-6",
                             div { class: "row", span { class: "title", "Time in each stage" } }
                             Table {
@@ -294,6 +295,7 @@ fn Lanes(days: u32) -> Element {
                     cells: vec![
                         l.merged.to_string(),
                         l.would_merge.to_string(),
+                        l.escaped.to_string(),
                         disagreed_text(l),
                     ],
                 })
@@ -343,7 +345,7 @@ fn Lanes(days: u32) -> Element {
             };
             rsx! {
                 Table {
-                    head: vec!["Lane".into(), "Merged".into(), "Would auto-merge".into(), "Disagreed".into()],
+                    head: vec!["Lane".into(), "Merged".into(), "Would auto-merge".into(), "Escaped".into(), "Disagreed".into()],
                     rows,
                     empty: "No lanes in this window.",
                 }
@@ -374,8 +376,140 @@ fn Lanes(days: u32) -> Element {
     rsx! {
         section { class: "surface span-12 lane-metrics",
             div { class: "row", span { class: "title", "Risk lanes" } }
-            p { class: "note", "A merge disagreed with its lane when a review sent back a fix, a holdout failed, a person sent it back, it was the only merge before main went red, or it was rolled back or reverted. Nothing merges by a lane yet." }
+            p { class: "note", "A merge disagreed with its lane when a review sent back a fix, a holdout failed, a person sent it back, it was the only merge before main went red, it was rolled back or reverted, or a person named it the cause of an incident. Escaped counts those incidents. Nothing merges by a lane unless a person turns auto-merge on." }
             {body}
+        }
+    }
+}
+
+/// Incidents from the log, newest first, each with the merges deployed to its environment
+/// just before it started. A person picks the ones that caused it, or none of them.
+#[component]
+fn Incidents() -> Element {
+    use crate::logic::incidents::{SHOWN, newest_first};
+    let store: Store = use_context();
+    let list = store
+        .snap
+        .read()
+        .as_ref()
+        .map(|s| newest_first(&s.incidents))
+        .unwrap_or_default();
+    let more = list.len().saturating_sub(SHOWN);
+    rsx! {
+        section { class: "surface span-12 incidents",
+            div { class: "row", span { class: "title", "Incidents" } }
+            if list.is_empty() {
+                p { class: "note", "No incidents on the log. Ingest records them from PagerDuty, and a person can record any other." }
+            }
+            for i in list.into_iter().take(SHOWN) {
+                IncidentBlock { key: "{i.source}-{i.id}", incident: i }
+            }
+            if more > 0 {
+                p { class: "note", "{more} older incidents are not listed." }
+            }
+        }
+    }
+}
+
+#[component]
+fn IncidentBlock(incident: crate::logic::incidents::IncidentRow) -> Element {
+    use crate::logic::incidents::{
+        attribute_request, cause_text, heading, suspect_text, suspects_note, when_text,
+    };
+    let store: Store = use_context();
+    let mut picked = use_signal(Vec::<String>::new);
+    let mut sending = use_signal(|| false);
+    let mut said = use_signal(|| None::<String>);
+    let now = crate::net::now_ms();
+    let title_of = |id: &str| {
+        app::item_now(store, id)
+            .map(|r| r.title)
+            .unwrap_or_else(|| id.to_owned())
+    };
+    let head = heading(&incident);
+    let when = when_text(&incident, now);
+    let cause = cause_text(&incident, &title_of);
+    let note = suspects_note(&incident);
+    let signed_in = app::signed_in(store).is_some();
+    let busy = *sending.read();
+    let none_ticked = picked.read().is_empty();
+    let target = incident.clone();
+    let send = move |roots: Vec<String>| {
+        let r = attribute_request(&target, &roots);
+        sending.set(true);
+        said.set(None);
+        spawn(async move {
+            match app::feature_send(store, r).await {
+                Ok(_) => said.set(Some("Saved.".into())),
+                Err((why, _)) => said.set(Some(why)),
+            }
+            sending.set(false);
+        });
+    };
+    let mut confirm = send.clone();
+    let mut none = send;
+    let suspects = incident.suspects.roots.clone();
+    let started = incident.started_ms;
+    rsx! {
+        div { class: "incident",
+            p { class: "metrics-lead",
+                if let Some(u) = incident.url.clone() {
+                    a { href: "{u}", target: "_blank", rel: "noopener noreferrer", "{head}" }
+                } else {
+                    "{head}"
+                }
+            }
+            p { class: "note", "{when}" }
+            if let Some(c) = cause {
+                p { class: "metrics-note", "{c}" }
+            }
+            p { class: "note", "{note}" }
+            if !suspects.is_empty() {
+                ul { class: "child-list",
+                    for s in suspects {
+                        li { key: "{s.item}",
+                            label {
+                                input {
+                                    r#type: "checkbox",
+                                    disabled: !signed_in || busy,
+                                    checked: picked.read().contains(&s.item),
+                                    onchange: {
+                                        let id = s.item.clone();
+                                        move |e: Event<FormData>| {
+                                            let mut p = picked.write();
+                                            p.retain(|x| *x != id);
+                                            if e.checked() {
+                                                p.push(id.clone());
+                                            }
+                                        }
+                                    },
+                                }
+                                " {s.title} "
+                            }
+                            span { class: "child-holder", "{suspect_text(&s, started)}" }
+                        }
+                    }
+                }
+            }
+            if signed_in {
+                div { class: "row",
+                    button {
+                        class: "btn small",
+                        r#type: "button",
+                        disabled: busy || none_ticked,
+                        onclick: move |_| confirm(picked.read().clone()),
+                        "Confirm cause"
+                    }
+                    button {
+                        class: "btn small",
+                        r#type: "button",
+                        disabled: busy,
+                        onclick: move |_| none(Vec::new()),
+                        "None of these"
+                    }
+                }
+            }
+            p { class: "note", role: "status", "{said.read().clone().unwrap_or_default()}" }
         }
     }
 }
