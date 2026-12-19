@@ -13,6 +13,20 @@ use kbl_core::work::{
 };
 use serde::{Deserialize, Serialize};
 
+/// What the forge said to a merge of a pull request at a head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MergeAnswer {
+    Merged,
+    /// The request's head is no longer the one asked for.
+    HeadMoved,
+    /// Branch protection, a conflict or a closed request stops the merge.
+    NotMergeable,
+    /// The credential may not merge here.
+    NotAllowed,
+    /// This source does not merge.
+    Unsupported,
+}
+
 /// An issue in an upstream tracker: `GetFelix/felix#812` on GitHub.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) struct IssueRef {
@@ -576,6 +590,17 @@ pub(crate) trait Source: Send + Sync {
     ) -> impl Future<Output = Result<Vec<RevertPr>, SourceError>> + Send {
         let _ = repo;
         async { Ok(Vec::new()) }
+    }
+
+    /// Merges the pull request `pr` if its head is still `head`, squashed, and
+    /// says what came of it. A source that cannot merge says so.
+    fn merge_pr(
+        &self,
+        pr: &IssueRef,
+        head: &str,
+    ) -> impl Future<Output = Result<MergeAnswer, SourceError>> + Send {
+        let _ = (pr, head);
+        async { Ok(MergeAnswer::Unsupported) }
     }
 
     /// Re-runs the failed jobs of the check at `url` in `repo` and says

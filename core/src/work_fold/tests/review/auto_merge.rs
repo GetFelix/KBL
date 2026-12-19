@@ -221,6 +221,11 @@ fn a_low_ready_root_is_due_and_the_tracker_records_its_merge() {
     assert_eq!(last(&l), Some(Reject::Duplicate));
     let s = state(&l);
     assert!(s.auto_merges_due().is_empty(), "started once");
+    // Still ready, with its start recorded, so the merge can be asked again.
+    assert_eq!(
+        s.auto_merge_ready(&id("r100")),
+        Some((pr_of(100), head_of(100), true))
+    );
     merge(&mut l, 100);
     let s = state(&l);
     assert!(s.auto_merged(&id("r100")));

@@ -27,6 +27,7 @@ async fn a_failed_poll_keeps_the_reconcile_flag() {
             reconcile_period: None,
             release_compares: 20,
             deploy_reads: 20,
+            merge_due: false,
             decide_commands: true,
         },
     );
@@ -75,6 +76,7 @@ async fn new_rules_from_the_tracker_stop_the_loop_to_rebuild_the_source() {
             reconcile_period: None,
             release_compares: 20,
             deploy_reads: 20,
+            merge_due: false,
             decide_commands: true,
         },
     );

@@ -253,6 +253,9 @@ struct Inner {
     refuse_kind: Option<&'static str>,
     /// The roots omit `closed_by_merge`, as a tracker that predates it.
     old_tracker: bool,
+    /// A root the roots list shows as due for auto-merge, whatever the fold
+    /// says, so the merge step can be driven without opening a lane gate.
+    forced_merge: Option<(ItemId, crate::tracker_api::RootAutoMerge)>,
     roots_calls: usize,
     race_next_save: bool,
     saves_left: Option<usize>,
@@ -305,6 +308,7 @@ impl Default for Fake {
             fail_kind: None,
             refuse_kind: None,
             old_tracker: false,
+            forced_merge: None,
             roots_calls: 0,
             race_next_save: false,
             saves_left: None,
@@ -573,6 +577,11 @@ impl Fake {
     }
 
     /// The roots lack `closed_by_merge`, as from a tracker that predates it.
+    /// Lists `item` as due for auto-merge with `due`, whatever the fold says.
+    pub(crate) fn force_auto_merge(&self, item: &ItemId, due: crate::tracker_api::RootAutoMerge) {
+        self.0.lock().unwrap().forced_merge = Some((item.clone(), due));
+    }
+
     pub(crate) fn act_as_old_tracker(&self) {
         self.0.lock().unwrap().old_tracker = true;
     }
@@ -640,6 +649,12 @@ impl Fake {
                         })
                         .collect(),
                     reverted: it.reverted.is_some(),
+                    auto_merge: match &i.forced_merge {
+                        Some((id, due)) if id == item => Some(due.clone()),
+                        _ => i.state.auto_merge_ready(item).map(|(pr, head, started)| {
+                            crate::tracker_api::RootAutoMerge { pr, head, started }
+                        }),
+                    },
                 }
             })
             .collect()

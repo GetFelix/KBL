@@ -65,6 +65,19 @@ pub(crate) struct Root {
     /// A later request reverted it.
     #[serde(default)]
     pub(crate) reverted: bool,
+    /// The request and head a lane-based merge would merge now, and whether
+    /// its start is already recorded. An older tracker sends none.
+    #[serde(default)]
+    pub(crate) auto_merge: Option<RootAutoMerge>,
+}
+
+/// A root a lane-based merge would merge now (format 57).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct RootAutoMerge {
+    pub(crate) pr: String,
+    pub(crate) head: String,
+    #[serde(default)]
+    pub(crate) started: bool,
 }
 
 /// One environment a merged root's merge reached, as the log holds it.

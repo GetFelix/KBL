@@ -10,6 +10,7 @@ use crate::testing::{Fake, Script, cut, fixture, issue, labels, ok, status};
 const LIST: &str = "/repos/GetFelix/felix/issues?";
 
 mod architecture;
+mod auto_merge;
 mod changes;
 mod code;
 mod commands;
@@ -82,6 +83,7 @@ impl Rig {
                 release_compares: cfg.release_compares_per_poll,
                 deploy_reads: cfg.deploy_reads_per_poll,
                 decide_commands: on,
+                merge_due: false,
             },
         )
     }
@@ -103,6 +105,7 @@ impl Rig {
                 release_compares: cfg.release_compares_per_poll,
                 deploy_reads: cfg.deploy_reads_per_poll,
                 decide_commands: true,
+                merge_due: false,
             },
         )
     }
@@ -2547,6 +2550,7 @@ impl Rig {
                 release_compares: compares,
                 deploy_reads: 20,
                 decide_commands: true,
+                merge_due: false,
             },
         )
     }

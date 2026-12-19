@@ -56,6 +56,13 @@ impl Req {
         }
     }
 
+    pub(crate) fn put(url: String, body: Value) -> Self {
+        Self {
+            method: "PUT",
+            ..Self::post(url, body)
+        }
+    }
+
     pub(crate) fn post(url: String, body: Value) -> Self {
         Self {
             method: "POST",
