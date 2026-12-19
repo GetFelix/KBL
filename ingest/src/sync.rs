@@ -34,6 +34,7 @@ use crate::state::{Awaiting, Rerun, State, Tracked};
 use crate::tracker_api::{Appended, Flake, Prerequisite, Root, Tracker};
 
 mod architecture;
+mod comments;
 mod features;
 
 /// Longest comment or body kept in a record, in bytes. Longer text is cut
@@ -135,6 +136,10 @@ struct Poll {
     /// The tracker refused a request's structure as `format`: the log is
     /// below 61, so no more are sent this poll.
     no_structure: bool,
+    /// The log refused `review_comments` as a format it does not take yet.
+    no_comments: bool,
+    /// Review comment listings read this poll.
+    comment_reads: usize,
 }
 
 impl<S: Source, T: Tracker> Ingest<S, T> {
@@ -229,6 +234,8 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             no_evidence: false,
             no_changes: false,
             no_structure: false,
+            no_comments: false,
+            comment_reads: 0,
         };
         let done = self.run(&mut poll, reconcile).await;
         // Saved on failure too, so imports already made are remembered. The
@@ -1198,6 +1205,8 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         self.report_changes(p, key, &item, &status, &failure)
             .await?;
         self.report_structure(p, key, &status).await?;
+        self.report_comments(p, key, &item, &status, &failure)
+            .await?;
         self.report_evidence(p, key, &item, &status, &failure)
             .await?;
         let status = match self.write_status(p, &item, held.as_ref(), status).await? {
@@ -2698,6 +2707,8 @@ fn tracked_as(item: &ItemId, rule: &str, issue: &Issue) -> Tracked {
         changes_reported: None,
         structure_wanted: None,
         structure_reported: None,
+        comments_read: None,
+        comments_seen: Vec::new(),
     }
 }
 

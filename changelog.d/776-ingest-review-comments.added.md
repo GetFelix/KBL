@@ -1,0 +1,1 @@
+Ingest reads what people with write access say on an agent's GitHub request (review bodies and the newest inline comments) each time the request changes, and sends the new ones as `review_comments`, so the repo's retro counts them. The author, bots and ingest's own logins are left out, and at most 20 listings are read a poll (#776).

@@ -3129,6 +3129,14 @@ agent changes rules.
   also opens a retro on its own once it reaches 5, or `comments` (1 to 50)
   in `POST /v1/work/retro`. The same comment id counts once, and a comment
   that comes while the repo's retro is open never counts.
+  On GitHub, ingest reads them each time an open request of ours changes
+  (its head, or GitHub's change time): the bodies of reviews that asked for
+  changes or commented, and the newest 100 inline comments, at most 20
+  listings a poll. Only people GitHub lists as owner, member or
+  collaborator count; the request's author, bots and ingest's own logins do
+  not. A comment's file goes on the record only when it is already plain.
+  Ingest remembers the last 500 ids it sent for a request, and a log below
+  format 63 is asked again next poll.
 - **The threshold.** A repo opens a retro when its count reaches 5, or the
   threshold a person set with `POST /v1/work/retro {source, repo, threshold?,
   comments?, off?}` (`retro_set`, 1 to 50; `bad_retro` otherwise). `off: true` drops the

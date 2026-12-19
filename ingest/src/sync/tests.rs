@@ -14,6 +14,7 @@ mod auto_merge;
 mod changes;
 mod code;
 mod commands;
+mod comments;
 mod decisions;
 mod deploys;
 mod docs;
