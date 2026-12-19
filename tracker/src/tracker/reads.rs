@@ -233,6 +233,8 @@ impl<B: Broker> Tracker<B> {
             // The root's risk lane, shadow only; null for a child or a root
             // with no request.
             "lane": s.lane(id),
+            // What the root's request does to the structure, from format 61.
+            "structure": s.structure_view(id),
             "at": s.at,
         }))
     }

@@ -54,6 +54,7 @@ mod projects;
 mod retro;
 mod review_checks;
 mod snapshots;
+mod structure;
 mod trust;
 mod usage;
 mod waiting_since;
@@ -112,6 +113,7 @@ pub use retro::{
 pub use review_checks::{
     CheckBrief, MAX_CHECK_PATHS, ReviewChecks, check_matches, check_review_checks,
 };
+pub use structure::{CoveredEdge, MAX_ROOT_APPROVED, StructureNote, StructureView};
 pub use trust::{MIN_SAMPLE, TrustStats};
 pub use usage::Reported;
 pub use waiting_since::WaitingSince;
@@ -441,6 +443,10 @@ pub enum NeedsYou {
     /// until a person approves it with `plan_approved` or closes the split.
     /// Format 44.
     PlanWaiting,
+    /// The request is ready but for its structure: it adds links between
+    /// components no person covered, or its architecture is not read on
+    /// its head. Format 61.
+    StructureRuling,
 }
 
 /// What the open question offers, kept so an answer can be checked and the
@@ -1128,6 +1134,14 @@ pub struct Item {
     /// Format 60.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub incidents: Vec<IncidentKey>,
+    /// On a root: what its request does to the repo's structure, read on
+    /// a head. Format 61.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structure: Option<StructureNote>,
+    /// On a root: the links between components a person approved for its
+    /// request. Format 61.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structure_approved: Vec<crate::architecture::Edge>,
     /// On a merged root: how many times an environment went back to a commit
     /// without its merge. Format 53.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -2364,6 +2378,10 @@ impl State {
         if self.plan_waiting(id, it) {
             return Some(NeedsYou::PlanWaiting);
         }
+        if it.parent.is_none() && self.merge_ready_but_structure(id) && !self.structure_covered(id)
+        {
+            return Some(NeedsYou::StructureRuling);
+        }
         // Last, so an item that also waits for another reason shows that one.
         if it.flagged && it.hold.is_none() {
             return Some(NeedsYou::Flagged);
@@ -2396,6 +2414,12 @@ impl State {
     /// Whether the root's final review recommends a merge of the request it
     /// still reports, its checks are green, and no review fix is open. A person merges.
     pub fn merge_ready(&self, root: &ItemId) -> bool {
+        self.merge_ready_but_structure(root) && self.structure_covered(root)
+    }
+
+    /// `merge_ready` without the structure: what a ruling on the links a
+    /// request adds is all that stands between it and ready.
+    fn merge_ready_but_structure(&self, root: &ItemId) -> bool {
         self.items.get(root).is_some_and(|r| {
             r.closed.is_none()
                 && r.pr_status.as_ref().is_some_and(|status| {
@@ -2862,6 +2886,8 @@ impl State {
             triage_skipped: None,
             admitted_by: None,
             incidents: Vec::new(),
+            structure: None,
+            structure_approved: Vec::new(),
             outside_author: false,
             policy_held: false,
             person_touched: false,
@@ -5122,6 +5148,16 @@ impl State {
                 digest.as_deref(),
                 delta,
             )?,
+            WorkRecord::PrArchitecture {
+                item,
+                pr,
+                head,
+                base,
+                structure,
+            } => self.pr_architecture(offset, rec, item, pr, head, base, structure)?,
+            WorkRecord::StructureApproved { item, edges, why } => {
+                self.structure_approved(rec, item, edges, why)?
+            }
             WorkRecord::Incident {
                 source,
                 id,

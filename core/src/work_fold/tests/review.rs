@@ -1016,3 +1016,4 @@ mod checks;
 mod holdouts;
 mod lanes;
 mod replay;
+mod structure;

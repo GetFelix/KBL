@@ -382,6 +382,8 @@ pub const FORMAT_V38: u32 = 38;
 pub const MAX_LANE_RULES: usize = 50;
 pub const MAX_LANE_GLOBS: usize = 20;
 pub const MAX_LANE_LABELS: usize = 10;
+/// Element globs one lane rule may name. Format 61.
+pub const MAX_LANE_ELEMENTS: usize = 20;
 pub const MAX_LANE_GLOB: usize = 200;
 
 /// Most repos with lane rules.
@@ -573,8 +575,20 @@ pub const FORMAT_V59: u32 = 59;
 /// (docs/work-tracker.md#incidents).
 pub const FORMAT_V60: u32 = 60;
 
+/// The format of structure rulings: ingest's read of a request's own
+/// architecture delta (`pr_architecture`), a person's approval of the links
+/// between components it adds (`structure_approved`), and lane rules over
+/// element ids. A structural request is `high`, never merges by its lane,
+/// and is not `merge_ready` until a person covered every link it adds
+/// (docs/work-tracker.md#structural-changes).
+pub const FORMAT_V61: u32 = 61;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V60;
+pub const FORMAT: u32 = FORMAT_V61;
+
+/// The most links one `structure_approved` names, and its longest reason.
+pub const MAX_APPROVED_EDGES: usize = 20;
+pub const MAX_APPROVAL_WHY: usize = 1000;
 
 /// The longest incident reference, url and title an `incident` takes.
 pub const MAX_INCIDENT_ID: usize = 200;
@@ -1055,6 +1069,12 @@ pub struct LaneRule {
     pub paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
+    /// Full architecture element ids, as globs with `/` between levels. A
+    /// request that adds, removes, moves or edits a matching element is
+    /// `high` whatever `lane` says, and no lane-based merge takes it.
+    /// Format 61.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elements: Vec<String>,
     pub lane: Lane,
 }
 
@@ -2629,6 +2649,25 @@ pub enum WorkRecord {
     /// A person sets how many hours before an incident a deploy to its
     /// environment counts as a suspect, for `target`. Format 60.
     IncidentSettingsSet { target: Target, window_hours: u32 },
+    /// The tracker read the architecture files of `item`'s request `pr` at
+    /// `head` and compared them with the tree at `base`, the merge base:
+    /// what the request does to the repo's structure. Only the tracker
+    /// writes it, for ingest, from files it parsed itself. Format 61.
+    PrArchitecture {
+        item: ItemId,
+        pr: String,
+        head: String,
+        base: String,
+        structure: crate::architecture::Structure,
+    },
+    /// A person approves the links between components that `item`'s request
+    /// adds, by their lifted ids, and says why. It names links, not a head,
+    /// so a later push that adds no other link stays covered. Format 61.
+    StructureApproved {
+        item: ItemId,
+        edges: Vec<crate::architecture::Edge>,
+        why: String,
+    },
     /// The tracker is merging `item`'s request `pr` at `head` by its lane: the
     /// root is low, `merge_ready` on `head`, its repo has auto-merge on and its
     /// line runs. Format 57.
@@ -3182,6 +3221,8 @@ impl WorkRecord {
             WorkRecord::Incident { .. } => "incident",
             WorkRecord::IncidentAttributed { .. } => "incident_attributed",
             WorkRecord::IncidentSettingsSet { .. } => "incident_settings_set",
+            WorkRecord::PrArchitecture { .. } => "pr_architecture",
+            WorkRecord::StructureApproved { .. } => "structure_approved",
             WorkRecord::AutoMergeStarted { .. } => "auto_merge_started",
             WorkRecord::LineStopped { .. } => "line_stopped",
             WorkRecord::LineRestarted { .. } => "line_restarted",
@@ -3363,7 +3404,9 @@ impl WorkRecord {
             | WorkRecord::ItemCodeLinked { item, .. }
             | WorkRecord::ItemCodeUnlinked { item, .. }
             | WorkRecord::CodeAnalysisRead { item, .. }
-            | WorkRecord::AutoMergeStarted { item, .. } => Some(item),
+            | WorkRecord::AutoMergeStarted { item, .. }
+            | WorkRecord::PrArchitecture { item, .. }
+            | WorkRecord::StructureApproved { item, .. } => Some(item),
             WorkRecord::RulesSet { root, .. } | WorkRecord::Refused { item: root, .. } => {
                 root.as_ref()
             }
@@ -3514,6 +3557,10 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::PrArchitecture { .. } | WorkRecord::StructureApproved { .. } => FORMAT_V61,
+            WorkRecord::LanesSet { rules, .. } if rules.iter().any(|r| !r.elements.is_empty()) => {
+                FORMAT_V61
+            }
             WorkRecord::Incident { .. }
             | WorkRecord::IncidentAttributed { .. }
             | WorkRecord::IncidentSettingsSet { .. } => FORMAT_V60,

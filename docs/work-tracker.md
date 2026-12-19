@@ -562,6 +562,7 @@ record if the fold accepts it:
 | `POST /v1/work/architecture/settings` `{source, repo, every_days?, off?}` (person token) | `architecture_set`: days between the station's sweeps of the repo, 1 to 90, the default 7 when left out, or `off: true` to stop ingest's drafts and sweeps. Format 54 |
 | `POST /v1/work/architecture/backfill` `{source, repo, commits: [{commit, committed_ms, files}]}` (person token) | `architecture_changed` with `backfill`, one for each commit whose architecture tree differs from the last, oldest first, before the repo's first live change (`history_started`). At most 50 commits and 8 MiB of text. See [backfill from git](#backfill-from-git). Format 59 |
 | `POST /v1/work/auto-merge` `{source, repo, on}` (person token) | `auto_merge_set`: turns [auto-merge](#auto-merge) on for a repo whose lane gate is open (`gate_closed` otherwise), or off. Format 57 |
+| `POST /v1/work/structure` `{item, edges: [{from, to}], why}` (person token) | `structure_approved`: covers links between components a root's request adds, so it may be merge-ready ([structural changes](#structural-changes)). Format 61 |
 | `POST /v1/work/incidents/settings` `{source, repo, window_hours}` (person token) | `incident_settings_set`: the hours before an [incident](#incidents) in which a deploy makes a merged root of the repo a suspect, 1 to 720 (default 72). Format 60 |
 | `POST /v1/work/line/stop` `{source, repo, reason, fix?}` (person token) | `line_stopped`: [stops the repo's line](#stopping-the-line), so claims of work that would push to it wait. `fix` names an open item that fixes the cause, which stays claimable. Format 56 |
 | `POST /v1/work/line/restart` `{source, repo, why}` (person token) | `line_restarted`: restarts the repo's line. Format 56 |
@@ -2689,7 +2690,8 @@ exactly as without lanes.
 
 - **Set by a person.** `POST /v1/work/lanes {source, repo, rules, default?}`
   writes `lanes_set`, one record per repo that replaces the last. Each rule is
-  `{paths?, labels?, lane}`: up to 20 globs of at most 200 bytes and 10
+  `{paths?, labels?, elements?, lane}` (`elements` from format 61, see
+  [structural changes](#structural-changes)): up to 20 globs of at most 200 bytes and 10
   labels, at most 50 rules, at most 500 repos. A glob is anchored at the repo
   root, `*` and `?` stay within one path segment, `**` spans segments, and a
   trailing `/` names everything under a directory; matching is exact on
@@ -2757,6 +2759,58 @@ exactly as without lanes.
 | --- | --- | --- |
 | `lanes_set` | A person | A repo's rules and default lane. Format 38 |
 | `pr_changes` | The tracker, for ingest | One request's head, its paths and labels, and `truncated`. Format 38 |
+
+#### Structural changes
+
+From format 61 a change to a repo's structure is a person's decision, and
+never part of an automatic merge. A worker updates `architecture/` in the
+same request as the code, so without this every request could add one
+reasonable-looking link and nobody would have decided that one component
+depends on another.
+
+- **The request's own delta.** When a request's changes touch
+  `architecture/`, or the list is cut, ingest sends the architecture files at
+  its head to `POST /v1/ingest/architecture/request {repo, pr, head, base,
+  files, base_files?}`, where `base` is the merge base. The tracker parses
+  them and takes the base tree from the repo's
+  [history](#architecture-history) or its stored tree when either is at
+  `base`; otherwise it answers `need_base` and ingest sends the base files
+  too. It writes `pr_architecture` with what the request does to the
+  structure, bound to `head` as `pr_changes` is: a read on another head
+  counts for nothing.
+- **What counts.** Each end of every added or removed `uses` is lifted to
+  its component, or its container when it is in none, as the map lifts
+  links. A link that lifts to two different parts, neither inside the other,
+  is a link between components. A change is structural when it adds such a
+  link, adds, removes or moves a component or container, or its delta was
+  cut. A removed link is shown and never held: less coupling is the
+  direction wanted. A link inside one component lifts to nothing.
+- **Lanes.** A structural request is `high` with `why.by` `structure` and the
+  first link or part in `why.element`. A lane rule may also name
+  `elements`, up to 20 globs over full element ids with `/` between levels
+  (`core/work-fold/**`): a request that adds, removes, moves or edits a
+  matching element is `high` with `by` `element`, whatever the rule's lane.
+  The globs live in the rules, not in the YAML, so an agent cannot drop the
+  mark in the request that changes the element. A request that changed
+  `architecture/` with no read on its head yet, or whose changes were cut, is
+  `high` with `by` `no_changes`. None of these is ever `would_merge`, covered
+  or not.
+- **A person covers the links.** `merge_ready` stays false while any link
+  the request adds between components is uncovered, or while its structure
+  is unknown on its head. A person covers links with `POST /v1/work/structure
+  {item, edges: [{from, to}], why}` (`structure_approved`, at most 20 links
+  and 1000 bytes of reason): it names links by their lifted ids, not a head,
+  so a later push that adds no other link stays covered. A root that would
+  be merge-ready but for its structure waits in Needs you as
+  `structure_ruling`. Covering a link with a ruling on the root's feature
+  follows (#763).
+- **What shows.** The item read gives `structure: {head, unknown, edges:
+  [{from, to, covered}], edges_removed, parts, named, elements}`.
+
+| Record | Written by | Holds |
+| --- | --- | --- |
+| `pr_architecture` | The tracker, for ingest | One request's head and base, and the links, parts and elements it changes. Format 61 |
+| `structure_approved` | A person | A root, the links between components it approves, and why. Format 61 |
 
 
 #### Baselines

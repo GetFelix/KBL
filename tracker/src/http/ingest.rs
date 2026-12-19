@@ -46,6 +46,13 @@ pub(super) fn routes<B: Broker>() -> Router<Arc<App<B>>> {
                 2 * kbl_core::architecture::MAX_TOTAL_BYTES + (64 << 10),
             )),
         )
+        // The same files at a request's head, and at its base when asked.
+        .route(
+            "/v1/ingest/architecture/request",
+            post(architecture_request::<B>).layer(DefaultBodyLimit::max(
+                4 * kbl_core::architecture::MAX_TOTAL_BYTES + (64 << 10),
+            )),
+        )
         .route(
             "/v1/ingest/slices",
             post(slice_put::<B>).layer(DefaultBodyLimit::max(kbl_core::callgraph::MAX_SLICE_BYTES)),
@@ -434,6 +441,55 @@ async fn architecture_put<B: Broker>(
                 &b.repo,
                 &b.commit,
                 files,
+            )
+            .await,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchitectureRequestBody {
+    repo: String,
+    pr: String,
+    head: String,
+    base: String,
+    files: Vec<ArchitectureFile>,
+    #[serde(default)]
+    base_files: Option<Vec<ArchitectureFile>>,
+}
+
+/// `POST /v1/ingest/architecture/request`: the architecture files of a
+/// root's request at its head, and at its merge base when the tracker
+/// answered `need_base`. The tracker writes what the request does to the
+/// repo's structure.
+async fn architecture_request<B: Broker>(
+    State(app): State<Arc<App<B>>>,
+    call: Call<B>,
+    Json(b): Json<ArchitectureRequestBody>,
+) -> Response {
+    let w = match call.worker() {
+        Ok(w) => w,
+        Err(d) => return denied(d),
+    };
+    let closed = match call.teams.org() {
+        None => None,
+        Some(o) => match closed_to(&app, &o.org, call.team.name()) {
+            Some(c) => Some(c),
+            None => return super::org_unavailable(),
+        },
+    };
+    let pairs = |v: Vec<ArchitectureFile>| v.into_iter().map(|f| (f.path, f.text)).collect();
+    reply(
+        call.tracker()
+            .ingest_architecture_request(
+                w.source.as_deref(),
+                closed.as_deref(),
+                &b.repo,
+                &b.pr,
+                &b.head,
+                &b.base,
+                pairs(b.files),
+                b.base_files.map(pairs),
             )
             .await,
     )
