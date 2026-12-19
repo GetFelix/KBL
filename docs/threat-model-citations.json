@@ -1105,11 +1105,17 @@
  "ingest/src/managed.rs#Managed::open": [
   "envelope.connection == name && envelope.version == version,"
  ],
+ "ingest/src/pagerduty.rs#Pagerduty::record": [
+  "let title = if self.keep_titles {"
+ ],
  "ingest/src/queued.rs#trim": [
   "rule[\"would_import\"] = json!([]);"
  ],
  "ingest/src/source.rs#mark": [
   "format!(\"<!-- kbl:{item}:{kind}:{key} -->\")"
+ ],
+ "ingest/src/sync.rs#Ingest::incidents": [
+  "eprintln!(\"kbl-ingest: could not read PagerDuty incidents: {e:#}\");"
  ],
  "ingest/src/sync.rs#announce": [
   ".chain(rule.gitlab.then_some(&rule.repo));"
@@ -2137,7 +2143,8 @@
  ],
  "tracker/src/tracker/ingest.rs#allowed": [
   "fn allowed(record: &WorkRecord) -> bool {",
-  "ArchitectureReason::Missing | ArchitectureReason::Sweep"
+  "ArchitectureReason::Missing | ArchitectureReason::Sweep",
+  "WorkRecord::Incident { source, .. } => *source != IncidentSource::Manual,"
  ],
  "tracker/src/tracker/ingest.rs#ingest_doc_put": [
   "if text.len() > kbl_core::doc_read::MAX_DOC_BYTES {",
