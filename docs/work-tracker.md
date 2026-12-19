@@ -39,7 +39,7 @@ operations as MCP tools in `kbl-mcp` for agents:
 | `work_next` | Claims the highest-priority ready item the agent can take, roots taking turns, optionally narrowed by kind, tier, repo or excluded roots. The reply carries the [standing rules](#standing-rules) in effect, the `target` repo (a triage or augment child takes it from its root) and a `loop` line telling the host to call `work_next` again after each item and to stop when nothing is ready. With `review_tiers` it also takes [reviews](#review-as-work) of those tiers |
 | `work_peek` | Lists the next items `work_next` would hand out, in order, with their kind, tier and root. Claims nothing. Both take `kinds`, `tiers`, `repo` and `exclude_roots`; see [Choosing what to take](#choosing-what-to-take) |
 | `work_extend` | Keeps the claim while the agent works (sent by `kbl-mcp` every 30 seconds), with the latest `usage` the agent gave; see [Usage as the claim goes](#usage-as-the-claim-goes) |
-| `work_context` | Reads or adds context on an item. A read also returns the context entries of the item's ancestors up to the root, each labelled with `from`, and the `target` (source and repo) of the nearest ancestor that has one, because ingest writes `issue` and `intake` on the root. The agent still has to hold the item or its parent; it cannot read other roots. The reply is bounded by distinct entry keys per ancestor, times the ancestors, times 4 KiB of inline text each |
+| `work_context` | Reads or adds context on an item. A read also returns the context entries of the item's ancestors up to the root, each labelled with `from`, and the `target` (source and repo) of the nearest ancestor that has one, because ingest writes `issue` and `intake` on the root. The agent still has to hold the item or its parent; it cannot read other roots. The reply is bounded by distinct entry keys per ancestor, times the ancestors, times 4 KiB of inline text each. When the item's repo has an architecture map, the read also carries `architecture`, the part of the map the work is in ([the architecture slice](#the-architecture-slice)), at most 16 KiB |
 | `work_link` | Adds a dependency between items in one tree |
 | `work_post` | Creates a child under the item the agent holds: `split`, `augment`, `question` or `test`. Anything else is a proposal, except `prerequisite`, which is work another repo must do first |
 | `work_rules` | Reads the standing rules in effect for the held item. Read-only |
@@ -467,7 +467,7 @@ does not parse, an unknown kind of work or text over the inline limit is a
 | `POST /v1/work/rulings/finding` `{item, text}` | Agent only. Writes a `finding` thread entry, never a reply, and answers `{n, feature, offset}`. At most 5 an attempt and 100 on a feature (`limit_reached`) |
 | `POST /v1/work/docs` `{item}` | Agent only, for the holder of an `analysis` item. Reads the feature's docs, rels, items, edges, link proposals and `code_index`, as `work_docs` says. `409` with `why: not_analysis` for any other item |
 | `POST /v1/work/docs/propose` `{item, link, reason, docs?}` | Agent only, for the holder of an `analysis` item. Writes `analysis_proposed` on the feature above it, as the token's agent, and answers `{proposal, feature, offset}`. The link is checked by the rules of the record an accept would write, so `409` with `cycle`, `outside_feature`, `unknown_doc`, `duplicate`, `no_change` or `bad_path` writes nothing; `unknown_repo` for a proposed doc in a repo the team's work does not name; `limit_reached` past 40 open from this agent, 100 open from agents, 200 ever from this agent or 1000 on the feature |
-| `POST /v1/work/context` `{item}` | Reads an item's context entries and the notes people left for the attempt |
+| `POST /v1/work/context` `{item}` | Reads an item's context entries and the notes people left for the attempt, and the [architecture slice](#the-architecture-slice) when its repo has a map |
 | `POST /v1/work/context/add` `{item, entry, text}` | Writes a context entry on an item the agent holds, or on the parent of a child it holds. An agent replaces only entries it wrote itself: upstream text, the fold's entries and a person's notes stay as written |
 | `POST /v1/work/progress` `{item, note, branch, pr}` | Records progress on the held item |
 | `POST /v1/work/decide` | A decision: `phase`, `so_far`, `why` and `commit` are required; `evidence` is a list of `{stream, offset}` (see Evidence below) |
@@ -3042,6 +3042,43 @@ first live change then starts from the backfilled tree.
 | Record | Written by | Holds |
 | --- | --- | --- |
 | `architecture_changed` | The tracker; a person, for a backfill | The repo, the commit read, the digests it starts from and ends at, and the delta. Format 58. From format 59 a backfill's also has `backfill` and `committed_ms` |
+
+### The architecture slice
+
+An agent that claims work in a repo with an [architecture map](architecture.md)
+is handed the part of the map its work is in, so it does not have to read
+`architecture/` to learn which parts it is changing, what they are for and
+what depends on them.
+
+- **Where.** The tracker places the item as the map does
+  ([where work fits](architecture.md#where-work-fits)): its `files` entry
+  and its code links, on the tree ingest last read for the item's repo.
+- **What.** `work_context` answers `architecture` with the `repo`, the
+  `commit` the tree was read at, `forge` (the source), `source: "repo"`,
+  the `spots`, and `elements` nearest first by `role`: each spot with its
+  `about`, `path`, `signature`, `trail` (the ids from the system down), its
+  own `uses` and `used_by`, and `lifted`, its links as the map draws them at
+  that element; then each spot's parent, its declared parts (types,
+  methods and the like, with signatures), and the elements one `uses` link
+  away in either direction, with name, kind and `about` only. An item that
+  lands nowhere gets `unplaced` with why (`undeclared` or `outside`) and the
+  paths that missed.
+- **Bounds.** At most 8 spots, 40 elements, 80 links and 16 KiB of JSON;
+  `about` is cut to 300 bytes and a signature to 400. Past the bounds the
+  furthest elements go first, never a spot, and `cut` counts the elements
+  and links left out.
+- **The claim.** A claim's `item` carries `parts`, the spots' ids and
+  names, and its `purpose` ends by naming them ("You are working in
+  core/work-fold (Work fold) on the repo's architecture map; work_context
+  has the slice."). A kind with no purpose of its own gets that sentence
+  alone.
+- **No map, no key.** A repo with no tree, or an item with no repo, gets
+  no `architecture` and no `parts`. The read writes nothing, and a failed
+  read of the tree leaves the slice out rather than failing the call.
+- **Whose text.** The names, `about` and signatures are the repo's own
+  description, from anyone who can push to its default branch, and the
+  procedures tell the agent so. The tracker keeps the last 8 trees it read
+  back in memory, by digest.
 
 ### Kinds of work
 

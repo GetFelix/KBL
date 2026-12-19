@@ -629,6 +629,11 @@ impl<B: Broker> Tracker<B> {
                 out["assumptions"] = json!(r.assumptions);
                 out["assumed_total"] = json!(r.assumed_total);
             }
+            drop(core);
+            // The part of the repo's map the work is in, read with no lock held.
+            if let Some(slice) = self.architecture_slice(item).await {
+                out["architecture"] = slice.to_json();
+            }
             return Ok(out);
         }
     }

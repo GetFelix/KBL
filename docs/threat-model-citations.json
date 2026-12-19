@@ -186,6 +186,10 @@
  "core/src/architecture/diff.rs#diff": [
   "cut(&mut d, MAX_DELTA_ENTRIES);"
  ],
+ "core/src/architecture/slice.rs#Architecture::slice": [
+  "order.truncate(MAX_SLICE_ELEMENTS);",
+  "while serde_json::to_vec(&slice).map_or(0, |b| b.len()) > MAX_SLICE_BYTES {"
+ ],
  "core/src/callgraph.rs#CallGraph::new": [
   "if nodes.len() > MAX_NODES {",
   "if edges.len() > MAX_EDGES {",
@@ -1920,6 +1924,9 @@
  "tracker/src/tracker/architecture.rs#Tracker::architecture_history_read": [
   "Some(WorkRecord::ArchitectureChanged { delta, .. }) => delta,",
   "_ => return Err(refused(\"no_such_change\")),"
+ ],
+ "tracker/src/tracker/architecture.rs#Tracker::architecture_slice": [
+  "let repo = core.state.repo_of(item)?.repo.clone();"
  ],
  "tracker/src/tracker/architecture.rs#Tracker::architecture_history_write": [
   "if core.state.format() < kbl_core::work::FORMAT_V58 {",
