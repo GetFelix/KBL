@@ -615,6 +615,10 @@
   "if it.pr.as_deref() == Some(pr) {",
   "if it.reverted.is_some() {"
  ],
+ "core/src/work_fold/baselines.rs#State::baselines": [
+  "if m.at_ms.saturating_add(within) > to_ms {",
+  ".filter(|n| n.at_ms > m.at_ms && n.repo == m.repo)"
+ ],
  "core/src/work_fold/deploys.rs#State::rolled_back": [
   ".ok_or(Reject::UnknownEntry)?;",
   "if d.rolled_back.is_some() {",
@@ -1099,6 +1103,10 @@
  ],
  "ingest/src/github.rs#reverted_by": [
   "let Some(named) = line.strip_prefix(\"Reverts \") else {"
+ ],
+ "ingest/src/github.rs#reverted_commits": [
+  "if sha.len() == 40",
+  "&& sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))"
  ],
  "ingest/src/sync.rs#outside": [
   "if rule.outside_authors == Some(Mode::Admit)",

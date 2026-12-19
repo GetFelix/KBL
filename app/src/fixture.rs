@@ -60,6 +60,17 @@ pub fn trust(days: u32) -> crate::logic::numbers::Trust {
 #[cfg_attr(not(feature = "fixture"), allow(dead_code))]
 pub fn lane_metrics(days: u32) -> crate::logic::lanes::LaneMetrics {
     let body = serde_json::json!({ "days": days,
+      "baselines": { "from_ms": 0, "to_ms": 1, "within_days": 14,
+        "lanes": [
+            { "lane": "low", "settled": 11, "reverted": 1, "reworked": 2, "pending": 3 },
+            { "lane": "medium", "settled": 7, "reverted": 0, "reworked": 1, "pending": 2 },
+            { "lane": "high", "settled": 4, "reverted": 0, "reworked": 1, "pending": 1 }
+        ],
+        "stations": [
+            { "work": "architecture", "settled": 2, "reverted": 0, "reworked": 0, "pending": 0 },
+            { "work": "fix", "settled": 18, "reverted": 1, "reworked": 4, "pending": 6 },
+            { "work": "fix_main", "settled": 2, "reverted": 0, "reworked": 0, "pending": 0 }
+        ] },
       "auto_merge": [
         { "target": { "source": "github", "repo": "GetFelix/KBL" }, "on": false,
           "tripped": { "at": 40, "at_ms": 1_765_890_000_000u64, "item": "w-fixture-reverted", "why": "reverted" } }

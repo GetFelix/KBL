@@ -604,7 +604,7 @@ A person's token can also read the team's work. These calls write nothing:
 | `GET /v1/work/metrics/time-to-human` | Time to first human action over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.count`, `p50_ms` and `p90_ms` of the waits a person ended in the window, the same per reason in `by_kind` (`proposal`, `question`, `failure`, `review`, `other`), `open` (items waiting now with no person action yet) and `oldest_open_since_ms`. `truncated` is true, with `complete_since_ms`, when the oldest finished waits were dropped past the 20,000 kept, or the tracker restored its state from a snapshot, and the window reaches back before what the fold has seen. Open waits are not in the percentiles. See [Time to first human action](#time-to-first-human-action) |
 | `GET /v1/work/metrics/summary-trust` | How often the summaries people marked were marked accurate over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.rated` (attempts whose standing mark was written in the window), `accurate`, `not_accurate`, `accurate_permille` (null with nothing rated), `unrated` (finished attempts with no mark now, whatever the window), `min_sample` (10) and `undated`. A person only. See [Summary trust](#summary-trust) |
 | `GET /v1/work/lines` | Each repo's [line](#stopping-the-line): `{lines: [{target, on_main_red, stop, waiting, history}], at}`. `stop` is `{cause, reason, at, at_ms, fix?}` while the line is stopped, `waiting` counts the items it holds back now, and `history` lists the last 20 stops with when and why each ended. Person only |
-| `GET /v1/work/metrics/lanes` | The [risk lanes](#risk-lanes) over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.lanes`, per lane, `merged` (requests merged in the window, by the lane they had), `would_merge` (those a low-lane auto-merge would have taken), `open`, from format 53 `deployed`, `rolled_back` and `reverted` among the merged, and `disagreed` and `would_merge_disagreed`, the merges whose [disagreement](#risk-lanes) signals show the lane misjudged them; `stats.disagreed` lists those merges and `stats.gates` each repo's gate for a lane-based merge; `open` lists each open root with its lane; `rules` the repos' rules; from format 57 `auto_merge`, each repo's [auto-merge](#auto-merge) with the kill switch's last trip, and `due`, the roots a lane-based merge would merge now with their request and head. Person only |
+| `GET /v1/work/metrics/lanes` | The [risk lanes](#risk-lanes) over the last `?days=` days (default 30, from 1 to 366), for the team, with the [baselines](#baselines) counted `?within=` days after each merge (default 14, from 1 to 90): `stats.lanes`, per lane, `merged` (requests merged in the window, by the lane they had), `would_merge` (those a low-lane auto-merge would have taken), `open`, from format 53 `deployed`, `rolled_back` and `reverted` among the merged, and `disagreed` and `would_merge_disagreed`, the merges whose [disagreement](#risk-lanes) signals show the lane misjudged them; `stats.disagreed` lists those merges and `stats.gates` each repo's gate for a lane-based merge; `open` lists each open root with its lane; `rules` the repos' rules; from format 57 `auto_merge`, each repo's [auto-merge](#auto-merge) with the kill switch's last trip, and `due`, the roots a lane-based merge would merge now with their request and head. Person only |
 
 An unknown item answers `409` with `why: unknown_item`, like the agent calls.
 A path that is not a valid item id is a `400`.
@@ -1578,9 +1578,13 @@ What it does with GitHub:
   recently updated) while any watched root is unreverted, and writes
   `reverted` when a request merged into the default branch has a line that is
   exactly `Reverts owner/repo#N` or `Reverts #N` (a final period is allowed)
-  naming the root's request, the body GitHub's Revert button writes. Every
-  such line counts, so a batch revert marks each root, and a line inside a
-  fenced code block does not. Only one page is read, so a revert merged while
+  naming the root's request, the body GitHub's Revert button writes. A
+  request whose body has a line `This reverts commit <sha>.` with the full
+  40-digit hash, which `git revert` writes, is read too: ingest asks GitHub
+  which merged request into the default branch brought that commit in
+  (`/commits/<sha>/pulls`, at most 5 lookups a read) and marks that root.
+  Every such line counts, so a batch revert marks each root, and a line
+  inside a fenced code block does not. Only one page is read, so a revert merged while
   ingest was down for a long time, or on a repo so busy that 100 other pull
   requests were updated since, is not seen: a person or an agent records it
   with `reverted`. A record the log refuses (a log below format 53) is not
@@ -2721,7 +2725,8 @@ exactly as without lanes.
   taken, and the open ones, and lists the open roots with their lanes and the
   repos' rules. From format 53 it also counts, of the merged ones, those
   [deployed](#deploys-and-reverts), those an environment rolled back and
-  those a later request reverted.
+  those a later request reverted. It also carries the
+  [baselines](#baselines).
 - **Disagreement.** A merged root disagreed with its lane when something on
   its request or after its merge showed the lane misjudged it, read from the
   log with no record written for the purpose: a review finding sent back as
@@ -2750,6 +2755,33 @@ exactly as without lanes.
 | `lanes_set` | A person | A repo's rules and default lane. Format 38 |
 | `pr_changes` | The tracker, for ingest | One request's head, its paths and labels, and `truncated`. Format 38 |
 
+
+#### Baselines
+
+A lane-based merge is held against what happened to merges before it. The
+lane metrics carry `baselines`, read from the log with no record written for
+the purpose, over the merges in the window, each counted `?within=` days
+after it merged (default 14, from 1 to 90):
+
+- **Settled.** A merge counts once its days have passed by the window's
+  end; one too recent to say is counted as `pending` and in nothing else, so
+  yesterday's merge does not read as one nobody reworked.
+- **Reverted.** Of the settled merges, those a later request reverted within
+  the days ([deploys and reverts](#deploys-and-reverts)).
+- **Reworked.** Of the settled merges, those a later merge in the same repo
+  changed again within the days: its request touched one of the same paths
+  ingest recorded on the earlier request's head. That is a first
+  approximation: a rework in other files is missed, and a follow-up that
+  only touched the same file for another reason counts.
+- **Per lane and per station.** `baselines.lanes` counts by the lane each
+  merge had; `baselines.stations` by the kind of work that made the merged
+  root (`fix`, `architecture`, `retro`, `fix_main` and the like), for the
+  kinds with a merge in the window. `baselines.reworked` lists up to 50
+  reworked merges, newest first, with the merge that reworked it, how long
+  after, and up to 5 shared paths.
+
+The Metrics page shows both as counts out of the settled merges. Nothing
+gates on them yet; they are what a later gate or retro reads.
 ### Auto-merge
 
 From [format 57](upgrades.md#formats) a repo's low-lane requests can merge

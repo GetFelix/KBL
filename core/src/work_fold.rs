@@ -35,6 +35,7 @@ use crate::work::{
 mod architecture;
 mod architecture_history;
 mod auto_merge;
+mod baselines;
 mod check_flips;
 mod code;
 mod contenders;
@@ -69,6 +70,9 @@ pub use architecture_history::{
     ArchitectureChange, ArchitectureHistory, MAX_ARCHITECTURE_CHANGES, MAX_CHANGE_ROOTS,
 };
 pub use auto_merge::{AutoMerge, AutoMergeNote, Trip, TripWhy};
+pub use baselines::{
+    Baseline, Baselines, LaneBaseline, MAX_REWORK_PATHS, MAX_REWORKED, Reworked, StationBaseline,
+};
 pub use check_flips::CheckFlips;
 pub use code::{CodeIndex, CodeRead, CodeWork, IndexError, IndexFile, ItemCode};
 pub use contenders::Selection;

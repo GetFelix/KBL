@@ -116,7 +116,7 @@ impl<B: Broker> Tracker<B> {
     /// and how many open requests sit in each lane now, with each open
     /// request's lane and the repos' lane rules. Shadow only: nothing merges
     /// by a lane.
-    pub(crate) async fn lane_metrics(&self, days: u64) -> Result<Value, Error> {
+    pub(crate) async fn lane_metrics(&self, days: u64, within: u64) -> Result<Value, Error> {
         self.begin().await?;
         let core = self.0.core.lock().await;
         let s = &core.state;
@@ -136,6 +136,8 @@ impl<B: Broker> Tracker<B> {
         Ok(json!({
             "days": days,
             "stats": s.lane_stats(from, to),
+            // Revert and rework within `within` days of each merge in the window.
+            "baselines": s.baselines(from, to, within),
             "open": open,
             "rules": s.lanes,
             "auto_merge": s.auto_merges,

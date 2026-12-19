@@ -436,3 +436,15 @@ async fn the_spec_editor_series_count_docs_edges_proposals_waits_and_saves_witho
         }
     }
 }
+
+#[tokio::test]
+async fn lane_metrics_carry_the_revert_and_rework_baselines() {
+    let fake = Fake::default();
+    let t = start(&fake).await;
+    let m = t.lane_metrics(30, 14).await.unwrap();
+    let b = &m["baselines"];
+    assert_eq!(b["within_days"], 14);
+    assert_eq!(b["lanes"].as_array().unwrap().len(), 3);
+    assert_eq!(b["lanes"][0]["settled"], 0);
+    assert_eq!(b["stations"], json!([]));
+}
