@@ -246,6 +246,42 @@ mod tests {
     }
 
     #[test]
+    fn the_home_fixtures_agent_is_given_the_slice_its_item_sits_in() {
+        let f = Fixture::home();
+        let mut b = Board::new();
+        for (n, r) in f.records.iter().enumerate() {
+            b.apply(n as u64, r).unwrap();
+        }
+        let all: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/architecture.json")).unwrap();
+        let tree = crate::logic::arch::parse_tree(&all["GetFelix/KBL"])
+            .tree
+            .unwrap();
+        let s = b
+            .architecture_slice("GetFelix/KBL", &tree, "gh-2244")
+            .unwrap()
+            .unwrap();
+        let spots: Vec<&str> = s.in_role("spot").map(|e| e.id.as_str()).collect();
+        assert_eq!(spots, ["core/work-fold", "wasm/folder"]);
+        assert!(s.in_role("spot").all(|e| e.about.is_some()));
+        assert!(s.in_role("parent").any(|e| e.id == "core"));
+        assert!(s.in_role("neighbour").count() > 0);
+        assert!(s.unplaced.is_none());
+        // An item with no files is given no part, and says why.
+        let none = b
+            .architecture_slice("GetFelix/KBL", &tree, "gh-2260")
+            .unwrap()
+            .unwrap();
+        assert!(none.unplaced_text().unwrap().contains("no files entry"));
+        // An item of another repo is not in this one.
+        assert!(
+            b.architecture_slice("GetFelix/KBL", &tree, "gh-2219")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
     fn the_home_fixture_folds_whole_and_fills_every_section() {
         let f = Fixture::home();
         let mut b = Board::new();
