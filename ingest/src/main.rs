@@ -13,6 +13,7 @@ mod jira;
 mod lease;
 mod managed;
 mod metrics;
+mod pagerduty;
 mod queued;
 mod rules;
 mod source;
@@ -535,6 +536,13 @@ async fn gitlab_source(
 
 async fn drive<S: Source>(source: S, cfg: &Config, lanes: &Lanes, generation: u64) -> Result<Next> {
     let tracker = tracker_api::Http::new(&lanes.url, lanes.token.clone())?;
+    let incidents = match &cfg.pagerduty {
+        Some(pd) => Some(pagerduty::Pagerduty::new(
+            pd,
+            pagerduty::PdTransport::Live(pagerduty::PdHttp::new(pd)?),
+        )?),
+        None => None,
+    };
     let ingest = Ingest::new(
         lease::Fenced::new(source, lanes.lessee.clone()),
         tracker,
@@ -547,7 +555,8 @@ async fn drive<S: Source>(source: S, cfg: &Config, lanes: &Lanes, generation: u6
             merge_due: cfg.merge_due,
             decide_commands: cfg.decide_commands,
         },
-    );
+    )
+    .with_incidents(incidents);
     let managed = lanes.managed.as_deref().map(|m| (m, generation));
     run(
         &ingest,

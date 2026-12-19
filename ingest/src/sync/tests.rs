@@ -23,6 +23,7 @@ mod features;
 mod fix_check;
 mod fix_main;
 mod flakes;
+mod incidents;
 mod metrics;
 mod sweep;
 mod traces;

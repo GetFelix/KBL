@@ -2965,7 +2965,9 @@ says something went wrong there.
 - **Recording one.** `{"kind": "incident", "source": "manual", "id": ...,
   "env": "production", "repos": [{source, repo}], "started_ms": ...}` with
   an optional `resolved_ms`, `url` and `title`, through
-  `POST /v1/work/records` by a person, or by ingest from an incident source.
+  `POST /v1/work/records` by a person, or by ingest from an incident source
+  ([PagerDuty](ingest-setup.md#incidents-from-pagerduty)). Ingest may write
+  only a `pagerduty` or `github` one; `manual` is a person's.
   `source` is `pagerduty`, `github` or `manual`, and `id` is the source's own
   reference (1 to 200 bytes, unique per source). `env` is checked as a
   deploy's is (`bad_deploy`). `repos` lists 1 to 8 repos it may concern, none

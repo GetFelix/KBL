@@ -103,6 +103,8 @@ pub(crate) struct Ingest<S, T> {
     arch_read: Mutex<HashMap<String, (String, Option<u64>)>>,
     /// The repo whose architecture is looked at next, round the list.
     arch_next: AtomicUsize,
+    /// Incidents from PagerDuty, when configured.
+    incidents: Option<crate::pagerduty::Pagerduty<crate::pagerduty::PdTransport>>,
 }
 
 /// What one poll knows about the tracker's side, kept current as it writes.
@@ -133,6 +135,15 @@ struct Poll {
 }
 
 impl<S: Source, T: Tracker> Ingest<S, T> {
+    /// Reads incidents from PagerDuty on each poll as well.
+    pub(crate) fn with_incidents(
+        mut self,
+        incidents: Option<crate::pagerduty::Pagerduty<crate::pagerduty::PdTransport>>,
+    ) -> Self {
+        self.incidents = incidents;
+        self
+    }
+
     pub(crate) fn new(source: S, tracker: T, settings: Settings) -> Self {
         let own = source
             .own_logins()
@@ -154,6 +165,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             code_graph: Mutex::default(),
             arch_read: Mutex::default(),
             arch_next: AtomicUsize::new(0),
+            incidents: None,
         }
     }
 
@@ -306,6 +318,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         // Last, so a rate limit here holds up nothing else.
         self.releases(p).await?;
         self.deploys(p).await?;
+        self.incidents().await?;
         held.map_or(Ok(()), Err)
     }
 
@@ -1901,6 +1914,44 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                         self.write(&rec).await?;
                     }
                     see(p, key, env);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the incidents PagerDuty lists that this run has not written as
+    /// they stand. PagerDuty's own failure, a rate limit included, is
+    /// logged and holds up nothing else: the next poll reads again.
+    async fn incidents(&self) -> Result<(), SourceError> {
+        let Some(pd) = &self.incidents else {
+            return Ok(());
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let read = match pd.read(now).await {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("kbl-ingest: could not read PagerDuty incidents: {e:#}");
+                return Ok(());
+            }
+        };
+        if read.more {
+            eprintln!(
+                "kbl-ingest: PagerDuty lists more incidents than {} pages; the rest wait for the next poll",
+                read.pages
+            );
+        }
+        for (id, resolved, rec) in read.records {
+            match self.tracker.append(&rec).await? {
+                Appended::Written => pd.wrote(&id, resolved),
+                // The log already has it as it stands.
+                Appended::Refused(why) if why == "no_change" || why == "duplicate" => {
+                    pd.wrote(&id, resolved);
+                }
+                Appended::Refused(why) => {
+                    eprintln!("kbl-ingest: the incident {id} was refused: {why}");
                 }
             }
         }
