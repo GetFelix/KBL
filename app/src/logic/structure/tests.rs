@@ -29,6 +29,9 @@ fn part(id: &str, side: Side) -> Part {
         inside: 0,
         side,
         col: 0,
+        state: None,
+        violations: 0,
+        rules: vec![],
     }
 }
 
@@ -48,6 +51,7 @@ fn level(parts: Vec<Part>) -> Level {
         uses: vec![],
         used_by: vec![],
         omitted: 0,
+        rules: vec![],
     }
 }
 

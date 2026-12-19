@@ -75,7 +75,7 @@ async fn a_read_replaces_the_last_and_a_person_reads_the_tree() {
     let list = t.architecture_read(None).await.unwrap();
     assert_eq!(
         list,
-        json!({ "repos": [{ "repo": "o/r", "source": "github", "commit": C1, "problems": 0 }] })
+        json!({ "repos": [{ "repo": "o/r", "source": "github", "commit": C1, "problems": 0, "violations": 0 }] })
     );
     let one = t.architecture_read(Some("o/r")).await.unwrap();
     assert_eq!(one["commit"], C1);
@@ -589,4 +589,40 @@ async fn the_holder_reads_the_part_of_the_map_its_work_is_in() {
         purpose,
         "You are working in lib/hub (Hub) on the repo's architecture map; work_context has the slice."
     );
+}
+
+#[tokio::test]
+async fn the_list_counts_the_uses_a_rule_forbids() {
+    let fake = Fake::default();
+    let t = with_repo(&fake).await;
+    let ruled = "format: kbl-architecture/1
+name: Retention
+rules:
+  - deny: core
+    uses: app
+elements:
+  - kind: container
+    id: core
+    name: core
+    path: core/
+    uses: [app]
+  - kind: container
+    id: app
+    name: app
+    path: app/
+";
+    t.ingest_architecture_put(
+        Some("github"),
+        None,
+        "o/r",
+        C1,
+        files(&[("kbl.yaml", ruled)]),
+    )
+    .await
+    .unwrap();
+    let list = t.architecture_read(None).await.unwrap();
+    assert_eq!(list["repos"][0]["violations"], 1);
+    let one = t.architecture_read(Some("o/r")).await.unwrap();
+    assert_eq!(one["violations"], 1);
+    assert_eq!(one["tree"]["rules"][0]["deny"], json!(["core"]));
 }

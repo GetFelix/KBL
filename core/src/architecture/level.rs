@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Architecture, Element, Kind};
+use super::{Architecture, Element, ElementState, Kind};
 
 /// The most parts one level lists; past it the rest are counted.
 pub const MAX_LEVEL_PARTS: usize = 200;
@@ -53,6 +53,20 @@ pub struct Part {
     pub side: Side,
     /// Its column: parts that use others sit left of what they use.
     pub col: u32,
+    /// Planned or retiring, when the files say so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ElementState>,
+    /// Declared `uses` that break a rule, from this part or anything in it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub violations: usize,
+    /// The rules, by index in [`Level::rules`], whose `deny` side covers it:
+    /// what it must not use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<usize>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// One lifted link between two boxes. A link whose end is the level's own
@@ -66,6 +80,26 @@ pub struct LevelLink {
     /// What the relations say, up to three.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub about: Vec<String>,
+    /// Every relation it stands for is planned.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub planned: bool,
+    /// The rules, by index in [`Level::rules`], that a relation it stands
+    /// for breaks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub violates: Vec<usize>,
+}
+
+/// A rule as a level shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LevelRule {
+    pub deny: Vec<String>,
+    pub uses: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// Its `deny` side covers the element shown: its parts must not use
+    /// what `uses` names.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub here: bool,
 }
 
 /// What the map shows at one element.
@@ -87,6 +121,10 @@ pub struct Level {
     pub used_by: Vec<Crumb>,
     /// Parts left out past [`MAX_LEVEL_PARTS`].
     pub omitted: usize,
+    /// The files' rules, in their order, each marked when it covers the
+    /// element shown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<LevelRule>,
 }
 
 impl Architecture {
@@ -143,7 +181,23 @@ impl Architecture {
             }
         }
 
-        let mut links: BTreeMap<(String, String), (usize, Vec<String>)> = BTreeMap::new();
+        // Each broken rule by the relation that breaks it.
+        let mut broken: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
+        let violations = self.declared_violations();
+        for v in &violations {
+            if let Some(r) = self
+                .relations
+                .iter()
+                .find(|r| r.from == v.from && r.to == v.to)
+            {
+                broken
+                    .entry((r.from.as_str(), r.to.as_str()))
+                    .or_default()
+                    .push(v.rule);
+            }
+        }
+        type Lifted = (usize, Vec<String>, usize, BTreeSet<usize>);
+        let mut links: BTreeMap<(String, String), Lifted> = BTreeMap::new();
         let mut side: BTreeMap<String, Side> = BTreeMap::new();
         for r in &self.relations {
             // The element itself stands in for its edge.
@@ -176,6 +230,12 @@ impl Architecture {
             };
             let l = links.entry((from, to)).or_default();
             l.0 += 1;
+            if r.planned {
+                l.2 += 1;
+            }
+            if let Some(rules) = broken.get(&(r.from.as_str(), r.to.as_str())) {
+                l.3.extend(rules.iter().copied());
+            }
             if let Some(a) = &r.about
                 && l.1.len() < 3
                 && !l.1.contains(a)
@@ -195,6 +255,18 @@ impl Architecture {
             inside: inside.get(e.id.as_str()).copied().unwrap_or(0),
             side,
             col: 0,
+            state: e.state,
+            violations: violations
+                .iter()
+                .filter(|v| super::under(&v.from, &e.id))
+                .count(),
+            rules: self
+                .rules
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.deny.iter().any(|p| super::applies(p, &e.id)))
+                .map(|(i, _)| i)
+                .collect(),
         };
         for c in &at.children {
             if let Some(e) = index.get(c.as_str()) {
@@ -221,12 +293,16 @@ impl Architecture {
         let links: Vec<LevelLink> = links
             .into_iter()
             .filter(|((a, b), _)| kept.contains(a) && kept.contains(b))
-            .map(|((from, to), (count, about))| LevelLink {
-                from,
-                to,
-                count,
-                about,
-            })
+            .map(
+                |((from, to), (count, about, planned, violates))| LevelLink {
+                    from,
+                    to,
+                    count,
+                    about,
+                    planned: planned == count,
+                    violates: violates.into_iter().collect(),
+                },
+            )
             .collect();
 
         // Columns: what uses sits left of what it uses. Longest path from a
@@ -293,6 +369,16 @@ impl Architecture {
             uses,
             used_by,
             omitted,
+            rules: self
+                .rules
+                .iter()
+                .map(|r| LevelRule {
+                    deny: r.deny.clone(),
+                    uses: r.uses.clone(),
+                    about: r.about.clone(),
+                    here: !id.is_empty() && r.deny.iter().any(|p| super::applies(p, id)),
+                })
+                .collect(),
         })
     }
 }

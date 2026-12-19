@@ -15,6 +15,7 @@ fn the_address_keeps_the_maps_place_and_other_views_drop_it() {
         part: Some("core/work-fold/State".into()),
         mode: MapMode::List,
         item: Some("42".into()),
+        target: TargetMode::Target,
     };
     let search = encode_arch("view=arch&q=x", &v);
     assert_eq!(decode_arch(&search), v);
@@ -572,4 +573,93 @@ fn a_slice_says_what_was_cut_and_why_an_item_sits_nowhere() {
     // The pulse is a class the stylesheet turns into an outline under reduced motion.
     assert_eq!(spot_class(true), "slice-box slice-spot held");
     assert_eq!(spot_class(false), "slice-box slice-spot");
+}
+
+/// A tree with a planned container, a retiring one, a planned link and a use a rule forbids.
+fn target_tree() -> String {
+    serde_json::json!({
+        "elements": [
+            {"id": "", "kind": "system", "name": "Shop", "children": ["core", "api", "queue", "old"]},
+            {"id": "core", "kind": "container", "name": "core", "parent": "", "path": "core/", "children": ["core/fold"]},
+            {"id": "core/fold", "kind": "component", "name": "Fold", "parent": "core", "path": "core/fold.rs"},
+            {"id": "api", "kind": "container", "name": "api", "parent": "", "path": "api/"},
+            {"id": "queue", "kind": "container", "name": "Queue", "parent": "", "state": "planned"},
+            {"id": "old", "kind": "container", "name": "Old jobs", "parent": "", "path": "old/", "state": "retiring"}
+        ],
+        "relations": [
+            {"from": "api", "to": "core"},
+            {"from": "api", "to": "queue", "planned": true},
+            {"from": "core/fold", "to": "api"},
+            {"from": "old", "to": "core"}
+        ],
+        "rules": [
+            {"deny": ["core"], "uses": ["api"], "about": "core never depends on a service.", "file": "shop.yaml"}
+        ]
+    })
+    .to_string()
+}
+
+#[test]
+fn a_level_reads_states_planned_links_and_broken_rules() {
+    let top = level_of(&target_tree(), None).unwrap();
+    let part = |id: &str| top.parts.iter().find(|p| p.id == id).unwrap().clone();
+    assert_eq!(part("queue").state, Some(PartState::Planned));
+    assert_eq!(part("old").state, Some(PartState::Retiring));
+    assert_eq!(part("core").violations, 1);
+    assert_eq!(part("core").rules, [0]);
+    assert_eq!(state_tag(&part("queue")), Some("Planned"));
+    assert!(part_text(&top, &part("old")).starts_with("Retiring: Old jobs"));
+    assert!(part_text(&top, &part("core")).ends_with("breaks 1 rule"));
+    let link = |from: &str, to: &str| {
+        top.links
+            .iter()
+            .find(|l| l.from == from && l.to == to)
+            .unwrap()
+            .clone()
+    };
+    assert!(link("api", "queue").planned);
+    assert_eq!(
+        breaks_text(&top, &link("core", "api")).as_deref(),
+        Some("Breaks rule: core never depends on a service.")
+    );
+    assert_eq!(breaks_text(&top, &link("api", "core")), None);
+    assert_eq!(
+        target_line(&top).as_deref(),
+        Some("1 planned \u{b7} 1 retiring \u{b7} 1 link breaks a rule")
+    );
+}
+
+#[test]
+fn actual_leaves_out_what_is_planned_and_target_fades_the_rest() {
+    let top = level_of(&target_tree(), None).unwrap();
+    let actual = for_target(&top, TargetMode::Actual);
+    assert!(actual.parts.iter().all(|p| p.id != "queue"));
+    assert!(actual.links.iter().all(|l| l.to != "queue"));
+    assert_eq!(for_target(&top, TargetMode::Both), top);
+    assert_eq!(for_target(&top, TargetMode::Target), top);
+    let faded: Vec<&str> = top
+        .parts
+        .iter()
+        .filter(|p| faded_in_target(p))
+        .map(|p| p.id.as_str())
+        .collect();
+    assert_eq!(faded, ["core", "api"]);
+    // Kept in the address, and Both by default.
+    let v = ArchView {
+        target: TargetMode::Actual,
+        ..ArchView::default()
+    };
+    let search = encode_arch("view=arch", &v);
+    assert!(search.contains("atarget=actual"));
+    assert_eq!(decode_arch(&search).target, TargetMode::Actual);
+    assert!(!encode_arch("view=arch", &ArchView::default()).contains("atarget"));
+    assert_eq!(
+        rule_text(&LevelRule {
+            deny: vec!["core".into()],
+            uses: vec!["api".into(), "web".into()],
+            about: None,
+            here: false,
+        }),
+        "core must not use api, web"
+    );
 }
