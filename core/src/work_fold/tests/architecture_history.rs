@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::architecture::{Architecture, diff, parse};
-use crate::work::{FORMAT_V57, FORMAT_V58};
+use crate::work::{FORMAT_V57, FORMAT_V58, FORMAT_V59};
 
 fn felix() -> Target {
     Target {
@@ -36,6 +36,37 @@ fn changed(
         from_digest: from.map(str::to_owned),
         digest: to.map(str::to_owned),
         delta: diff(old, new),
+        committed_ms: None,
+        backfill: false,
+    }
+}
+
+fn backfilled(
+    commit: char,
+    from: Option<&str>,
+    to: Option<&str>,
+    old: &Architecture,
+    new: &Architecture,
+) -> WorkRecord {
+    let WorkRecord::ArchitectureChanged {
+        target,
+        commit,
+        from_digest,
+        digest,
+        delta,
+        ..
+    } = changed(commit, from, to, old, new)
+    else {
+        unreachable!()
+    };
+    WorkRecord::ArchitectureChanged {
+        target,
+        commit,
+        from_digest,
+        digest,
+        delta,
+        committed_ms: Some(1_700_000_000_000),
+        backfill: true,
     }
 }
 
@@ -150,4 +181,54 @@ fn a_repo_keeps_its_last_changes() {
         h.count as usize,
         crate::work_fold::MAX_ARCHITECTURE_CHANGES + 1
     );
+}
+
+#[test]
+fn a_person_backfills_before_the_first_live_change_and_not_after() {
+    let mut l = Log::default();
+    l.person(WorkRecord::FormatRaised { to: FORMAT_V58 });
+    let (a, b) = (tree(&["broker"]), tree(&["broker", "client"]));
+    // Below 59 a backfill is refused as `format`.
+    l.person(backfilled(
+        'a',
+        None,
+        Some("d1"),
+        &Architecture::default(),
+        &a,
+    ));
+    assert_eq!(last_rejection(&l), Some(Reject::Format));
+    l.person(WorkRecord::FormatRaised { to: FORMAT_V59 });
+    // Only a person backfills; only the tracker records a live read.
+    l.tracker(backfilled(
+        'a',
+        None,
+        Some("d1"),
+        &Architecture::default(),
+        &a,
+    ));
+    assert_eq!(last_rejection(&l), Some(Reject::ActorNotAllowed));
+    l.person(changed('a', None, Some("d1"), &Architecture::default(), &a));
+    assert_eq!(last_rejection(&l), Some(Reject::ActorNotAllowed));
+    let before = fold(&l.0).rejections.len();
+    l.person(backfilled(
+        'a',
+        None,
+        Some("d1"),
+        &Architecture::default(),
+        &a,
+    ));
+    l.person(backfilled('b', Some("d1"), Some("d2"), &a, &b));
+    let s = fold(&l.0);
+    assert_eq!(s.rejections.len(), before, "{:?}", s.rejections);
+    let h = s.architecture_history(&felix()).unwrap();
+    assert_eq!(h.count, 2);
+    assert!(h.changes.iter().all(|c| c.backfill));
+    assert_eq!(h.changes[1].committed_ms, Some(1_700_000_000_000));
+    // The live read goes on from where the backfill ended.
+    l.tracker(changed('c', Some("d2"), Some("d3"), &b, &a));
+    let s = fold(&l.0);
+    assert_eq!(s.rejections.len(), before, "{:?}", s.rejections);
+    // After it, no backfill, even one that would chain.
+    l.person(backfilled('d', Some("d3"), Some("d4"), &a, &b));
+    assert_eq!(last_rejection(&l), Some(Reject::HistoryStarted));
 }

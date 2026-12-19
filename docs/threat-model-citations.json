@@ -532,7 +532,8 @@
   "if every_days.is_some_and(|d| d == 0 || d > MAX_ARCHITECTURE_EVERY_DAYS) {"
  ],
  "core/src/work_fold/architecture_history.rs#State::architecture_changed": [
-  "if rec.actor != Actor::Tracker {",
+  "if rec.actor != by {",
+  "return Err(Reject::HistoryStarted);",
   "|| delta.listed() > MAX_DELTA_ENTRIES",
   "return Err(Reject::StaleTree);",
   "return Err(Reject::Duplicate);"
@@ -1455,6 +1456,9 @@
   "reason: ArchitectureReason::Asked,",
   "as_person(&call, rk, record).await"
  ],
+ "tracker/src/http.rs#architecture_backfill": [
+  "let p = match call.person() {"
+ ],
  "tracker/src/http.rs#architecture_set": [
   "as_person(&call, rk, record).await"
  ],
@@ -1921,9 +1925,18 @@
   "if core.state.format() < kbl_core::work::FORMAT_V58 {",
   ".append(&mut core, Actor::Tracker, self.0.me.clone(), record)"
  ],
- "tracker/src/tracker/architecture.rs#Tracker::ingest_architecture_put": [
+ "tracker/src/tracker/architecture.rs#Tracker::architecture_backfill": [
+  "return Err(refused(\"too_many_commits\"));",
+  "files_ok(&c.commit, &c.files)?;",
+  "return Err(refused(\"history_started\"));",
+  ".append(&mut core, Actor::Person, person.clone(), record)"
+ ],
+ "tracker/src/tracker/architecture.rs#files_ok": [
   "return Err(refused(\"bad_commit\"));",
-  "if files.iter().any(|(p, _)| !file_path_ok(p)) {",
+  "if files.iter().any(|(p, _)| !file_path_ok(p)) {"
+ ],
+ "tracker/src/tracker/architecture.rs#Tracker::ingest_architecture_put": [
+  "files_ok(commit, &files)?;",
   "return Err(refused(\"not_wanted\"));",
   "return Err(refused(\"too_many_repos\"));",
   ".io(None, self.0.broker.cursor_put(LIST, bytes, version))"

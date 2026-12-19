@@ -1315,6 +1315,9 @@ pub enum Reject {
     /// An `architecture_changed` that does not start from the tree the fold
     /// holds for the repo.
     StaleTree,
+    /// A backfilled `architecture_changed` for a repo whose history already
+    /// has a change from ingest's reads.
+    HistoryStarted,
     /// An `auto_merge_started` for a root a lane-based merge would not merge
     /// now, or not at that request and head.
     NotDueToMerge,
@@ -5077,11 +5080,14 @@ impl State {
                 from_digest,
                 digest,
                 delta,
+                committed_ms,
+                backfill,
             } => self.architecture_changed(
                 offset,
                 rec,
                 target,
                 commit,
+                (*committed_ms, *backfill),
                 from_digest.as_deref(),
                 digest.as_deref(),
                 delta,

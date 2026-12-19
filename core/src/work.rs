@@ -560,8 +560,15 @@ pub const FORMAT_V57: u32 = 57;
 /// last change (docs/work-tracker.md#architecture-history).
 pub const FORMAT_V58: u32 = 58;
 
+/// The format of architecture backfill: a person sends a repo's architecture
+/// files as they were at each commit of its history, and the tracker writes
+/// them as `architecture_changed` with `backfill` and the commit's time,
+/// before the repo's first read from ingest
+/// (docs/work-tracker.md#backfill-from-git).
+pub const FORMAT_V59: u32 = 59;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V58;
+pub const FORMAT: u32 = FORMAT_V59;
 
 /// The longest reason a line stop and its restart take, and how many ended
 /// stops a repo's line keeps.
@@ -2549,6 +2556,8 @@ pub enum WorkRecord {
     /// for its first record). `delta` says what changed; `digest` names the
     /// new tree in the team cache, none when the repo has no files now. The
     /// fold adds the roots merged in the repo since the last change. Format 58.
+    /// From format 59 a person's backfill writes it too, with `backfill` set
+    /// and the commit's time in `committed_ms`, written by that person.
     ArchitectureChanged {
         target: Target,
         commit: String,
@@ -2557,6 +2566,10 @@ pub enum WorkRecord {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         digest: Option<String>,
         delta: crate::architecture::Delta,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        committed_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        backfill: bool,
     },
     /// A person turns a lane-based merge on or off for `target`. On needs the
     /// repo's lane gate open; turning it on again after the kill switch
@@ -3441,7 +3454,17 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
-            WorkRecord::ArchitectureChanged { .. } => FORMAT_V58,
+            WorkRecord::ArchitectureChanged {
+                committed_ms,
+                backfill,
+                ..
+            } => {
+                if *backfill || committed_ms.is_some() {
+                    FORMAT_V59
+                } else {
+                    FORMAT_V58
+                }
+            }
             WorkRecord::AutoMergeSet { .. } | WorkRecord::AutoMergeStarted { .. } => FORMAT_V57,
             WorkRecord::LineStopped { .. }
             | WorkRecord::LineRestarted { .. }

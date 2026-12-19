@@ -7,7 +7,8 @@
 //! catches a description that has drifted from the code. `show` prints the
 //! tree as JSON, as the app draws it. `calls` holds them against a call
 //! graph, and `draft` writes a first file from one for a repo that has none.
-//! None of them talks to Felix or the tracker.
+//! None of them talks to Felix or the tracker; `history` sends the files at
+//! each commit of the repo's git history to the tracker.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,8 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use kbl_core::architecture::{self, Architecture, Calls, Found, Problem};
 use kbl_core::callgraph::{self, scip};
+
+pub(crate) mod history;
 
 #[derive(Subcommand)]
 pub(crate) enum ArchCommand {
@@ -32,6 +35,10 @@ pub(crate) enum ArchCommand {
     /// container per top-level code directory, linked by the calls between
     /// them. A person or agent then names what each is for and splits it.
     Draft(DraftArgs),
+    /// Send the repo's architecture files as they were at each commit of its
+    /// default branch to the tracker, so its architecture history starts from
+    /// git rather than from ingest's first read.
+    History(history::HistoryArgs),
 }
 
 #[derive(Args)]
@@ -110,6 +117,8 @@ pub(crate) fn run(command: ArchCommand) -> Result<()> {
             Ok(())
         }
         ArchCommand::Calls(args) => run_calls(args),
+        // It talks to the tracker, so `main` runs it on the runtime.
+        ArchCommand::History(_) => bail!("arch history runs from main"),
         ArchCommand::Draft(args) => {
             if has_files(&args.root) {
                 bail!(

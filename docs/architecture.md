@@ -145,6 +145,9 @@ with the source it was read from, that commit and a count of problems; with `{"r
 answers that repo's tree and problems, which the map draws, and from format
 58 `history`: how many changes the repo has on the log and the last one.
 `POST /v1/work/code/architecture/history` reads the changes themselves.
+`kbl-tool arch history` sends a repo's files at each commit of its git
+history first, so the history starts with the repo rather than with the
+format raise ([backfill from git](work-tracker.md#backfill-from-git)).
 
 ## Where work fits
 

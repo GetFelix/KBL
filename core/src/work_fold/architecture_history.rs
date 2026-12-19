@@ -37,6 +37,12 @@ pub struct ArchitectureChange {
     /// none came from a push no root made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roots: Vec<ItemId>,
+    /// The commit's time, for a backfilled change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_ms: Option<u64>,
+    /// A person sent it from the repo's git history (format 59).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub backfill: bool,
 }
 
 /// A repo's architecture history: the tree its records end at and its last
@@ -53,6 +59,15 @@ pub struct ArchitectureHistory {
     /// next change names them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merged: Vec<ItemId>,
+}
+
+impl ArchitectureHistory {
+    /// Whether a change from ingest's reads has gone on; a backfill is
+    /// refused from then on. Backfills only go before live changes, so the
+    /// newest change says, kept or not.
+    pub fn live(&self) -> bool {
+        self.changes.last().is_some_and(|c| !c.backfill)
+    }
 }
 
 fn commit_ok(c: &str) -> bool {
@@ -75,11 +90,18 @@ impl State {
         rec: &WorkLogged,
         target: &Target,
         commit: &str,
+        (committed_ms, backfill): (Option<u64>, bool),
         from_digest: Option<&str>,
         digest: Option<&str>,
         delta: &crate::architecture::Delta,
     ) -> Result<(), Reject> {
-        if rec.actor != Actor::Tracker {
+        // Ingest's reads come through the tracker; a backfill is a person's.
+        let by = if backfill {
+            Actor::Person
+        } else {
+            Actor::Tracker
+        };
+        if rec.actor != by {
             return Err(Reject::ActorNotAllowed);
         }
         if target.source.is_empty() || target.repo.is_empty() || commit.is_empty() {
@@ -100,6 +122,11 @@ impl State {
             .architecture_histories
             .iter()
             .position(|h| h.target == *target);
+        // A backfill goes before the repo's first live change, never after,
+        // so the history reads in commit order.
+        if backfill && at.is_some_and(|i| self.architecture_histories[i].live()) {
+            return Err(Reject::HistoryStarted);
+        }
         let current = at.and_then(|i| self.architecture_histories[i].digest.as_deref());
         if current == digest && at.is_some() {
             return Err(Reject::Duplicate);
@@ -112,9 +139,10 @@ impl State {
         }
         // The first record is the baseline: it carries no merges, and none
         // were collected before the repo had a history.
-        let roots = at
-            .map(|i| std::mem::take(&mut self.architecture_histories[i].merged))
-            .unwrap_or_default();
+        let roots = match at {
+            Some(i) if !backfill => std::mem::take(&mut self.architecture_histories[i].merged),
+            _ => Vec::new(),
+        };
         let change = ArchitectureChange {
             at: offset,
             at_ms: rec.at_ms,
@@ -123,6 +151,8 @@ impl State {
             counts: delta.counts,
             truncated: delta.truncated,
             roots,
+            committed_ms,
+            backfill,
         };
         let i = match at {
             Some(i) => i,

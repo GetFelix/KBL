@@ -3363,3 +3363,42 @@ fn the_fifty_eighth_format_keeps_architecture_history() {
     assert_eq!(h.changes[1].roots, [r1]);
     assert_eq!(h.changes[1].counts.uses_added, 1);
 }
+
+/// The fifty-ninth format lets a person backfill a repo's architecture
+/// history from git. A backfill is refused before the raise; after it, only
+/// a person backfills, and only until the repo's first change from ingest's
+/// reads, which goes on from the backfilled tree. Its folded state is pinned
+/// in `wasm/golden/format_59.state.json`.
+const FORMAT_59_LOG: &str = include_str!("work_format_59.jsonl");
+
+#[test]
+fn the_fifty_ninth_format_backfills_architecture_history() {
+    use kbl_core::work::Target;
+    assert_eq!(kbl_core::work::FORMAT_V59, 59);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V59) };
+    let log = entries(FORMAT_59_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    let whys: Vec<Reject> = s.rejections.iter().map(|r| r.why).collect();
+    assert_eq!(
+        whys,
+        [
+            Reject::Format,
+            Reject::ActorNotAllowed,
+            Reject::HistoryStarted,
+        ]
+    );
+    let felix = Target {
+        source: "github".into(),
+        repo: "GetFelix/felix".into(),
+    };
+    let h = s.architecture_history(&felix).unwrap();
+    assert_eq!(h.count, 3);
+    assert!(h.live());
+    let backfilled: Vec<bool> = h.changes.iter().map(|c| c.backfill).collect();
+    assert_eq!(backfilled, [true, true, false]);
+    assert_eq!(h.changes[1].committed_ms, Some(950));
+    assert_eq!(h.digest.as_deref(), Some("c".repeat(64).as_str()));
+}
