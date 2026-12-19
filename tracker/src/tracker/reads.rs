@@ -137,6 +137,28 @@ impl<B: Broker> Tracker<B> {
         }))
     }
 
+    /// Each repo's line: whether a red default branch stops it, its stop if
+    /// it is stopped, the items the stop holds back now and its last stops.
+    pub(crate) async fn lines(&self) -> Result<Value, Error> {
+        self.begin().await?;
+        let core = self.0.core.lock().await;
+        let s = &core.state;
+        let lines: Vec<Value> = s
+            .lines
+            .iter()
+            .map(|l| {
+                json!({
+                    "target": l.target,
+                    "on_main_red": l.on_main_red,
+                    "stop": l.stop,
+                    "waiting": s.line_waiting(&l.target),
+                    "history": l.history,
+                })
+            })
+            .collect();
+        Ok(json!({ "lines": lines, "at": s.at }))
+    }
+
     /// One item as the fold holds it, with its stage and why it needs a person.
     pub(crate) async fn item(&self, id: &ItemId) -> Result<Value, Error> {
         self.begin().await?;

@@ -560,6 +560,9 @@ record if the fold accepts it:
 | `POST /v1/work/retro/reject` `{item, reason?}` (person token) | `retro_rejected`: turns a retro's proposal down and closes the retro. Format 40 |
 | `POST /v1/work/architecture` `{source, repo}` (person token) | `architecture_requested` with reason `asked`: opens a review of the repo's [architecture files](#architecture-station) unless one is open (`duplicate`). Format 54 |
 | `POST /v1/work/architecture/settings` `{source, repo, every_days?, off?}` (person token) | `architecture_set`: days between the station's sweeps of the repo, 1 to 90, the default 7 when left out, or `off: true` to stop ingest's drafts and sweeps. Format 54 |
+| `POST /v1/work/line/stop` `{source, repo, reason, fix?}` (person token) | `line_stopped`: [stops the repo's line](#stopping-the-line), so claims of work that would push to it wait. `fix` names an open item that fixes the cause, which stays claimable. Format 56 |
+| `POST /v1/work/line/restart` `{source, repo, why}` (person token) | `line_restarted`: restarts the repo's line. Format 56 |
+| `POST /v1/work/line/settings` `{source, repo, on_main_red}` (person token) | `line_set`: whether a red default branch stops the repo's line. Off by default. Format 56 |
 | `POST /v1/work/flag` `{item}` | `flagged` with `flagged: true`: the item moves to Needs you and is not handed out. See [Flagging an item for a person](#flagging-an-item-for-a-person) |
 | `POST /v1/work/unflag` `{item}` | `flagged` with `flagged: false`: the item leaves Needs you, unless it waits there for another reason |
 | `POST /v1/work/retry` `{item}` | `retried`: an item that used its tries gets a fresh set. See [Card actions on My queue](#card-actions-on-my-queue) |
@@ -592,12 +595,13 @@ A person's token can also read the team's work. These calls write nothing:
 | `GET /v1/work/pools` (a person's token) | `{supervisors: [{supervisor, project, online, seen_ms, live, target, paused, busy, request}], at}`: each supervisor that polled since the tracker started or was asked, whether it polled in the last minute, its pool as it last said, how many of its workers hold work, and its latest request with the answer (`ack`) |
 | `POST /v1/work/pools/poll` `{project?, live, target, paused?}` (a supervisor's token) | The supervisor says it is online, with its binding and pool; the answer is `{request}`, its latest request not yet answered, or null. `kbl-mcp` polls every 5 seconds |
 | `POST /v1/work/pools/ack` `{request, applied, reason?, live}` (a supervisor's token) | `pool_acknowledged`, once, for the supervisor's latest request. [Format 34](upgrades.md#formats) |
-| `GET /v1/work/eligibility` | Why each agent that asked for work since the tracker started gets none: `{ready, paused, agents: [{agent, asked_ms, stale, project, steps: [{constraint, left}], eligible, first_unmet}], at}`. `steps` narrows the ready set one constraint at a time, in the order claims test them (`blocked`, `refused`, `assigned_elsewhere`, `review_lane`, `review_full`, then the filter's `project`, `repo`, `kinds`, `tiers`, `capabilities`, `fit`, `facets`, `excluded`); `first_unmet` is the first that leaves none, `none_ready` with nothing ready, and `claims_paused` or `revoked` ahead of any. `stale` is true when the agent last asked over ten minutes ago. Person token |
+| `GET /v1/work/eligibility` | Why each agent that asked for work since the tracker started gets none: `{ready, paused, agents: [{agent, asked_ms, stale, project, steps: [{constraint, left}], eligible, first_unmet}], at}`. `steps` narrows the ready set one constraint at a time, in the order claims test them (`blocked`, `line_stopped`, `refused`, `assigned_elsewhere`, `review_lane`, `review_full`, then the filter's `project`, `repo`, `kinds`, `tiers`, `capabilities`, `fit`, `facets`, `excluded`); `first_unmet` is the first that leaves none, `none_ready` with nothing ready, and `claims_paused` or `revoked` ahead of any. `stale` is true when the agent last asked over ten minutes ago. Person token |
 | `GET /v1/work/agents` | The names of the team's agents an item can be assigned to, as `{agents}`: the token file's, and those added with `kbl-tool agent add` and not revoked. The dashboard's assign picker lists them |
 | `GET /v1/work/items/{item}/history` | The records about the item, oldest first, each as `{offset, record}`: every record that names it, and those that point at it (a link to it, a prerequisite that created it or waits on it, a triage answer that calls it a duplicate). One answer holds at most 500 records and reads at most 20,000; `next` is the offset to pass as `?from=` for the rest, or null at the end of the log. A `from` past the end of the log is an empty answer with `next` null. A record the fold refused carries `rejected` with the reason, as of `at`, the log offset the tracker's state has reached |
 | `GET /v1/work/items/{item}/provenance` | A merged root's [provenance statement](#provenance): an in-toto statement for the commit its request merged as. `409` with `not_merged`, `not_a_root`, `no_commit` or `unknown_item` when there is none |
 | `GET /v1/work/metrics/time-to-human` | Time to first human action over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.count`, `p50_ms` and `p90_ms` of the waits a person ended in the window, the same per reason in `by_kind` (`proposal`, `question`, `failure`, `review`, `other`), `open` (items waiting now with no person action yet) and `oldest_open_since_ms`. `truncated` is true, with `complete_since_ms`, when the oldest finished waits were dropped past the 20,000 kept, or the tracker restored its state from a snapshot, and the window reaches back before what the fold has seen. Open waits are not in the percentiles. See [Time to first human action](#time-to-first-human-action) |
 | `GET /v1/work/metrics/summary-trust` | How often the summaries people marked were marked accurate over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.rated` (attempts whose standing mark was written in the window), `accurate`, `not_accurate`, `accurate_permille` (null with nothing rated), `unrated` (finished attempts with no mark now, whatever the window), `min_sample` (10) and `undated`. A person only. See [Summary trust](#summary-trust) |
+| `GET /v1/work/lines` | Each repo's [line](#stopping-the-line): `{lines: [{target, on_main_red, stop, waiting, history}], at}`. `stop` is `{cause, reason, at, at_ms, fix?}` while the line is stopped, `waiting` counts the items it holds back now, and `history` lists the last 20 stops with when and why each ended. Person only |
 | `GET /v1/work/metrics/lanes` | The [risk lanes](#risk-lanes) over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.lanes`, per lane, `merged` (requests merged in the window, by the lane they had), `would_merge` (those a low-lane auto-merge would have taken), `open`, from format 53 `deployed`, `rolled_back` and `reverted` among the merged, and `disagreed` and `would_merge_disagreed`, the merges whose [disagreement](#risk-lanes) signals show the lane misjudged them; `stats.disagreed` lists those merges and `stats.gates` each repo's gate for a lane-based merge; `open` lists each open root with its lane; `rules` the repos' rules. Person only |
 
 An unknown item answers `409` with `why: unknown_item`, like the agent calls.
@@ -2019,6 +2023,52 @@ tied to a source reports only that source's branches (`wrong_source`).
 The dashboard's header shows each red default branch with its failing check,
 and counts the merges made while it was red. It shows nothing while every
 branch is green.
+
+### Stopping the line
+
+A red default branch already becomes `fix_main` work, but agents keep
+claiming new fixes for the repo and pushing branches that fail on the same
+break, which fills CI and the review pile. From
+[format 56](upgrades.md#formats) a repo's line can be stopped: new work that
+would push to the repo waits until a person restarts it.
+
+- **Who stops it.** A person at any time, with `POST /v1/work/line/stop`
+  (`line_stopped`, a reason of up to 500 bytes and an optional `fix` item), or
+  from Home. A repo opted in with `POST /v1/work/line/settings
+  {on_main_red: true}` (`line_set`, off by default) is stopped by the fold
+  itself when it applies a red `main_status`, with cause `main_red`, naming
+  the `fix_main` the red opened or found. The stop is part of folding that
+  record, so a replay gives the same stop. A stop on a stopped line is
+  `no_change`, and an agent can write none of the three records.
+- **What waits.** Claims of `fix`, `test`, `update_branch`, `rework` and
+  `spec_update` items whose root targets the repo, and of `fix_check` except
+  under a `main_red` stop, where the failure is the request's own and its fix
+  lands on its branch. Never held: the stop's `fix` and everything in its
+  tree, any `fix_main`, and a review's fix on a request that is already open,
+  which would strand the request. Triage, questions, reviews, analysis,
+  architecture and retro carry on. A held item stays Ready; it is not Blocked
+  and does not go to Needs you. Work an agent already holds is not taken back.
+- **Where it shows.** Eligibility names `line_stopped` for an agent whose
+  only Ready work is held, and `work_next` answers an agent that found
+  nothing with `lines_stopped`: each stopped repo holding Ready work, with
+  its reason. Home shows the stop above everything else, with what waits,
+  the fix and Restart, and the header says "line stopped" in place of "main
+  red" for that repo.
+- **Restart.** A person writes `line_restarted` with why, from
+  `POST /v1/work/line/restart` or Home. A green default branch does not
+  restart a line on its own: a green after a flaky failure may not mean the
+  cause is gone. The line keeps its last 20 stops with when and why each
+  ended (`GET /v1/work/lines`).
+
+KBL does not control git: a person can still merge in GitHub while the line
+is stopped. A stop by the auto-merge kill switch and by CI queue depth are
+planned (#701, #452).
+
+| Record | Written by | Holds |
+| --- | --- | --- |
+| `line_stopped` | A person | The repo, the reason and an optional fix item. Format 56 |
+| `line_restarted` | A person | The repo and why. Format 56 |
+| `line_set` | A person | The repo and `on_main_red`. Format 56 |
 
 ### Failures inherited from the default branch
 

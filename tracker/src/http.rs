@@ -418,6 +418,10 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/review-checks", post(review_checks::<B>))
         .route("/v1/work/contenders", post(contenders::<B>))
         .route("/v1/work/retro", post(retro_set::<B>))
+        .route("/v1/work/line/stop", post(line_stop::<B>))
+        .route("/v1/work/line/restart", post(line_restart::<B>))
+        .route("/v1/work/line/settings", post(line_settings::<B>))
+        .route("/v1/work/lines", get(lines::<B>))
         .route("/v1/work/architecture", post(architecture_ask::<B>))
         .route(
             "/v1/work/architecture/settings",
@@ -1278,6 +1282,36 @@ struct RetroSetBody {
     threshold: Option<u32>,
     #[serde(default)]
     off: bool,
+}
+
+/// A person stops a repo's line. Format 56.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LineStopBody {
+    source: String,
+    repo: String,
+    reason: String,
+    /// The item that fixes the cause; it stays claimable.
+    #[serde(default)]
+    fix: Option<ItemId>,
+}
+
+/// A person restarts a repo's line. Format 56.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LineRestartBody {
+    source: String,
+    repo: String,
+    why: String,
+}
+
+/// A person sets whether a red default branch stops a repo's line. Format 56.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LineSettingsBody {
+    source: String,
+    repo: String,
+    on_main_red: bool,
 }
 
 /// A person asks for a review of a repo's architecture files. Format 54.
@@ -2316,6 +2350,56 @@ async fn retro_set<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<RetroSetBody>) 
         off: b.off,
     };
     as_person(&call, rk, record).await
+}
+
+/// A person stops a repo's line: claims of work that would push to it wait
+/// until a person restarts it.
+async fn line_stop<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<LineStopBody>) -> Response {
+    let record = WorkRecord::LineStopped {
+        target: Target {
+            source: b.source,
+            repo: b.repo,
+        },
+        reason: b.reason,
+        fix: b.fix,
+    };
+    as_person(&call, rk, record).await
+}
+
+/// A person restarts a repo's line.
+async fn line_restart<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<LineRestartBody>) -> Response {
+    let record = WorkRecord::LineRestarted {
+        target: Target {
+            source: b.source,
+            repo: b.repo,
+        },
+        why: b.why,
+    };
+    as_person(&call, rk, record).await
+}
+
+/// A person sets whether a red default branch stops a repo's line.
+async fn line_settings<B: Broker>(
+    call: Call<B>,
+    Keyed(b, rk): Keyed<LineSettingsBody>,
+) -> Response {
+    let record = WorkRecord::LineSet {
+        target: Target {
+            source: b.source,
+            repo: b.repo,
+        },
+        on_main_red: b.on_main_red,
+    };
+    as_person(&call, rk, record).await
+}
+
+/// Each repo's line: stopped or running, why, how many items wait on it and
+/// its last stops.
+async fn lines<B: Broker>(call: Call<B>) -> Response {
+    match call.person() {
+        Ok(_) => reply(call.tracker().lines().await),
+        Err(d) => denied(d),
+    }
 }
 
 /// A person asks for a review of a repo's architecture files: the fold

@@ -970,6 +970,25 @@ impl Folder {
         serde_json::to_string(&self.state.mains).expect("plain data serializes")
     }
 
+    /// Each repo's line as `{target, on_main_red, stop?, waiting}`: `stop` is `{cause, reason,
+    /// at, at_ms, fix?}` while the line is stopped, and `waiting` counts the items it holds back.
+    pub fn lines_json(&self) -> String {
+        let s = &self.state;
+        let lines: Vec<serde_json::Value> = s
+            .lines
+            .iter()
+            .map(|l| {
+                serde_json::json!({
+                    "target": l.target,
+                    "on_main_red": l.on_main_red,
+                    "stop": l.stop,
+                    "waiting": s.line_waiting(&l.target),
+                })
+            })
+            .collect();
+        serde_json::to_string(&lines).expect("plain data serializes")
+    }
+
     /// Whether no feature row or page has been built, as on a log nobody opened the features of.
     fn nothing_cached(&self) -> bool {
         self.feature_rows.borrow().is_empty() && self.feature_pages.borrow().is_empty()

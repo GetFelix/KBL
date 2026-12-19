@@ -541,8 +541,19 @@ pub const FORMAT_V54: u32 = 54;
 /// signals that the lane misjudged a merge (docs/work-tracker.md#risk-lanes).
 pub const FORMAT_V55: u32 = 55;
 
+/// The format of the line stop: a person stops a repo's line, or a red
+/// default branch stops it for a repo that opted in, and claims of work that
+/// would push to the repo wait until a person restarts it
+/// (docs/work-tracker.md#stopping-the-line).
+pub const FORMAT_V56: u32 = 56;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V55;
+pub const FORMAT: u32 = FORMAT_V56;
+
+/// The longest reason a line stop and its restart take, and how many ended
+/// stops a repo's line keeps.
+pub const MAX_LINE_REASON: usize = 500;
+pub const MAX_LINE_HISTORY: usize = 20;
 
 /// Low-lane merges under a repo's current lane rules, with no disagreement,
 /// before a lane-based merge may be offered for the repo.
@@ -2520,6 +2531,24 @@ pub enum WorkRecord {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         off: bool,
     },
+    /// A person stops `target`'s line: new claims of work that would push to
+    /// the repo wait until a person restarts it. `fix` names the item that
+    /// fixes the cause, which stays claimable. Format 56.
+    LineStopped {
+        target: Target,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fix: Option<ItemId>,
+    },
+    /// A person restarts `target`'s line. Format 56.
+    LineRestarted { target: Target, why: String },
+    /// A person sets whether a red default branch stops `target`'s line.
+    /// Format 56.
+    LineSet {
+        target: Target,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        on_main_red: bool,
+    },
     /// The holder of `item` on `attempt` reported, with an extension of its
     /// claim, what each model used since the claim or its last ask: the whole
     /// so far, not the change. The fold charges the rise over the claim's
@@ -3042,6 +3071,9 @@ impl WorkRecord {
             WorkRecord::RetroRejected { .. } => "retro_rejected",
             WorkRecord::ArchitectureRequested { .. } => "architecture_requested",
             WorkRecord::ArchitectureSet { .. } => "architecture_set",
+            WorkRecord::LineStopped { .. } => "line_stopped",
+            WorkRecord::LineRestarted { .. } => "line_restarted",
+            WorkRecord::LineSet { .. } => "line_set",
             WorkRecord::UsageReported { .. } => "usage_reported",
             WorkRecord::MainStatus { .. } => "main_status",
             WorkRecord::WorkerStopped { .. } => "worker_stopped",
@@ -3230,6 +3262,9 @@ impl WorkRecord {
             | WorkRecord::RetroSet { .. }
             | WorkRecord::ArchitectureRequested { .. }
             | WorkRecord::ArchitectureSet { .. }
+            | WorkRecord::LineStopped { .. }
+            | WorkRecord::LineRestarted { .. }
+            | WorkRecord::LineSet { .. }
             | WorkRecord::ReviewChecksSet { .. }
             | WorkRecord::ResourceLifted { .. }
             | WorkRecord::PriceSet { .. }
@@ -3361,6 +3396,9 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::LineStopped { .. }
+            | WorkRecord::LineRestarted { .. }
+            | WorkRecord::LineSet { .. } => FORMAT_V56,
             WorkRecord::ArchitectureRequested { .. }
             | WorkRecord::ArchitectureSet { .. }
             | WorkRecord::Proposed {

@@ -1105,10 +1105,31 @@ impl<B: Broker> Tracker<B> {
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Ok(json!({ "claimed": false, "loop": LOOP_WHEN_EMPTY }));
+                let mut reply = json!({ "claimed": false, "loop": LOOP_WHEN_EMPTY });
+                let stopped = self.stopped_lines().await;
+                if !stopped.is_empty() {
+                    reply["lines_stopped"] = Value::Array(stopped);
+                }
+                return Ok(reply);
             }
             tokio::time::sleep(left.min(POLL_EVERY)).await;
         }
+    }
+
+    /// The repos whose line is stopped and holds back Ready work, with why,
+    /// for the answer to an agent that found nothing to claim.
+    async fn stopped_lines(&self) -> Vec<Value> {
+        let core = self.0.core.lock().await;
+        let s = &core.state;
+        s.lines
+            .iter()
+            .filter_map(|l| {
+                let stop = l.stop.as_ref()?;
+                (s.line_waiting(&l.target) > 0).then(
+                    || json!({ "target": l.target, "reason": stop.reason, "cause": stop.cause }),
+                )
+            })
+            .collect()
     }
 
     /// Why new claims are paused, while they are.
@@ -2165,6 +2186,7 @@ impl<B: Broker> Tracker<B> {
             .filter(|(id, _)| !core.state.blocked_at(id, now))
             .filter(|(id, _)| core.refused.get(*id) != Some(&core.state.at))
             .filter(|(id, _)| !self.review_full(&core.state, id))
+            .filter(|(id, _)| core.state.line_holds(id).is_none())
             .filter(|(_, it)| filter.matches(&core, it))
             .map(|(id, it)| (self.0.settings.lane(it).unwrap_or(DEFAULT_TIER), id.clone()))
             .collect();
@@ -2206,6 +2228,7 @@ impl<B: Broker> Tracker<B> {
             || matches!(it.assignee, Some(Assignee::Agent(_)))
             || core.refused.get(item) == Some(&core.state.at)
             || self.review_full(&core.state, item)
+            || core.state.line_holds(item).is_some()
             || (tier >= TIERS && core.state.worked_on(&it.root, &agent_key(agent)))
             || core.state.contender_kept_from(item, &agent_key(agent))
         {
@@ -2544,9 +2567,9 @@ impl<B: Broker> Tracker<B> {
         }
         match core.state.stage(&item) {
             Some(Stage::Ready) => {
-                if self.review_full(&core.state, &item) {
+                if self.review_full(&core.state, &item) || core.state.line_holds(&item).is_some() {
                     // Like a refusal: published again only after the log moves, which
-                    // is the only way the count can change.
+                    // is the only way the count or the line can change.
                     core.live.remove(&item);
                     core.refused.insert(item.clone(), core.state.at);
                     ack(ops, record.offset);

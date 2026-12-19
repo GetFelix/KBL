@@ -3231,3 +3231,53 @@ fn the_fifty_fifth_format_counts_requested_changes_as_a_disagreement() {
         .unwrap();
     assert!(!gate.open);
 }
+
+/// The fifty-sixth format stops a repo's line. Its records are refused
+/// before the raise and from an agent. After it a person opts the repo in, a
+/// red default branch stops the line naming its `fix_main`, a second stop is
+/// `no_change`, green leaves it stopped until a person restarts it, and a
+/// person's own stop and restart follow. Its folded state is pinned in
+/// `wasm/golden/format_56.state.json`.
+const FORMAT_56_LOG: &str = include_str!("work_format_56.jsonl");
+
+#[test]
+fn the_fifty_sixth_format_stops_the_line() {
+    use kbl_core::work::Target;
+    use kbl_core::work_fold::LineCause;
+    assert_eq!(kbl_core::work::FORMAT_V56, 56);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V56) };
+    let log = entries(FORMAT_56_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    assert_eq!(
+        s.rejections
+            .iter()
+            .map(|r| (r.offset, r.why))
+            .collect::<Vec<_>>(),
+        [
+            (1, Reject::Format),
+            (6, Reject::ActorNotAllowed),
+            (9, Reject::NoChange),
+        ]
+    );
+    let line = s
+        .line(&Target {
+            source: "github".into(),
+            repo: "GetFelix/felix".into(),
+        })
+        .unwrap();
+    assert!(line.on_main_red);
+    let stop = line.stop.as_ref().unwrap();
+    assert_eq!(
+        (stop.cause, stop.reason.as_str()),
+        (LineCause::Person, "holding for the release")
+    );
+    assert_eq!(
+        line.history.iter().map(|h| h.cause).collect::<Vec<_>>(),
+        [LineCause::MainRed, LineCause::Person]
+    );
+    let r1 = kbl_core::names::ItemId::new("r1".to_owned()).unwrap();
+    assert!(s.line_holds(&r1).is_some());
+}

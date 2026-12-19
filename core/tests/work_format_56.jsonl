@@ -1,0 +1,15 @@
+{"v":55,"at_ms":1000,"by":"gabriel","actor":"person","kind":"format_raised","to":55}
+{"v":56,"at_ms":1010,"by":"gabriel","actor":"person","kind":"line_stopped","target":{"source":"github","repo":"GetFelix/felix"},"reason":"too early"}
+{"v":56,"at_ms":1020,"by":"gabriel","actor":"person","kind":"format_raised","to":56}
+{"v":56,"at_ms":1030,"by":"tracker","actor":"tracker","kind":"imported","item":"r1","source":"github","upstream_id":"GetFelix/felix#r1","title":"bug r1"}
+{"v":56,"at_ms":1040,"by":"gabriel","actor":"person","kind":"accepted","item":"r1","tier":1}
+{"v":56,"at_ms":1050,"by":"gabriel","actor":"person","kind":"line_set","target":{"source":"github","repo":"GetFelix/felix"},"on_main_red":true}
+{"v":56,"at_ms":1060,"by":"w1","actor":"agent","kind":"line_stopped","target":{"source":"github","repo":"GetFelix/felix"},"reason":"let me through"}
+{"v":56,"at_ms":1070,"by":"tracker","actor":"tracker","kind":"main_status","source":"github","repo":"GetFelix/felix","head":"a1","state":"green"}
+{"v":56,"at_ms":1080,"by":"tracker","actor":"tracker","kind":"main_status","source":"github","repo":"GetFelix/felix","head":"b2","state":"red","check":"ci","url":"https://example.test/ci","log":"error: broken"}
+{"v":56,"at_ms":1090,"by":"gabriel","actor":"person","kind":"line_stopped","target":{"source":"github","repo":"GetFelix/felix"},"reason":"also red"}
+{"v":56,"at_ms":1100,"by":"tracker","actor":"tracker","kind":"main_status","source":"github","repo":"GetFelix/felix","head":"c3","state":"green"}
+{"v":56,"at_ms":1110,"by":"gabriel","actor":"person","kind":"line_restarted","target":{"source":"github","repo":"GetFelix/felix"},"why":"the fix merged and main is green"}
+{"v":56,"at_ms":1120,"by":"gabriel","actor":"person","kind":"line_stopped","target":{"source":"github","repo":"GetFelix/felix"},"reason":"a bad deploy is out","fix":"r1"}
+{"v":56,"at_ms":1130,"by":"gabriel","actor":"person","kind":"line_restarted","target":{"source":"github","repo":"GetFelix/felix"},"why":"rolled back"}
+{"v":56,"at_ms":1140,"by":"gabriel","actor":"person","kind":"line_stopped","target":{"source":"github","repo":"GetFelix/felix"},"reason":"holding for the release"}

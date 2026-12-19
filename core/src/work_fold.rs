@@ -45,6 +45,7 @@ mod graph;
 mod holdouts;
 mod human_wait;
 mod lanes;
+mod lines;
 mod projects;
 mod retro;
 mod review_checks;
@@ -88,6 +89,7 @@ pub use lanes::{
     LaneGate, LaneOutcome, LaneRules, LaneStats, LaneView, LaneWhy, MAX_DISAGREED, MAX_GATE_ROOTS,
     glob_matches,
 };
+pub use lines::{Line, LineCause, LineStint, LineStop};
 pub use projects::{MAX_ANCESTORS, Project, ProjectCount};
 pub use retro::{
     RetroDecision, RetroNote, RetroProposal, RetroScope, RetroSignal, SignalKind, retro_count,
@@ -1585,6 +1587,9 @@ pub struct State {
     /// Each followed repo's default branch, in the order first reported. Format 28.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mains: Vec<MainBranch>,
+    /// Each repo's line: whether it is stopped and why. Format 56.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<Line>,
     /// Feature roots by item. Format 30.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<ItemId, Feature>,
@@ -5041,6 +5046,16 @@ impl State {
                 every_days,
                 off,
             } => self.architecture_set(rec, target, *every_days, *off)?,
+            WorkRecord::LineStopped {
+                target,
+                reason,
+                fix,
+            } => self.line_stopped(offset, rec, target, reason, fix.as_ref())?,
+            WorkRecord::LineRestarted { target, why } => self.line_restarted(rec, target, why)?,
+            WorkRecord::LineSet {
+                target,
+                on_main_red,
+            } => self.line_set(rec, target, *on_main_red)?,
             WorkRecord::ReviewChecksSet { target, checks } => {
                 self.review_checks_set(offset, rec, target, checks)?
             }
@@ -6131,6 +6146,15 @@ impl State {
                 self.budgets.insert(id.clone(), Budget::for_new_root());
                 self.new_item(f);
             }
+        }
+        if state == MainState::Red {
+            let fix = self.mains[i].fix.clone();
+            let target = Target {
+                source: source.clone(),
+                repo: repo.clone(),
+            };
+            let check = check.cloned().unwrap_or_default();
+            self.line_on_red(offset, rec.at_ms, &target, &check, fix);
         }
         Ok(())
     }
