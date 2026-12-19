@@ -132,6 +132,9 @@ struct Poll {
     /// The log refused a request's changes (below format 38), so the rest
     /// of the poll does not list files for them.
     no_changes: bool,
+    /// The tracker refused a request's structure as `format`: the log is
+    /// below 61, so no more are sent this poll.
+    no_structure: bool,
 }
 
 impl<S: Source, T: Tracker> Ingest<S, T> {
@@ -225,6 +228,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             no_mergeable: false,
             no_evidence: false,
             no_changes: false,
+            no_structure: false,
         };
         let done = self.run(&mut poll, reconcile).await;
         // Saved on failure too, so imports already made are remembered. The
@@ -1193,6 +1197,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         // would leave the old head's evidence standing beside it for a moment.
         self.report_changes(p, key, &item, &status, &failure)
             .await?;
+        self.report_structure(p, key, &status).await?;
         self.report_evidence(p, key, &item, &status, &failure)
             .await?;
         let status = match self.write_status(p, &item, held.as_ref(), status).await? {
@@ -1338,6 +1343,12 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                 None => return Ok(()),
             }
         };
+        let structural = listed.truncated
+            || h.cut
+            || listed
+                .paths
+                .iter()
+                .any(|p| p.starts_with(&format!("{}/", kbl_core::architecture::DIR)));
         let record = WorkRecord::PrChanges {
             item: item.clone(),
             pr: status.pr.clone(),
@@ -1360,6 +1371,9 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         }
         if let Some(t) = p.state.items.get_mut(key) {
             t.changes_reported = Some(seen);
+            if structural {
+                t.structure_wanted = Some((status.pr.clone(), h.head.clone()));
+            }
         }
         Ok(())
     }
@@ -2682,6 +2696,8 @@ fn tracked_as(item: &ItemId, rule: &str, issue: &Issue) -> Tracked {
         green_on: None,
         evidence_reported: None,
         changes_reported: None,
+        structure_wanted: None,
+        structure_reported: None,
     }
 }
 
