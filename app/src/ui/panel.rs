@@ -151,6 +151,9 @@ fn PanelFor(id: String) -> Element {
                             StorySection { item: item.clone(), story }
                         }
                         Linked { item: item.clone() }
+                        if !item.incidents.is_empty() {
+                            IncidentsOf { item: item.clone() }
+                        }
                         if let Some(repo) = item.repo.clone() {
                             AgentSliceBlock { item: item.clone(), repo }
                         }
@@ -1055,4 +1058,26 @@ fn attempt_facts(a: &crate::logic::activity::AttemptHistory) -> String {
     .filter(|s| !s.is_empty())
     .collect::<Vec<_>>()
     .join(". ")
+}
+
+/// The incidents a person named this merged root the cause of.
+#[component]
+fn IncidentsOf(item: ItemRow) -> Element {
+    let store: Store = use_context();
+    let lines = store
+        .snap
+        .read()
+        .as_ref()
+        .map(|s| crate::logic::incidents::item_lines(&item.incidents, &s.incidents))
+        .unwrap_or_default();
+    rsx! {
+        section { class: "incidents-of", aria_labelledby: "incidents-of-title",
+            h3 { class: "panel-sec", id: "incidents-of-title", "Caused incidents" }
+            ul { class: "child-list",
+                for l in lines {
+                    li { "{l}" }
+                }
+            }
+        }
+    }
 }

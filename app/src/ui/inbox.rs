@@ -541,6 +541,45 @@ fn AdviceForm(
     }
 }
 
+/// Incidents over a day old that nobody has named a cause for, with the way to the Metrics
+/// page where a person picks one. They wait on the team, not on one person.
+#[component]
+pub fn IncidentsWaiting() -> Element {
+    use crate::logic::incidents::{heading, waiting_for_cause};
+    let store: Store = use_context();
+    let waiting = store
+        .snap
+        .read()
+        .as_ref()
+        .map(|s| waiting_for_cause(&s.incidents, crate::net::now_ms()))
+        .unwrap_or_default();
+    if waiting.is_empty() {
+        return rsx! {};
+    }
+    let n = waiting.len();
+    let lead = if n == 1 {
+        "1 incident started over a day ago and has no cause named:".to_string()
+    } else {
+        format!("{n} incidents started over a day ago and have no cause named:")
+    };
+    rsx! {
+        section { class: "surface inbox-incidents", aria_label: "Incidents waiting for a cause",
+            p { class: "note", "{lead}" }
+            ul { class: "child-list",
+                for i in waiting {
+                    li { key: "{i.source}-{i.id}", "{heading(&i)} in {i.env}" }
+                }
+            }
+            button {
+                r#type: "button",
+                class: "btn small",
+                onclick: move |_| app::open_view(store, crate::logic::views::View::Metrics),
+                "Name the causes"
+            }
+        }
+    }
+}
+
 /// Under a project, how many of the viewer's Needs you wait in other projects, with the way back
 /// to every project. From `inbox-extras.ts`.
 #[component]

@@ -529,6 +529,7 @@ impl Folder {
             row["stage_since_ms"] = json!(stage.and_then(|st| self.metrics.since(&i.id, st)));
             row["stale"] = json!(self.state.is_stale(i).then_some(i.stale.as_ref()).flatten());
             row["rework_of"] = json!(i.rework_of);
+            row["incidents"] = json!(i.incidents);
             row
         });
         json_array(rows)
@@ -989,6 +990,21 @@ impl Folder {
     /// and `while_red` marks one merged while it was red. `fix` is the `fix_main` item.
     pub fn mains_json(&self) -> String {
         serde_json::to_string(&self.state.mains).expect("plain data serializes")
+    }
+
+    /// The incidents the fold keeps, each with its suspects derived now (format 60).
+    pub fn incidents_json(&self) -> String {
+        let s = &self.state;
+        let list: Vec<serde_json::Value> = s
+            .incidents
+            .iter()
+            .map(|i| {
+                let mut v = serde_json::json!(i);
+                v["suspects"] = serde_json::json!(s.incident_suspects(i));
+                v
+            })
+            .collect();
+        serde_json::to_string(&list).expect("plain data serializes")
     }
 
     /// Each repo's line as `{target, on_main_red, stop?, waiting}`: `stop` is `{cause, reason,

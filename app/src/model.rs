@@ -201,6 +201,8 @@ pub struct ItemRow {
     pub stage_since_ms: Option<f64>,
     pub stale: Option<Stale>,
     pub rework_of: Option<String>,
+    /// The incidents a person named this merged root the cause of.
+    pub incidents: Vec<crate::logic::incidents::IncidentKey>,
     pub semantic_conflict: bool,
     pub check_tries: Vec<CheckTry>,
     /// The log's format when the page read it, the same for every row.
