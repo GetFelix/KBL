@@ -1023,6 +1023,14 @@ impl<S: Source> Source for Fenced<S> {
         read_elsewhere(&self.lessee, repo, self.inner.compare(repo, tag, sha)).await
     }
 
+    async fn merge_base(
+        &self,
+        pr: &crate::source::IssueRef,
+        head: &str,
+    ) -> Result<Option<String>, SourceError> {
+        read_elsewhere(&self.lessee, &pr.repo, self.inner.merge_base(pr, head)).await
+    }
+
     async fn live_deploys(
         &self,
         repo: &str,

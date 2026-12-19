@@ -325,6 +325,22 @@ pub(crate) trait Tracker: Send + Sync {
         files: &[(String, String)],
     ) -> impl Future<Output = Result<()>> + Send;
 
+    /// Sends the architecture files of request `pr` of `repo` at `head`,
+    /// and of its merge `base` when the tracker asked for them, for the
+    /// tracker to record what the request does to the structure
+    /// (docs/work-tracker.md#structural-changes). A refusal comes back as its
+    /// reason; `need_base` asks for the base files.
+    #[allow(clippy::too_many_arguments)]
+    fn put_pr_architecture(
+        &self,
+        repo: &str,
+        pr: &str,
+        head: &str,
+        base: &str,
+        files: &[(String, String)],
+        base_files: Option<&[(String, String)]>,
+    ) -> impl Future<Output = Result<Appended>> + Send;
+
     /// Stores the slice an analysis names and returns its digest.
     fn put_slice(&self, bytes: &[u8]) -> impl Future<Output = Result<String>> + Send;
 
@@ -624,6 +640,47 @@ impl Tracker for Http {
         match status {
             200 => Ok(()),
             _ => bail!("could not store the architecture of {repo}: {status}: {body}"),
+        }
+    }
+
+    async fn put_pr_architecture(
+        &self,
+        repo: &str,
+        pr: &str,
+        head: &str,
+        base: &str,
+        files: &[(String, String)],
+        base_files: Option<&[(String, String)]>,
+    ) -> Result<Appended> {
+        let list = |f: &[(String, String)]| -> Vec<Value> {
+            f.iter()
+                .map(|(path, text)| json!({ "path": path, "text": text }))
+                .collect()
+        };
+        let mut body = json!({
+            "repo": repo,
+            "pr": pr,
+            "head": head,
+            "base": base,
+            "files": list(files),
+        });
+        if let Some(b) = base_files {
+            body["base_files"] = Value::Array(list(b));
+        }
+        let (status, body) = self
+            .send(
+                "/v1/ingest/architecture/request",
+                self.client
+                    .post(format!("{}/v1/ingest/architecture/request", self.base))
+                    .json(&body),
+            )
+            .await?;
+        match status {
+            200 => Ok(Appended::Written),
+            409 => Ok(Appended::Refused(
+                body["why"].as_str().unwrap_or("invalid").to_owned(),
+            )),
+            _ => bail!("could not send the architecture of {pr}: {status}: {body}"),
         }
     }
 

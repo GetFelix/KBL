@@ -1,0 +1,1 @@
+Ingest reads a request's architecture: when its changes touch `architecture/`, or the list was cut, ingest reads the files at the request's head, asks GitHub for its merge base, and sends both to `POST /v1/ingest/architecture/request`, once per request and head. It reads the base files only when the tracker asks for them.

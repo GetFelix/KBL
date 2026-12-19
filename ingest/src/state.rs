@@ -83,6 +83,13 @@ pub(crate) struct Tracked {
     /// labels, so the files are listed again only when one of them moves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) changes_reported: Option<(String, String, String)>,
+    /// The request and head whose changes touch `architecture/` or were
+    /// cut, so its structure is read at that head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) structure_wanted: Option<(String, String)>,
+    /// The request and head whose structure the tracker took or refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) structure_reported: Option<(String, String)>,
 }
 
 /// How often a decision comment failed and how many polls to leave it alone

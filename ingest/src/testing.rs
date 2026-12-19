@@ -281,6 +281,12 @@ struct Inner {
     slices: BTreeMap<String, Vec<u8>>,
     /// Architecture files sent, by repo: the commit and the files, in order.
     architectures: Vec<ArchitectureSent>,
+    /// Requests' architecture sent: the request, head, base and whether the
+    /// base files came with it.
+    structures: Vec<(String, String, String, bool)>,
+    /// Base commits whose tree the tracker holds, so it does not ask for
+    /// their files.
+    known_bases: HashSet<String>,
     /// People who hold the decider grant right now, as the org log would say.
     deciders: HashSet<String>,
     /// Commands relayed to `/v1/ingest/decide` and `/v1/ingest/logins/prove`.
@@ -323,6 +329,8 @@ impl Default for Fake {
             graphs: BTreeMap::new(),
             slices: BTreeMap::new(),
             architectures: Vec::new(),
+            structures: Vec::new(),
+            known_bases: HashSet::new(),
             deciders: HashSet::new(),
             decides_sent: 0,
             ahead_ms: 0,
@@ -392,6 +400,18 @@ impl Fake {
     /// The architecture files sent, in order: repo, commit and files.
     pub(crate) fn architectures(&self) -> Vec<ArchitectureSent> {
         self.0.lock().unwrap().architectures.clone()
+    }
+
+    /// Requests' architecture sent, in order: request, head, base and
+    /// whether the base files came with it.
+    pub(crate) fn structures(&self) -> Vec<(String, String, String, bool)> {
+        self.0.lock().unwrap().structures.clone()
+    }
+
+    /// The tracker holds the tree at `base`: it does not ask for its files,
+    /// and reads it as having none.
+    pub(crate) fn know_base(&self, base: &str) {
+        self.0.lock().unwrap().known_bases.insert(base.to_owned());
     }
 
     pub(crate) fn relays(&self) -> usize {
@@ -1003,6 +1023,63 @@ impl Tracker for Fake {
             files.to_vec(),
         ));
         Ok(())
+    }
+
+    async fn put_pr_architecture(
+        &self,
+        _repo: &str,
+        pr: &str,
+        head: &str,
+        base: &str,
+        files: &[(String, String)],
+        base_files: Option<&[(String, String)]>,
+    ) -> Result<Appended> {
+        use kbl_core::architecture::{self, Architecture};
+        let known = {
+            let mut i = self.0.lock().unwrap();
+            i.structures.push((
+                pr.to_owned(),
+                head.to_owned(),
+                base.to_owned(),
+                base_files.is_some(),
+            ));
+            i.known_bases.contains(base)
+        };
+        if base_files.is_none() && !known {
+            return Ok(Appended::Refused("need_base".into()));
+        }
+        let parse = |f: &[(String, String)]| {
+            if f.is_empty() {
+                Architecture::default()
+            } else {
+                architecture::parse(f).0
+            }
+        };
+        let old = base_files.map(parse).unwrap_or_default();
+        let structure = architecture::structure(&old, &parse(files));
+        let item = {
+            let i = self.0.lock().unwrap();
+            i.state
+                .items
+                .values()
+                .find(|it| it.parent.is_none() && it.pr.as_deref() == Some(pr))
+                .map(|it| it.id.clone())
+        };
+        let Some(item) = item else {
+            return Ok(Appended::Refused("not_wanted".into()));
+        };
+        let record = WorkRecord::PrArchitecture {
+            item,
+            pr: pr.to_owned(),
+            head: head.to_owned(),
+            base: base.to_owned(),
+            structure,
+        };
+        match self.push("tracker", Actor::Tracker, record) {
+            Ok(()) => Ok(Appended::Written),
+            Err(why) if why == "duplicate" => Ok(Appended::Written),
+            Err(why) => Ok(Appended::Refused(why)),
+        }
     }
 
     async fn put_slice(&self, bytes: &[u8]) -> Result<String> {
