@@ -132,13 +132,19 @@ parses them with the same `kbl_core::architecture::parse` the tool uses, so a
 file the tool would refuse is refused the same way, and keeps the tree and up
 to 100 problems for the repo in place of the last read. The parse refuses a
 file with a YAML alias or nesting deeper than 32 levels before loading it,
-since the files come from anyone who can push. Nothing about the files goes
-on `work.events`: they are the record, and the map shows the commit it read
-them at.
+since the files come from anyone who can push. The files are the record,
+and the map shows the commit it read them at. From format 58 a read whose
+tree differs from the last also goes on `work.events` as
+`architecture_changed`, with what was added, removed, moved and edited and
+the `uses` links that came and went, so the map's history can be read back
+and set beside the merges that made it
+([architecture history](work-tracker.md#architecture-history)).
 
 `POST /v1/work/code/architecture` with `{}` lists the repos with a tree, each
 with the source it was read from, that commit and a count of problems; with `{"repo": "owner/name"}` it
-answers that repo's tree and problems, which the map draws.
+answers that repo's tree and problems, which the map draws, and from format
+58 `history`: how many changes the repo has on the log and the last one.
+`POST /v1/work/code/architecture/history` reads the changes themselves.
 
 ## Where work fits
 

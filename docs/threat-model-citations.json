@@ -183,6 +183,9 @@
   "if s.deepest > MAX_DEPTH {",
   "return Err(\"uses an alias (`*name`); these files hold no aliases\".into());"
  ],
+ "core/src/architecture/diff.rs#diff": [
+  "cut(&mut d, MAX_DELTA_ENTRIES);"
+ ],
  "core/src/callgraph.rs#CallGraph::new": [
   "if nodes.len() > MAX_NODES {",
   "if edges.len() > MAX_EDGES {",
@@ -527,6 +530,12 @@
  "core/src/work_fold/architecture.rs#State::architecture_set": [
   "if rec.actor != Actor::Person {",
   "if every_days.is_some_and(|d| d == 0 || d > MAX_ARCHITECTURE_EVERY_DAYS) {"
+ ],
+ "core/src/work_fold/architecture_history.rs#State::architecture_changed": [
+  "if rec.actor != Actor::Tracker {",
+  "|| delta.listed() > MAX_DELTA_ENTRIES",
+  "return Err(Reject::StaleTree);",
+  "return Err(Reject::Duplicate);"
  ],
  "core/src/work_fold/auto_merge.rs#State::auto_merge_ready": [
   "if !a.on || a.rules.is_none() || a.rules != view.rules {",
@@ -1597,6 +1606,9 @@
  "tracker/src/http/features.rs#architecture": [
   "if let Err(res) = role_of(&call, &headers) {"
  ],
+ "tracker/src/http/features.rs#architecture_history": [
+  "if let Err(res) = role_of(&call, &headers) {"
+ ],
  "tracker/src/http/features.rs#role_of": [
   "Some(o) => o.org.role_in(call.team.name(), &person),"
  ],
@@ -1900,6 +1912,14 @@
  ],
  "tracker/src/tracker/architecture.rs#Tracker::architecture_read": [
   ".ok_or_else(|| refused(\"no_such_tree\"))?,"
+ ],
+ "tracker/src/tracker/architecture.rs#Tracker::architecture_history_read": [
+  "Some(WorkRecord::ArchitectureChanged { delta, .. }) => delta,",
+  "_ => return Err(refused(\"no_such_change\")),"
+ ],
+ "tracker/src/tracker/architecture.rs#Tracker::architecture_history_write": [
+  "if core.state.format() < kbl_core::work::FORMAT_V58 {",
+  ".append(&mut core, Actor::Tracker, self.0.me.clone(), record)"
  ],
  "tracker/src/tracker/architecture.rs#Tracker::ingest_architecture_put": [
   "return Err(refused(\"bad_commit\"));",

@@ -6,10 +6,13 @@
 //! with the same [`architecture::parse`] `kbl-tool arch` uses, stores the tree
 //! in the team cache under its digest, and keeps one small list naming, per
 //! repo, the commit read, the tree's digest and the problems the parse found.
-//! Nothing here goes on `work.events`: the files are the record, and a newer
-//! read replaces an older one.
+//! A newer read replaces an older one. From format 58 a read whose tree
+//! differs from the last also goes on `work.events` as `architecture_changed`,
+//! with what changed, so the history of the map can be read back
+//! (docs/work-tracker.md#architecture-history).
 
 use kbl_core::architecture::{self, Architecture, file_path_ok};
+use kbl_core::work::Target;
 
 use super::*;
 
@@ -22,6 +25,8 @@ const MAX_PROBLEMS: usize = 100;
 /// The most bytes a stored tree may be. Files of at most
 /// [`architecture::MAX_TOTAL_BYTES`] parse to well under this.
 const MAX_TREE_BYTES: usize = 16 << 20;
+/// The most changes one history read returns.
+const MAX_HISTORY_PAGE: usize = 100;
 /// The cache name of a stored tree, or of a part of one.
 fn tree_name(id: &str) -> String {
     format!("architecture:{id}")
@@ -143,7 +148,6 @@ impl<B: Broker> Tracker<B> {
             }
             Some(self.put_blob(tree_name, bytes).await?.as_str().to_owned())
         };
-        drop(tree);
         let entry = RepoTree {
             source: found_source,
             repo: repo.to_owned(),
@@ -200,13 +204,105 @@ impl<B: Broker> Tracker<B> {
                 "the list of architecture trees kept changing".into(),
             ));
         }
+        let target = Target {
+            source: entry.source.clone(),
+            repo: repo.to_owned(),
+        };
+        let history = self
+            .architecture_history_write(&target, commit, digest.as_deref(), &tree)
+            .await;
         Ok(json!({
             "repo": repo,
             "commit": commit,
             "digest": digest,
             "elements": elements,
             "problems": kept,
+            "history": history,
         }))
+    }
+
+    /// Puts `architecture_changed` on the log when the tree just stored
+    /// differs from the one the repo's records end at
+    /// (docs/work-tracker.md#architecture-history). Best effort: the stored
+    /// tree is the read, and a record that cannot go on is logged and named
+    /// in the reply. The caller holds the architecture lock, so this
+    /// tracker's records for a repo go on in turn.
+    async fn architecture_history_write(
+        &self,
+        target: &Target,
+        commit: &str,
+        digest: Option<&str>,
+        new: &Architecture,
+    ) -> &'static str {
+        let from = {
+            let core = self.0.core.lock().await;
+            if core.state.format() < kbl_core::work::FORMAT_V58 {
+                return "off";
+            }
+            let h = core.state.architecture_history(target);
+            let from = h.and_then(|h| h.digest.clone());
+            if h.is_some() && from.as_deref() == digest {
+                return "unchanged";
+            }
+            // A repo whose files declare nothing has no history to start.
+            if h.is_none() && digest.is_none() {
+                return "unchanged";
+            }
+            from
+        };
+        // The tree the records end at. A tree gone from the cache leaves the
+        // change listing everything as added, and says so.
+        let mut rebased = false;
+        let old = match &from {
+            None => Architecture::default(),
+            Some(d) => match self.get_blob(tree_name, d, MAX_TREE_BYTES).await {
+                Ok(Some(b)) => match serde_json::from_slice::<Architecture>(&b) {
+                    Ok(t) => t,
+                    Err(_) => {
+                        rebased = true;
+                        Architecture::default()
+                    }
+                },
+                Ok(None) => {
+                    rebased = true;
+                    Architecture::default()
+                }
+                Err(e) => {
+                    tracing::warn!(repo = %target.repo, error = %e, "reading the last architecture tree failed; no change recorded");
+                    return "unavailable";
+                }
+            },
+        };
+        let delta = architecture::diff(&old, new);
+        drop(old);
+        let record = WorkRecord::ArchitectureChanged {
+            target: target.clone(),
+            commit: commit.to_owned(),
+            from_digest: from.clone(),
+            digest: digest.map(str::to_owned),
+            delta,
+        };
+        let mut core = self.0.core.lock().await;
+        // Checked again under the lock the write takes.
+        if core
+            .state
+            .architecture_history(target)
+            .and_then(|h| h.digest.as_deref())
+            != from.as_deref()
+        {
+            return "stale";
+        }
+        match self
+            .append(&mut core, Actor::Tracker, self.0.me.clone(), record)
+            .await
+        {
+            Ok(_) if rebased => "rebased",
+            Ok(_) => "recorded",
+            Err(e) => {
+                tracing::warn!(repo = %target.repo, error = %e, "recording an architecture change failed");
+                "refused"
+            }
+        }
     }
 
     /// `POST /v1/work/code/architecture`: with no repo, the repos that have
@@ -242,6 +338,21 @@ impl<B: Broker> Tracker<B> {
         let station = self
             .architecture_station(Some(&entry.source), &entry.repo)
             .await;
+        let history = {
+            let core = self.0.core.lock().await;
+            let target = Target {
+                source: entry.source.clone(),
+                repo: entry.repo.clone(),
+            };
+            core.state
+                .architecture_history(&target)
+                .map_or(Value::Null, |h| {
+                    json!({
+                        "count": h.count,
+                        "last": h.changes.last(),
+                    })
+                })
+        };
         let tree = match &entry.digest {
             None => Value::Null,
             Some(d) => self
@@ -259,6 +370,69 @@ impl<B: Broker> Tracker<B> {
             "problems": entry.problems,
             "problem_count": entry.problem_count,
             "station": station,
+            "history": history,
+        }))
+    }
+
+    /// `POST /v1/work/code/architecture/history`: a repo's architecture
+    /// changes, newest first, `limit` of them (at most
+    /// [`MAX_HISTORY_PAGE`]) before offset `before`. With `at`, the one
+    /// change at that offset with its delta read back from the log. Any
+    /// person of the team.
+    pub(crate) async fn architecture_history_read(
+        &self,
+        repo: &str,
+        before: Option<u64>,
+        limit: Option<usize>,
+        at: Option<u64>,
+    ) -> Result<Value, Error> {
+        let limit = limit.unwrap_or(20).clamp(1, MAX_HISTORY_PAGE);
+        let (history, one) = {
+            let core = self.0.core.lock().await;
+            let Some(h) = core
+                .state
+                .architecture_histories
+                .iter()
+                .find(|h| h.target.repo == repo)
+            else {
+                return Ok(json!({ "repo": repo, "count": 0, "changes": [] }));
+            };
+            let one = at.map(|at| h.changes.iter().find(|c| c.at == at).cloned());
+            (h.clone(), one)
+        };
+        if let Some(one) = one {
+            let Some(change) = one else {
+                return Err(refused("no_such_change"));
+            };
+            let delta = match self.record_at(change.at).await? {
+                Some(WorkRecord::ArchitectureChanged { delta, .. }) => delta,
+                _ => return Err(refused("no_such_change")),
+            };
+            return Ok(json!({
+                "repo": repo,
+                "source": history.target.source,
+                "change": change,
+                "delta": delta,
+            }));
+        }
+        let changes: Vec<_> = history
+            .changes
+            .iter()
+            .rev()
+            .filter(|c| before.is_none_or(|b| c.at < b))
+            .take(limit)
+            .collect();
+        let more = history
+            .changes
+            .iter()
+            .any(|c| changes.last().is_some_and(|l| c.at < l.at));
+        Ok(json!({
+            "repo": repo,
+            "source": history.target.source,
+            "digest": history.digest,
+            "count": history.count,
+            "changes": changes,
+            "more": more,
         }))
     }
 

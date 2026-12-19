@@ -637,6 +637,7 @@ the team's token file with no grant is `org_admin` when the tracker runs without
 | `POST /v1/work/features/code/link` `{feature, item, repo, symbol}`, `.../code/unlink` | `item_code_linked`, `item_code_unlinked`: the item changes the code symbol (a SCIP symbol, at most 256 bytes, no control characters), in a repo the team's work names (`unknown_repo`). At most 50 symbols an item and 1000 a feature (`limit_reached`). Each change moves the feature's links version, so ingest analyses the links again | A triager or above |
 | `POST /v1/work/features/code/symbols` `{feature, repo, query}` | None. At most 50 symbols of the repo's call graph in force whose full symbol or short name starts with `query` (at most 256 bytes), with the file and line of each, as `{repo, index, symbols}`; `index` is null while the repo has none. 60 searches a minute a person (`429` with `Retry-After`) | A viewer or above |
 | `POST /v1/work/features/code/slice` `{feature, repo}` | None. The stored slice of the analysis in force for the repo, as `{repo, digest, slice}`, or `slice: null` before ingest has analysed the links: the nodes out to two calls from the linked symbols, the calls between them, each code edge's call path, the linked symbols not in the graph and what was left out | Any person of the team |
+| `POST /v1/work/code/architecture/history` `{repo, before?, limit?, at?}` | None. A repo's [architecture changes](#architecture-history) newest first, with their counts, commit, time and the roots merged since the change before, or with `at` one change and its delta read back from the log | Any person of the team |
 | `POST /v1/work/features/spec/publish` `{feature, commit, covers?, resplit?}` | `spec_published`: the spec is ready to build at `commit` (40 lowercase hex digits), and `covers` lists the ruling numbers it writes in (at most 40, each a ruling the feature has). The first commit after a link opens a `split` item, and from format 31 an `analysis` item too; `resplit: true` opens another split for a later commit. The answer carries `split`, the new item, or `split_refused: "over_budget"` when the budget could not pay for it. The publish still lands. From format 43 it needs ingest's read of that commit of the spec file with every requirement naming its proof, and is `409` `spec_unread`, `unproven` or `unknown_proof` otherwise ([spec editor](design/spec-editor.md#requirements-and-their-proof)). From format 52 a spec that asks for the EARS shapes is `409` `unshaped` while a requirement in it is in none ([spec editor](design/spec-editor.md#requirement-shape)) | A decider |
 | `POST /v1/work/features/thread` `{feature, kind, text, reply_to?}` | `thread_entry`, numbered by the tracker. `kind` is `comment` or `question` | Reviewer or above |
 | `POST /v1/work/features/thread/resolve` `{feature, entry}` | `thread_resolved` | A decider |
@@ -2960,6 +2961,58 @@ ask), or null where the station never ran.
 | --- | --- | --- |
 | `architecture_requested` | Ingest (`missing`, `sweep`), a person (`asked`) | The repo, the reason and, from ingest, the head it read. Format 54 |
 | `architecture_set` | A person | A repo's sweep interval in days, or `off`. Format 54 |
+
+### Architecture history
+
+The tracker keeps one tree per repo, the last read
+([where the map reads them](architecture.md#where-the-map-reads-them)). From
+format 58 each read whose tree differs from the one before also goes on the
+log, so a person can see how the map moved and which merges moved it.
+
+- **The record.** When ingest sends a repo's files and the parsed tree's
+  digest is not the one the repo's history ends at, the tracker compares the
+  two trees and writes `architecture_changed`: the repo, the commit read,
+  the digest it starts from and the one it ends at, and a delta. The delta
+  lists the elements added (id, kind, path), removed and edited (by id),
+  the ones moved (an element whose id changed while its kind, key and path
+  stayed, or a declared kind's symbol stayed), and the `uses` links added
+  and removed, with a count of each. Text (`about`, `signature`, `symbol`)
+  stays in the stored tree; an edit names only the id. Past 2,000 entries
+  the lists stop, the counts stay whole and `truncated` says so.
+- **From nothing.** A repo's first record starts from no tree and lists every
+  element as added. Files that declare nothing end the history at no tree,
+  and a repo that never had a tree gets no record. When the tree the history
+  ends at is gone from the team cache, the tracker compares against nothing
+  and the reply to ingest says `rebased`.
+- **In order.** The fold takes a record only from the tracker
+  (`actor_not_allowed`), only when it starts from the digest the history
+  ends at (`stale_tree`), and refuses one that ends there too (`duplicate`).
+  A commit is 40 lowercase hex digits (`bad_architecture`). At most 64 repos
+  keep a history.
+- **The merges it carries.** The fold names, on each change after the first,
+  the roots merged in the repo after the change before it, up to 50. That is
+  a window, not proof: a change with none came from a push no root made, and
+  ingest reads a repo two at a time a poll, so one read can carry several
+  merges.
+- **What is kept.** The fold keeps a repo's last 200 changes, with their
+  counts, commit, time, digest and roots, and the count of all of them. The
+  full delta stays on the log and is read back by offset.
+- **Best effort.** The tree is stored before the record is written, and a
+  record the fold refuses is logged and named in ingest's reply (`history`:
+  `recorded`, `unchanged`, `rebased`, `stale`, `refused`, `unavailable`, or
+  `off` below 58). The next read starts from wherever the history ends.
+
+The single-repo read of `POST /v1/work/code/architecture` carries `history`:
+the count of changes and the last one, or null. `POST
+/v1/work/code/architecture/history {repo, before?, limit?}` answers the
+repo's kept changes newest first, `limit` of them (default 20, at most 100)
+with an offset below `before`, and `more` when older ones are kept. With
+`{repo, at}` it answers the one change at that offset and its delta, read
+back from the log (`no_such_change`). Any person of the team may read both.
+
+| Record | Written by | Holds |
+| --- | --- | --- |
+| `architecture_changed` | The tracker | The repo, the commit read, the digests it starts from and ends at, and the delta. Format 58 |
 
 ### Kinds of work
 
