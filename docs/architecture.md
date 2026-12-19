@@ -280,19 +280,39 @@ declares, most reached first, with the file each is in. These are the
 interfaces and models a reader of the map would look for; the list is a hint
 and never fails the run, since a small helper type may be fine left out.
 
-`--strict` fails on the first two lists; `--json` prints the result for
-scripts.
+`--strict` fails on the first two lists and on calls the [rules](#rules) forbid;
+`--json` prints the result for scripts.
 Workers run both commands when they change code: the fix and rework
 procedures say to keep `architecture/` true in the same change, triage
 records a `files` entry for each item so the map can place it, and review
-treats a missing update as a finding. CI runs `arch check`; `arch calls`
-needs an index, so it is not a gate yet.
+treats a missing update as a finding. CI runs `arch check` in the `rust`
+job and `arch calls` in its own; see [the gate in CI](#the-gate-in-ci).
 
 ![KBL's containers after the files caught up with the code](design/img/architecture-calls-top.png)
 
 ![Inside ingest: links that would cross a box run along the gaps between rows](design/img/architecture-calls-ingest.png)
 
 ![An interface with its signature and a link to its code](design/img/architecture-types.png)
+
+### The gate in CI
+
+KBL's own CI has an `architecture` job. It indexes the checkout with
+`rust-analyzer scip .`, then runs `kbl-tool arch calls --strict` on that index,
+so a change that adds a call between parts with no `uses`, a file no part
+describes or a call the rules forbid shows in the job. The JSON report is kept
+as the run's `arch-calls` artifact, and the text report is the job's summary.
+The job is separate from `rust` so the index's build doesn't count against that
+job's timeout.
+
+For its first week the strict step only warns: the job passes and leaves a
+warning, while open branches catch up. After that the step fails the job and
+the job joins `CI ok`.
+
+On a push to `main` the same job writes the call graph with the workspace's own
+`kbl-tool code-index`, and a second job, the only one allowed to write, commits
+it to `kbl-index` as [other repos do](ingest-setup.md#code-index-for-the-call-graph),
+so KBL's ingest reads KBL's own calls. A run whose commit is no longer `main`'s
+head writes nothing, so an older run can't replace a newer file.
 
 ### A first draft
 

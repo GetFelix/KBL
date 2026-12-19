@@ -206,3 +206,73 @@ fn a_forbidden_use_fails_the_check_even_when_the_change_drops_the_rule() {
     assert!(check_repo(&root, Some("--upload-pack=x")).is_err());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn strict_calls_fail_on_an_unlinked_call_or_an_undescribed_file_and_pass_once_both_are_written() {
+    use kbl_core::callgraph::{CallGraph, Node};
+    let node = |symbol: &str, file: &str| Node {
+        symbol: symbol.into(),
+        file: file.into(),
+        line: 1,
+    };
+    let graph = CallGraph::new(
+        "c".repeat(40),
+        vec![
+            node("rust-analyzer cargo a run().", "lib/a/run.rs"),
+            node("rust-analyzer cargo b put().", "lib/b/put.rs"),
+            node("rust-analyzer cargo c util().", "lib/c/util.rs"),
+        ],
+        vec![(0, 1)],
+    )
+    .unwrap();
+    // Components sit in a container; the container alone describes no file.
+    let parts = |uses: &str, c: &str| {
+        format!(
+            "format: kbl-architecture/1\nname: Demo\nelements:\n  - kind: container\n    id: lib\n    name: lib\n    path: lib/\n    elements:\n      - kind: component\n        name: a\n        path: lib/a/\n{uses}      - kind: component\n        name: b\n        path: lib/b/\n{c}"
+        )
+    };
+    let c = "      - kind: component\n        name: c\n        path: lib/c/\n";
+    let uses = "        uses:\n          - to: lib/b\n";
+    let calls = |root: &Path, strict: bool| {
+        run_calls(CallsArgs {
+            root: root.to_path_buf(),
+            index: Some(root.join("index.json")),
+            scip: None,
+            json: true,
+            strict,
+        })
+    };
+    let cases = [
+        (
+            "unlinked",
+            parts("", c),
+            Some("1 links and 0 files to add to architecture/"),
+        ),
+        (
+            "undescribed",
+            parts(uses, ""),
+            Some("0 links and 1 files to add to architecture/"),
+        ),
+        (
+            "both",
+            parts("", ""),
+            Some("1 links and 1 files to add to architecture/"),
+        ),
+        ("agree", parts(uses, c), None),
+    ];
+    for (name, yaml, fails) in cases {
+        let root = temp_repo(
+            &format!("calls-{name}"),
+            &[("architecture/system.yaml", &yaml)],
+        );
+        std::fs::write(root.join("index.json"), graph.to_json()).unwrap();
+        // Without --strict the report is printed and the run passes either way.
+        calls(&root, false).unwrap();
+        match (calls(&root, true), fails) {
+            (Ok(()), None) => {}
+            (Err(e), Some(said)) => assert_eq!(e.to_string(), said, "{name}"),
+            (got, want) => panic!("{name}: got {got:?}, want {want:?}"),
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
