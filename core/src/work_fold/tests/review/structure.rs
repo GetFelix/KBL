@@ -220,3 +220,156 @@ fn records_are_checked_and_refused_below_the_format() {
     assert_eq!(last_rejection(&old), Some(Reject::Format));
     assert!(state(&old).structure_view(&id("r1")).is_none());
 }
+
+/// Feature `f1` at format 61 whose root carries request `PR` on `HEAD`,
+/// with a read that adds `app/ui -> tracker/http`.
+fn feature_request() -> Log {
+    let mut l = Log::default();
+    l.person(WorkRecord::FormatRaised { to: FORMAT_V61 });
+    l.person(WorkRecord::FeatureCreated {
+        item: id("f1"),
+        title: "Retention windows".into(),
+        owner: key("ana"),
+        source: "github".into(),
+        repo: "GetFelix/felix".into(),
+        upstream: None,
+        items: 60,
+        max_depth: 4,
+    });
+    l.person(WorkRecord::Progress {
+        item: id("f1"),
+        attempt: 0,
+        note: text("linked"),
+        branch: None,
+        pr: Some(PR.into()),
+    });
+    l.tracker(WorkRecord::PrChanges {
+        item: id("f1"),
+        pr: PR.into(),
+        head: HEAD.into(),
+        paths: vec!["architecture/app.yaml".into()],
+        truncated: false,
+        labels: vec![],
+    });
+    l.tracker(WorkRecord::PrArchitecture {
+        item: id("f1"),
+        pr: PR.into(),
+        head: HEAD.into(),
+        base: BASE.into(),
+        structure: cross(),
+    });
+    l
+}
+
+fn ruling(n: u32, supersedes: Option<u32>, version: u64, edges: Vec<Edge>) -> WorkRecord {
+    WorkRecord::RulingCommitted {
+        item: id("f1"),
+        n,
+        title: format!("D{n}"),
+        text: "the app reads the tracker's routes".into(),
+        supersedes,
+        from_proposal: None,
+        expected_version: version,
+        affects: vec![],
+        edges,
+    }
+}
+
+#[test]
+fn a_current_ruling_that_names_the_link_covers_it_until_superseded() {
+    let mut l = feature_request();
+    let s = state(&l);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    assert!(!s.structure_covered(&id("f1")));
+    // A ruling that names another link covers nothing here.
+    let v = s.features[&id("f1")].version;
+    l.person(ruling(1, None, v, vec![edge("app/net", "tracker/http")]));
+    let s = state(&l);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    assert!(!s.structure_covered(&id("f1")));
+    let v = s.features[&id("f1")].version;
+    l.person(ruling(2, None, v, vec![edge("app/ui", "tracker/http")]));
+    let s = state(&l);
+    assert!(s.structure_covered(&id("f1")));
+    let e = &s.structure_view(&id("f1")).unwrap().edges[0];
+    assert_eq!((e.covered, e.ruling), (true, Some(2)));
+    // Superseded by one that drops the link: no longer covered.
+    let v = s.features[&id("f1")].version;
+    l.person(ruling(3, Some(2), v, vec![]));
+    let s = state(&l);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    assert!(!s.structure_covered(&id("f1")));
+    let e = &s.structure_view(&id("f1")).unwrap().edges[0];
+    assert_eq!((e.covered, e.ruling), (false, None));
+}
+
+#[test]
+fn a_rulings_links_are_bounded_checked_and_need_the_format() {
+    let mut l = feature_request();
+    let many: Vec<Edge> = (0..=crate::work::MAX_RULING_EDGES)
+        .map(|i| edge(&format!("a{i}"), "b"))
+        .collect();
+    l.person(ruling(1, None, 0, many));
+    assert_eq!(last_rejection(&l), Some(Reject::LimitReached));
+    l.person(ruling(1, None, 0, vec![edge("app", "app")]));
+    assert_eq!(last_rejection(&l), Some(Reject::BadArchitecture));
+    l.person(ruling(
+        1,
+        None,
+        0,
+        vec![edge("app", "core"), edge("app", "core")],
+    ));
+    assert_eq!(last_rejection(&l), Some(Reject::Duplicate));
+    // An upstream comment proposes no links.
+    l.tracker(WorkRecord::RulingProposed {
+        item: id("f1"),
+        p: 1,
+        title: "T".into(),
+        text: "x".into(),
+        source: Some(crate::work::Source::Upstream {
+            source: "github".into(),
+            repo: "GetFelix/felix".into(),
+            issue: "1".into(),
+            comment: "1".into(),
+            author: "ana".into(),
+            url: "https://github.com/GetFelix/felix/issues/1#issuecomment-1".into(),
+            digest: "d".into(),
+            marked_by: String::new(),
+        }),
+        section: None,
+        edges: vec![edge("app", "core")],
+    });
+    assert_eq!(last_rejection(&l), Some(Reject::ActorNotAllowed));
+    // Below 61 a ruling with links is refused; one without is not.
+    let mut old = Log::default();
+    old.person(WorkRecord::FeatureCreated {
+        item: id("f1"),
+        title: "Retention windows".into(),
+        owner: key("ana"),
+        source: "github".into(),
+        repo: "GetFelix/felix".into(),
+        upstream: None,
+        items: 60,
+        max_depth: 4,
+    });
+    old.person(ruling(1, None, 0, vec![edge("app", "core")]));
+    assert_eq!(last_rejection(&old), Some(Reject::Format));
+}
+
+#[test]
+fn a_proposals_links_carry_to_the_ruling_an_accept_commits() {
+    let mut l = feature_request();
+    l.person(WorkRecord::RulingProposed {
+        item: id("f1"),
+        p: 1,
+        title: "App reads the tracker".into(),
+        text: "x".into(),
+        source: None,
+        section: None,
+        edges: vec![edge("app/ui", "tracker/http")],
+    });
+    let s = state(&l);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let f = &s.features[&id("f1")];
+    assert_eq!(f.proposals[0].edges, [edge("app/ui", "tracker/http")]);
+}

@@ -38,6 +38,7 @@ async fn act(t: &Tracker<Fake>, role: Role, f: &ItemId, act: FeatureAct) -> Resu
 
 fn propose(title: &str) -> FeatureAct {
     FeatureAct::Propose {
+        edges: Vec::new(),
         title: title.into(),
         text: format!("{title}, in full"),
         section: None,
@@ -46,6 +47,7 @@ fn propose(title: &str) -> FeatureAct {
 
 fn commit(title: &str, expected_version: u64) -> FeatureAct {
     FeatureAct::Commit {
+        edges: Vec::new(),
         title: title.into(),
         text: format!("{title}, in full"),
         expected_version,
@@ -57,6 +59,7 @@ fn commit(title: &str, expected_version: u64) -> FeatureAct {
 
 fn accept(proposal: u32, expected_version: u64) -> FeatureAct {
     FeatureAct::Accept {
+        edges: None,
         proposal,
         expected_version,
         text: None,
@@ -175,6 +178,7 @@ async fn a_commit_on_a_set_that_moved_is_refused_and_writes_nothing() {
     // A supersede of the current ruling at the new version lands.
     let v = version(&t, &f).await;
     let sup = FeatureAct::Commit {
+        edges: Vec::new(),
         title: "D2".into(),
         text: "replaces D1".into(),
         expected_version: v,
@@ -487,6 +491,7 @@ fn deciding_acts(v: u64) -> Vec<(&'static str, FeatureAct)> {
         (
             "supersede",
             FeatureAct::Commit {
+                edges: Vec::new(),
                 title: "D2".into(),
                 text: "D2, in full".into(),
                 expected_version: v,
@@ -733,6 +738,7 @@ fn publish(commit: &str, covers: Vec<u32>, resplit: bool) -> FeatureAct {
 
 fn commit_affecting(title: &str, expected_version: u64, items: &[&ItemId]) -> FeatureAct {
     FeatureAct::Commit {
+        edges: Vec::new(),
         title: title.into(),
         text: format!("{title}, in full"),
         expected_version,
@@ -1165,6 +1171,7 @@ async fn the_holder_proposes_as_itself_and_the_proposal_waits_for_a_decider() {
             "Per segment".into(),
             "windows".into(),
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -1199,7 +1206,7 @@ async fn only_the_holder_of_an_item_under_a_feature_proposes() {
     let (t, _f, t1) = held_by_w1(&fake).await;
     let before = fake.kinds().len();
     let other = t
-        .agent_propose(&agent("w2"), &t1, "T".into(), "x".into(), None)
+        .agent_propose(&agent("w2"), &t1, "T".into(), "x".into(), None, Vec::new())
         .await
         .unwrap_err();
     assert!(matches!(other, Error::NotHeld(_)), "{other}");
@@ -1207,7 +1214,14 @@ async fn only_the_holder_of_an_item_under_a_feature_proposes() {
     let free = claim(&t, "w3").await;
     assert_eq!(free["item"]["id"], "a1");
     let err = t
-        .agent_propose(&agent("w3"), &item("a1"), "T".into(), "x".into(), None)
+        .agent_propose(
+            &agent("w3"),
+            &item("a1"),
+            "T".into(),
+            "x".into(),
+            None,
+            Vec::new(),
+        )
         .await
         .unwrap_err();
     assert_eq!(why(err), "not_under_a_feature");
@@ -1229,7 +1243,7 @@ async fn an_agent_proposal_over_the_cap_or_the_size_writes_nothing() {
     let (t, f, t1) = held_by_w1(&fake).await;
     let w1 = agent("w1");
     for i in 1..=3 {
-        t.agent_propose(&w1, &t1, format!("P{i}"), "x".into(), None)
+        t.agent_propose(&w1, &t1, format!("P{i}"), "x".into(), None, Vec::new())
             .await
             .unwrap();
     }
@@ -1240,18 +1254,18 @@ async fn an_agent_proposal_over_the_cap_or_the_size_writes_nothing() {
             .count()
     };
     let err = t
-        .agent_propose(&w1, &t1, "P4".into(), "x".into(), None)
+        .agent_propose(&w1, &t1, "P4".into(), "x".into(), None, Vec::new())
         .await
         .unwrap_err();
     assert_eq!(why(err), "limit_reached");
     let long = "t".repeat(kbl_core::work::MAX_RULING_TITLE + 1);
     let err = t
-        .agent_propose(&w1, &t1, long, "x".into(), None)
+        .agent_propose(&w1, &t1, long, "x".into(), None, Vec::new())
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err}");
     let err = t
-        .agent_propose(&w1, &t1, "T".into(), String::new(), None)
+        .agent_propose(&w1, &t1, "T".into(), String::new(), None, Vec::new())
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "{err}");
@@ -1262,7 +1276,7 @@ async fn an_agent_proposal_over_the_cap_or_the_size_writes_nothing() {
         reason: "no".into(),
     };
     act(&t, Role::OrgAdmin, &f, reject).await.unwrap();
-    t.agent_propose(&w1, &t1, "P4".into(), "x".into(), None)
+    t.agent_propose(&w1, &t1, "P4".into(), "x".into(), None, Vec::new())
         .await
         .unwrap();
 }
@@ -1273,7 +1287,7 @@ async fn an_agent_proposal_has_secret_shapes_redacted() {
     let (t, f, t1) = held_by_w1(&fake).await;
     let secret = format!("ghp_{}", "a1B2c3D4e5".repeat(4));
     let text = format!("use the token {secret} for it");
-    t.agent_propose(&agent("w1"), &t1, "T".into(), text, None)
+    t.agent_propose(&agent("w1"), &t1, "T".into(), text, None, Vec::new())
         .await
         .unwrap();
     let page = t.feature_get(&f).await.unwrap();
@@ -1330,7 +1344,7 @@ async fn a_finding_is_left_by_the_holder_read_back_in_context_and_never_by_a_per
 async fn an_agent_cannot_commit_accept_or_reject_by_writing_the_records_itself() {
     let fake = Fake::default();
     let (t, f, t1) = held_by_w1(&fake).await;
-    t.agent_propose(&agent("w1"), &t1, "T".into(), "x".into(), None)
+    t.agent_propose(&agent("w1"), &t1, "T".into(), "x".into(), None, Vec::new())
         .await
         .unwrap();
     let v = version(&t, &f).await;
@@ -1346,6 +1360,7 @@ async fn an_agent_cannot_commit_accept_or_reject_by_writing_the_records_itself()
             reason: "no".into(),
         },
         WorkRecord::RulingCommitted {
+            edges: Vec::new(),
             item: f.clone(),
             n: 2,
             title: "D2".into(),
@@ -1401,6 +1416,7 @@ async fn decidable(fake: &Fake) -> (Tracker<Fake>, ItemId) {
         marked_by: "ana".into(),
     };
     let proposed = WorkRecord::RulingProposed {
+        edges: Vec::new(),
         section: None,
         item: f.clone(),
         p: 0,
@@ -1542,6 +1558,7 @@ async fn a_note_the_fold_refuses_cannot_take_the_ruling_with_it() {
 #[test]
 fn a_proposal_with_a_section_is_bounded_like_one_without() {
     let proposal = |section: Option<String>| WorkRecord::RulingProposed {
+        edges: Vec::new(),
         item: ItemId::new("f1").unwrap(),
         p: 1,
         title: "T".into(),
@@ -1573,6 +1590,7 @@ async fn a_person_and_an_agent_propose_at_a_section_and_the_page_places_them() {
     .await
     .unwrap();
     let at = |title: &str, section: Option<&str>| FeatureAct::Propose {
+        edges: Vec::new(),
         title: title.into(),
         text: "x".into(),
         section: section.map(str::to_string),
@@ -1589,6 +1607,7 @@ async fn a_person_and_an_agent_propose_at_a_section_and_the_page_places_them() {
         "Per segment".into(),
         "x".into(),
         Some("segments".into()),
+        Vec::new(),
     )
     .await
     .unwrap();
@@ -1617,8 +1636,70 @@ async fn a_person_and_an_agent_propose_at_a_section_and_the_page_places_them() {
             .is_err()
     );
     let agent_long = t
-        .agent_propose(&agent("w1"), &t1, "Long".into(), "x".into(), Some(long))
+        .agent_propose(
+            &agent("w1"),
+            &t1,
+            "Long".into(),
+            "x".into(),
+            Some(long),
+            Vec::new(),
+        )
         .await;
     assert!(agent_long.is_err());
     assert_eq!(fake.kinds().len(), before);
+}
+
+#[tokio::test]
+async fn an_agents_proposed_links_carry_to_the_ruling_an_accept_commits() {
+    let fake = Fake::default();
+    let (t, f, t1) = held_by_w1(&fake).await;
+    t.person_record(
+        key("gab"),
+        WorkRecord::FormatRaised {
+            to: kbl_core::work::FORMAT_V61,
+        },
+    )
+    .await
+    .unwrap();
+    let link = kbl_core::architecture::Edge {
+        from: "app/ui".into(),
+        to: "tracker/http".into(),
+    };
+    t.agent_propose(
+        &agent("w1"),
+        &t1,
+        "The app reads the tracker".into(),
+        "It shows the tracker's lines.".into(),
+        None,
+        vec![link.clone()],
+    )
+    .await
+    .unwrap();
+    let v = version(&t, &f).await;
+    act(&t, Role::OrgAdmin, &f, accept(1, v)).await.unwrap();
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["proposals"][0]["edges"], json!([link]));
+    assert_eq!(page["rulings"][1]["edges"], json!([link]));
+    // An accept may commit other links than the proposal named.
+    t.agent_propose(
+        &agent("w1"),
+        &t1,
+        "Another".into(),
+        "x".into(),
+        None,
+        vec![link.clone()],
+    )
+    .await
+    .unwrap();
+    let v = version(&t, &f).await;
+    let mine = FeatureAct::Accept {
+        edges: Some(Vec::new()),
+        proposal: 2,
+        expected_version: v,
+        text: None,
+        affects: vec![],
+    };
+    act(&t, Role::OrgAdmin, &f, mine).await.unwrap();
+    let page = t.feature_get(&f).await.unwrap();
+    assert!(page["rulings"][2].get("edges").is_none());
 }

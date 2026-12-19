@@ -12,3 +12,6 @@
 {"v":61,"at_ms":1120,"by":"w1","actor":"agent","kind":"structure_approved","item":"r1","edges":[{"from":"app/ui","to":"tracker/http"}],"why":"mine"}
 {"v":61,"at_ms":1130,"by":"gabriel","actor":"person","kind":"structure_approved","item":"r1","edges":[{"from":"app/ui","to":"tracker/http"}],"why":"The app reads the tracker's routes; that is its job."}
 {"v":61,"at_ms":1140,"by":"gabriel","actor":"person","kind":"lanes_set","target":{"source":"github","repo":"GetFelix/felix"},"rules":[{"paths":["docs/"],"lane":"low"},{"elements":["core/work-fold/**"],"lane":"high"}],"default":"high"}
+{"v":30,"at_ms":1150,"by":"gabriel","actor":"person","kind":"feature_created","item":"f1","title":"Tracker lines in the app","owner":"gabriel","source":"github","repo":"GetFelix/felix","items":60,"max_depth":4}
+{"v":61,"at_ms":1160,"by":"gabriel","actor":"person","kind":"ruling_proposed","item":"f1","p":1,"title":"The app reads the tracker's routes","text":"The app shows the tracker's lines, so app/ui may call tracker/http.","edges":[{"from":"app/ui","to":"tracker/http"}]}
+{"v":61,"at_ms":1170,"by":"gabriel","actor":"person","kind":"ruling_committed","item":"f1","n":1,"title":"The app reads the tracker's routes","text":"The app shows the tracker's lines, so app/ui may call tracker/http.","expected_version":14,"edges":[{"from":"app/ui","to":"tracker/http"}]}

@@ -50,6 +50,7 @@ fn upstream(comment: &str, body: &str) -> Source {
 
 fn proposal(f: &ItemId, comment: &str, text: &str, source: Option<Source>) -> WorkRecord {
     WorkRecord::RulingProposed {
+        edges: Vec::new(),
         section: None,
         item: f.clone(),
         // Ingest does not number its proposals; the tracker does.
@@ -110,6 +111,7 @@ async fn ingest_writes_no_record_that_rules_or_closes() {
     let before = fake.kinds().len();
     let attempts = [
         WorkRecord::RulingCommitted {
+            edges: Vec::new(),
             item: f.clone(),
             n: 1,
             title: "D1".into(),
@@ -170,6 +172,7 @@ async fn ingest_cannot_speak_as_an_agent_or_a_person() {
         .await;
     assert_eq!(refusal(e), "not_allowed");
     let none = WorkRecord::RulingProposed {
+        edges: Vec::new(),
         section: None,
         item: f.clone(),
         p: 0,
@@ -631,6 +634,7 @@ async fn a_spec_copy_is_stored_only_while_a_published_commit_waits_for_one() {
 fn commit_ruling(f: &ItemId, version: u64) -> FeatureAct {
     let _ = f;
     FeatureAct::Commit {
+        edges: Vec::new(),
         title: "Keep windows per stream".into(),
         text: "Each stream has its own window.".into(),
         expected_version: version,
@@ -837,6 +841,7 @@ async fn a_restart_on_a_log_with_features_proposals_rulings_and_upstream_records
         .as_u64()
         .unwrap();
     ana(FeatureAct::Accept {
+        edges: None,
         proposal: 1,
         expected_version: v,
         text: None,
@@ -845,6 +850,7 @@ async fn a_restart_on_a_log_with_features_proposals_rulings_and_upstream_records
     .await
     .unwrap();
     ana(FeatureAct::Propose {
+        edges: Vec::new(),
         title: "No windows".into(),
         text: "Drop windows.".into(),
         section: None,

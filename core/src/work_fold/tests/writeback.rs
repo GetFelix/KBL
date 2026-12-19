@@ -26,6 +26,7 @@ fn feature(upstream: Option<&str>) -> Log {
 
 fn commit(n: u32, version: u64) -> WorkRecord {
     WorkRecord::RulingCommitted {
+        edges: Vec::new(),
         item: id("f1"),
         n,
         title: format!("D{n}"),
@@ -105,6 +106,7 @@ fn each_ruling_queues_its_own_including_a_superseding_one() {
     let mut l = committed();
     let v = fold(&l.0).features[&id("f1")].version;
     l.person(WorkRecord::RulingCommitted {
+        edges: Vec::new(),
         item: id("f1"),
         n: 2,
         title: "D2".into(),

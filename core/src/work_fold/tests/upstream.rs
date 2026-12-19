@@ -31,6 +31,7 @@ fn upstream(comment: u64) -> Source {
 
 fn proposal(p: u32, source: Option<Source>) -> WorkRecord {
     WorkRecord::RulingProposed {
+        edges: Vec::new(),
         section: None,
         item: id("f1"),
         p,
@@ -137,6 +138,7 @@ fn ingest_writes_no_ruling_acceptance_rejection_or_close() {
     let item = || id("f1");
     let attempts = [
         WorkRecord::RulingCommitted {
+            edges: Vec::new(),
             item: item(),
             n: 1,
             title: "D1".into(),

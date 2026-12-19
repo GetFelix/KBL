@@ -61,6 +61,7 @@ fn proposed() -> Rig {
     let rig = featured_rig();
     f1(&rig);
     rig.tracker.tracker(WorkRecord::RulingProposed {
+        edges: Vec::new(),
         section: None,
         item: id("f1"),
         p: 1,
@@ -766,6 +767,7 @@ fn f2(rig: &Rig) {
         Some("GetFelix/felix#10"),
     );
     rig.tracker.tracker(WorkRecord::RulingProposed {
+        edges: Vec::new(),
         section: None,
         item: id("f2"),
         p: 1,
@@ -852,6 +854,7 @@ async fn a_held_decide_keeps_later_ones_on_its_proposal_behind_it() {
     let (rig, ingest) = decider().await;
     // A second proposal, and a second decider (`ana`, account 1).
     rig.tracker.person(WorkRecord::RulingProposed {
+        edges: Vec::new(),
         section: None,
         item: id("f1"),
         p: 2,

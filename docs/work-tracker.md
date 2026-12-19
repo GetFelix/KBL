@@ -2807,15 +2807,28 @@ depends on another.
   and 1000 bytes of reason): it names links by their lifted ids, not a head,
   so a later push that adds no other link stays covered. A root that would
   be merge-ready but for its structure waits in Needs you as
-  `structure_ruling`. Covering a link with a ruling on the root's feature
-  follows (#763).
+  `structure_ruling`.
+- **A ruling covers links too.** When the root is a feature, a current
+  ruling of it that names a link in `edges` covers that link. `edges` (at
+  most 20, each two different ids, none twice) goes on the ruling commit,
+  supersede, propose and accept routes and on `ruling_committed` and
+  `ruling_proposed`; an accept carries the proposal's unless it sends its
+  own, and a supersede does not carry the old ruling's. A superseded ruling
+  covers nothing, so a request it covered is held again. An agent proposes
+  with `work_propose_ruling`'s `edges`; only a person's commit or accept
+  makes it a ruling, and an upstream comment's proposal names none. Today
+  ingest follows requests on imported roots, which a feature's own root is
+  only when a person links a request to it, so `structure_approved` is the
+  cover most requests get.
 - **What shows.** The item read gives `structure: {head, unknown, edges:
-  [{from, to, covered}], edges_removed, parts, named, elements}`.
+  [{from, to, covered, ruling?}], edges_removed, parts, named, elements}`,
+  where `ruling` is the number of the ruling that covers the link.
 
 | Record | Written by | Holds |
 | --- | --- | --- |
 | `pr_architecture` | The tracker, for ingest | One request's head and base, and the links, parts and elements it changes. Format 61 |
 | `structure_approved` | A person | A root, the links between components it approves, and why. Format 61 |
+| `ruling_committed`, `ruling_proposed` with `edges` | A person (an agent may propose) | The links between components a ruling decides. Format 61 |
 
 
 #### Baselines
