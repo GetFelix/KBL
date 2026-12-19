@@ -84,6 +84,11 @@ impl<B: Broker> Tracker<B> {
                         }
                     };
                 narrow("blocked", &mut left, &|it| !s.blocked_at(&it.id, now));
+                // Before `refused`: a held item that came up in the lane is marked
+                // refused until the log moves, and the stop is the reason.
+                narrow("line_stopped", &mut left, &|it| {
+                    s.line_holds(&it.id).is_none()
+                });
                 narrow("refused", &mut left, &|it| {
                     core.refused.get(&it.id) != Some(&s.at)
                 });

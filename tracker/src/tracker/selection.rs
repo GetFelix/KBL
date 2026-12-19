@@ -431,6 +431,7 @@ impl<B: Broker> Tracker<B> {
             .filter(|(id, _)| core.refused.get(*id) != Some(&core.state.at))
             .filter(|(_, it)| !matches!(it.assignee, Some(Assignee::Agent(_))))
             .filter(|(id, _)| !self.review_full(&core.state, id))
+            .filter(|(id, _)| core.state.line_holds(id).is_none())
             .filter_map(|(id, it)| {
                 let lane = self.0.settings.lane(it)?;
                 if lane >= TIERS && !review.contains(&lane) {
@@ -555,6 +556,7 @@ impl<B: Broker> Tracker<B> {
             .filter(|(id, _)| !core.state.blocked_at(id, now_ms()))
             .filter(|(id, _)| core.refused.get(*id) != Some(&core.state.at))
             .filter(|(id, _)| !self.review_full(&core.state, id))
+            .filter(|(id, _)| core.state.line_holds(id).is_none())
             .filter(|(_, it)| filter.matches(&core, it))
             .map(|(id, it)| (self.0.settings.lane(it).unwrap_or(DEFAULT_TIER), id))
             .collect();

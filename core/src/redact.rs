@@ -1086,9 +1086,10 @@ pub fn redact_record(record: &mut WorkRecord) {
         }
         WorkRecord::Released { reason, .. }
         | WorkRecord::PoolAcknowledged { reason, .. } => redact_opt(reason),
-        WorkRecord::GaveUp { reason, .. } | WorkRecord::BlockSet { reason, .. } => {
-            redact_in(reason)
-        }
+        WorkRecord::GaveUp { reason, .. }
+        | WorkRecord::BlockSet { reason, .. }
+        | WorkRecord::LineStopped { reason, .. }
+        | WorkRecord::LineRestarted { why: reason, .. } => redact_in(reason),
         WorkRecord::Question {
             text,
             options,
@@ -1370,6 +1371,7 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::RetroSet { .. }
         | WorkRecord::ArchitectureRequested { .. }
         | WorkRecord::ArchitectureSet { .. }
+        | WorkRecord::LineSet { .. }
         | WorkRecord::RetroAccepted { .. }
         // Model names are checked plain names and counts are numbers, as on `done`.
         | WorkRecord::UsageReported { .. }

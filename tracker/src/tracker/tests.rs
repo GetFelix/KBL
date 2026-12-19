@@ -2889,6 +2889,7 @@ mod fix_main;
 mod flake_suspects;
 mod fresh_log;
 mod holdouts;
+mod lines;
 mod metrics;
 mod needs;
 mod pause;

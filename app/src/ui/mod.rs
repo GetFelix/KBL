@@ -409,15 +409,22 @@ fn HeaderLines() -> Element {
     let full = signed_in
         .then(|| crate::logic::header::review_full(&s.review_load, limit))
         .flatten();
-    let red = crate::logic::header::main_line(&s.mains);
+    let stopped = crate::logic::header::line_stopped(&s.lines);
+    let red = crate::logic::header::main_line(&s.mains, &s.lines);
     let chip = crate::logic::header::sources_chip(&s.sources);
     let lines = crate::logic::header::source_lines(&s.sources);
     let stalled = !s.sources.stalled.is_empty();
-    if full.is_none() && red.is_none() && chip.is_none() {
+    if full.is_none() && red.is_none() && stopped.is_none() && chip.is_none() {
         return rsx! {};
     }
     rsx! {
         div { class: "header-lines",
+            if let Some(l) = stopped {
+                p { class: "header-line", "data-tone": "bad", role: "status",
+                    span { class: "status-icon", aria_hidden: "true", "\u{25a0}" }
+                    " {l}"
+                }
+            }
             if let Some(r) = red {
                 p { class: "header-line", "data-tone": "bad", role: "status",
                     span { class: "status-icon", aria_hidden: "true", "\u{25a0}" }

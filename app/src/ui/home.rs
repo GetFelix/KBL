@@ -12,7 +12,7 @@ use crate::logic::card::lead;
 use crate::logic::charts::{AGING_DOTS, FLOW_MIN_DAYS, aging_points, cap_aging, flow_window};
 use crate::logic::home::{
     FLEET_TOP, QUEUE_TOP, STUCK_TOP, fleet, flow_segments, next_up, queue_top, red_mains,
-    root_blockers, stuck_items, wait_summary,
+    restart_request, root_blockers, stopped_lines, stopped_text, stuck_items, wait_summary,
 };
 use crate::logic::metrics::{AgeTone, baselines, binding_stage, dur, slowest_stage};
 use crate::logic::moving::{ChainRow, Inputs, RowState, diagnose, first_problem};
@@ -151,6 +151,7 @@ pub fn Home() -> Element {
         _ => ("None".to_string(), "Nothing waits on a person.".to_string()),
     };
 
+    let stopped = stopped_lines(&s.lines);
     let mains = &s.mains;
     let red = red_mains(mains);
     let green = mains.iter().filter(|m| m.state == "green").count();
@@ -454,6 +455,10 @@ pub fn Home() -> Element {
                         span { i { class: "dot bad", aria_hidden: "true" } "{red.len()} red" }
                     }
                 }
+            }
+
+            for l in stopped.iter() {
+                StoppedLine { key: "{l.target.repo}", line: (*l).clone() }
             }
 
             if !holding.is_empty() {
@@ -910,5 +915,61 @@ mod tests {
         );
         assert_eq!(units("45s"), vec![("45".into(), "s".into())]);
         assert!(units("On time").iter().any(|(n, _)| n.is_empty()));
+    }
+}
+
+/// A stopped line, above everything else on Home: why, what waits, the item that fixes it,
+/// and Restart for a person who knows the cause is gone.
+#[component]
+fn StoppedLine(line: crate::model::LineRow) -> Element {
+    let store: Store = use_context();
+    let mut sending = use_signal(|| false);
+    let mut said = use_signal(|| None::<String>);
+    let text = stopped_text(&line);
+    let fix = line.stop.as_ref().and_then(|s| s.fix.clone());
+    let fix_title = fix
+        .as_deref()
+        .and_then(|f| app::item_now(store, f))
+        .map(|r| r.title);
+    let signed_in = app::signed_in(store).is_some();
+    let busy = *sending.read();
+    let repo = line.target.repo.clone();
+    let restart = move |_| {
+        let r = restart_request(&line);
+        sending.set(true);
+        said.set(None);
+        spawn(async move {
+            if let Err((why, _)) = app::feature_send(store, r).await {
+                said.set(Some(why));
+            }
+            sending.set(false);
+        });
+    };
+    rsx! {
+        section { class: "surface span-12 alert", role: "status",
+            p { class: "title", "Line stopped on {repo}" }
+            p { class: "note", "{text}" }
+            if let Some(f) = fix {
+                p { class: "note",
+                    "Fixing: "
+                    button {
+                        class: "btn small link-like",
+                        r#type: "button",
+                        onclick: move |_| app::open_item(store, Some(f.clone())),
+                        "{fix_title.clone().unwrap_or_else(|| \"the fix\".into())}"
+                    }
+                }
+            }
+            if signed_in {
+                button {
+                    class: "btn small",
+                    r#type: "button",
+                    disabled: busy,
+                    onclick: restart,
+                    if busy { "Restarting" } else { "Restart the line" }
+                }
+            }
+            p { class: "note", role: "status", "{said.read().clone().unwrap_or_default()}" }
+        }
     }
 }

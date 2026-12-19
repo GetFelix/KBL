@@ -802,6 +802,23 @@
   "if rec.actor != Actor::Tracker {",
   "if paths.len() > MAX_CHANGED_PATHS || labels.len() > MAX_LABELS {"
  ],
+ "core/src/work_fold/lines.rs#State::line_holds": [
+  "WorkKind::FixCheck => stop.cause != LineCause::MainRed,"
+ ],
+ "core/src/work_fold/lines.rs#State::line_on_red": [
+  "if !line.on_main_red || line.stop.is_some() {"
+ ],
+ "core/src/work_fold/lines.rs#State::line_restarted": [
+  "if rec.actor != Actor::Person {",
+  "return Err(Reject::NoChange);"
+ ],
+ "core/src/work_fold/lines.rs#State::line_set": [
+  "if rec.actor != Actor::Person {"
+ ],
+ "core/src/work_fold/lines.rs#State::line_stopped": [
+  "if rec.actor != Actor::Person {",
+  "reason_ok(reason)?;"
+ ],
  "core/src/work_fold/retro.rs#State::accepted_rules": [
   "if own.map(|r| r.version) != p.base {",
   "return Err(Reject::StaleProposal);"
@@ -1449,6 +1466,18 @@
  "tracker/src/http.rs#lane_metrics": [
   ".clamp(1, crate::tracker::reads::MAX_WINDOW_DAYS);"
  ],
+ "tracker/src/http.rs#line_restart": [
+  "as_person(&call, rk, record).await"
+ ],
+ "tracker/src/http.rs#line_settings": [
+  "as_person(&call, rk, record).await"
+ ],
+ "tracker/src/http.rs#line_stop": [
+  "as_person(&call, rk, record).await"
+ ],
+ "tracker/src/http.rs#lines": [
+  "Ok(_) => reply(call.tracker().lines().await),"
+ ],
  "tracker/src/http.rs#me": [
   "async fn me<B: Broker>(State(app): State<Arc<App<B>>>, headers: HeaderMap) -> Response {"
  ],
@@ -2065,6 +2094,9 @@
  ],
  "tracker/src/tracker/reads.rs#Tracker::lane_metrics": [
   "\"stats\": s.lane_stats(from, to),"
+ ],
+ "tracker/src/tracker/reads.rs#Tracker::lines": [
+  "\"waiting\": s.line_waiting(&l.target),"
  ],
  "tracker/src/tracker/request_keys.rs#keyed": [
   "let who = caller(actor, by);",
