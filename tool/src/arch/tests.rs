@@ -31,7 +31,7 @@ fn the_check_reads_every_file_and_names_what_drifted() {
             ("lib/parse.rs", "pub fn parse(s: &str) {}\n"),
         ],
     );
-    let (arch, problems) = check_repo(&root).unwrap();
+    let (arch, problems) = check_repo(&root, None).unwrap();
     assert_eq!(arch.elements.len(), 5);
     let said: Vec<String> = problems.iter().map(line).collect();
     assert_eq!(
@@ -46,7 +46,7 @@ fn the_check_reads_every_file_and_names_what_drifted() {
 #[test]
 fn kbls_own_architecture_agrees_with_the_code() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let (arch, problems) = check_repo(&root).unwrap();
+    let (arch, problems) = check_repo(&root, None).unwrap();
     let said: Vec<String> = problems.iter().map(line).collect();
     assert_eq!(said, Vec::<String>::new());
     assert!(arch.elements.len() > 50, "{}", arch.elements.len());
@@ -95,7 +95,7 @@ fn a_draft_groups_code_by_directory_and_links_the_calls_between_them() {
     );
     std::fs::create_dir_all(root.join("architecture")).unwrap();
     std::fs::write(root.join("architecture/system.yaml"), &text).unwrap();
-    let (arch, problems) = check_repo(&root).unwrap();
+    let (arch, problems) = check_repo(&root, None).unwrap();
     let said: Vec<String> = problems.iter().map(line).collect();
     assert_eq!(said, Vec::<String>::new());
     assert_eq!(arch.elements.len(), 4);
@@ -137,4 +137,72 @@ fn a_draft_goes_into_a_directory_with_no_yaml_and_not_beside_one() {
     std::fs::write(dir.join("system.yaml"), "x: 1\n").unwrap();
     assert!(has_files(&root));
     std::fs::remove_dir_all(root).unwrap();
+}
+
+const RULED: &str = "format: kbl-architecture/1
+name: Shop
+rules:
+  - deny: lib
+    uses: app
+    about: the library never calls the app.
+elements:
+  - kind: container
+    id: lib
+    name: lib
+    path: lib/
+  - kind: container
+    id: app
+    name: app
+    path: app/
+    uses: [lib]
+";
+
+fn git(root: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .output()
+        .unwrap()
+        .status
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+#[test]
+fn a_forbidden_use_fails_the_check_even_when_the_change_drops_the_rule() {
+    let root = temp_repo(
+        "rules",
+        &[
+            ("architecture/shop.yaml", RULED),
+            ("lib/lib.rs", "pub fn f() {}\n"),
+            ("app/main.rs", "fn main() {}\n"),
+        ],
+    );
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "base"]);
+    git(&root, &["tag", "base"]);
+    // The change adds the forbidden link and deletes the rule with it.
+    let changed = RULED
+        .replace(
+            "rules:\n  - deny: lib\n    uses: app\n    about: the library never calls the app.\n",
+            "",
+        )
+        .replace("    path: lib/\n", "    path: lib/\n    uses: [app]\n");
+    std::fs::write(root.join("architecture/shop.yaml"), &changed).unwrap();
+    // Its own files say nothing is wrong.
+    let (_, own) = check_repo(&root, None).unwrap();
+    assert_eq!(own, vec![]);
+    // Held to the base's rules, the link fails.
+    let (_, held) = check_repo(&root, Some("base")).unwrap();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(
+        line(&held[0]),
+        "architecture/shop.yaml: `lib` uses `app`, which a rule forbids: the library never calls the app."
+    );
+    // A ref that is not one is refused before git runs.
+    assert!(check_repo(&root, Some("--upload-pack=x")).is_err());
+    let _ = std::fs::remove_dir_all(&root);
 }

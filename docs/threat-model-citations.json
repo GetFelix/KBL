@@ -1396,6 +1396,9 @@
  "metrics/src/serve.rs#check_listen": [
   "allow_remote || addr.ip().to_canonical().is_loopback(),"
  ],
+ "tool/src/arch.rs#files_at": [
+  "if at.is_empty() || at.starts_with('-') || at.contains(\"..\") || at.contains(':') {"
+ ],
  "tracker/src/auth.rs#SignIn::agent_token": [
   "\"iat\": now, \"exp\": now + AGENT_TOKEN_SECS, \"jti\": draw().ok()?, \"team\": team,"
  ],

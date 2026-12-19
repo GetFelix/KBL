@@ -95,11 +95,13 @@ fn files_join_into_one_tree_with_full_ids() {
         a.relations,
         [
             Relation {
+                planned: false,
                 from: "core/work-fold/Fold".into(),
                 to: "core/graph".into(),
                 about: None,
             },
             Relation {
+                planned: false,
                 from: "tracker".into(),
                 to: "core".into(),
                 about: Some("Folds the log it serves.".into()),

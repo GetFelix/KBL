@@ -961,6 +961,19 @@ each token and never a token. A format above the build's stops the reader.
 | Metrics that carry content | An item title, a token or an agent's name in a label, read by anyone who can scrape | Labels are fixed words and route templates; the tests scrape after calls that carry known secrets and fail if one appears |
 | Forged webhooks | Wake ingest in a loop | Signature and spacing. A captured body can be replayed under a new delivery id, and it only wakes the poll |
 
+## Architecture rules
+
+The `rules` in `architecture/` say which parts must never use which, and
+`arch check` fails on a `uses` that breaks one. The files come from anyone who
+can push, and a pull request can edit them, so a change could add a forbidden
+link and delete the rule in the same commit. On a pull request CI therefore
+reads the rules from the base branch (`--rules-from`, read with `git ls-tree`
+and `git show` at that ref, which must be a plain ref: `tool/src/arch.rs#files_at`)
+and the elements and uses from the head; a rule a change adds or drops counts
+only after it merges. A change that adds a call and leaves the files alone
+declares no forbidden `uses`; `arch calls --strict` catches that once CI
+builds a call graph (#771), and until then it is not checked.
+
 ## Assumptions
 
 | Assumption | What breaks without it | Check |

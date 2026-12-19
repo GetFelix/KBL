@@ -209,6 +209,9 @@ pub struct Element {
     /// The file under [`DIR`] that declares it.
     #[serde(default)]
     pub file: String,
+    /// Planned or retiring; built and staying when None.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ElementState>,
 }
 
 /// One element using another.
@@ -218,6 +221,10 @@ pub struct Relation {
     pub to: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<String>,
+    /// A use meant to come, not yet in the code: `arch calls` counts it
+    /// neither backed nor unbacked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub planned: bool,
 }
 
 /// Something wrong with the files, or between the files and the repo.
@@ -238,6 +245,17 @@ pub struct Architecture {
     pub elements: Vec<Element>,
     #[serde(default)]
     pub relations: Vec<Relation>,
+    /// Which parts must never use which, from every file's `rules`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<Rule>,
+}
+
+/// Whether `id` is `of` or sits inside it.
+fn under(id: &str, of: &str) -> bool {
+    id == of
+        || id
+            .strip_prefix(of)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 impl Architecture {
@@ -382,7 +400,7 @@ pub fn parse(files: &[(String, String)]) -> (Architecture, Vec<Problem>) {
         };
         for k in top.keys() {
             let k = k.as_str().unwrap_or("");
-            if !["format", "name", "about", "in", "elements"].contains(&k) {
+            if !["format", "name", "about", "in", "elements", "rules"].contains(&k) {
                 b.problem(&file, None, format!("has an unknown key `{k}`"));
             }
         }
@@ -410,6 +428,15 @@ pub fn parse(files: &[(String, String)]) -> (Architecture, Vec<Problem>) {
                     about = doc["about"].as_str().map(str::to_owned);
                 }
             }
+        }
+        match &doc["rules"] {
+            Yaml::Array(list) => {
+                for r in list {
+                    b.rule(&file, r);
+                }
+            }
+            Yaml::BadValue | Yaml::Null => {}
+            _ => b.problem(&file, None, "has `rules` that is not a list".into()),
         }
         let under = doc["in"].as_str().map(str::to_owned);
         let elements = match &doc["elements"] {
@@ -440,6 +467,7 @@ pub fn parse(files: &[(String, String)]) -> (Architecture, Vec<Problem>) {
         parent: None,
         children: Vec::new(),
         file: String::new(),
+        state: None,
     });
 
     // Files with `in` wait until the element they extend exists.
@@ -470,6 +498,7 @@ pub fn parse(files: &[(String, String)]) -> (Architecture, Vec<Problem>) {
         );
     }
     b.resolve_uses();
+    b.check_rules();
     b.done()
 }
 
@@ -477,11 +506,12 @@ pub fn parse(files: &[(String, String)]) -> (Architecture, Vec<Problem>) {
 struct Builder {
     arch: Architecture,
     index: BTreeMap<String, usize>,
-    uses: Vec<(String, String, String, Option<String>)>,
+    uses: Vec<(String, String, String, Option<String>, bool)>,
     problems: Vec<Problem>,
 }
 
-const ELEMENT_KEYS: [&str; 9] = [
+const ELEMENT_KEYS: [&str; 10] = [
+    "state",
     "kind",
     "id",
     "name",
@@ -570,9 +600,9 @@ impl Builder {
             );
             return;
         };
-        let (up_kind, up_path) = {
+        let (up_kind, up_path, up_state) = {
             let up = &self.arch.elements[self.index[parent]];
-            (up.kind, up.path.clone())
+            (up.kind, up.path.clone(), up.state)
         };
         if !up_kind.holds().contains(&kind) {
             self.problem(
@@ -594,6 +624,47 @@ impl Builder {
             self.problem(file, Some(&id), format!("is past {MAX_ELEMENTS} elements"));
             return;
         }
+        let state = match &y["state"] {
+            Yaml::BadValue | Yaml::Null => None,
+            v => match v.as_str().and_then(ElementState::from_key) {
+                Some(s) if ElementState::allowed_on(kind) => Some(s),
+                Some(_) => {
+                    self.problem(
+                        file,
+                        Some(&id),
+                        format!(
+                            "has a `state`, which only containers, components, modules and \
+                             interfaces take, and {} is not one",
+                            kind.with_article()
+                        ),
+                    );
+                    None
+                }
+                None => {
+                    self.problem(
+                        file,
+                        Some(&id),
+                        "has a `state` that is not `planned` or `retiring`".into(),
+                    );
+                    None
+                }
+            },
+        };
+        // What sits in a planned part is planned too, so nothing in one can
+        // be on its way out.
+        let planned_up = up_state == Some(ElementState::Planned);
+        if planned_up && state == Some(ElementState::Retiring) {
+            self.problem(
+                file,
+                Some(&id),
+                "is retiring, but sits in a planned part, which is not built yet".into(),
+            );
+        }
+        let state = if planned_up {
+            Some(ElementState::Planned)
+        } else {
+            state
+        };
         let own_path = match y["path"].as_str().map(clean_path) {
             Some(Ok(p)) => Some(p),
             Some(Err(why)) => {
@@ -613,7 +684,7 @@ impl Builder {
         } else {
             None
         };
-        if kind.declared() && path.is_none() {
+        if kind.declared() && path.is_none() && state != Some(ElementState::Planned) {
             self.problem(
                 file,
                 Some(&id),
@@ -642,25 +713,47 @@ impl Builder {
             parent: Some(parent.to_owned()),
             children: Vec::new(),
             file: file.to_owned(),
+            state,
         });
         match &y["uses"] {
             Yaml::Array(list) => {
                 for u in list {
-                    let (to, about) = match u {
-                        Yaml::String(s) => (s.clone(), None),
-                        Yaml::Hash(_) => match u["to"].as_str() {
-                            Some(t) => (t.to_owned(), u["about"].as_str().map(str::to_owned)),
-                            None => {
-                                self.problem(file, Some(&id), "has a use with no `to`".into());
-                                continue;
+                    let (to, about, planned) = match u {
+                        Yaml::String(s) => (s.clone(), None, false),
+                        Yaml::Hash(_) => {
+                            match u["to"].as_str() {
+                                Some(t) => {
+                                    let planned = match &u["state"] {
+                                        Yaml::BadValue | Yaml::Null => false,
+                                        v if v.as_str() == Some("planned") => true,
+                                        _ => {
+                                            self.problem(
+                                            file,
+                                            Some(&id),
+                                            format!("has a use of `{t}` whose `state` is not `planned`"),
+                                        );
+                                            false
+                                        }
+                                    };
+                                    (
+                                        t.to_owned(),
+                                        u["about"].as_str().map(str::to_owned),
+                                        planned,
+                                    )
+                                }
+                                None => {
+                                    self.problem(file, Some(&id), "has a use with no `to`".into());
+                                    continue;
+                                }
                             }
-                        },
+                        }
                         _ => {
                             self.problem(file, Some(&id), "has a use that is not an id".into());
                             continue;
                         }
                     };
-                    self.uses.push((file.to_owned(), id.clone(), to, about));
+                    self.uses
+                        .push((file.to_owned(), id.clone(), to, about, planned));
                 }
             }
             Yaml::BadValue | Yaml::Null => {}
@@ -679,7 +772,7 @@ impl Builder {
 
     fn resolve_uses(&mut self) {
         let mut seen = BTreeSet::new();
-        for (file, from, to, about) in std::mem::take(&mut self.uses) {
+        for (file, from, to, about, planned) in std::mem::take(&mut self.uses) {
             if !self.index.contains_key(&to) || to.is_empty() {
                 self.problem(
                     &file,
@@ -693,10 +786,104 @@ impl Builder {
                 continue;
             }
             if seen.insert((from.clone(), to.clone())) {
-                self.arch.relations.push(Relation { from, to, about });
+                self.arch.relations.push(Relation {
+                    from,
+                    to,
+                    about,
+                    planned,
+                });
             }
         }
         self.arch.relations.sort();
+    }
+
+    fn rule(&mut self, file: &str, y: &Yaml) {
+        if self.arch.rules.len() >= MAX_RULES {
+            self.problem(
+                file,
+                None,
+                format!("has more than {MAX_RULES} rules in all"),
+            );
+            return;
+        }
+        let Some(h) = y.as_hash() else {
+            self.problem(file, None, "has a rule that is not a mapping".into());
+            return;
+        };
+        for k in h.keys() {
+            let k = k.as_str().unwrap_or("");
+            if !["deny", "uses", "about"].contains(&k) {
+                self.problem(file, None, format!("has a rule with an unknown key `{k}`"));
+            }
+        }
+        let (Some(deny), Some(uses)) = (rules::patterns(&y["deny"]), rules::patterns(&y["uses"]))
+        else {
+            self.problem(
+                file,
+                None,
+                "has a rule that needs `deny` and `uses`, each a pattern or a list of them".into(),
+            );
+            return;
+        };
+        if deny.is_empty()
+            || uses.is_empty()
+            || deny.len() > MAX_RULE_PATTERNS
+            || uses.len() > MAX_RULE_PATTERNS
+        {
+            self.problem(
+                file,
+                None,
+                format!("has a rule with no patterns, or over {MAX_RULE_PATTERNS} on a side"),
+            );
+            return;
+        }
+        if let Some(why) = deny
+            .iter()
+            .chain(&uses)
+            .find_map(|p| rules::pattern_problem(p))
+        {
+            self.problem(file, None, why);
+            return;
+        }
+        let about = y["about"].as_str().map(|s| s.trim().to_owned());
+        if about.as_ref().is_some_and(|a| a.len() > MAX_RULE_ABOUT) {
+            self.problem(
+                file,
+                None,
+                format!("has a rule whose `about` is over {MAX_RULE_ABOUT} bytes"),
+            );
+            return;
+        }
+        self.arch.rules.push(Rule {
+            deny,
+            uses,
+            about,
+            file: file.to_owned(),
+        });
+    }
+
+    /// A pattern that matches no element is a rule gone stale.
+    fn check_rules(&mut self) {
+        let mut stale = Vec::new();
+        for r in &self.arch.rules {
+            for p in r.deny.iter().chain(&r.uses) {
+                if !self
+                    .arch
+                    .elements
+                    .iter()
+                    .any(|e| rules::pattern_matches(p, &e.id))
+                {
+                    stale.push((r.file.clone(), p.clone()));
+                }
+            }
+        }
+        for (file, p) in stale {
+            self.problem(
+                &file,
+                None,
+                format!("has a rule pattern `{p}` that matches no element"),
+            );
+        }
     }
 
     fn done(mut self) -> (Architecture, Vec<Problem>) {
@@ -833,7 +1020,8 @@ pub fn check(arch: &Architecture, look: &mut dyn FnMut(&str) -> Found) -> Vec<Pr
         let Some(path) = e.path.as_deref() else {
             continue;
         };
-        if path == "./" {
+        // A planned part need not exist yet.
+        if path == "./" || e.state == Some(ElementState::Planned) {
             continue;
         }
         let found = seen
@@ -912,6 +1100,7 @@ mod calls;
 mod diff;
 mod level;
 mod place;
+mod rules;
 mod slice;
 mod structure;
 
@@ -920,6 +1109,10 @@ pub use diff::{Added, Delta, DeltaCounts, Link, MAX_DELTA_ENTRIES, Moved, diff};
 pub use level::{Crumb, Level, LevelLink, MAX_LEVEL_PARTS, Part, Side};
 pub use place::{
     By, MAX_FROM, MAX_PLACED_ITEMS, MAX_SPOTS, Placed, Places, Spot, Unplaced, Why, Work,
+};
+pub use rules::{
+    ElementState, MAX_PATTERN_BYTES, MAX_RULE_ABOUT, MAX_RULE_PATTERNS, MAX_RULES, Rule, Violation,
+    applies, pattern_matches,
 };
 pub use slice::{
     Cut, MAX_SLICE_ABOUT, MAX_SLICE_BYTES, MAX_SLICE_ELEMENTS, MAX_SLICE_LINKS,
