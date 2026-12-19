@@ -3442,3 +3442,44 @@ fn the_sixtieth_format_ties_incidents_to_merged_roots() {
     let high = &s.lane_stats(0, u64::MAX).lanes[Lane::High as usize];
     assert_eq!((high.merged, high.escaped, high.rolled_back), (2, 1, 1));
 }
+
+/// The sixty-first format holds structural changes for a person. Both new
+/// records are refused before the raise. After it, an agent's read and an
+/// agent's approval are refused, and the same read again is a duplicate.
+/// The read names a new link between two components: the request is high
+/// for its structure until a person approves the link, which then covers
+/// it. A lane rule may name elements. Its folded state is pinned in
+/// `wasm/golden/format_61.state.json`.
+const FORMAT_61_LOG: &str = include_str!("work_format_61.jsonl");
+
+#[test]
+fn the_sixty_first_format_holds_structural_changes_for_a_person() {
+    use kbl_core::work::Lane;
+    use kbl_core::work_fold::LaneBy;
+    assert_eq!(kbl_core::work::FORMAT_V61, 61);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V61) };
+    let log = entries(FORMAT_61_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    let whys: Vec<Reject> = s.rejections.iter().map(|r| r.why).collect();
+    assert_eq!(
+        whys,
+        [
+            Reject::Format,
+            Reject::ActorNotAllowed,
+            Reject::Duplicate,
+            Reject::ActorNotAllowed,
+        ]
+    );
+    let r1 = kbl_core::names::ItemId::new("r1".to_owned()).unwrap();
+    let v = s.structure_view(&r1).unwrap();
+    assert!(!v.unknown);
+    assert_eq!(v.edges.len(), 1);
+    assert!(v.edges[0].covered);
+    assert!(s.structure_covered(&r1));
+    let lane = s.lane(&r1).unwrap();
+    assert_eq!((lane.lane, lane.why.by), (Lane::High, LaneBy::Structure));
+    assert_eq!(s.lanes[0].rules[1].elements, ["core/work-fold/**"]);
+}

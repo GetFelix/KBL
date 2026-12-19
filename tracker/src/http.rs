@@ -426,6 +426,7 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/retro", post(retro_set::<B>))
         .route("/v1/work/auto-merge", post(auto_merge_set::<B>))
         .route("/v1/work/incidents", get(incidents::<B>))
+        .route("/v1/work/structure", post(structure_approve::<B>))
         .route("/v1/work/incidents/settings", post(incident_settings::<B>))
         .route("/v1/work/line/stop", post(line_stop::<B>))
         .route("/v1/work/line/restart", post(line_restart::<B>))
@@ -1300,6 +1301,29 @@ struct RetroSetBody {
 }
 
 /// A person turns auto-merge on or off for a repo. Format 57.
+/// A person approves links between components a request adds. Format 61.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StructureBody {
+    item: ItemId,
+    edges: Vec<kbl_core::architecture::Edge>,
+    why: String,
+}
+
+/// A person approves the links between components that a root's request
+/// adds, so it may be merged once the rest is ready.
+async fn structure_approve<B: Broker>(
+    call: Call<B>,
+    Keyed(b, rk): Keyed<StructureBody>,
+) -> Response {
+    let record = WorkRecord::StructureApproved {
+        item: b.item,
+        edges: b.edges,
+        why: b.why,
+    };
+    as_person(&call, rk, record).await
+}
+
 /// A person sets a repo's suspect window for incidents. Format 60.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -334,6 +334,7 @@ fn an_attributed_merge_counts_as_escaped_in_its_lane() {
         rules: vec![LaneRule {
             paths: vec!["docs/".into()],
             labels: vec![],
+            elements: vec![],
             lane: Lane::Low,
         }],
         default: Some(Lane::High),

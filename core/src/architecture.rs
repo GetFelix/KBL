@@ -913,6 +913,7 @@ mod diff;
 mod level;
 mod place;
 mod slice;
+mod structure;
 
 pub use calls::{Calls, MAX_EXAMPLES, Unbacked, Undeclared, Undescribed, Unlinked};
 pub use diff::{Added, Delta, DeltaCounts, Link, MAX_DELTA_ENTRIES, Moved, diff};
@@ -923,6 +924,10 @@ pub use place::{
 pub use slice::{
     Cut, MAX_SLICE_ABOUT, MAX_SLICE_BYTES, MAX_SLICE_ELEMENTS, MAX_SLICE_LINKS,
     MAX_SLICE_SIGNATURE, Role, Slice, SliceElement, SliceLink, SliceUnplaced,
+};
+pub use structure::{
+    Edge, MAX_STRUCTURE_EDGES, MAX_STRUCTURE_ELEMENTS, MAX_STRUCTURE_PARTS, Structure, lift,
+    structure,
 };
 
 #[cfg(test)]

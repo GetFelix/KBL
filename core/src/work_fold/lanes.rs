@@ -15,8 +15,8 @@ use crate::names::ItemId;
 use crate::overlap::{WHOLE_REPO, normalise};
 use crate::work::{
     Actor, LANE_GATE_MERGES, Lane, LaneRule, MAX_CHANGED_PATH, MAX_CHANGED_PATHS, MAX_HEAD,
-    MAX_LABEL_LEN, MAX_LABELS, MAX_LANE_GLOB, MAX_LANE_GLOBS, MAX_LANE_LABELS, MAX_LANE_RULES,
-    MAX_LANE_SCOPES, MAX_PR_REF, Target, WorkKind, WorkLogged,
+    MAX_LABEL_LEN, MAX_LABELS, MAX_LANE_ELEMENTS, MAX_LANE_GLOB, MAX_LANE_GLOBS, MAX_LANE_LABELS,
+    MAX_LANE_RULES, MAX_LANE_SCOPES, MAX_PR_REF, Target, WorkKind, WorkLogged,
 };
 
 /// Paths that are always `high`, whatever a repo's rules say: CI's own
@@ -73,6 +73,12 @@ pub enum LaneBy {
     NoChanges,
     /// Upstream listed more paths or labels than the record keeps.
     Truncated,
+    /// The request adds a link between components, or adds, removes or
+    /// moves a component or container. Format 61.
+    Structure,
+    /// The request touches an element a rule's element globs name.
+    /// Format 61.
+    Element,
 }
 
 /// Why a request is in its lane: what decided it, and the rule (its index in
@@ -86,15 +92,19 @@ pub struct LaneWhy {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The link (`from -> to`), part or element that made it structural.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub element: Option<String>,
 }
 
 impl LaneWhy {
-    fn by(by: LaneBy) -> Self {
+    pub(super) fn by(by: LaneBy) -> Self {
         LaneWhy {
             by,
             rule: None,
             path: None,
             label: None,
+            element: None,
         }
     }
 }
@@ -458,21 +468,33 @@ pub fn check_lane_rules(target: &Target, rules: &[LaneRule]) -> Result<Vec<LaneR
         return Err(Reject::TooLong);
     }
     if rules.len() > MAX_LANE_RULES
-        || rules
-            .iter()
-            .any(|r| r.paths.len() > MAX_LANE_GLOBS || r.labels.len() > MAX_LANE_LABELS)
+        || rules.iter().any(|r| {
+            r.paths.len() > MAX_LANE_GLOBS
+                || r.labels.len() > MAX_LANE_LABELS
+                || r.elements.len() > MAX_LANE_ELEMENTS
+        })
     {
         return Err(Reject::LimitReached);
     }
     if rules.iter().any(|r| {
-        r.paths.iter().any(|g| g.len() > MAX_LANE_GLOB)
+        r.paths
+            .iter()
+            .chain(&r.elements)
+            .any(|g| g.len() > MAX_LANE_GLOB)
             || r.labels.iter().any(|l| l.len() > MAX_LABEL_LEN)
     }) {
         return Err(Reject::TooLong);
     }
     let mut kept = Vec::with_capacity(rules.len());
     for r in rules {
-        if r.paths.is_empty() && r.labels.is_empty() {
+        if r.paths.is_empty() && r.labels.is_empty() && r.elements.is_empty() {
+            return Err(Reject::BadLane);
+        }
+        let elements: Vec<String> = r.elements.iter().map(|g| g.trim().to_owned()).collect();
+        if elements
+            .iter()
+            .any(|g| g.is_empty() || g.chars().any(|c| c.is_whitespace() || c.is_control()))
+        {
             return Err(Reject::BadLane);
         }
         let mut paths = Vec::with_capacity(r.paths.len());
@@ -488,6 +510,7 @@ pub fn check_lane_rules(target: &Target, rules: &[LaneRule]) -> Result<Vec<LaneR
         kept.push(LaneRule {
             paths,
             labels: r.labels.clone(),
+            elements,
             lane: r.lane,
         });
     }
@@ -531,6 +554,11 @@ impl State {
         let (lane, why) = match changes {
             Some(c) => lane_of(rules, c),
             None => (Lane::High, LaneWhy::by(LaneBy::NoChanges)),
+        };
+        // From format 61 a structural request is high, whatever its paths.
+        let (lane, why) = match self.structure_lane(root) {
+            Some(s) => (Lane::High, s),
+            None => (lane, why),
         };
         // `merge_ready` stands on the evidence's head, which the changes are
         // on whenever both are known.

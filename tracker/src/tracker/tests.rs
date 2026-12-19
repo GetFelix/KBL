@@ -2908,6 +2908,7 @@ mod review;
 mod review_checks;
 mod review_limit;
 mod selection;
+mod structure;
 mod sweep;
 mod texts;
 mod traces;

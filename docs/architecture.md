@@ -140,6 +140,8 @@ the `uses` links that came and went, so the map's history can be read back
 and set beside the merges that made it
 ([architecture history](work-tracker.md#architecture-history)).
 
+From format 61 ingest also sends the files at a request's head, and the tracker records what the request does to the structure: a new link between components, a component added, removed or moved. Such a request is high lane, never merges by its lane, and waits for a person to approve each new link ([structural changes](work-tracker.md#structural-changes)).
+
 `POST /v1/work/code/architecture` with `{}` lists the repos with a tree, each
 with the source it was read from, that commit and a count of problems; with `{"repo": "owner/name"}` it
 answers that repo's tree and problems, which the map draws, and from format

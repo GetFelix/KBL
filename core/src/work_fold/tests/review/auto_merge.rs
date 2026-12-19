@@ -27,6 +27,7 @@ pub(super) fn rules(docs: Lane) -> WorkRecord {
         rules: vec![LaneRule {
             paths: vec!["docs/".into()],
             labels: vec![],
+            elements: vec![],
             lane: docs,
         }],
         default: Some(Lane::High),
@@ -263,6 +264,7 @@ fn nothing_is_due_off_medium_stopped_or_under_new_rules() {
         rules: vec![LaneRule {
             paths: vec!["docs/".into(), "*.md".into()],
             labels: vec![],
+            elements: vec![],
             lane: Lane::Low,
         }],
         default: Some(Lane::High),

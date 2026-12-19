@@ -398,7 +398,7 @@
   ".filter(|t| t.work == WorkKind::Triage && t.parent.as_ref() == Some(target))",
   "let h = t.hold.as_ref().filter(|h| h.by == rec.by)?;"
  ],
- "core/src/work_fold.rs#merge_ready": [
+ "core/src/work_fold.rs#merge_ready_but_structure": [
   "e.pr == v.pr && v.head.as_deref() == Some(e.head.as_str()) && e.green()",
   "&& self.rules_pass_in_ci(root)",
   "&& self.holdouts_pass(root)"
@@ -913,6 +913,17 @@
  "core/src/work_fold/retro.rs#State::track_retro": [
   "if self.format() < FORMAT_V40 {",
   "} if agent && why.is_none_or(|w| w == ReleaseWhy::Failed) => Some(("
+ ],
+ "core/src/work_fold/structure.rs#State::pr_architecture": [
+  "if rec.actor != Actor::Tracker {",
+  "if it.pr.as_deref() != Some(pr) {"
+ ],
+ "core/src/work_fold/structure.rs#State::structure_approved": [
+  "if rec.actor != Actor::Person {",
+  "if edges.len() > MAX_APPROVED_EDGES {"
+ ],
+ "core/src/work_fold/structure.rs#State::structure_covered": [
+  ".is_none_or(|v| !v.unknown && v.edges.iter().all(|e| e.covered))"
  ],
  "core/src/work_fold/trust.rs#summary_trust": [
   "for p in it.paths.iter().filter(|p| p.done) {"
@@ -1606,6 +1617,9 @@
  "tracker/src/http.rs#retro_set": [
   "as_person(&call, rk, record).await"
  ],
+ "tracker/src/http.rs#structure_approve": [
+  "as_person(&call, rk, record).await"
+ ],
  "tracker/src/http.rs#supervisor_of": [
   "Ok(a) if a.supervisor().is_none() => Ok(a),"
  ],
@@ -1671,6 +1685,9 @@
  ],
  "tracker/src/http/features.rs#role_of": [
   "Some(o) => o.org.role_in(call.team.name(), &person),"
+ ],
+ "tracker/src/http/ingest.rs#architecture_request": [
+  "let w = match call.worker() {"
  ],
  "tracker/src/http/ingest.rs#closed_to": [
   "let (at, set) = org.with_view(|state, at| (at, Arc::new(state.closed_to(team))))?;"
@@ -1989,6 +2006,10 @@
   "files_ok(&c.commit, &c.files)?;",
   "return Err(refused(\"history_started\"));",
   ".append(&mut core, Actor::Person, person.clone(), record)"
+ ],
+ "tracker/src/tracker/architecture.rs#Tracker::ingest_architecture_request": [
+  "files_ok(head, &files)?;",
+  "return Err(refused(\"not_wanted\"));"
  ],
  "tracker/src/tracker/architecture.rs#files_ok": [
   "return Err(refused(\"bad_commit\"));",

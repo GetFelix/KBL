@@ -37,6 +37,7 @@ fn lowering_docs_shows_the_reverted_merge_the_candidate_would_have_taken() {
         &[LaneRule {
             paths: vec!["docs/".into()],
             labels: vec![],
+            elements: vec![],
             lane: Lane::Low,
         }],
         None,
