@@ -19,6 +19,9 @@ pub(crate) const MAX_WINDOW_DAYS: u64 = 366;
 
 const DAY_MS: u64 = 86_400_000;
 
+/// The most incidents one read lists; `count` says how many matched.
+pub(crate) const MAX_INCIDENTS_READ: usize = 100;
+
 /// Most records one history answer reads, matching or not.
 pub(crate) const HISTORY_SCAN: usize = 20_000;
 
@@ -142,6 +145,47 @@ impl<B: Broker> Tracker<B> {
             "rules": s.lanes,
             "auto_merge": s.auto_merges,
             "due": due,
+            "at": s.at,
+        }))
+    }
+
+    /// Incidents that started in the last `days` days, newest first, at most
+    /// [`MAX_INCIDENTS_READ`]: in `env` only when given, unresolved only
+    /// when `open`. Each carries its suspects, which the fold derives on
+    /// this read, and a person's attribution if there is one.
+    pub(crate) async fn incidents(
+        &self,
+        days: u64,
+        env: Option<&str>,
+        open: bool,
+    ) -> Result<Value, Error> {
+        self.begin().await?;
+        let core = self.0.core.lock().await;
+        let s = &core.state;
+        let to = super::now_ms() + 1;
+        let from = to.saturating_sub(days.saturating_mul(DAY_MS));
+        let mut picked: Vec<&kbl_core::work_fold::Incident> = s
+            .incidents
+            .iter()
+            .filter(|i| (from..to).contains(&i.started_ms))
+            .filter(|i| env.is_none_or(|e| i.env == e))
+            .filter(|i| !open || i.resolved_ms.is_none())
+            .collect();
+        picked.sort_by_key(|i| std::cmp::Reverse((i.started_ms, i.at)));
+        let count = picked.len();
+        let incidents: Vec<Value> = picked
+            .into_iter()
+            .take(MAX_INCIDENTS_READ)
+            .map(|i| {
+                let mut v = json!(i);
+                v["suspects"] = json!(s.incident_suspects(i));
+                v
+            })
+            .collect();
+        Ok(json!({
+            "days": days,
+            "count": count,
+            "incidents": incidents,
             "at": s.at,
         }))
     }

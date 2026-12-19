@@ -562,6 +562,7 @@ record if the fold accepts it:
 | `POST /v1/work/architecture/settings` `{source, repo, every_days?, off?}` (person token) | `architecture_set`: days between the station's sweeps of the repo, 1 to 90, the default 7 when left out, or `off: true` to stop ingest's drafts and sweeps. Format 54 |
 | `POST /v1/work/architecture/backfill` `{source, repo, commits: [{commit, committed_ms, files}]}` (person token) | `architecture_changed` with `backfill`, one for each commit whose architecture tree differs from the last, oldest first, before the repo's first live change (`history_started`). At most 50 commits and 8 MiB of text. See [backfill from git](#backfill-from-git). Format 59 |
 | `POST /v1/work/auto-merge` `{source, repo, on}` (person token) | `auto_merge_set`: turns [auto-merge](#auto-merge) on for a repo whose lane gate is open (`gate_closed` otherwise), or off. Format 57 |
+| `POST /v1/work/incidents/settings` `{source, repo, window_hours}` (person token) | `incident_settings_set`: the hours before an [incident](#incidents) in which a deploy makes a merged root of the repo a suspect, 1 to 720 (default 72). Format 60 |
 | `POST /v1/work/line/stop` `{source, repo, reason, fix?}` (person token) | `line_stopped`: [stops the repo's line](#stopping-the-line), so claims of work that would push to it wait. `fix` names an open item that fixes the cause, which stays claimable. Format 56 |
 | `POST /v1/work/line/restart` `{source, repo, why}` (person token) | `line_restarted`: restarts the repo's line. Format 56 |
 | `POST /v1/work/line/settings` `{source, repo, on_main_red}` (person token) | `line_set`: whether a red default branch stops the repo's line. Off by default. Format 56 |
@@ -604,7 +605,8 @@ A person's token can also read the team's work. These calls write nothing:
 | `GET /v1/work/metrics/time-to-human` | Time to first human action over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.count`, `p50_ms` and `p90_ms` of the waits a person ended in the window, the same per reason in `by_kind` (`proposal`, `question`, `failure`, `review`, `other`), `open` (items waiting now with no person action yet) and `oldest_open_since_ms`. `truncated` is true, with `complete_since_ms`, when the oldest finished waits were dropped past the 20,000 kept, or the tracker restored its state from a snapshot, and the window reaches back before what the fold has seen. Open waits are not in the percentiles. See [Time to first human action](#time-to-first-human-action) |
 | `GET /v1/work/metrics/summary-trust` | How often the summaries people marked were marked accurate over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.rated` (attempts whose standing mark was written in the window), `accurate`, `not_accurate`, `accurate_permille` (null with nothing rated), `unrated` (finished attempts with no mark now, whatever the window), `min_sample` (10) and `undated`. A person only. See [Summary trust](#summary-trust) |
 | `GET /v1/work/lines` | Each repo's [line](#stopping-the-line): `{lines: [{target, on_main_red, stop, waiting, history}], at}`. `stop` is `{cause, reason, at, at_ms, fix?}` while the line is stopped, `waiting` counts the items it holds back now, and `history` lists the last 20 stops with when and why each ended. Person only |
-| `GET /v1/work/metrics/lanes` | The [risk lanes](#risk-lanes) over the last `?days=` days (default 30, from 1 to 366), for the team, with the [baselines](#baselines) counted `?within=` days after each merge (default 14, from 1 to 90): `stats.lanes`, per lane, `merged` (requests merged in the window, by the lane they had), `would_merge` (those a low-lane auto-merge would have taken), `open`, from format 53 `deployed`, `rolled_back` and `reverted` among the merged, and `disagreed` and `would_merge_disagreed`, the merges whose [disagreement](#risk-lanes) signals show the lane misjudged them; `stats.disagreed` lists those merges and `stats.gates` each repo's gate for a lane-based merge; `open` lists each open root with its lane; `rules` the repos' rules; from format 57 `auto_merge`, each repo's [auto-merge](#auto-merge) with the kill switch's last trip, and `due`, the roots a lane-based merge would merge now with their request and head. Person only |
+| `GET /v1/work/incidents` | The [incidents](#incidents) that started in the last `?days=` days (default 30, from 1 to 366), only in `?env=` when given, only unresolved with `?open=true`: `{days, count, incidents: [{source, id, env, repos, started_ms, resolved_ms?, url?, title?, at, at_ms, attributed?, suspects: {window_hours, roots, left_out}}], at}`, newest first, at most 100. Each suspect is `{item, title, pr?, lane?, deployed_ms, sha, architecture?: {at, counts}}` |
+| `GET /v1/work/metrics/lanes` | The [risk lanes](#risk-lanes) over the last `?days=` days (default 30, from 1 to 366), for the team, with the [baselines](#baselines) counted `?within=` days after each merge (default 14, from 1 to 90): `stats.lanes`, per lane, `merged` (requests merged in the window, by the lane they had), `would_merge` (those a low-lane auto-merge would have taken), `open`, from format 53 `deployed`, `rolled_back` and `reverted` among the merged, from format 60 `escaped` (those a person named the cause of an [incident](#incidents)), and `disagreed` and `would_merge_disagreed`, the merges whose [disagreement](#risk-lanes) signals show the lane misjudged them; `stats.disagreed` lists those merges and `stats.gates` each repo's gate for a lane-based merge; `open` lists each open root with its lane; `rules` the repos' rules; from format 57 `auto_merge`, each repo's [auto-merge](#auto-merge) with the kill switch's last trip, and `due`, the roots a lane-based merge would merge now with their request and head. Person only |
 
 An unknown item answers `409` with `why: unknown_item`, like the agent calls.
 A path that is not a valid item id is a `400`.
@@ -2733,8 +2735,9 @@ exactly as without lanes.
   a `fix` (`review_fix`), a holdout scenario that failed (`holdout_failed`),
   a person's send-back for changes, counted from format 55
   (`changes_requested`), a red default branch with the root's merge as the
-  only one since green (`broke_main`), a rollback (`rolled_back`) and a
-  revert (`reverted`). The first three show a reviewer caught something on a
+  only one since green (`broke_main`), a rollback (`rolled_back`), a
+  revert (`reverted`) and, from format 60, an [incident](#incidents) a
+  person named it the cause of (`incident`). The first three show a reviewer caught something on a
   change the rules called safe; with auto-merge that catch would not happen.
   Per lane, `disagreed` counts the merged roots with any signal (once each)
   and each signal on its own, and `would_merge_disagreed` the disagreeing
@@ -2894,6 +2897,7 @@ without a person, once the shadow numbers say the lane rules are right.
   record. A merge GitHub refused is asked again on the next poll while the
   root is still due on that head.
 - **The kill switch.** A `reverted` or `rolled_back` on an auto-merged root,
+  a person naming it the cause of an [incident](#incidents) (format 60),
   or a red default branch whose only suspect it is, turns the repo's
   auto-merge off with the trip (`tripped`: when, the root and why) and
   [stops the repo's line](#stopping-the-line) with cause `kill_switch`. Both
@@ -2951,6 +2955,63 @@ counts.
 | `deployed` | A person, or ingest | A merged root, an environment and the deployed commit. Format 53 |
 | `rolled_back` | A person, or ingest | A merged root, an environment and the commit it went back to. Format 53 |
 | `reverted` | A person, or ingest | A merged root and the request that reverted it. Format 53 |
+
+### Incidents
+
+From format 60 an incident or alert goes on the log, and a person can name
+the merged roots that caused it. Deploys say where a merge went; an incident
+says something went wrong there.
+
+- **Recording one.** `{"kind": "incident", "source": "manual", "id": ...,
+  "env": "production", "repos": [{source, repo}], "started_ms": ...}` with
+  an optional `resolved_ms`, `url` and `title`, through
+  `POST /v1/work/records` by a person, or by ingest from an incident source.
+  `source` is `pagerduty`, `github` or `manual`, and `id` is the source's own
+  reference (1 to 200 bytes, unique per source). `env` is checked as a
+  deploy's is (`bad_deploy`). `repos` lists 1 to 8 repos it may concern, none
+  twice. A start of zero, a resolution before the start, a `url` that is not
+  https and a control character are refused as `bad_incident`. A `title`
+  (at most 200 bytes) is redacted like a note. An agent's is refused
+  (`actor_not_allowed`): the evidence may be about its own work.
+- **The same incident again.** A second `incident` with the same source and
+  id changes only `resolved_ms`; with the same resolution it is `no_change`,
+  so a source polled again writes nothing new.
+- **Suspects.** For each incident the fold works out, on every read, the
+  merged roots of its repos whose merge was deployed to `env` in the window
+  before it started (`started_ms` minus the repo's window, through
+  `started_ms`) and was not rolled back before it started. The window is 72
+  hours unless a person set the repo's own, 1 to 720, with
+  `POST /v1/work/incidents/settings {source, repo, window_hours}`
+  (`incident_settings_set`). Suspects are newest deploy first, at most 20,
+  and `left_out` counts the rest. Nothing stores them, so a deploy recorded
+  after the incident still joins. They are ordered by deploy time only:
+  there is no score, and no agent or model is named. A suspect whose merge an
+  [architecture change](#architecture-history) names gives that change's
+  offset and counts (`architecture.at`); its elements are the change's delta,
+  read with `POST /v1/work/code/architecture/history` and `at`.
+- **Attribution.** `{"kind": "incident_attributed", "source": ..., "id": ...,
+  "roots": [...]}`, by a person only, names 0 to 8 merged roots of the
+  incident's repos as its cause; an empty list says none of them. A later
+  one replaces the earlier, and the same list again is `no_change`. A root
+  not merged is `not_merged`, a child `not_a_root`, one outside the
+  incident's repos `bad_incident`, and an unknown incident `unknown_entry`.
+- **What it shows.** `GET /v1/work/incidents?days=&env=&open=` lists the
+  incidents that started in the last `days` days (default 30, 1 to 366),
+  newest first, at most 100 with `count` whole, each with its `suspects` and
+  `attributed`. A root a person named carries `incidents` on its item read.
+  [Lane metrics](#risk-lanes) count it as `escaped`, beside the lane's
+  rollbacks and reverts, and as the `incident` disagreement, which shuts the
+  lane gate. On an auto-merged root it trips the
+  [kill switch](#auto-merge).
+- **Bounds.** The fold keeps the latest 500 incidents by when they were first
+  recorded; an older one leaves the fold, with its attribution, and stays on
+  the log. A root is named the cause of at most 16.
+
+| Record | Written by | Holds |
+| --- | --- | --- |
+| `incident` | A person, or ingest | Source, reference, environment, repos, start, and an optional resolution, link and title. Format 60 |
+| `incident_attributed` | A person | An incident and the merged roots that caused it, or none. Format 60 |
+| `incident_settings_set` | A person | A repo and its suspect window in hours. Format 60 |
 
 ### Retro
 

@@ -819,6 +819,26 @@
  "core/src/work_fold/human_wait.rs#hide_covers": [
   "pub(super) fn hide_covers(&self, id: &ItemId, at_ms: u64, kind: Option<WaitKind>) -> bool {"
  ],
+ "core/src/work_fold/incidents.rs#State::incident_attributed": [
+  "if rec.actor != Actor::Person {",
+  "return Err(Reject::NotMerged);"
+ ],
+ "core/src/work_fold/incidents.rs#State::incident_recorded": [
+  "if rec.actor == Actor::Agent {",
+  "if known.resolved_ms == f.resolved_ms {"
+ ],
+ "core/src/work_fold/incidents.rs#State::incident_settings_set": [
+  "if hours == 0 || hours > MAX_INCIDENT_WINDOW_HOURS {"
+ ],
+ "core/src/work_fold/incidents.rs#State::incident_suspects": [
+  "&& d.rolled_back.as_ref().is_none_or(|r| r.at_ms >= start)"
+ ],
+ "core/src/work_fold/incidents.rs#text_ok": [
+  "if s.chars().any(char::is_control) {"
+ ],
+ "core/src/work_fold/incidents.rs#url_ok": [
+  "if !u.starts_with(\"https://\") || u.chars().any(|c| c.is_whitespace() || c.is_control()) {"
+ ],
  "core/src/work_fold/lanes.rs#BUILT_IN_HIGH": [
   "\".github/workflows/\",",
   "\".gitlab-ci.yml\","
@@ -1514,6 +1534,12 @@
  ],
  "tracker/src/http.rs#in_team": [
   "if !(rest.starts_with(\"work/\") || rest.starts_with(\"ingest/\")) {"
+ ],
+ "tracker/src/http.rs#incident_settings": [
+  "as_person(&call, rk, record).await"
+ ],
+ "tracker/src/http.rs#incidents": [
+  ".clamp(1, crate::tracker::reads::MAX_WINDOW_DAYS);"
  ],
  "tracker/src/http.rs#index": [
   "async fn index() -> Json<Value> {"

@@ -168,6 +168,10 @@ pub struct LaneCount {
     pub rolled_back: u64,
     #[serde(default)]
     pub reverted: u64,
+    /// Of those merged, the ones a person confirmed caused an incident: the
+    /// lane's escaped defects (format 60).
+    #[serde(default)]
+    pub escaped: u64,
     /// Of those merged, the ones something on or after the request showed
     /// the lane misjudged, and how many showed each signal.
     #[serde(default)]
@@ -201,6 +205,9 @@ pub struct Disagreement {
     /// A later request reverted it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reverted: bool,
+    /// A person confirmed it caused an incident (format 60).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incident: bool,
 }
 
 impl Disagreement {
@@ -211,6 +218,7 @@ impl Disagreement {
             || self.broke_main
             || self.rolled_back
             || self.reverted
+            || self.incident
     }
 }
 
@@ -225,6 +233,8 @@ pub struct DisagreementCount {
     pub broke_main: u64,
     pub rolled_back: u64,
     pub reverted: u64,
+    #[serde(default)]
+    pub incident: u64,
 }
 
 impl DisagreementCount {
@@ -239,6 +249,7 @@ impl DisagreementCount {
         self.broke_main += u64::from(d.broke_main);
         self.rolled_back += u64::from(d.rolled_back);
         self.reverted += u64::from(d.reverted);
+        self.incident += u64::from(d.incident);
     }
 }
 
@@ -548,6 +559,7 @@ impl State {
                 deployed: 0,
                 rolled_back: 0,
                 reverted: 0,
+                escaped: 0,
                 disagreed: DisagreementCount::default(),
                 would_merge_disagreed: 0,
             })
@@ -566,6 +578,7 @@ impl State {
                 c.deployed += u64::from(!it.deploys.is_empty());
                 c.rolled_back += u64::from(it.rollbacks > 0);
                 c.reverted += u64::from(it.reverted.is_some());
+                c.escaped += u64::from(!it.incidents.is_empty());
                 c.disagreed.add(d);
                 c.would_merge_disagreed += u64::from(o.would_merge && d.any());
                 if d.any() {
@@ -636,6 +649,7 @@ impl State {
             broke_main: broke.contains(root),
             rolled_back: r.rollbacks > 0,
             reverted: r.reverted.is_some(),
+            incident: !r.incidents.is_empty(),
             ..Disagreement::default()
         };
         // A review's fix and a holdout's fix are both children of the root

@@ -3402,3 +3402,43 @@ fn the_fifty_ninth_format_backfills_architecture_history() {
     assert_eq!(h.changes[1].committed_ms, Some(950));
     assert_eq!(h.digest.as_deref(), Some("c".repeat(64).as_str()));
 }
+
+/// The sixtieth format records incidents. The record is refused before the
+/// raise. After it an agent's incident is refused and the same incident
+/// again changes nothing until its resolution moves. Two roots reached
+/// production an hour apart and one was rolled back before the incident
+/// started, so only the other is a suspect; a person names it the cause,
+/// and its lane counts one escaped defect. Its folded state is pinned in
+/// `wasm/golden/format_60.state.json`.
+const FORMAT_60_LOG: &str = include_str!("work_format_60.jsonl");
+
+#[test]
+fn the_sixtieth_format_ties_incidents_to_merged_roots() {
+    use kbl_core::work::{IncidentSource, Lane};
+    assert_eq!(kbl_core::work::FORMAT_V60, 60);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V60) };
+    let log = entries(FORMAT_60_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    let whys: Vec<Reject> = s.rejections.iter().map(|r| r.why).collect();
+    assert_eq!(
+        whys,
+        [Reject::Format, Reject::ActorNotAllowed, Reject::NoChange]
+    );
+    let inc = s.incident(IncidentSource::Pagerduty, "Q1ABC").unwrap();
+    assert_eq!(inc.resolved_ms, Some(9_000_000));
+    let r2 = kbl_core::names::ItemId::new("r2".to_owned()).unwrap();
+    let sus = s.incident_suspects(inc);
+    let ids: Vec<&kbl_core::names::ItemId> = sus.roots.iter().map(|r| &r.item).collect();
+    assert_eq!(ids, [&r2]);
+    assert_eq!(sus.window_hours, 24);
+    assert_eq!(
+        inc.attributed.as_ref().unwrap().roots,
+        std::slice::from_ref(&r2)
+    );
+    assert_eq!(s.items[&r2].incidents.len(), 1);
+    let high = &s.lane_stats(0, u64::MAX).lanes[Lane::High as usize];
+    assert_eq!((high.merged, high.escaped, high.rolled_back), (2, 1, 1));
+}
