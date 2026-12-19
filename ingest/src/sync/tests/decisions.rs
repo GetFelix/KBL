@@ -21,6 +21,7 @@ fn created(url: &str) -> Res {
 fn commit_as(rig: &Rig, item: &str, n: u32, title: &str, text: &str, supersedes: Option<u32>) {
     let version = rig.tracker.state().features[&id(item)].version;
     rig.tracker.person(WorkRecord::RulingCommitted {
+        edges: Vec::new(),
         item: id(item),
         n,
         title: title.into(),

@@ -347,6 +347,7 @@ impl State {
                         ruling,
                     },
                     WorkRecord::RulingCommitted {
+                        edges: prop.edges.clone(),
                         item: cmd.item.clone(),
                         n: ruling,
                         title: prop.title.clone(),

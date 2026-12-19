@@ -29,6 +29,7 @@ fn feature_with(item: &str, items: u32) -> WorkRecord {
 
 fn commit(n: u32, version: u64) -> WorkRecord {
     WorkRecord::RulingCommitted {
+        edges: Vec::new(),
         item: id("f1"),
         n,
         title: format!("D{n}"),
@@ -42,6 +43,7 @@ fn commit(n: u32, version: u64) -> WorkRecord {
 
 fn supersede(n: u32, old: u32, version: u64) -> WorkRecord {
     WorkRecord::RulingCommitted {
+        edges: Vec::new(),
         item: id("f1"),
         n,
         title: format!("D{n}"),
@@ -55,6 +57,7 @@ fn supersede(n: u32, old: u32, version: u64) -> WorkRecord {
 
 fn propose(p: u32) -> WorkRecord {
     WorkRecord::RulingProposed {
+        edges: Vec::new(),
         section: None,
         item: id("f1"),
         p,
@@ -288,6 +291,7 @@ fn an_accept_reserves_the_next_ruling_for_its_own_commit() {
         ruling: 1,
     });
     let wrong = l.person(WorkRecord::RulingCommitted {
+        edges: Vec::new(),
         item: id("f1"),
         n: 1,
         title: "P2".into(),
@@ -298,6 +302,7 @@ fn an_accept_reserves_the_next_ruling_for_its_own_commit() {
         affects: vec![],
     });
     let landed = l.person(WorkRecord::RulingCommitted {
+        edges: Vec::new(),
         item: id("f1"),
         n: 1,
         title: "P1".into(),
@@ -648,6 +653,7 @@ fn a_reservation_at_the_cap_clears_with_a_supersede() {
         ruling: MAX_RULINGS as u32 + 1,
     });
     let from = |supersedes| WorkRecord::RulingCommitted {
+        edges: Vec::new(),
         item: id("f1"),
         n: MAX_RULINGS as u32 + 1,
         title: "P1".into(),
@@ -840,6 +846,7 @@ fn commit_affecting(n: u32, version: u64, affects: &[&str]) -> WorkRecord {
         unreachable!()
     };
     WorkRecord::RulingCommitted {
+        edges: Vec::new(),
         item: id("f1"),
         n,
         title: format!("D{n}"),
@@ -1297,6 +1304,7 @@ fn the_bulk_lights_equal_each_features_light_across_many_features_and_items() {
         }
         if n % 4 == 0 {
             l.person(WorkRecord::RulingProposed {
+                edges: Vec::new(),
                 section: None,
                 item: id(&g),
                 p: 1,

@@ -356,6 +356,9 @@ pub(super) struct CommitBody {
     /// Built items this ruling invalidates; none by default.
     #[serde(default)]
     affects: Vec<ItemId>,
+    /// Links between components it decides, by their lifted ids.
+    #[serde(default)]
+    edges: Vec<kbl_core::architecture::Edge>,
 }
 
 pub(super) async fn commit<B: Broker>(
@@ -370,6 +373,7 @@ pub(super) async fn commit<B: Broker>(
         supersedes: None,
         from_proposal: b.from_proposal,
         affects: b.affects,
+        edges: b.edges,
     };
     act(&call, &headers, rk, b.feature, commit).await
 }
@@ -384,6 +388,9 @@ pub(super) struct SupersedeBody {
     expected_version: u64,
     #[serde(default)]
     affects: Vec<ItemId>,
+    /// The new ruling's links. The old one's are not carried over.
+    #[serde(default)]
+    edges: Vec<kbl_core::architecture::Edge>,
 }
 
 pub(super) async fn supersede<B: Broker>(
@@ -398,6 +405,7 @@ pub(super) async fn supersede<B: Broker>(
         supersedes: Some(b.supersedes),
         from_proposal: None,
         affects: b.affects,
+        edges: b.edges,
     };
     act(&call, &headers, rk, b.feature, commit).await
 }
@@ -410,6 +418,8 @@ pub(super) struct ProposeBody {
     text: String,
     /// The heading slug of the spec section the proposal is about.
     section: Option<String>,
+    #[serde(default)]
+    edges: Vec<kbl_core::architecture::Edge>,
 }
 
 pub(super) async fn propose<B: Broker>(
@@ -421,6 +431,7 @@ pub(super) async fn propose<B: Broker>(
         title: b.title,
         text: b.text,
         section: b.section,
+        edges: b.edges,
     };
     act(&call, &headers, rk, b.feature, propose).await
 }
@@ -435,6 +446,8 @@ pub(super) struct AcceptBody {
     text: Option<String>,
     #[serde(default)]
     affects: Vec<ItemId>,
+    /// Links to commit instead of the proposal's.
+    edges: Option<Vec<kbl_core::architecture::Edge>>,
 }
 
 pub(super) async fn accept<B: Broker>(
@@ -447,6 +460,7 @@ pub(super) async fn accept<B: Broker>(
         expected_version: b.expected_version,
         text: b.text,
         affects: b.affects,
+        edges: b.edges,
     };
     act(&call, &headers, rk, b.feature, accept).await
 }

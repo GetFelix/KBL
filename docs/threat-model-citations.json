@@ -772,6 +772,9 @@
  "core/src/work_fold/feature.rs#State::rulings_seen": [
   "Some(h) if h.by == rec.by && it.closed.is_none() => {}"
  ],
+ "core/src/work_fold/feature.rs#check_ruling_edges": [
+  "if edges.len() > MAX_RULING_EDGES {"
+ ],
  "core/src/work_fold/feature.rs#preview_publish": [
   "let mut copy = state.clone();",
   "if let Err(why) = copy.try_apply(offset, &rec) {",

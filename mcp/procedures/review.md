@@ -18,6 +18,8 @@ recommendation with `work_verdict`. Never a commit, a push or a comment on the p
    `architecture/` directory, a part, type, method or link the change adds, moves or removes without
    updating it is a `fix` finding. Hold the diff against the `architecture` slice in `work_context`:
    a call the diff adds between parts the slice shows unlinked, with no `uses` added for it, is one.
+   A link the change adds between components that no ruling covers yet is not a finding: a person
+   rules on it. Say in your verdict whether the link is sound, and name a better one if it is not.
 4. For each problem, call `work_finding` with its severity, file and line, a short title and the
    scenario that goes wrong. Choose its verdict: `fix` when the request must not merge without it,
    `defer` for real work outside this change, `dismiss` only to record something you checked and

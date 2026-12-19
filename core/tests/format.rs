@@ -3481,5 +3481,14 @@ fn the_sixty_first_format_holds_structural_changes_for_a_person() {
     assert!(s.structure_covered(&r1));
     let lane = s.lane(&r1).unwrap();
     assert_eq!((lane.lane, lane.why.by), (Lane::High, LaneBy::Structure));
+    // A proposal and a ruling name the link they decide.
+    let f1 = kbl_core::names::ItemId::new("f1".to_owned()).unwrap();
+    let f = &s.features[&f1];
+    let link = kbl_core::architecture::Edge {
+        from: "app/ui".into(),
+        to: "tracker/http".into(),
+    };
+    assert_eq!(f.proposals[0].edges, std::slice::from_ref(&link));
+    assert_eq!(f.rulings[0].edges, [link]);
     assert_eq!(s.lanes[0].rules[1].elements, ["core/work-fold/**"]);
 }

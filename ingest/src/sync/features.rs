@@ -1268,6 +1268,7 @@ fn proposal(
         &c.author
     };
     WorkRecord::RulingProposed {
+        edges: Vec::new(),
         section: None,
         item: f.item.clone(),
         p: 0,

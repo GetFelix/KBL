@@ -480,8 +480,19 @@ struct WorkProposeRulingArgs {
     text: String,
     /// The heading slug of the spec section the proposal is about, at most 128 bytes, such as `retention-window`. Without it the proposal lists under "Not placed" in the spec's margin.
     section: Option<String>,
+    /// Links between components your change adds and the proposal decides, at most 20, each by the lifted ids the request's `structure` names, such as `{"from": "app/ui", "to": "tracker/http"}`. Once a decider commits it, the ruling covers those links.
+    edges: Option<Vec<EdgeArg>>,
     /// Your own key for this write, 1 to 64 characters of A-Z, a-z, 0-9, - and _. Send it again with the same key and arguments if you did not see the answer: the tracker answers with the first write (`replayed: true`) instead of writing twice.
     request_key: Option<String>,
+}
+
+/// A link between two components or containers, by their full element ids.
+#[derive(Deserialize, JsonSchema)]
+struct EdgeArg {
+    /// The part that uses, such as `app/ui`.
+    from: String,
+    /// The part it uses, such as `tracker/http`.
+    to: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1044,7 +1055,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Propose a ruling on the feature the item you hold is under. It commits nothing: a decider reads it in KBL and accepts or rejects it, and you cannot do either. Give a title and the text, and the spec section's heading slug if it is about one. At most 3 of yours are open at once on one feature; more is refused as `limit_reached` until a decider answers. Refused for an item you do not hold, an item under no feature, and a closed feature."
+        description = "Propose a ruling on the feature the item you hold is under. It commits nothing: a decider reads it in KBL and accepts or rejects it, and you cannot do either. Give a title and the text, and the spec section's heading slug if it is about one. When your change adds a link between components, name it in `edges` and say why in the text: the request does not merge until a person covers it. At most 3 of yours are open at once on one feature; more is refused as `limit_reached` until a decider answers. Refused for an item you do not hold, an item under no feature, and a closed feature."
     )]
     async fn work_propose_ruling(
         &self,
@@ -1054,6 +1065,12 @@ impl Server {
         let mut body = json!({ "item": item, "title": a.title, "text": a.text });
         if let Some(section) = a.section {
             body["section"] = json!(section);
+        }
+        if let Some(edges) = a.edges {
+            body["edges"] = edges
+                .iter()
+                .map(|e| json!({ "from": e.from, "to": e.to }))
+                .collect();
         }
         let reply = self
             .work()?
