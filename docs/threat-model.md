@@ -533,7 +533,7 @@ address is set ([metrics.md](metrics.md)). The API listener never serves it.
 
 `kbl-tool work replay` reads `work.events` with the same Felix sign-in as
 `work export`, or a backup file with no network, and prints what candidate
-lane rules or review checks would have changed
+lane rules, review checks or triage policy would have changed
 ([replaying a policy](work-tracker.md#replaying-a-policy)).
 It writes nothing to Felix or the tracker: the candidate stays a local file,
 and the fold it runs it in is a second, local fold (`core/src/replay.rs`).
@@ -541,7 +541,11 @@ The candidate is checked as the fold checks a `lanes_set` or a
 `review_checks_set` (`core/src/work_fold/lanes.rs#check_lane_rules`,
 `core/src/work_fold/review_checks.rs#check_review_checks`), so a file the
 route would refuse is refused. Review checks are matched against the real
-fold, never folded in, so nothing they would open exists anywhere. A backup file is read only after its header, offsets and
+fold, never folded in, so nothing they would open exists anywhere. A
+triage policy is parsed as the tracker parses its own
+(`core/src/triage_policy.rs#TriagePolicy::parse`) and asked only about roots
+the fold would let a policy accept (`core/src/work_fold.rs#policy_blocker`),
+so it reports no acceptance the tracker could not have written. A backup file is read only after its header, offsets and
 checksum agree (`tool/src/backup.rs#work_records`). The report prints item
 ids, titles and request references a person of the team can already read.
 The candidate's override is a field no record sets and the state never
