@@ -1081,7 +1081,7 @@ fn WaitingLinks(waiting: Vec<crate::logic::structure::Waiting>) -> Element {
             p { class: "note", "Open requests add these links between components. Each needs an approval or a ruling before its request can merge." }
             ul { class: "child-list",
                 for w in waiting {
-                    li { key: "{w.item}:{w.link.from}>{w.link.to}",
+                    li { key: "{w.item}/{w.link.from}/{w.link.to}",
                         span { class: "structure-link", "{link_text(&w.link.from, &w.link.to)}" }
                         " "
                         button {

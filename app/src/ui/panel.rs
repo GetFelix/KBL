@@ -1107,7 +1107,7 @@ fn StructureOf(item: ItemRow, s: crate::logic::structure::StructureRow) -> Eleme
             if !s.edges.is_empty() {
                 ul { class: "child-list structure-links",
                     for e in s.edges.clone() {
-                        li { key: "{e.from}>{e.to}", "data-covered": "{e.covered}",
+                        li { key: "{e.from}/{e.to}", "data-covered": "{e.covered}",
                             if e.covered || !signed_in {
                                 span { class: "structure-link", "{link_text(&e.from, &e.to)}" }
                             } else {
