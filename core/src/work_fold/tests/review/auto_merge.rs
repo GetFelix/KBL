@@ -21,7 +21,7 @@ fn head_of(n: u32) -> String {
     format!("{n:040x}")
 }
 
-fn rules(docs: Lane) -> WorkRecord {
+pub(super) fn rules(docs: Lane) -> WorkRecord {
     WorkRecord::LanesSet {
         target: felix(),
         rules: vec![LaneRule {
@@ -50,7 +50,7 @@ fn status(n: u32, phase: PrPhase) -> WorkRecord {
 
 /// Root `r{n}` worked by w1, its request green with a merge verdict from w3
 /// and changes under `path`: `merge_ready`, not merged.
-fn ready_root(l: &mut Log, n: u32, path: &str) {
+pub(super) fn ready_root(l: &mut Log, n: u32, path: &str) {
     let (root, review) = (format!("r{n}"), format!("v{n}"));
     l.tracker(WorkRecord::Imported {
         item: id(&root),
@@ -124,7 +124,7 @@ fn ready_root(l: &mut Log, n: u32, path: &str) {
     });
 }
 
-fn merge(l: &mut Log, n: u32) {
+pub(super) fn merge(l: &mut Log, n: u32) {
     l.tracker(status(n, PrPhase::Merged));
     l.tracker(WorkRecord::Closed {
         item: id(&format!("r{n}")),

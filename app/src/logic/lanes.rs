@@ -56,6 +56,71 @@ pub struct AutoMergeLine {
     pub tripped: Option<(String, String)>,
 }
 
+/// One lane's or station's revert and rework counts, over the merges whose days have passed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BaselineLine {
+    /// A lane (`low`) or a station's work kind (`fix`).
+    pub name: String,
+    pub settled: usize,
+    pub reverted: usize,
+    pub reworked: usize,
+    pub pending: usize,
+}
+
+/// Revert and rework within some days of each merge, per lane and per station.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Baselines {
+    pub within_days: usize,
+    pub lanes: Vec<BaselineLine>,
+    pub stations: Vec<BaselineLine>,
+}
+
+fn parse_baseline(v: &Value, name_key: &str) -> Option<BaselineLine> {
+    Some(BaselineLine {
+        name: v.get(name_key)?.as_str()?.to_owned(),
+        settled: whole(v.get("settled"))?,
+        reverted: whole(v.get("reverted"))?,
+        reworked: whole(v.get("reworked"))?,
+        pending: whole(v.get("pending"))?,
+    })
+}
+
+/// The tracker's baselines, or None from a tracker that sends none or one that does not read.
+fn parse_baselines(v: Option<&Value>) -> Option<Baselines> {
+    let v = v?;
+    let list = |key: &str, name: &str| -> Option<Vec<BaselineLine>> {
+        v.get(key)?
+            .as_array()?
+            .iter()
+            .map(|l| parse_baseline(l, name))
+            .collect()
+    };
+    Some(Baselines {
+        within_days: whole(v.get("within_days"))?,
+        lanes: list("lanes", "lane")?,
+        stations: list("stations", "work")?,
+    })
+}
+
+/// "1 of 4", or "None settled yet" when no merge's days have passed.
+pub fn share_text(n: usize, settled: usize) -> String {
+    if settled == 0 {
+        "None settled yet".into()
+    } else {
+        format!("{n} of {settled}")
+    }
+}
+
+/// A station's name as the page writes it: the work kind in words.
+pub fn station_name(work: &str) -> String {
+    let words = work.replace('_', " ");
+    let mut c = words.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => words,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LaneMetrics {
     pub days: u32,
@@ -63,6 +128,8 @@ pub struct LaneMetrics {
     pub gates: Vec<GateLine>,
     pub disagreed: Vec<DisagreedRoot>,
     pub auto_merge: Vec<AutoMergeLine>,
+    /// None from a tracker that sends no baselines.
+    pub baselines: Option<Baselines>,
 }
 
 fn whole(v: Option<&Value>) -> Option<usize> {
@@ -167,6 +234,7 @@ pub fn parse_lane_metrics(body: &Value) -> Option<LaneMetrics> {
         gates,
         disagreed,
         auto_merge,
+        baselines: parse_baselines(body.get("baselines")),
     })
 }
 
@@ -378,5 +446,30 @@ mod tests {
             parse_lane_metrics(&json!({"days": 30, "stats": {"lanes": [{"lane": "low"}]}}))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn baselines_read_per_lane_and_station_and_an_older_tracker_sends_none() {
+        let mut body = sample();
+        assert!(parse_lane_metrics(&body).unwrap().baselines.is_none());
+        body["baselines"] = json!({
+            "within_days": 14,
+            "lanes": [{ "lane": "low", "settled": 4, "reverted": 1, "reworked": 2, "pending": 3 }],
+            "stations": [{ "work": "fix_main", "settled": 0, "reverted": 0, "reworked": 0, "pending": 1 }]
+        });
+        let b = parse_lane_metrics(&body).unwrap().baselines.unwrap();
+        assert_eq!(b.within_days, 14);
+        assert_eq!(b.lanes[0].name, "low");
+        assert_eq!(
+            share_text(b.lanes[0].reworked, b.lanes[0].settled),
+            "2 of 4"
+        );
+        assert_eq!(share_text(0, b.stations[0].settled), "None settled yet");
+        assert_eq!(station_name(&b.stations[0].name), "Fix main");
+        // A baseline that does not read is left out, not the page.
+        body["baselines"] =
+            json!({ "within_days": 14, "lanes": [{ "lane": "low" }], "stations": [] });
+        let m = parse_lane_metrics(&body).unwrap();
+        assert!(m.baselines.is_none());
     }
 }

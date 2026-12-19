@@ -9,7 +9,7 @@ use super::Top;
 use crate::app::{self, Store};
 use crate::logic::lanes::{
     GateLine, auto_merge_on, auto_merge_request, auto_merge_text, disagreed_text, gate_text,
-    lane_name, root_signals,
+    lane_name, root_signals, share_text, station_name,
 };
 use crate::logic::numbers::{Row, WINDOWS, metrics_text, trust_text};
 use crate::tracker::Outcome;
@@ -311,11 +311,48 @@ fn Lanes(days: u32) -> Element {
                 })
                 .collect();
             let roots = m.disagreed.clone();
+            let baseline_rows = |lines: &[crate::logic::lanes::BaselineLine],
+                                 name: &dyn Fn(&str) -> String|
+             -> Vec<Row> {
+                lines
+                    .iter()
+                    .map(|b| Row {
+                        label: name(&b.name),
+                        cells: vec![
+                            share_text(b.reverted, b.settled),
+                            share_text(b.reworked, b.settled),
+                            b.pending.to_string(),
+                        ],
+                    })
+                    .collect()
+            };
+            let baselines = m.baselines.clone().map(|b| {
+                (
+                    b.within_days,
+                    baseline_rows(&b.lanes, &|n| lane_name(n).to_string()),
+                    baseline_rows(&b.stations, &|n| station_name(n)),
+                )
+            });
+            let baseline_head = |first: &str| -> Vec<String> {
+                vec![
+                    first.into(),
+                    "Reverted".into(),
+                    "Reworked".into(),
+                    "Too recent".into(),
+                ]
+            };
             rsx! {
                 Table {
                     head: vec!["Lane".into(), "Merged".into(), "Would auto-merge".into(), "Disagreed".into()],
                     rows,
                     empty: "No lanes in this window.",
+                }
+                if let Some((within, lanes, stations)) = baselines {
+                    p { class: "note",
+                        "Within {within} days of each merge: reverted by a later request, or changed again by a later merge to the same files. A merge counts once its {within} days have passed."
+                    }
+                    Table { head: baseline_head("Lane"), rows: lanes, empty: "No merges in this window." }
+                    Table { head: baseline_head("Station"), rows: stations, empty: "No merges in this window." }
                 }
                 if gates.is_empty() {
                     p { class: "note", "No repo has lane rules, so no repo has a gate for auto-merge." }

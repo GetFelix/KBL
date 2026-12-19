@@ -1011,6 +1011,7 @@ fn a_ci_mapping_names_the_records_own_checks() {
 }
 
 mod auto_merge;
+mod baselines;
 mod checks;
 mod holdouts;
 mod lanes;

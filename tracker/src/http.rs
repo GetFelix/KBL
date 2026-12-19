@@ -2957,15 +2957,27 @@ async fn summary_trust<B: Broker>(call: Call<B>, Query(q): Query<WindowQuery>) -
     }
 }
 
-/// Merges per risk lane over the last `days` days, and the open requests'
-/// lanes now. Shadow only.
-async fn lane_metrics<B: Broker>(call: Call<B>, Query(q): Query<WindowQuery>) -> Response {
+#[derive(Deserialize)]
+struct LaneQuery {
+    days: Option<u64>,
+    /// Days after each merge in which a revert or a rework counts.
+    within: Option<u64>,
+}
+
+/// The most days after a merge a revert or a rework is counted in.
+const MAX_WITHIN_DAYS: u64 = 90;
+
+/// Merges per risk lane over the last `days` days, their revert and rework
+/// baselines `within` days of each merge, and the open requests' lanes now.
+/// Shadow only.
+async fn lane_metrics<B: Broker>(call: Call<B>, Query(q): Query<LaneQuery>) -> Response {
     let days = q
         .days
         .unwrap_or(30)
         .clamp(1, crate::tracker::reads::MAX_WINDOW_DAYS);
+    let within = q.within.unwrap_or(14).clamp(1, MAX_WITHIN_DAYS);
     match call.person() {
-        Ok(_) => reply(call.tracker().lane_metrics(days).await),
+        Ok(_) => reply(call.tracker().lane_metrics(days, within).await),
         Err(d) => denied(d),
     }
 }
