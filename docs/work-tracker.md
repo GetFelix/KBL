@@ -2822,7 +2822,12 @@ depends on another.
   cover most requests get.
 - **What shows.** The item read gives `structure: {head, unknown, edges:
   [{from, to, covered, ruling?}], edges_removed, parts, named, elements}`,
-  where `ruling` is the number of the ruling that covers the link.
+  where `ruling` is the number of the ruling that covers the link. The
+  item panel lists these links with what covers each; a person ticks the
+  uncovered ones, says why, and approves them, or rules on them when the
+  item is a feature. The Architecture map draws the links open requests add
+  that nobody has covered as dashed lines marked "needs a ruling", between
+  the boxes that hold their ends, and lists every one below the map.
 
 | Record | Written by | Holds |
 | --- | --- | --- |

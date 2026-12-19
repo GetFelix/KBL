@@ -46,6 +46,7 @@ pub mod spec_marks;
 pub mod spend;
 pub mod stages;
 pub mod story;
+pub mod structure;
 pub mod system;
 pub mod theme;
 pub mod views;
