@@ -158,3 +158,134 @@ fn the_trend_keeps_the_last_ninety() {
     assert_eq!((d.count, d.points.len()), (100, MAX_DRIFT_POINTS));
     assert_eq!(d.points[0].totals.unlinked, 11);
 }
+
+// The station: a rise above the count at the last pass opens a pass.
+
+const DAY: u64 = 86_400_000;
+
+fn asked() -> WorkRecord {
+    WorkRecord::ArchitectureRequested {
+        target: felix(),
+        reason: crate::work::ArchitectureReason::Asked,
+        commit: None,
+    }
+}
+
+fn at(l: &mut Log, at_ms: u64) {
+    l.0.last_mut().unwrap().1.at_ms = at_ms;
+}
+
+fn passes(s: &State) -> Vec<&Item> {
+    s.open_architecture().collect()
+}
+
+/// Claims and completes the one open pass.
+fn finish(l: &mut Log) {
+    let id = passes(&fold(&l.0))[0].id.clone();
+    l.agent("w1", claimed(id.as_str(), 1));
+    l.agent("w1", done(id.as_str(), 1, 0));
+}
+
+/// A log whose pass closed with `broker` at 2 links and 1 file (gate 3).
+fn swept_at_three() -> Log {
+    let mut l = raised();
+    l.person(asked());
+    l.tracker(drift('a', vec![part("broker", 2, 1)]));
+    finish(&mut l);
+    l
+}
+
+#[test]
+fn a_rise_opens_a_drift_pass_naming_the_parts_that_rose() {
+    let mut l = raised();
+    // No pass has closed yet: nothing to measure a rise from.
+    l.tracker(drift('a', vec![part("broker", 2, 1)]));
+    l.tracker(drift('b', vec![part("broker", 9, 1)]));
+    assert!(passes(&fold(&l.0)).is_empty());
+
+    let mut l = swept_at_three();
+    let s = fold(&l.0);
+    let scope = s.architecture_scope(&felix()).unwrap();
+    assert_eq!(scope.swept.as_ref().unwrap().gate, 3);
+    // A fall opens nothing.
+    l.tracker(drift('b', vec![part("broker", 1, 1)]));
+    assert!(passes(&fold(&l.0)).is_empty());
+    // Back to the swept count opens nothing either.
+    l.tracker(drift('c', vec![part("broker", 2, 1)]));
+    assert!(passes(&fold(&l.0)).is_empty());
+    // A rise past it does, for the part that rose.
+    l.tracker(drift('d', vec![part("broker", 2, 1), part("client", 1, 0)]));
+    let s = fold(&l.0);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let pass = passes(&s);
+    assert_eq!(pass.len(), 1);
+    let note = pass[0].architecture.as_ref().unwrap();
+    assert_eq!(note.reason, crate::work::ArchitectureReason::Drift);
+    assert_eq!(note.commit, Some("d".repeat(40)));
+    assert_eq!(note.rose, ["client"]);
+    assert_eq!(pass[0].tier, Some(TIERS - 1));
+}
+
+#[test]
+fn drift_opens_at_most_one_pass_a_day() {
+    let mut l = swept_at_three();
+    l.tracker(drift('b', vec![part("broker", 3, 1)]));
+    at(&mut l, 10 * DAY);
+    finish(&mut l);
+    // Closed at a gate of 4; a rise within the day waits.
+    l.tracker(drift('c', vec![part("broker", 4, 1)]));
+    at(&mut l, 10 * DAY + 1000);
+    assert!(passes(&fold(&l.0)).is_empty());
+    // A day on, the next rise opens one.
+    l.tracker(drift('d', vec![part("broker", 5, 1)]));
+    at(&mut l, 11 * DAY);
+    assert_eq!(passes(&fold(&l.0)).len(), 1);
+}
+
+#[test]
+fn the_station_off_or_full_opens_no_drift_pass() {
+    let mut l = swept_at_three();
+    l.person(WorkRecord::ArchitectureSet {
+        target: felix(),
+        every_days: None,
+        off: true,
+    });
+    l.tracker(drift('b', vec![part("broker", 5, 1)]));
+    assert!(passes(&fold(&l.0)).is_empty());
+
+    let mut l = swept_at_three();
+    for n in 0..crate::work::MAX_OPEN_ARCHITECTURE {
+        l.tracker(WorkRecord::ArchitectureRequested {
+            target: Target {
+                source: "github".into(),
+                repo: format!("o/r{n}"),
+            },
+            reason: crate::work::ArchitectureReason::Missing,
+            commit: Some("a".repeat(40)),
+        });
+    }
+    l.tracker(drift('b', vec![part("broker", 5, 1)]));
+    let s = fold(&l.0);
+    // The drift itself stands; the pass waits for the next rise.
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    assert_eq!(s.architecture_drift_of(&felix()).unwrap().totals.gate(), 6);
+    assert!(s.architecture_scope(&felix()).unwrap().open.is_none());
+}
+
+#[test]
+fn no_record_may_ask_for_a_drift_pass() {
+    let mut l = raised();
+    for by in ["tracker", "person"] {
+        let rec = WorkRecord::ArchitectureRequested {
+            target: felix(),
+            reason: crate::work::ArchitectureReason::Drift,
+            commit: Some("a".repeat(40)),
+        };
+        if by == "tracker" {
+            l.tracker(rec);
+        } else {
+            l.person(rec);
+        }
+        assert_eq!(last_rejection(&l), Some(Reject::ActorNotAllowed));
+    }
+}

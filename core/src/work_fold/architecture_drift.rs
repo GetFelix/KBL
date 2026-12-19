@@ -2,12 +2,14 @@
 //! architecture tree and its call graph for the same commit, it counts what
 //! the files leave out, per outermost part, and writes `architecture_drift`
 //! if a count changed. The fold keeps each repo's last record and a ring of
-//! recent totals for the trend; per-part history stays on the log.
+//! recent totals for the trend; per-part history stays on the log. A rise
+//! above the count at the repo's last pass may open a pass of the
+//! architecture station (`State::drift_sweep`).
 
 use serde::{Deserialize, Serialize};
 
 use super::{Reject, State};
-use crate::architecture::{Drift, DriftCounts, MAX_DRIFT_PARTS};
+use crate::architecture::{Drift, DriftCounts, DriftPart, MAX_DRIFT_PARTS};
 use crate::work::{Actor, MAX_MAIN_REPOS, MAX_PR_REF, Target, WorkLogged};
 
 /// Totals a repo keeps for its trend; older ones stay on the log.
@@ -35,6 +37,11 @@ pub struct RepoDrift {
     pub calls: u64,
     pub between: u64,
     pub totals: DriftCounts,
+    /// The last record's parts, for the station's measure of a rise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<DriftPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<DriftCounts>,
     /// Records ever written, kept or not.
     pub count: u32,
     pub points: Vec<DriftPoint>,
@@ -129,6 +136,8 @@ impl State {
                     calls: 0,
                     between: 0,
                     totals: DriftCounts::default(),
+                    parts: Vec::new(),
+                    other: None,
                     count: 0,
                     points: Vec::new(),
                 });
@@ -143,11 +152,14 @@ impl State {
         d.calls = drift.calls;
         d.between = drift.between;
         d.totals = totals;
+        d.parts = drift.parts;
+        d.other = drift.other;
         d.count = d.count.saturating_add(1);
         d.points.push(point);
         if d.points.len() > MAX_DRIFT_POINTS {
             d.points.remove(0);
         }
+        self.drift_sweep(offset, rec, target);
         Ok(())
     }
 }

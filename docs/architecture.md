@@ -334,7 +334,12 @@ tracker writes it, once per commit; an agent's is refused, since the count is
 about the code agents write.
 
 The fold keeps each repo's last drift and its last 90 totals, oldest first, for
-a trend. Per-part history stays on the log.
+a trend, and the last record's parts. Older per-part counts stay on the log.
+
+When the links and files to add rise above their count when the repo's last
+[station](#the-station) pass closed, the fold opens a pass with reason `drift`
+that names the parts whose count rose, at most one a repo a day and under the
+station's usual limits.
 
 ### A first draft
 
@@ -355,8 +360,9 @@ Workers keep the files true inside ordinary work, which misses a repo with
 no files and drift nobody's change touched. The [architecture
 station](work-tracker.md#architecture-station) opens an `architecture` item
 for those: a first draft when ingest finds no files, a sweep every 7 days
-once the head moved, and a review whenever a person presses Review on the
-Architecture page. Its agent runs these commands and opens a pull request
+once the head moved, a pass when the tracker's [drift](#drift) count rises
+above the one at the last pass, and a review whenever a person presses
+Review on the Architecture page. Its agent runs these commands and opens a pull request
 that touches only `architecture/`.
 
 ## Why this format

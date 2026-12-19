@@ -2,8 +2,10 @@
 
 For `architecture` items. The fold opens one when ingest finds a repo with no `architecture/`
 files (`reason: missing`), when the repo's code has moved on since its last pass and its sweep
-interval has run out (`sweep`), or when a person asks for a review (`asked`). The claim's
-`architecture` names the repo, the reason and the head it opened for. The file format and the
+interval has run out (`sweep`), when the tracker's count of links and files the files leave out
+rose since the last pass (`drift`), or when a person asks for a review (`asked`). The claim's
+`architecture` names the repo, the reason and the head it opened for; for `drift`, `rose` lists
+the outermost parts whose count rose (`""` is the system's own files), so start there. The file format and the
 checks are in KBL's docs/architecture.md.
 
 Required result: one pull request that changes only files under `architecture/`, linked with

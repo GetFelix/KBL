@@ -1117,6 +1117,10 @@ pub enum ArchitectureReason {
     Sweep,
     /// A person asked for a review of the files.
     Asked,
+    /// The tracker's drift count for the repo rose above the count at its
+    /// last pass. Only the fold opens it, from `architecture_drift`; no
+    /// record may name it. Format 62.
+    Drift,
 }
 
 impl ArchitectureReason {
@@ -1125,6 +1129,7 @@ impl ArchitectureReason {
             ArchitectureReason::Missing => "missing",
             ArchitectureReason::Sweep => "sweep",
             ArchitectureReason::Asked => "asked",
+            ArchitectureReason::Drift => "drift",
         }
     }
 }
@@ -3597,7 +3602,11 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
-            WorkRecord::ArchitectureDrift { .. } => FORMAT_V62,
+            WorkRecord::ArchitectureDrift { .. }
+            | WorkRecord::ArchitectureRequested {
+                reason: ArchitectureReason::Drift,
+                ..
+            } => FORMAT_V62,
             WorkRecord::PrArchitecture { .. } | WorkRecord::StructureApproved { .. } => FORMAT_V61,
             WorkRecord::RulingCommitted { edges, .. }
             | WorkRecord::RulingProposed { edges, .. }
