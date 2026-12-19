@@ -24,6 +24,8 @@ pub enum TripWhy {
     Reverted,
     RolledBack,
     BrokeMain,
+    /// A person confirmed it caused an incident (format 60).
+    Incident,
 }
 
 impl TripWhy {
@@ -32,6 +34,7 @@ impl TripWhy {
             TripWhy::Reverted => "was reverted",
             TripWhy::RolledBack => "was rolled back",
             TripWhy::BrokeMain => "turned the default branch red",
+            TripWhy::Incident => "caused an incident",
         }
     }
 }

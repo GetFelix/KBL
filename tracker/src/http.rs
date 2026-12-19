@@ -425,6 +425,8 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/contenders", post(contenders::<B>))
         .route("/v1/work/retro", post(retro_set::<B>))
         .route("/v1/work/auto-merge", post(auto_merge_set::<B>))
+        .route("/v1/work/incidents", get(incidents::<B>))
+        .route("/v1/work/incidents/settings", post(incident_settings::<B>))
         .route("/v1/work/line/stop", post(line_stop::<B>))
         .route("/v1/work/line/restart", post(line_restart::<B>))
         .route("/v1/work/line/settings", post(line_settings::<B>))
@@ -1298,6 +1300,15 @@ struct RetroSetBody {
 }
 
 /// A person turns auto-merge on or off for a repo. Format 57.
+/// A person sets a repo's suspect window for incidents. Format 60.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IncidentSettingsBody {
+    source: String,
+    repo: String,
+    window_hours: u32,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AutoMergeBody {
@@ -2385,6 +2396,47 @@ async fn auto_merge_set<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<AutoMergeB
         on: b.on,
     };
     as_person(&call, rk, record).await
+}
+
+/// A person sets how many hours before an incident a deploy to its
+/// environment makes a merged root of the repo a suspect.
+async fn incident_settings<B: Broker>(
+    call: Call<B>,
+    Keyed(b, rk): Keyed<IncidentSettingsBody>,
+) -> Response {
+    let record = WorkRecord::IncidentSettingsSet {
+        target: Target {
+            source: b.source,
+            repo: b.repo,
+        },
+        window_hours: b.window_hours,
+    };
+    as_person(&call, rk, record).await
+}
+
+#[derive(Deserialize)]
+struct IncidentQuery {
+    days: Option<u64>,
+    env: Option<String>,
+    #[serde(default)]
+    open: bool,
+}
+
+/// Incidents that started in the last `days` days, with their suspects and
+/// what a person confirmed caused them.
+async fn incidents<B: Broker>(call: Call<B>, Query(q): Query<IncidentQuery>) -> Response {
+    let days = q
+        .days
+        .unwrap_or(30)
+        .clamp(1, crate::tracker::reads::MAX_WINDOW_DAYS);
+    match call.person() {
+        Ok(_) => reply(
+            call.tracker()
+                .incidents(days, q.env.as_deref(), q.open)
+                .await,
+        ),
+        Err(d) => denied(d),
+    }
 }
 
 /// A person stops a repo's line: claims of work that would push to it wait

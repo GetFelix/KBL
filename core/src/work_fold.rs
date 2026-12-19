@@ -47,6 +47,7 @@ mod flows;
 mod graph;
 mod holdouts;
 mod human_wait;
+mod incidents;
 mod lanes;
 mod lines;
 mod projects;
@@ -94,6 +95,10 @@ pub use flows::{FlowOverlay, FlowStep, StepItem, StepStatus};
 pub use graph::{EdgeKind, FeatureGraph, GraphEdge, NotApplied};
 pub use holdouts::{HoldoutOutcome, HoldoutResults, Holdouts, VerifySpec};
 pub use human_wait::{HumanWaitStats, KindStats, QueueEntry, WaitKind};
+pub use incidents::{
+    Attribution, DEFAULT_WINDOW_HOURS, Incident, IncidentKey, IncidentWindow, MAX_INCIDENTS,
+    MAX_ROOT_INCIDENTS, MAX_SUSPECTS, Suspect, SuspectChange, Suspects,
+};
 pub use lanes::{
     BUILT_IN_HIGH, ChangesNote, Disagreed, Disagreement, DisagreementCount, LaneBy, LaneCount,
     LaneGate, LaneOutcome, LaneRules, LaneStats, LaneView, LaneWhy, MAX_DISAGREED, MAX_GATE_ROOTS,
@@ -1119,6 +1124,10 @@ pub struct Item {
     /// Format 53.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deploys: Vec<Deploy>,
+    /// On a merged root: the incidents a person confirmed it caused.
+    /// Format 60.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incidents: Vec<IncidentKey>,
     /// On a merged root: how many times an environment went back to a commit
     /// without its merge. Format 53.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -1321,6 +1330,10 @@ pub enum Reject {
     /// An `architecture_changed` that does not start from the tree the fold
     /// holds for the repo.
     StaleTree,
+    /// An `incident` with a start of zero, a resolution before its start, a
+    /// link that is not https or a control character; an attribution to a
+    /// root outside its repos; a window outside 1 to 720 hours.
+    BadIncident,
     /// A backfilled `architecture_changed` for a repo whose history already
     /// has a change from ingest's reads.
     HistoryStarted,
@@ -1619,6 +1632,12 @@ pub struct State {
     /// Each repo's auto-merge, once a person set it. Format 57.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto_merges: Vec<AutoMerge>,
+    /// The latest incidents, oldest recorded first. Format 60.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incidents: Vec<Incident>,
+    /// Repos' suspect windows a person set. Format 60.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incident_windows: Vec<IncidentWindow>,
     /// Each repo's architecture history. Format 58.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub architecture_histories: Vec<ArchitectureHistory>,
@@ -2842,6 +2861,7 @@ impl State {
             accepted_by_person: false,
             triage_skipped: None,
             admitted_by: None,
+            incidents: Vec::new(),
             outside_author: false,
             policy_held: false,
             person_touched: false,
@@ -5102,6 +5122,36 @@ impl State {
                 digest.as_deref(),
                 delta,
             )?,
+            WorkRecord::Incident {
+                source,
+                id,
+                env,
+                repos,
+                started_ms,
+                resolved_ms,
+                url,
+                title,
+            } => self.incident_recorded(
+                offset,
+                rec,
+                incidents::IncidentFields {
+                    source: *source,
+                    id,
+                    env,
+                    repos,
+                    started_ms: *started_ms,
+                    resolved_ms: *resolved_ms,
+                    url: url.as_deref(),
+                    title: title.as_deref(),
+                },
+            )?,
+            WorkRecord::IncidentAttributed { source, id, roots } => {
+                self.incident_attributed(offset, rec, *source, id, roots)?
+            }
+            WorkRecord::IncidentSettingsSet {
+                target,
+                window_hours,
+            } => self.incident_settings_set(rec, target, *window_hours)?,
             WorkRecord::AutoMergeSet { target, on } => {
                 self.auto_merge_set(offset, rec, target, *on)?
             }
