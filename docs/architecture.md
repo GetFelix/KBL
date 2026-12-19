@@ -68,8 +68,34 @@ An element takes these keys, and no others:
 - `signature`, for any declared kind: a function's or method's full
   signature, or the head of a type's declaration, as `pub struct State` or
   `pub trait Source: Send + Sync`.
-- `uses`, other elements by full id, each a bare id or `{to, about}`.
+- `uses`, other elements by full id, each a bare id or `{to, about}`. A use
+  that is meant to come and is not in the code yet adds `state: planned`.
 - `elements`, what it holds.
+- `state`, only on a container, component, module or interface: `planned`
+  for a part meant to exist and not built yet, or `retiring` for one on its
+  way out. Nothing on disk is checked for a planned part, so it needs no
+  `path`, and what sits inside it is planned too; a retiring part keeps every
+  check and should gain no new uses.
+
+### Rules
+
+Any file may hold `rules`: which parts must never use which.
+
+```yaml
+rules:
+  - deny: core
+    uses: [tracker, ingest, mcp]
+    about: kbl-core is the shared library; services depend on it, never the reverse.
+```
+
+`deny` and `uses` are each a pattern or a list of up to 20, matched against
+full ids: `*` stands for one segment and `**` for any number, so `core/*` is
+each component of `core` and `core/**` is `core` and everything in it. A rule
+covers the elements its patterns match and everything inside them, the way
+links are lifted, so `deny: core` holds for a method deep in `core` that uses
+something deep in `tracker`. All the files hold at most 200 rules, each
+pattern at most 200 bytes. A pattern that matches no element is a problem,
+so a stale rule shows.
 
 ## The check
 
@@ -86,6 +112,15 @@ An element takes these keys, and no others:
 - a `signature` is no longer in its file. Spaces and line breaks don't count,
   nor the trailing comma a formatter adds when it wraps a list, so a
   signature written on one line matches the same function wrapped over five.
+- a `uses`, planned or not, breaks one of the `rules`.
+
+A change could add a forbidden link and delete the rule in the same commit,
+so `--rules-from <ref>` holds the checkout's `uses` against the rules in the
+files at a git ref instead of its own. CI runs it on every pull request with
+the pull request's base, so a rule a change adds or drops counts only once it
+has merged. `kbl-tool arch calls --strict` also fails on a call between two
+parts that a rule forbids, whether or not a `uses` declares it; a planned use
+covers no call and is not reported as unbacked.
 
 CI runs it on every pull request. `kbl-tool arch show` prints the files as one
 tree in JSON, as KBL reads them.

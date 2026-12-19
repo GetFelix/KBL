@@ -75,6 +75,15 @@ jobs:
       - run: cargo test --workspace --locked
       # architecture/ must still describe the code; docs/architecture.md.
       - run: cargo run --locked -q -p kbl-tool -- arch check
+        if: github.event_name != 'pull_request'
+      # On a pull request the rules come from its base, so a change cannot drop the rule it breaks.
+      - name: arch check against the base's rules
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin "refs/heads/$BASE_REF"
+          cargo run --locked -q -p kbl-tool -- arch check --rules-from FETCH_HEAD
       # A bounded run of the seeded fault sweeps; docs/fault-sweep.md.
       - run: cargo test --locked -p kbl-tracker -p kbl-ingest sweep
         env:

@@ -102,3 +102,13 @@ elements:
     name: kbl-trace
     path: trace/
     about: OpenTelemetry traces shared by the services, off unless configured.
+
+# Which parts must never use which; `arch check` fails on a `uses` that breaks
+# one, and in CI the rules come from the pull request's base.
+rules:
+  - deny: core
+    uses: [wasm, app, tracker, ingest, mcp, tool, metrics, trace]
+    about: kbl-core is the shared library; every other crate depends on it, never the reverse.
+  - deny: [wasm, app]
+    uses: [ingest, mcp, tool]
+    about: The browser and the app reach the services only through the tracker's API.

@@ -83,6 +83,10 @@ pub struct Calls {
     pub undescribed: Vec<Undescribed>,
     /// Most calls first. Only a hint: a type may be fine left out.
     pub undeclared: Vec<Undeclared>,
+    /// Calls between parts that break one of the files' `rules`, whether or
+    /// not a `uses` declares them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub forbidden: Vec<super::Violation>,
 }
 
 impl Calls {
@@ -212,8 +216,10 @@ impl Architecture {
         let near = |end: &str, call: &str, floor: &str| {
             (self.holds_id(end, call) || self.holds_id(call, end)) && self.holds_id(floor, end)
         };
+        // A planned use is not built yet, so it covers no call.
         self.relations
             .iter()
+            .filter(|r| !r.planned)
             .any(|r| near(&r.from, a, &top.0) && near(&r.to, b, &top.1))
     }
 
@@ -291,6 +297,7 @@ impl Architecture {
                 u.examples.push((label(caller), label(callee)));
             }
         }
+        out.forbidden = self.violations(seen.iter().map(|(a, b)| (a.as_str(), b.as_str())));
         out.unlinked = unlinked.into_values().collect();
         out.unlinked.sort_by(|x, y| {
             y.calls
@@ -302,7 +309,7 @@ impl Architecture {
         // or sits in. It is only judged when the graph has code under both.
         let indexed: BTreeSet<&str> = owner.iter().flatten().map(|e| e.id.as_str()).collect();
         let has_code = |id: &str| indexed.iter().any(|i| self.holds_id(id, i));
-        for r in &self.relations {
+        for r in self.relations.iter().filter(|r| !r.planned) {
             if !has_code(&r.from) || !has_code(&r.to) {
                 continue;
             }
