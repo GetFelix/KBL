@@ -674,3 +674,88 @@ fn actual_leaves_out_what_is_planned_and_target_fades_the_rest() {
         "core must not use api, web"
     );
 }
+
+#[test]
+fn drift_reads_as_links_and_files_to_add_with_its_trend_and_badges() {
+    let commit = "abc1234def5678abc1234def5678abc1234def56";
+    let v = serde_json::json!({
+        "repo": "GetFelix/KBL",
+        "drift": {
+            "commit": commit,
+            "calls": 2400,
+            "between": 310,
+            "totals": { "unlinked": 3, "unlinked_calls": 14, "undescribed": 1, "unbacked": 2 },
+            "parts": [
+                { "part": "core", "unlinked": 3, "unlinked_calls": 14, "undescribed": 0, "unbacked": 0 },
+                { "part": "tool", "unlinked": 0, "unlinked_calls": 0, "undescribed": 1, "unbacked": 0 },
+                { "part": "app", "unlinked": 0, "unlinked_calls": 0, "undescribed": 0, "unbacked": 2 }
+            ],
+            "points": [
+                { "commit": "a", "at_ms": 1, "totals": { "unlinked": 1, "undescribed": 1 } },
+                { "commit": "b", "at_ms": 2, "totals": { "unlinked": 0, "undescribed": 0 } },
+                { "commit": commit, "at_ms": 3, "totals": { "unlinked": 3, "undescribed": 1 } }
+            ],
+            "swept": 2
+        }
+    });
+    let t = parse_tree(&v);
+    let d = t.drift.clone().unwrap();
+    assert_eq!(d.gate(), 4);
+    assert_eq!(d.points, [2, 0, 4]);
+    assert_eq!(
+        drift_line(&d),
+        "Drift at abc1234: 3 links and 1 file to add."
+    );
+    assert_eq!(
+        drift_trend(&d).as_deref(),
+        Some("Up 2 since the last pass.")
+    );
+    // Before any pass has closed, the trend runs over the counts kept.
+    let unswept = Drift {
+        swept: None,
+        ..d.clone()
+    };
+    assert_eq!(
+        drift_trend(&unswept).as_deref(),
+        Some("Up 2 over the last 3 counts.")
+    );
+    let one = Drift {
+        swept: None,
+        points: vec![4],
+        ..d.clone()
+    };
+    assert_eq!(drift_trend(&one), None);
+    let fell = Drift {
+        swept: Some(6),
+        ..d.clone()
+    };
+    assert_eq!(
+        drift_trend(&fell).as_deref(),
+        Some("Down 2 since the last pass.")
+    );
+    // A part with only unbacked uses gets no badge: the gate does not count them.
+    assert_eq!(drift_badge(Some(&d), "core"), Some(3));
+    assert_eq!(drift_badge(Some(&d), "tool"), Some(1));
+    assert_eq!(drift_badge(Some(&d), "app"), None);
+    assert_eq!(drift_badge(None, "core"), None);
+    assert_eq!(
+        drift_badge_text(1),
+        "1 link or file for the architecture files to add"
+    );
+    assert_eq!(
+        sparkline(&d.points, 80.0, 16.0),
+        "0.0,8.0 40.0,16.0 80.0,0.0"
+    );
+    assert_eq!(sparkline(&[4], 80.0, 16.0), "");
+    let clean = Drift {
+        unlinked: 0,
+        undescribed: 0,
+        ..d
+    };
+    assert_eq!(
+        drift_line(&clean),
+        "No drift at abc1234: every call between parts has a link and every file a part."
+    );
+    // No drift block: none.
+    assert_eq!(parse_tree(&serde_json::json!({ "repo": "x" })).drift, None);
+}

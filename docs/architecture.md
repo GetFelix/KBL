@@ -200,7 +200,9 @@ From format 61 ingest also sends the files at a request's head, and the tracker 
 `POST /v1/work/code/architecture` with `{}` lists the repos with a tree, each
 with the source it was read from, that commit and a count of problems; with `{"repo": "owner/name"}` it
 answers that repo's tree and problems, which the map draws, and from format
-58 `history`: how many changes the repo has on the log and the last one.
+58 `history`: how many changes the repo has on the log and the last one,
+and from format 62 `drift`: the last [count](#drift) with its parts, its
+recent totals and the total when the station's last pass closed.
 `POST /v1/work/code/architecture/history` reads the changes themselves.
 `kbl-tool arch history` sends a repo's files at each commit of its git
 history first, so the history starts with the repo rather than with the
@@ -335,6 +337,12 @@ about the code agents write.
 
 The fold keeps each repo's last drift and its last 90 totals, oldest first, for
 a trend, and the last record's parts. Older per-part counts stay on the log.
+
+The map's station line says what the last count found ("Drift at abc1234: 3
+links and 1 file to add."), with a small line over the recent counts and its
+trend in words beside it: since the last pass when one has closed, otherwise
+over the counts kept. Each outermost box with links or files to add carries a
+`+n` badge next to its open-work badge, and its label says the same in words.
 
 When the links and files to add rise above their count when the repo's last
 [station](#the-station) pass closed, the fold opens a pass with reason `drift`
