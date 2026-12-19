@@ -154,6 +154,9 @@ fn PanelFor(id: String) -> Element {
                         if !item.incidents.is_empty() {
                             IncidentsOf { item: item.clone() }
                         }
+                        if let Some(s) = item.structure.clone() {
+                            StructureOf { item: item.clone(), s }
+                        }
                         if let Some(repo) = item.repo.clone() {
                             AgentSliceBlock { item: item.clone(), repo }
                         }
@@ -1058,6 +1061,116 @@ fn attempt_facts(a: &crate::logic::activity::AttemptHistory) -> String {
     .filter(|s| !s.is_empty())
     .collect::<Vec<_>>()
     .join(". ")
+}
+
+/// What the root's request does to the structure, and a way to cover the links it adds: an
+/// approval on this item, or a ruling when the item is a feature.
+#[component]
+fn StructureOf(item: ItemRow, s: crate::logic::structure::StructureRow) -> Element {
+    use crate::logic::structure::{
+        Link, approve_problem, approve_request, cover_text, link_text, ruling_request, summary,
+    };
+    let store: Store = use_context();
+    let mut picked = use_signal(Vec::<Link>::new);
+    let mut why = use_signal(String::new);
+    let mut sending = use_signal(|| false);
+    let mut said = use_signal(|| None::<String>);
+    let signed_in = app::signed_in(store).is_some();
+    let busy = *sending.read();
+    let line = summary(&s);
+    let open = s.uncovered().count() > 0;
+    let problem = approve_problem(&picked.read(), &why.read());
+    // A ruling covers a link only on a feature's own root.
+    let version = app::feature_page(store, &item.id).map(|f| f.version);
+    let id = item.id.clone();
+    let mut send = move |r: crate::logic::features::Request| {
+        sending.set(true);
+        said.set(None);
+        spawn(async move {
+            match app::feature_send(store, r).await {
+                Ok(_) => {
+                    picked.set(Vec::new());
+                    why.set(String::new());
+                    said.set(Some("Saved.".into()));
+                }
+                Err((w, _)) => said.set(Some(w)),
+            }
+            sending.set(false);
+        });
+    };
+    let mut send_rule = send;
+    let rule_id = id.clone();
+    rsx! {
+        section { class: "structure-of", aria_labelledby: "structure-of-title",
+            h3 { class: "panel-sec", id: "structure-of-title", "Structure" }
+            p { class: "note", "{line}" }
+            if !s.edges.is_empty() {
+                ul { class: "child-list structure-links",
+                    for e in s.edges.clone() {
+                        li { key: "{e.from}/{e.to}", "data-covered": "{e.covered}",
+                            if e.covered || !signed_in {
+                                span { class: "structure-link", "{link_text(&e.from, &e.to)}" }
+                            } else {
+                                label {
+                                    input {
+                                        r#type: "checkbox",
+                                        disabled: busy,
+                                        checked: picked.read().contains(&e.link()),
+                                        onchange: {
+                                            let l = e.link();
+                                            move |ev: Event<FormData>| {
+                                                let mut p = picked.write();
+                                                p.retain(|x| *x != l);
+                                                if ev.checked() {
+                                                    p.push(l.clone());
+                                                }
+                                            }
+                                        },
+                                    }
+                                    " "
+                                    span { class: "structure-link", "{link_text(&e.from, &e.to)}" }
+                                }
+                            }
+                            span { class: "child-holder", "{cover_text(&e)}" }
+                        }
+                    }
+                }
+            }
+            if open && signed_in {
+                label { class: "field",
+                    span { class: "field-label", "Why these links should exist" }
+                    textarea {
+                        rows: "2",
+                        maxlength: "1000",
+                        disabled: busy,
+                        value: "{why}",
+                        oninput: move |ev: Event<FormData>| why.set(ev.value()),
+                    }
+                }
+                div { class: "row",
+                    button {
+                        class: "btn small",
+                        r#type: "button",
+                        disabled: busy || problem.is_some(),
+                        title: problem.unwrap_or("Cover the ticked links on this item"),
+                        onclick: move |_| send(approve_request(&id, &picked.read(), &why.read())),
+                        "Approve links"
+                    }
+                    if let Some(v) = version {
+                        button {
+                            class: "btn small",
+                            r#type: "button",
+                            disabled: busy || problem.is_some(),
+                            title: problem.unwrap_or("Commit a ruling of this feature that names the ticked links"),
+                            onclick: move |_| send_rule(ruling_request(&rule_id, v, &picked.read(), &why.read())),
+                            "Rule on them"
+                        }
+                    }
+                }
+            }
+            p { class: "note", role: "status", "{said.read().clone().unwrap_or_default()}" }
+        }
+    }
 }
 
 /// The incidents a person named this merged root the cause of.

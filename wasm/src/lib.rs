@@ -530,6 +530,7 @@ impl Folder {
             row["stale"] = json!(self.state.is_stale(i).then_some(i.stale.as_ref()).flatten());
             row["rework_of"] = json!(i.rework_of);
             row["incidents"] = json!(i.incidents);
+            row["structure"] = json!(self.state.structure_view(&i.id));
             row
         });
         json_array(rows)
