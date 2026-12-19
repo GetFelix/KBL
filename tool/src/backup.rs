@@ -357,6 +357,17 @@ impl<'a> Backup<'a> {
     }
 }
 
+/// The records of a `work.events` backup file, by offset, after its header
+/// and checksum are checked: what a read-only command reads with no network.
+pub(crate) fn work_records(path: &std::path::Path) -> Result<Vec<(u64, Vec<u8>)>> {
+    let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let backup = parse_backup(Log::Work, &text)?;
+    Ok(backup
+        .records()
+        .map(|(o, l)| (o, l.as_bytes().to_vec()))
+        .collect())
+}
+
 /// The backup's lines, after checking its header against them.
 fn parse_backup(log: Log, text: &str) -> Result<Backup<'_>> {
     let mut lines = text.lines();

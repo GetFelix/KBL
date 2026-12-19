@@ -2782,6 +2782,44 @@ after it merged (default 14, from 1 to 90):
 
 The Metrics page shows both as counts out of the settled merges. Nothing
 gates on them yet; they are what a later gate or retro reads.
+### Replaying a policy
+
+A change to a repo's lane rules can be judged against its past before a
+person sets it. `kbl-tool work replay --repo github:owner/name --lanes
+lanes.json` reads `work.events` (or `--backup FILE`, a `work export` file,
+with no network), folds it once as it is and once with the candidate in
+force for the whole window, and prints the difference. It writes nothing.
+
+- **The candidate.** `lanes.json` takes the body of `POST /v1/work/lanes`
+  (`source` and `repo` may be left out). Rules the fold would refuse are
+  refused with its reason (`bad_lane`, `too_long`, `limit_reached`), so a
+  replay never judges rules that could not be set; an empty list is refused
+  too, since it replays nothing.
+- **Why two folds are enough.** Lane rules are read on every read of a
+  root's lane and nowhere else: `merge_ready`, claims and reviews do not
+  read them. So the second fold differs only in each root's lane,
+  `lane_at_merge`, and what reads those: the gate, the auto-merges due and
+  the baselines.
+- **The window.** Merges in the last `--days` (default 90, 1 to 366) up to
+  `--to-ms`, or the repo's last `--last` merged roots (1 to 2000).
+- **What it prints.** For the rules in force and for the candidate: how many
+  merged requests a lane-based merge would have taken, and of those how many
+  were later reverted, rolled back, or had any
+  [disagreement](#risk-lanes) signal. Then every merged root in the window
+  whose lane or would-merge differs, newest first, and every open root whose
+  lane differs now, at most 500 rows each with the counts whole. `--gate`
+  adds the repo's [gate](#auto-merge) under the candidate. `--format json`
+  prints all of it as JSON.
+- **After auto-merge.** Once a lane-based merge acted in the window, the
+  past is no longer a pure counterfactual: a merge happened or did not. The
+  report gives the date it started from, and its counts from then say only
+  which of the merges that happened the candidate would have taken. When
+  the two folds refuse a different number of records (an auto-merge the
+  candidate would not have allowed), it says so.
+
+Replaying review checks and the triage policy is planned in
+[#761](https://github.com/GetFelix/KBL/issues/761).
+
 ### Auto-merge
 
 From [format 57](upgrades.md#formats) a repo's low-lane requests can merge

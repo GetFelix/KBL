@@ -13,6 +13,7 @@ mod felix;
 mod members;
 mod pilot;
 mod prices;
+mod replay;
 mod run;
 mod source;
 mod teams;
@@ -149,6 +150,8 @@ enum WorkCommand {
     Metrics(experiment::MetricsArgs),
     /// Print the KBL builds KBL pilot's criteria for a window: raw counts, percentages, untested ones. Read-only.
     Pilot(pilot::PilotArgs),
+    /// Replay a candidate policy over the log and print what would have differed. Read-only.
+    Replay(replay::ReplayArgs),
 }
 
 #[derive(Subcommand)]
@@ -209,6 +212,7 @@ async fn serve() -> Result<()> {
         }
         Command::Work(WorkCommand::Metrics(args)) => experiment::metrics(target, args).await,
         Command::Work(WorkCommand::Pilot(args)) => pilot::pilot(target, args).await,
+        Command::Work(WorkCommand::Replay(args)) => replay::replay(target, args).await,
         Command::Work(WorkCommand::Digest(args)) => {
             backup::digest(backup::Log::Work, target, args).await
         }

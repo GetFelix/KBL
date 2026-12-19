@@ -435,10 +435,69 @@ fn lane_of(rules: Option<&LaneRules>, c: &ChangesNote) -> (Lane, LaneWhy) {
     best.unwrap_or((Lane::High, LaneWhy::by(LaneBy::NoChanges)))
 }
 
+/// The lane rules a `lanes_set` for `target` would keep, checked as the fold
+/// checks them: bounds, globs normalised, every rule naming a path or a
+/// label. The replay judges a candidate with the same checks, so it never
+/// judges rules that could not be set.
+pub fn check_lane_rules(target: &Target, rules: &[LaneRule]) -> Result<Vec<LaneRule>, Reject> {
+    if target.source.is_empty() || target.repo.is_empty() {
+        return Err(Reject::MissingField);
+    }
+    if target.source.len() > MAX_PR_REF || target.repo.len() > MAX_PR_REF {
+        return Err(Reject::TooLong);
+    }
+    if rules.len() > MAX_LANE_RULES
+        || rules
+            .iter()
+            .any(|r| r.paths.len() > MAX_LANE_GLOBS || r.labels.len() > MAX_LANE_LABELS)
+    {
+        return Err(Reject::LimitReached);
+    }
+    if rules.iter().any(|r| {
+        r.paths.iter().any(|g| g.len() > MAX_LANE_GLOB)
+            || r.labels.iter().any(|l| l.len() > MAX_LABEL_LEN)
+    }) {
+        return Err(Reject::TooLong);
+    }
+    let mut kept = Vec::with_capacity(rules.len());
+    for r in rules {
+        if r.paths.is_empty() && r.labels.is_empty() {
+            return Err(Reject::BadLane);
+        }
+        let mut paths = Vec::with_capacity(r.paths.len());
+        for g in &r.paths {
+            paths.push(normalise(g.trim()).ok_or(Reject::BadLane)?);
+        }
+        if r.labels
+            .iter()
+            .any(|l| l.trim().is_empty() || l.chars().any(char::is_control))
+        {
+            return Err(Reject::BadLane);
+        }
+        kept.push(LaneRule {
+            paths,
+            labels: r.labels.clone(),
+            lane: r.lane,
+        });
+    }
+    Ok(kept)
+}
+
 impl State {
     /// The lane rules for a repo, if a person set any.
     pub fn lanes_for(&self, target: &Target) -> Option<&LaneRules> {
+        if let Some(c) = self.lane_candidate.as_ref().filter(|c| c.target == *target) {
+            return Some(c);
+        }
         self.lanes.iter().find(|l| l.target == *target)
+    }
+
+    /// Puts `rules` in force for their repo for the rest of this fold, over
+    /// any `lanes_set`: what a policy replay folds the log with
+    /// (docs/work-tracker.md#replaying-a-policy). No record sets it and it is
+    /// not part of the state's serialized form.
+    pub fn with_lane_candidate(&mut self, rules: LaneRules) {
+        self.lane_candidate = Some(rules);
     }
 
     /// The lane of the request a root reports, from its newest changes and
@@ -648,46 +707,7 @@ impl State {
         if rec.actor != Actor::Person {
             return Err(Reject::ActorNotAllowed);
         }
-        if target.source.is_empty() || target.repo.is_empty() {
-            return Err(Reject::MissingField);
-        }
-        if target.source.len() > MAX_PR_REF || target.repo.len() > MAX_PR_REF {
-            return Err(Reject::TooLong);
-        }
-        if rules.len() > MAX_LANE_RULES
-            || rules
-                .iter()
-                .any(|r| r.paths.len() > MAX_LANE_GLOBS || r.labels.len() > MAX_LANE_LABELS)
-        {
-            return Err(Reject::LimitReached);
-        }
-        if rules.iter().any(|r| {
-            r.paths.iter().any(|g| g.len() > MAX_LANE_GLOB)
-                || r.labels.iter().any(|l| l.len() > MAX_LABEL_LEN)
-        }) {
-            return Err(Reject::TooLong);
-        }
-        let mut kept = Vec::with_capacity(rules.len());
-        for r in rules {
-            if r.paths.is_empty() && r.labels.is_empty() {
-                return Err(Reject::BadLane);
-            }
-            let mut paths = Vec::with_capacity(r.paths.len());
-            for g in &r.paths {
-                paths.push(normalise(g.trim()).ok_or(Reject::BadLane)?);
-            }
-            if r.labels
-                .iter()
-                .any(|l| l.trim().is_empty() || l.chars().any(char::is_control))
-            {
-                return Err(Reject::BadLane);
-            }
-            kept.push(LaneRule {
-                paths,
-                labels: r.labels.clone(),
-                lane: r.lane,
-            });
-        }
+        let kept = check_lane_rules(target, rules)?;
         let at = self.lanes.iter().position(|l| l.target == *target);
         if kept.is_empty() {
             // An empty list removes the repo's rules; a default alone would

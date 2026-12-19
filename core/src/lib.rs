@@ -47,6 +47,7 @@ pub mod overlap;
 pub mod provenance;
 pub mod record;
 pub mod redact;
+pub mod replay;
 pub mod sealed;
 pub mod spec_marks;
 pub mod stored;
