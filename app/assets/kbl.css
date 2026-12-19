@@ -928,6 +928,11 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .arch-broken rect { fill: var(--panel); stroke: var(--danger); stroke-width: 1; }
 .arch-broken text { fill: var(--danger); font-size: var(--text-xs); }
 .arch-rules-broken { color: var(--danger); }
+.arch-drift-badge rect { fill: var(--panel); stroke: var(--warn); stroke-width: 1; }
+.arch-drift-badge text { fill: var(--warn); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.arch-drift { display: flex; align-items: center; gap: 0.35em; flex-wrap: wrap; }
+.arch-spark { vertical-align: middle; overflow: visible; }
+.arch-spark polyline { fill: none; stroke: var(--warn); stroke-width: 1.5; stroke-linejoin: round; }
 @media (prefers-reduced-motion: reduce) { .arch-canvas .gnode.target-fade { transition: none; } }
 .arch-pending rect { fill: var(--panel); stroke: var(--warn); stroke-width: 1; }
 .arch-pending text { fill: var(--warn); font-size: var(--text-xs); }
@@ -1009,6 +1014,9 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
   .arch-breaks text, .arch-broken text { fill: CanvasText; }
   .arch-pending rect { fill: Canvas; stroke: CanvasText; }
   .arch-pending text { fill: CanvasText; }
+  .arch-drift-badge rect { fill: Canvas; stroke: CanvasText; }
+  .arch-drift-badge text { fill: CanvasText; }
+  .arch-spark polyline { stroke: CanvasText; }
   .arch-canvas .arch-count text { fill: CanvasText; }
   .arch-canvas .arch-work text { fill: HighlightText; }
   .arch-canvas .gnode.holds-item .gbox { stroke: Highlight; stroke-width: 3; }

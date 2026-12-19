@@ -196,6 +196,159 @@ pub struct ArchTree {
     pub problems: Vec<ArchProblem>,
     /// The architecture station's state for the repo; None before it has opened a pass.
     pub station: Option<Station>,
+    /// What the files leave out, as the tracker last counted it; None before it has.
+    pub drift: Option<Drift>,
+}
+
+/// A repo's drift as the tracker last counted it (docs/architecture.md#drift).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Drift {
+    /// The commit it was counted at.
+    pub commit: String,
+    /// Links between parts with calls and no `uses`.
+    pub unlinked: u32,
+    /// Files with code no part describes.
+    pub undescribed: u32,
+    /// Each outermost part's links and files to add, for its box's badge.
+    pub parts: Vec<(String, u32)>,
+    /// The links and files to add at each recent count, oldest first.
+    pub points: Vec<u32>,
+    /// The same when the station's last pass closed, if one has.
+    pub swept: Option<u32>,
+}
+
+impl Drift {
+    /// What the gate counts now: links and files to add.
+    pub fn gate(&self) -> u32 {
+        self.unlinked.saturating_add(self.undescribed)
+    }
+}
+
+fn count(v: &serde_json::Value, k: &str) -> u32 {
+    v[k].as_u64().unwrap_or(0).min(u64::from(u32::MAX)) as u32
+}
+
+fn gate_of(v: &serde_json::Value) -> u32 {
+    count(v, "unlinked").saturating_add(count(v, "undescribed"))
+}
+
+fn parse_drift(v: &serde_json::Value) -> Option<Drift> {
+    let commit = v["commit"].as_str()?.to_string();
+    let totals = &v["totals"];
+    Some(Drift {
+        commit,
+        unlinked: count(totals, "unlinked"),
+        undescribed: count(totals, "undescribed"),
+        parts: v["parts"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| Some((p["part"].as_str()?.to_string(), gate_of(p))))
+                    .filter(|(_, g)| *g > 0)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        points: v["points"]
+            .as_array()
+            .map(|a| a.iter().map(|p| gate_of(&p["totals"])).collect())
+            .unwrap_or_default(),
+        swept: v["swept"]
+            .as_u64()
+            .map(|g| g.min(u64::from(u32::MAX)) as u32),
+    })
+}
+
+fn short(commit: &str) -> &str {
+    commit.get(..7).unwrap_or(commit)
+}
+
+/// The drift line under the station's: what the files leave out at the commit counted.
+pub fn drift_line(d: &Drift) -> String {
+    if d.gate() == 0 {
+        return format!(
+            "No drift at {}: every call between parts has a link and every file a part.",
+            short(&d.commit)
+        );
+    }
+    let mut bits = Vec::new();
+    if d.unlinked > 0 {
+        bits.push(format!(
+            "{} {}",
+            d.unlinked,
+            if d.unlinked == 1 { "link" } else { "links" }
+        ));
+    }
+    if d.undescribed > 0 {
+        bits.push(format!(
+            "{} {}",
+            d.undescribed,
+            if d.undescribed == 1 { "file" } else { "files" }
+        ));
+    }
+    format!(
+        "Drift at {}: {} to add.",
+        short(&d.commit),
+        bits.join(" and ")
+    )
+}
+
+/// How the drift moved, in words: since the station's last pass when one has closed, else over
+/// the recent counts. None with a single count and no pass.
+pub fn drift_trend(d: &Drift) -> Option<String> {
+    let now = i64::from(d.gate());
+    let (from, since) = match (d.swept, d.points.first()) {
+        (Some(s), _) => (i64::from(s), "since the last pass".to_string()),
+        (None, Some(first)) if d.points.len() > 1 => (
+            i64::from(*first),
+            format!("over the last {} counts", d.points.len()),
+        ),
+        _ => return None,
+    };
+    Some(match now - from {
+        0 => format!("Level {since}."),
+        n if n > 0 => format!("Up {n} {since}."),
+        n => format!("Down {} {since}.", -n),
+    })
+}
+
+/// The points of a sparkline over `points`, `w` by `h`, oldest on the left; empty under two.
+pub fn sparkline(points: &[u32], w: f64, h: f64) -> String {
+    if points.len() < 2 {
+        return String::new();
+    }
+    let top = f64::from(*points.iter().max().unwrap_or(&0)).max(1.0);
+    let step = w / (points.len() - 1) as f64;
+    points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let x = step * i as f64;
+            let y = h - h * f64::from(*p) / top;
+            format!("{x:.1},{y:.1}")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A box's drift badge in words, for its label: what the `+n` means.
+pub fn drift_badge_text(gate: u32) -> String {
+    format!(
+        "{gate} {} for the architecture files to add",
+        if gate == 1 {
+            "link or file"
+        } else {
+            "links or files"
+        }
+    )
+}
+
+/// A box's drift badge: its links and files to add, for an outermost part with any.
+pub fn drift_badge(d: Option<&Drift>, part: &str) -> Option<u32> {
+    d?.parts
+        .iter()
+        .find(|(p, _)| p == part)
+        .map(|(_, g)| *g)
+        .filter(|g| *g > 0)
 }
 
 /// One pass the architecture station opened, as the tree read names it.
@@ -351,6 +504,7 @@ pub fn parse_tree(v: &serde_json::Value) -> ArchTree {
             })
             .unwrap_or_default(),
         station: parse_station(&v["station"]),
+        drift: parse_drift(&v["drift"]),
     }
 }
 
