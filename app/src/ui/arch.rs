@@ -885,7 +885,7 @@ fn Detail(level: Level, v: ArchView, places: Places, t: ArchTree) -> Element {
                             p { class: "note", "Rules that cover {level.at.name}:" }
                             ul { class: "arch-links",
                                 for r in level.rules.iter().filter(|r| r.here) {
-                                    li { key: "{r.deny.join(\",\")}>{r.uses.join(\",\")}",
+                                    li { key: "{r.deny.join(\",\")} | {r.uses.join(\",\")}",
                                         "Must not use {r.uses.join(\", \")}"
                                         if let Some(a) = &r.about {
                                             span { class: "note", ": {a}" }
@@ -1252,7 +1252,7 @@ fn RulesOf(level: Level, part: Part) -> Element {
             if !rules.is_empty() {
                 ul { class: "arch-links",
                     for r in rules {
-                        li { key: "{r.deny.join(\",\")}>{r.uses.join(\",\")}",
+                        li { key: "{r.deny.join(\",\")} | {r.uses.join(\",\")}",
                             "Must not use {r.uses.join(\", \")}"
                             if let Some(a) = &r.about {
                                 span { class: "note", ": {a}" }
