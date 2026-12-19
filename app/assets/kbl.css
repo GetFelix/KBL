@@ -1289,3 +1289,10 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 @media (prefers-reduced-motion: reduce) {
   .slice-spot.held { animation: none; outline: 2px solid var(--accent); outline-offset: 1px; }
 }
+
+/* Incidents (format 60): each incident's suspects to pick a cause from, and the ones waiting in Needs you. */
+.incidents .incident { display: grid; gap: var(--space-1); padding: var(--space-2) 0; border-top: 1px solid var(--line); }
+.incidents .incident:first-of-type { border-top: 0; }
+.incidents .incident .row { gap: var(--space-2); }
+.incidents .incident label { display: inline-flex; align-items: center; gap: 6px; }
+.inbox-incidents { display: grid; gap: var(--space-2); margin-bottom: var(--space-3); }

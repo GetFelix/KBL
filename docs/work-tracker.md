@@ -3005,6 +3005,13 @@ says something went wrong there.
   rollbacks and reverts, and as the `incident` disagreement, which shuts the
   lane gate. On an auto-merged root it trips the
   [kill switch](#auto-merge).
+- **In the app.** Metrics lists the incidents the log holds, newest first,
+  each with its suspects as boxes to tick: **Confirm cause** names the ticked
+  roots and **None of these** sends the empty list. The suspects come from the
+  page's own fold of the log, as the tracker would give them. An incident
+  that started over a day ago with no cause named shows above Needs you, with
+  the way to Metrics. A root a person named lists its incidents on its panel
+  under **Caused incidents**, and the lanes table gains an **Escaped** column.
 - **Bounds.** The fold keeps the latest 500 incidents by when they were first
   recorded; an older one leaves the fold, with its attribution, and stays on
   the log. A root is named the cause of at most 16.

@@ -9,13 +9,14 @@ use super::plural;
 
 /// The signals a merged root can show against its lane, in the order the page lists them,
 /// with the words for one and for many.
-const SIGNALS: [(&str, &str, &str); 6] = [
+const SIGNALS: [(&str, &str, &str); 7] = [
     ("review_fix", "review fix", "review fixes"),
     ("holdout_failed", "failed holdout", "failed holdouts"),
     ("changes_requested", "send-back", "send-backs"),
     ("broke_main", "red main", "red mains"),
     ("rolled_back", "rollback", "rollbacks"),
     ("reverted", "revert", "reverts"),
+    ("incident", "incident", "incidents"),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -25,6 +26,8 @@ pub struct LaneLine {
     pub would_merge: usize,
     pub open: usize,
     pub disagreed: usize,
+    /// Merges a person named the cause of an incident: the lane's escaped defects.
+    pub escaped: usize,
     /// Each signal that showed at least once, as (key, count).
     pub signals: Vec<(&'static str, usize)>,
 }
@@ -164,6 +167,7 @@ pub fn parse_lane_metrics(body: &Value) -> Option<LaneMetrics> {
             would_merge: whole(l.get("would_merge"))?,
             open: whole(l.get("open"))?,
             disagreed: or_zero(d.and_then(|d| d.get("roots")))?,
+            escaped: or_zero(l.get("escaped"))?,
             signals,
         });
     }
@@ -308,6 +312,7 @@ pub fn auto_merge_text(m: &LaneMetrics, repo: &str) -> Option<String> {
                 "reverted" => "was reverted",
                 "rolled_back" => "was rolled back",
                 "broke_main" => "turned the default branch red",
+                "incident" => "caused an incident",
                 other => other,
             };
             format!(
@@ -408,6 +413,7 @@ mod tests {
             would_merge: 5,
             open: 0,
             disagreed: 0,
+            escaped: 0,
             signals: vec![],
         };
         assert_eq!(disagreed_text(&clean), "None of 5 disagreed.");

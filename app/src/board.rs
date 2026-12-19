@@ -51,6 +51,8 @@ pub struct Snapshot {
     pub mains: Vec<MainRow>,
     /// Each repo's line, stopped or running.
     pub lines: Vec<LineRow>,
+    /// The incidents the fold keeps, with their suspects (format 60).
+    pub incidents: Vec<crate::logic::incidents::IncidentRow>,
     pub stage_times: Vec<StageTime>,
     pub wait_on_person: Option<WaitOnPerson>,
     pub review_load: ReviewLoad,
@@ -272,6 +274,7 @@ impl Board {
             workers: parse(&self.folder.workers_json()),
             mains: parse(&self.folder.mains_json()),
             lines: parse(&self.folder.lines_json()),
+            incidents: parse(&self.folder.incidents_json()),
             stage_times: metrics
                 .as_ref()
                 .map(|m| m.stages.clone())
