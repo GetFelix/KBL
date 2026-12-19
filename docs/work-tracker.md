@@ -2817,7 +2817,24 @@ force for the whole window, and prints the difference. It writes nothing.
   the two folds refuse a different number of records (an auto-merge the
   candidate would not have allowed), it says so.
 
-Replaying review checks and the triage policy is planned in
+**Review checks.** `--review-checks checks.json` takes the body of
+`POST /v1/work/review-checks`, refused with the fold's reason
+(`bad_review_check`, `too_long`, `limit_reached`) when the route would
+refuse it. Checks open review items, so a second fold would open reviews
+nobody worked; instead the real fold is stepped, and at each `pr_changes` in
+the window the candidate's checks are matched against the request's changed
+paths with the same matching the fold opens check reviews by (truncated
+changes match every check). Per check name the report lists the requests
+the candidate would have reviewed that no check of that name did (added),
+and the requests a check of that name reviewed that the candidate would not
+have, with the fix items those reviews raised (dropped): "dropping
+`migrations` would have lost 3 fix findings". It compares by name, so a
+check renamed in the candidate reads as one dropped and one added. It does
+not apply the per-request caps or wait for a final review's tier, so it
+says what the checks match, not whether a review would have opened by a
+given time.
+
+Replaying the triage policy is planned in
 [#761](https://github.com/GetFelix/KBL/issues/761).
 
 ### Auto-merge

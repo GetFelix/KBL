@@ -104,7 +104,9 @@ pub use projects::{MAX_ANCESTORS, Project, ProjectCount};
 pub use retro::{
     RetroDecision, RetroNote, RetroProposal, RetroScope, RetroSignal, SignalKind, retro_count,
 };
-pub use review_checks::{CheckBrief, MAX_CHECK_PATHS, ReviewChecks};
+pub use review_checks::{
+    CheckBrief, MAX_CHECK_PATHS, ReviewChecks, check_matches, check_review_checks,
+};
 pub use trust::{MIN_SAMPLE, TrustStats};
 pub use usage::Reported;
 pub use waiting_since::WaitingSince;
