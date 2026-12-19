@@ -27,6 +27,8 @@ elements:
       - to: core/work-fold
       - to: tracker/felix
       - to: tracker/policy
+      - to: tracker/architecture
+        about: Names the parts of the map a claim's work is in.
     elements:
       - kind: type
         name: Tracker

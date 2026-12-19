@@ -52,6 +52,17 @@ elements:
     uses:
       - to: tool/felix
   - kind: component
+    id: replay
+    name: Policy replay
+    path: tool/src/replay.rs
+    about: "`work replay`: a repo's past under a candidate policy, read from Felix or a backup file."
+    uses:
+      - to: tool/felix
+      - to: tool/backup
+      - to: core/replay
+      - to: core/triage-policy
+      - to: core/records
+  - kind: component
     id: prices
     name: Prices
     path: tool/src/prices.rs
