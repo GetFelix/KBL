@@ -1520,6 +1520,65 @@ async fn a_person_sets_risk_lanes_and_reads_their_shadow_record() {
 }
 
 #[tokio::test]
+async fn a_person_records_an_incident_and_reads_it_with_its_suspects() {
+    let app = app().await;
+    raise_to(&app, 60).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let incident = json!({ "record": {
+        "kind": "incident", "source": "manual", "id": "outage-1", "env": "production",
+        "repos": [{ "source": "github", "repo": "GetFelix/felix" }],
+        "started_ms": now - 3_600_000, "url": "https://status.example.com/outage-1"
+    } });
+    let (status, reply) = call(&app, "/v1/work/records", Some("tok-gab"), incident.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    // An agent records none.
+    let (status, _) = call(&app, "/v1/work/records", Some("tok-w1"), incident).await;
+    assert_ne!(status, StatusCode::OK);
+    let (status, m) = get_json(&app, "/v1/work/incidents", Some("tok-gab")).await;
+    assert_eq!(status, StatusCode::OK, "{m}");
+    assert_eq!(m["count"], 1);
+    let one = &m["incidents"][0];
+    assert_eq!(
+        (one["source"].as_str(), one["id"].as_str()),
+        (Some("manual"), Some("outage-1"))
+    );
+    assert_eq!(one["suspects"]["roots"], json!([]));
+    assert_eq!(one["suspects"]["window_hours"], 72);
+    for (q, n) in [
+        ("?env=staging", 0),
+        ("?open=true", 1),
+        ("?env=production&days=1", 1),
+    ] {
+        let (_, m) = get_json(&app, &format!("/v1/work/incidents{q}"), Some("tok-gab")).await;
+        assert_eq!(m["count"], n, "{q}");
+    }
+    // A person sets a repo's window; outside 1 to 720 hours is refused.
+    let path = "/v1/work/incidents/settings";
+    let body = |h: u32| json!({ "source": "github", "repo": "GetFelix/felix", "window_hours": h });
+    assert_eq!(
+        call(&app, path, Some("tok-gab"), body(24)).await.0,
+        StatusCode::OK
+    );
+    assert_ne!(
+        call(&app, path, Some("tok-gab"), body(0)).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&app, path, Some("tok-w1"), body(48)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, m) = get_json(&app, "/v1/work/incidents", Some("tok-gab")).await;
+    assert_eq!(m["incidents"][0]["suspects"]["window_hours"], 24);
+    assert_eq!(
+        get_json(&app, "/v1/work/incidents", Some("tok-w1")).await.0,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
 async fn a_token_acts_only_in_its_own_team() {
     let two = two(64).await;
     let app = &two.app;

@@ -567,8 +567,34 @@ pub const FORMAT_V58: u32 = 58;
 /// (docs/work-tracker.md#backfill-from-git).
 pub const FORMAT_V59: u32 = 59;
 
+/// The format of incidents: an incident or alert recorded by ingest or a
+/// person, the merged roots a person confirms caused it, and a repo's
+/// window for the deploys that count as suspects
+/// (docs/work-tracker.md#incidents).
+pub const FORMAT_V60: u32 = 60;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V59;
+pub const FORMAT: u32 = FORMAT_V60;
+
+/// The longest incident reference, url and title an `incident` takes.
+pub const MAX_INCIDENT_ID: usize = 200;
+pub const MAX_INCIDENT_URL: usize = 400;
+pub const MAX_INCIDENT_TITLE: usize = 200;
+/// The most repos an incident may concern, and the most roots a person may
+/// name as its cause.
+pub const MAX_INCIDENT_REPOS: usize = 8;
+pub const MAX_INCIDENT_ROOTS: usize = 8;
+/// The longest suspect window a repo may set, in hours.
+pub const MAX_INCIDENT_WINDOW_HOURS: u32 = 720;
+
+/// Where an incident came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IncidentSource {
+    Pagerduty,
+    Github,
+    Manual,
+}
 
 /// The longest reason a line stop and its restart take, and how many ended
 /// stops a repo's line keeps.
@@ -2575,6 +2601,34 @@ pub enum WorkRecord {
     /// repo's lane gate open; turning it on again after the kill switch
     /// tripped is a person's choice. Format 57.
     AutoMergeSet { target: Target, on: bool },
+    /// Something went wrong in `env` from `started_ms`, in the source's own
+    /// words: `id` is its reference, unique per source. `repos` are the repos
+    /// it may concern. Ingest writes it as the tracker; a person may write
+    /// one by hand. A second record with the same source and id changes only
+    /// `resolved_ms`. Format 60.
+    Incident {
+        source: IncidentSource,
+        id: String,
+        env: String,
+        repos: Vec<Target>,
+        started_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolved_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    /// A person confirms which merged roots caused an incident; none says
+    /// none of them did. A later record replaces the earlier. Format 60.
+    IncidentAttributed {
+        source: IncidentSource,
+        id: String,
+        roots: Vec<ItemId>,
+    },
+    /// A person sets how many hours before an incident a deploy to its
+    /// environment counts as a suspect, for `target`. Format 60.
+    IncidentSettingsSet { target: Target, window_hours: u32 },
     /// The tracker is merging `item`'s request `pr` at `head` by its lane: the
     /// root is low, `merge_ready` on `head`, its repo has auto-merge on and its
     /// line runs. Format 57.
@@ -3125,6 +3179,9 @@ impl WorkRecord {
             WorkRecord::ArchitectureSet { .. } => "architecture_set",
             WorkRecord::ArchitectureChanged { .. } => "architecture_changed",
             WorkRecord::AutoMergeSet { .. } => "auto_merge_set",
+            WorkRecord::Incident { .. } => "incident",
+            WorkRecord::IncidentAttributed { .. } => "incident_attributed",
+            WorkRecord::IncidentSettingsSet { .. } => "incident_settings_set",
             WorkRecord::AutoMergeStarted { .. } => "auto_merge_started",
             WorkRecord::LineStopped { .. } => "line_stopped",
             WorkRecord::LineRestarted { .. } => "line_restarted",
@@ -3322,6 +3379,9 @@ impl WorkRecord {
             | WorkRecord::LineRestarted { .. }
             | WorkRecord::LineSet { .. }
             | WorkRecord::AutoMergeSet { .. }
+            | WorkRecord::Incident { .. }
+            | WorkRecord::IncidentAttributed { .. }
+            | WorkRecord::IncidentSettingsSet { .. }
             | WorkRecord::ArchitectureChanged { .. }
             | WorkRecord::ReviewChecksSet { .. }
             | WorkRecord::ResourceLifted { .. }
@@ -3454,6 +3514,9 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::Incident { .. }
+            | WorkRecord::IncidentAttributed { .. }
+            | WorkRecord::IncidentSettingsSet { .. } => FORMAT_V60,
             WorkRecord::ArchitectureChanged {
                 committed_ms,
                 backfill,

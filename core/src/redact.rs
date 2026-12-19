@@ -1071,6 +1071,14 @@ pub fn redact_record(record: &mut WorkRecord) {
             }
         }
         WorkRecord::Shipped { release, .. } => redact_in(release),
+        WorkRecord::Incident { title, url, .. } => {
+            redact_opt(title);
+            if let Some(u) = url
+                && let Cow::Owned(r) = redact_userinfo(u)
+            {
+                *u = r;
+            }
+        }
         WorkRecord::Context { text, .. }
         | WorkRecord::HumanInput { text, .. }
         | WorkRecord::Steered { text, .. } => redact_content(text),
@@ -1374,6 +1382,9 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::LineSet { .. }
         | WorkRecord::AutoMergeSet { .. }
         | WorkRecord::AutoMergeStarted { .. }
+        // A reference, the roots and a number of hours.
+        | WorkRecord::IncidentAttributed { .. }
+        | WorkRecord::IncidentSettingsSet { .. }
         // Ids, kinds and paths of the parts; their text stays in the tree.
         | WorkRecord::ArchitectureChanged { .. }
         | WorkRecord::RetroAccepted { .. }
