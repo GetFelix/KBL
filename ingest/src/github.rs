@@ -1841,6 +1841,35 @@ impl<T: Transport> Source for Github<T> {
             s => Err(anyhow!("GitHub answered {s} comparing {sha} with {tag} in {repo}").into()),
         }
     }
+
+    /// The request's base branch from the pull request, then where `head`
+    /// left it from the compare's `merge_base_commit`: two requests.
+    async fn merge_base(&self, pr: &IssueRef, head: &str) -> Result<Option<String>, SourceError> {
+        let repo = &pr.repo;
+        let url = format!("{}/repos/{repo}/pulls/{}", self.api, pr.number);
+        let res = self.call(Req::get(url)).await?;
+        if res.status != 200 {
+            return Ok(None);
+        }
+        let Some(base) = res.body["base"]["ref"].as_str().filter(|b| plain_ref(b)) else {
+            return Ok(None);
+        };
+        if !plain_ref(head) {
+            return Ok(None);
+        }
+        let url = format!(
+            "{}/repos/{repo}/compare/{base}...{head}?per_page=1",
+            self.api
+        );
+        let res = self.call(Req::get(url)).await?;
+        if res.status != 200 {
+            return Ok(None);
+        }
+        Ok(res.body["merge_base_commit"]["sha"]
+            .as_str()
+            .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_ascii_lowercase))
+    }
 }
 
 /// How many deployments of one environment the deploy read looks at, newest

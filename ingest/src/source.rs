@@ -564,6 +564,17 @@ pub(crate) trait Source: Send + Sync {
             })
         }
     }
+    /// The commit where request `pr`'s `head` left its base branch, which a
+    /// request's own architecture is compared with. None when the source
+    /// cannot say.
+    fn merge_base(
+        &self,
+        pr: &IssueRef,
+        head: &str,
+    ) -> impl Future<Output = Result<Option<String>, SourceError>> + Send {
+        let _ = (pr, head);
+        async { Ok(None) }
+    }
     /// What each of `repo`'s environments runs now, production environments
     /// first and then the most recently deployed, at most
     /// [`kbl_core::work::MAX_DEPLOY_ENVS`] of them, and the requests that

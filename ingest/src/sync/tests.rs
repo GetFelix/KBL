@@ -25,6 +25,7 @@ mod fix_main;
 mod flakes;
 mod incidents;
 mod metrics;
+mod structure;
 mod sweep;
 mod traces;
 mod update_branch;

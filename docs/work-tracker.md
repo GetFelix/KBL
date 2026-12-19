@@ -2777,7 +2777,12 @@ depends on another.
   `base`; otherwise it answers `need_base` and ingest sends the base files
   too. It writes `pr_architecture` with what the request does to the
   structure, bound to `head` as `pr_changes` is: a read on another head
-  counts for nothing.
+  counts for nothing. Ingest sends once per request and head, after it
+  writes the head's `pr_changes`, and takes the merge base from GitHub's
+  compare of the request's base branch with its head. A merge base it cannot
+  get, or a read cut short by the poll's budget, is tried again next poll.
+  A log below 61 refuses the record, so ingest tries one request a poll
+  until the raise.
 - **What counts.** Each end of every added or removed `uses` is lifted to
   its component, or its container when it is in none, as the map lifts
   links. A link that lifts to two different parts, neither inside the other,

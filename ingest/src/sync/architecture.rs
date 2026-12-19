@@ -101,6 +101,105 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
         Ok(())
     }
 
+    /// Sends the architecture files of a request's head, and of its merge
+    /// base when the tracker asks for them, so the tracker records what the
+    /// request does to the structure (docs/work-tracker.md#structural-changes).
+    /// Only for a request whose changes touch `architecture/` or were cut,
+    /// once per request and head. A merge base the source cannot name, or a
+    /// read the budget cuts short, is tried again next poll.
+    pub(super) async fn report_structure(
+        &self,
+        p: &mut Poll,
+        key: &str,
+        status: &PrSnapshot,
+    ) -> Result<(), SourceError> {
+        if p.no_structure || status.phase != PrPhase::Open {
+            return Ok(());
+        }
+        let Some(t) = p.state.items.get(key) else {
+            return Ok(());
+        };
+        let Some(wanted) = t.structure_wanted.clone() else {
+            return Ok(());
+        };
+        // A head that moved on since, to changes that leave `architecture/`
+        // alone, needs no read.
+        let current = t
+            .changes_reported
+            .as_ref()
+            .is_some_and(|(pr, head, _)| (pr, head) == (&wanted.0, &wanted.1));
+        if !current || wanted.0 != status.pr || t.structure_reported.as_ref() == Some(&wanted) {
+            return Ok(());
+        }
+        let Some(pr) = IssueRef::parse(&wanted.0) else {
+            return Ok(());
+        };
+        let head = &wanted.1;
+        // Only a commit id can be listed; anything else would read as no files.
+        if !(head.len() == 40 && head.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Ok(());
+        }
+        if self.pages_left() < 4 {
+            return Ok(());
+        }
+        self.spend_pages(2);
+        let Some(base) = self.source.merge_base(&pr, head).await? else {
+            return Ok(());
+        };
+        let Some(files) = self.request_files(&pr.repo, head).await? else {
+            return Ok(());
+        };
+        let mut answer = self
+            .tracker
+            .put_pr_architecture(&pr.repo, &wanted.0, head, &base, &files, None)
+            .await?;
+        if matches!(&answer, Appended::Refused(why) if why == "need_base") {
+            let Some(base_files) = self.request_files(&pr.repo, &base).await? else {
+                return Ok(());
+            };
+            answer = self
+                .tracker
+                .put_pr_architecture(&pr.repo, &wanted.0, head, &base, &files, Some(&base_files))
+                .await?;
+        }
+        match answer {
+            Appended::Written => {}
+            Appended::Refused(why) if why == "format" => {
+                p.no_structure = true;
+                return Ok(());
+            }
+            // Not a root's request any more, or files the tracker will not
+            // take: the same head would be refused again.
+            Appended::Refused(why) => {
+                eprintln!("kbl-ingest: the structure of {key} was refused: {why}");
+            }
+        }
+        if let Some(t) = p.state.items.get_mut(key) {
+            t.structure_reported = Some(wanted);
+        }
+        Ok(())
+    }
+
+    /// The architecture files of `repo` at `commit`, none when it has no
+    /// `architecture/`, or None when the budget ran out first.
+    async fn request_files(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Option<Vec<(String, String)>>, SourceError> {
+        let mut reads = READS_PER_POLL;
+        Ok(
+            match self
+                .read_architecture(repo, commit, None, &mut reads)
+                .await?
+            {
+                Read::Spent | Read::Same(_) => None,
+                Read::Missing => Some(Vec::new()),
+                Read::Files(_, f) => Some(f),
+            },
+        )
+    }
+
     /// Asks the architecture station for a pass on `repo` at `head`: a first
     /// draft when it has no files, else a sweep. The fold decides whether
     /// one is due; on a log below format 54 it refuses them all, and the
