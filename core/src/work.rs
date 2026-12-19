@@ -547,8 +547,15 @@ pub const FORMAT_V55: u32 = 55;
 /// (docs/work-tracker.md#stopping-the-line).
 pub const FORMAT_V56: u32 = 56;
 
+/// The format of auto-merge: a person turns a lane-based merge on for a repo
+/// whose gate is open, the tracker records that it is merging a low-lane
+/// request that is `merge_ready`, and a revert, a rollback or a red default
+/// branch from an auto-merged request turns it off and stops the repo's line
+/// (docs/work-tracker.md#auto-merge).
+pub const FORMAT_V57: u32 = 57;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V56;
+pub const FORMAT: u32 = FORMAT_V57;
 
 /// The longest reason a line stop and its restart take, and how many ended
 /// stops a repo's line keeps.
@@ -2531,6 +2538,18 @@ pub enum WorkRecord {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         off: bool,
     },
+    /// A person turns a lane-based merge on or off for `target`. On needs the
+    /// repo's lane gate open; turning it on again after the kill switch
+    /// tripped is a person's choice. Format 57.
+    AutoMergeSet { target: Target, on: bool },
+    /// The tracker is merging `item`'s request `pr` at `head` by its lane: the
+    /// root is low, `merge_ready` on `head`, its repo has auto-merge on and its
+    /// line runs. Format 57.
+    AutoMergeStarted {
+        item: ItemId,
+        pr: String,
+        head: String,
+    },
     /// A person stops `target`'s line: new claims of work that would push to
     /// the repo wait until a person restarts it. `fix` names the item that
     /// fixes the cause, which stays claimable. Format 56.
@@ -3071,6 +3090,8 @@ impl WorkRecord {
             WorkRecord::RetroRejected { .. } => "retro_rejected",
             WorkRecord::ArchitectureRequested { .. } => "architecture_requested",
             WorkRecord::ArchitectureSet { .. } => "architecture_set",
+            WorkRecord::AutoMergeSet { .. } => "auto_merge_set",
+            WorkRecord::AutoMergeStarted { .. } => "auto_merge_started",
             WorkRecord::LineStopped { .. } => "line_stopped",
             WorkRecord::LineRestarted { .. } => "line_restarted",
             WorkRecord::LineSet { .. } => "line_set",
@@ -3250,7 +3271,8 @@ impl WorkRecord {
             | WorkRecord::DocPrRead { item, .. }
             | WorkRecord::ItemCodeLinked { item, .. }
             | WorkRecord::ItemCodeUnlinked { item, .. }
-            | WorkRecord::CodeAnalysisRead { item, .. } => Some(item),
+            | WorkRecord::CodeAnalysisRead { item, .. }
+            | WorkRecord::AutoMergeStarted { item, .. } => Some(item),
             WorkRecord::RulesSet { root, .. } | WorkRecord::Refused { item: root, .. } => {
                 root.as_ref()
             }
@@ -3265,6 +3287,7 @@ impl WorkRecord {
             | WorkRecord::LineStopped { .. }
             | WorkRecord::LineRestarted { .. }
             | WorkRecord::LineSet { .. }
+            | WorkRecord::AutoMergeSet { .. }
             | WorkRecord::ReviewChecksSet { .. }
             | WorkRecord::ResourceLifted { .. }
             | WorkRecord::PriceSet { .. }
@@ -3396,6 +3419,7 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::AutoMergeSet { .. } | WorkRecord::AutoMergeStarted { .. } => FORMAT_V57,
             WorkRecord::LineStopped { .. }
             | WorkRecord::LineRestarted { .. }
             | WorkRecord::LineSet { .. } => FORMAT_V56,

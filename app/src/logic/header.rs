@@ -44,10 +44,10 @@ pub fn line_stopped(rows: &[LineRow]) -> Option<String> {
         .iter()
         .filter_map(|l| {
             let stop = l.stop.as_ref()?;
-            let cause = if stop.cause == "main_red" {
-                "main red"
-            } else {
-                "stopped by a person"
+            let cause = match stop.cause.as_str() {
+                "main_red" => "main red",
+                "kill_switch" => "auto-merge turned itself off",
+                _ => "stopped by a person",
             };
             let waiting = if l.waiting == 0 {
                 String::new()

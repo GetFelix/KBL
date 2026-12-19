@@ -7,7 +7,10 @@ use dioxus::prelude::*;
 
 use super::Top;
 use crate::app::{self, Store};
-use crate::logic::lanes::{disagreed_text, gate_text, lane_name, root_signals};
+use crate::logic::lanes::{
+    GateLine, auto_merge_on, auto_merge_request, auto_merge_text, disagreed_text, gate_text,
+    lane_name, root_signals,
+};
 use crate::logic::numbers::{Row, WINDOWS, metrics_text, trust_text};
 use crate::tracker::Outcome;
 
@@ -295,7 +298,18 @@ fn Lanes(days: u32) -> Element {
                     ],
                 })
                 .collect();
-            let gates: Vec<String> = m.gates.iter().map(gate_text).collect();
+            let gates: Vec<(GateLine, String, Option<String>, bool)> = m
+                .gates
+                .iter()
+                .map(|g| {
+                    (
+                        g.clone(),
+                        gate_text(g),
+                        auto_merge_text(m, &g.repo),
+                        auto_merge_on(m, &g.repo),
+                    )
+                })
+                .collect();
             let roots = m.disagreed.clone();
             rsx! {
                 Table {
@@ -306,8 +320,8 @@ fn Lanes(days: u32) -> Element {
                 if gates.is_empty() {
                     p { class: "note", "No repo has lane rules, so no repo has a gate for auto-merge." }
                 }
-                for (i , g) in gates.iter().enumerate() {
-                    p { key: "{i}", class: "metrics-note", "{g}" }
+                for (g , text , auto , on) in gates {
+                    GateRow { key: "{g.repo}", gate: g, text, auto, on, reread: move |_| asked += 1 }
                 }
                 if !roots.is_empty() {
                     p { class: "note", "Merges that disagreed with their lane, newest first:" }
@@ -349,6 +363,53 @@ fn DisagreedRow(root: crate::logic::lanes::DisagreedRoot) -> Element {
                 "{title}"
             }
             span { class: "child-holder", "{signals}" }
+        }
+    }
+}
+
+/// One repo's gate line, its auto-merge in words, and the switch: on only through an open gate.
+#[component]
+fn GateRow(
+    gate: GateLine,
+    text: String,
+    auto: Option<String>,
+    on: bool,
+    reread: EventHandler<()>,
+) -> Element {
+    let store: Store = use_context();
+    let mut sending = use_signal(|| false);
+    let mut said = use_signal(|| None::<String>);
+    let signed_in = app::signed_in(store).is_some();
+    let can = signed_in && (on || gate.open);
+    let busy = *sending.read();
+    let flip = move |_| {
+        let r = auto_merge_request(&gate, !on);
+        sending.set(true);
+        said.set(None);
+        spawn(async move {
+            match app::feature_send(store, r).await {
+                Ok(_) => reread.call(()),
+                Err((why, _)) => said.set(Some(why)),
+            }
+            sending.set(false);
+        });
+    };
+    rsx! {
+        div { class: "gate-row",
+            p { class: "metrics-note", "{text}" }
+            if let Some(a) = auto {
+                p { class: "note", "{a}" }
+            }
+            if can {
+                button {
+                    class: "btn small",
+                    r#type: "button",
+                    disabled: busy,
+                    onclick: flip,
+                    if on { "Turn auto-merge off" } else { "Turn auto-merge on" }
+                }
+            }
+            p { class: "note", role: "status", "{said.read().clone().unwrap_or_default()}" }
         }
     }
 }

@@ -385,10 +385,9 @@ pub fn stopped_text(l: &LineRow) -> String {
         return String::new();
     };
     let reason = stop.reason.trim().trim_end_matches('.');
-    let why = if stop.cause == "main_red" {
-        format!("{reason}.")
-    } else {
-        format!("Stopped by a person: {reason}.")
+    let why = match stop.cause.as_str() {
+        "person" => format!("Stopped by a person: {reason}."),
+        _ => format!("{reason}."),
     };
     let waiting = match l.waiting {
         0 => "Nothing waits on it.".to_string(),

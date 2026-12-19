@@ -1372,6 +1372,8 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::ArchitectureRequested { .. }
         | WorkRecord::ArchitectureSet { .. }
         | WorkRecord::LineSet { .. }
+        | WorkRecord::AutoMergeSet { .. }
+        | WorkRecord::AutoMergeStarted { .. }
         | WorkRecord::RetroAccepted { .. }
         // Model names are checked plain names and counts are numbers, as on `done`.
         | WorkRecord::UsageReported { .. }

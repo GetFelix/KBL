@@ -418,6 +418,7 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/review-checks", post(review_checks::<B>))
         .route("/v1/work/contenders", post(contenders::<B>))
         .route("/v1/work/retro", post(retro_set::<B>))
+        .route("/v1/work/auto-merge", post(auto_merge_set::<B>))
         .route("/v1/work/line/stop", post(line_stop::<B>))
         .route("/v1/work/line/restart", post(line_restart::<B>))
         .route("/v1/work/line/settings", post(line_settings::<B>))
@@ -1282,6 +1283,15 @@ struct RetroSetBody {
     threshold: Option<u32>,
     #[serde(default)]
     off: bool,
+}
+
+/// A person turns auto-merge on or off for a repo. Format 57.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AutoMergeBody {
+    source: String,
+    repo: String,
+    on: bool,
 }
 
 /// A person stops a repo's line. Format 56.
@@ -2348,6 +2358,19 @@ async fn retro_set<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<RetroSetBody>) 
         },
         threshold: b.threshold,
         off: b.off,
+    };
+    as_person(&call, rk, record).await
+}
+
+/// A person turns a lane-based merge on for a repo whose lane gate is open,
+/// or off.
+async fn auto_merge_set<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<AutoMergeBody>) -> Response {
+    let record = WorkRecord::AutoMergeSet {
+        target: Target {
+            source: b.source,
+            repo: b.repo,
+        },
+        on: b.on,
     };
     as_person(&call, rk, record).await
 }

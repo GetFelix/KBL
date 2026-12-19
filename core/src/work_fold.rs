@@ -33,6 +33,7 @@ use crate::work::{
 };
 
 mod architecture;
+mod auto_merge;
 mod check_flips;
 mod code;
 mod contenders;
@@ -63,6 +64,7 @@ pub use snapshots::{
 mod tests;
 
 pub use architecture::{ArchitectureNote, ArchitectureScope};
+pub use auto_merge::{AutoMerge, AutoMergeNote, Trip, TripWhy};
 pub use check_flips::CheckFlips;
 pub use code::{CodeIndex, CodeRead, CodeWork, IndexError, IndexFile, ItemCode};
 pub use contenders::Selection;
@@ -928,6 +930,9 @@ pub struct Item {
     /// Never cleared. Format 55.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub changes_asked: u32,
+    /// On a root: the head the tracker started merging by its lane. Format 57.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_merge: Option<AutoMergeNote>,
     /// A person recorded the merge. While the item is closed as merged this is
     /// who said so; if upstream then shows the request open or closed unmerged,
     /// the item reopens into Needs you with this still set. Cleared by a
@@ -1301,6 +1306,11 @@ pub enum Reject {
     StationOff,
     /// A sweep before the repo's interval since its last pass ran out.
     NotDue,
+    /// Auto-merge turned on for a repo whose lane gate is not open.
+    GateClosed,
+    /// An `auto_merge_started` for a root a lane-based merge would not merge
+    /// now, or not at that request and head.
+    NotDueToMerge,
     /// A policy `accepted` or `admission_undone` that the item's state does
     /// not allow: a triage answer that asks a person something, was edited
     /// or went stale, or an item a person already decided on or that work
@@ -1590,6 +1600,9 @@ pub struct State {
     /// Each repo's line: whether it is stopped and why. Format 56.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lines: Vec<Line>,
+    /// Each repo's auto-merge, once a person set it. Format 57.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_merges: Vec<AutoMerge>,
     /// Feature roots by item. Format 30.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<ItemId, Feature>,
@@ -2798,6 +2811,7 @@ impl State {
             review_ask: None,
             changes_ask: None,
             changes_asked: 0,
+            auto_merge: None,
             merge_marked: None,
             assignee: None,
             left_scope_by_sync: false,
@@ -5046,6 +5060,12 @@ impl State {
                 every_days,
                 off,
             } => self.architecture_set(rec, target, *every_days, *off)?,
+            WorkRecord::AutoMergeSet { target, on } => {
+                self.auto_merge_set(offset, rec, target, *on)?
+            }
+            WorkRecord::AutoMergeStarted { item, pr, head } => {
+                self.auto_merge_started(offset, rec, item, pr, head)?
+            }
             WorkRecord::LineStopped {
                 target,
                 reason,
@@ -6148,6 +6168,13 @@ impl State {
             }
         }
         if state == MainState::Red {
+            let sole = self.mains.get(i).and_then(|m| match m.merged.as_slice() {
+                [one] => Some(one.item.clone()),
+                _ => None,
+            });
+            if let Some(root) = sole {
+                self.trip_auto_merge(offset, rec.at_ms, &root, TripWhy::BrokeMain);
+            }
             let fix = self.mains[i].fix.clone();
             let target = Target {
                 source: source.clone(),

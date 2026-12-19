@@ -128,11 +128,18 @@ impl<B: Broker> Tracker<B> {
             .filter(|it| it.closed.is_none())
             .filter_map(|it| Some(json!({ "item": it.id, "lane": s.lane(&it.id)? })))
             .collect();
+        let due: Vec<Value> = s
+            .auto_merges_due()
+            .into_iter()
+            .map(|(item, pr, head)| json!({ "item": item, "pr": pr, "head": head }))
+            .collect();
         Ok(json!({
             "days": days,
             "stats": s.lane_stats(from, to),
             "open": open,
             "rules": s.lanes,
+            "auto_merge": s.auto_merges,
+            "due": due,
             "at": s.at,
         }))
     }

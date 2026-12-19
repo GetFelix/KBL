@@ -3281,3 +3281,43 @@ fn the_fifty_sixth_format_stops_the_line() {
     let r1 = kbl_core::names::ItemId::new("r1".to_owned()).unwrap();
     assert!(s.line_holds(&r1).is_some());
 }
+
+/// The fifty-seventh format turns auto-merge on for a repo through its lane
+/// gate. Both records are refused before the raise. After it, with one
+/// low-lane merge, turning it on is `gate_closed`, off is `no_change`, an
+/// agent's switch is refused, and the tracker's merge of a ready root is
+/// `not_due_to_merge` while auto-merge is off. Its folded state is pinned in
+/// `wasm/golden/format_57.state.json`; the gate opening and the kill switch
+/// are covered by the fold's own tests.
+const FORMAT_57_LOG: &str = include_str!("work_format_57.jsonl");
+
+#[test]
+fn the_fifty_seventh_format_gates_auto_merge() {
+    use kbl_core::work::Target;
+    assert_eq!(kbl_core::work::FORMAT_V57, 57);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V57) };
+    let log = entries(FORMAT_57_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    let whys: Vec<Reject> = s.rejections.iter().map(|r| r.why).collect();
+    assert_eq!(
+        whys,
+        [
+            Reject::Format,
+            Reject::GateClosed,
+            Reject::NoChange,
+            Reject::ActorNotAllowed,
+            Reject::NotDueToMerge,
+        ]
+    );
+    let felix = Target {
+        source: "github".into(),
+        repo: "GetFelix/felix".into(),
+    };
+    assert!(s.auto_merge(&felix).is_none());
+    let gate = s.lane_gate(&felix).unwrap();
+    assert_eq!((gate.shadow, gate.open), (1, false));
+    assert!(s.auto_merges_due().is_empty());
+}
