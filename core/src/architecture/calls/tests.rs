@@ -227,3 +227,67 @@ fn types_other_parts_call_into_that_no_file_declares_are_suggested() {
         Some("State")
     );
 }
+
+#[test]
+fn a_planned_use_is_neither_backed_nor_unbacked_and_covers_no_call() {
+    let planned = ARCH.replace(
+        "          - to: core/graph\n  - kind: container\n    id: wasm",
+        "          - to: core/graph\n            state: planned\n  - kind: container\n    id: wasm",
+    );
+    let (a, problems) = parse(&[("kbl.yaml".to_owned(), planned)]);
+    assert_eq!(problems, vec![]);
+    assert!(
+        a.relations
+            .iter()
+            .any(|r| r.from == "core/overlap" && r.planned)
+    );
+    // overlap → graph has code at both ends and no call: planned, so not unbacked.
+    let g = graph(
+        &[
+            ("graph/layout().", "core/src/graph.rs"),
+            ("overlap/overlaps().", "core/src/overlap.rs"),
+            ("work_fold/fold().", "core/src/work_fold.rs"),
+        ],
+        &[(2, 0)],
+    );
+    assert!(a.calls(&g).unbacked.is_empty());
+    // A call it would cover is still unlinked: the use is not built yet.
+    let g = graph(
+        &[
+            ("graph/layout().", "core/src/graph.rs"),
+            ("overlap/overlaps().", "core/src/overlap.rs"),
+        ],
+        &[(1, 0)],
+    );
+    let c = a.calls(&g);
+    assert_eq!(c.unlinked.len(), 1);
+    assert_eq!(
+        (c.unlinked[0].from.as_str(), c.unlinked[0].to.as_str()),
+        ("core/overlap", "core/graph")
+    );
+}
+
+#[test]
+fn a_call_a_rule_forbids_is_named_whether_or_not_a_use_declares_it() {
+    let ruled = format!(
+        "{ARCH}rules:\n  - deny: core/graph\n    uses: core/overlap\n    about: layout stays below the checks.\n"
+    );
+    let (a, problems) = parse(&[("kbl.yaml".to_owned(), ruled)]);
+    assert_eq!(problems, vec![]);
+    let g = graph(
+        &[
+            ("graph/layout().", "core/src/graph.rs"),
+            ("overlap/overlaps().", "core/src/overlap.rs"),
+        ],
+        &[(0, 1)],
+    );
+    let c = a.calls(&g);
+    assert_eq!(
+        c.forbidden,
+        vec![crate::architecture::Violation {
+            from: "core/graph/layout".into(),
+            to: "core/overlap".into(),
+            rule: 0,
+        }]
+    );
+}

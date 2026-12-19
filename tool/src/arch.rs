@@ -23,8 +23,9 @@ pub(crate) mod history;
 #[derive(Subcommand)]
 pub(crate) enum ArchCommand {
     /// Check the files against the repo: paths that are gone, names no longer
-    /// declared, and mistakes in the files themselves.
-    Check(RootArgs),
+    /// declared, mistakes in the files themselves, and `uses` their `rules`
+    /// forbid.
+    Check(CheckArgs),
     /// Print the files as one tree in JSON.
     Show(RootArgs),
     /// Hold the files against the repo's call graph: calls between parts
@@ -80,6 +81,18 @@ pub(crate) struct CallsArgs {
 }
 
 #[derive(Args)]
+pub(crate) struct CheckArgs {
+    /// The repo's root; `architecture/` is read from under it.
+    #[arg(long, default_value = ".")]
+    root: PathBuf,
+    /// Hold the `uses` against the `rules` in the files at this git ref,
+    /// such as the pull request's base, rather than the checkout's own, so a
+    /// change cannot drop the rule its new link breaks.
+    #[arg(long, value_name = "REF")]
+    rules_from: Option<String>,
+}
+
+#[derive(Args)]
 pub(crate) struct RootArgs {
     /// The repo's root; `architecture/` is read from under it.
     #[arg(long, default_value = ".")]
@@ -89,7 +102,7 @@ pub(crate) struct RootArgs {
 pub(crate) fn run(command: ArchCommand) -> Result<()> {
     match command {
         ArchCommand::Check(args) => {
-            let (arch, problems) = check_repo(&args.root)?;
+            let (arch, problems) = check_repo(&args.root, args.rules_from.as_deref())?;
             for p in &problems {
                 eprintln!("{}", line(p));
             }
@@ -166,6 +179,16 @@ fn run_calls(args: CallsArgs) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         print!("{}", calls_text(&report));
+    }
+    if args.strict && !report.forbidden.is_empty() {
+        for v in &report.forbidden {
+            eprintln!("{}", forbidden_line(&arch, v, "calls"));
+        }
+        bail!(
+            "{} call{} between parts that the rules forbid",
+            report.forbidden.len(),
+            if report.forbidden.len() == 1 { "" } else { "s" }
+        );
     }
     if args.strict && !report.agree() {
         bail!(
@@ -367,6 +390,12 @@ pub(crate) fn calls_text(r: &Calls) -> String {
         "{} calls, {} of them between parts.",
         r.calls, r.between
     );
+    if !r.forbidden.is_empty() {
+        let _ = writeln!(out, "\nCalls a rule in the files forbids:");
+        for v in r.forbidden.iter().take(MAX_LINES) {
+            let _ = writeln!(out, "  {} -> {}", name(&v.from), name(&v.to));
+        }
+    }
     if !r.unlinked.is_empty() {
         let _ = writeln!(
             out,
@@ -519,7 +548,80 @@ const MAX_SOURCE_BYTES: usize = 4 << 20;
 
 /// Reads the files under `root` and checks them against the files beside
 /// them: the problems in the files first, then the ones against the repo.
-pub(crate) fn check_repo(root: &Path) -> Result<(Architecture, Vec<Problem>)> {
+/// A link a rule forbids, for a person: "`app/ui` uses `tracker/http`, which
+/// a rule forbids: the app talks to the tracker through clients/."
+fn forbidden_line(arch: &Architecture, v: &architecture::Violation, verb: &str) -> String {
+    let why = arch.rules[v.rule]
+        .about
+        .clone()
+        .unwrap_or_else(|| arch.rule_text(v.rule));
+    format!(
+        "`{}` {verb} `{}`, which a rule forbids: {why}",
+        v.from, v.to
+    )
+}
+
+/// The architecture files at git ref `at` of the repo at `root`, read with
+/// git so the checkout stays as it is.
+fn files_at(root: &Path, at: &str) -> Result<Vec<(String, String)>> {
+    if at.is_empty() || at.starts_with('-') || at.contains("..") || at.contains(':') {
+        bail!("`{at}` is not a ref to read rules from");
+    }
+    let git = |args: &[&str]| -> Result<Vec<u8>> {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .context("run git")?;
+        if !out.status.success() {
+            bail!(
+                "git {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(out.stdout)
+    };
+    let listed = git(&[
+        "ls-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        at,
+        "--",
+        &format!("{}/", architecture::DIR),
+    ])?;
+    let mut out = Vec::new();
+    for path in listed.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let path = String::from_utf8_lossy(path).into_owned();
+        let Some(name) = path.strip_prefix(&format!("{}/", architecture::DIR)) else {
+            continue;
+        };
+        if !(name.ends_with(".yaml") || name.ends_with(".yml")) || !architecture::file_path_ok(name)
+        {
+            continue;
+        }
+        let text = git(&["show", &format!("{at}:{path}")])?;
+        if text.len() > architecture::MAX_FILE_BYTES {
+            bail!(
+                "{path} at {at} is over {} bytes",
+                architecture::MAX_FILE_BYTES
+            );
+        }
+        out.push((
+            name.to_owned(),
+            String::from_utf8(text).with_context(|| format!("{path} at {at} is not UTF-8"))?,
+        ));
+    }
+    out.sort();
+    Ok(out)
+}
+
+pub(crate) fn check_repo(
+    root: &Path,
+    rules_from: Option<&str>,
+) -> Result<(Architecture, Vec<Problem>)> {
     let files = read_files(root)?;
     if files.is_empty() {
         bail!(
@@ -544,6 +646,25 @@ pub(crate) fn check_repo(root: &Path) -> Result<(Architecture, Vec<Problem>)> {
         }
     };
     problems.extend(architecture::check(&arch, &mut look));
+    // The rules a change is held to come from the base when one is named:
+    // the change's own files may have dropped the rule it breaks.
+    let mut arch = arch;
+    if let Some(at) = rules_from {
+        let (base, _) = architecture::parse(&files_at(root, at)?);
+        arch.rules = base.rules;
+    }
+    for v in arch.declared_violations() {
+        let file = arch
+            .get(&v.from)
+            .map(|e| e.file.clone())
+            .unwrap_or_default();
+        problems.push(Problem {
+            file,
+            element: None,
+            message: forbidden_line(&arch, &v, "uses"),
+        });
+    }
+    problems.sort();
     Ok((arch, problems))
 }
 
