@@ -4,7 +4,7 @@
 //! tracker's answer under the viewer's team; how each source is doing comes from the work log
 //! (its open items and arrivals) and the stalled repositories it records.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dioxus::dioxus_core::{Runtime, current_scope_id};
 use dioxus::prelude::*;
@@ -16,11 +16,12 @@ use crate::logic::activity::since;
 use crate::logic::first_import::{Reading, sync_of, why_text, zero_reason};
 use crate::logic::signin::encode_component;
 use crate::logic::sources::{
-    Access, Bulk, Check, CheckReport, Connection, Level, RuleChoice, SourceDetail, SourceRow,
-    State, Status, Template, Vendor, Verdict, access_message, bulk_confirm, bulk_result,
-    filter_sources, issue_link, key_problem, parse_connections, parse_detail, parse_sources,
-    parse_templates, preview_verdict, refusal_message, report_summary, rules_text, secret_problem,
-    status_of,
+    Access, Blocked, Bulk, Check, CheckReport, Connection, Level, Paste, RuleChoice, SourceDetail,
+    SourceRow, State, Status, Template, Vendor, Verdict, Workers, access_message, blocked_of,
+    bulk_confirm, bulk_result, filter_sources, issue_link, key_line_problem, key_problem,
+    parse_connections, parse_detail, parse_sources, parse_templates, parse_workers, paste_problem,
+    preview_verdict, refusal_message, report_summary, rules_text, sealed_body, secret_problem,
+    status_of, with_workers, workers_text,
 };
 use crate::tracker::Outcome;
 
@@ -64,6 +65,8 @@ struct Lists {
     rows: Vec<SourceRow>,
     next: Option<String>,
     connections: Vec<Connection>,
+    /// How each connection's workers stand, by connection name.
+    workers: BTreeMap<String, Workers>,
     templates: Vec<Template>,
     /// Why the sources could not be listed.
     error: Option<String>,
@@ -130,6 +133,7 @@ impl Page {
                     l.rows = page.rows;
                 }
                 l.next = page.next;
+                l.workers.extend(parse_workers(&b));
                 l.error = None;
             } else {
                 l.error = Some(refusal_message(&o));
@@ -139,6 +143,11 @@ impl Page {
                     app::sources_call(store, "GET", "connections?limit=200".into(), None).await;
                 if matches!(c, Outcome::Ok { .. }) {
                     l.connections = parse_connections(&cb).rows;
+                    for c in &l.connections {
+                        if let Some(w) = &c.workers {
+                            l.workers.insert(c.name.clone(), w.clone());
+                        }
+                    }
                 }
                 let (t, tb) =
                     app::sources_call(store, "GET", "rule-templates?limit=200".into(), None).await;
@@ -376,16 +385,61 @@ fn fixture(k: &str) -> Option<String> {
     }
 }
 
-/// How each listed source is doing, from the work log.
-fn statuses(store: Store, rows: &[SourceRow]) -> Vec<(SourceRow, Status)> {
+/// How each listed source is doing, from the work log and its connection's workers.
+fn statuses(
+    store: Store,
+    rows: &[SourceRow],
+    workers: &BTreeMap<String, Workers>,
+) -> Vec<(SourceRow, Status)> {
     let snap = store.snap.read();
     let (places, stalled) = snap
         .as_ref()
         .map(|s| (&s.places[..], &s.sources.stalled[..]))
         .unwrap_or((&[], &[]));
     rows.iter()
-        .map(|r| (r.clone(), status_of(r, places, stalled)))
+        .map(|r| {
+            let s = status_of(r, places, stalled);
+            (r.clone(), with_workers(s, r, workers.get(&r.connection)))
+        })
         .collect()
+}
+
+/// The connections nothing polls, each with why and its group, for the note over the table.
+fn unpolled(lists: &Lists) -> Vec<(String, String, Blocked)> {
+    lists
+        .connections
+        .iter()
+        .filter(|c| c.active_sources > 0)
+        .filter_map(|c| {
+            let b = blocked_of(lists.workers.get(&c.name))?;
+            Some((c.name.clone(), c.group.clone(), b))
+        })
+        .collect()
+}
+
+/// Says plainly which connections nothing reads, why, and what to do, over the sources table.
+#[component]
+fn Unpolled(page: Page) -> Element {
+    let lists = page.lists.read().clone();
+    let mut tab = page.tab;
+    let rows = unpolled(&lists);
+    if rows.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        section { class: "surface span-12 src-unpolled", role: "alert", "data-unpolled": "",
+            p { class: "title", "Nothing is reading these sources" }
+            for (name, group, b) in rows {
+                div { key: "{name}", class: "src-unpolled-row", "data-blocked": "{name}",
+                    p { "{b.text()} ({name})." }
+                    p { class: "note", "{b.fix(&group)}" }
+                }
+            }
+            div { class: "btns",
+                button { class: "btn small", r#type: "button", onclick: move |_| tab.set(Tab::Connections), "Open Connections" }
+            }
+        }
+    }
 }
 
 /// What the page knows of one source's reading: from its row, the worker's stall for its
@@ -430,7 +484,7 @@ fn SourcesTab(page: Page, now: f64) -> Element {
     let mut selected = page.selected;
     let mut confirm = page.confirm;
     let lists = page.lists.read().clone();
-    let all = statuses(store, &lists.rows);
+    let all = statuses(store, &lists.rows, &lists.workers);
     let status = |r: &SourceRow| {
         all.iter()
             .find(|(x, _)| x.source == r.source)
@@ -501,6 +555,7 @@ fn SourcesTab(page: Page, now: f64) -> Element {
                 div { class: "num", "data-health": "failing", "{failing}" }
                 p { class: "note", "Repositories the workers cannot read." }
             }
+            Unpolled { page }
             section { class: if split { "surface span-7 src-list" } else { "surface span-12 src-list" }, aria_label: "Sources",
                 div { class: "src-toolbar",
                     label { class: "search",
@@ -688,8 +743,9 @@ fn StateChip(status: Status) -> Element {
         (State::Failing, Some(code)) => format!("{} (HTTP {code})", status.state.text()),
         (s, _) => s.text().to_string(),
     };
+    let why = status.blocked.map(Blocked::text).unwrap_or_default();
     rsx! {
-        span { class: "chip", "data-tone": status.state.tone(), "data-src-state": status.state.key(), "{text}" }
+        span { class: "chip", "data-tone": status.state.tone(), "data-src-state": status.state.key(), title: "{why}", "{text}" }
     }
 }
 
@@ -702,7 +758,7 @@ fn BulkConfirm(page: Page) -> Element {
         return rsx! {};
     };
     let lists = page.lists.read();
-    let all = statuses(store, &lists.rows);
+    let all = statuses(store, &lists.rows, &lists.workers);
     let rows: Vec<(String, u32)> = sources
         .iter()
         .map(|s| {
@@ -749,7 +805,16 @@ fn Detail(page: Page, now: f64) -> Element {
     let Some(d) = page.detail.read().clone() else {
         return rsx! {};
     };
-    let s = statuses(store, std::slice::from_ref(&d.row))
+    let workers = page.lists.read().workers.clone();
+    let group = page
+        .lists
+        .read()
+        .connections
+        .iter()
+        .find(|c| c.name == d.row.connection)
+        .map(|c| c.group.clone())
+        .unwrap_or_default();
+    let s = statuses(store, std::slice::from_ref(&d.row), &workers)
         .pop()
         .map(|x| x.1)
         .unwrap_or_else(|| status_of(&d.row, &[], &[]));
@@ -774,6 +839,12 @@ fn Detail(page: Page, now: f64) -> Element {
             div { class: "row head",
                 p { class: "title mono", id: "src-side-title", "{source}" }
                 button { class: "btn small ghost", r#type: "button", aria_label: "Close the detail", onclick: move |_| page.close(), "Close" }
+            }
+            if let Some(b) = s.blocked {
+                div { class: "src-unpolled-row", role: "alert", "data-blocked": "{d.row.connection}",
+                    p { "{b.text()}." }
+                    p { class: "note", "{b.fix(&group)}" }
+                }
             }
             dl { class: "fields",
                 dt { "Status" }
@@ -960,6 +1031,7 @@ fn ConnectionsTab(page: Page) -> Element {
     let secret = use_signal(|| "none".to_string());
     let mut error = use_signal(String::new);
     let mut adding = use_signal(|| false);
+    let mut access_for = use_signal(|| fixture("access"));
     let lists = page.lists.read().clone();
     let add = move |_| {
         let (n, g, p, s) = (
@@ -1020,7 +1092,7 @@ fn ConnectionsTab(page: Page) -> Element {
         div { class: "grid sources",
             section { class: "surface span-12", aria_labelledby: "src-conn-title",
                 p { class: "title", id: "src-conn-title", "Connections" }
-                p { class: "note", "How the workers reach a vendor: which group reads it, which budget pool counts its requests, and where its secret lives." }
+                p { class: "note", "How the workers reach a vendor: which group reads it, which budget pool counts its requests, and how they sign in. Set access takes a token or a GitHub App here; it is sealed in this page to the group's worker keys." }
                 if lists.connections.is_empty() {
                     p { class: "note", "No connections yet." }
                 } else {
@@ -1030,7 +1102,8 @@ fn ConnectionsTab(page: Page) -> Element {
                                 tr {
                                     th { scope: "col", "Name" }
                                     th { scope: "col", "Vendor" }
-                                    th { scope: "col", "Secret" }
+                                    th { scope: "col", "Access" }
+                                    th { scope: "col", "Workers" }
                                     th { scope: "col", "Group" }
                                     th { scope: "col", "Pool" }
                                     th { scope: "col", "Sources" }
@@ -1041,15 +1114,36 @@ fn ConnectionsTab(page: Page) -> Element {
                                 for c in lists.connections.iter().cloned() {
                                     {
                                         let gone = c.name.clone();
+                                        let opening = c.name.clone();
+                                        let access = c.secret_text();
+                                        let workers = workers_text(lists.workers.get(&c.name));
+                                        let blocked = blocked_of(lists.workers.get(&c.name));
                                         rsx! {
                                             tr { key: "{c.name}", "data-connection": "{c.name}",
                                                 th { scope: "row", class: "mono", "{c.name}" }
                                                 td { "{c.vendor.label()}" }
-                                                td { code { class: "mono", "{c.secret}" } }
+                                                td { "data-access": "{c.name}",
+                                                    if c.sealed() { "{access}" } else { code { class: "mono", "{access}" } }
+                                                }
+                                                td { "data-workers": "{c.name}", title: blocked.map(Blocked::text).unwrap_or_default(),
+                                                    if blocked.is_some() {
+                                                        span { class: "chip", "data-tone": "bad", "{workers}" }
+                                                    } else {
+                                                        "{workers}"
+                                                    }
+                                                }
                                                 td { "{c.group}" }
                                                 td { "{c.pool}" }
                                                 td { "{c.active_sources} of {c.sources} active" }
-                                                td {
+                                                td { class: "btns",
+                                                    button {
+                                                        class: "btn small",
+                                                        r#type: "button",
+                                                        "data-set-access": "{c.name}",
+                                                        aria_label: "Set access for the connection {c.name}",
+                                                        onclick: move |_| access_for.set(Some(opening.clone())),
+                                                        "Set access"
+                                                    }
                                                     button {
                                                         class: "btn small ghost src-remove",
                                                         r#type: "button",
@@ -1076,6 +1170,9 @@ fn ConnectionsTab(page: Page) -> Element {
                     }
                 }
             }
+            if let Some(name) = access_for.read().clone() {
+                AccessPanel { key: "{name}", page, name, open: access_for }
+            }
             section { class: "surface span-12 src-conn-form", aria_labelledby: "src-new-conn",
                 p { class: "title", id: "src-new-conn", "New connection" }
                 div { class: "src-form",
@@ -1095,7 +1192,7 @@ fn ConnectionsTab(page: Page) -> Element {
                     }
                     {field("src-conn-group", "Worker group", "The ingest workers that read its sources.", group)}
                     {field("src-conn-pool", "Budget pool", "Requests to the vendor are counted here.", pool)}
-                    {field("src-conn-secret", "Secret", "none, or file: and a file name in the worker's secrets folder. Never the token itself.", secret)}
+                    {field("src-conn-secret", "Secret", "none, then paste a token with Set access once it is added; or file: and a file name in the worker's secrets folder. Never the token itself here.", secret)}
                 }
                 if !err.is_empty() {
                     p { class: "field-error", role: "alert", "{err}" }
@@ -1103,6 +1200,256 @@ fn ConnectionsTab(page: Page) -> Element {
                 div { class: "btns",
                     button { class: "btn small primary", r#type: "button", "data-add-connection": "", disabled: *adding.read(), onclick: add, "Add connection" }
                 }
+            }
+        }
+    }
+}
+
+/// Set access for one connection: a token or a GitHub App, sealed in this page to the worker
+/// keys of its group, and those keys. The tracker only ever holds the sealed form.
+#[component]
+fn AccessPanel(page: Page, name: String, open: Signal<Option<String>>) -> Element {
+    let store: Store = use_context();
+    let mut status = page.status;
+    let mut use_app = use_signal(|| false);
+    let mut token = use_signal(String::new);
+    let app_id = use_signal(String::new);
+    let installation = use_signal(String::new);
+    let mut pem = use_signal(String::new);
+    let mut key_line = use_signal(String::new);
+    let mut error = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut open = open;
+    let lists = page.lists.read().clone();
+    let Some(c) = lists.connections.iter().find(|c| c.name == name).cloned() else {
+        return rsx! {};
+    };
+    let github = c.vendor == Vendor::Github;
+    let is_app = *use_app.read() && github;
+    let (conn, group) = (c.clone(), c.group.clone());
+    let save = move |_| {
+        if *busy.peek() {
+            return;
+        }
+        let paste = if *use_app.peek() && github {
+            Paste::App {
+                id: app_id.peek().clone(),
+                installation: installation.peek().clone(),
+                key: pem.peek().clone(),
+            }
+        } else {
+            Paste::Token(token.peek().clone())
+        };
+        let why = paste_problem(&conn, &paste);
+        if !why.is_empty() {
+            error.set(why);
+            return;
+        }
+        let Some(team) = app::sources_team(store) else {
+            error.set(access_message(&app::sources_access(store)));
+            return;
+        };
+        let mut random = true;
+        let body = {
+            let mut fill = |b: &mut [u8]| random &= app::fill_random(b);
+            sealed_body(&team, &conn, &paste, &mut fill)
+        };
+        // The plain secret leaves the page's state as soon as it is sealed.
+        drop(paste);
+        token.set(String::new());
+        pem.set(String::new());
+        let body = match body {
+            _ if !random => {
+                error.set(
+                    "This browser gave no secure random numbers, so nothing was sealed or sent."
+                        .into(),
+                );
+                return;
+            }
+            Err(e) => {
+                error.set(e);
+                return;
+            }
+            Ok(b) => b,
+        };
+        busy.set(true);
+        error.set(String::new());
+        let (n, keys) = (conn.name.clone(), conn.keys.len());
+        spawn(async move {
+            let path = format!("connections/{}/secret", encode_component(&n));
+            let (o, _) = app::sources_call(store, "PUT", path, Some(body)).await;
+            busy.set(false);
+            if matches!(o, Outcome::Ok { .. }) {
+                let to = if keys == 1 {
+                    "1 worker key".to_string()
+                } else {
+                    format!("{keys} worker keys")
+                };
+                status.set(format!("Saved access for {n}, sealed to {to}. Its workers pick it up within a minute, with no restart."));
+                open.set(None);
+                page.load(store, false);
+            } else {
+                error.set(refusal_message(&o));
+            }
+        });
+    };
+    let register_group = group.clone();
+    let register = move |_| {
+        let line = key_line.peek().trim().to_string();
+        let why = key_line_problem(&line);
+        if !why.is_empty() {
+            error.set(why);
+            return;
+        }
+        let g = register_group.clone();
+        spawn(async move {
+            let path = format!("worker-keys/{}", encode_component(&g));
+            let (o, _) = app::sources_call(
+                store,
+                "POST",
+                path,
+                Some(serde_json::json!({ "key": line })),
+            )
+            .await;
+            if matches!(o, Outcome::Ok { .. }) {
+                key_line.set(String::new());
+                error.set(String::new());
+                status.set(format!("Registered a worker key for the group {g}."));
+                page.load(store, false);
+            } else {
+                error.set(refusal_message(&o));
+            }
+        });
+    };
+    let clear_conn = c.clone();
+    let clear = move |_| {
+        let c = clear_conn.clone();
+        spawn(async move {
+            let body = serde_json::json!({ "name": c.name, "vendor": c.vendor.key(), "group": c.group, "pool": c.pool, "secret": "none" });
+            let (o, _) = app::sources_call(store, "POST", "connections".into(), Some(body)).await;
+            if matches!(o, Outcome::Ok { .. }) {
+                status.set(format!("Removed the pasted secret of {}.", c.name));
+                open.set(None);
+                page.load(store, false);
+            } else {
+                error.set(refusal_message(&o));
+            }
+        });
+    };
+    let err = error.read().clone();
+    let hidden = |id: &'static str, label: &'static str, mut value: Signal<String>| {
+        rsx! {
+            div { class: "field",
+                label { class: "field-label", r#for: "{id}", "{label}" }
+                input {
+                    id: "{id}",
+                    value: "{value}",
+                    autocomplete: "off",
+                    spellcheck: "false",
+                    onfocus: move |_| typing(store, true),
+                    onblur: move |_| typing(store, false),
+                    oninput: move |e| value.set(e.value()),
+                }
+            }
+        }
+    };
+    rsx! {
+        section { class: "surface span-12 src-access", aria_labelledby: "src-access-title", "data-access-panel": "{name}",
+            div { class: "row head",
+                p { class: "title", id: "src-access-title", "Access for {name}" }
+                button { class: "btn small ghost", r#type: "button", aria_label: "Close access", onclick: move |_| open.set(None), "Close" }
+            }
+            p { class: "note", "Now: {c.secret_text()}. What you paste is sealed in this page to the worker keys below, so only those workers can open it. The tracker keeps it sealed and never shows it again, to anyone. Only an org admin can save it." }
+            if github {
+                div { class: "chips", role: "radiogroup", aria_label: "How the workers sign in",
+                    button { class: "chip", r#type: "button", role: "radio", aria_checked: if is_app { "false" } else { "true" }, "data-on": if is_app { None } else { Some("") }, onclick: move |_| use_app.set(false), "Token" }
+                    button { class: "chip", r#type: "button", role: "radio", aria_checked: if is_app { "true" } else { "false" }, "data-on": if is_app { Some("") } else { None }, "data-app": "", onclick: move |_| use_app.set(true), "GitHub App" }
+                }
+            }
+            div { class: "src-form",
+                if is_app {
+                    {hidden("src-app-id", "App id", app_id)}
+                    {hidden("src-app-installation", "Installation (its number, or the organization or user it is on)", installation)}
+                    div { class: "field",
+                        label { class: "field-label", r#for: "src-app-key", "Private key (.pem)" }
+                        textarea {
+                            id: "src-app-key",
+                            rows: "4",
+                            value: "{pem}",
+                            autocomplete: "off",
+                            spellcheck: "false",
+                            onfocus: move |_| typing(store, true),
+                            onblur: move |_| typing(store, false),
+                            oninput: move |e| pem.set(e.value()),
+                        }
+                    }
+                } else {
+                    div { class: "field",
+                        label { class: "field-label", r#for: "src-token", "Token" }
+                        input {
+                            id: "src-token",
+                            r#type: "password",
+                            value: "{token}",
+                            autocomplete: "off",
+                            spellcheck: "false",
+                            onfocus: move |_| typing(store, true),
+                            onblur: move |_| typing(store, false),
+                            oninput: move |e| token.set(e.value()),
+                        }
+                        span { class: "hint src-hint", "A fine-grained token with read access to the repositories' issues and metadata, and write access only where the source writes back." }
+                    }
+                }
+            }
+            div { class: "btns",
+                button { class: "btn small primary", r#type: "button", "data-save-access": "", disabled: *busy.read() || c.keys.is_empty(), onclick: save, "Seal and save" }
+                if c.secret != "none" {
+                    button { class: "btn small ghost", r#type: "button", "data-clear-access": "", onclick: clear, "Remove the secret" }
+                }
+            }
+            p { class: "title", "Worker keys for the group {group}" }
+            if c.keys.is_empty() {
+                p { class: "note", "No worker of this group has registered a key yet. Run kbl-ingest key --file with the worker's key_file beside it, and paste the line it prints here. The quick start registers its worker's key by itself." }
+            } else {
+                ul { class: "src-keys",
+                    for k in c.keys.iter().cloned() {
+                        {
+                            let (g, id) = (group.clone(), k.id.clone());
+                            let sealed = c.sealed_to.as_ref().is_some_and(|to| to.contains(&k.id));
+                            rsx! {
+                                li { key: "{k.id}", "data-worker-key": "{k.id}",
+                                    span { class: "mono", "{k.fingerprint}" }
+                                    if c.sealed() {
+                                        span { class: "note", if sealed { " can open the current secret" } else { " cannot open the current secret: paste it again" } }
+                                    }
+                                    button {
+                                        class: "btn small ghost src-remove",
+                                        r#type: "button",
+                                        aria_label: "Retire the worker key {k.fingerprint}",
+                                        onclick: move |_| {
+                                            let (g, id) = (g.clone(), id.clone());
+                                            spawn(async move {
+                                                let path = format!("worker-keys/{}/{}", encode_component(&g), encode_component(&id));
+                                                let (o, _) = app::sources_call(store, "DELETE", path, None).await;
+                                                status.set(if matches!(o, Outcome::Ok { .. }) { "Retired the worker key.".to_string() } else { refusal_message(&o) });
+                                                page.load(store, false);
+                                            });
+                                        },
+                                        "Retire"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "src-form",
+                {hidden("src-key-line", "Register a worker key (the line kbl-ingest key prints)", key_line)}
+            }
+            div { class: "btns",
+                button { class: "btn small", r#type: "button", "data-register-key": "", onclick: register, "Register key" }
+            }
+            if !err.is_empty() {
+                p { class: "field-error", role: "alert", "{err}" }
             }
         }
     }

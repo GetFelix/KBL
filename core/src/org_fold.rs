@@ -15,11 +15,11 @@ use serde_json::Value;
 
 use crate::names::{Key, is_valid_key};
 use crate::org::{
-    Access, MAX_AGENTS_PER_TEAM, MAX_CONNECT_RECORD_BYTES, MAX_CONNECTION_SOURCES,
+    Access, ConnectionApp, MAX_AGENTS_PER_TEAM, MAX_CONNECT_RECORD_BYTES, MAX_CONNECTION_SOURCES,
     MAX_CONNECTIONS_PER_TEAM, MAX_GRANT_AGENTS, MAX_GRANTS_PER_TEAM, MAX_INGEST_PER_TEAM,
-    MAX_LABEL_BYTES, MAX_ROLE_REPOS, MAX_RULES_RECORD_BYTES, MAX_SOURCES_PER_RECORD,
-    MAX_TEMPLATES_PER_TEAM, ORG_FORMAT, ORG_FORMAT_V1, OrgLogged, OrgRecord, Role, SourceRules,
-    TeamName, TokenHash,
+    MAX_KEYS_PER_GROUP, MAX_LABEL_BYTES, MAX_ROLE_REPOS, MAX_RULES_RECORD_BYTES,
+    MAX_SOURCES_PER_RECORD, MAX_TEMPLATES_PER_TEAM, ORG_FORMAT, ORG_FORMAT_V1, OrgLogged,
+    OrgRecord, Role, SourceRules, TeamName, TokenHash,
 };
 
 #[cfg(test)]
@@ -72,6 +72,9 @@ pub enum OrgRefusal {
     ConnectionInUse,
     /// A record over its size cap.
     TooBig,
+    /// A worker key whose id is not its public key's, or a group past
+    /// [`MAX_KEYS_PER_GROUP`].
+    BadKey,
 }
 
 impl OrgRefusal {
@@ -102,6 +105,7 @@ impl OrgRefusal {
             OrgRefusal::UnknownConnection => "unknown_connection",
             OrgRefusal::ConnectionInUse => "connection_in_use",
             OrgRefusal::TooBig => "too_big",
+            OrgRefusal::BadKey => "bad_key",
         }
     }
 }
@@ -181,6 +185,8 @@ pub struct Connection {
     pub secret: Option<String>,
     /// Moves on with each `connection_rotated`, so workers read the secret again.
     pub secret_version: u64,
+    /// The GitHub App its workers act as; the secret is then its private key.
+    pub app: Option<ConnectionApp>,
 }
 
 /// A source connected with `sources_connected`: its connection, level,
@@ -222,6 +228,8 @@ pub struct OrgState {
     templates: BTreeMap<(TeamName, Key), Vec<Value>>,
     /// Sources a team removed, until it or another team adds them again.
     removed: BTreeMap<String, TeamName>,
+    /// Each worker group's active keys: key id to the public key in base64.
+    keys: BTreeMap<(TeamName, Key), BTreeMap<Key, String>>,
 }
 
 /// The state after every record of `log` that the check accepts.
@@ -243,6 +251,7 @@ impl Default for OrgState {
             connected: BTreeMap::new(),
             templates: BTreeMap::new(),
             removed: BTreeMap::new(),
+            keys: BTreeMap::new(),
         }
     }
 }
@@ -358,6 +367,18 @@ impl OrgState {
 
     pub fn budget(&self, pool: &Key) -> Option<Budget> {
         self.budgets.get(pool).copied()
+    }
+
+    /// The worker group's active keys, by id, each with its public key in base64.
+    pub fn group_keys<'a>(
+        &'a self,
+        team: &TeamName,
+        group: &Key,
+    ) -> impl Iterator<Item = (&'a Key, &'a String)> {
+        self.keys
+            .get(&(team.clone(), group.clone()))
+            .into_iter()
+            .flatten()
     }
 
     /// The team's connections, by name.
@@ -655,12 +676,22 @@ impl OrgState {
                 pool,
                 sources,
                 secret,
+                app,
             } => {
                 self.need_team(team)?;
                 if !label_ok(vendor) {
                     return Err(OrgRefusal::BadLabel);
                 }
-                if secret.as_deref().is_some_and(|s| !secret_ok(s)) {
+                if secret.as_deref().is_some_and(|s| !secret_ok(s, name)) {
+                    return Err(OrgRefusal::BadSecret);
+                }
+                // An App's private key is the connection's secret, so it
+                // needs one, and only GitHub has Apps.
+                if let Some(a) = app
+                    && (vendor != "github"
+                        || !a.is_valid()
+                        || secret.as_deref().is_none_or(|s| s == "none"))
+                {
                     return Err(OrgRefusal::BadSecret);
                 }
                 // The vendor tie on an ingest token trusts this field, so it
@@ -700,7 +731,7 @@ impl OrgState {
                     return Err(OrgRefusal::ConnectionInUse);
                 }
                 let key = (team.clone(), name.clone());
-                let next = self.next_connection(&key, vendor, group, pool, sources, secret);
+                let next = self.next_connection(&key, vendor, group, pool, sources, secret, app);
                 match self.connections.get(&key) {
                     Some(c) if *c == next => Ok(Unchanged),
                     Some(_) => Ok(Changed),
@@ -873,6 +904,35 @@ impl OrgState {
                     std::cmp::Ordering::Equal => Ok(Unchanged),
                     std::cmp::Ordering::Less => Err(OrgRefusal::BadSecret),
                 }
+            }
+            OrgRecord::IngestKeyAdded {
+                team,
+                group,
+                key,
+                public,
+            } => {
+                self.need_team(team)?;
+                let public = crate::sealed::PublicKey::from_base64(public)
+                    .map_err(|_| OrgRefusal::BadKey)?;
+                if public.id() != key.as_str() {
+                    return Err(OrgRefusal::BadKey);
+                }
+                let keys = self.keys.get(&(team.clone(), group.clone()));
+                if keys.is_some_and(|k| k.contains_key(key)) {
+                    return Ok(Unchanged);
+                }
+                if keys.is_some_and(|k| k.len() >= MAX_KEYS_PER_GROUP) {
+                    return Err(OrgRefusal::TooMany);
+                }
+                Ok(Changed)
+            }
+            OrgRecord::IngestKeyRetired { team, group, key } => {
+                self.need_team(team)?;
+                let held = self
+                    .keys
+                    .get(&(team.clone(), group.clone()))
+                    .is_some_and(|k| k.contains_key(key));
+                Ok(if held { Changed } else { Unchanged })
             }
             OrgRecord::ConnectionRemoved { team, name } => {
                 self.need_team(team)?;
@@ -1290,10 +1350,31 @@ impl OrgState {
                 pool,
                 sources,
                 secret,
+                app,
             } => {
                 let key = (team.clone(), name.clone());
-                let next = self.next_connection(&key, vendor, group, pool, sources, secret);
+                let next = self.next_connection(&key, vendor, group, pool, sources, secret, app);
                 self.connections.insert(key, next);
+            }
+            OrgRecord::IngestKeyAdded {
+                team,
+                group,
+                key,
+                public,
+            } => {
+                self.keys
+                    .entry((team.clone(), group.clone()))
+                    .or_default()
+                    .insert(key.clone(), public.clone());
+            }
+            OrgRecord::IngestKeyRetired { team, group, key } => {
+                let at = (team.clone(), group.clone());
+                if let Some(k) = self.keys.get_mut(&at) {
+                    k.remove(key);
+                    if k.is_empty() {
+                        self.keys.remove(&at);
+                    }
+                }
             }
             OrgRecord::SourcesConnected {
                 team,
@@ -1406,6 +1487,7 @@ impl OrgState {
 impl OrgState {
     /// The connection a `connection_set` leaves. The secret version starts
     /// at 1 and moves on when the reference changes, as a rotation does.
+    #[allow(clippy::too_many_arguments)]
     fn next_connection(
         &self,
         key: &(TeamName, Key),
@@ -1414,6 +1496,7 @@ impl OrgState {
         pool: &Key,
         sources: &[String],
         secret: &Option<String>,
+        app: &Option<ConnectionApp>,
     ) -> Connection {
         let old = self.connections.get(key);
         let secret_version = match old {
@@ -1429,14 +1512,18 @@ impl OrgState {
             sources: sources.to_vec(),
             secret: secret.clone(),
             secret_version,
+            app: app.clone(),
         }
     }
 }
 
-/// `none`, or `file:<name>` naming a plain file in the worker's secrets
-/// folder. A sealed secret is a later format.
-fn secret_ok(s: &str) -> bool {
-    s == "none" || s.strip_prefix("file:").is_some_and(is_valid_key)
+/// `none`, `file:<name>` naming a plain file in the worker's secrets folder,
+/// or `sealed:<name>` with the connection's own name, so one connection
+/// cannot point its workers at another's pasted secret.
+fn secret_ok(s: &str, connection: &Key) -> bool {
+    s == "none"
+        || s.strip_prefix("file:").is_some_and(is_valid_key)
+        || s.strip_prefix("sealed:") == Some(connection.as_str())
 }
 
 /// The record's size as the log stores it.

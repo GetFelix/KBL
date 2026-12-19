@@ -940,6 +940,32 @@ pub fn sources_access(store: Store) -> crate::logic::sources::Access {
 
 /// A call under the viewer's team for the Sources page, or a failed outcome naming why no one
 /// can call. A 401 signs the page out, as any write does.
+/// The team the Sources page works in, as [`sources_call`] picks it.
+pub fn sources_team(store: Store) -> Option<String> {
+    let t = store.tracker.peek().clone()?;
+    crate::logic::sources::pick_team(t.team(), &store.teams.peek())
+}
+
+/// Fills `buf` from the platform's secure random source: the browser's `crypto`, or the
+/// system's. False when there is none, and then nothing may be sealed.
+pub fn fill_random(buf: &mut [u8]) -> bool {
+    #[cfg(feature = "web")]
+    {
+        web_sys::window()
+            .and_then(|w| w.crypto().ok())
+            .is_some_and(|c| c.get_random_values_with_u8_array(buf).is_ok())
+    }
+    #[cfg(all(not(feature = "web"), feature = "native"))]
+    {
+        getrandom::fill(buf).is_ok()
+    }
+    #[cfg(all(not(feature = "web"), not(feature = "native")))]
+    {
+        let _ = buf;
+        false
+    }
+}
+
 pub async fn sources_call(
     store: Store,
     method: &'static str,

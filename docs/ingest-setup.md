@@ -452,6 +452,55 @@ Entra client secret, a GitLab token), and only if `allowed_secrets` lists the
 name; otherwise it refuses the whole config and keeps the last good one. With
 `none` it uses the credential in its own file.
 
+### A token pasted in the dashboard
+
+A connection's secret can also be `sealed:<connection>`: a token or a GitHub
+App's private key that an org admin pasted under Settings > Sources >
+Connections > Set access. The page seals it in the browser to the public keys
+registered for the connection's worker group, so the tracker stores only a
+sealed copy it cannot open, and the worker fetches it from
+`GET /v1/ingest/secrets/{name}` and opens it with its own key.
+
+Give the worker a key file and register its public key:
+
+```bash
+kbl-ingest key --file /etc/kbl/ingest-worker.key
+```
+
+The command makes the key (mode 600) when the file is missing and prints a
+line `kbl-ingest-key <id> <public key>`. Paste that line under Set access
+(Register key), or `POST /v1/teams/{team}/worker-keys/{group}` with
+`{"key": "<the line>"}` (the public key alone is taken too). Then name the file
+in the worker's config:
+
+```json
+{
+  "tracker": { "url": "https://kbl.example", "token_env": "KBL_INGEST_TOKEN", "group": "gh-main" },
+  "key_file": "/etc/kbl/ingest-worker.key"
+}
+```
+
+The worker refuses a key file that group or others can read. It writes the
+opened secret to a directory of its own under `KBL_INGEST_RUNTIME_DIR` (else
+the system temporary directory), mode 700, one file per version at mode 600,
+keeps the last two and removes the directory when it stops. A new paste
+reaches running workers at their next config call, with no restart.
+
+A paste is sealed to the keys registered when it was made. A key added later
+cannot open it: Set access shows "sealed to 1 of 2 worker keys", and the fix is
+to paste the secret again. Retiring a key does not take back a copy a worker
+already opened, so after a key leaks, rotate the token upstream as well.
+
+A worker that cannot poll says why in its heartbeat and takes no sources until
+it can, and the Sources page names the problem:
+
+| Problem | Meaning |
+|---|---|
+| `no_credential` | The connection has no secret and the worker's file names no credential. Paste one under Set access. |
+| `no_worker_key` | The secret is sealed but the worker has no `key_file`. |
+| `not_a_recipient` | The secret was sealed to other keys. Register this worker's key and paste again. |
+| `secret_unreadable` | The sealed copy could not be fetched or opened. The worker's log says which. |
+
 A team admin can ask for a check of a source from the dashboard, with its saved
 rules or a draft. The config route hands it to the worker holding the source
 (or, for a paused one, to the worker that would), which runs `kbl-ingest
@@ -481,10 +530,12 @@ Each rule has `"cap": 500` (`KBL_INGEST_CAP` sets it): ingest counts a rule's op
 file is `dev/state/ingest-quickstart.json`. The GitHub
 token is `GITHUB_TOKEN`, else `gh auth token`; it is written to
 `dev/state/github-token` with mode 600 and never printed. The ingest container
-runs from the tracker's image, as the Helm chart does: it runs `kbl-ingest
-check`, then polls. `dev/logs.sh ingest` shows its output. With no repositories
-or no token the container exits at once and says so, and the rest of the stack
-runs.
+runs from the tracker's image, as the Helm chart does: with a token it runs
+`kbl-ingest check`, then polls. `dev/logs.sh ingest` shows its output. Without
+a token the worker still runs, with a key in `dev/state/ingest-worker.key`
+registered for the `quickstart` group, and waits: paste a token under Settings
+> Sources > Connections > quickstart > Set access and it starts polling with
+no restart.
 
 To run the worker on the host instead, with the filters below, start the stack
 without `KBL_INGEST_REPOS` (two workers would poll the same repositories), then:

@@ -12,13 +12,14 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use kbl_core::lease::{FENCE_MS, HEARTBEAT_MS};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::github::{Req, Res, Transport};
+use crate::managed::{Managed, Problem};
 use crate::source::{
     Changes, Comment, Compared, Cursor, Decided, DeployQuery, DirEntry, Fetched, FileRead,
     IssueRef, Links, LiveRead, PullRequest, Releases, RevertPr, Source, SourceError, WriteBack,
@@ -98,6 +99,12 @@ pub(crate) struct Lessee {
     /// Wakes the poll loop, the heartbeat and requests in flight when the
     /// mode changes.
     pub(crate) changed: Notify,
+    /// Why the worker cannot poll, as the heartbeat reports it. While it is
+    /// set the tracker hands this worker no leases.
+    problem: Mutex<Option<&'static str>>,
+    /// Wakes the heartbeat when the problem changes, so the Sources page
+    /// hears of it before the next renew.
+    problem_changed: Notify,
 }
 
 impl Lessee {
@@ -121,7 +128,23 @@ impl Lessee {
             budget: std::sync::OnceLock::new(),
             wall,
             changed: Notify::new(),
+            problem: Mutex::new(None),
+            problem_changed: Notify::new(),
         })
+    }
+
+    /// Sets why the worker cannot poll, or clears it.
+    pub(crate) fn set_problem(&self, problem: Option<&'static str>) {
+        let mut p = self.problem.lock().expect("problem lock");
+        if *p != problem {
+            *p = problem;
+            drop(p);
+            self.problem_changed.notify_waiters();
+        }
+    }
+
+    pub(crate) fn problem(&self) -> Option<&'static str> {
+        *self.problem.lock().expect("problem lock")
     }
 
     /// The connection source naming `repo`, matched as the vendor compares
@@ -507,7 +530,16 @@ pub(crate) trait LeaseApi: Send + Sync {
         instance: &str,
         leave: bool,
         held: &[String],
+        problem: Option<&str>,
     ) -> impl Future<Output = Result<Beat>> + Send;
+
+    /// `GET /v1/ingest/secrets/{connection}?version=`: the sealed secret
+    /// an org admin pasted for the connection.
+    fn sealed_secret(
+        &self,
+        connection: &str,
+        version: u64,
+    ) -> impl Future<Output = Result<kbl_core::sealed::Envelope>> + Send;
 
     /// `GET /v1/ingest/config`: the answer and its `ETag`, or none when it did
     /// not change. `Ok(Some((Value::Null, _)))` means the tracker has no
@@ -534,7 +566,10 @@ pub(crate) async fn heartbeat_once<A: LeaseApi>(
     }
     let held = lessee.held();
     let sent = lessee.sending();
-    match api.heartbeat(group, instance, false, &held).await {
+    match api
+        .heartbeat(group, instance, false, &held, lessee.problem())
+        .await
+    {
         Ok((leases, pool)) => lessee.renewed_in(sent, leases, pool),
         Err(e) => eprintln!("kbl-ingest: lease heartbeat failed: {e:#}"),
     }
@@ -563,11 +598,13 @@ pub(crate) async fn heartbeat_task<A: LeaseApi>(
 ) {
     loop {
         let became = lessee.changed.notified();
+        let problem = lessee.problem_changed.notified();
         let was = lessee.leased();
         heartbeat_once(&*api, &lessee, &group, &instance).await;
         tokio::select! {
             () = tokio::time::sleep(heartbeat_gap()) => {}
             () = became, if !was => {}
+            () = problem => {}
         }
     }
 }
@@ -582,7 +619,7 @@ pub(crate) async fn leave<A: LeaseApi>(
 ) {
     beating.abort();
     let _ = beating.await;
-    if let Err(e) = api.heartbeat(group, instance, true, &[]).await {
+    if let Err(e) = api.heartbeat(group, instance, true, &[], None).await {
         eprintln!("kbl-ingest: could not release the leases: {e:#}");
     }
 }
@@ -602,14 +639,34 @@ pub(crate) async fn config_task<A: LeaseApi>(
             .await
         {
             Ok(Some((body, tag))) => {
+                // A pasted secret is fetched first; a failed fetch is tried
+                // again with the same answer, as a failed poll is.
+                let envelope = match managed.as_ref().and(Managed::sealed_wanted(&body)) {
+                    Some((name, version)) => match api.sealed_secret(&name, version).await {
+                        Ok(e) => Some(e),
+                        Err(e) => {
+                            eprintln!("kbl-ingest: fetching the sealed secret failed: {e:#}");
+                            tokio::time::sleep(CONFIG_RETRY).await;
+                            continue;
+                        }
+                    },
+                    None => None,
+                };
                 // A tracker-managed worker takes the rules first: an answer
                 // it refuses leaves the last good one, leases and all.
-                if let Some(m) = &managed
-                    && let Err(e) = m.take(&body)
-                {
-                    eprintln!("kbl-ingest: the tracker's config is refused: {e:#}");
-                    etag = Some(tag);
-                    continue;
+                if let Some(m) = &managed {
+                    if let Err(e) = m.take_sealed(&body, envelope.as_ref()) {
+                        eprintln!("kbl-ingest: the tracker's config is refused: {e:#}");
+                        etag = Some(tag);
+                        continue;
+                    }
+                    let problem = m.current().1.problem;
+                    if let Some(p) = problem
+                        && lessee.problem() != Some(p.name())
+                    {
+                        eprintln!("kbl-ingest: not polling: {}", p.says());
+                    }
+                    lessee.set_problem(problem.map(Problem::name));
                 }
                 lessee.configure(&body["connection"]);
                 lessee.configure_budget(&body);
@@ -641,8 +698,13 @@ impl LeaseApi for crate::tracker_api::Http {
         instance: &str,
         leave: bool,
         held: &[String],
+        problem: Option<&str>,
     ) -> Result<Beat> {
-        let body = json!({ "group": group, "instance": instance, "leave": leave, "held": held });
+        let mut body =
+            json!({ "group": group, "instance": instance, "leave": leave, "held": held });
+        if let Some(p) = problem {
+            body["problem"] = json!(p);
+        }
         let (status, body) = self.put_json("/v1/ingest/leases", &body).await?;
         if status != 200 {
             bail!("the tracker answered {status} to the lease heartbeat: {body}");
@@ -677,6 +739,23 @@ impl LeaseApi for crate::tracker_api::Http {
             404 => Ok(Some((Value::Null, String::new()))),
             _ => bail!("the tracker answered {status} to the config poll: {body}"),
         }
+    }
+
+    async fn sealed_secret(
+        &self,
+        connection: &str,
+        version: u64,
+    ) -> Result<kbl_core::sealed::Envelope> {
+        let (status, body) = self.get_sealed_secret(connection, version).await?;
+        if status != 200 {
+            bail!("the tracker answered {status} to the sealed secret: {body}");
+        }
+        let envelope: kbl_core::sealed::Envelope =
+            serde_json::from_value(body).context("the sealed secret does not parse")?;
+        envelope
+            .check()
+            .map_err(|e| anyhow::anyhow!("the sealed secret is malformed: {e}"))?;
+        Ok(envelope)
     }
 }
 

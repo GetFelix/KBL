@@ -713,6 +713,23 @@ before it.
     per group, org admin key registration and retirement with an immediate re-seal, sealing in the browser to
     every active key after a fingerprint confirm, the recipient check on paste and re-seal, the forced
     retirement's list of connections to rotate, expiry warnings.
+    *Built, first cut:* `kbl-core`'s `sealed` (X25519 per recipient, HKDF-SHA256 to wrap one
+    ChaCha20-Poly1305 content key, with the team, connection, version and recipient ids as authenticated
+    data); `ingest_key_added` and `ingest_key_retired` at org format 5, at most 16 keys a group; the
+    `worker-keys/{group}` routes (org admin to add or retire, the last key a paste can be opened with refused
+    without `force`); `PUT /v1/teams/{team}/connections/{name}/secret`, which takes an envelope sealed in the
+    page to exactly the group's active keys at the next version and keeps two versions in the team's cache
+    under the reference `sealed:<connection>`; `GET /v1/ingest/secrets/{name}` for workers; `kbl-ingest key`
+    and `key_file`, with the opened secret in a private 0700 directory, 0600 per file, removed on exit; a
+    GitHub App (id and installation) on the connection, its private key pasted the same way; Set access under
+    Connections, with each key's fingerprint and whether it can open the current secret. Workers that cannot
+    poll say why in their heartbeat (`no_credential`, `no_worker_key`, `not_a_recipient`,
+    `secret_unreadable`), get no leases, and the Sources page names the problem and the fix, or that no
+    worker runs at all. The quick start runs its worker this way, so a token pasted in the dashboard reaches it
+    with no restart. *Not yet:* `trusted_keys` pinning and worker re-seal (a key added later shows as
+    "sealed to 1 of 2" and the secret is pasted again), the forced retirement's list, expiry warnings and
+    `kbl-tool` verbs. Keys are registered under `worker-keys`, not `ingest/{group}/keys`, so the route sits
+    with the team's other Sources routes.
 13. **GitLab.** Credential and proof as above, with the adapter in #129.
 14. **KBL sign-in through the vendor's provider.** With #316, so a proof's subject can be matched to the person.
 

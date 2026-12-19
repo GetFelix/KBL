@@ -67,9 +67,14 @@ Each repository holds at most 500 open issues at a time (`KBL_INGEST_CAP` raises
 what arrives without waiting for you, set `KBL_INGEST_MODE=admit`. See the [first import walkthrough](walkthroughs/first-import.md). The GitHub token is `GITHUB_TOKEN` when it is set, else `gh auth token` when
 the GitHub CLI is signed in; it needs read access to those issues. The script copies it to `dev/state/github-token`
 (mode 600, never printed, deleted by `dev/down.sh`) and mounts it read-only into the ingest container. Ingest runs
-`kbl-ingest check` first, then polls; `dev/logs.sh ingest` shows both. Without `KBL_INGEST_REPOS`, or without a token,
-the stack starts as usual and the ingest container exits at once, saying how to turn it on; the end of the script's
-output says the same. The quick start runs the tracker with teams on (`KBL_ORG_NAMESPACE=kbl`, with the organization's
+`kbl-ingest check` first, then polls; `dev/logs.sh ingest` shows both.
+
+Without a token on the host the worker still starts and waits. Sign in, open Settings > Sources > Connections, choose
+**Set access** on the `quickstart` connection and paste a GitHub token (a fine-grained token with read access to the
+repositories' issues is enough). The page seals it in your browser to the worker's key, so the tracker only ever holds a
+copy it cannot open, and the worker starts polling within a few seconds, with no restart. Until then the Sources page
+says the worker has no access to the repository and what to do. Without `KBL_INGEST_REPOS` you add the repositories
+on the same page. The quick start runs the tracker with teams on (`KBL_ORG_NAMESPACE=kbl`, with the organization's
 log made by `dev/seed.mjs`), and the ingest worker is tracker-managed: its file names a group and no rules, and
 `dev/up.sh` saves each repository in `KBL_INGEST_REPOS` as a source through the tracker. After you sign in as `me`,
 Settings > Sources lists those sources and adds, pauses and removes them; `me` is in the stack's team and is an org
@@ -177,9 +182,9 @@ upgrade drill.
   `target/debug`, `~/.kbl/bin`, `dev/state/bin` and your `PATH`, in that order. Build the binary or put it in one of them.
 - **A port is taken.** 8081, 8788 and 8790 must be free; `dev/down.sh` then `dev/quickstart.sh` starts clean.
 
-- **Ingest imports nothing.** `dev/logs.sh ingest` shows its check. "not started, no repositories to follow" means
-  `KBL_INGEST_REPOS` was unset or there was no GitHub token; a failed check names the repository or the token. Fix it
-  and run `dev/quickstart.sh` again.
+- **Ingest imports nothing.** Settings > Sources says why at the top: no worker is running, or the worker has no
+  access yet (paste a token under Connections > Set access), or no source is added. `dev/logs.sh ingest` shows the
+  worker's side; a failed check names the repository or the token.
 
 The tracker, ingest and the dashboard run as unprivileged users inside their containers, under both Docker and Podman.
 The tracker and ingest start as root only long enough to read the token files the host owns, then drop to their own user.

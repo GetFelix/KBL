@@ -173,8 +173,8 @@ fn a_log_holds_hashes_never_tokens() {
 
 #[test]
 fn a_newer_format_is_refused_not_skipped() {
-    let newer = br#"{"v":5,"at_ms":1,"by":"ana","kind":"team_created","team":"web"}"#;
-    assert!(matches!(read(newer), Err(OrgReadError::Newer { v: 5 })));
+    let newer = br#"{"v":6,"at_ms":1,"by":"ana","kind":"team_created","team":"web"}"#;
+    assert!(matches!(read(newer), Err(OrgReadError::Newer { v: 6 })));
     let unknown = br#"{"at_ms":1,"by":"ana","kind":"mystery"}"#;
     assert!(matches!(read(unknown), Err(OrgReadError::Malformed(_))));
     let bad_hash = br#"{"at_ms":1,"by":"ana","kind":"agent_added","team":"web","agent":"w1","token_sha256":"abc"}"#;
@@ -197,6 +197,7 @@ fn format_3_kinds_are_stamped_3_and_round_trip() {
             pool: key("p"),
             sources: vec![],
             secret: Some("file:gh-token".into()),
+            app: None,
         },
         OrgRecord::SourcesConnected {
             team: team("web"),
@@ -286,4 +287,51 @@ fn the_decider_grant_is_format_4_and_round_trips() {
         },
     );
     assert_eq!(viewer.v, ORG_FORMAT_V1);
+}
+
+#[test]
+fn sealed_secrets_and_worker_keys_are_format_5_and_round_trip() {
+    let public = kbl_core::sealed::SecretKey::from_bytes([7; 32]).public();
+    let records = [
+        OrgRecord::ConnectionSet {
+            team: team("web"),
+            name: key("gh"),
+            vendor: "github".into(),
+            group: key("g1"),
+            pool: key("p"),
+            sources: vec![],
+            secret: Some("sealed:gh".into()),
+            app: None,
+        },
+        OrgRecord::ConnectionSet {
+            team: team("web"),
+            name: key("gh"),
+            vendor: "github".into(),
+            group: key("g1"),
+            pool: key("p"),
+            sources: vec![],
+            secret: Some("file:app-key".into()),
+            app: Some(ConnectionApp {
+                id: "123".into(),
+                installation_id: Some(456),
+                installation_org: None,
+            }),
+        },
+        OrgRecord::IngestKeyAdded {
+            team: team("web"),
+            group: key("g1"),
+            key: Key::new(public.id()).unwrap(),
+            public: public.to_base64(),
+        },
+        OrgRecord::IngestKeyRetired {
+            team: team("web"),
+            group: key("g1"),
+            key: Key::new(public.id()).unwrap(),
+        },
+    ];
+    for r in records {
+        let logged = OrgLogged::new(1, key("ana"), r);
+        assert_eq!(logged.v, ORG_FORMAT_V5, "{}", logged.record.kind());
+        assert_eq!(read(&logged.encode()).unwrap(), logged);
+    }
 }

@@ -102,12 +102,18 @@
  "app/src/logic/plain.rs#plain": [
   ".filter(|&c| !bidi(c) && !control(c, false))"
  ],
+ "app/src/logic/sources.rs#Connection::secret_text": [
+  "\"{what} pasted, sealed to {current} of {} worker {}\","
+ ],
  "app/src/logic/sources.rs#bulk_confirm": [
   ".map(|(s, n)| format!(\"{s}: {}\", plural(*n as usize, \"open item\", \"open items\")))"
  ],
  "app/src/logic/sources.rs#issue_link": [
   "if repo.is_empty() || n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {",
   "\"github\" => Some(format!(\"https://github.com/{}/issues/{n}\", path(repo))),"
+ ],
+ "app/src/logic/sources.rs#sealed_body": [
+  ".filter_map(|k| PublicKey::from_base64(&k.public).ok())"
  ],
  "app/src/native_sign_in.rs#draw": [
   "getrandom::fill(&mut v)",
@@ -150,6 +156,11 @@
  "app/src/ui/phone.rs#OpenBoard": [
   "h2 { id: \"open-board-title\", class: \"title\", \"Open this board?\" }",
   "button { class: \"btn primary\", r#type: \"button\", onclick: move |_| on_open.call(()), \"Open board\" }"
+ ],
+ "app/src/ui/sources.rs#AccessPanel": [
+  "_ if !random => {",
+  "token.set(String::new());",
+  "pem.set(String::new());"
  ],
  "core/src/api_form.rs#edit": [
   "if parse(syntax, &apply(text, &out)).is_err() {"
@@ -229,11 +240,16 @@
  ],
  "core/src/org_fold.rs#check": [
   "if logged.v > self.format {",
-  "return Err(OrgRefusal::SourceServed);"
+  "return Err(OrgRefusal::SourceServed);",
+  "if public.id() != key.as_str() {",
+  "if keys.is_some_and(|k| k.len() >= MAX_KEYS_PER_GROUP) {"
  ],
  "core/src/org_fold.rs#closed_to": [
   "let foreign = self.sources.iter().filter(|(_, t)| *t != team);",
   "let removed = self.removed.iter().filter(|(_, t)| *t == team);"
+ ],
+ "core/src/org_fold.rs#secret_ok": [
+  "|| s.strip_prefix(\"sealed:\") == Some(connection.as_str())"
  ],
  "core/src/org_fold.rs#team_spends_pool": [
   ".any(|((t, _), c)| t == team && c.pool == *pool && tied.is_none_or(|v| v == c.vendor))"
@@ -245,6 +261,13 @@
   "pub fn redact_record(record: &mut WorkRecord) {",
   "WorkRecord::AnalysisProposed { reason, link, .. } => {",
   "| WorkRecord::AnalysisRejected { reason, .. }"
+ ],
+ "core/src/sealed.rs#Envelope::check": [
+  "if keys.is_empty() || keys.len() > MAX_RECIPIENTS || keys.len() != self.recipients.len() {"
+ ],
+ "core/src/sealed.rs#Envelope::open": [
+  ".ok_or(SealError::NotARecipient)?;",
+  ".map_err(|_| SealError::Unopenable)?;"
  ],
  "core/src/spec_marks.rs#cover": [
   "return Err(\"That section is no longer in the text.\".into());",
@@ -994,6 +1017,9 @@
  "ingest/src/main.rs#check_listen": [
   "behind_tls_proxy || addr.ip().to_canonical().is_loopback(),"
  ],
+ "ingest/src/managed.rs#Managed::open": [
+  "envelope.connection == name && envelope.version == version,"
+ ],
  "ingest/src/queued.rs#trim": [
   "rule[\"would_import\"] = json!([]);"
  ],
@@ -1094,6 +1120,12 @@
   "if app.secret.is_empty() || !same(&hex(&hmac_sha256(&app.secret, &body)), signed) {",
   "if delivery.is_some_and(|id| !recent.first_time(id)) {",
   ".is_none_or(|t| now.duration_since(t) >= app.min_gap)"
+ ],
+ "ingest/src/worker_key.rs#load": [
+  "mode & 0o077 == 0,"
+ ],
+ "ingest/src/worker_key.rs#private_dir": [
+  "builder.mode(0o700);"
  ],
  "mcp/src/credential.rs#exchange_url": [
   "\"http\" => bail!(\"KBL_FELIX_CONTROL_PLANE must be https unless it is on this machine\"),"
@@ -1538,6 +1570,10 @@
  "tracker/src/http/ingest.rs#pool_for": [
   "Err(Box::new(denied(POOL_OF_OTHER)))"
  ],
+ "tracker/src/http/ingest.rs#sealed_secret": [
+  ".filter(|c| worker.source.as_deref().is_none_or(|v| v == c.vendor))",
+  ".filter(|c| c.secret.as_deref() == Some(reference.as_str()))"
+ ],
  "tracker/src/http/ingest.rs#worker": [
   "pub(super) fn worker(&self) -> Result<Worker, super::Denied> {"
  ],
@@ -1546,6 +1582,9 @@
  ],
  "tracker/src/http/ingest/leases.rs#Membership": [
   "struct Membership {"
+ ],
+ "tracker/src/http/ingest/leases.rs#Membership::ready": [
+  ".filter(|m| !self.problems.contains_key(*m))"
  ],
  "tracker/src/http/ingest/leases.rs#check_runner": [
   "lease::owner(source, view.members.iter().map(String::as_str)).map(str::to_owned)"
@@ -1556,6 +1595,10 @@
  ],
  "tracker/src/http/ingest/leases.rs#join": [
   "match tracker.put_group_members(group, &m, version).await {"
+ ],
+ "tracker/src/http/ingest/leases.rs#problem_ok": [
+  "&& p.len() <= MAX_PROBLEM_BYTES",
+  "&& p.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')"
  ],
  "tracker/src/http/logins.rs#map": [
   "if role < Role::OrgAdmin {",
@@ -1642,6 +1685,20 @@
   "if body.len() > MAX_REPORT_BYTES {",
   ".is_some_and(|c| worker.source.as_deref().is_none_or(|v| v == c.vendor))",
   "if check.done_ms.is_some() {"
+ ],
+ "tracker/src/http/sources/secrets.rs#add_key": [
+  "let who = match who(app, team, req.headers(), Power::OrgAdmin) {",
+  "let Ok(public) = PublicKey::parse(&b.key) else {"
+ ],
+ "tracker/src/http/sources/secrets.rs#put_secret": [
+  "let who = match who(app, team, req.headers(), Power::OrgAdmin) {",
+  "if b.envelope.team != who.team.as_str() || b.envelope.connection != name.as_str() {",
+  "if b.envelope.version != next {",
+  "\"recipients_changed\","
+ ],
+ "tracker/src/http/sources/secrets.rs#retire_key": [
+  "let who = match who(app, team, req.headers(), Power::OrgAdmin) {",
+  "if !to.iter().any(|k| others.contains(k)) {"
  ],
  "tracker/src/main.rs#check_listen": [
   "behind_tls_proxy || addr.ip().to_canonical().is_loopback(),"

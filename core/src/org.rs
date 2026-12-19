@@ -39,8 +39,16 @@ pub const ORG_FORMAT_V3: u32 = 3;
 /// `role_revoked` with a `role`.
 pub const ORG_FORMAT_V4: u32 = 4;
 
+/// Adds worker keys (`ingest_key_added`, `ingest_key_retired`), a `sealed:`
+/// secret reference and a GitHub App on `connection_set`.
+pub const ORG_FORMAT_V5: u32 = 5;
+
 /// The highest format this build reads and writes.
-pub const ORG_FORMAT: u32 = ORG_FORMAT_V4;
+pub const ORG_FORMAT: u32 = ORG_FORMAT_V5;
+
+/// Most active worker keys one group may have: every sealed secret of the
+/// group is sealed to all of them.
+pub const MAX_KEYS_PER_GROUP: usize = crate::sealed::MAX_RECIPIENTS;
 
 /// Bounds one `connection_set`, so no single record makes the org fold slow.
 pub const MAX_CONNECTION_SOURCES: usize = 1000;
@@ -339,8 +347,14 @@ pub enum OrgRecord {
         /// Where the worker finds the credential: `none`, or `file:<name>`,
         /// a file in the worker's secrets folder that its `allowed_secrets`
         /// must list. Never the secret itself. Set, the record is format 3.
+        /// `sealed:<name>`, the connection's own name, is a secret pasted in
+        /// the dashboard and sealed to the group's worker keys (format 5).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         secret: Option<String>,
+        /// The GitHub App the workers act as. Its private key is the secret.
+        /// Set, the record is format 5.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<ConnectionApp>,
     },
     /// What a budget pool may spend an hour in the vendor's unit, the part of
     /// it kept back from polling, and the cap on wakes inside that part.
@@ -401,6 +415,59 @@ pub enum OrgRecord {
     },
     /// The connection is gone. Refused while it serves a source.
     ConnectionRemoved { team: TeamName, name: Key },
+    /// A worker's public key, registered by an org admin after comparing its
+    /// fingerprint with the worker's own output. Secrets pasted for the
+    /// group's connection are sealed to every active key of the group.
+    IngestKeyAdded {
+        team: TeamName,
+        group: Key,
+        /// The key's id, which the fold checks against `public`.
+        key: Key,
+        /// The X25519 public key in base64.
+        public: String,
+    },
+    /// The key no longer receives new secrets. What was sealed to it before
+    /// still opens with it, so a leaked key means rotating at the vendor.
+    IngestKeyRetired {
+        team: TeamName,
+        group: Key,
+        key: Key,
+    },
+}
+
+/// The GitHub App a connection's workers act as, and which installation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionApp {
+    /// The App id (or client id) GitHub shows on the App's settings page.
+    pub id: String,
+    /// Exactly one of the two: the installation's id, or the organization
+    /// or user it is installed on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_org: Option<String>,
+}
+
+impl ConnectionApp {
+    /// An id of 1 to 64 letters, digits, `-` and `.`, and exactly one
+    /// installation, an organization being a plain name.
+    pub fn is_valid(&self) -> bool {
+        let id_ok = (1..=64).contains(&self.id.len())
+            && self
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'));
+        let org_ok = |o: &str| {
+            (1..=64).contains(&o.len()) && o.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        };
+        id_ok
+            && match (&self.installation_id, &self.installation_org) {
+                (Some(i), None) => *i > 0,
+                (None, Some(o)) => org_ok(o),
+                _ => false,
+            }
+    }
 }
 
 impl OrgRecord {
@@ -427,6 +494,8 @@ impl OrgRecord {
             OrgRecord::SourceRemoved { .. } => "source_removed",
             OrgRecord::ConnectionRotated { .. } => "connection_rotated",
             OrgRecord::ConnectionRemoved { .. } => "connection_removed",
+            OrgRecord::IngestKeyAdded { .. } => "ingest_key_added",
+            OrgRecord::IngestKeyRetired { .. } => "ingest_key_retired",
         }
     }
 
@@ -449,6 +518,11 @@ impl OrgRecord {
             | OrgRecord::IngestAdded { .. }
             | OrgRecord::GrantAdded { .. } => ORG_FORMAT_V1,
             OrgRecord::FormatRaised { to } => (*to).max(ORG_FORMAT_V2),
+            OrgRecord::ConnectionSet { app: Some(_), .. } => ORG_FORMAT_V5,
+            OrgRecord::ConnectionSet {
+                secret: Some(s), ..
+            } if s.starts_with("sealed:") => ORG_FORMAT_V5,
+            OrgRecord::IngestKeyAdded { .. } | OrgRecord::IngestKeyRetired { .. } => ORG_FORMAT_V5,
             OrgRecord::ConnectionSet {
                 secret: Some(_), ..
             } => ORG_FORMAT_V3,

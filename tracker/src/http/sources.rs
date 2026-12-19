@@ -31,6 +31,7 @@ use crate::felix::Broker;
 use crate::org::Org;
 
 pub(super) mod checks;
+pub(crate) mod secrets;
 
 /// How long a file-managed worker's config call keeps its team from being
 /// made tracker-managed. Past it the worker is taken to be gone.
@@ -57,9 +58,11 @@ pub(super) struct Who<B> {
     pub(super) org: Arc<Org<B>>,
     pub(super) team: TeamName,
     pub(super) by: Key,
+    pub(super) power: Power,
 }
 
-/// Serves `/v1/teams/{team}/connections...`, `/sources...` and `/rule-templates...`.
+/// Serves `/v1/teams/{team}/connections...`, `/sources...`, `/rule-templates...`
+/// and `/worker-keys...`.
 pub(super) async fn route<B: Broker>(
     app: Arc<App<B>>,
     team: &str,
@@ -76,6 +79,20 @@ pub(super) async fn route<B: Broker>(
         ("connections", None, Method::POST) => set_connection(&app, team, req).await,
         ("connections", Some(name), Method::DELETE) if !name.contains('/') => {
             remove_connection(&app, team, name, req).await
+        }
+        ("connections", Some(tail), Method::PUT) => match tail.strip_suffix("/secret") {
+            Some(name) if !name.contains('/') => secrets::put_secret(&app, team, name, req).await,
+            _ => StatusCode::NOT_FOUND.into_response(),
+        },
+        ("worker-keys", Some(group), Method::GET) if !group.contains('/') => {
+            secrets::list_keys(&app, team, group, req).await
+        }
+        ("worker-keys", Some(group), Method::POST) if !group.contains('/') => {
+            secrets::add_key(&app, team, group, req).await
+        }
+        ("worker-keys", Some(tail), Method::DELETE) => {
+            let tail = tail.to_owned();
+            secrets::retire_key(&app, team, &tail, req).await
         }
         ("connections", Some(tail), Method::POST) => match tail.strip_suffix("/rotate") {
             Some(name) if !name.contains('/') => rotate(&app, team, name, req).await,
@@ -183,7 +200,12 @@ pub(super) fn who<B: Broker>(
         };
         return Err(Box::new(refused(StatusCode::FORBIDDEN, msg, why)));
     }
-    Ok(Who { org, team, by })
+    Ok(Who {
+        org,
+        team,
+        by,
+        power,
+    })
 }
 
 /// The body as `T`, read only after the caller was let in.
@@ -315,7 +337,8 @@ struct ConnectionBody {
     vendor: String,
     group: Key,
     pool: Key,
-    /// `none` or `file:<name>`.
+    /// `none`, `file:<name>`, or the connection's own `sealed:<name>` to keep
+    /// a pasted secret.
     secret: String,
 }
 
@@ -343,6 +366,8 @@ async fn list_connections<B: Broker>(app: &Arc<App<B>>, team: &str, req: Request
                     "pool": c.pool,
                     "secret": c.secret,
                     "secret_version": c.secret_version,
+                    "app": c.app,
+                    "keys": secrets::key_rows(s, &who.team, &c.group),
                     "sources": c.sources.len(),
                     "active_sources": s.active_sources(c).len(),
                 })
@@ -352,12 +377,65 @@ async fn list_connections<B: Broker>(app: &Arc<App<B>>, team: &str, req: Request
             rows.truncate(limit);
             rows.last().map(|r| r["name"].clone())
         });
-        json!({ "connections": rows, "next": next.flatten(), "org_format": s.format() })
+        (rows, next.flatten(), s.format())
     });
-    match page {
-        Ok(v) => Json(v).into_response(),
-        Err(res) => *res,
+    let (mut rows, next, format) = match page {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    // Who serves each connection, and what its pasted secret is sealed to,
+    // from the team's cache. A cache that cannot be read leaves them null.
+    if let Some(tracker) = app.teams.find(&who.team).and_then(|t| t.tracker()) {
+        let now = app.leases.now_ms();
+        for row in &mut rows {
+            let (Ok(name), Ok(group)) = (
+                Key::new(row["name"].as_str().unwrap_or_default()),
+                Key::new(row["group"].as_str().unwrap_or_default()),
+            ) else {
+                continue;
+            };
+            row["workers"] = json!(super::ingest::leases::workers(&tracker, &group, now).await);
+            if row["secret"].as_str() == Some(secrets::sealed_ref(&name).as_str()) {
+                let version = row["secret_version"].as_u64().unwrap_or(0);
+                row["sealed_to"] = json!(secrets::sealed_to(&tracker, &name, version).await);
+            }
+        }
     }
+    Json(json!({ "connections": rows, "next": next, "org_format": format })).into_response()
+}
+
+/// How the workers of each connection named in `rows` stand, by connection
+/// name: [`super::ingest::leases::workers`] for the connection's group.
+async fn workers_of<B: Broker>(
+    app: &Arc<App<B>>,
+    who: &Who<B>,
+    rows: &[Value],
+) -> serde_json::Map<String, Value> {
+    let names: std::collections::BTreeSet<&str> = rows
+        .iter()
+        .filter_map(|r| r["connection"].as_str())
+        .collect();
+    let groups: Vec<(String, Key)> = view(who, |s| {
+        names
+            .iter()
+            .filter_map(|n| {
+                let n = Key::new(*n).ok()?;
+                let c = s.connection(&who.team, &n)?;
+                Some((n.as_str().to_owned(), c.group.clone()))
+            })
+            .collect()
+    })
+    .unwrap_or_default();
+    let mut out = serde_json::Map::new();
+    let Some(tracker) = app.teams.find(&who.team).and_then(|t| t.tracker()) else {
+        return out;
+    };
+    let now = app.leases.now_ms();
+    for (name, group) in groups {
+        let w = super::ingest::leases::workers(&tracker, &group, now).await;
+        out.insert(name, json!(w));
+    }
+    out
 }
 
 /// `POST /v1/teams/{team}/connections`: `connection_set`. The sources it
@@ -378,13 +456,38 @@ async fn set_connection<B: Broker>(app: &Arc<App<B>>, team: &str, req: Request) 
             "invalid",
         );
     }
-    let sources = match view(&who, |s| {
-        s.connection(&who.team, &b.name)
-            .map(|c| c.sources.clone())
-            .unwrap_or_default()
-    }) {
-        Ok(s) => s,
+    let current = match view(&who, |s| s.connection(&who.team, &b.name).cloned()) {
+        Ok(c) => c,
         Err(res) => return *res,
+    };
+    let sealed = secrets::sealed_ref(&b.name);
+    let was_sealed = current
+        .as_ref()
+        .is_some_and(|c| c.secret.as_deref() == Some(sealed.as_str()));
+    // A pasted secret comes only through `PUT .../secret`, sealed in the
+    // browser; this call may keep it but not point at one.
+    if b.secret.starts_with("sealed:") && !(was_sealed && b.secret == sealed) {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            "paste a secret with PUT /v1/teams/{team}/connections/{name}/secret",
+            "invalid",
+        );
+    }
+    // Replacing a pasted secret is the org admin's, as pasting it is.
+    if was_sealed && b.secret != sealed && who.power < Power::OrgAdmin {
+        return refused(
+            StatusCode::FORBIDDEN,
+            "replacing a pasted secret is for an org admin",
+            "org_admin_required",
+        );
+    }
+    let (sources, app_kept) = match &current {
+        // The App's private key is the secret, so the App goes with it.
+        Some(c) if c.secret.as_deref() == Some(b.secret.as_str()) => {
+            (c.sources.clone(), c.app.clone())
+        }
+        Some(c) => (c.sources.clone(), None),
+        None => (Vec::new(), None),
     };
     let record = OrgRecord::ConnectionSet {
         team: who.team.clone(),
@@ -394,6 +497,7 @@ async fn set_connection<B: Broker>(app: &Arc<App<B>>, team: &str, req: Request) 
         pool: b.pool,
         sources,
         secret: Some(b.secret),
+        app: app_kept,
     };
     write(&who, record).await
 }
@@ -499,12 +603,16 @@ async fn list_sources<B: Broker>(app: &Arc<App<B>>, team: &str, req: Request) ->
             rows.truncate(limit);
             rows.last().map(|r| r["source"].clone())
         });
-        json!({ "sources": rows, "next": next.flatten() })
+        (rows, next.flatten())
     });
-    match page {
-        Ok(v) => Json(v).into_response(),
-        Err(res) => *res,
-    }
+    let (rows, next) = match page {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    // The page's connections, each with how its workers stand, so the page
+    // can say plainly when nothing polls a source.
+    let workers = workers_of(app, &who, &rows).await;
+    Json(json!({ "sources": rows, "next": next, "workers": workers })).into_response()
 }
 
 /// `GET /v1/teams/{team}/sources/{source}`: the source with its rules as
@@ -527,7 +635,11 @@ async fn source_detail<B: Broker>(
         Some(row)
     });
     match found {
-        Ok(Some(v)) => Json(v).into_response(),
+        Ok(Some(mut v)) => {
+            let workers = workers_of(app, &who, std::slice::from_ref(&v)).await;
+            v["workers"] = workers.into_values().next().unwrap_or(Value::Null);
+            Json(v).into_response()
+        }
         Ok(None) => refused(
             StatusCode::NOT_FOUND,
             "the team has no such connected source",

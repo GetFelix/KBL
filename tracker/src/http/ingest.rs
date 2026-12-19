@@ -55,6 +55,7 @@ pub(super) fn routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/ingest/state/{source}", get(load::<B>).put(save::<B>))
         .route("/v1/ingest/config", get(config::<B>))
         .route("/v1/ingest/leases", put(leases::heartbeat::<B>))
+        .route("/v1/ingest/secrets/{name}", get(sealed_secret::<B>))
         .route(
             "/v1/ingest/checks/{id}",
             put(super::sources::checks::report::<B>),
@@ -567,6 +568,75 @@ async fn backoff_put<B: Broker>(
     }
 }
 
+#[derive(Deserialize)]
+struct SecretQuery {
+    #[serde(default)]
+    version: Option<u64>,
+}
+
+/// `GET /v1/ingest/secrets/{name}?version=`: the pasted secret of the team's
+/// connection `name`, sealed to its group's keys, at `version` or the
+/// current one. Ciphertext: only a worker holding one of those keys opens
+/// it. A token tied to a vendor reads only a connection to that vendor.
+async fn sealed_secret<B: Broker>(
+    call: Call<B>,
+    Path(name): Path<String>,
+    Query(q): Query<SecretQuery>,
+) -> Response {
+    let worker = match call.worker() {
+        Ok(w) => w,
+        Err(d) => return denied(d),
+    };
+    let Ok(name) = Key::new(name) else {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            "a connection name is a key",
+            "invalid",
+        );
+    };
+    let Some(org) = call.teams.org().map(|o| o.org.clone()) else {
+        return refused(
+            StatusCode::NOT_FOUND,
+            "this tracker runs without teams: set KBL_ORG_NAMESPACE",
+            "teams_off",
+        );
+    };
+    let team = call.team.name().clone();
+    let reference = super::sources::secrets::sealed_ref(&name);
+    let current = org.with_view(|state, _| {
+        state
+            .connection(&team, &name)
+            .filter(|c| worker.source.as_deref().is_none_or(|v| v == c.vendor))
+            .filter(|c| c.secret.as_deref() == Some(reference.as_str()))
+            .map(|c| c.secret_version)
+    });
+    let current = match current {
+        None => return super::org_unavailable(),
+        Some(None) => {
+            return refused(
+                StatusCode::NOT_FOUND,
+                "the team has no connection of that name with a pasted secret",
+                "unknown_connection",
+            );
+        }
+        Some(Some(v)) => v,
+    };
+    let version = q.version.unwrap_or(current);
+    match super::sources::secrets::for_worker(call.tracker(), &name, version).await {
+        Ok(Some(e)) => Json(e).into_response(),
+        Ok(None) => refused(
+            StatusCode::NOT_FOUND,
+            "no secret is kept at that version; paste it again",
+            "unknown_version",
+        ),
+        Err(()) => refused(
+            StatusCode::BAD_GATEWAY,
+            "could not reach the cache",
+            "felix_unavailable",
+        ),
+    }
+}
+
 /// `GET /v1/ingest/config?group=&wait=`: the connection the org log gives the
 /// worker's group in its team, the sources it serves and the pool's budget.
 /// With `If-None-Match` set to the last `ETag`, the call is held until the
@@ -779,6 +849,7 @@ fn config_answer(state: &OrgState, team: &TeamName, group: &Key, tied: Option<&s
             "paused": paused,
             "secret": c.secret,
             "secret_version": c.secret_version,
+            "app": c.app,
         },
         "managed": if state.has_connected(team) { "tracker" } else { "file" },
         "rules": [],

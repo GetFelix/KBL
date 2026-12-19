@@ -497,6 +497,7 @@ fn connection(t: &str, name: &str, group: &str, sources: &[&str]) -> OrgRecord {
         pool: key("gh-app"),
         sources: sources.iter().map(|s| s.to_string()).collect(),
         secret: None,
+        app: None,
     }
 }
 fn raised() -> OrgState {

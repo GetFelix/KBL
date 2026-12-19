@@ -320,7 +320,14 @@ impl Trackers {
 }
 
 impl LeaseApi for Trackers {
-    async fn heartbeat(&self, _: &str, me: &str, leave: bool, _: &[String]) -> Result<Beat> {
+    async fn heartbeat(
+        &self,
+        _: &str,
+        me: &str,
+        leave: bool,
+        _: &[String],
+        _: Option<&str>,
+    ) -> Result<Beat> {
         tokio::time::sleep(self.slow).await;
         if self.cut.lock().unwrap().iter().any(|c| c == me) {
             bail!("partitioned");
@@ -379,6 +386,10 @@ impl LeaseApi for Trackers {
         _: u64,
     ) -> Result<Option<(Value, String)>> {
         Ok(None)
+    }
+
+    async fn sealed_secret(&self, _: &str, _: u64) -> Result<kbl_core::sealed::Envelope> {
+        bail!("no sealed secrets here")
     }
 }
 
@@ -765,7 +776,7 @@ async fn the_heartbeat_reply_carries_until_ms_to_the_worker() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let api = crate::tracker_api::Http::new(&base, "tok".into()).unwrap();
-    let (got, pool) = api.heartbeat("g1", "i1", false, &[]).await.unwrap();
+    let (got, pool) = api.heartbeat("g1", "i1", false, &[], None).await.unwrap();
     assert_eq!(pool, Some(5));
     assert_eq!(
         got,

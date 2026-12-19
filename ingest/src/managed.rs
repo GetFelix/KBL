@@ -11,7 +11,10 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use tokio::sync::Notify;
 
-use crate::config::{Config, Rule};
+use kbl_core::sealed::{Envelope, SecretKey};
+
+use crate::config::{AppConfig, Config, Installation, Rule};
+use crate::worker_key::Opened;
 
 /// What the tracker last handed this worker, once checked.
 #[derive(Default)]
@@ -19,8 +22,62 @@ pub(crate) struct Assigned {
     pub(crate) rules: Vec<Rule>,
     /// The secret file the connection names, or none to use the file's own.
     pub(crate) secret: Option<PathBuf>,
+    /// The secret was pasted and sealed, not a file beside the worker: it
+    /// replaces whatever credential the worker's own file names.
+    pub(crate) sealed: bool,
+    /// The GitHub App the connection names, whose private key the secret is.
+    pub(crate) app: Option<AppConfig>,
+    /// Why this worker cannot poll the connection, as the heartbeat reports
+    /// it; the worker polls nothing while it is set.
+    pub(crate) problem: Option<Problem>,
     /// The accepted answer as it came, to tell a change from a repeat.
     seen: Value,
+}
+
+/// Why a tracker-managed worker cannot poll. The heartbeat sends the name,
+/// so the Sources page can say what to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Problem {
+    /// The connection's secret is `none` and the worker's file names no
+    /// credential of its own.
+    NoCredential,
+    /// The secret is sealed and the worker has no `key_file`.
+    NoWorkerKey,
+    /// The secret is sealed to other keys than this worker's.
+    NotARecipient,
+    /// The sealed secret does not open with this worker's key.
+    SecretUnreadable,
+}
+
+impl Problem {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::NoCredential => "no_credential",
+            Self::NoWorkerKey => "no_worker_key",
+            Self::NotARecipient => "not_a_recipient",
+            Self::SecretUnreadable => "secret_unreadable",
+        }
+    }
+
+    pub(crate) fn says(self) -> &'static str {
+        match self {
+            Self::NoCredential => {
+                "the connection has no secret and this worker's file names no credential; \
+                 paste a token or set up a GitHub App on the Sources page"
+            }
+            Self::NoWorkerKey => {
+                "the connection's secret was pasted and sealed, and this worker has no key_file \
+                 to open it with; set key_file, run kbl-ingest key and register the line it prints"
+            }
+            Self::NotARecipient => {
+                "the connection's secret is sealed to other worker keys; register this worker's \
+                 key (kbl-ingest key prints it) and paste the secret again"
+            }
+            Self::SecretUnreadable => {
+                "the connection's sealed secret does not open with this worker's key"
+            }
+        }
+    }
 }
 
 pub(crate) struct Managed {
@@ -33,6 +90,10 @@ pub(crate) struct Managed {
     checks: Mutex<Queue>,
     /// Wakes the check runner when a check is queued.
     pub(crate) check_queued: Notify,
+    /// The worker's own key, which opens a pasted secret.
+    key: Option<SecretKey>,
+    /// Opened secrets, written where only this worker reads them.
+    opened: Mutex<Opened>,
 }
 
 /// Checks the tracker handed over, waiting to run, and the ids already
@@ -59,14 +120,34 @@ pub(crate) struct QueuedCheck {
 }
 
 impl Managed {
+    #[cfg(test)]
     pub(crate) fn new(cfg: Config) -> Arc<Self> {
+        Self::with_key(cfg, None)
+    }
+
+    pub(crate) fn with_key(cfg: Config, key: Option<SecretKey>) -> Arc<Self> {
         Arc::new(Self {
             cfg,
             current: Mutex::new((0, Arc::new(Assigned::default()))),
             changed: Notify::new(),
             checks: Mutex::default(),
             check_queued: Notify::new(),
+            key,
+            opened: Mutex::new(Opened::new()),
         })
+    }
+
+    /// The sealed secret an answer names, by connection and version, for
+    /// the caller to fetch before [`Managed::take_sealed`].
+    pub(crate) fn sealed_wanted(answer: &Value) -> Option<(String, u64)> {
+        let c = &answer["connection"];
+        let name = c["secret"].as_str()?.strip_prefix("sealed:")?;
+        Some((name.to_owned(), c["secret_version"].as_u64().unwrap_or(0)))
+    }
+
+    /// Removes the opened secrets from disk, when the worker stops.
+    pub(crate) fn forget_secrets(&self) {
+        self.opened.lock().expect("opened lock").clear();
     }
 
     /// The generation and what it holds. Generation 0 is before the first
@@ -84,12 +165,40 @@ impl Managed {
     /// refuses the whole answer, so the last good one stays. A source whose
     /// rules fail this worker's checks is left out and named; the rest run.
     /// Answers whether anything changed.
+    #[cfg(test)]
     pub(crate) fn take(&self, answer: &Value) -> Result<bool> {
+        self.take_sealed(answer, None)
+    }
+
+    /// Takes a config answer with the sealed secret it names, fetched.
+    pub(crate) fn take_sealed(&self, answer: &Value, envelope: Option<&Envelope>) -> Result<bool> {
         self.queue_checks(answer);
-        let secret = match answer["connection"]["secret"].as_str() {
+        let connection = &answer["connection"];
+        let reference = connection["secret"].as_str();
+        let mut problem = None;
+        let mut sealed = false;
+        let secret = match reference {
+            Some(r) if r.starts_with("sealed:") => {
+                sealed = true;
+                let envelope = envelope.context("the sealed secret was not fetched")?;
+                match self.open(connection, envelope)? {
+                    Ok(path) => Some(path),
+                    Err(p) => {
+                        problem = Some(p);
+                        None
+                    }
+                }
+            }
             Some(r) => self.cfg.secret_file(r)?,
             None => None,
         };
+        let app = match connection.get("app").filter(|a| !a.is_null()) {
+            Some(a) => Some(app_config(a, secret.clone())?),
+            None => None,
+        };
+        if reference == Some("none") && !self.cfg.has_own_credential() {
+            problem = Some(Problem::NoCredential);
+        }
         let mut rules = Vec::new();
         let mut kept = Vec::new();
         for entry in answer["rules"].as_array().into_iter().flatten() {
@@ -102,7 +211,13 @@ impl Managed {
                 Err(e) => eprintln!("kbl-ingest: source {source} is not polled: {e:#}"),
             }
         }
-        let seen = serde_json::json!({ "secret": secret, "rules": kept });
+        let seen = serde_json::json!({
+            "secret": secret,
+            "sealed": sealed,
+            "app": connection.get("app"),
+            "problem": problem.map(Problem::name),
+            "rules": kept,
+        });
         let mut current = self.current.lock().expect("managed lock");
         if current.0 > 0 && current.1.seen == seen {
             return Ok(false);
@@ -112,12 +227,51 @@ impl Managed {
             Arc::new(Assigned {
                 rules,
                 secret,
+                sealed,
+                app,
+                problem,
                 seen,
             }),
         );
         drop(current);
         self.changed.notify_waiters();
         Ok(true)
+    }
+
+    /// Opens a sealed secret into a private file. A problem the Sources
+    /// page should show comes back as the inner error; an envelope that is
+    /// not the one asked for refuses the answer.
+    fn open(&self, connection: &Value, envelope: &Envelope) -> Result<Result<PathBuf, Problem>> {
+        let name = connection["name"].as_str().unwrap_or_default();
+        let version = connection["secret_version"].as_u64().unwrap_or(0);
+        anyhow::ensure!(
+            envelope.connection == name && envelope.version == version,
+            "the tracker sent the sealed secret of {}@{} for {name}@{version}",
+            envelope.connection,
+            envelope.version
+        );
+        let Some(key) = &self.key else {
+            return Ok(Err(Problem::NoWorkerKey));
+        };
+        if !envelope
+            .recipient_keys()
+            .contains(key.public().id().as_str())
+        {
+            return Ok(Err(Problem::NotARecipient));
+        }
+        let Ok(plain) = envelope.open(key) else {
+            return Ok(Err(Problem::SecretUnreadable));
+        };
+        let mut plain = plain;
+        // A pasted token often carries a trailing newline or spaces.
+        let trimmed = std::str::from_utf8(&plain).map_or(&plain[..], |t| t.trim().as_bytes());
+        let written = self
+            .opened
+            .lock()
+            .expect("opened lock")
+            .write(name, version, trimmed);
+        plain.fill(0);
+        Ok(Ok(written?))
     }
 
     /// Queues the answer's checks this worker has not taken yet.
@@ -157,6 +311,9 @@ impl Managed {
     /// connection's secret, and the rules checked as the poll would.
     pub(crate) fn check_config(&self, rules: &Value) -> Result<Config> {
         let (_, assigned) = self.current();
+        if let Some(p) = assigned.problem {
+            anyhow::bail!("{}", p.says());
+        }
         let mut cfg = self.config(&assigned);
         cfg.rules = self.source_rules(rules)?;
         Ok(cfg)
@@ -173,11 +330,39 @@ impl Managed {
     pub(crate) fn config(&self, assigned: &Assigned) -> Config {
         let mut cfg = self.cfg.clone();
         cfg.rules = assigned.rules.clone();
+        if let Some(g) = &mut cfg.github
+            && (assigned.sealed || assigned.app.is_some())
+        {
+            // The connection says how to sign in, in place of the file.
+            g.app.clone_from(&assigned.app);
+            g.token_file = None;
+            g.token_env = None;
+        }
         if let Some(f) = &assigned.secret {
             cfg.use_secret(f.clone());
         }
         cfg
     }
+}
+
+/// The App a connection names, with its private key in `key`.
+fn app_config(app: &Value, key: Option<PathBuf>) -> Result<AppConfig> {
+    let id = app["id"]
+        .as_str()
+        .context("the connection's app has no id")?;
+    let installation = match (
+        app["installation_id"].as_u64(),
+        app["installation_org"].as_str(),
+    ) {
+        (Some(n), None) => Installation::Id(n),
+        (None, Some(org)) => Installation::Org(org.to_owned()),
+        _ => anyhow::bail!("the connection's app names no installation"),
+    };
+    Ok(AppConfig {
+        id: id.to_owned(),
+        installation,
+        private_key_file: key.unwrap_or_default(),
+    })
 }
 
 #[cfg(test)]

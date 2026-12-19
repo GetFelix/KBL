@@ -13,6 +13,8 @@ mod intake;
 mod metrics;
 
 pub use intake::{check_source_rules, check_template_rules, source_id_problem};
+/// Sealed secrets: the Sources page seals a pasted token to the worker keys in the browser.
+pub use kbl_core::sealed;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};

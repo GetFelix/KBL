@@ -155,3 +155,126 @@ fn queued_checks_are_taken_once_and_run_with_the_checked_rules() {
     let jira = json!([{ "name": "j", "repo": "o/one", "jql": "x", "mode": "admit" }]);
     assert!(m.check_config(&jira).is_err());
 }
+
+fn key(seed: u8) -> SecretKey {
+    SecretKey::from_bytes([seed; 32])
+}
+
+/// A connection `gh` whose secret was pasted and sealed at `version`.
+fn sealed(version: u64, to: &[&SecretKey], secret: &[u8]) -> (Value, Envelope) {
+    let mut n = 0u8;
+    let mut fill = |b: &mut [u8]| {
+        for x in b.iter_mut() {
+            n = n.wrapping_add(7);
+            *x = n;
+        }
+    };
+    let to: Vec<_> = to.iter().map(|k| k.public()).collect();
+    let envelope = kbl_core::sealed::seal("t1", "gh", version, &to, secret, &mut fill).unwrap();
+    let answer = json!({
+        "connection": {
+            "name": "gh", "sources": ["github:o/one"],
+            "secret": "sealed:gh", "secret_version": version,
+        },
+        "rules": one("o/one", &["a"]),
+    });
+    (answer, envelope)
+}
+
+fn bare(k: Option<SecretKey>) -> Arc<Managed> {
+    let cfg = json!({
+        "tracker": { "url": "http://t", "token_env": "T", "group": "g1" },
+        "github": {},
+    });
+    Managed::with_key(Config::parse(&cfg.to_string()).unwrap(), k)
+}
+
+#[test]
+fn a_worker_with_no_credential_waits_for_one_and_says_why() {
+    let m = bare(None);
+    assert_eq!(
+        Managed::sealed_wanted(&answer("none", json!([]))),
+        None,
+        "nothing to fetch for a plain reference"
+    );
+    m.take(&answer("none", one("o/one", &["a"]))).unwrap();
+    assert_eq!(m.current().1.problem, Some(Problem::NoCredential));
+    assert!(
+        m.check_config(&json!([])).is_err(),
+        "a check needs a credential too"
+    );
+    // A worker whose own file names one has no problem with `none`.
+    github().take(&answer("none", json!([]))).unwrap();
+    assert_eq!(github().current().1.problem, None);
+}
+
+#[test]
+fn a_pasted_token_opens_with_the_workers_key_and_replaces_the_files_credential() {
+    let mine = key(1);
+    let m = bare(Some(key(1)));
+    let (answer, envelope) = sealed(3, &[&mine, &key(2)], b"ghp_pasted\n");
+    assert_eq!(Managed::sealed_wanted(&answer), Some(("gh".to_owned(), 3)));
+    assert!(
+        m.take(&answer).is_err(),
+        "the envelope must be fetched first"
+    );
+    assert!(m.take_sealed(&answer, Some(&envelope)).unwrap());
+    let (_, assigned) = m.current();
+    assert_eq!(assigned.problem, None);
+    assert!(assigned.sealed);
+    let cfg = m.config(&assigned);
+    let gh = cfg.github.unwrap();
+    let file = gh.token_file.unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"ghp_pasted", "trimmed");
+    assert!(gh.app.is_none() && gh.token_env.is_none());
+    assert!(
+        !m.take_sealed(&answer, Some(&envelope)).unwrap(),
+        "a repeat is no change"
+    );
+
+    // A rotation opens the next version; the one before stays a while for
+    // the source being replaced, the one before that goes.
+    let (next, env4) = sealed(4, &[&mine], b"ghp_second");
+    assert!(m.take_sealed(&next, Some(&env4)).unwrap());
+    let (third, env5) = sealed(5, &[&mine], b"ghp_third");
+    assert!(m.take_sealed(&third, Some(&env5)).unwrap());
+    assert!(!file.exists());
+    m.forget_secrets();
+    let (_, assigned) = m.current();
+    assert!(!assigned.secret.as_ref().unwrap().exists());
+}
+
+#[test]
+fn a_secret_sealed_to_other_keys_or_without_a_key_is_a_problem_not_a_crash() {
+    let (answer, envelope) = sealed(1, &[&key(2)], b"ghp_x");
+    let m = bare(Some(key(1)));
+    m.take_sealed(&answer, Some(&envelope)).unwrap();
+    assert_eq!(m.current().1.problem, Some(Problem::NotARecipient));
+    let m = bare(None);
+    m.take_sealed(&answer, Some(&envelope)).unwrap();
+    assert_eq!(m.current().1.problem, Some(Problem::NoWorkerKey));
+    assert_eq!(Problem::NoWorkerKey.name(), "no_worker_key");
+
+    // An envelope for another version than the answer names is refused.
+    let (_, old) = sealed(2, &[&key(1)], b"ghp_x");
+    let m = bare(Some(key(1)));
+    assert!(m.take_sealed(&answer, Some(&old)).is_err());
+    assert_eq!(m.generation(), 0);
+}
+
+#[test]
+fn an_app_on_the_connection_signs_in_with_the_pasted_private_key() {
+    let mine = key(1);
+    let m = bare(Some(key(1)));
+    let (mut answer, envelope) = sealed(1, &[&mine], b"-----BEGIN PRIVATE KEY-----\nabc\n");
+    answer["connection"]["app"] = json!({ "id": "12345", "installation_org": "GetFelix" });
+    m.take_sealed(&answer, Some(&envelope)).unwrap();
+    let (_, assigned) = m.current();
+    let gh = m.config(&assigned).github.unwrap();
+    let app = gh.app.unwrap();
+    assert_eq!(app.id, "12345");
+    assert!(matches!(app.installation, Installation::Org(ref o) if o == "GetFelix"));
+    assert_eq!(Some(app.private_key_file), assigned.secret.clone());
+    assert!(gh.token_file.is_none());
+    m.forget_secrets();
+}

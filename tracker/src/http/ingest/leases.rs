@@ -113,13 +113,62 @@ struct Membership {
     /// lands after cannot bring it back.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     left: BTreeMap<String, u64>,
+    /// Live members that cannot poll, to why (`no_credential`, ...). They
+    /// are given no sources, and the Sources page says why.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    problems: BTreeMap<String, String>,
 }
 
 impl Membership {
     fn prune(&mut self, now: u64) {
         self.live.retain(|_, seen| *seen + LEASE_MS > now);
         self.left.retain(|_, until| *until > now);
+        let live = &self.live;
+        self.problems.retain(|m, _| live.contains_key(m));
     }
+
+    /// The live members that can poll: the ones sources go to.
+    fn ready(&self) -> Vec<String> {
+        self.live
+            .keys()
+            .filter(|m| !self.problems.contains_key(*m))
+            .cloned()
+            .collect()
+    }
+}
+
+/// The longest problem a worker may report, and what it may hold.
+const MAX_PROBLEM_BYTES: usize = 40;
+
+fn problem_ok(p: &str) -> bool {
+    !p.is_empty()
+        && p.len() <= MAX_PROBLEM_BYTES
+        && p.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+}
+
+/// How a group's workers stand, for the Sources page: how many are live,
+/// how many of those can poll, and the problems the rest reported. None when
+/// the cache cannot be read.
+pub(crate) async fn workers<B: Broker>(
+    tracker: &Tracker<B>,
+    group: &Key,
+    now: u64,
+) -> Option<Value> {
+    let mut m = match tracker.group_members::<Membership>(group).await {
+        Ok(Some((m, _))) => m,
+        Ok(None) => Membership::default(),
+        Err(_) => return None,
+    };
+    m.prune(now);
+    let mut problems: BTreeMap<&str, usize> = BTreeMap::new();
+    for p in m.problems.values() {
+        *problems.entry(p.as_str()).or_default() += 1;
+    }
+    Some(json!({
+        "live": m.live.len(),
+        "ready": m.ready().len(),
+        "problems": problems,
+    }))
 }
 
 /// A random wait up to `JOIN_BACKOFF` doubled `attempt` times.
@@ -220,7 +269,8 @@ async fn join<B: Broker>(
     me: &str,
     now: u64,
     leave: bool,
-) -> Result<Members, Join> {
+    problem: Option<&str>,
+) -> Result<Vec<String>, Join> {
     for attempt in 0..JOIN_TRIES {
         if attempt > 0 {
             tokio::time::sleep(backoff(attempt)).await;
@@ -245,8 +295,12 @@ async fn join<B: Broker>(
             }
             m.live.insert(me.to_owned(), now);
         }
+        match problem {
+            Some(p) if !leave => m.problems.insert(me.to_owned(), p.to_owned()),
+            _ => m.problems.remove(me),
+        };
         match tracker.put_group_members(group, &m, version).await {
-            Ok(true) => return Ok(m.live),
+            Ok(true) => return Ok(m.ready()),
             Ok(false) => continue,
             Err(_) => return Err(Join::Failed),
         }
@@ -267,6 +321,10 @@ pub(super) struct HeartbeatBody {
     /// still answered while its lease is live, so it is not dropped early.
     #[serde(default)]
     held: Vec<String>,
+    /// Why the worker cannot poll, such as `no_credential`: it stays a
+    /// member, so the Sources page can say so, but is given no sources.
+    #[serde(default)]
+    problem: Option<String>,
 }
 
 /// The worker as leases and the group name it: its token's name and instance.
@@ -318,7 +376,22 @@ pub(super) async fn heartbeat<B: Broker>(
     let groups = &app.leases;
     let g = groups.group(&team, &group);
     let now = groups.now_ms();
-    let joined = join(tracker, &group, &me, now, body.leave).await;
+    if body.problem.as_deref().is_some_and(|p| !problem_ok(p)) {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            "a problem is a short snake_case word",
+            "invalid",
+        );
+    }
+    let joined = join(
+        tracker,
+        &group,
+        &me,
+        now,
+        body.leave,
+        body.problem.as_deref(),
+    )
+    .await;
     if body.leave {
         // By what the cache says this worker holds, not by any tracker's
         // memory: the worker may have heartbeated elsewhere. Released even
@@ -353,14 +426,14 @@ pub(super) async fn heartbeat<B: Broker>(
     if body.leave {
         let mut view = g.view.lock().expect("lease view lock");
         view.held.remove(&me);
-        view.refresh(members.into_keys().collect(), &sources);
+        view.refresh(members, &sources);
         drop(view);
         g.bump();
         return Json(json!({ "leases": [] })).into_response();
     }
     let assigned: Vec<String> = {
         let mut view = g.view.lock().expect("lease view lock");
-        let moved = view.refresh(members.into_keys().collect(), &sources);
+        let moved = view.refresh(members, &sources);
         let assigned = view.assigned(&sources, &me).into_iter().cloned().collect();
         drop(view);
         if moved {

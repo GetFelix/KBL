@@ -24,6 +24,7 @@
 //! - [`story`]: an item's decisions by phase with their edits and evidence, and the flags where claims and recorded steps disagree.
 //! - [`legacy_env`]: the old `AGENTS_` variable names, adopted at startup.
 //! - [`redact`]: known secret patterns, cut from what an agent reports before it is written.
+//! - [`sealed`]: a connection's secret sealed to its ingest workers' keys, opened only by them.
 //! - [`stored`]: the values kept in the results, leases and presence caches.
 
 pub mod api_form;
@@ -46,6 +47,7 @@ pub mod overlap;
 pub mod provenance;
 pub mod record;
 pub mod redact;
+pub mod sealed;
 pub mod spec_marks;
 pub mod stored;
 pub mod story;

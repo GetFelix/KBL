@@ -20,6 +20,7 @@ mod state;
 mod sync;
 mod tracker_api;
 mod webhook;
+mod worker_key;
 
 #[cfg(test)]
 mod testing;
@@ -96,6 +97,10 @@ enum Command {
     /// Validate a config, test its credentials and show what each rule would
     /// import. Reads only: it writes nothing to the tracker or the source.
     Check(check::Args),
+    /// Make the worker's key if its file is missing, and print the line an
+    /// org admin registers for the worker group, so a token pasted on the
+    /// Sources page is sealed to this worker.
+    Key(worker_key::Args),
 }
 
 /// Plain HTTP stays on loopback unless a TLS proxy is said to be in front, so
@@ -120,12 +125,16 @@ fn main() -> Result<()> {
 
 async fn serve() -> Result<()> {
     let cli = Cli::parse();
-    if let Some(Command::Check(args)) = &cli.command {
-        return if check::run(args).await? {
-            Ok(())
-        } else {
-            std::process::exit(1)
-        };
+    match &cli.command {
+        Some(Command::Check(args)) => {
+            return if check::run(args).await? {
+                Ok(())
+            } else {
+                std::process::exit(1)
+            };
+        }
+        Some(Command::Key(args)) => return worker_key::run(args),
+        None => {}
     }
     let config = cli.config.as_deref().context("--config is required")?;
     let cfg = Config::load(config)?;
@@ -155,9 +164,19 @@ async fn serve() -> Result<()> {
         cfg.budget_share,
     );
     lessee.attach(budget.clone());
+    let key = match &cfg.key_file {
+        Some(path) => {
+            let key = worker_key::load(path)?;
+            // The line an org admin registers, so a pasted secret is sealed
+            // to this worker too.
+            eprintln!("kbl-ingest: worker key {}", key.public().line());
+            Some(key)
+        }
+        None => None,
+    };
     let managed = cfg
         .tracker_managed()
-        .then(|| managed::Managed::new(cfg.clone()));
+        .then(|| managed::Managed::with_key(cfg.clone(), key));
     if let Some(m) = &managed {
         let http = tracker_api::Http::new(&cfg.tracker.url, token.clone())?;
         tokio::spawn(queued::task(m.clone(), http, budget.clone()));
@@ -206,6 +225,16 @@ async fn serve() -> Result<()> {
                     }
                 }
                 let (generation, assigned) = m.current();
+                if assigned.problem.is_some() {
+                    // The heartbeat says why; nothing is polled until the
+                    // tracker's next answer settles it.
+                    tokio::select! {
+                        () = m.changed.notified() => {}
+                        () = tokio::time::sleep(Duration::from_secs(5)) => {}
+                        _ = tokio::signal::ctrl_c() => break Ok(()),
+                    }
+                    continue;
+                }
                 let repos = assigned.rules.iter().map(|r| r.repo.as_str());
                 let repos: std::collections::BTreeSet<&str> = repos.collect();
                 eprintln!(
@@ -225,6 +254,9 @@ async fn serve() -> Result<()> {
     // overlaps this one.
     if let Some((group, instance, beating)) = leasing {
         lease::leave(&*lease_api, beating, &group, &instance).await;
+    }
+    if let Some(m) = &managed {
+        m.forget_secrets();
     }
     done
 }
