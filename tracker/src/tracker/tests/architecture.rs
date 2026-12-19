@@ -503,3 +503,90 @@ async fn a_backfill_is_bounded_before_anything_is_read() {
         "bad_path"
     );
 }
+
+const HUB: &str = "format: kbl-architecture/1
+name: Felix
+elements:
+  - kind: container
+    id: lib
+    name: lib
+    path: lib/
+    elements:
+      - kind: component
+        id: hub
+        name: Hub
+        path: lib/hub.rs
+        about: Where everything meets.
+        uses:
+          - to: lib/store
+      - kind: component
+        id: store
+        name: Store
+        path: lib/store.rs
+";
+
+#[tokio::test]
+async fn the_holder_reads_the_part_of_the_map_its_work_is_in() {
+    let fake = Fake::default();
+    let t = start(&fake).await;
+    seed_in_felix(&t, "a1").await;
+    seed_in_felix(&t, "a2").await;
+    t.person_record(
+        key("gab"),
+        WorkRecord::Context {
+            item: item("a1"),
+            entry: key("files"),
+            text: Content::Text("lib/hub.rs\n".into()),
+        },
+    )
+    .await
+    .unwrap();
+    // Before the repo has a map, neither the claim nor the context says anything.
+    let got = t.next_for(&agent("w1"), Duration::ZERO, &[]).await.unwrap();
+    assert_eq!(got["item"]["id"], "a1", "{got}");
+    assert!(got["item"].get("parts").is_none());
+    let ctx = t.context_read(&agent("w1"), &item("a1")).await.unwrap();
+    assert!(ctx.get("architecture").is_none());
+
+    t.ingest_architecture_put(
+        Some("github"),
+        None,
+        "GetFelix/felix",
+        C1,
+        files(&[("felix.yaml", HUB)]),
+    )
+    .await
+    .unwrap();
+    let ctx = t.context_read(&agent("w1"), &item("a1")).await.unwrap();
+    let a = &ctx["architecture"];
+    assert_eq!(a["source"], "repo");
+    assert_eq!(a["commit"], C1);
+    assert_eq!(a["spots"][0]["element"], "lib/hub", "{a}");
+    assert_eq!(a["elements"][0]["about"], "Where everything meets.");
+    assert_eq!(a["elements"][0]["uses"][0]["other"], "lib/store");
+    assert_eq!(a["elements"][1]["id"], "lib");
+    assert_eq!(a["elements"][2]["role"], "neighbour");
+
+    // The next claim names the parts in its purpose.
+    let got = t.next_for(&agent("w2"), Duration::ZERO, &[]).await.unwrap();
+    assert_eq!(got["item"]["id"], "a2", "{got}");
+    // a2 says nothing about its files, so it sits nowhere.
+    assert!(got["item"].get("parts").is_none() || got["item"]["parts"] == json!([]));
+    let ctx = t.context_read(&agent("w2"), &item("a2")).await.unwrap();
+    assert_eq!(ctx["architecture"]["unplaced"]["why"], "undeclared");
+    t.release(&agent("w1"), &item("a1"), None, None, None, Vec::new())
+        .await
+        .unwrap();
+    let got = t.next_for(&agent("w3"), Duration::ZERO, &[]).await.unwrap();
+    assert_eq!(got["item"]["id"], "a1", "{got}");
+    assert_eq!(
+        got["item"]["parts"],
+        json!([{ "id": "lib/hub", "name": "Hub" }])
+    );
+    let purpose = got["item"]["purpose"].as_str().unwrap();
+    // A fix has no purpose line of its own, so the parts are all of it.
+    assert_eq!(
+        purpose,
+        "You are working in lib/hub (Hub) on the repo's architecture map; work_context has the slice."
+    );
+}

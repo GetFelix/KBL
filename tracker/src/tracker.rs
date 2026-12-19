@@ -847,6 +847,8 @@ struct Inner<B> {
     code: StdMutex<code::CodeCache>,
     /// One change to the list of repos' architecture trees at a time.
     architecture: Mutex<()>,
+    /// The trees last read back for an agent's slice, by digest, newest last.
+    architecture_trees: StdMutex<Vec<(String, Arc<kbl_core::architecture::Architecture>)>>,
 }
 
 pub(crate) struct Tracker<B>(Arc<Inner<B>>);
@@ -885,6 +887,7 @@ impl<B: Broker> Tracker<B> {
             workers: StdMutex::default(),
             code: StdMutex::default(),
             architecture: Mutex::new(()),
+            architecture_trees: StdMutex::default(),
         }));
         // Read once before taking the lease: a build that cannot read the log
         // must not hold the lease and keep a build that can from starting.
@@ -1092,16 +1095,20 @@ impl<B: Broker> Tracker<B> {
                 self.sync_ready().await;
                 if let Some(d) = self.try_assigned(agent, filter).await? {
                     let reply = claimed(&*self.0.core.lock().await, &d, false);
+                    let item = d.item.clone();
                     *delivery = Some(d);
-                    return Ok(reply);
+                    drop(delivery);
+                    return Ok(self.with_parts(reply, &item).await);
                 }
                 if let Some(d) = self.try_claim(agent, &lanes, filter).await? {
                     let mut core = self.0.core.lock().await;
                     Self::served(&mut core, &d.item);
                     let reply = claimed(&core, &d, false);
                     drop(core);
+                    let item = d.item.clone();
                     *delivery = Some(d);
-                    return Ok(reply);
+                    drop(delivery);
+                    return Ok(self.with_parts(reply, &item).await);
                 }
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -3127,7 +3134,10 @@ impl<B: Broker> Tracker<B> {
         moved: &mut u32,
     ) -> Result<Option<Value>, Error> {
         match self.hold_at_tip(agent, d).await? {
-            AtTip::Live => return Ok(Some(claimed(&*self.0.core.lock().await, d, true))),
+            AtTip::Live => {
+                let reply = claimed(&*self.0.core.lock().await, d, true);
+                return Ok(Some(self.with_parts(reply, &d.item).await));
+            }
             // The next round's reconcile drops it.
             AtTip::Gone => return Ok(None),
             AtTip::Moved => {}
@@ -4140,6 +4150,26 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
         reply["rulings_version"] = json!(item.and_then(|i| i.rulings_built_on));
     }
     reply
+}
+
+impl<B: Broker> Tracker<B> {
+    /// A claim's reply with the parts of the repo's architecture map the work
+    /// is in, named at the end of its purpose. The full slice is in
+    /// `work_context`. Nothing is added when the repo has no map.
+    async fn with_parts(&self, mut reply: Value, item: &ItemId) -> Value {
+        let Some(slice) = self.architecture_slice(item).await else {
+            return reply;
+        };
+        if let Some(line) = slice.purpose_line() {
+            let purpose = match reply["item"]["purpose"].as_str() {
+                Some(p) => format!("{p}{line}"),
+                None => line.trim_start().to_owned(),
+            };
+            reply["item"]["purpose"] = json!(purpose);
+        }
+        reply["item"]["parts"] = slice.parts();
+        reply
+    }
 }
 
 fn with_warning(mut reply: Value, warning: Option<String>) -> Value {

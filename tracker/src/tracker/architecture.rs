@@ -12,6 +12,8 @@
 //! (docs/work-tracker.md#architecture-history).
 
 use kbl_core::architecture::{self, Architecture, file_path_ok};
+use kbl_core::content::Content;
+use kbl_core::names::ItemId;
 use kbl_core::work::Target;
 
 use super::*;
@@ -25,6 +27,8 @@ const MAX_PROBLEMS: usize = 100;
 /// The most bytes a stored tree may be. Files of at most
 /// [`architecture::MAX_TOTAL_BYTES`] parse to well under this.
 const MAX_TREE_BYTES: usize = 16 << 20;
+/// How many parsed trees the tracker keeps in memory for agents' slices.
+const TREES_KEPT: usize = 8;
 /// The most changes one history read returns.
 const MAX_HISTORY_PAGE: usize = 100;
 /// The cache name of a stored tree, or of a part of one.
@@ -34,6 +38,61 @@ fn tree_name(id: &str) -> String {
 
 fn refused(why: &str) -> Error {
     Error::Refused { why: why.into() }
+}
+
+/// An item's slice of its repo's architecture, as an agent reads it.
+pub(crate) struct Slice {
+    pub(crate) repo: String,
+    pub(crate) source: String,
+    pub(crate) commit: String,
+    pub(crate) slice: architecture::Slice,
+}
+
+impl Slice {
+    /// The slice as `work_context` answers it, marked as the repo's own text.
+    pub(crate) fn to_json(&self) -> Value {
+        let mut v = serde_json::to_value(&self.slice).expect("plain data serializes");
+        v["source"] = json!("repo");
+        v["repo"] = json!(self.repo);
+        v["commit"] = json!(self.commit);
+        v["forge"] = json!(self.source);
+        v
+    }
+
+    /// The parts the work is in, for the claim: ids and names only.
+    pub(crate) fn parts(&self) -> Value {
+        let parts: Vec<Value> = self
+            .slice
+            .spot_names()
+            .into_iter()
+            .map(|(id, name)| json!({ "id": id, "name": name }))
+            .collect();
+        json!(parts)
+    }
+
+    /// One sentence naming the parts, for the end of the claim's purpose.
+    pub(crate) fn purpose_line(&self) -> Option<String> {
+        let names: Vec<String> = self
+            .slice
+            .spot_names()
+            .into_iter()
+            .map(|(id, name)| {
+                if id.is_empty() {
+                    format!("the whole system ({name})")
+                } else {
+                    format!("{id} ({name})")
+                }
+            })
+            .collect();
+        let list = match names.as_slice() {
+            [] => return None,
+            [one] => one.clone(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        };
+        Some(format!(
+            " You are working in {list} on the repo's architecture map; work_context has the slice."
+        ))
+    }
 }
 
 /// One problem the parse found, as the app shows it.
@@ -468,6 +527,101 @@ impl<B: Broker> Tracker<B> {
             "digest": at,
             "last": last_written,
         }))
+    }
+
+    /// The tree ingest last read for `repo`, with its source and commit. A
+    /// tree read back is kept in memory by digest, so a claim does not parse
+    /// it again.
+    pub(super) async fn architecture_tree(
+        &self,
+        repo: &str,
+    ) -> Result<Option<(String, String, Arc<Architecture>)>, Error> {
+        let (list, _) = self.architecture_list().await?;
+        let Some(entry) = list.repos.into_iter().find(|r| r.repo == repo) else {
+            return Ok(None);
+        };
+        let Some(digest) = entry.digest else {
+            return Ok(None);
+        };
+        let kept = {
+            let trees = self.0.architecture_trees.lock().expect("not poisoned");
+            trees
+                .iter()
+                .find(|(d, _)| *d == digest)
+                .map(|(_, t)| t.clone())
+        };
+        let tree = match kept {
+            Some(t) => t,
+            None => {
+                let Some(tree) = self
+                    .get_blob(tree_name, &digest, MAX_TREE_BYTES)
+                    .await?
+                    .and_then(|b| serde_json::from_slice::<Architecture>(&b).ok())
+                else {
+                    return Ok(None);
+                };
+                let tree = Arc::new(tree);
+                let mut trees = self.0.architecture_trees.lock().expect("not poisoned");
+                trees.retain(|(d, _)| *d != digest);
+                trees.push((digest, tree.clone()));
+                if trees.len() > TREES_KEPT {
+                    trees.remove(0);
+                }
+                tree
+            }
+        };
+        Ok(Some((entry.source, entry.commit, tree)))
+    }
+
+    /// The slice of its repo's architecture that `item`'s work touches, for
+    /// its holder (docs/work-tracker.md#the-architecture-slice): none when
+    /// the item has no repo or the repo no tree. Read-only and best effort:
+    /// a failed read leaves the slice out.
+    pub(super) async fn architecture_slice(&self, item: &ItemId) -> Option<Slice> {
+        let (repo, files_at) = {
+            let core = self.0.core.lock().await;
+            let repo = core.state.repo_of(item)?.repo.clone();
+            let it = core.state.items.get(item)?;
+            (repo, kbl_core::overlap::files_offset(it))
+        };
+        let files = match files_at {
+            None => None,
+            Some(o) => {
+                let cached = {
+                    let mut core = self.0.core.lock().await;
+                    Self::cached_text(&mut core, o)
+                };
+                match cached {
+                    Some(t) => Some(t),
+                    None => match self.read_texts(&[o]).await.ok()?.remove(&o) {
+                        Some(TextRead::Text(t)) => Some(t),
+                        _ => None,
+                    },
+                }
+            }
+        };
+        let (source, commit, tree) = match self.architecture_tree(&repo).await {
+            Ok(Some(t)) => t,
+            Ok(None) => return None,
+            Err(e) => {
+                tracing::warn!(%repo, error = %e, "reading the architecture tree for a slice failed");
+                return None;
+            }
+        };
+        let work = {
+            let core = self.0.core.lock().await;
+            let text = |_: u64| match &files {
+                Some(Content::Text(t)) => Some(t.as_str()),
+                _ => None,
+            };
+            core.state.architecture_work_of(&repo, item, text)?
+        };
+        Some(Slice {
+            repo,
+            source,
+            commit,
+            slice: tree.slice(&work),
+        })
     }
 
     /// `POST /v1/work/code/architecture`: with no repo, the repos that have

@@ -165,6 +165,11 @@ elements:
             name: place_symbol
             path: core/src/architecture/place.rs
             signature: "pub fn place_symbol(&self, symbol: &str) -> Option<&Element>"
+          - kind: method
+            name: slice
+            path: core/src/architecture/slice.rs
+            about: The part of the map one item's work touches, as its agent is given it.
+            signature: "pub fn slice(&self, work: &Work) -> Slice"
       - kind: model
         name: Level
         path: core/src/architecture/level.rs
@@ -180,6 +185,16 @@ elements:
         path: core/src/architecture/place.rs
         about: Where each item landed, and the items that landed nowhere with the reason.
         signature: "pub struct Places"
+      - kind: model
+        name: Slice
+        path: core/src/architecture/slice.rs
+        about: An item's spots with their parents, parts and neighbours, within a budget.
+        signature: "pub struct Slice"
+      - kind: function
+        name: diff
+        path: core/src/architecture/diff.rs
+        about: What changed between two reads of the files, for the architecture history.
+        signature: "pub fn diff(old: &Architecture, new: &Architecture) -> Delta"
       - kind: function
         name: parse
         signature: "pub fn parse(files: &[(String, String)]) -> (Architecture, Vec<Problem>)"

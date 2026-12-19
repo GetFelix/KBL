@@ -179,6 +179,11 @@ missing a part.
 `State::architecture_work` reads from the fold, and the app asks
 `Folder::architecture_places_json` for it. It adds nothing to the log.
 
+The agent holding an item is given the same placing: `work_context` carries
+the item's spots with their parent, parts and neighbours, and the claim names
+the spots in its purpose
+([the architecture slice](work-tracker.md#the-architecture-slice)).
+
 ![KBL's open work on its own map](design/img/architecture-place.png)
 
 ![One item marked: the boxes that hold its spots](design/img/architecture-place-focus.png)

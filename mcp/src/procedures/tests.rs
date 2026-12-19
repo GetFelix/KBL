@@ -69,6 +69,11 @@ fn every_supported_kind_has_a_procedure_and_the_skills_name_both_tools() {
         ("architecture", "kbl-tool arch draft"),
         ("architecture", "kbl-tool arch calls"),
         ("architecture", "work_complete"),
+        // The architecture slice in the context: where to start the map
+        // update, what a reviewer holds the diff against, and a part missing.
+        ("fix", "`architecture` slice"),
+        ("review", "`architecture` slice"),
+        ("triage", "why: outside"),
     ] {
         assert!(
             lib.for_kind(kind).unwrap().text.contains(tool),
@@ -78,6 +83,8 @@ fn every_supported_kind_has_a_procedure_and_the_skills_name_both_tools() {
     let text = lib.instructions();
     assert!(text.contains("kbl-worker") && text.contains("kbl-escalate"));
     assert!(text.contains("work_progress") && text.contains("work_ask"));
+    // The slice is the repo's text, and the worker is told so.
+    assert!(text.contains("`architecture`") && text.contains("`source: repo`"));
 }
 
 #[test]

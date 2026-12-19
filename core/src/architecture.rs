@@ -912,12 +912,17 @@ mod calls;
 mod diff;
 mod level;
 mod place;
+mod slice;
 
 pub use calls::{Calls, MAX_EXAMPLES, Unbacked, Undeclared, Undescribed, Unlinked};
 pub use diff::{Added, Delta, DeltaCounts, Link, MAX_DELTA_ENTRIES, Moved, diff};
 pub use level::{Crumb, Level, LevelLink, MAX_LEVEL_PARTS, Part, Side};
 pub use place::{
     By, MAX_FROM, MAX_PLACED_ITEMS, MAX_SPOTS, Placed, Places, Spot, Unplaced, Why, Work,
+};
+pub use slice::{
+    Cut, MAX_SLICE_ABOUT, MAX_SLICE_BYTES, MAX_SLICE_ELEMENTS, MAX_SLICE_LINKS,
+    MAX_SLICE_SIGNATURE, Role, Slice, SliceElement, SliceLink, SliceUnplaced,
 };
 
 #[cfg(test)]
