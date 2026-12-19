@@ -2,7 +2,10 @@
 //! per repo in place of the last, and a person reads the list or one tree.
 
 use kbl_core::org::Role;
-use kbl_core::work::{ArchitectureReason, FORMAT_V30, FORMAT_V31, FORMAT_V54, FORMAT_V58};
+use kbl_core::work::Target;
+use kbl_core::work::{
+    ArchitectureReason, FORMAT_V30, FORMAT_V31, FORMAT_V54, FORMAT_V58, FORMAT_V59,
+};
 
 use super::*;
 use crate::tracker::features::NewFeature;
@@ -356,4 +359,147 @@ async fn from_format_58_a_changed_tree_goes_on_the_log_with_what_changed() {
         .await
         .unwrap();
     assert_eq!(none["count"], 0);
+}
+
+fn commit(c: &str, ms: u64, f: &[(&str, &str)]) -> crate::tracker::BackfillCommit {
+    crate::tracker::BackfillCommit {
+        commit: c.to_owned(),
+        committed_ms: ms,
+        files: files(f),
+    }
+}
+
+#[tokio::test]
+async fn a_person_backfills_a_repo_from_its_git_history_before_ingest_reads_it() {
+    let fake = Fake::default();
+    let t = with_repo(&fake).await;
+    let felix = Target {
+        source: "github".into(),
+        repo: "o/r".into(),
+    };
+    let more = format!("{TOP}  - kind: container\n    id: app\n    name: app\n    path: app/\n");
+    const C0: &str = "0000000000000000000000000000000000000000";
+    const C3: &str = "3333333333333333333333333333333333333333";
+    let history = || {
+        vec![
+            commit(C0, 1_000, &[]),
+            commit(C1, 2_000, &[("kbl.yaml", TOP)]),
+            commit(C2, 3_000, &[("kbl.yaml", TOP)]),
+            commit(C3, 4_000, &[("kbl.yaml", &more)]),
+        ]
+    };
+    // Below 59 it is refused before anything is read.
+    t.person_record(key("gab"), WorkRecord::FormatRaised { to: FORMAT_V58 })
+        .await
+        .unwrap();
+    let e = t
+        .architecture_backfill(key("gab"), &felix, history())
+        .await
+        .unwrap_err();
+    assert!(matches!(e, Error::Format(_)), "{e}");
+    t.person_record(key("gab"), WorkRecord::FormatRaised { to: FORMAT_V59 })
+        .await
+        .unwrap();
+    // A repo no item is in is not taken.
+    let other = Target {
+        source: "github".into(),
+        repo: "o/other".into(),
+    };
+    assert_eq!(
+        why(t
+            .architecture_backfill(key("gab"), &other, history())
+            .await
+            .unwrap_err()),
+        "not_wanted"
+    );
+
+    // A commit with no files before the first, and one that changed nothing,
+    // write nothing.
+    let got = t
+        .architecture_backfill(key("gab"), &felix, history())
+        .await
+        .unwrap();
+    assert_eq!(
+        (got["written"].as_u64(), got["unchanged"].as_u64()),
+        (Some(2), Some(2)),
+        "{got}"
+    );
+    let h = t
+        .architecture_history_read("o/r", None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(h["count"], 2);
+    assert_eq!(h["changes"][0]["commit"], C3);
+    assert_eq!(h["changes"][0]["backfill"], true);
+    assert_eq!(h["changes"][0]["committed_ms"], 4_000);
+    assert_eq!(h["changes"][1]["counts"]["added"], 2);
+
+    // Sent again, it picks up where it ended and writes nothing new.
+    let again = t
+        .architecture_backfill(key("gab"), &felix, history())
+        .await
+        .unwrap();
+    assert_eq!(
+        (again["written"].as_u64(), again["already"].as_u64()),
+        (Some(0), Some(4)),
+        "{again}"
+    );
+
+    // Ingest's first read goes on from the backfilled tree.
+    let put = t
+        .ingest_architecture_put(Some("github"), None, "o/r", C3, files(&[("kbl.yaml", TOP)]))
+        .await
+        .unwrap();
+    assert_eq!(put["history"], "recorded");
+    let h = t
+        .architecture_history_read("o/r", None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(h["changes"][0]["counts"]["removed"], 1, "{h}");
+    // After it, no more backfill.
+    assert_eq!(
+        why(t
+            .architecture_backfill(key("gab"), &felix, history())
+            .await
+            .unwrap_err()),
+        "history_started"
+    );
+}
+
+#[tokio::test]
+async fn a_backfill_is_bounded_before_anything_is_read() {
+    let fake = Fake::default();
+    let t = with_repo(&fake).await;
+    let felix = Target {
+        source: "github".into(),
+        repo: "o/r".into(),
+    };
+    let many: Vec<_> = (0..=crate::tracker::architecture::MAX_BACKFILL_COMMITS)
+        .map(|_| commit(C1, 1, &[]))
+        .collect();
+    assert_eq!(
+        why(t
+            .architecture_backfill(key("gab"), &felix, many)
+            .await
+            .unwrap_err()),
+        "too_many_commits"
+    );
+    assert_eq!(
+        why(t
+            .architecture_backfill(key("gab"), &felix, vec![commit("main", 1, &[])])
+            .await
+            .unwrap_err()),
+        "bad_commit"
+    );
+    assert_eq!(
+        why(t
+            .architecture_backfill(
+                key("gab"),
+                &felix,
+                vec![commit(C1, 1, &[("../x.yaml", TOP)])]
+            )
+            .await
+            .unwrap_err()),
+        "bad_path"
+    );
 }

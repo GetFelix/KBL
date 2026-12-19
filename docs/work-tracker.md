@@ -560,6 +560,7 @@ record if the fold accepts it:
 | `POST /v1/work/retro/reject` `{item, reason?}` (person token) | `retro_rejected`: turns a retro's proposal down and closes the retro. Format 40 |
 | `POST /v1/work/architecture` `{source, repo}` (person token) | `architecture_requested` with reason `asked`: opens a review of the repo's [architecture files](#architecture-station) unless one is open (`duplicate`). Format 54 |
 | `POST /v1/work/architecture/settings` `{source, repo, every_days?, off?}` (person token) | `architecture_set`: days between the station's sweeps of the repo, 1 to 90, the default 7 when left out, or `off: true` to stop ingest's drafts and sweeps. Format 54 |
+| `POST /v1/work/architecture/backfill` `{source, repo, commits: [{commit, committed_ms, files}]}` (person token) | `architecture_changed` with `backfill`, one for each commit whose architecture tree differs from the last, oldest first, before the repo's first live change (`history_started`). At most 50 commits and 8 MiB of text. See [backfill from git](#backfill-from-git). Format 59 |
 | `POST /v1/work/auto-merge` `{source, repo, on}` (person token) | `auto_merge_set`: turns [auto-merge](#auto-merge) on for a repo whose lane gate is open (`gate_closed` otherwise), or off. Format 57 |
 | `POST /v1/work/line/stop` `{source, repo, reason, fix?}` (person token) | `line_stopped`: [stops the repo's line](#stopping-the-line), so claims of work that would push to it wait. `fix` names an open item that fixes the cause, which stays claimable. Format 56 |
 | `POST /v1/work/line/restart` `{source, repo, why}` (person token) | `line_restarted`: restarts the repo's line. Format 56 |
@@ -3010,9 +3011,37 @@ with an offset below `before`, and `more` when older ones are kept. With
 `{repo, at}` it answers the one change at that offset and its delta, read
 back from the log (`no_such_change`). Any person of the team may read both.
 
+#### Backfill from git
+
+A repo's history starts at the first read after the raise unless a person
+sends the commits before it. From format 59, `kbl-tool arch history --source
+github --repo owner/name` in a checkout reads the first-parent history of the
+branch it is on (`--until`, default `HEAD`) for commits that touched
+`architecture/`, reads the `.yaml` and `.yml` files at each commit with git,
+as ingest would read them at that head, and sends them oldest first to
+`POST /v1/work/architecture/backfill {source, repo, commits: [{commit,
+committed_ms, files: [{path, text}]}]}` with a person's token, 50 commits or
+8 MiB of text a call. `--since <commit>` starts after a commit, and
+`--dry-run` prints each commit's files and elements and sends nothing.
+
+The tracker takes the same files and bounds as from ingest, parses each
+commit's files, stores the tree and writes `architecture_changed` with
+`backfill` and the commit's time, as the person, for each commit whose tree
+differs from the last; a commit with no files before the first and one that
+changed nothing are counted as `unchanged`. The fold takes a backfill only
+from a person and a live change only from the tracker
+(`actor_not_allowed`), and a backfill only until the repo's first change from
+ingest's reads (`history_started`), so the history's order is commit order.
+Commits up to the last one the history holds are skipped (`already`), and the
+tool asks where the history ends before it sends, so a run sent again picks
+up after it. A refused commit stops the call; the reply names it in
+`stopped_at`, and the ones before it stay. Backfilled changes name no merged
+roots. Run it before ingest's first read of the repo after the raise; the
+first live change then starts from the backfilled tree.
+
 | Record | Written by | Holds |
 | --- | --- | --- |
-| `architecture_changed` | The tracker | The repo, the commit read, the digests it starts from and ends at, and the delta. Format 58 |
+| `architecture_changed` | The tracker; a person, for a backfill | The repo, the commit read, the digests it starts from and ends at, and the delta. Format 58. From format 59 a backfill's also has `backfill` and `committed_ms` |
 
 ### Kinds of work
 

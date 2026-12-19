@@ -63,6 +63,35 @@ struct List {
     repos: Vec<RepoTree>,
 }
 
+/// The checks on one commit's files, as ingest or a backfill sends them.
+fn files_ok(commit: &str, files: &[(String, String)]) -> Result<(), Error> {
+    if !commit_ok(commit) {
+        return Err(refused("bad_commit"));
+    }
+    if files.len() > architecture::MAX_FILES {
+        return Err(refused("too_many_files"));
+    }
+    if files.iter().map(|(_, t)| t.len()).sum::<usize>() > architecture::MAX_TOTAL_BYTES {
+        return Err(refused("too_large"));
+    }
+    if files.iter().any(|(p, _)| !file_path_ok(p)) {
+        return Err(refused("bad_path"));
+    }
+    Ok(())
+}
+
+/// One commit of a backfill: its files as they were at that commit.
+pub(crate) struct BackfillCommit {
+    pub(crate) commit: String,
+    pub(crate) committed_ms: u64,
+    pub(crate) files: Vec<(String, String)>,
+}
+
+/// The most commits one backfill call takes.
+pub(crate) const MAX_BACKFILL_COMMITS: usize = 50;
+/// The most text one backfill call takes across its commits.
+pub(crate) const MAX_BACKFILL_BYTES: usize = 8 << 20;
+
 fn commit_ok(commit: &str) -> bool {
     commit.len() == 40
         && commit
@@ -113,18 +142,7 @@ impl<B: Broker> Tracker<B> {
         commit: &str,
         files: Vec<(String, String)>,
     ) -> Result<Value, Error> {
-        if !commit_ok(commit) {
-            return Err(refused("bad_commit"));
-        }
-        if files.len() > architecture::MAX_FILES {
-            return Err(refused("too_many_files"));
-        }
-        if files.iter().map(|(_, t)| t.len()).sum::<usize>() > architecture::MAX_TOTAL_BYTES {
-            return Err(refused("too_large"));
-        }
-        if files.iter().any(|(p, _)| !file_path_ok(p)) {
-            return Err(refused("bad_path"));
-        }
+        files_ok(commit, &files)?;
         self.begin().await?;
         let found_source = {
             let core = self.0.core.lock().await;
@@ -281,6 +299,8 @@ impl<B: Broker> Tracker<B> {
             from_digest: from.clone(),
             digest: digest.map(str::to_owned),
             delta,
+            committed_ms: None,
+            backfill: false,
         };
         let mut core = self.0.core.lock().await;
         // Checked again under the lock the write takes.
@@ -303,6 +323,151 @@ impl<B: Broker> Tracker<B> {
                 "refused"
             }
         }
+    }
+
+    /// `POST /v1/work/architecture/backfill`: a person sends a repo's
+    /// architecture files as they were at each commit, oldest first, and the
+    /// tracker writes an `architecture_changed` with `backfill` for each one
+    /// whose tree differs from the last (docs/work-tracker.md#backfill-from-git).
+    /// Only before the repo's first change from ingest's reads. Commits up to
+    /// the last one the history holds are skipped, so a history sent again
+    /// writes nothing twice. It stops at the first commit the fold refuses
+    /// and says which; the ones before it stay written.
+    pub(crate) async fn architecture_backfill(
+        &self,
+        person: Key,
+        target: &Target,
+        commits: Vec<BackfillCommit>,
+    ) -> Result<Value, Error> {
+        if commits.is_empty() {
+            return Err(Error::Invalid("commits: give at least one".into()));
+        }
+        if commits.len() > MAX_BACKFILL_COMMITS {
+            return Err(refused("too_many_commits"));
+        }
+        if commits
+            .iter()
+            .flat_map(|c| &c.files)
+            .map(|(_, t)| t.len())
+            .sum::<usize>()
+            > MAX_BACKFILL_BYTES
+        {
+            return Err(refused("too_large"));
+        }
+        for c in &commits {
+            files_ok(&c.commit, &c.files)?;
+        }
+        self.begin().await?;
+        let from = {
+            let core = self.0.core.lock().await;
+            if core.state.format() < kbl_core::work::FORMAT_V59 {
+                return Err(Error::Format(format!(
+                    "a backfill needs work log format {}; this log is at {}. A person raises it",
+                    kbl_core::work::FORMAT_V59,
+                    core.state.format()
+                )));
+            }
+            if Self::architecture_repo_wanted(&core.state, &target.repo, Some(&target.source), None)
+                .is_none()
+            {
+                return Err(refused("not_wanted"));
+            }
+            let h = core.state.architecture_history(target);
+            if h.is_some_and(|h| h.live()) {
+                return Err(refused("history_started"));
+            }
+            h.map(|h| {
+                (
+                    true,
+                    h.digest.clone(),
+                    h.changes.last().map(|c| c.commit.clone()),
+                )
+            })
+        };
+        let _one = self.0.architecture.lock().await;
+        let (mut started, mut at, last) = from.unwrap_or((false, None, None));
+        // Commits up to the last one the history has are already in it, so
+        // the same history sent again writes nothing.
+        let mut skip = last.filter(|l| commits.iter().any(|c| c.commit == *l));
+        let mut already = 0usize;
+        let mut old = match &at {
+            None => Architecture::default(),
+            Some(d) => self
+                .get_blob(tree_name, d, MAX_TREE_BYTES)
+                .await?
+                .and_then(|b| serde_json::from_slice::<Architecture>(&b).ok())
+                .ok_or_else(|| refused("no_such_tree"))?,
+        };
+        let (mut written, mut unchanged) = (0usize, 0usize);
+        let mut last_written: Option<String> = None;
+        for c in commits {
+            if let Some(l) = &skip {
+                if c.commit == *l {
+                    skip = None;
+                }
+                already += 1;
+                continue;
+            }
+            let (tree, _problems) = if c.files.is_empty() {
+                (Architecture::default(), Vec::new())
+            } else {
+                architecture::parse(&c.files)
+            };
+            let digest = if tree.elements.is_empty() {
+                None
+            } else {
+                let bytes = serde_json::to_vec(&tree).expect("plain data serializes");
+                if bytes.len() > MAX_TREE_BYTES {
+                    return Err(refused("too_large"));
+                }
+                Some(self.put_blob(tree_name, bytes).await?.as_str().to_owned())
+            };
+            if (started && digest == at) || (!started && digest.is_none()) {
+                unchanged += 1;
+                continue;
+            }
+            let record = WorkRecord::ArchitectureChanged {
+                target: target.clone(),
+                commit: c.commit.clone(),
+                from_digest: at.clone(),
+                digest: digest.clone(),
+                delta: architecture::diff(&old, &tree),
+                committed_ms: Some(c.committed_ms),
+                backfill: true,
+            };
+            let mut core = self.0.core.lock().await;
+            if let Err(e) = self
+                .append(&mut core, Actor::Person, person.clone(), record)
+                .await
+            {
+                drop(core);
+                let why = match &e {
+                    Error::Refused { why } => why.clone(),
+                    e => e.to_string(),
+                };
+                return Ok(json!({
+                    "repo": target.repo,
+                    "written": written,
+                    "unchanged": unchanged,
+                    "already": already,
+                    "stopped_at": { "commit": c.commit, "why": why },
+                }));
+            }
+            drop(core);
+            written += 1;
+            last_written = Some(c.commit);
+            started = true;
+            at = digest;
+            old = tree;
+        }
+        Ok(json!({
+            "repo": target.repo,
+            "written": written,
+            "unchanged": unchanged,
+            "already": already,
+            "digest": at,
+            "last": last_written,
+        }))
     }
 
     /// `POST /v1/work/code/architecture`: with no repo, the repos that have

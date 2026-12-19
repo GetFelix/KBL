@@ -227,6 +227,7 @@ async fn serve() -> Result<()> {
         Command::Agent(command) => agents::run(&target.namespace, command).await,
         Command::Member(command) => members::run(&target.namespace, command).await,
         Command::Source(command) => source::run(command),
+        Command::Arch(arch::ArchCommand::History(args)) => arch::history::run(args).await,
         Command::Arch(command) => arch::run(command),
         Command::CodeIndex(args) => code::run_index(args),
         Command::CodeEdges(args) => code::run_edges(args),

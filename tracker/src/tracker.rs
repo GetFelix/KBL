@@ -42,6 +42,7 @@ pub(crate) mod code;
 mod doc_metrics;
 mod eligibility;
 mod holdouts;
+pub(crate) use architecture::{BackfillCommit, MAX_BACKFILL_BYTES};
 pub(crate) use holdouts::NewResult;
 mod pools;
 pub(crate) use pools::Poll;

@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{FromRequest, FromRequestParts, MatchedPath, Path, Query, Request, State};
+use axum::extract::{
+    DefaultBodyLimit, FromRequest, FromRequestParts, MatchedPath, Path, Query, Request, State,
+};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::{Next, from_fn_with_state};
@@ -428,6 +430,12 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/line/settings", post(line_settings::<B>))
         .route("/v1/work/lines", get(lines::<B>))
         .route("/v1/work/architecture", post(architecture_ask::<B>))
+        .route(
+            "/v1/work/architecture/backfill",
+            post(architecture_backfill::<B>).layer(DefaultBodyLimit::max(
+                2 * crate::tracker::MAX_BACKFILL_BYTES + (256 << 10),
+            )),
+        )
         .route(
             "/v1/work/architecture/settings",
             post(architecture_set::<B>),
@@ -2444,6 +2452,59 @@ async fn architecture_ask<B: Broker>(
         commit: None,
     };
     as_person(&call, rk, record).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackfillFile {
+    path: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackfillCommitBody {
+    commit: String,
+    committed_ms: u64,
+    files: Vec<BackfillFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchitectureBackfillBody {
+    source: String,
+    repo: String,
+    commits: Vec<BackfillCommitBody>,
+}
+
+/// A person sends a repo's architecture files as they were at each commit of
+/// its history, oldest first, to start its architecture history from them.
+async fn architecture_backfill<B: Broker>(
+    call: Call<B>,
+    Json(b): Json<ArchitectureBackfillBody>,
+) -> Response {
+    let p = match call.person() {
+        Ok(p) => p,
+        Err(d) => return denied(d),
+    };
+    let target = Target {
+        source: b.source,
+        repo: b.repo,
+    };
+    let commits = b
+        .commits
+        .into_iter()
+        .map(|c| crate::tracker::BackfillCommit {
+            commit: c.commit,
+            committed_ms: c.committed_ms,
+            files: c.files.into_iter().map(|f| (f.path, f.text)).collect(),
+        })
+        .collect();
+    reply(
+        call.tracker()
+            .architecture_backfill(p, &target, commits)
+            .await,
+    )
 }
 
 /// A person sets a repo's architecture sweep interval or turns its station off.
