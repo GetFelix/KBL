@@ -318,8 +318,9 @@ head writes nothing, so an older run can't replace a newer file.
 
 The tracker counts the same things on its own, so a repo's drift has a
 history. Ingest already sends it each repo's architecture files at the default
-branch's head and, for a repo with a `kbl-index` branch, the call graph CI
-wrote for that head. Whenever the tracker holds both for the same commit, the
+branch's head, and for a repo that has them it also reads the call graph CI
+wrote to `kbl-index` for that head, one repo a poll, with the same retries as
+a feature's index. Whenever the tracker holds both for the same commit, the
 one that arrived second runs the count `arch calls` makes and, if a count
 moved since the repo's last one, writes `architecture_drift` (format 62).
 

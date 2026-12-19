@@ -201,3 +201,72 @@ async fn each_head_that_moved_asks_the_station_for_a_draft_or_a_sweep() {
     assert_eq!(rig.tracker.count("architecture_requested"), 1);
     assert_eq!(rig.tracker.refused(), refused + 1);
 }
+
+fn index_reads(rig: &Rig) -> usize {
+    rig.gh
+        .sent()
+        .iter()
+        .filter(|r| r.url.contains("?ref=kbl-index"))
+        .count()
+}
+
+/// A call graph with one call, at `commit`.
+fn index_at(commit: &str) -> String {
+    let node = |s: &str| kbl_core::callgraph::Node {
+        symbol: s.into(),
+        file: "src/lib.rs".into(),
+        line: 1,
+    };
+    let g = kbl_core::callgraph::CallGraph::new(
+        commit.into(),
+        vec![node("a"), node("b")],
+        vec![(0, 1)],
+    )
+    .unwrap();
+    String::from_utf8(g.to_json()).unwrap()
+}
+
+#[tokio::test]
+async fn a_repo_with_files_sends_its_call_graph_for_drift_once_a_head() {
+    let rig = featured_rig();
+    head_at(&rig, H1);
+    serve(&rig, H1, A);
+    // CI has not written the file yet.
+    rig.gh.on(
+        "GET",
+        &format!("/contents/index/{H1}.json?ref=kbl-index"),
+        status(404, &[]),
+    );
+    let ingest = rig.ingest(json!([admit_rule()]));
+    ingest.poll(false).await.unwrap();
+    assert_eq!(rig.tracker.architectures().len(), 1);
+    assert_eq!(index_reads(&rig), 1);
+    assert!(rig.tracker.graph_commits().is_empty());
+    // Now it has: read at the same head and sent.
+    rig.gh.on(
+        "GET",
+        &format!("/contents/index/{H1}.json?ref=kbl-index"),
+        raw(&index_at(H1)),
+    );
+    ingest.poll(false).await.unwrap();
+    assert_eq!(index_reads(&rig), 2);
+    assert_eq!(rig.tracker.graph_commits(), [H1]);
+    // Read once a head.
+    ingest.poll(false).await.unwrap();
+    assert_eq!(index_reads(&rig), 2);
+}
+
+#[tokio::test]
+async fn a_repo_without_files_reads_no_call_graph_for_drift() {
+    let rig = featured_rig();
+    head_at(&rig, H1);
+    rig.gh.on(
+        "GET",
+        &format!("/contents/architecture?ref={H1}"),
+        status(404, &[]),
+    );
+    let ingest = rig.ingest(json!([admit_rule()]));
+    ingest.poll(false).await.unwrap();
+    ingest.poll(false).await.unwrap();
+    assert_eq!(index_reads(&rig), 0);
+}

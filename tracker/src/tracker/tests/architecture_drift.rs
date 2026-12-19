@@ -200,3 +200,49 @@ async fn parts_past_sixty_four_are_summed_into_other() {
     // c64..c68 start one unlinked call each; c69 calls nothing.
     assert_eq!(other.unwrap().unlinked, 5);
 }
+
+#[tokio::test]
+async fn a_repo_with_architecture_files_takes_its_call_graph_without_a_feature() {
+    let fake = Fake::default();
+    let t = with_repo(&fake).await;
+    // `o/s` has an issue but no feature, so no feature reads code in it.
+    t.person_record(
+        key("ingest"),
+        WorkRecord::Imported {
+            item: item("i1"),
+            source: "github".into(),
+            upstream_id: "o/s#1".into(),
+            title: "an issue".into(),
+            labels: vec![],
+            milestone: None,
+            outside: false,
+        },
+    )
+    .await
+    .unwrap();
+    let before = t
+        .ingest_callgraph_put(None, None, "o/s", C1, graph(C1, 3))
+        .await;
+    assert!(matches!(before, Err(Error::Refused { why }) if why == "not_wanted"));
+    t.ingest_architecture_put(Some("github"), None, "o/s", C1, tree(3, 0))
+        .await
+        .unwrap();
+    // A worker tied to another source still may not send it.
+    let other = t
+        .ingest_callgraph_put(Some("gitlab"), None, "o/s", C1, graph(C1, 3))
+        .await;
+    assert!(matches!(other, Err(Error::Refused { why }) if why == "not_wanted"));
+    let put = t
+        .ingest_callgraph_put(Some("github"), None, "o/s", C1, graph(C1, 3))
+        .await
+        .unwrap();
+    assert_eq!(put["drift"], "recorded");
+    // Files gone: the repo is no longer wanted.
+    t.ingest_architecture_put(Some("github"), None, "o/s", C2, vec![])
+        .await
+        .unwrap();
+    let after = t
+        .ingest_callgraph_put(None, None, "o/s", C2, graph(C2, 3))
+        .await;
+    assert!(matches!(after, Err(Error::Refused { why }) if why == "not_wanted"));
+}
