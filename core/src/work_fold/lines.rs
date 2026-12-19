@@ -23,6 +23,9 @@ pub enum LineCause {
     Person,
     /// The default branch went red on a repo with `on_main_red`.
     MainRed,
+    /// An auto-merged request was reverted, rolled back or turned the
+    /// default branch red, and auto-merge turned itself off. Format 57.
+    KillSwitch,
 }
 
 /// A line's current stop.
@@ -214,6 +217,33 @@ impl State {
         line.stop = Some(LineStop {
             cause: LineCause::MainRed,
             reason,
+            at: offset,
+            at_ms,
+            fix,
+        });
+    }
+
+    /// Stops `target`'s line for `cause` unless it is already stopped. Part
+    /// of folding the record that caused it.
+    pub(super) fn stop_line(
+        &mut self,
+        offset: u64,
+        at_ms: u64,
+        target: &Target,
+        cause: LineCause,
+        reason: String,
+        fix: Option<ItemId>,
+    ) {
+        let Ok(i) = self.line_at(target) else {
+            return;
+        };
+        let line = &mut self.lines[i];
+        if line.stop.is_some() {
+            return;
+        }
+        line.stop = Some(LineStop {
+            cause,
+            reason: reason.chars().take(MAX_LINE_REASON).collect(),
             at: offset,
             at_ms,
             fix,

@@ -59,7 +59,12 @@ pub fn trust(days: u32) -> crate::logic::numbers::Trust {
 /// that a review caught and one that was reverted, and a repo short of its gate.
 #[cfg_attr(not(feature = "fixture"), allow(dead_code))]
 pub fn lane_metrics(days: u32) -> crate::logic::lanes::LaneMetrics {
-    let body = serde_json::json!({ "days": days, "stats": {
+    let body = serde_json::json!({ "days": days,
+      "auto_merge": [
+        { "target": { "source": "github", "repo": "GetFelix/KBL" }, "on": false,
+          "tripped": { "at": 40, "at_ms": 1_765_890_000_000u64, "item": "w-fixture-reverted", "why": "reverted" } }
+      ],
+      "stats": {
         "lanes": [
             { "lane": "low", "merged": 14, "would_merge": 12, "open": 3,
               "disagreed": { "roots": 2, "review_fix": 1, "reverted": 1 } },

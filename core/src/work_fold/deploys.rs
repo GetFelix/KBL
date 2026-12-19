@@ -132,6 +132,7 @@ impl State {
             at_ms: rec.at_ms,
         });
         it.rollbacks = it.rollbacks.saturating_add(1);
+        self.trip_auto_merge(offset, rec.at_ms, item, super::TripWhy::RolledBack);
         Ok(())
     }
 
@@ -161,6 +162,7 @@ impl State {
             at: offset,
             at_ms: rec.at_ms,
         });
+        self.trip_auto_merge(offset, rec.at_ms, item, super::TripWhy::Reverted);
         Ok(())
     }
 }

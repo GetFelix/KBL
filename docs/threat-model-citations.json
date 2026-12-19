@@ -528,6 +528,21 @@
   "if rec.actor != Actor::Person {",
   "if every_days.is_some_and(|d| d == 0 || d > MAX_ARCHITECTURE_EVERY_DAYS) {"
  ],
+ "core/src/work_fold/auto_merge.rs#State::auto_merge_due": [
+  "if !a.on || a.rules.is_none() || a.rules != view.rules {",
+  "if self.line(target).is_some_and(|l| l.stop.is_some()) {"
+ ],
+ "core/src/work_fold/auto_merge.rs#State::auto_merge_set": [
+  "if rec.actor != Actor::Person {",
+  "return Err(Reject::GateClosed);"
+ ],
+ "core/src/work_fold/auto_merge.rs#State::auto_merge_started": [
+  "if rec.actor != Actor::Tracker {",
+  "_ => return Err(Reject::NotDueToMerge),"
+ ],
+ "core/src/work_fold/auto_merge.rs#State::trip_auto_merge": [
+  "self.stop_line(offset, at_ms, &target, LineCause::KillSwitch, reason, None);"
+ ],
  "core/src/work_fold/code.rs#State::check_item_code": [
   "if !plain_repo(repo) || check_symbol(symbol).is_err() {",
   "if mine.len() >= MAX_ITEM_CODE || all >= MAX_FEATURE_ITEM_CODE {"
@@ -1434,6 +1449,9 @@
  "tracker/src/http.rs#as_person": [
   "} => (!call.teams.is_member(&call.team, to)).then_some(\"that person is not in this team\"),",
   "(!call.teams.is_team_agent(&call.team, to)).then_some(\"that agent is not in this team\")"
+ ],
+ "tracker/src/http.rs#auto_merge_set": [
+  "as_person(&call, rk, record).await"
  ],
  "tracker/src/http.rs#contenders": [
   "if let Err(d) = call.person() {",

@@ -31,6 +31,7 @@ pub struct LaneLine {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GateLine {
+    pub source: String,
     pub repo: String,
     pub shadow: usize,
     pub disagreed: usize,
@@ -46,12 +47,22 @@ pub struct DisagreedRoot {
     pub signals: Vec<&'static str>,
 }
 
+/// A repo's auto-merge, as a person set it and as the kill switch left it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoMergeLine {
+    pub repo: String,
+    pub on: bool,
+    /// The item and why, when the kill switch turned it off.
+    pub tripped: Option<(String, String)>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LaneMetrics {
     pub days: u32,
     pub lanes: Vec<LaneLine>,
     pub gates: Vec<GateLine>,
     pub disagreed: Vec<DisagreedRoot>,
+    pub auto_merge: Vec<AutoMergeLine>,
 }
 
 fn whole(v: Option<&Value>) -> Option<usize> {
@@ -97,6 +108,7 @@ pub fn parse_lane_metrics(body: &Value) -> Option<LaneMetrics> {
         .flatten()
     {
         gates.push(GateLine {
+            source: g.get("target")?.get("source")?.as_str()?.to_owned(),
             repo: g.get("target")?.get("repo")?.as_str()?.to_owned(),
             shadow: whole(g.get("shadow"))?,
             disagreed: whole(g.get("disagreed"))?,
@@ -129,11 +141,32 @@ pub fn parse_lane_metrics(body: &Value) -> Option<LaneMetrics> {
                 .collect(),
         });
     }
+    let mut auto_merge = Vec::new();
+    for a in body
+        .get("auto_merge")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let tripped = match a.get("tripped") {
+            None | Some(Value::Null) => None,
+            Some(t) => Some((
+                t.get("item")?.as_str()?.to_owned(),
+                t.get("why")?.as_str()?.to_owned(),
+            )),
+        };
+        auto_merge.push(AutoMergeLine {
+            repo: a.get("target")?.get("repo")?.as_str()?.to_owned(),
+            on: a.get("on")?.as_bool()?,
+            tripped,
+        });
+    }
     Some(LaneMetrics {
         days: whole(body.get("days"))? as u32,
         lanes,
         gates,
         disagreed,
+        auto_merge,
     })
 }
 
@@ -191,6 +224,43 @@ pub fn gate_text(g: &GateLine) -> String {
         "{} needs {} low-lane merges with no disagreement under the current rules: {so_far}.",
         g.repo, g.needed
     )
+}
+
+/// A repo's auto-merge in words, or None for a repo a person never set it for.
+pub fn auto_merge_text(m: &LaneMetrics, repo: &str) -> Option<String> {
+    let a = m.auto_merge.iter().find(|a| a.repo == repo)?;
+    if a.on {
+        return Some(format!(
+            "Auto-merge is on for {repo}: low-lane requests that are ready merge without a person."
+        ));
+    }
+    Some(match &a.tripped {
+        Some((_, why)) => {
+            let what = match why.as_str() {
+                "reverted" => "was reverted",
+                "rolled_back" => "was rolled back",
+                "broke_main" => "turned the default branch red",
+                other => other,
+            };
+            format!(
+                "Auto-merge turned itself off for {repo}: a request it merged {what}, and the line is stopped."
+            )
+        }
+        None => format!("Auto-merge is off for {repo}."),
+    })
+}
+
+/// Whether auto-merge is on for `repo`.
+pub fn auto_merge_on(m: &LaneMetrics, repo: &str) -> bool {
+    m.auto_merge.iter().any(|a| a.repo == repo && a.on)
+}
+
+/// A person's switch of `g`'s repo's auto-merge to `on`.
+pub fn auto_merge_request(g: &GateLine, on: bool) -> super::features::Request {
+    super::features::Request {
+        path: "/v1/work/auto-merge".into(),
+        body: serde_json::json!({ "source": g.source, "repo": g.repo, "on": on }),
+    }
 }
 
 /// The signals a disagreeing root showed, in words.
@@ -252,6 +322,7 @@ mod tests {
     #[test]
     fn an_open_gate_says_auto_merge_can_be_offered() {
         let g = GateLine {
+            source: "github".into(),
             repo: "GetFelix/KBL".into(),
             shadow: 31,
             disagreed: 0,
@@ -272,6 +343,32 @@ mod tests {
             signals: vec![],
         };
         assert_eq!(disagreed_text(&clean), "None of 5 disagreed.");
+    }
+
+    #[test]
+    fn auto_merge_says_whether_it_is_on_and_why_it_turned_off() {
+        let mut body = sample();
+        body["auto_merge"] = json!([
+            {"target": {"source": "github", "repo": "GetFelix/KBL"}, "on": false,
+             "tripped": {"at": 9, "at_ms": 9, "item": "w1", "why": "reverted"}},
+            {"target": {"source": "github", "repo": "GetFelix/felix"}, "on": true}
+        ]);
+        let m = parse_lane_metrics(&body).expect("lane metrics");
+        assert_eq!(
+            auto_merge_text(&m, "GetFelix/KBL").as_deref(),
+            Some(
+                "Auto-merge turned itself off for GetFelix/KBL: a request it merged was reverted, and the line is stopped."
+            )
+        );
+        assert!(auto_merge_on(&m, "GetFelix/felix"));
+        assert!(!auto_merge_on(&m, "GetFelix/KBL"));
+        assert_eq!(auto_merge_text(&m, "other/repo"), None);
+        let r = auto_merge_request(&m.gates[0], true);
+        assert_eq!(r.path, "/v1/work/auto-merge");
+        assert_eq!(
+            r.body,
+            json!({"source": "github", "repo": "GetFelix/KBL", "on": true})
+        );
     }
 
     #[test]

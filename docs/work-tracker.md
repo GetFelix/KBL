@@ -560,6 +560,7 @@ record if the fold accepts it:
 | `POST /v1/work/retro/reject` `{item, reason?}` (person token) | `retro_rejected`: turns a retro's proposal down and closes the retro. Format 40 |
 | `POST /v1/work/architecture` `{source, repo}` (person token) | `architecture_requested` with reason `asked`: opens a review of the repo's [architecture files](#architecture-station) unless one is open (`duplicate`). Format 54 |
 | `POST /v1/work/architecture/settings` `{source, repo, every_days?, off?}` (person token) | `architecture_set`: days between the station's sweeps of the repo, 1 to 90, the default 7 when left out, or `off: true` to stop ingest's drafts and sweeps. Format 54 |
+| `POST /v1/work/auto-merge` `{source, repo, on}` (person token) | `auto_merge_set`: turns [auto-merge](#auto-merge) on for a repo whose lane gate is open (`gate_closed` otherwise), or off. Format 57 |
 | `POST /v1/work/line/stop` `{source, repo, reason, fix?}` (person token) | `line_stopped`: [stops the repo's line](#stopping-the-line), so claims of work that would push to it wait. `fix` names an open item that fixes the cause, which stays claimable. Format 56 |
 | `POST /v1/work/line/restart` `{source, repo, why}` (person token) | `line_restarted`: restarts the repo's line. Format 56 |
 | `POST /v1/work/line/settings` `{source, repo, on_main_red}` (person token) | `line_set`: whether a red default branch stops the repo's line. Off by default. Format 56 |
@@ -602,7 +603,7 @@ A person's token can also read the team's work. These calls write nothing:
 | `GET /v1/work/metrics/time-to-human` | Time to first human action over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.count`, `p50_ms` and `p90_ms` of the waits a person ended in the window, the same per reason in `by_kind` (`proposal`, `question`, `failure`, `review`, `other`), `open` (items waiting now with no person action yet) and `oldest_open_since_ms`. `truncated` is true, with `complete_since_ms`, when the oldest finished waits were dropped past the 20,000 kept, or the tracker restored its state from a snapshot, and the window reaches back before what the fold has seen. Open waits are not in the percentiles. See [Time to first human action](#time-to-first-human-action) |
 | `GET /v1/work/metrics/summary-trust` | How often the summaries people marked were marked accurate over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.rated` (attempts whose standing mark was written in the window), `accurate`, `not_accurate`, `accurate_permille` (null with nothing rated), `unrated` (finished attempts with no mark now, whatever the window), `min_sample` (10) and `undated`. A person only. See [Summary trust](#summary-trust) |
 | `GET /v1/work/lines` | Each repo's [line](#stopping-the-line): `{lines: [{target, on_main_red, stop, waiting, history}], at}`. `stop` is `{cause, reason, at, at_ms, fix?}` while the line is stopped, `waiting` counts the items it holds back now, and `history` lists the last 20 stops with when and why each ended. Person only |
-| `GET /v1/work/metrics/lanes` | The [risk lanes](#risk-lanes) over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.lanes`, per lane, `merged` (requests merged in the window, by the lane they had), `would_merge` (those a low-lane auto-merge would have taken), `open`, from format 53 `deployed`, `rolled_back` and `reverted` among the merged, and `disagreed` and `would_merge_disagreed`, the merges whose [disagreement](#risk-lanes) signals show the lane misjudged them; `stats.disagreed` lists those merges and `stats.gates` each repo's gate for a lane-based merge; `open` lists each open root with its lane; `rules` the repos' rules. Person only |
+| `GET /v1/work/metrics/lanes` | The [risk lanes](#risk-lanes) over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.lanes`, per lane, `merged` (requests merged in the window, by the lane they had), `would_merge` (those a low-lane auto-merge would have taken), `open`, from format 53 `deployed`, `rolled_back` and `reverted` among the merged, and `disagreed` and `would_merge_disagreed`, the merges whose [disagreement](#risk-lanes) signals show the lane misjudged them; `stats.disagreed` lists those merges and `stats.gates` each repo's gate for a lane-based merge; `open` lists each open root with its lane; `rules` the repos' rules; from format 57 `auto_merge`, each repo's [auto-merge](#auto-merge) with the kill switch's last trip, and `due`, the roots a lane-based merge would merge now with their request and head. Person only |
 
 An unknown item answers `409` with `why: unknown_item`, like the agent calls.
 A path that is not a valid item id is a `400`.
@@ -2061,8 +2062,9 @@ would push to the repo waits until a person restarts it.
   ended (`GET /v1/work/lines`).
 
 KBL does not control git: a person can still merge in GitHub while the line
-is stopped. A stop by the auto-merge kill switch and by CI queue depth are
-planned (#701, #452).
+is stopped. From format 57 the [auto-merge](#auto-merge) kill switch stops
+a line too, with cause `kill_switch`. A stop by CI queue depth is planned
+(#452).
 
 | Record | Written by | Holds |
 | --- | --- | --- |
@@ -2745,6 +2747,45 @@ exactly as without lanes.
 | --- | --- | --- |
 | `lanes_set` | A person | A repo's rules and default lane. Format 38 |
 | `pr_changes` | The tracker, for ingest | One request's head, its paths and labels, and `truncated`. Format 38 |
+
+### Auto-merge
+
+From [format 57](upgrades.md#formats) a repo's low-lane requests can merge
+without a person, once the shadow numbers say the lane rules are right.
+
+- **Turned on through the gate.** A person writes `auto_merge_set` with
+  `POST /v1/work/auto-merge {source, repo, on}`. On is refused as
+  `gate_closed` unless the repo's [gate](#risk-lanes) is open: 30 low-lane
+  merges under the current rules that a lane-based merge would have taken,
+  none of them disagreeing. Off by default, per repo, and off at any time.
+- **What is due.** A root is due when it is open with its request open, its
+  lane is low and it is `merge_ready` on the head the lane read, its repo has
+  auto-merge on under the lane rules it was turned on under, and its line is
+  not [stopped](#stopping-the-line). New lane rules stop merges until a person
+  turns auto-merge on again under them. The lane metrics read lists the due
+  roots with their request and head.
+- **The tracker records the merge.** Before it asks the forge to merge, the
+  tracker writes `auto_merge_started {item, pr, head}`. The fold takes it only
+  for a root that is due at that request and head (`not_due_to_merge`
+  otherwise), once per head (`duplicate`), and from the tracker alone. The
+  merge itself is the forge's, for that exact head, so a push after the
+  record cannot merge in its place. A root whose request merged at the head
+  it recorded is auto-merged.
+- **The kill switch.** A `reverted` or `rolled_back` on an auto-merged root,
+  or a red default branch whose only suspect it is, turns the repo's
+  auto-merge off with the trip (`tripped`: when, the root and why) and
+  [stops the repo's line](#stopping-the-line) with cause `kill_switch`. Both
+  happen while the fold applies the record that showed it, so a replay gives
+  the same trip. The disagreement also shuts the gate, so turning auto-merge
+  on again waits for 30 clean merges under the rules, or new rules.
+- **Where it shows.** The Metrics page shows, beside each repo's gate line,
+  whether auto-merge is on and why it last turned itself off, with a switch
+  that turns it on only through an open gate.
+
+| Record | Written by | Holds |
+| --- | --- | --- |
+| `auto_merge_set` | A person | The repo and `on`. Format 57 |
+| `auto_merge_started` | The tracker | The root, its request and the head being merged. Format 57 |
 
 ### Deploys and reverts
 
