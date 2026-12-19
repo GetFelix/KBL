@@ -143,6 +143,19 @@ parts use each other, one of the two links is left out of that count, so a
 cycle keeps them side by side. A link that would cross another box runs along
 the gap between two rows, and links that share a gap sit a few pixels apart.
 
+A part the files mark `planned` is drawn as a ghost, faint with a dotted
+outline and "Planned" in its first line, and a planned link as a thin dotted
+line with an open arrowhead. A `retiring` part is hatched and says "Retiring".
+A link that breaks one of the files' rules is thick, in the error colour,
+with a ⊘ on it and the rule in its text, and each box that holds a broken
+rule, at any depth, carries a ⊘ badge with the count, so the way down to it
+shows at every level. **Target** in the bar shows the Actual system (nothing
+planned), Both (the default) or the Target (what is built and named by
+neither state faded), and is kept in the address. A selected part lists the
+rules that say what it must not use; a line under the summary counts what
+is planned, retiring and broken at this level. The repo list counts each
+repo's broken rules beside its problems.
+
 A link an open request adds between components that no person has covered
 yet is not in the files on the default branch, but the map draws it anyway,
 between the boxes that hold its two ends, as a dashed warning line marked

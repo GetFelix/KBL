@@ -916,6 +916,19 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .map-canvas .edge.k-shares { stroke: var(--warn); stroke-dasharray: 7 4; }
 .map-canvas .edge.k-related { stroke: var(--magenta); stroke-dasharray: 2 6; stroke-linecap: round; }
 .arch-canvas .edge.pending { stroke: var(--warn); stroke-width: 2; stroke-dasharray: 6 4; opacity: 1; }
+.arch-canvas .edge.planned { stroke-dasharray: 2 4; stroke-width: 1.25; }
+.arch-canvas .arrowhead-open { stroke: var(--line-strong); stroke-width: 1.5; }
+.arch-canvas .edge.breaks { stroke: var(--danger); stroke-width: 3; opacity: 1; }
+.arch-breaks circle { fill: var(--panel); stroke: var(--danger); stroke-width: 1.5; }
+.arch-breaks text { fill: var(--danger); font-size: var(--text-sm); }
+.arch-canvas .gnode.state-planned .gbox { fill-opacity: 0.35; stroke-dasharray: 2 2; }
+.arch-canvas .arch-hatch-line { stroke: var(--muted); stroke-width: 2; opacity: 0.35; }
+.arch-canvas .arch-hatch { stroke: none; pointer-events: none; }
+.arch-canvas .gnode.target-fade { opacity: 0.35; transition: opacity var(--speed); }
+.arch-broken rect { fill: var(--panel); stroke: var(--danger); stroke-width: 1; }
+.arch-broken text { fill: var(--danger); font-size: var(--text-xs); }
+.arch-rules-broken { color: var(--danger); }
+@media (prefers-reduced-motion: reduce) { .arch-canvas .gnode.target-fade { transition: none; } }
 .arch-pending rect { fill: var(--panel); stroke: var(--warn); stroke-width: 1; }
 .arch-pending text { fill: var(--warn); font-size: var(--text-xs); }
 .structure-link { font-family: var(--font-mono); font-size: var(--text-sm); }
@@ -991,6 +1004,9 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
   .arch-canvas .arch-work rect { fill: Highlight; }
   .arch-canvas .arch-count rect { fill: Canvas; stroke: CanvasText; }
   .arch-canvas .edge.pending { stroke: CanvasText; }
+  .arch-canvas .edge.breaks, .arch-canvas .edge.planned { stroke: CanvasText; }
+  .arch-breaks circle, .arch-broken rect { fill: Canvas; stroke: CanvasText; }
+  .arch-breaks text, .arch-broken text { fill: CanvasText; }
   .arch-pending rect { fill: Canvas; stroke: CanvasText; }
   .arch-pending text { fill: CanvasText; }
   .arch-canvas .arch-count text { fill: CanvasText; }

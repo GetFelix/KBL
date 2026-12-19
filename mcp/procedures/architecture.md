@@ -20,6 +20,10 @@ Required result: one pull request that changes only files under `architecture/`,
    names that are gone, calls between parts with no `uses`, `uses` nothing backs any more and files
    with code no part describes. Add a part for new code where a person would look for it, and say
    what it is for.
+   The files' `rules` and the `state` of a part are a person's target, not a description: never
+   edit `rules`, and mark a part `state: planned` only when a committed ruling or a published spec
+   names it. A `uses` or a call a rule forbids is not yours to fix by editing the files: say what
+   breaks which rule with `work_progress`, so a person decides.
 4. Keep `kbl-tool arch check` passing. Make a branch, report a plan with `work_progress`, and open
    the pull request with what changed and why. If both commands report nothing to change, say so
    with `work_progress` and open no pull request.

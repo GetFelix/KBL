@@ -1106,7 +1106,7 @@ mod structure;
 
 pub use calls::{Calls, MAX_EXAMPLES, Unbacked, Undeclared, Undescribed, Unlinked};
 pub use diff::{Added, Delta, DeltaCounts, Link, MAX_DELTA_ENTRIES, Moved, diff};
-pub use level::{Crumb, Level, LevelLink, MAX_LEVEL_PARTS, Part, Side};
+pub use level::{Crumb, Level, LevelLink, LevelRule, MAX_LEVEL_PARTS, Part, Side};
 pub use place::{
     By, MAX_FROM, MAX_PLACED_ITEMS, MAX_SPOTS, Placed, Places, Spot, Unplaced, Why, Work,
 };

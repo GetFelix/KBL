@@ -255,3 +255,44 @@ fn a_tree_stored_before_these_fields_still_reads() {
     let back = serde_json::to_string(&a).unwrap();
     assert!(!back.contains("state") && !back.contains("planned") && !back.contains("rules"));
 }
+
+#[test]
+fn a_level_carries_states_planned_links_and_the_rules_they_break() {
+    let text = TARGET.replace(
+        "        path: core/src/graph.rs\n",
+        "        path: core/src/graph.rs\n        elements:\n          - kind: module\n            id: draw\n            name: draw\n            uses: [tracker]\n",
+    );
+    let (a, problems) = parse(&files(&[("kbl.yaml", &text)]));
+    assert!(problems.is_empty(), "{problems:?}");
+    // At the top: the violation three levels down shows on `core` and on its link.
+    let top = a.level("").unwrap();
+    let part = |l: &crate::architecture::Level, id: &str| {
+        l.parts.iter().find(|p| p.id == id).cloned().unwrap()
+    };
+    assert_eq!(part(&top, "core").violations, 1);
+    assert_eq!(part(&top, "tracker").violations, 0);
+    assert_eq!(part(&top, "queue").state, Some(ElementState::Planned));
+    assert_eq!(part(&top, "tracker").state, Some(ElementState::Retiring));
+    let link = |l: &crate::architecture::Level, from: &str, to: &str| {
+        l.links
+            .iter()
+            .find(|x| x.from == from && x.to == to)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(link(&top, "core", "tracker").violates, [0]);
+    assert!(link(&top, "core", "queue").planned);
+    assert!(!link(&top, "tracker", "core").planned);
+    // The rule covers `core`, so it is marked there and not at the top.
+    assert!(!top.rules[0].here);
+    let core = a.level("core").unwrap();
+    assert!(core.rules[0].here);
+    assert_eq!(part(&core, "core/graph").violations, 1);
+    assert_eq!(part(&core, "core/graph").rules, [0]);
+    assert!(part(&top, "tracker").rules.is_empty());
+    assert_eq!(part(&core, "core/fold").violations, 0);
+    assert_eq!(link(&core, "core/graph", "tracker").violates, [0]);
+    // Down where it is declared.
+    let graph = a.level("core/graph").unwrap();
+    assert_eq!(part(&graph, "core/graph/draw").violations, 1);
+}

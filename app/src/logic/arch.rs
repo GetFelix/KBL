@@ -12,7 +12,62 @@ use crate::logic::views::{parse_query, write_query};
 use crate::logic::work_map::MapMode;
 
 /// The address parameters the map owns; other views drop them.
-pub const KEYS: [&str; 5] = ["arepo", "aat", "apart", "aview", "aitem"];
+pub const KEYS: [&str; 6] = ["arepo", "aat", "apart", "aview", "aitem", "atarget"];
+
+/// What the map shows of the target the files describe: only what is built, built and planned
+/// together, or the target with what it does not name faded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TargetMode {
+    Actual,
+    #[default]
+    Both,
+    Target,
+}
+
+impl TargetMode {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Actual => "actual",
+            Self::Both => "both",
+            Self::Target => "target",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Actual => "Actual",
+            Self::Both => "Both",
+            Self::Target => "Target",
+        }
+    }
+
+    pub const ALL: [TargetMode; 3] = [Self::Actual, Self::Both, Self::Target];
+}
+
+/// Planned or retiring, as the files mark a part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartState {
+    Planned,
+    Retiring,
+}
+
+/// A rule as the level carries it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct LevelRule {
+    pub deny: Vec<String>,
+    pub uses: Vec<String>,
+    pub about: Option<String>,
+    pub here: bool,
+}
+
+/// A rule in words: its own `about`, or what it forbids.
+pub fn rule_text(r: &LevelRule) -> String {
+    r.about
+        .clone()
+        .unwrap_or_else(|| format!("{} must not use {}", r.deny.join(", "), r.uses.join(", ")))
+}
 
 /// Where the map is: which repo, the element it shows the inside of, the part selected in it,
 /// and whether it is drawn, listed or left to the window's width.
@@ -25,6 +80,7 @@ pub struct ArchView {
     pub mode: MapMode,
     /// An open item whose places the map marks at every level.
     pub item: Option<String>,
+    pub target: TargetMode,
 }
 
 pub fn decode_arch(search: &str) -> ArchView {
@@ -49,6 +105,11 @@ pub fn decode_arch(search: &str) -> ArchView {
             Some("list") => MapMode::List,
             _ => MapMode::Auto,
         },
+        target: match get("atarget").as_deref() {
+            Some("actual") => TargetMode::Actual,
+            Some("target") => TargetMode::Target,
+            _ => TargetMode::Both,
+        },
     }
 }
 
@@ -68,6 +129,9 @@ pub fn encode_arch(search: &str, v: &ArchView) -> String {
         MapMode::Graph => q.push(("aview".into(), "graph".into())),
         MapMode::List => q.push(("aview".into(), "list".into())),
         MapMode::Auto => {}
+    }
+    if v.target != TargetMode::Both {
+        q.push(("atarget".into(), v.target.key().into()));
     }
     write_query(&q)
 }
@@ -348,6 +412,14 @@ pub struct Part {
     pub inside: usize,
     pub side: Side,
     pub col: u32,
+    #[serde(default)]
+    pub state: Option<PartState>,
+    /// Declared uses that break a rule, from it or anything in it.
+    #[serde(default)]
+    pub violations: usize,
+    /// The level's rules, by index, that say what it must not use.
+    #[serde(default)]
+    pub rules: Vec<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -361,6 +433,12 @@ pub struct LevelLink {
     /// default branch, drawn apart.
     #[serde(default)]
     pub pending: bool,
+    /// Every use it stands for is planned.
+    #[serde(default)]
+    pub planned: bool,
+    /// The level's rules, by index, that a use it stands for breaks.
+    #[serde(default)]
+    pub violates: Vec<usize>,
 }
 
 /// What the map shows at one element: kbl-core's `Level`.
@@ -379,6 +457,8 @@ pub struct Level {
     pub uses: Vec<Crumb>,
     pub used_by: Vec<Crumb>,
     pub omitted: usize,
+    #[serde(default)]
+    pub rules: Vec<LevelRule>,
 }
 
 /// The level at `at` (None for the top) in `tree`, or why there is none.
@@ -428,7 +508,11 @@ pub fn part_lines(p: &Part) -> (String, String) {
 
 /// What a screen reader says for a part.
 pub fn part_text(level: &Level, p: &Part) -> String {
-    let mut out = format!("{}, {}", p.name, p.kind);
+    let mut out = match p.state {
+        Some(PartState::Planned) => format!("Planned: {}, {}", p.name, p.kind),
+        Some(PartState::Retiring) => format!("Retiring: {}, {}", p.name, p.kind),
+        None => format!("{}, {}", p.name, p.kind),
+    };
     match p.side {
         Side::In => {}
         Side::Users => out.push_str(&format!(", outside {}, uses it", level.at.name)),
@@ -444,7 +528,97 @@ pub fn part_text(level: &Level, p: &Part) -> String {
     if used > 0 {
         out.push_str(&format!(", used by {used}"));
     }
+    if p.violations > 0 {
+        out.push_str(&format!(", breaks {}", plural(p.violations, "rule")));
+    }
     out
+}
+
+/// The word a part's state puts before its name in a list and on its box.
+pub fn state_tag(p: &Part) -> Option<&'static str> {
+    match p.state {
+        Some(PartState::Planned) => Some("Planned"),
+        Some(PartState::Retiring) => Some("Retiring"),
+        None => None,
+    }
+}
+
+/// What a link breaks, in words: "Breaks rule: core never depends on a service".
+pub fn breaks_text(level: &Level, l: &LevelLink) -> Option<String> {
+    let texts: Vec<String> = l
+        .violates
+        .iter()
+        .filter_map(|i| level.rules.get(*i))
+        .map(rule_text)
+        .collect();
+    match texts.len() {
+        0 => None,
+        1 => Some(format!("Breaks rule: {}", texts[0])),
+        _ => Some(format!("Breaks rules: {}", texts.join("; "))),
+    }
+}
+
+/// The level as `mode` shows it: Actual leaves out planned parts and planned links; the other
+/// two keep everything, and Target only fades what the target does not name.
+pub fn for_target(level: &Level, mode: TargetMode) -> Level {
+    if mode != TargetMode::Actual {
+        return level.clone();
+    }
+    let mut out = level.clone();
+    out.parts.retain(|p| p.state != Some(PartState::Planned));
+    let kept: std::collections::BTreeSet<&str> = out
+        .parts
+        .iter()
+        .map(|p| p.id.as_str())
+        .chain([level.at.id.as_str()])
+        .collect();
+    let links: Vec<LevelLink> = out
+        .links
+        .iter()
+        .filter(|l| !l.planned && kept.contains(l.from.as_str()) && kept.contains(l.to.as_str()))
+        .cloned()
+        .collect();
+    out.links = links;
+    out
+}
+
+/// Whether Target mode fades a part: a built part that is neither planned nor retiring.
+pub fn faded_in_target(p: &Part) -> bool {
+    p.state.is_none()
+}
+
+/// "2 planned · 1 retiring · 1 rule broken", or None when the level has none of these.
+pub fn target_line(level: &Level) -> Option<String> {
+    let planned = level
+        .parts
+        .iter()
+        .filter(|p| p.state == Some(PartState::Planned))
+        .count();
+    let retiring = level
+        .parts
+        .iter()
+        .filter(|p| p.state == Some(PartState::Retiring))
+        .count();
+    let broken = level
+        .links
+        .iter()
+        .filter(|l| !l.violates.is_empty())
+        .count();
+    let mut out = Vec::new();
+    if planned > 0 {
+        out.push(format!("{planned} planned"));
+    }
+    if retiring > 0 {
+        out.push(format!("{retiring} retiring"));
+    }
+    if broken > 0 {
+        out.push(if broken == 1 {
+            "1 link breaks a rule".to_owned()
+        } else {
+            format!("{broken} links break a rule")
+        });
+    }
+    (!out.is_empty()).then(|| out.join(" \u{b7} "))
 }
 
 /// How many boxes a part's links go to and come from on this level.

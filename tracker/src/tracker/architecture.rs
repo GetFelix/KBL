@@ -115,6 +115,9 @@ struct RepoTree {
     problems: Vec<Found>,
     /// How many problems there were, kept or not.
     problem_count: usize,
+    /// How many declared `uses` break one of the files' rules.
+    #[serde(default)]
+    violations: usize,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -231,6 +234,7 @@ impl<B: Broker> Tracker<B> {
             commit: commit.to_owned(),
             digest: digest.clone(),
             problem_count: problems.len(),
+            violations: tree.declared_violations().len(),
             problems: problems
                 .into_iter()
                 .take(MAX_PROBLEMS)
@@ -748,6 +752,7 @@ impl<B: Broker> Tracker<B> {
                         "source": r.source,
                         "commit": r.commit,
                         "problems": r.problem_count,
+                        "violations": r.violations,
                     })
                 })
                 .collect();
@@ -797,6 +802,7 @@ impl<B: Broker> Tracker<B> {
             "tree": tree,
             "problems": entry.problems,
             "problem_count": entry.problem_count,
+            "violations": entry.violations,
             "station": station,
             "history": history,
         }))
