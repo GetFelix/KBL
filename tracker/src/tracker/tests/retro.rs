@@ -106,6 +106,7 @@ async fn a_retro_reads_its_signals_but_no_holdout_and_its_accept_is_the_next_rul
         .unwrap();
     // Only a person tunes the threshold.
     let set = WorkRecord::RetroSet {
+        comments: None,
         target: felix(),
         threshold: Some(2),
         off: false,

@@ -45,6 +45,7 @@ async fn note(t: &Tracker<Fake>, request: &str) {
         t.person_record(
             key("gab"),
             WorkRecord::HumanInput {
+                file: None,
                 item: item("a1"),
                 attempt: None,
                 input: HumanKind::Note,

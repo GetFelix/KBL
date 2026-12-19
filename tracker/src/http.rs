@@ -1215,6 +1215,9 @@ struct NoteBody {
     #[serde(default = "a_note")]
     input: HumanKind,
     text: Content,
+    /// The file a review comment is about. Format 63.
+    #[serde(default)]
+    file: Option<String>,
 }
 
 fn a_note() -> HumanKind {
@@ -1298,6 +1301,10 @@ struct RetroSetBody {
     threshold: Option<u32>,
     #[serde(default)]
     off: bool,
+    /// Review comments about one concern that open a retro on their own;
+    /// the default when left out. Format 63.
+    #[serde(default)]
+    comments: Option<u32>,
 }
 
 /// A person turns auto-merge on or off for a repo. Format 57.
@@ -2214,6 +2221,7 @@ async fn person_answer<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<AnswerBody>
 /// is redacted like an agent's.
 async fn note<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<NoteBody>) -> Response {
     let mut record = WorkRecord::HumanInput {
+        file: b.file,
         item: b.item,
         attempt: b.attempt,
         input: b.input,
@@ -2405,6 +2413,7 @@ async fn retro_set<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<RetroSetBody>) 
         },
         threshold: b.threshold,
         off: b.off,
+        comments: b.comments,
     };
     as_person(&call, rk, record).await
 }

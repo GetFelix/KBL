@@ -63,6 +63,7 @@ async fn finished(t: &Tracker<Fake>) -> u64 {
 
 async fn note(t: &Tracker<Fake>) -> u64 {
     let r = WorkRecord::HumanInput {
+        file: None,
         item: item("a1"),
         attempt: None,
         input: HumanKind::Note,

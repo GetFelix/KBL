@@ -139,6 +139,7 @@ fn story() -> Log {
         },
     ); // 9
     l.person(WorkRecord::HumanInput {
+        file: None,
         item: id("r1"),
         attempt: Some(1),
         input: HumanKind::ReviewComment,
@@ -542,6 +543,7 @@ fn human_inputs_follow_the_path_up_to_the_fork_plus_its_note() {
             attempt,
             input: HumanKind::Note,
             text: text(t),
+            file: None,
         })
     };
     let before = note_in(&mut l, Some(1), "early"); // 3

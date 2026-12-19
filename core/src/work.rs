@@ -416,6 +416,15 @@ pub const FORMAT_V40: u32 = 40;
 /// another threshold, and the most a person may set.
 pub const RETRO_THRESHOLD: u32 = 5;
 pub const MAX_RETRO_THRESHOLD: u32 = 50;
+/// Review comments about one concern that open a retro on their own, unless
+/// a person set another number, and the most they may set. Format 63.
+pub const RETRO_COMMENTS: u32 = 5;
+pub const MAX_RETRO_COMMENTS: u32 = 50;
+/// One `review_comments` record's comments, and each comment's bounds.
+pub const MAX_REVIEW_COMMENTS: usize = 20;
+pub const MAX_REVIEW_COMMENT_ID: usize = 100;
+pub const MAX_REVIEW_COMMENT_PATH: usize = 400;
+pub const MAX_REVIEW_COMMENT_BODY: usize = 2048;
 
 /// Signals one repo keeps toward its next retro. Past it the oldest goes, so
 /// a full list never stops the count.
@@ -589,8 +598,14 @@ pub const FORMAT_V61: u32 = 61;
 /// (docs/architecture.md#drift).
 pub const FORMAT_V62: u32 = 62;
 
+/// The format of review comments: what people with write access said on an
+/// agent's request (`review_comments`), a note's `file`, and the retro they
+/// can open on their own, which may propose a review check
+/// (docs/work-tracker.md#retro).
+pub const FORMAT_V63: u32 = 63;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V62;
+pub const FORMAT: u32 = FORMAT_V63;
 
 /// The most links one `structure_approved` names, and its longest reason.
 pub const MAX_APPROVED_EDGES: usize = 20;
@@ -1035,6 +1050,21 @@ pub struct ReviewCheck {
     pub text: String,
 }
 
+/// One comment a person with write access left on a request: the source's
+/// id, the file and line it is on (none for a review's own body), what it
+/// says (redacted, at most 2 KiB) and when. No author: it counts that a
+/// person said something, not who. Format 63.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewComment {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    pub body: String,
+    pub at_ms: u64,
+}
+
 /// One holdout acceptance scenario: a short name and what to check. Agents
 /// that worked on the tree never read the text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1103,6 +1133,15 @@ pub enum RetroChange {
     /// An edit to the work procedure `procedure` (such as `kbl-fix`), as text
     /// the person applies to the procedures the repo's pools load.
     Procedure { procedure: String, text: String },
+    /// A new review check for the repo, added to its checks when a person
+    /// accepts it. Format 63.
+    ReviewCheck {
+        name: String,
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tier: Option<String>,
+        text: String,
+    },
 }
 
 /// Why the architecture station opened work for a repo. Format 54.
@@ -1140,6 +1179,7 @@ impl RetroChange {
             RetroChange::Rules { .. } => "rules",
             RetroChange::Check { .. } => "check",
             RetroChange::Procedure { .. } => "procedure",
+            RetroChange::ReviewCheck { .. } => "review_check",
         }
     }
 }
@@ -2198,6 +2238,9 @@ pub enum WorkRecord {
         attempt: Option<u32>,
         input: HumanKind,
         text: Content,
+        /// The file a review comment is about. Format 63.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
     },
     /// A redo: a new attempt starts from the decision at `at` on `from_attempt`.
     /// `note` is the offset of the `human_input` that steers it; it may have
@@ -2570,6 +2613,10 @@ pub enum WorkRecord {
         threshold: Option<u32>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         off: bool,
+        /// Review comments about one concern that open a retro on their own;
+        /// none is [`RETRO_COMMENTS`]. Format 63.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        comments: Option<u32>,
     },
     /// The agent holding retro item `item` on `attempt` proposes one change,
     /// says why, and cites the offsets of the item's signals it rests on. One
@@ -2580,6 +2627,14 @@ pub enum WorkRecord {
         change: RetroChange,
         why: String,
         signals: Vec<u64>,
+    },
+    /// Comments people with write access to the repo left on root `item`'s
+    /// request `pr`, which ingest read: 1 to 20, each a new id. Only the
+    /// tracker writes it. Each counts toward the repo's retro. Format 63.
+    ReviewComments {
+        item: ItemId,
+        pr: String,
+        comments: Vec<ReviewComment>,
     },
     /// A person accepts the proposal on retro item `item`. A rules change
     /// becomes the repo's rules at this record's offset; a procedure edit is
@@ -3253,6 +3308,7 @@ impl WorkRecord {
             WorkRecord::LanesSet { .. } => "lanes_set",
             WorkRecord::PrChanges { .. } => "pr_changes",
             WorkRecord::RetroSet { .. } => "retro_set",
+            WorkRecord::ReviewComments { .. } => "review_comments",
             WorkRecord::ReviewChecksSet { .. } => "review_checks_set",
             WorkRecord::RetroProposed { .. } => "retro_proposed",
             WorkRecord::RetroAccepted { .. } => "retro_accepted",
@@ -3367,6 +3423,7 @@ impl WorkRecord {
             | WorkRecord::Step { item, .. }
             | WorkRecord::Edit { item, .. }
             | WorkRecord::HumanInput { item, .. }
+            | WorkRecord::ReviewComments { item, .. }
             | WorkRecord::ForkedFrom { item, .. }
             | WorkRecord::Closed { item, .. }
             | WorkRecord::Rejected { item }
@@ -3602,6 +3659,15 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::ReviewComments { .. }
+            | WorkRecord::RetroSet {
+                comments: Some(_), ..
+            }
+            | WorkRecord::RetroProposed {
+                change: RetroChange::ReviewCheck { .. },
+                ..
+            }
+            | WorkRecord::HumanInput { file: Some(_), .. } => FORMAT_V63,
             WorkRecord::ArchitectureDrift { .. }
             | WorkRecord::ArchitectureRequested {
                 reason: ArchitectureReason::Drift,

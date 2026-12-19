@@ -9,6 +9,7 @@ use crate::tracker::request_keys::WINDOW;
 
 fn note(text: &str) -> WorkRecord {
     WorkRecord::HumanInput {
+        file: None,
         item: item("a1"),
         attempt: None,
         input: HumanKind::Note,

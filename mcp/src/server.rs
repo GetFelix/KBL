@@ -1111,7 +1111,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Propose the one change the `retro` item you hold arrives at: new text for the repo's rules, a new rules check (with the CI check that runs it, if any), or an edit to a work procedure. Cite the signals it rests on by their offsets. It changes nothing: a person accepts or rejects it in KBL, and you cannot do either. One proposal per retro; complete the item without one if the signals share no cause."
+        description = "Propose the one change the `retro` item you hold arrives at: new text for the repo's rules, a new rules check (with the CI check that runs it, if any), an edit to a work procedure, or a review check (`kind: review_check` with `name`, `paths` globs, `text` and an optional `tier`) when review comments are about one concern a reviewer could check for. Cite the signals it rests on by their offsets. It changes nothing: a person accepts or rejects it in KBL, and you cannot do either. One proposal per retro; complete the item without one if the signals share no cause."
     )]
     async fn work_retro_propose(
         &self,

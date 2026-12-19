@@ -868,6 +868,19 @@
  "core/src/work_fold/lanes.rs#check_lane_rules": [
   "return Err(Reject::BadLane);"
  ],
+ "core/src/work_fold/retro.rs#State::accepted_review_check": [
+  "return Err(Reject::StaleProposal);",
+  "checks: super::review_checks::check_review_checks(target, &checks)?,"
+ ],
+ "core/src/work_fold/retro.rs#State::comment_signal": [
+  ".is_some_and(|s| s.seen.iter().any(|x| x == id))"
+ ],
+ "core/src/work_fold/retro.rs#State::review_comments": [
+  "if rec.actor != Actor::Tracker {",
+  "if comments.len() > MAX_REVIEW_COMMENTS {",
+  "return Err(Reject::BadPath);",
+  "if it.pr.as_deref() != Some(pr) {"
+ ],
  "core/src/work_fold/review_checks.rs#check_review_checks": [
   "return Err(Reject::BadReviewCheck);"
  ],
@@ -904,7 +917,7 @@
   "return Err(Reject::StaleProposal);"
  ],
  "core/src/work_fold/retro.rs#State::maybe_open_retro": [
-  "if scope.off || scope.open.is_some() || count < threshold {",
+  "if scope.off || scope.open.is_some() || (count < threshold && by_comments.is_none()) {",
   "if open >= MAX_OPEN_RETROS {",
   "r.tier = Some(TIERS - 1);"
  ],
@@ -920,7 +933,8 @@
  ],
  "core/src/work_fold/retro.rs#State::retro_set": [
   "if rec.actor != Actor::Person {",
-  "if threshold.is_some_and(|t| t == 0 || t > MAX_RETRO_THRESHOLD) {"
+  "if threshold.is_some_and(|t| t == 0 || t > MAX_RETRO_THRESHOLD)",
+  "|| comments.is_some_and(|c| c == 0 || c > MAX_RETRO_COMMENTS)"
  ],
  "core/src/work_fold/retro.rs#State::retro_signal": [
   "if it.work == WorkKind::Retro || root_kind == Some(WorkKind::Retro) || it.verify.is_some() {"
