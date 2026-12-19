@@ -1071,6 +1071,7 @@ pub fn redact_record(record: &mut WorkRecord) {
             }
         }
         WorkRecord::Shipped { release, .. } => redact_in(release),
+        WorkRecord::StructureApproved { why, .. } => redact_in(why),
         WorkRecord::Incident { title, url, .. } => {
             redact_opt(title);
             if let Some(u) = url
@@ -1382,6 +1383,8 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::LineSet { .. }
         | WorkRecord::AutoMergeSet { .. }
         | WorkRecord::AutoMergeStarted { .. }
+        // Element ids and links the tracker read from parsed files.
+        | WorkRecord::PrArchitecture { .. }
         // A reference, the roots and a number of hours.
         | WorkRecord::IncidentAttributed { .. }
         | WorkRecord::IncidentSettingsSet { .. }

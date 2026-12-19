@@ -21,6 +21,7 @@ fn rule(paths: &[&str], labels: &[&str], lane: Lane) -> LaneRule {
     LaneRule {
         paths: paths.iter().map(|p| (*p).to_owned()).collect(),
         labels: labels.iter().map(|l| (*l).to_owned()).collect(),
+        elements: vec![],
         lane,
     }
 }

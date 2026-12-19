@@ -298,6 +298,115 @@ impl<B: Broker> Tracker<B> {
         }))
     }
 
+    /// `POST /v1/ingest/architecture/request`: the architecture files of a
+    /// root's request at its `head`, and of its merge `base` when the
+    /// tracker asked for them. The tracker parses both, compares them and
+    /// writes what the request does to the structure as `pr_architecture`
+    /// (docs/work-tracker.md#structural-changes). The base tree comes from
+    /// the repo's history or its stored tree when either is at `base`;
+    /// otherwise the answer is `need_base` and ingest sends the base files.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn ingest_architecture_request(
+        &self,
+        source: Option<&str>,
+        closed: Option<&BTreeSet<String>>,
+        repo: &str,
+        pr: &str,
+        head: &str,
+        base: &str,
+        files: Vec<(String, String)>,
+        base_files: Option<Vec<(String, String)>>,
+    ) -> Result<Value, Error> {
+        files_ok(head, &files)?;
+        if !commit_ok(base) {
+            return Err(refused("bad_commit"));
+        }
+        if let Some(b) = &base_files {
+            files_ok(base, b)?;
+        }
+        self.begin().await?;
+        let (item, known) = {
+            let core = self.0.core.lock().await;
+            let s = &core.state;
+            if s.format() < kbl_core::work::FORMAT_V61 {
+                return Err(refused("format"));
+            }
+            if Self::architecture_repo_wanted(s, repo, source, closed).is_none() {
+                return Err(refused("not_wanted"));
+            }
+            let Some(root) = s.items.values().find(|i| {
+                i.parent.is_none()
+                    && i.closed.is_none()
+                    && i.pr.as_deref() == Some(pr)
+                    && i.target
+                        .as_ref()
+                        .is_some_and(|t| t.repo == repo && source.is_none_or(|w| w == t.source))
+            }) else {
+                return Err(refused("not_wanted"));
+            };
+            let target = root.target.clone().expect("checked above");
+            // A tree the history holds at the base, by its digest.
+            let known = s.architecture_history(&target).and_then(|h| {
+                h.changes
+                    .iter()
+                    .rev()
+                    .find(|c| c.commit == base)
+                    .map(|c| c.digest.clone())
+            });
+            (root.id.clone(), known)
+        };
+        let parse = |f: &[(String, String)]| {
+            if f.is_empty() {
+                Architecture::default()
+            } else {
+                architecture::parse(f).0
+            }
+        };
+        let old = match (&base_files, known) {
+            (Some(b), _) => parse(b),
+            // The history says the base had no files.
+            (None, Some(None)) => Architecture::default(),
+            (None, Some(Some(digest))) => {
+                match self.get_blob(tree_name, &digest, MAX_TREE_BYTES).await? {
+                    Some(b) => serde_json::from_slice::<Architecture>(&b)
+                        .map_err(|_| refused("need_base"))?,
+                    None => return Err(refused("need_base")),
+                }
+            }
+            (None, None) => match self.architecture_tree(repo).await? {
+                Some((_, commit, tree)) if commit == base => (*tree).clone(),
+                _ => return Err(refused("need_base")),
+            },
+        };
+        let new = parse(&files);
+        let structure = architecture::structure(&old, &new);
+        drop((old, new));
+        let summary = json!({
+            "item": item,
+            "edges_added": structure.edges_added.len(),
+            "edges_removed": structure.edges_removed.len(),
+            "parts": structure.parts.len(),
+            "elements": structure.elements.len(),
+            "truncated": structure.truncated,
+        });
+        let record = WorkRecord::PrArchitecture {
+            item: item.clone(),
+            pr: pr.to_owned(),
+            head: head.to_owned(),
+            base: base.to_owned(),
+            structure,
+        };
+        let mut core = self.0.core.lock().await;
+        match self
+            .append(&mut core, Actor::Tracker, self.0.me.clone(), record)
+            .await
+        {
+            Ok(_) => Ok(summary),
+            Err(Error::Refused { why }) if why == "duplicate" => Ok(summary),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Puts `architecture_changed` on the log when the tree just stored
     /// differs from the one the repo's records end at
     /// (docs/work-tracker.md#architecture-history). Best effort: the stored

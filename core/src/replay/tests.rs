@@ -43,6 +43,7 @@ fn a_candidate_the_fold_would_refuse_is_refused_with_its_reason() {
     let rule = |paths: Vec<&str>| LaneRule {
         paths: paths.into_iter().map(str::to_owned).collect(),
         labels: vec![],
+        elements: vec![],
         lane: Lane::Low,
     };
     assert_eq!(
