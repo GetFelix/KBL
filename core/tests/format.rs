@@ -3492,3 +3492,39 @@ fn the_sixty_first_format_holds_structural_changes_for_a_person() {
     assert_eq!(f.rulings[0].edges, [link]);
     assert_eq!(s.lanes[0].rules[1].elements, ["core/work-fold/**"]);
 }
+
+/// The sixty-second format holds architecture drift. A drift is refused
+/// before the raise and from an agent; the tracker's first one is the
+/// repo's baseline, the same commit again is a duplicate, and the next
+/// commit's lower counts start the trend. Its folded state is pinned in
+/// `wasm/golden/format_62.state.json`.
+const FORMAT_62_LOG: &str = include_str!("work_format_62.jsonl");
+
+#[test]
+fn the_sixty_second_format_holds_architecture_drift() {
+    use kbl_core::work::Target;
+    assert_eq!(kbl_core::work::FORMAT_V62, 62);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V62) };
+    let log = entries(FORMAT_62_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    let whys: Vec<Reject> = s.rejections.iter().map(|r| r.why).collect();
+    assert_eq!(
+        whys,
+        [Reject::Format, Reject::ActorNotAllowed, Reject::Duplicate]
+    );
+    let felix = Target {
+        source: "github".into(),
+        repo: "GetFelix/felix".into(),
+    };
+    let d = s.architecture_drift_of(&felix).unwrap();
+    assert_eq!((d.count, d.calls, d.between), (2, 2410, 312));
+    let trend: Vec<(u32, u32)> = d
+        .points
+        .iter()
+        .map(|p| (p.totals.gate(), p.totals.unbacked))
+        .collect();
+    assert_eq!(trend, [(4, 2), (1, 0)]);
+}

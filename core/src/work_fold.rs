@@ -33,6 +33,7 @@ use crate::work::{
 };
 
 mod architecture;
+mod architecture_drift;
 mod architecture_history;
 mod auto_merge;
 mod baselines;
@@ -68,6 +69,7 @@ pub use snapshots::{
 mod tests;
 
 pub use architecture::{ArchitectureNote, ArchitectureScope};
+pub use architecture_drift::{DriftPoint, MAX_DRIFT_POINTS, RepoDrift};
 pub use architecture_history::{
     ArchitectureChange, ArchitectureHistory, MAX_ARCHITECTURE_CHANGES, MAX_CHANGE_ROOTS,
 };
@@ -1655,6 +1657,9 @@ pub struct State {
     /// Each repo's architecture history. Format 58.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub architecture_histories: Vec<ArchitectureHistory>,
+    /// Each repo's last drift and its recent totals. Format 62.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub architecture_drifts: Vec<RepoDrift>,
     /// Feature roots by item. Format 30.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<ItemId, Feature>,
@@ -5147,6 +5152,28 @@ impl State {
                 from_digest.as_deref(),
                 digest.as_deref(),
                 delta,
+            )?,
+            WorkRecord::ArchitectureDrift {
+                target,
+                commit,
+                tree,
+                index,
+                calls,
+                between,
+                parts,
+                other,
+            } => self.architecture_drift(
+                offset,
+                rec,
+                target,
+                commit,
+                (tree, index),
+                crate::architecture::Drift {
+                    calls: *calls,
+                    between: *between,
+                    parts: parts.clone(),
+                    other: *other,
+                },
             )?,
             WorkRecord::PrArchitecture {
                 item,

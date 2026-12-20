@@ -583,8 +583,14 @@ pub const FORMAT_V60: u32 = 60;
 /// (docs/work-tracker.md#structural-changes).
 pub const FORMAT_V61: u32 = 61;
 
+/// The format of architecture drift: the tracker's count, per outermost
+/// part, of what `arch calls` finds the files leave out, whenever it holds
+/// a repo's tree and call graph for the same commit
+/// (docs/architecture.md#drift).
+pub const FORMAT_V62: u32 = 62;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V61;
+pub const FORMAT: u32 = FORMAT_V62;
 
 /// The most links one `structure_approved` names, and its longest reason.
 pub const MAX_APPROVED_EDGES: usize = 20;
@@ -2619,6 +2625,26 @@ pub enum WorkRecord {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         backfill: bool,
     },
+    /// The tracker held `target`'s architecture tree (`tree`, its digest)
+    /// and call graph (`index`, its digest) for the same `commit` and
+    /// counted what the files leave out: the graph's `calls`, those
+    /// `between` parts, and per outermost part the links with no `uses`,
+    /// the calls they carry, the files no part describes and the `uses` no
+    /// call backs. Parts past 64 are summed into `other`. Counts only, no
+    /// names. Only the tracker writes it, once per commit and only when a
+    /// count changed. Format 62.
+    ArchitectureDrift {
+        target: Target,
+        commit: String,
+        tree: String,
+        index: String,
+        calls: u64,
+        between: u64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parts: Vec<crate::architecture::DriftPart>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        other: Option<crate::architecture::DriftCounts>,
+    },
     /// A person turns a lane-based merge on or off for `target`. On needs the
     /// repo's lane gate open; turning it on again after the kill switch
     /// tripped is a person's choice. Format 57.
@@ -3229,6 +3255,7 @@ impl WorkRecord {
             WorkRecord::ArchitectureRequested { .. } => "architecture_requested",
             WorkRecord::ArchitectureSet { .. } => "architecture_set",
             WorkRecord::ArchitectureChanged { .. } => "architecture_changed",
+            WorkRecord::ArchitectureDrift { .. } => "architecture_drift",
             WorkRecord::AutoMergeSet { .. } => "auto_merge_set",
             WorkRecord::Incident { .. } => "incident",
             WorkRecord::IncidentAttributed { .. } => "incident_attributed",
@@ -3438,6 +3465,7 @@ impl WorkRecord {
             | WorkRecord::IncidentAttributed { .. }
             | WorkRecord::IncidentSettingsSet { .. }
             | WorkRecord::ArchitectureChanged { .. }
+            | WorkRecord::ArchitectureDrift { .. }
             | WorkRecord::ReviewChecksSet { .. }
             | WorkRecord::ResourceLifted { .. }
             | WorkRecord::PriceSet { .. }
@@ -3569,6 +3597,7 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::ArchitectureDrift { .. } => FORMAT_V62,
             WorkRecord::PrArchitecture { .. } | WorkRecord::StructureApproved { .. } => FORMAT_V61,
             WorkRecord::RulingCommitted { edges, .. }
             | WorkRecord::RulingProposed { edges, .. }

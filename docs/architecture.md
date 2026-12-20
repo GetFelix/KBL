@@ -314,6 +314,27 @@ it to `kbl-index` as [other repos do](ingest-setup.md#code-index-for-the-call-gr
 so KBL's ingest reads KBL's own calls. A run whose commit is no longer `main`'s
 head writes nothing, so an older run can't replace a newer file.
 
+### Drift
+
+The tracker counts the same things on its own, so a repo's drift has a
+history. Ingest already sends it each repo's architecture files at the default
+branch's head and, for a repo with a `kbl-index` branch, the call graph CI
+wrote for that head. Whenever the tracker holds both for the same commit, the
+one that arrived second runs the count `arch calls` makes and, if a count
+moved since the repo's last one, writes `architecture_drift` (format 62).
+
+The record holds counts and part ids only, never a symbol, an example or a
+file path: the graph's calls, those between parts, and for each outermost part
+(the element just under the system, or the system itself for a file only it
+holds) the links with no `uses`, the calls they carry, the files no part
+describes and the `uses` no call backs. A link counts where it starts. At most
+64 parts are listed, by id, and the rest are summed into `other`. Only the
+tracker writes it, once per commit; an agent's is refused, since the count is
+about the code agents write.
+
+The fold keeps each repo's last drift and its last 90 totals, oldest first, for
+a trend. Per-part history stays on the log.
+
 ### A first draft
 
 A repo with no files starts from `kbl-tool arch draft`, which reads the same
