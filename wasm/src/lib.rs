@@ -436,6 +436,9 @@ impl Folder {
     /// `stage_since_ms` is when it entered its present stage, in the tracker's clock, or null.
     /// `stale` is the mark on an item whose rework is not done (`State::is_stale`), as the feature
     /// page has it, and `rework_of` the item a `rework` item redoes; each is null otherwise.
+    /// `retro` is a retro's `{repo, count, threshold, signals, group, proposal, decided}`:
+    /// `proposal` is the change its holder proposed and `decided` whether a person accepted it,
+    /// each null until then; null on any other item.
     pub fn items_json(&self) -> String {
         let imported = self.state.imported_sources();
         let mut upstreams = std::collections::BTreeMap::new();
@@ -531,6 +534,17 @@ impl Folder {
             row["rework_of"] = json!(i.rework_of);
             row["incidents"] = json!(i.incidents);
             row["structure"] = json!(self.state.structure_view(&i.id));
+            // A retro's repo, what its signals counted, the review comments' concern
+            // that opened it, and its proposal's kind and decision (format 40).
+            row["retro"] = json!(i.retro.as_ref().map(|r| json!({
+                "repo": r.target.repo,
+                "count": r.count,
+                "threshold": r.threshold,
+                "signals": r.signals.len(),
+                "group": r.group,
+                "proposal": r.proposal.as_ref().map(|p| &p.change),
+                "decided": r.proposal.as_ref().and_then(|p| p.decided.as_ref()).map(|d| d.accepted),
+            })));
             row
         });
         json_array(rows)

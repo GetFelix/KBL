@@ -664,6 +664,22 @@ impl Tracker {
         self.post_with(path, body, timed_out, outcome).await
     }
 
+    /// A GET under the link's team that answers with a body to read: the outcome and the body.
+    pub async fn get_read(&self, path: &str, timed_out: &str) -> (Outcome, Value) {
+        let r = self
+            .send("GET", &route(path, self.team.as_deref()), None)
+            .await;
+        if r.network == TIMED_OUT {
+            return (
+                Outcome::Failed {
+                    reason: timed_out.to_string(),
+                },
+                Value::Null,
+            );
+        }
+        (outcome(r.status, &r.body, &r.network), r.body)
+    }
+
     /// `post_read` with the answer read by `read`, for routes whose 403 says a role rather than
     /// a refused token, such as the feature routes.
     pub async fn post_with(

@@ -205,6 +205,8 @@ pub struct ItemRow {
     pub incidents: Vec<crate::logic::incidents::IncidentKey>,
     /// What the root's request does to the structure on its head (format 61).
     pub structure: Option<crate::logic::structure::StructureRow>,
+    /// A retro's repo, count, group and proposal (format 40).
+    pub retro: Option<crate::logic::retro::RetroRow>,
     pub semantic_conflict: bool,
     pub check_tries: Vec<CheckTry>,
     /// The log's format when the page read it, the same for every row.

@@ -2659,6 +2659,29 @@ pub async fn arch_read(store: Store, repo: Option<String>) -> Result<serde_json:
     feature_send(store, r).await.map_err(|(why, _)| why)
 }
 
+/// A retro's note and what its signals said (`GET /v1/work/items/{item}/retro`), or why the
+/// tracker would not say. The built-in log has no tracker to ask.
+pub async fn retro_read(store: Store, item: String) -> Result<serde_json::Value, String> {
+    let Some(t) = store.tracker.peek().clone() else {
+        return Err(crate::logic::features::SIGNED_OUT.into());
+    };
+    #[cfg(feature = "fixture")]
+    if t.is_fixture() {
+        return Err("The built-in log has no tracker to read what the signals said.".into());
+    }
+    let (o, body) = t
+        .get_read(
+            &format!("/v1/work/items/{item}/retro"),
+            "No answer from the tracker.",
+        )
+        .await;
+    signed_out_by(store, &t, &o);
+    match o {
+        Outcome::Ok { .. } => Ok(body),
+        o => Err(crate::logic::features::refusal_text(&o)),
+    }
+}
+
 /// The built-in log's answer to an architecture read.
 #[cfg(feature = "fixture")]
 fn fixture_arch(repo: Option<&str>) -> serde_json::Value {

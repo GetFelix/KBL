@@ -1646,6 +1646,9 @@
  "tracker/src/http.rs#retro_accept": [
   "as_person(&call, rk, WorkRecord::RetroAccepted { item: b.item }).await"
  ],
+ "tracker/src/http.rs#retro_read": [
+  "Ok(_) => reply(call.tracker().retro_read(&id).await),"
+ ],
  "tracker/src/http.rs#retro_reject": [
   "kbl_core::redact::redact_record(&mut record);",
   "as_person(&call, rk, record).await"
@@ -2283,6 +2286,10 @@
  ],
  "tracker/src/tracker/reads.rs#Tracker::lines": [
   "\"waiting\": s.line_waiting(&l.target),"
+ ],
+ "tracker/src/tracker/reads.rs#Tracker::retro_read": [
+  "let note = it.retro.clone().ok_or_else(|| Error::Refused {",
+  "let records = self.read_records(&offsets).await?;"
  ],
  "tracker/src/tracker/request_keys.rs#keyed": [
   "let who = caller(actor, by);",

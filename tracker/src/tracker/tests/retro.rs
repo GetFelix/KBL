@@ -330,4 +330,17 @@ async fn a_retro_review_comments_opened_reads_what_was_said() {
         text.contains("src/db/pool.rs:9: Again: the shared client."),
         "{ctx}"
     );
+    // A person reads the same, with each comment's id and file for a link.
+    let read = t.retro_read(&retro).await.unwrap();
+    assert_eq!(read["retro"]["group"], "path:src/db", "{read}");
+    let said = read["said"].as_array().unwrap();
+    assert_eq!(said.len(), 1, "{read}");
+    assert_eq!(said[0]["pr"], PR, "{read}");
+    assert_eq!(said[0]["comments"][1]["id"], "comment-2", "{read}");
+    assert_eq!(said[0]["comments"][1]["line"], 9, "{read}");
+    // Any other item is not a retro.
+    assert!(matches!(
+        t.retro_read(&item("c1")).await,
+        Err(Error::Refused { why }) if why == "not_retro"
+    ));
 }

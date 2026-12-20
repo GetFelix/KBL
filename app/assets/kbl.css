@@ -1328,3 +1328,16 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .incidents .incident .row { gap: var(--space-2); }
 .incidents .incident label { display: inline-flex; align-items: center; gap: 6px; }
 .inbox-incidents { display: grid; gap: var(--space-2); margin-bottom: var(--space-3); }
+/* A retro: what its signals said, review comments as quotes, and the proposed change. */
+.retro-said { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.retro-text { margin: 0; font-size: var(--text-sm); }
+.retro-quote { margin: 0 0 var(--space-2); padding: var(--space-2) var(--space-3); border-left: 2px solid var(--accent-ink); background: var(--inset); border-radius: 0 var(--radius-md) var(--radius-md) 0; font-size: var(--text-sm); }
+.retro-quote p { margin: 0 0 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.retro-quote footer { font-size: var(--text-xs); display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.retro-place { font-family: var(--font-mono); }
+.retro-change { border: 1px solid var(--line); border-radius: var(--radius-lg); padding: var(--space-3); display: grid; gap: var(--space-2); }
+.retro-change-title { margin: 0; font-size: var(--text-sm); font-weight: var(--weight-bold); }
+.retro-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px var(--space-3); margin: 0; font-size: var(--text-sm); }
+.retro-facts dt { color: var(--muted); }
+.retro-facts dd { margin: 0; font-family: var(--font-mono); overflow-wrap: anywhere; }
+.retro-change-text { margin: 0; padding: var(--space-2); background: var(--inset); border-radius: var(--radius-md); font-size: var(--text-sm); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; }
