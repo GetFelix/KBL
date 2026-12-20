@@ -132,3 +132,34 @@ fn focus_ring_and_control_edges_meet_3_to_1() {
         }
     }
 }
+
+#[test]
+fn a_heated_boxs_text_meets_4_5_to_1_and_its_glyph_3_to_1_on_every_step() {
+    for (name, tokens) in themes() {
+        let g = |t: &str| get(name, &tokens, t);
+        for step in ["--heat-1", "--heat-2", "--heat-3", "--heat-4"] {
+            let fill = over(g(step), g("--raised"));
+            // With heat on, both lines of a box are drawn in --text (kbl.css, .arch-heat-text).
+            let r = ratio(g("--text"), fill);
+            assert!(r >= 4.5, "{name}: --text on {step} is {r:.2}");
+            // The step glyph is a graphic, 1.4.11: 3:1.
+            let r = ratio(g("--heat-glyph"), fill);
+            assert!(r >= 3.0, "{name}: --heat-glyph on {step} is {r:.2}");
+        }
+        // Each step stands apart from the one below it.
+        let l = |t: &str| luminance(over(g(t), g("--raised")));
+        let steps = [
+            l("--raised"),
+            l("--heat-1"),
+            l("--heat-2"),
+            l("--heat-3"),
+            l("--heat-4"),
+        ];
+        for w in steps.windows(2) {
+            assert!(
+                (w[0] - w[1]).abs() > 0.004,
+                "{name}: heat steps too close: {steps:?}"
+            );
+        }
+    }
+}

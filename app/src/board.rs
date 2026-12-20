@@ -208,6 +208,21 @@ impl Board {
         crate::logic::arch::parse_places(&self.folder.architecture_places_json(repo, tree))
     }
 
+    /// Where the roots `repo` merged in `from_ms..to_ms` struggled, per element of `tree`.
+    pub fn architecture_hotspots(
+        &self,
+        repo: &str,
+        tree: &str,
+        from_ms: f64,
+        to_ms: f64,
+    ) -> Result<crate::logic::arch::heat::Hot, String> {
+        crate::logic::arch::heat::parse_hot(
+            &self
+                .folder
+                .architecture_hotspots_json(repo, tree, from_ms, to_ms),
+        )
+    }
+
     /// The slice of `repo`'s architecture `tree` that `item`'s work touches, as its agent is
     /// given it. None when the item is not in the repo.
     pub fn architecture_slice(

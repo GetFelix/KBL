@@ -12,7 +12,9 @@ use crate::logic::views::{parse_query, write_query};
 use crate::logic::work_map::MapMode;
 
 /// The address parameters the map owns; other views drop them.
-pub const KEYS: [&str; 6] = ["arepo", "aat", "apart", "aview", "aitem", "atarget"];
+pub const KEYS: [&str; 8] = [
+    "arepo", "aat", "apart", "aview", "aitem", "atarget", "aheat", "awin",
+];
 
 /// What the map shows of the target the files describe: only what is built, built and planned
 /// together, or the target with what it does not name faded.
@@ -81,6 +83,10 @@ pub struct ArchView {
     /// An open item whose places the map marks at every level.
     pub item: Option<String>,
     pub target: TargetMode,
+    /// What the heat overlay counts, when it is on.
+    pub heat: Option<heat::Measure>,
+    /// The heat's window in days: one of [`heat::WINDOWS`], 0 for the first.
+    pub window: u32,
 }
 
 pub fn decode_arch(search: &str) -> ArchView {
@@ -110,6 +116,11 @@ pub fn decode_arch(search: &str) -> ArchView {
             Some("target") => TargetMode::Target,
             _ => TargetMode::Both,
         },
+        heat: get("aheat").as_deref().and_then(heat::Measure::from_key),
+        window: get("awin")
+            .and_then(|w| w.parse().ok())
+            .filter(|w| heat::WINDOWS[1..].contains(w))
+            .unwrap_or(0),
     }
 }
 
@@ -132,6 +143,12 @@ pub fn encode_arch(search: &str, v: &ArchView) -> String {
     }
     if v.target != TargetMode::Both {
         q.push(("atarget".into(), v.target.key().into()));
+    }
+    if let Some(m) = v.heat {
+        q.push(("aheat".into(), m.key().into()));
+    }
+    if heat::WINDOWS[1..].contains(&v.window) {
+        q.push(("awin".into(), v.window.to_string()));
     }
     write_query(&q)
 }
@@ -1492,6 +1509,8 @@ pub fn work_badge(count: usize) -> Option<String> {
         n => Some(n.to_string()),
     }
 }
+
+pub mod heat;
 
 #[cfg(test)]
 mod tests;

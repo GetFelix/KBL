@@ -1328,3 +1328,15 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .incidents .incident .row { gap: var(--space-2); }
 .incidents .incident label { display: inline-flex; align-items: center; gap: 6px; }
 .inbox-incidents { display: grid; gap: var(--space-2); margin-bottom: var(--space-3); }
+/* Heat on the architecture map: the step's fill over the box, the rate as the second line in
+   full-contrast text, a step glyph in the corner, and hatching where there are too few merges. */
+.arch-canvas .arch-heat { stroke: none; pointer-events: none; }
+.arch-canvas .arch-heat.heat-1 { fill: var(--heat-1); }
+.arch-canvas .arch-heat.heat-2 { fill: var(--heat-2); }
+.arch-canvas .arch-heat.heat-3 { fill: var(--heat-3); }
+.arch-canvas .arch-heat.heat-4 { fill: var(--heat-4); }
+.arch-canvas .arch-thin { stroke: none; pointer-events: none; }
+.gnode .gline2.arch-heat-text { fill: var(--text); }
+.arch-canvas .arch-heat-glyph { fill: var(--heat-glyph); font-size: var(--text-xs); letter-spacing: 1px; pointer-events: none; }
+.arch-heat-here { display: grid; gap: 4px; border-top: 1px solid var(--line); padding-top: var(--space-2); }
+.arch-heat-here p { margin: 0; }

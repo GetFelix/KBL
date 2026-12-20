@@ -16,6 +16,8 @@ fn the_address_keeps_the_maps_place_and_other_views_drop_it() {
         mode: MapMode::List,
         item: Some("42".into()),
         target: TargetMode::Target,
+        heat: Some(heat::Measure::Followups),
+        window: 90,
     };
     let search = encode_arch("view=arch&q=x", &v);
     assert_eq!(decode_arch(&search), v);
@@ -28,6 +30,22 @@ fn the_address_keeps_the_maps_place_and_other_views_drop_it() {
     assert_eq!(without_arch(&search), "view=arch&q=x");
     // The top of the default repo is the bare view.
     assert_eq!(encode_arch("view=arch", &ArchView::default()), "view=arch");
+    // The default window stays out of the address, and one the map does not offer reads as it.
+    assert!(
+        !encode_arch(
+            "view=arch",
+            &ArchView {
+                heat: Some(heat::Measure::Revert),
+                window: 30,
+                ..ArchView::default()
+            }
+        )
+        .contains("awin")
+    );
+    assert_eq!(
+        decode_arch("view=arch&awin=7&aheat=nope"),
+        ArchView::default()
+    );
 }
 
 #[test]
@@ -758,4 +776,46 @@ fn drift_reads_as_links_and_files_to_add_with_its_trend_and_badges() {
     );
     // No drift block: none.
     assert_eq!(parse_tree(&serde_json::json!({ "repo": "x" })).drift, None);
+}
+
+#[test]
+fn with_heat_on_the_parts_inside_rank_hottest_first_and_only_hot_ones_lead_the_detail() {
+    use heat::{Heat, Hot, Measure, hottest_inside, ranked};
+    let top = level_of(&kbl_tree(), None).unwrap();
+    let ids: Vec<String> = top
+        .parts
+        .iter()
+        .filter(|p| p.side == Side::In)
+        .map(|p| p.id.clone())
+        .collect();
+    assert!(ids.len() >= 3, "{ids:?}");
+    let h = |id: &str, merged: u32, reverted: u32| Heat {
+        element: id.to_owned(),
+        merged,
+        reverted,
+        ..Heat::default()
+    };
+    let hot = Hot {
+        min_sample: 5,
+        elements: vec![
+            h(&ids[0], 10, 1),
+            h(&ids[1], 10, 6),
+            // Too few to say: after every part with a rate.
+            h(&ids[2], 2, 2),
+        ],
+        ..Hot::default()
+    };
+    let order: Vec<&str> = ranked(&top, &hot, Measure::Revert)
+        .iter()
+        .map(|(p, _)| p.id.as_str())
+        .collect();
+    assert_eq!(&order[..3], [&ids[1], &ids[0], &ids[2]]);
+    let first = &ranked(&top, &hot, Measure::Revert)[0].1;
+    assert_eq!(first.text, "reverted 60% of 10");
+    let lead: Vec<&str> = hottest_inside(&top, &hot, Measure::Revert)
+        .iter()
+        .map(|(p, _)| p.id.as_str())
+        .collect();
+    assert_eq!(lead, [&ids[1], &ids[0]]);
+    assert!(hottest_inside(&top, &hot, Measure::Failed).is_empty());
 }

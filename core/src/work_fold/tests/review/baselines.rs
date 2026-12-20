@@ -91,3 +91,51 @@ fn a_lane_counts_its_settled_merges_reverted_and_reworked_within_the_days() {
     let pending: u64 = b.lanes.iter().map(|c| c.counts.pending).sum();
     assert_eq!((settled, pending), (1, 1));
 }
+
+/// The merged roots the architecture's hotspots read: their paths, reverts
+/// and follow-ups, with a follow-up meaning what the baselines call rework.
+#[test]
+fn the_roots_a_repo_merged_carry_their_paths_reverts_and_follow_ups() {
+    let mut l = Log::default();
+    l.person(WorkRecord::FormatRaised { to: FORMAT_V57 });
+    l.person(rules(Lane::Low));
+    let on = |l: &mut Log, n: u32, path: &str, day: u64| {
+        let at = l.0.len();
+        ready_root(l, n, path);
+        merge(l, n);
+        from_day(l, at, day);
+    };
+    on(&mut l, 1, "docs/a.md", 1);
+    on(&mut l, 2, "docs/a.md", 3);
+    on(&mut l, 3, "src/x.rs", 4);
+    let at = l.0.len();
+    l.tracker(WorkRecord::Reverted {
+        item: id("r3"),
+        pr: "GetFelix/felix#9".into(),
+    });
+    from_day(&mut l, at, 5);
+    on(&mut l, 4, "src/x.rs", 30);
+    let s = state(&l);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+
+    let follow = s.merges_with_followups("GetFelix/felix", 0, 45 * DAY, 14);
+    assert_eq!(
+        follow
+            .iter()
+            .map(|(r, by)| (r.as_str(), by.as_ref().map(ItemId::as_str)))
+            .collect::<Vec<_>>(),
+        [("r1", Some("r2")), ("r2", None), ("r3", None), ("r4", None)]
+    );
+    let (done, omitted) = s.architecture_done("GetFelix/felix", 0, 10 * DAY, |_| None);
+    assert_eq!(omitted, 0);
+    let by = |n: &str| done.iter().find(|d| d.item.as_str() == n).unwrap();
+    assert_eq!(done.len(), 3);
+    assert!(by("r1").followed_up);
+    assert_eq!(by("r1").paths, ["docs/a.md"]);
+    assert!(by("r3").reverted && !by("r3").followed_up);
+    assert!(
+        s.architecture_done("GetFelix/other", 0, 45 * DAY, |_| None)
+            .0
+            .is_empty()
+    );
+}

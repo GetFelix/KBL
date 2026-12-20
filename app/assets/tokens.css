@@ -49,6 +49,13 @@
   --danger-soft: rgba(255, 107, 107, 0.14);
   --warn-soft: rgba(255, 204, 77, 0.14);
   --danger-fill: #d0334a;  /* a destructive button's fill; holds white text, where --danger is red as text */
+  /* The architecture map's heat: one warm hue in four steps laid over a box, so a box's text
+     still reads at 4.5:1 on the hottest (checked in app/src/contrast.rs). */
+  --heat-1: rgba(255, 122, 89, 0.12);
+  --heat-2: rgba(255, 122, 89, 0.22);
+  --heat-3: rgba(255, 122, 89, 0.34);
+  --heat-4: rgba(255, 122, 89, 0.48);
+  --heat-glyph: #ffb8a6;
 
   /* Chart series, in order. Never the tones, so a category never reads as good or bad. */
   --series-1: #38d9e0;
@@ -159,6 +166,11 @@
   --ok-soft: rgba(24, 120, 77, 0.1);
   --danger-soft: rgba(192, 40, 60, 0.08);
   --warn-soft: rgba(122, 90, 0, 0.1);
+  --heat-1: rgba(214, 64, 32, 0.08);
+  --heat-2: rgba(214, 64, 32, 0.16);
+  --heat-3: rgba(214, 64, 32, 0.26);
+  --heat-4: rgba(214, 64, 32, 0.38);
+  --heat-glyph: #a8331a;
   --danger-fill: #c0283c;
   --series-1: #0b7c8a;
   --series-2: #6d3fd0;

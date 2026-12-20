@@ -92,12 +92,9 @@ struct Merge<'a> {
 }
 
 impl State {
-    /// Revert and rework baselines over the merges whose `pr_status` was
-    /// written in `from_ms..to_ms`, each counted `within_days` after its merge.
-    pub fn baselines(&self, from_ms: u64, to_ms: u64, within_days: u64) -> Baselines {
-        let within = within_days.saturating_mul(DAY_MS);
-        // Every merged root with a time, by repo and time, so a merge's
-        // followers are a short scan.
+    /// Every merged root with a time, by repo and time, so a merge's
+    /// followers are a short scan.
+    fn merges_by_repo(&self) -> BTreeMap<&str, Vec<Merge<'_>>> {
         let mut by_repo: BTreeMap<&str, Vec<Merge<'_>>> = BTreeMap::new();
         for it in self.items.values() {
             let (Some(o), Some(t)) = (&it.lane_at_merge, &it.target) else {
@@ -112,6 +109,39 @@ impl State {
         for list in by_repo.values_mut() {
             list.sort_by(|a, b| (a.at_ms, &a.item.id).cmp(&(b.at_ms, &b.item.id)));
         }
+        by_repo
+    }
+
+    /// The roots of `repo` merged in `from_ms..to_ms`, oldest first, each
+    /// with the first later merge that changed one of its paths within
+    /// `within_days`: the rework the baselines count, as one definition.
+    pub fn merges_with_followups(
+        &self,
+        repo: &str,
+        from_ms: u64,
+        to_ms: u64,
+        within_days: u64,
+    ) -> Vec<(ItemId, Option<ItemId>)> {
+        let within = within_days.saturating_mul(DAY_MS);
+        let by_repo = self.merges_by_repo();
+        let Some(list) = by_repo.get(repo) else {
+            return Vec::new();
+        };
+        list.iter()
+            .enumerate()
+            .filter(|(_, m)| (from_ms..to_ms).contains(&m.at_ms))
+            .map(|(i, m)| {
+                let by = followup(list, i, within).map(|(n, _, _)| n.item.id.clone());
+                (m.item.id.clone(), by)
+            })
+            .collect()
+    }
+
+    /// Revert and rework baselines over the merges whose `pr_status` was
+    /// written in `from_ms..to_ms`, each counted `within_days` after its merge.
+    pub fn baselines(&self, from_ms: u64, to_ms: u64, within_days: u64) -> Baselines {
+        let within = within_days.saturating_mul(DAY_MS);
+        let by_repo = self.merges_by_repo();
         let mut lanes: Vec<LaneBaseline> = Lane::ALL
             .iter()
             .map(|&lane| LaneBaseline {
@@ -143,26 +173,7 @@ impl State {
                     .is_some_and(|r| r.at_ms.saturating_sub(m.at_ms) <= within);
                 lane.reverted += u64::from(reverted);
                 station.reverted += u64::from(reverted);
-                let paths = changed_paths(m.item, &o.pr);
-                if paths.is_empty() {
-                    continue;
-                }
-                let later = list[i + 1..]
-                    .iter()
-                    .take_while(|n| n.at_ms.saturating_sub(m.at_ms) <= within)
-                    .filter(|n| n.at_ms > m.at_ms && n.repo == m.repo)
-                    .find_map(|n| {
-                        let pr = &n.item.lane_at_merge.as_ref()?.pr;
-                        let theirs = changed_paths(n.item, pr);
-                        let shared: Vec<String> = paths
-                            .iter()
-                            .filter(|p| theirs.contains(p))
-                            .take(MAX_REWORK_PATHS)
-                            .map(|p| (*p).to_owned())
-                            .collect();
-                        (!shared.is_empty()).then(|| (n, pr.clone(), shared))
-                    });
-                if let Some((n, by_pr, shared)) = later {
+                if let Some((n, by_pr, shared)) = followup(list, i, within) {
                     lane.reworked += 1;
                     station.reworked += 1;
                     reworked.push(Reworked {
@@ -191,6 +202,38 @@ impl State {
             reworked,
         }
     }
+}
+
+/// The first merge after `list[i]` in its repo, within `within` ms, that
+/// changed one of the same paths: the later merge, its request and the paths
+/// both changed, at most [`MAX_REWORK_PATHS`]. None when the merge has no
+/// recorded paths.
+fn followup<'a>(
+    list: &'a [Merge<'a>],
+    i: usize,
+    within: u64,
+) -> Option<(&'a Merge<'a>, String, Vec<String>)> {
+    let m = &list[i];
+    let o = m.item.lane_at_merge.as_ref()?;
+    let paths = changed_paths(m.item, &o.pr);
+    if paths.is_empty() {
+        return None;
+    }
+    list[i + 1..]
+        .iter()
+        .take_while(|n| n.at_ms.saturating_sub(m.at_ms) <= within)
+        .filter(|n| n.at_ms > m.at_ms && n.repo == m.repo)
+        .find_map(|n| {
+            let pr = &n.item.lane_at_merge.as_ref()?.pr;
+            let theirs = changed_paths(n.item, pr);
+            let shared: Vec<String> = paths
+                .iter()
+                .filter(|p| theirs.contains(p))
+                .take(MAX_REWORK_PATHS)
+                .map(|p| (*p).to_owned())
+                .collect();
+            (!shared.is_empty()).then(|| (n, pr.clone(), shared))
+        })
 }
 
 /// The paths ingest recorded on the request that merged, or none when its

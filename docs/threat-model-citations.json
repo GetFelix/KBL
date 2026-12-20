@@ -186,6 +186,9 @@
  "core/src/architecture/diff.rs#diff": [
   "cut(&mut d, MAX_DELTA_ENTRIES);"
  ],
+ "core/src/architecture/hotspots.rs#Architecture::hotspots": [
+  "heat.entry(id.to_owned()).or_default().add(d);"
+ ],
  "core/src/architecture/slice.rs#Architecture::slice": [
   "order.truncate(MAX_SLICE_ELEMENTS);",
   "while serde_json::to_vec(&slice).map_or(0, |b| b.len()) > MAX_SLICE_BYTES {"
@@ -632,7 +635,7 @@
  ],
  "core/src/work_fold/baselines.rs#State::baselines": [
   "if m.at_ms.saturating_add(within) > to_ms {",
-  ".filter(|n| n.at_ms > m.at_ms && n.repo == m.repo)"
+  "if let Some((n, by_pr, shared)) = followup(list, i, within) {"
  ],
  "core/src/work_fold/deploys.rs#State::rolled_back": [
   ".ok_or(Reject::UnknownEntry)?;",
