@@ -216,6 +216,22 @@ pub(crate) struct Failure {
     /// it, for its risk lane; the paths it changes are read apart, once per
     /// head. None when the request is not open or names no head.
     pub(crate) changes: Option<HeadLabels>,
+    /// What people with write access said on an open request of ours, as far
+    /// as the read of it shows: its author, when it last changed, and the
+    /// bodies of the reviews that asked for changes or commented. Its inline
+    /// comments are read apart, once each time the request changes
+    /// (docs/work-tracker.md#retro).
+    pub(crate) said: Option<ReviewRead>,
+}
+
+/// An open request's review bodies and the stamp that says when to read its
+/// comments again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ReviewRead {
+    pub(crate) author: String,
+    /// Upstream's own time of its last change, as it gave it.
+    pub(crate) updated: String,
+    pub(crate) bodies: Vec<kbl_core::work::ReviewComment>,
 }
 
 /// An open request's head and labels as one read of it showed them.
@@ -650,6 +666,19 @@ pub(crate) trait Source: Send + Sync {
         max: usize,
     ) -> impl Future<Output = Result<Option<ChangedPaths>, SourceError>> + Send {
         let _ = (id, max);
+        async { Ok(None) }
+    }
+
+    /// The newest inline review comments on request `id`, one page of 100,
+    /// from people with write access other than `author`, never a bot's or
+    /// one of ours. None when the source cannot list them or the read failed.
+    fn review_comments(
+        &self,
+        id: &IssueRef,
+        author: &str,
+    ) -> impl Future<Output = Result<Option<Vec<kbl_core::work::ReviewComment>>, SourceError>> + Send
+    {
+        let _ = (id, author);
         async { Ok(None) }
     }
 

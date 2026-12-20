@@ -2727,6 +2727,21 @@ pub fn arch_places(
     Some(fold.borrow().architecture_places(repo, tree))
 }
 
+/// Where the roots `repo` merged in the last `days` struggled, per element of `tree`. Reading
+/// the snapshot ties it to new records; the window ends at the page's clock when it is read.
+/// None before the log is read.
+pub fn arch_hot(
+    store: Store,
+    repo: &str,
+    tree: &str,
+    days: u32,
+) -> Option<Result<crate::logic::arch::heat::Hot, String>> {
+    let _ = store.snap.read();
+    let fold = store.fold.peek().clone()?;
+    let (from, to) = crate::logic::arch::heat::window_of(days, *store.now.peek());
+    Some(fold.borrow().architecture_hotspots(repo, tree, from, to))
+}
+
 /// The slice of `repo`'s architecture `tree` that `item`'s work touches, as its agent is given
 /// it. Reading the snapshot ties it to new records. None before the log is read.
 pub fn arch_slice(

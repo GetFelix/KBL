@@ -1288,15 +1288,7 @@ impl<B: Broker> Tracker<B> {
                 }
                 // The set may have moved since the claim. The agent can read
                 // it with `work_rulings`, and an ack moves the item's version up.
-                let state = &core.state;
-                if let Some(now) = state.rulings_version_of(item) {
-                    let built_on = state.items.get(item).and_then(|i| i.rulings_built_on);
-                    reply["rulings_version"] = json!(now);
-                    reply["built_on"] = json!(built_on);
-                    if built_on != Some(now) {
-                        reply["rulings_moved"] = json!(true);
-                    }
-                }
+                rulings_said(&core.state, item, &mut reply, true);
                 Ok(reply)
             }
             Err(ExtendError::Stale) => {
@@ -4167,6 +4159,27 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
         reply["rulings_version"] = json!(item.and_then(|i| i.rulings_built_on));
     }
     reply
+}
+
+/// Tells the holder of `item`, on any answer about it, whether the ruling set
+/// of the feature above moved past the version its work is built on: the
+/// version now, the one built on, and `rulings_moved` when they differ. Only
+/// versions: no ruling text and no proposal, so nothing unapproved reaches
+/// the holder and nothing about its work changes. `always` also gives the
+/// versions when nothing moved, as the claim's extension always has.
+pub(crate) fn rulings_said(state: &State, item: &ItemId, reply: &mut Value, always: bool) {
+    let Some(now) = state.rulings_version_of(item) else {
+        return;
+    };
+    let built_on = state.items.get(item).and_then(|i| i.rulings_built_on);
+    let moved = built_on != Some(now);
+    if always || moved {
+        reply["rulings_version"] = json!(now);
+        reply["built_on"] = json!(built_on);
+    }
+    if moved {
+        reply["rulings_moved"] = json!(true);
+    }
 }
 
 impl<B: Broker> Tracker<B> {

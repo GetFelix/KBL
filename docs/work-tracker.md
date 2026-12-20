@@ -467,9 +467,9 @@ does not parse, an unknown kind of work or text over the inline limit is a
 | `POST /v1/work/rulings/finding` `{item, text}` | Agent only. Writes a `finding` thread entry, never a reply, and answers `{n, feature, offset}`. At most 5 an attempt and 100 on a feature (`limit_reached`) |
 | `POST /v1/work/docs` `{item}` | Agent only, for the holder of an `analysis` item. Reads the feature's docs, rels, items, edges, link proposals and `code_index`, as `work_docs` says. `409` with `why: not_analysis` for any other item |
 | `POST /v1/work/docs/propose` `{item, link, reason, docs?}` | Agent only, for the holder of an `analysis` item. Writes `analysis_proposed` on the feature above it, as the token's agent, and answers `{proposal, feature, offset}`. The link is checked by the rules of the record an accept would write, so `409` with `cycle`, `outside_feature`, `unknown_doc`, `duplicate`, `no_change` or `bad_path` writes nothing; `unknown_repo` for a proposed doc in a repo the team's work does not name; `limit_reached` past 40 open from this agent, 100 open from agents, 200 ever from this agent or 1000 on the feature |
-| `POST /v1/work/context` `{item}` | Reads an item's context entries and the notes people left for the attempt, and the [architecture slice](#the-architecture-slice) when its repo has a map |
+| `POST /v1/work/context` `{item}` | Reads an item's context entries and the notes people left for the attempt, and the [architecture slice](#the-architecture-slice) when its repo has a map. Under a feature whose ruling set moved past the version the item is built on, it also has `rulings_moved`, `rulings_version` and `built_on` |
 | `POST /v1/work/context/add` `{item, entry, text}` | Writes a context entry on an item the agent holds, or on the parent of a child it holds. An agent replaces only entries it wrote itself: upstream text, the fold's entries and a person's notes stay as written |
-| `POST /v1/work/progress` `{item, note, branch, pr}` | Records progress on the held item |
+| `POST /v1/work/progress` `{item, note, branch, pr}` | Records progress on the held item. Like every write about the held item, its answer says `rulings_moved`, with `rulings_version` and `built_on`, when the feature's ruling set moved past the version the item is built on |
 | `POST /v1/work/decide` | A decision: `phase`, `so_far`, `why` and `commit` are required; `evidence` is a list of `{stream, offset}` (see Evidence below) |
 | `POST /v1/work/step` `{item, command, exit_code, output}` | A command the agent ran |
 | `POST /v1/work/edit` `{item, file, hunk, decision}` | A code change and the offset of the decision it carries out |
@@ -3130,6 +3130,15 @@ agent changes rules.
   also opens a retro on its own once it reaches 5, or `comments` (1 to 50)
   in `POST /v1/work/retro`. The same comment id counts once, and a comment
   that comes while the repo's retro is open never counts.
+  On GitHub, ingest reads them each time an open request of ours changes
+  (its head, or GitHub's change time): the bodies of reviews that asked for
+  changes or commented, and the newest 100 inline comments, at most
+  `review_comment_reads_per_poll` listings a poll (default 20). A thread of
+  replies counts once. Only people GitHub lists as owner, member or
+  collaborator count; the request's author, bots and ingest's own logins do
+  not. A comment's file goes on the record only when it is already plain.
+  Ingest remembers the last 500 ids it sent for a request, and a log below
+  format 63 is asked again next poll.
 - **The threshold.** A repo opens a retro when its count reaches 5, or the
   threshold a person set with `POST /v1/work/retro {source, repo, threshold?,
   comments?, off?}` (`retro_set`, 1 to 50; `bad_retro` otherwise). `off: true` drops the

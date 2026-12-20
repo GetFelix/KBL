@@ -1,0 +1,1 @@
+KBL's own architecture files catch up with what the new `architecture` CI job found: the links between core's fold and map code, the org fold's use of sealed keys, intake's and the worker key's calls, the writer's use of the map, and parts for policy replay, the triage policy, provenance and PagerDuty incidents (#771).

@@ -51,6 +51,10 @@ pub(crate) struct Config {
     /// recently merged roots. The rest wait for the next poll.
     #[serde(default = "default_deploy_reads")]
     pub(crate) deploy_reads_per_poll: u32,
+    /// The most inline comment listings one poll reads across agents'
+    /// requests, for retro. The rest wait for the next poll.
+    #[serde(default = "default_review_comment_reads")]
+    pub(crate) review_comment_reads_per_poll: u32,
     /// Whether ingest merges the pull requests the tracker says a lane-based
     /// merge would merge now (auto-merge, format 57). Off unless set, so a
     /// person turning auto-merge on for a repo merges nothing until the
@@ -103,6 +107,10 @@ fn default_release_compares() -> u32 {
 }
 
 fn default_deploy_reads() -> u32 {
+    20
+}
+
+fn default_review_comment_reads() -> u32 {
     20
 }
 

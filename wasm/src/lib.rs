@@ -867,6 +867,38 @@ impl Folder {
         serde_json::to_string(&arch.place(&work)).expect("plain data serializes")
     }
 
+    /// Where the roots `repo` merged in `from_ms..to_ms` struggled, per
+    /// element of its architecture: `{from_ms, to_ms, min_sample,
+    /// followup_days, elements: [{element, merged, reverted, rolled_back,
+    /// rework, fix_checks, failed_attempts, followups, examples}], moved,
+    /// unplaced, omitted}`. See `kbl_core::architecture::Hotspots`. Answers
+    /// `{"error": "bad_tree"}` for a tree that does not read.
+    pub fn architecture_hotspots_json(
+        &self,
+        repo: &str,
+        tree: &str,
+        from_ms: f64,
+        to_ms: f64,
+    ) -> String {
+        let Ok(arch) = serde_json::from_str::<kbl_core::architecture::Architecture>(tree) else {
+            return json!({ "error": "bad_tree" }).to_string();
+        };
+        let ms = |v: f64| {
+            if v.is_finite() && v > 0.0 {
+                v as u64
+            } else {
+                0
+            }
+        };
+        let (from, to) = (ms(from_ms), ms(to_ms));
+        let (done, omitted) = self
+            .state
+            .architecture_done(repo, from, to, |o| self.files.get(&o).map(String::as_str));
+        let mut h = arch.hotspots(&done, from, to);
+        h.omitted = omitted;
+        serde_json::to_string(&h).expect("plain data serializes")
+    }
+
     /// The slice of `repo`'s architecture that `item`'s work touches, as the
     /// tracker gives it to the agent holding the item: `{spots, elements,
     /// unplaced?, cut}`. See `kbl_core::architecture::Slice`. `null` when the

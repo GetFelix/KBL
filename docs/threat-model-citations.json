@@ -186,6 +186,9 @@
  "core/src/architecture/diff.rs#diff": [
   "cut(&mut d, MAX_DELTA_ENTRIES);"
  ],
+ "core/src/architecture/hotspots.rs#Architecture::hotspots": [
+  "heat.entry(id.to_owned()).or_default().add(d);"
+ ],
  "core/src/architecture/slice.rs#Architecture::slice": [
   "order.truncate(MAX_SLICE_ELEMENTS);",
   "while serde_json::to_vec(&slice).map_or(0, |b| b.len()) > MAX_SLICE_BYTES {"
@@ -632,7 +635,7 @@
  ],
  "core/src/work_fold/baselines.rs#State::baselines": [
   "if m.at_ms.saturating_add(within) > to_ms {",
-  ".filter(|n| n.at_ms > m.at_ms && n.repo == m.repo)"
+  "if let Some((n, by_pr, shared)) = followup(list, i, within) {"
  ],
  "core/src/work_fold/deploys.rs#State::rolled_back": [
   ".ok_or(Reject::UnknownEntry)?;",
@@ -1035,6 +1038,11 @@
   ".any(|o| o.eq_ignore_ascii_case(&format!(\"{app}[bot]\")))",
   "if own.iter().any(|o| o.eq_ignore_ascii_case(by)) {"
  ],
+ "ingest/src/github.rs#counted_voice": [
+  "Some(\"OWNER\" | \"MEMBER\" | \"COLLABORATOR\")",
+  "&& x[\"user\"][\"type\"].as_str() != Some(\"Bot\")",
+  "&& !own.iter().any(|o| o.eq_ignore_ascii_case(who))"
+ ],
  "ingest/src/github.rs#list_dir": [
   ".take(MAX_DIR_ENTRIES)",
   "let name = e[\"name\"].as_str().filter(|n| plain(n))?;"
@@ -1223,6 +1231,10 @@
   "if listed == MAX_DIRS {",
   "if was == Some(listing) {",
   "if *reads < found.len() || self.pages_left() < found.len() {"
+ ],
+ "ingest/src/sync/comments.rs#Ingest::report_comments": [
+  "if p.comment_reads >= self.settings.review_comment_reads || self.pages_left() < 2 {",
+  "for chunk in new.chunks(MAX_REVIEW_COMMENTS) {"
  ],
  "ingest/src/sync/features.rs#Ingest::relay_commands": [
   "strangers.waits(c.id, real_held)",

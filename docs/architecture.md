@@ -249,6 +249,44 @@ box opens the map at that part.
 
 ![One item marked: the boxes that hold its spots](design/img/architecture-place-focus.png)
 
+## Where work struggles
+
+Merged work leaves the map, but what came of it doesn't have to. For the
+roots a repo merged in a window, the map can count, per element, how many a
+later request reverted, how many deploys rolled back, how many `rework`
+items they drew, how many fix checks and attempts that never finished sat
+under them, and how many a later merge changed again within 14 days (a
+follow-up, the same rework the [baselines](work-tracker.md#baselines)
+count).
+
+- A root is placed by the paths ingest read on the request that merged, or
+  its `files` entry when there are none. Path evidence stops at a component
+  or module: a type, function or method gets counts only from a code link.
+- A root whose paths ingest cut short lands on the system. A root whose
+  paths no element holds any more is counted as moved, and one with no paths
+  and no code link as unplaced.
+- Counts roll up: a root counts once on every element it lands in and every
+  element above it, however many of its files the element holds.
+- Rates mean something only from 5 merges in an element; below that only the
+  counts are given. At most 2,000 roots of a repo are read, newest first,
+  and the rest are counted.
+
+On the map, **Heat** in the bar turns this on. Pick what it counts (reverts
+and rollbacks, rework items and fix checks, merges changed again, or failed
+attempts) and the window (30 or 90 days); both stay in the address, so a
+heated view can be shared. Each box takes one of four steps of one warm hue,
+and its second line says the rate in words, such as "reverted 31% of 16",
+with a step glyph in the corner, so colour is never the only sign. A box
+with fewer than 5 merges is hatched and says "too few merges". The detail
+lists a selected box's counts and the roots behind the measure; with nothing
+selected it lists the three hottest parts inside, each a button that opens
+it. The list view sorts the parts inside hottest first.
+
+Hotspots rank parts of the code, never people or agents: no count is broken
+down by holder. `Architecture::hotspots` counts what
+`State::architecture_done` reads from the fold, and the app asks
+`Folder::architecture_hotspots_json` for it. It adds nothing to the log.
+
 ## Keeping the files true
 
 The files only help while they match the code, so `arch check` proves the
