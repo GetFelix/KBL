@@ -1,0 +1,1 @@
+A retro's item panel shows what opened it, what its signals said (review comments quoted under their file and line, linked to the comment on GitHub) and the proposed change, with Accept change and Reject while no agent holds it. `GET /v1/work/items/{item}/retro` gives a person the retro's note and its signals' texts (#776).

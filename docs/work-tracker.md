@@ -603,6 +603,7 @@ A person's token can also read the team's work. These calls write nothing:
 | `GET /v1/work/agents` | The names of the team's agents an item can be assigned to, as `{agents}`: the token file's, and those added with `kbl-tool agent add` and not revoked. The dashboard's assign picker lists them |
 | `GET /v1/work/items/{item}/history` | The records about the item, oldest first, each as `{offset, record}`: every record that names it, and those that point at it (a link to it, a prerequisite that created it or waits on it, a triage answer that calls it a duplicate). One answer holds at most 500 records and reads at most 20,000; `next` is the offset to pass as `?from=` for the rest, or null at the end of the log. A `from` past the end of the log is an empty answer with `next` null. A record the fold refused carries `rejected` with the reason, as of `at`, the log offset the tracker's state has reached |
 | `GET /v1/work/items/{item}/provenance` | A merged root's [provenance statement](#provenance): an in-toto statement for the commit its request merged as. `409` with `not_merged`, `not_a_root`, `no_commit` or `unknown_item` when there is none |
+| `GET /v1/work/items/{item}/retro` | A [retro](#retro) as a person decides it: `retro` is its note (repo, signals, count, threshold, `group`, `proposal`), and `said` has one entry per signal record, oldest first, with its `text` and, for a `review_comments` record, its `pr` and `comments`. A record retention trimmed has neither. `409` with `not_retro` for any other item |
 | `GET /v1/work/metrics/time-to-human` | Time to first human action over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.count`, `p50_ms` and `p90_ms` of the waits a person ended in the window, the same per reason in `by_kind` (`proposal`, `question`, `failure`, `review`, `other`), `open` (items waiting now with no person action yet) and `oldest_open_since_ms`. `truncated` is true, with `complete_since_ms`, when the oldest finished waits were dropped past the 20,000 kept, or the tracker restored its state from a snapshot, and the window reaches back before what the fold has seen. Open waits are not in the percentiles. See [Time to first human action](#time-to-first-human-action) |
 | `GET /v1/work/metrics/summary-trust` | How often the summaries people marked were marked accurate over the last `?days=` days (default 30, from 1 to 366), for the team: `stats.rated` (attempts whose standing mark was written in the window), `accurate`, `not_accurate`, `accurate_permille` (null with nothing rated), `unrated` (finished attempts with no mark now, whatever the window), `min_sample` (10) and `undated`. A person only. See [Summary trust](#summary-trust) |
 | `GET /v1/work/lines` | Each repo's [line](#stopping-the-line): `{lines: [{target, on_main_red, stop, waiting, history}], at}`. `stop` is `{cause, reason, at, at_ms, fix?}` while the line is stopped, `waiting` counts the items it holds back now, and `history` lists the last 20 stops with when and why each ended. Person only |
@@ -3180,6 +3181,12 @@ agent changes rules.
   the person makes the change in the repo. `POST /v1/work/retro/reject {item, reason?}` (`retro_rejected`)
   turns it down. Either closes the retro. Only a person decides, and not while
   an agent holds the item (`not_ready`).
+- **In the app.** A retro's item panel has a **Retro** block: what opened it
+  (the count against the threshold, and the review comments' concern), what
+  its signals said from `GET /v1/work/items/{item}/retro`, with each review
+  comment quoted under its file and line and linked to where it was said on
+  GitHub, and the proposed change as it would apply. While no agent holds
+  it, **Accept change** and **Reject** (with an optional reason) decide it.
 
 | Record | Written by | Holds |
 | --- | --- | --- |

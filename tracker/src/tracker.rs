@@ -3674,11 +3674,33 @@ impl<B: Broker> Tracker<B> {
     }
 
     /// Reads the texts of the records at `offsets` back from the log, for the
-    /// ones the cache let go. It takes no lock: callers drop the core lock
-    /// first, so a slow read stalls no writer. One pass over the log serves
-    /// every offset, and a page that starts elsewhere or skips a blank offset
-    /// is scanned to the exact record. The caller puts what it gets in the cache.
+    /// ones the cache let go. The caller puts what it gets in the cache.
     async fn read_texts(&self, offsets: &[u64]) -> Result<HashMap<u64, TextRead>, Error> {
+        Ok(self
+            .read_records(offsets)
+            .await?
+            .into_iter()
+            .map(|(o, rec)| {
+                let read = match rec {
+                    None => TextRead::Gone,
+                    Some(r) => texts::text_of(&r)
+                        .or_else(|| texts::signal_text(&r))
+                        .map_or(TextRead::NoText, TextRead::Text),
+                };
+                (o, read)
+            })
+            .collect())
+    }
+
+    /// Reads the records at `offsets` back from the log; `None` where
+    /// retention trimmed one or the offset holds none. It takes no lock:
+    /// callers drop the core lock first, so a slow read stalls no writer. One
+    /// pass over the log serves every offset, and a page that starts
+    /// elsewhere or skips a blank offset is scanned to the exact record.
+    async fn read_records(
+        &self,
+        offsets: &[u64],
+    ) -> Result<HashMap<u64, Option<WorkRecord>>, Error> {
         let mut pending: BTreeSet<u64> = offsets.iter().copied().collect();
         let mut found = HashMap::new();
         let mut from = 0;
@@ -3688,7 +3710,7 @@ impl<B: Broker> Tracker<B> {
                 .io(None, self.0.broker.read_page(WORK_EVENTS, from))
                 .await
                 .map_err(|e| {
-                    Error::Unavailable(format!("reading a text from the log failed: {e:#}"))
+                    Error::Unavailable(format!("reading a record from the log failed: {e:#}"))
                 })?;
             for (o, payload) in records {
                 // A wanted offset the page passed holds no record.
@@ -3696,19 +3718,14 @@ impl<B: Broker> Tracker<B> {
                     && w < o
                 {
                     pending.pop_first();
-                    found.insert(w, TextRead::Gone);
+                    found.insert(w, None);
                 }
                 if pending.first() == Some(&o) {
                     pending.pop_first();
                     let rec = read(&payload).map_err(|e| {
                         Error::Unavailable(format!("{WORK_EVENTS} offset {o} does not decode: {e}"))
                     })?;
-                    found.insert(
-                        o,
-                        texts::text_of(&rec.record)
-                            .or_else(|| texts::signal_text(&rec.record))
-                            .map_or(TextRead::NoText, TextRead::Text),
-                    );
+                    found.insert(o, Some(rec.record));
                 }
             }
             match next {
@@ -3718,7 +3735,7 @@ impl<B: Broker> Tracker<B> {
         }
         // Past the end of the log, or trimmed away.
         for w in pending {
-            found.insert(w, TextRead::Gone);
+            found.insert(w, None);
         }
         Ok(found)
     }

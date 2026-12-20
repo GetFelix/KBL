@@ -150,6 +150,9 @@ fn PanelFor(id: String) -> Element {
                         if let Some(story) = story.clone() {
                             StorySection { item: item.clone(), story }
                         }
+                        if let Some(r) = item.retro.clone() {
+                            RetroOf { item: item.clone(), r }
+                        }
                         Linked { item: item.clone() }
                         if !item.incidents.is_empty() {
                             IncidentsOf { item: item.clone() }
@@ -1191,6 +1194,159 @@ fn IncidentsOf(item: ItemRow) -> Element {
                     li { "{l}" }
                 }
             }
+        }
+    }
+}
+
+/// A retro: what opened it, what its signals said (review comments as quotes with a link to
+/// where each was said), and the change its holder proposed, which a person accepts or rejects.
+#[component]
+fn RetroOf(item: ItemRow, r: crate::logic::retro::RetroRow) -> Element {
+    use crate::logic::retro::{
+        accept_effect, accept_request, change, parse_read, refusal, reject_request, summary,
+    };
+    let store: Store = use_context();
+    let mut reason = use_signal(String::new);
+    let mut sending = use_signal(|| false);
+    let mut said = use_signal(|| None::<String>);
+    let read_id = item.id.clone();
+    let source = item.source.clone();
+    // Read again once the retro's signals or proposal change.
+    let stamp = (r.signals, r.proposal.is_some(), r.decided);
+    let read = use_resource(use_reactive!(|stamp| {
+        let id = read_id.clone();
+        let source = source.clone();
+        let _ = stamp;
+        async move {
+            app::retro_read(store, id)
+                .await
+                .map(|v| parse_read(&v, source.as_deref()))
+        }
+    }));
+    let signed_in = app::signed_in(store).is_some();
+    let busy = *sending.read();
+    let can_decide = signed_in && r.open_proposal(item.holder.is_some());
+    let proposed = r.proposal.as_ref().and_then(change);
+    let effect = r.proposal.as_ref().map(accept_effect);
+    let decided = match r.decided {
+        Some(true) => Some("You accepted this change."),
+        Some(false) => Some("You rejected this change."),
+        None => None,
+    };
+    let mut send = move |req: crate::logic::features::Request| {
+        sending.set(true);
+        said.set(None);
+        spawn(async move {
+            match app::feature_send(store, req).await {
+                Ok(_) => said.set(Some("Saved.".into())),
+                Err((w, body)) => {
+                    let why = body["why"].as_str().and_then(refusal);
+                    said.set(Some(why.map_or(w, str::to_owned)));
+                }
+            }
+            sending.set(false);
+        });
+    };
+    let mut send_reject = send;
+    let accept_id = item.id.clone();
+    let reject_id = item.id.clone();
+    let line = summary(&r);
+    rsx! {
+        section { class: "retro-of", aria_labelledby: "retro-of-title",
+            h3 { class: "panel-sec", id: "retro-of-title", "Retro" }
+            p { class: "note", "{line}" }
+            match read.read().clone() {
+                None => rsx! { p { class: "muted", "Reading what the signals said\u{2026}" } },
+                Some(Err(why)) => rsx! { p { class: "muted", "{why}" } },
+                Some(Ok(got)) => rsx! {
+                    if let Some(why) = got.why.clone() {
+                        p { span { class: "muted", "Why: " } "{why}" }
+                    }
+                    ul { class: "retro-said",
+                        for (n, s) in got.said.iter().enumerate() {
+                            li { key: "{n}",
+                                if let Some(t) = &s.text {
+                                    p { class: "retro-text", "{t}" }
+                                }
+                                for q in s.quotes.iter() {
+                                    blockquote { key: "{q.id}", class: "retro-quote",
+                                        p { "{q.body}" }
+                                        footer { class: "muted",
+                                            if let Some(place) = &q.place {
+                                                span { class: "retro-place", "{place}" }
+                                                " "
+                                            }
+                                            if let Some(href) = &q.link {
+                                                a { href: "{href}", target: "_blank", rel: "noopener", "Where it was said" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if got.gone > 0 {
+                        p { class: "muted",
+                            "{got.gone} older record"
+                            if got.gone == 1 { " is" } else { "s are" }
+                            " no longer on the log."
+                        }
+                    }
+                },
+            }
+            if let Some(c) = proposed {
+                div { class: "retro-change",
+                    h4 { class: "retro-change-title", "{c.heading}" }
+                    if !c.facts.is_empty() {
+                        dl { class: "retro-facts",
+                            for (k, v) in c.facts.iter() {
+                                dt { key: "{k}", "{k}" }
+                                dd { "{v}" }
+                            }
+                        }
+                    }
+                    if let Some(t) = &c.text {
+                        pre { class: "retro-change-text", "{t}" }
+                    }
+                    if let Some(d) = decided {
+                        p { class: "note", "{d}" }
+                    } else if let Some(e) = effect {
+                        p { class: "muted", "{e}" }
+                    }
+                }
+            } else if r.decided.is_none() {
+                p { class: "muted", "No change proposed yet." }
+            }
+            if can_decide {
+                label { class: "field",
+                    span { class: "field-label", "Why not (for a reject, optional)" }
+                    input {
+                        r#type: "text",
+                        maxlength: "500",
+                        disabled: busy,
+                        value: "{reason}",
+                        oninput: move |ev: Event<FormData>| reason.set(ev.value()),
+                    }
+                }
+                div { class: "row",
+                    button {
+                        class: "btn small primary",
+                        r#type: "button",
+                        disabled: busy,
+                        onclick: move |_| send(accept_request(&accept_id)),
+                        "Accept change"
+                    }
+                    button {
+                        class: "btn small",
+                        r#type: "button",
+                        disabled: busy,
+                        title: "Turn the proposal down and close the retro",
+                        onclick: move |_| send_reject(reject_request(&reject_id, &reason.read())),
+                        "Reject"
+                    }
+                }
+            }
+            p { class: "note", role: "status", "{said.read().clone().unwrap_or_default()}" }
         }
     }
 }

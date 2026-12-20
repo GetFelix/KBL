@@ -239,6 +239,50 @@ impl<B: Broker> Tracker<B> {
         }))
     }
 
+    /// A retro as a person decides it: its note (repo, signals, count,
+    /// threshold, group and proposal) and what its signals said, read back
+    /// from the log: `said` has one entry per signal record, oldest first,
+    /// with its `text`, and for a `review_comments` record its `pr` and
+    /// `comments`. A record retention trimmed has neither. `not_retro` for
+    /// any other item.
+    pub(crate) async fn retro_read(&self, id: &ItemId) -> Result<Value, Error> {
+        self.begin().await?;
+        let (note, offsets) = {
+            let core = self.0.core.lock().await;
+            let it = core.state.items.get(id).ok_or_else(unknown_item)?;
+            let note = it.retro.clone().ok_or_else(|| Error::Refused {
+                why: "not_retro".into(),
+            })?;
+            let mut offsets: Vec<u64> = note.signals.iter().map(|s| s.at).collect();
+            offsets.sort_unstable();
+            offsets.dedup();
+            (note, offsets)
+        };
+        let records = self.read_records(&offsets).await?;
+        let said: Vec<Value> = offsets
+            .iter()
+            .map(|o| match records.get(o).and_then(Option::as_ref) {
+                None => json!({ "at": o }),
+                Some(WorkRecord::ReviewComments { pr, comments, .. }) => json!({
+                    "at": o,
+                    "text": super::texts::review_comments_text(pr, comments),
+                    "pr": pr,
+                    "comments": comments,
+                }),
+                Some(rec) => json!({
+                    "at": o,
+                    "text": super::texts::text_of(rec)
+                        .or_else(|| super::texts::signal_text(rec))
+                        .and_then(|c| match c {
+                            kbl_core::content::Content::Text(t) => Some(t),
+                            kbl_core::content::Content::Artifact(_) => None,
+                        }),
+                }),
+            })
+            .collect();
+        Ok(json!({ "item": id, "retro": note, "said": said }))
+    }
+
     /// A merged root's provenance: an in-toto statement for the commit its
     /// request merged as, built from the fold (docs/work-tracker.md#provenance).
     pub(crate) async fn provenance(&self, id: &ItemId) -> Result<Value, Error> {
