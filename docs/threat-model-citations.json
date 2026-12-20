@@ -1035,6 +1035,11 @@
   ".any(|o| o.eq_ignore_ascii_case(&format!(\"{app}[bot]\")))",
   "if own.iter().any(|o| o.eq_ignore_ascii_case(by)) {"
  ],
+ "ingest/src/github.rs#counted_voice": [
+  "Some(\"OWNER\" | \"MEMBER\" | \"COLLABORATOR\")",
+  "&& x[\"user\"][\"type\"].as_str() != Some(\"Bot\")",
+  "&& !own.iter().any(|o| o.eq_ignore_ascii_case(who))"
+ ],
  "ingest/src/github.rs#list_dir": [
   ".take(MAX_DIR_ENTRIES)",
   "let name = e[\"name\"].as_str().filter(|n| plain(n))?;"
@@ -1223,6 +1228,10 @@
   "if listed == MAX_DIRS {",
   "if was == Some(listing) {",
   "if *reads < found.len() || self.pages_left() < found.len() {"
+ ],
+ "ingest/src/sync/comments.rs#Ingest::report_comments": [
+  "if p.comment_reads >= self.settings.review_comment_reads || self.pages_left() < 2 {",
+  "for chunk in new.chunks(MAX_REVIEW_COMMENTS) {"
  ],
  "ingest/src/sync/features.rs#Ingest::relay_commands": [
   "strangers.waits(c.id, real_held)",

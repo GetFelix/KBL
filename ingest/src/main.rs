@@ -552,6 +552,7 @@ async fn drive<S: Source>(source: S, cfg: &Config, lanes: &Lanes, generation: u6
             reconcile_period: Some(cfg.reconcile_period()),
             release_compares: cfg.release_compares_per_poll,
             deploy_reads: cfg.deploy_reads_per_poll,
+            review_comment_reads: cfg.review_comment_reads_per_poll,
             merge_due: cfg.merge_due,
             decide_commands: cfg.decide_commands,
         },

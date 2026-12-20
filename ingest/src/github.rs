@@ -21,11 +21,11 @@ use kbl_core::work::{
 use crate::source::{
     ChangedPaths, Changes, Closed, Comment, Compared, Cursor, Decided, DeployQuery, DirEntry,
     Failure, Fetched, FileRead, HeadLabels, Issue, IssueRef, Links, LiveDeploy, LiveRead, MainRun,
-    Marked, MergeAnswer, PullRequest, Release, Releases, RevertPr, Source, SourceError, Thread,
-    WriteBack,
+    Marked, MergeAnswer, PullRequest, Release, Releases, RevertPr, ReviewRead, Source, SourceError,
+    Thread, WriteBack,
 };
 use crate::sync::tail;
-use kbl_core::work::MAX_DEPLOY_ENVS;
+use kbl_core::work::{MAX_DEPLOY_ENVS, ReviewComment};
 use kbl_core::work_fold::{env_ok, sha_ok};
 
 pub(crate) mod app;
@@ -823,7 +823,13 @@ impl<T: Transport> Source for Github<T> {
             || pull["requested_teams"]
                 .as_array()
                 .is_some_and(|a| !a.is_empty());
+        let mut said = ReviewRead {
+            author: author.clone(),
+            updated: pull["updated_at"].as_str().unwrap_or_default().to_owned(),
+            bodies: Vec::new(),
+        };
         status.review = if let Some(reviews) = self.reviews(&base).await? {
+            said.bodies = review_bodies(&reviews, &author, &self.own);
             review_state(&reviews, &author, asked)
         } else if asked {
             PrReview::Requested
@@ -843,6 +849,7 @@ impl<T: Transport> Source for Github<T> {
                 .as_str()
                 .unwrap_or_default()
                 .to_owned(),
+            said: Some(said),
             ..Failure::default()
         };
         if let Some(sha) = pull["head"]["sha"].as_str() {
@@ -888,6 +895,46 @@ impl<T: Transport> Source for Github<T> {
             merge: None,
             failure,
         }))
+    }
+
+    /// The newest 100 inline comments on the pull request, from people whose
+    /// words count toward a retro, a reply under its thread's id. `None` when
+    /// GitHub does not list them.
+    async fn review_comments(
+        &self,
+        id: &IssueRef,
+        author: &str,
+    ) -> Result<Option<Vec<ReviewComment>>, SourceError> {
+        let url = format!(
+            "{}/repos/{}/pulls/{}/comments?per_page=100&sort=created&direction=desc",
+            self.api, id.repo, id.number
+        );
+        let res = self.call(Req::get(url)).await?;
+        let Some(list) = res.body.as_array().filter(|_| res.status == 200) else {
+            return Ok(None);
+        };
+        Ok(Some(
+            list.iter()
+                .filter(|c| counted_voice(c, author, &self.own))
+                .filter_map(|c| {
+                    let body = c["body"].as_str().filter(|b| !b.trim().is_empty())?;
+                    Some(ReviewComment {
+                        // A reply takes its thread's id, so a thread counts once.
+                        id: format!(
+                            "comment-{}",
+                            c["in_reply_to_id"].as_u64().or_else(|| c["id"].as_u64())?
+                        ),
+                        path: comment_path(c["path"].as_str()),
+                        line: c["line"]
+                            .as_u64()
+                            .or_else(|| c["original_line"].as_u64())
+                            .and_then(|l| u32::try_from(l).ok()),
+                        body: comment_body(body),
+                        at_ms: c["created_at"].as_str().and_then(parse_utc_ms).unwrap_or(0),
+                    })
+                })
+                .collect(),
+        ))
     }
 
     /// The pull request's files, 100 to a page, following GitHub's next
@@ -1971,6 +2018,68 @@ pub(crate) fn plain_ref(s: &str) -> bool {
         && !s.contains("..")
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+' | b'/'))
+}
+
+/// Whether `x`, a review or a comment, is from a person with write access to
+/// the repo who is not the request's author, a bot or one of ours: the only
+/// words that count toward a retro.
+fn counted_voice(x: &Value, author: &str, own: &[String]) -> bool {
+    let who = x["user"]["login"].as_str().unwrap_or_default();
+    matches!(
+        x["author_association"].as_str(),
+        Some("OWNER" | "MEMBER" | "COLLABORATOR")
+    ) && !who.is_empty()
+        && !who.eq_ignore_ascii_case(author)
+        && x["user"]["type"].as_str() != Some("Bot")
+        && !own.iter().any(|o| o.eq_ignore_ascii_case(who))
+}
+
+/// A comment's text cut to the record's bound, on a character boundary.
+fn comment_body(s: &str) -> String {
+    let max = kbl_core::work::MAX_REVIEW_COMMENT_BODY;
+    if s.len() <= max {
+        return s.to_owned();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
+
+/// A comment's file as the record takes it: already plain, or none.
+fn comment_path(p: Option<&str>) -> Option<String> {
+    let p = p?;
+    (p.len() <= kbl_core::work::MAX_REVIEW_COMMENT_PATH
+        && !p.ends_with('/')
+        && kbl_core::overlap::normalise(p).as_deref() == Some(p))
+    .then(|| p.to_owned())
+}
+
+/// The bodies of reviews that asked for changes or commented, from people
+/// whose words count, as review comments with no file. The id is the
+/// review's, marked apart from inline comments'.
+fn review_bodies(reviews: &Value, author: &str, own: &[String]) -> Vec<ReviewComment> {
+    reviews
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| matches!(r["state"].as_str(), Some("CHANGES_REQUESTED" | "COMMENTED")))
+        .filter(|r| counted_voice(r, author, own))
+        .filter_map(|r| {
+            let body = r["body"].as_str().filter(|b| !b.trim().is_empty())?;
+            Some(ReviewComment {
+                id: format!("review-{}", r["id"].as_u64()?),
+                path: None,
+                line: None,
+                body: comment_body(body),
+                at_ms: r["submitted_at"]
+                    .as_str()
+                    .and_then(parse_utc_ms)
+                    .unwrap_or(0),
+            })
+        })
+        .collect()
 }
 
 /// The review state from a pull request's reviews: each reviewer's latest

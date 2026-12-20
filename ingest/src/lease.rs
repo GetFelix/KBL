@@ -845,6 +845,19 @@ impl<S: Source> Source for Fenced<S> {
         read_elsewhere(&self.lessee, &id.repo, self.inner.pr_paths(id, max)).await
     }
 
+    async fn review_comments(
+        &self,
+        id: &IssueRef,
+        author: &str,
+    ) -> Result<Option<Vec<kbl_core::work::ReviewComment>>, SourceError> {
+        read_elsewhere(
+            &self.lessee,
+            &id.repo,
+            self.inner.review_comments(id, author),
+        )
+        .await
+    }
+
     async fn fetch(&self, id: &IssueRef) -> Result<Fetched, SourceError> {
         self.lessee.check(Some(&id.repo))?;
         scoped(vec![id.repo.to_owned()], self.inner.fetch(id)).await
