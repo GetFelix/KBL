@@ -3155,7 +3155,8 @@ agent changes rules.
   context has one entry per signal, `signal_001` and on, each pointing at the
   signal's record, so `work_context` reads back what was said: a release or
   give-up reason, a finding's title and scenario, the failed checks, a
-  refusal's reason. Nothing else is widened: the retro's holder reads no
+  refusal's reason, the review comments of a `review_comments` record, each
+  after its file and line. Nothing else is widened: the retro's holder reads no
   other root's context, no holdout scenario, and no item it does not hold.
 - **The proposal.** The holder calls `work_retro_propose` once, with one
   change, `why` (at most 2 KiB) and the offsets of the signals it rests on,
