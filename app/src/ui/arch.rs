@@ -216,13 +216,13 @@ fn Tree(t: ArchTree, repos: Vec<String>, reread: EventHandler<()>) -> Element {
                 match mode {
                     MapMode::Graph => rsx! {
                         p { class: "note graph-legend", "{LEGEND}" }
-                        Drawing { level: level.clone(), v: v.clone(), places: places.clone(), all: *all.read(), waiting: waiting.clone() }
+                        Drawing { level: level.clone(), v: v.clone(), places: places.clone(), all: *all.read(), waiting: waiting.clone(), drift: t.drift.clone() }
                     },
                     MapMode::List => rsx! { List { level: level.clone(), places: places.clone() } },
                     MapMode::Auto => rsx! {
                         div { class: "map-wide",
                             p { class: "note graph-legend", "{LEGEND}" }
-                            Drawing { level: level.clone(), v: v.clone(), places: places.clone(), all: *all.read(), waiting: waiting.clone() }
+                            Drawing { level: level.clone(), v: v.clone(), places: places.clone(), all: *all.read(), waiting: waiting.clone(), drift: t.drift.clone() }
                         }
                         div { class: "map-narrow", List { level: level.clone(), places: places.clone() } }
                     },
@@ -366,6 +366,7 @@ fn StationRow(t: ArchTree, reread: EventHandler<()>) -> Element {
         .as_ref()
         .filter(|s| s.open.is_none())
         .and_then(|s| s.last.clone());
+    let drift = t.drift.clone();
     let can = can_ask(&t, app::signed_in(store).is_some(), app::on_fixture(store));
     // Once the page shows the pass, the ask is done and its words with it.
     let waiting = *asked.read() && !pass_open(&t);
@@ -404,6 +405,9 @@ fn StationRow(t: ArchTree, reread: EventHandler<()>) -> Element {
                     "."
                 }
             }
+            if let Some(d) = drift {
+                DriftLine { d }
+            }
             if ask {
                 button {
                     class: "btn small",
@@ -419,6 +423,35 @@ fn StationRow(t: ArchTree, reread: EventHandler<()>) -> Element {
                 role: "status",
                 aria_busy: if busy { "true" } else { "false" },
                 "{heard}"
+            }
+        }
+    }
+}
+
+/// The tracker's last count of what the files leave out, with its trend as a small line and in
+/// words beside it.
+#[component]
+fn DriftLine(d: crate::logic::arch::Drift) -> Element {
+    let line = crate::logic::arch::drift_line(&d);
+    let trend = crate::logic::arch::drift_trend(&d);
+    let points = crate::logic::arch::sparkline(&d.points, 80.0, 16.0);
+    let shown = trend.clone().unwrap_or_default();
+    rsx! {
+        p { class: "note arch-drift",
+            "{line}"
+            if !points.is_empty() {
+                " "
+                svg {
+                    class: "arch-spark",
+                    width: "80",
+                    height: "16",
+                    view_box: "0 -1 80 18",
+                    "aria-hidden": "true",
+                    polyline { points: "{points}" }
+                }
+            }
+            if trend.is_some() {
+                " {shown}"
             }
         }
     }
@@ -460,6 +493,7 @@ fn Drawing(
     places: Places,
     all: bool,
     waiting: Vec<crate::logic::structure::Waiting>,
+    drift: Option<crate::logic::arch::Drift>,
 ) -> Element {
     let mut hover = use_signal(|| None::<String>);
     let sel = v
@@ -701,11 +735,15 @@ fn Drawing(
                             c
                         },
                         work: work_in(&places, &p.id).len(),
+                        drift: crate::logic::arch::drift_badge(drift.as_ref(), &p.id).unwrap_or(0),
                         label: {
                             let mut l = part_text(&level, &p);
                             let n = work_in(&places, &p.id).len();
                             if n > 0 {
                                 l.push_str(&format!(", {}", plural(n, "open item")));
+                            }
+                            if let Some(g) = crate::logic::arch::drift_badge(drift.as_ref(), &p.id) {
+                                l.push_str(&format!(", {}", crate::logic::arch::drift_badge_text(g)));
                             }
                             l
                         },
@@ -742,6 +780,7 @@ fn PartBox(
     x: f64,
     y: f64,
     work: usize,
+    drift: u32,
     onpoint: EventHandler<Option<String>>,
 ) -> Element {
     let store: Store = use_context();
@@ -796,6 +835,12 @@ fn PartBox(
                 g { class: "arch-work",
                     rect { x: "{W - 38.0}", y: "-9", width: "32", height: "18", rx: "9" }
                     text { x: "{W - 22.0}", y: "4", text_anchor: "middle", "{b}" }
+                }
+            }
+            if drift > 0 {
+                g { class: "arch-drift-badge",
+                    rect { x: "{W - 122.0}", y: "-9", width: "38", height: "18", rx: "9" }
+                    text { x: "{W - 103.0}", y: "4", text_anchor: "middle", "+{drift}" }
                 }
             }
             if broken > 0 {

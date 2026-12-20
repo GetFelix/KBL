@@ -780,15 +780,18 @@ impl<B: Broker> Tracker<B> {
                 source: entry.source.clone(),
                 repo: entry.repo.clone(),
             };
-            core.state
+            let history = core
+                .state
                 .architecture_history(&target)
                 .map_or(Value::Null, |h| {
                     json!({
                         "count": h.count,
                         "last": h.changes.last(),
                     })
-                })
+                });
+            (history, Self::drift_view(&core.state, &target))
         };
+        let (history, drift) = history;
         let tree = match &entry.digest {
             None => Value::Null,
             Some(d) => self
@@ -808,6 +811,7 @@ impl<B: Broker> Tracker<B> {
             "violations": entry.violations,
             "station": station,
             "history": history,
+            "drift": drift,
         }))
     }
 

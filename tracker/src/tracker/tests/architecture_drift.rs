@@ -246,3 +246,24 @@ async fn a_repo_with_architecture_files_takes_its_call_graph_without_a_feature()
         .await;
     assert!(matches!(after, Err(Error::Refused { why }) if why == "not_wanted"));
 }
+
+#[tokio::test]
+async fn the_architecture_read_carries_the_drift() {
+    let fake = Fake::default();
+    let t = with_repo(&fake).await;
+    t.ingest_architecture_put(Some("github"), None, "o/r", C1, tree(3, 0))
+        .await
+        .unwrap();
+    let before = t.architecture_read(Some("o/r")).await.unwrap();
+    assert_eq!(before["drift"], Value::Null);
+    t.ingest_callgraph_put(None, None, "o/r", C1, graph(C1, 3))
+        .await
+        .unwrap();
+    let read = t.architecture_read(Some("o/r")).await.unwrap();
+    let d = &read["drift"];
+    assert_eq!(d["commit"], C1);
+    assert_eq!(d["totals"]["unlinked"], 2);
+    assert_eq!(d["parts"][0]["part"], "c00");
+    assert_eq!(d["points"].as_array().unwrap().len(), 1);
+    assert_eq!(d["swept"], Value::Null);
+}

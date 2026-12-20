@@ -195,6 +195,29 @@ impl<B: Broker> Tracker<B> {
         }
     }
 
+    /// A repo's drift for the architecture read: the last count, its parts,
+    /// the recent totals and the count when the station's last pass closed.
+    /// Null before the tracker has counted it.
+    pub(in crate::tracker) fn drift_view(state: &State, target: &Target) -> Value {
+        let Some(d) = state.architecture_drift_of(target) else {
+            return Value::Null;
+        };
+        let swept = state
+            .architecture_scope(target)
+            .and_then(|s| s.swept.as_ref())
+            .map(|s| s.gate);
+        json!({
+            "commit": d.commit,
+            "calls": d.calls,
+            "between": d.between,
+            "totals": d.totals,
+            "parts": d.parts,
+            "other": d.other,
+            "points": d.points,
+            "swept": swept,
+        })
+    }
+
     /// Whether the repo's last drift is already at `commit`.
     async fn drift_recorded(&self, target: &Target, commit: &str) -> bool {
         let core = self.0.core.lock().await;

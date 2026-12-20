@@ -2050,6 +2050,9 @@
   "state.format() >= kbl_core::work::FORMAT_V62",
   "&& h.digest.is_some()"
  ],
+ "tracker/src/tracker/architecture/drift.rs#Tracker::drift_view": [
+  "let Some(d) = state.architecture_drift_of(target) else {"
+ ],
  "tracker/src/tracker/architecture/drift.rs#Tracker::drift_write": [
   "if tree_commit != commit {",
   "Ok(Some(i)) if i.commit == commit => i,",
