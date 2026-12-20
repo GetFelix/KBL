@@ -53,6 +53,28 @@ pub struct ArchitectureScope {
     /// waits for a sweep or a person.
     #[serde(default, skip_serializing_if = "is_false")]
     pub drafted: bool,
+    /// The repo's drift when its last pass closed, which a rise is measured
+    /// from. Format 62.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swept: Option<SweptDrift>,
+    /// When drift last opened a pass, so it opens at most one a day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift_opened_ms: Option<u64>,
+}
+
+/// A repo's drift when a pass closed: what the gate counts (links with no
+/// `uses` plus undescribed files), in total and per part with any.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SweptDrift {
+    pub gate: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<(String, u32)>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub other: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl ArchitectureScope {
@@ -67,6 +89,8 @@ impl ArchitectureScope {
             first_seen_ms: None,
             last_commit: None,
             drafted: false,
+            swept: None,
+            drift_opened_ms: None,
         }
     }
 
@@ -90,6 +114,11 @@ pub struct ArchitectureNote {
     pub reason: ArchitectureReason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// For a pass drift opened: the parts whose count rose since the last
+    /// pass, by id (`""` for the system's own files, `other` for the parts
+    /// past the record's cap).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rose: Vec<String>,
 }
 
 /// The id of the pass the fold opens for a repo at `at`: the same on every replay.
@@ -148,6 +177,8 @@ impl State {
             ArchitectureReason::Missing | ArchitectureReason::Sweep if !by_tracker => {
                 return Err(Reject::ActorNotAllowed);
             }
+            // Only the fold opens a drift pass, from the tracker's count.
+            ArchitectureReason::Drift => return Err(Reject::ActorNotAllowed),
             _ => {}
         }
         if let Some(c) = commit
@@ -192,6 +223,29 @@ impl State {
             scope.last_commit = commit.map(str::to_string);
             return Ok(());
         }
+        self.open_pass(
+            offset,
+            rec.at_ms,
+            target,
+            reason,
+            commit,
+            by_person,
+            Vec::new(),
+        )
+    }
+
+    /// Opens a pass for `target`, under the cap on open passes.
+    #[allow(clippy::too_many_arguments)]
+    fn open_pass(
+        &mut self,
+        offset: u64,
+        at_ms: u64,
+        target: &Target,
+        reason: ArchitectureReason,
+        commit: Option<&str>,
+        by_person: bool,
+        rose: Vec<String>,
+    ) -> Result<(), Reject> {
         let open = self
             .architectures
             .iter()
@@ -207,17 +261,21 @@ impl State {
         let i = self.architecture_scope_index(target)?;
         let scope = &mut self.architectures[i];
         scope.open = Some(id.clone());
-        scope.last_opened_ms = Some(rec.at_ms);
+        scope.last_opened_ms = Some(at_ms);
         if commit.is_some() {
             scope.last_commit = commit.map(str::to_string);
         }
         if reason == ArchitectureReason::Missing {
             scope.drafted = true;
         }
+        if reason == ArchitectureReason::Drift {
+            scope.drift_opened_ms = Some(at_ms);
+        }
         let what = match reason {
             ArchitectureReason::Missing => "Draft the architecture files for",
             ArchitectureReason::Sweep => "Bring the architecture files up to date on",
             ArchitectureReason::Asked => "Review the architecture files of",
+            ArchitectureReason::Drift => "Describe the new calls and files in the architecture of",
         };
         let title: String = format!("{what} {}", target.repo)
             .chars()
@@ -233,6 +291,7 @@ impl State {
             target: target.clone(),
             reason,
             commit: commit.map(str::to_string),
+            rose,
         });
         self.budgets.insert(id.clone(), Budget::for_new_root());
         self.new_item(r);
@@ -275,9 +334,80 @@ impl State {
         if !closed {
             return;
         }
-        if let Some(scope) = (self.architectures.iter_mut()).find(|r| r.open.as_ref() == Some(id)) {
-            scope.open = None;
-            scope.last = Some(id.clone());
+        let Some(i) = self
+            .architectures
+            .iter()
+            .position(|r| r.open.as_ref() == Some(id))
+        else {
+            return;
+        };
+        let swept = self
+            .architecture_drift_of(&self.architectures[i].target)
+            .map(|d| SweptDrift {
+                gate: d.totals.gate(),
+                parts: d
+                    .parts
+                    .iter()
+                    .filter(|p| p.counts.gate() > 0)
+                    .map(|p| (p.part.clone(), p.counts.gate()))
+                    .collect(),
+                other: d.other.map_or(0, |o| o.gate()),
+            });
+        let scope = &mut self.architectures[i];
+        scope.open = None;
+        scope.last = Some(id.clone());
+        scope.swept = swept;
+    }
+
+    /// After `architecture_drift` for `target`: opens a pass when the gate's
+    /// count rose above the one at the repo's last pass, at most one a day,
+    /// under the station's own limits. A pass not opened is no rejection;
+    /// the drift itself stands.
+    pub(super) fn drift_sweep(&mut self, offset: u64, rec: &WorkLogged, target: &Target) {
+        let (Some(scope), Some(d)) = (
+            self.architecture_scope(target),
+            self.architecture_drift_of(target),
+        ) else {
+            return;
+        };
+        let Some(swept) = &scope.swept else {
+            return;
+        };
+        if scope.open.is_some()
+            || scope.off
+            || d.totals.gate() <= swept.gate
+            || scope
+                .drift_opened_ms
+                .is_some_and(|t| rec.at_ms < t.saturating_add(DAY_MS))
+        {
+            return;
         }
+        let before = |part: &str| {
+            swept
+                .parts
+                .iter()
+                .find(|(p, _)| p == part)
+                .map_or(0, |(_, g)| *g)
+        };
+        let mut rose: Vec<String> = d
+            .parts
+            .iter()
+            .filter(|p| p.counts.gate() > before(&p.part))
+            .map(|p| p.part.clone())
+            .collect();
+        if d.other.is_some_and(|o| o.gate() > swept.other) {
+            rose.push("other".into());
+        }
+        let commit = d.commit.clone();
+        // A full station leaves it to the next rise or the interval.
+        let _ = self.open_pass(
+            offset,
+            rec.at_ms,
+            target,
+            ArchitectureReason::Drift,
+            Some(&commit),
+            false,
+            rose,
+        );
     }
 }

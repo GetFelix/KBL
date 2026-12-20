@@ -530,13 +530,19 @@
   "ArchitectureReason::Missing | ArchitectureReason::Sweep if !by_tracker => {",
   "if scope.off && reason != ArchitectureReason::Asked {",
   "ArchitectureReason::Missing if scope.drafted => return Err(Reject::Duplicate),",
-  "if scope.next_sweep_ms().is_some_and(|due| rec.at_ms < due) {",
-  "if open >= MAX_OPEN_ARCHITECTURE {",
-  "r.tier = Some(if by_person { TIERS - 2 } else { TIERS - 1 });"
+  "if scope.next_sweep_ms().is_some_and(|due| rec.at_ms < due) {"
  ],
  "core/src/work_fold/architecture.rs#State::architecture_set": [
   "if rec.actor != Actor::Person {",
   "if every_days.is_some_and(|d| d == 0 || d > MAX_ARCHITECTURE_EVERY_DAYS) {"
+ ],
+ "core/src/work_fold/architecture.rs#State::drift_sweep": [
+  "|| d.totals.gate() <= swept.gate",
+  ".is_some_and(|t| rec.at_ms < t.saturating_add(DAY_MS))"
+ ],
+ "core/src/work_fold/architecture.rs#State::open_pass": [
+  "if open >= MAX_OPEN_ARCHITECTURE {",
+  "r.tier = Some(if by_person { TIERS - 2 } else { TIERS - 1 });"
  ],
  "core/src/work_fold/architecture_drift.rs#State::architecture_drift": [
   "if rec.actor != Actor::Tracker {",

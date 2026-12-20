@@ -248,6 +248,7 @@ pub fn pass_doing(p: &StationPass) -> &'static str {
     match p.reason.as_deref() {
         Some("missing") => "drafting the files",
         Some("sweep") => "checking the files against the code",
+        Some("drift") => "catching the files up with new calls and files",
         _ => "reviewing the files",
     }
 }
