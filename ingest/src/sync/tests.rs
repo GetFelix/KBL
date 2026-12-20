@@ -14,6 +14,7 @@ mod auto_merge;
 mod changes;
 mod code;
 mod commands;
+mod comments;
 mod decisions;
 mod deploys;
 mod docs;
@@ -84,6 +85,7 @@ impl Rig {
                 reconcile_period: None,
                 release_compares: cfg.release_compares_per_poll,
                 deploy_reads: cfg.deploy_reads_per_poll,
+                review_comment_reads: cfg.review_comment_reads_per_poll,
                 decide_commands: on,
                 merge_due: false,
             },
@@ -106,6 +108,7 @@ impl Rig {
                 reconcile_period: None,
                 release_compares: cfg.release_compares_per_poll,
                 deploy_reads: cfg.deploy_reads_per_poll,
+                review_comment_reads: cfg.review_comment_reads_per_poll,
                 decide_commands: true,
                 merge_due: false,
             },
@@ -2551,6 +2554,7 @@ impl Rig {
                 reconcile_period: None,
                 release_compares: compares,
                 deploy_reads: 20,
+                review_comment_reads: 20,
                 decide_commands: true,
                 merge_due: false,
             },

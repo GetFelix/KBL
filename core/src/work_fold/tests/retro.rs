@@ -76,6 +76,7 @@ fn open_retro(s: &State) -> ItemId {
 
 fn retro_set(repo: &str, threshold: Option<u32>, off: bool) -> WorkRecord {
     WorkRecord::RetroSet {
+        comments: None,
         target: target(repo),
         threshold,
         off,
@@ -271,6 +272,7 @@ fn findings_count_by_their_severity() {
         attempt: None,
         at: 0,
         severity,
+        group: None,
     };
     let f = |s| sig(SignalKind::Finding, Some(s));
     let scattered = [
@@ -633,4 +635,327 @@ fn a_failed_rules_check_and_findings_of_one_severity_are_signals() {
         note.signals[1..].iter().all(|x| x.item == id("r1")),
         "a finding is about the root the review read"
     );
+}
+
+// Review comments (format 63): repeated comments people with write access
+// leave on agents' requests open a retro, which may propose a review check.
+
+fn raised_63() -> Log {
+    let mut l = Log::default();
+    l.person(WorkRecord::FormatRaised {
+        to: crate::work::FORMAT_V63,
+    });
+    l
+}
+
+/// The request of root `rN`: `{repo}#N`.
+fn pr_of(item: &str, repo: &str) -> String {
+    format!("{repo}#{}", item.trim_start_matches('r'))
+}
+
+/// A root in `repo` whose agent reported its request.
+fn requested(l: &mut Log, item: &str, repo: &str) {
+    root(l, item, repo);
+    l.agent("w1", claimed(item, 1));
+    l.agent(
+        "w1",
+        WorkRecord::Progress {
+            item: id(item),
+            attempt: 1,
+            note: text("opened"),
+            branch: None,
+            pr: Some(pr_of(item, repo)),
+        },
+    );
+}
+
+fn comments(item: &str, repo: &str, list: &[(&str, Option<&str>)]) -> WorkRecord {
+    WorkRecord::ReviewComments {
+        item: id(item),
+        pr: pr_of(item, repo),
+        comments: list
+            .iter()
+            .map(|(cid, path)| crate::work::ReviewComment {
+                id: (*cid).into(),
+                path: path.map(str::to_owned),
+                line: path.map(|_| 3),
+                body: "we always use the shared client here".into(),
+                at_ms: 1,
+            })
+            .collect(),
+    }
+}
+
+fn db_check() -> crate::work::ReviewCheck {
+    crate::work::ReviewCheck {
+        name: "db".into(),
+        paths: vec!["src/db/**".into()],
+        tier: None,
+        text: "Use the shared client.".into(),
+    }
+}
+
+#[test]
+fn five_comments_on_one_concern_across_roots_open_a_retro_for_it() {
+    let mut l = raised_63();
+    for r in ["r1", "r2", "r3"] {
+        requested(&mut l, r, A);
+    }
+    l.tracker(comments(
+        "r1",
+        A,
+        &[("c1", Some("src/db/a.rs")), ("c2", Some("src/db/b.rs"))],
+    ));
+    l.tracker(comments("r2", A, &[("c3", Some("src/db/pool/c.rs"))]));
+    l.tracker(comments("r3", A, &[("c4", Some("src/db/a.rs"))]));
+    assert!(retros(&fold(&l.0)).is_empty(), "four are below five");
+    l.tracker(comments("r3", A, &[("c5", Some("src/db/a.rs"))]));
+    let s = fold(&l.0);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let r = &s.items[&open_retro(&s)];
+    assert_eq!(
+        r.title,
+        "Retro: 5 review comments on path:src/db in GetFelix/kbl"
+    );
+    let note = r.retro.as_ref().unwrap();
+    assert_eq!(note.group.as_deref(), Some("path:src/db"));
+    assert_eq!(note.signals.len(), 5);
+    assert!(
+        note.signals
+            .iter()
+            .all(|s| s.kind == SignalKind::ReviewComment)
+    );
+}
+
+#[test]
+fn scattered_comments_and_one_group_under_the_threshold_open_nothing() {
+    let mut l = raised_63();
+    l.person(WorkRecord::ReviewChecksSet {
+        target: target(A),
+        checks: vec![db_check()],
+    });
+    requested(&mut l, "r1", A);
+    // Four under the db check, four in four other places.
+    l.tracker(comments(
+        "r1",
+        A,
+        &[
+            ("c1", Some("src/db/a.rs")),
+            ("c2", Some("src/db/b.rs")),
+            ("c3", Some("src/db/c.rs")),
+            ("c4", Some("src/db/d.rs")),
+            ("c5", Some("src/app/x.rs")),
+            ("c6", Some("docs/y.md")),
+            ("c7", Some("README.md")),
+            ("c8", None),
+        ],
+    ));
+    let s = fold(&l.0);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    assert!(retros(&s).is_empty());
+    let groups: Vec<_> = s
+        .retro_scope(&target(A))
+        .unwrap()
+        .signals
+        .iter()
+        .map(|x| x.group.clone().unwrap())
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            "check:db",
+            "check:db",
+            "check:db",
+            "check:db",
+            "path:src/app",
+            "path:docs",
+            "path:.",
+            "path:-"
+        ]
+    );
+}
+
+#[test]
+fn the_same_comment_counts_once_and_only_the_tracker_writes_comments() {
+    let mut l = raised_63();
+    requested(&mut l, "r1", A);
+    l.person(WorkRecord::RetroSet {
+        target: target(A),
+        threshold: None,
+        off: false,
+        comments: Some(2),
+    });
+    l.tracker(comments("r1", A, &[("c1", Some("src/db/a.rs"))]));
+    l.tracker(comments("r1", A, &[("c1", Some("src/db/a.rs"))]));
+    assert!(retros(&fold(&l.0)).is_empty(), "c1 counted once");
+    l.agent("w1", comments("r1", A, &[("c2", Some("src/db/a.rs"))]));
+    assert_eq!(last_rejection(&l), Some(Reject::ActorNotAllowed));
+    l.person(comments("r1", A, &[("c2", Some("src/db/a.rs"))]));
+    assert_eq!(last_rejection(&l), Some(Reject::ActorNotAllowed));
+    // Bounds: a request that is not the root's, a path that is not plain, an id twice.
+    let mut wrong = comments("r1", A, &[("c2", Some("src/db/a.rs"))]);
+    if let WorkRecord::ReviewComments { pr, .. } = &mut wrong {
+        *pr = "GetFelix/kbl#10".into();
+        assert_ne!(*pr, pr_of("r1", A));
+    }
+    l.tracker(wrong);
+    assert_eq!(last_rejection(&l), Some(Reject::WrongPr));
+    l.tracker(comments("r1", A, &[("c2", Some("../etc/passwd"))]));
+    assert_eq!(last_rejection(&l), Some(Reject::BadPath));
+    l.tracker(comments("r1", A, &[("c2", None), ("c2", None)]));
+    assert_eq!(last_rejection(&l), Some(Reject::Duplicate));
+    l.tracker(comments("r1", A, &[("c2", Some("src/db/b.rs"))]));
+    assert_eq!(retros(&fold(&l.0)).len(), 1, "a second id reaches two");
+    // Before the raise the record is refused.
+    let mut old = raised();
+    requested(&mut old, "r1", A);
+    old.tracker(comments("r1", A, &[("c1", None)]));
+    assert_eq!(last_rejection(&old), Some(Reject::Format));
+}
+
+#[test]
+fn comments_while_a_retro_is_open_never_count() {
+    let mut l = raised_63();
+    requested(&mut l, "r1", A);
+    l.person(WorkRecord::RetroSet {
+        target: target(A),
+        threshold: None,
+        off: false,
+        comments: Some(1),
+    });
+    l.tracker(comments("r1", A, &[("c1", Some("src/x.rs"))]));
+    let r = open_retro(&fold(&l.0));
+    l.tracker(comments("r1", A, &[("c2", Some("src/x.rs"))]));
+    l.person(WorkRecord::Closed {
+        item: r.clone(),
+        why: Default::default(),
+    });
+    // c2 came while the retro was open: sent again, it still does not count.
+    l.tracker(comments("r1", A, &[("c2", Some("src/x.rs"))]));
+    let s = fold(&l.0);
+    assert!(s.open_retros().next().is_none(), "{:?}", s.retros);
+    assert!(s.retro_scope(&target(A)).unwrap().signals.is_empty());
+}
+
+#[test]
+fn a_person_s_note_on_a_file_counts_and_the_comments_threshold_is_bounded() {
+    let mut l = raised_63();
+    requested(&mut l, "r1", A);
+    for c in [0, crate::work::MAX_RETRO_COMMENTS + 1] {
+        l.person(WorkRecord::RetroSet {
+            target: target(A),
+            threshold: None,
+            off: false,
+            comments: Some(c),
+        });
+        assert_eq!(last_rejection(&l), Some(Reject::BadRetro));
+    }
+    l.person(WorkRecord::RetroSet {
+        target: target(A),
+        threshold: None,
+        off: false,
+        comments: Some(2),
+    });
+    let note = |file: Option<&str>| WorkRecord::HumanInput {
+        item: id("r1"),
+        attempt: None,
+        input: crate::work::HumanKind::ReviewComment,
+        text: text("use the shared client"),
+        file: file.map(str::to_owned),
+    };
+    l.person(note(None));
+    l.person(note(Some("src/db/a.rs")));
+    assert!(
+        retros(&fold(&l.0)).is_empty(),
+        "a note with no file is no signal"
+    );
+    l.person(note(Some("src/db/b.rs")));
+    assert_eq!(retros(&fold(&l.0)).len(), 1);
+}
+
+#[test]
+fn an_accepted_review_check_joins_the_repo_s_checks() {
+    let mut l = raised_63();
+    requested(&mut l, "r1", A);
+    l.person(WorkRecord::RetroSet {
+        target: target(A),
+        threshold: None,
+        off: false,
+        comments: Some(2),
+    });
+    l.tracker(comments(
+        "r1",
+        A,
+        &[("c1", Some("src/db/a.rs")), ("c2", Some("src/db/b.rs"))],
+    ));
+    let r = open_retro(&fold(&l.0));
+    l.agent("w2", claimed(r.as_str(), 1));
+    let at = fold(&l.0).items[&r].retro.as_ref().unwrap().signals[0].at;
+    // With a tier of its own, its review opens without waiting for the final one.
+    let check = RetroChange::ReviewCheck {
+        name: "db".into(),
+        paths: vec!["src/db/**".into()],
+        tier: Some("sonnet".into()),
+        text: "Use the shared client.".into(),
+    };
+    l.agent("w2", propose(&r, check.clone(), vec![at]));
+    l.agent("w2", done(r.as_str(), 1, 0));
+    let accepted = l.person(WorkRecord::RetroAccepted { item: r.clone() });
+    let s = fold(&l.0);
+    assert!(s.rejections.is_empty(), "{:?}", s.rejections);
+    let checks = s.review_checks_for(&target(A)).unwrap();
+    assert_eq!(checks.version, accepted);
+    let want = crate::work::ReviewCheck {
+        tier: Some("sonnet".into()),
+        ..db_check()
+    };
+    assert_eq!(checks.checks, [want]);
+    // The next request touching src/db gets a check review.
+    requested(&mut l, "r2", A);
+    l.tracker(WorkRecord::PrChanges {
+        item: id("r2"),
+        pr: pr_of("r2", A),
+        head: "abc".into(),
+        paths: vec!["src/db/x.rs".into()],
+        truncated: false,
+        labels: vec![],
+    });
+    let s = fold(&l.0);
+    assert!(
+        s.items
+            .values()
+            .any(|i| i.parent.as_ref() == Some(&id("r2"))
+                && i.check.as_ref().is_some_and(|c| c.name == "db")),
+        "no check review under r2"
+    );
+}
+
+#[test]
+fn a_review_check_whose_name_was_taken_meanwhile_is_stale() {
+    let mut l = raised_63();
+    requested(&mut l, "r1", A);
+    l.person(WorkRecord::RetroSet {
+        target: target(A),
+        threshold: None,
+        off: false,
+        comments: Some(1),
+    });
+    l.tracker(comments("r1", A, &[("c1", Some("src/db/a.rs"))]));
+    let r = open_retro(&fold(&l.0));
+    l.agent("w2", claimed(r.as_str(), 1));
+    let at = fold(&l.0).items[&r].retro.as_ref().unwrap().signals[0].at;
+    let check = RetroChange::ReviewCheck {
+        name: "db".into(),
+        paths: vec!["src/db/**".into()],
+        tier: None,
+        text: "Use the shared client.".into(),
+    };
+    l.agent("w2", propose(&r, check, vec![at]));
+    l.agent("w2", done(r.as_str(), 1, 0));
+    l.person(WorkRecord::ReviewChecksSet {
+        target: target(A),
+        checks: vec![db_check()],
+    });
+    l.person(WorkRecord::RetroAccepted { item: r });
+    assert_eq!(last_rejection(&l), Some(Reject::StaleProposal));
 }

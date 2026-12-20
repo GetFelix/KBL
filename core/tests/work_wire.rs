@@ -172,12 +172,14 @@ fn every_record() -> Vec<WorkRecord> {
             decision: 14,
         },
         WorkRecord::HumanInput {
+            file: None,
             item: item("r1"),
             attempt: Some(1),
             input: HumanKind::ReviewComment,
             text: text("not in the reader"),
         },
         WorkRecord::HumanInput {
+            file: None,
             item: item("r1"),
             attempt: None,
             input: HumanKind::PriorityChange,

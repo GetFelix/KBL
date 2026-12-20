@@ -17,11 +17,16 @@ use super::{Budget, Closure, Item, Reject, RulesSet, State, is_false};
 use crate::artifact::ArtifactId;
 use crate::names::{ItemId, Key};
 use crate::work::{
-    Actor, FORMAT_V40, MAX_CHECK_BYTES, MAX_CHECK_NAME, MAX_OPEN_RETROS, MAX_RETRO_PROCEDURE_TEXT,
-    MAX_RETRO_SCOPES, MAX_RETRO_SIGNALS, MAX_RETRO_THRESHOLD, MAX_RETRO_WHY, MAX_RULE_CHECKS,
-    MAX_RULE_SCOPES, MAX_RULES_TEXT, RETRO_THRESHOLD, RetroChange, Severity, TIERS, Target,
-    WorkKind, WorkLogged, valid_procedure_name,
+    Actor, FORMAT_V40, HumanKind, MAX_CHECK_BYTES, MAX_CHECK_NAME, MAX_OPEN_RETROS, MAX_PR_REF,
+    MAX_RETRO_COMMENTS, MAX_RETRO_PROCEDURE_TEXT, MAX_RETRO_SCOPES, MAX_RETRO_SIGNALS,
+    MAX_RETRO_THRESHOLD, MAX_RETRO_WHY, MAX_REVIEW_CHECKS, MAX_REVIEW_COMMENT_BODY,
+    MAX_REVIEW_COMMENT_ID, MAX_REVIEW_COMMENT_PATH, MAX_REVIEW_COMMENTS, MAX_RULE_CHECKS,
+    MAX_RULE_SCOPES, MAX_RULES_TEXT, RETRO_COMMENTS, RETRO_THRESHOLD, RetroChange, ReviewCheck,
+    ReviewComment, Severity, TIERS, Target, WorkKind, WorkLogged, valid_procedure_name,
 };
+
+/// Comment ids a repo remembers, so the same comment never counts twice.
+pub const MAX_SEEN_COMMENTS: usize = 200;
 
 /// What a signal is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -41,6 +46,9 @@ pub enum SignalKind {
     FailedRulesCheck,
     /// An operation the tracker refused and logged.
     Refusal,
+    /// A comment a person with write access left on a request, read by
+    /// ingest, or a review comment a person noted on a file. Format 63.
+    ReviewComment,
 }
 
 /// One signal: what it is, the item it is about, and the offset of the
@@ -55,6 +63,11 @@ pub struct RetroSignal {
     /// A finding's severity, which groups findings of the same kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub severity: Option<Severity>,
+    /// A review comment's concern: `check:<name>` for the first review check
+    /// whose globs match its file, else `path:` and the file's first two
+    /// segments, or `path:-` with no file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 /// A repo's retro settings and the signals it has collected toward its next
@@ -80,11 +93,36 @@ pub struct RetroScope {
     /// The last retro that closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<ItemId>,
+    /// A person's count of review comments about one concern that opens a
+    /// retro on its own; none is [`RETRO_COMMENTS`]. Format 63.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<u32>,
+    /// The last review comment ids counted, newest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<String>,
 }
 
 impl RetroScope {
+    fn new(target: Target) -> Self {
+        RetroScope {
+            target,
+            threshold: None,
+            off: false,
+            since: 0,
+            signals: Vec::new(),
+            open: None,
+            last: None,
+            comments: None,
+            seen: Vec::new(),
+        }
+    }
+
     pub fn threshold(&self) -> u32 {
         self.threshold.unwrap_or(RETRO_THRESHOLD)
+    }
+
+    pub fn comments(&self) -> u32 {
+        self.comments.unwrap_or(RETRO_COMMENTS)
     }
 }
 
@@ -97,6 +135,9 @@ pub struct RetroNote {
     /// What the signals counted, and the threshold they reached.
     pub count: u32,
     pub threshold: u32,
+    /// The concern of the review comments that opened it, when they did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal: Option<RetroProposal>,
 }
@@ -127,20 +168,58 @@ pub struct RetroDecision {
     pub reason: Option<String>,
 }
 
-/// What `signals` count toward a threshold: every signal but findings, and
-/// the findings of the most common severity, so findings of the same kind
-/// add up and scattered ones do not.
+/// What `signals` count toward a threshold: every signal but findings and
+/// review comments, the findings of the most common severity and the review
+/// comments of the largest group, so signals of the same kind add up and
+/// scattered ones do not.
 pub fn retro_count(signals: &[RetroSignal]) -> u32 {
     let mut findings: BTreeMap<Option<Severity>, u32> = BTreeMap::new();
     let mut others = 0u32;
     for s in signals {
-        if s.kind == SignalKind::Finding {
-            *findings.entry(s.severity).or_default() += 1;
-        } else {
-            others += 1;
+        match s.kind {
+            SignalKind::Finding => *findings.entry(s.severity).or_default() += 1,
+            SignalKind::ReviewComment => {}
+            _ => others += 1,
         }
     }
-    others + findings.values().copied().max().unwrap_or(0)
+    let comments = largest_comment_group(signals).map_or(0, |(_, n)| n);
+    others + findings.values().copied().max().unwrap_or(0) + comments
+}
+
+/// The group with the most review comments in `signals` and its count; the
+/// first by name on a tie.
+pub fn largest_comment_group(signals: &[RetroSignal]) -> Option<(&str, u32)> {
+    let mut groups: BTreeMap<&str, u32> = BTreeMap::new();
+    for s in signals
+        .iter()
+        .filter(|s| s.kind == SignalKind::ReviewComment)
+    {
+        *groups
+            .entry(s.group.as_deref().unwrap_or("path:-"))
+            .or_default() += 1;
+    }
+    groups.into_iter().fold(None, |best, (g, n)| match best {
+        Some((_, m)) if m >= n => best,
+        _ => Some((g, n)),
+    })
+}
+
+/// The review check a proposal names, if it names one.
+fn proposed_check(change: &RetroChange) -> Option<ReviewCheck> {
+    match change {
+        RetroChange::ReviewCheck {
+            name,
+            paths,
+            tier,
+            text,
+        } => Some(ReviewCheck {
+            name: name.clone(),
+            paths: paths.clone(),
+            tier: tier.clone(),
+            text: text.clone(),
+        }),
+        _ => None,
+    }
 }
 
 /// The id of the retro the fold opens for a repo at `at`: the same on every replay.
@@ -173,6 +252,20 @@ impl State {
         let person = rec.actor == Actor::Person;
         let agent = rec.actor == Actor::Agent;
         let tracker = rec.actor == Actor::Tracker;
+        match &rec.record {
+            R::ReviewComments { item, comments, .. } if tracker => {
+                for c in comments {
+                    self.comment_signal(offset, item, Some(&c.id), c.path.as_deref());
+                }
+            }
+            R::HumanInput {
+                item,
+                input: HumanKind::ReviewComment,
+                file: Some(file),
+                ..
+            } if person => self.comment_signal(offset, item, None, Some(file)),
+            _ => {}
+        }
         let signal = match &rec.record {
             R::Released {
                 item, attempt, why, ..
@@ -237,10 +330,127 @@ impl State {
                     attempt,
                     at: offset,
                     severity,
+                    group: None,
                 },
             );
         }
         self.settle_retro(offset, rec);
+    }
+
+    /// A review comment about `item`'s root, as a signal of the root's repo
+    /// in its concern's group. A comment id the repo already counted is
+    /// dropped, and so is one that comes while a retro is open, which is
+    /// still remembered, so it never counts later either.
+    fn comment_signal(&mut self, offset: u64, item: &ItemId, id: Option<&str>, path: Option<&str>) {
+        let Some(root) = self.items.get(item).map(|i| i.root.clone()) else {
+            return;
+        };
+        let Some(target) = self.target_of(&root).cloned() else {
+            return;
+        };
+        if let Some(id) = id
+            && self
+                .retro_scope(&target)
+                .is_some_and(|s| s.seen.iter().any(|x| x == id))
+        {
+            return;
+        }
+        let group = self.comment_group(&target, path);
+        self.retro_signal(
+            offset,
+            RetroSignal {
+                kind: SignalKind::ReviewComment,
+                item: root,
+                attempt: None,
+                at: offset,
+                severity: None,
+                group: Some(group),
+            },
+        );
+        if let Some(id) = id
+            && let Some(scope) = self.retros.iter_mut().find(|r| r.target == target)
+        {
+            scope.seen.push(id.to_owned());
+            if scope.seen.len() > MAX_SEEN_COMMENTS {
+                scope.seen.remove(0);
+            }
+        }
+    }
+
+    /// The concern a comment on `path` is about: the first of the repo's
+    /// review checks whose globs match it, else the file's first two
+    /// directories (`.` for a file at the top), or `path:-` with no file.
+    pub fn comment_group(&self, target: &Target, path: Option<&str>) -> String {
+        let Some(path) = path else {
+            return "path:-".into();
+        };
+        if let Some(c) = self.review_checks_for(target).and_then(|rc| {
+            rc.checks
+                .iter()
+                .find(|c| c.paths.iter().any(|g| super::lanes::glob_matches(g, path)))
+        }) {
+            return format!("check:{}", c.name);
+        }
+        let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+        let two: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).take(2).collect();
+        if two.is_empty() {
+            "path:.".into()
+        } else {
+            format!("path:{}", two.join("/"))
+        }
+    }
+
+    /// Folds `review_comments`: the tracker's copy of what people with write
+    /// access said on a root's request. The signals are added after.
+    pub(super) fn review_comments(
+        &mut self,
+        rec: &WorkLogged,
+        item: &ItemId,
+        pr: &str,
+        comments: &[ReviewComment],
+    ) -> Result<(), Reject> {
+        if rec.actor != Actor::Tracker {
+            return Err(Reject::ActorNotAllowed);
+        }
+        if pr.is_empty() || comments.is_empty() {
+            return Err(Reject::MissingField);
+        }
+        if comments.len() > MAX_REVIEW_COMMENTS {
+            return Err(Reject::LimitReached);
+        }
+        if pr.len() > MAX_PR_REF
+            || comments.iter().any(|c| {
+                c.id.len() > MAX_REVIEW_COMMENT_ID
+                    || c.body.len() > MAX_REVIEW_COMMENT_BODY
+                    || c.path
+                        .as_ref()
+                        .is_some_and(|p| p.len() > MAX_REVIEW_COMMENT_PATH)
+            })
+        {
+            return Err(Reject::TooLong);
+        }
+        if comments
+            .iter()
+            .any(|c| c.id.is_empty() || c.body.trim().is_empty())
+        {
+            return Err(Reject::MissingField);
+        }
+        if comments.iter().any(|c| {
+            c.path
+                .as_deref()
+                .is_some_and(|p| super::lanes::file_path(p).as_deref() != Some(p))
+        }) {
+            return Err(Reject::BadPath);
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        if !comments.iter().all(|c| ids.insert(c.id.as_str())) {
+            return Err(Reject::Duplicate);
+        }
+        let it = self.upstream_sync(item, rec)?;
+        if it.pr.as_deref() != Some(pr) {
+            return Err(Reject::WrongPr);
+        }
+        Ok(())
     }
 
     /// Whether `checks` show a CI check that one of the rules checks in
@@ -279,15 +489,7 @@ impl State {
             Some(i) => i,
             None if self.retros.len() >= MAX_RETRO_SCOPES => return,
             None => {
-                self.retros.push(RetroScope {
-                    target,
-                    threshold: None,
-                    off: false,
-                    since: 0,
-                    signals: Vec::new(),
-                    open: None,
-                    last: None,
-                });
+                self.retros.push(RetroScope::new(target));
                 self.retros.len() - 1
             }
         };
@@ -308,7 +510,11 @@ impl State {
         let scope = &self.retros[i];
         let count = retro_count(&scope.signals);
         let threshold = scope.threshold();
-        if scope.off || scope.open.is_some() || count < threshold {
+        // Review comments about one concern open it on their own threshold.
+        let by_comments = largest_comment_group(&scope.signals)
+            .filter(|(_, n)| *n >= scope.comments())
+            .map(|(g, n)| (g.to_owned(), n));
+        if scope.off || scope.open.is_some() || (count < threshold && by_comments.is_none()) {
             return;
         }
         let open = (self.retros.iter()).filter(|r| r.open.is_some()).count();
@@ -322,10 +528,11 @@ impl State {
         }
         let signals = std::mem::take(&mut self.retros[i].signals);
         self.retros[i].open = Some(id.clone());
-        let title: String = format!("Retro: {} failures on {}", signals.len(), target.repo)
-            .chars()
-            .take(200)
-            .collect();
+        let title = match &by_comments {
+            Some((group, n)) => format!("Retro: {n} review comments on {group} in {}", target.repo),
+            None => format!("Retro: {} failures on {}", signals.len(), target.repo),
+        };
+        let title: String = title.chars().take(200).collect();
         let mut r: Item = Self::blank(&id, WorkKind::Retro, &title);
         r.accepted = true;
         // Improvement, never in the way of the work it learns from.
@@ -339,6 +546,7 @@ impl State {
             count,
             threshold,
             signals,
+            group: by_comments.map(|(g, _)| g),
             proposal: None,
         });
         self.budgets.insert(id.clone(), Budget::for_new_root());
@@ -372,7 +580,7 @@ impl State {
         offset: u64,
         rec: &WorkLogged,
         target: &Target,
-        threshold: Option<u32>,
+        (threshold, comments): (Option<u32>, Option<u32>),
         off: bool,
     ) -> Result<(), Reject> {
         if rec.actor != Actor::Person {
@@ -381,27 +589,22 @@ impl State {
         if target.source.is_empty() || target.repo.is_empty() {
             return Err(Reject::MissingField);
         }
-        if threshold.is_some_and(|t| t == 0 || t > MAX_RETRO_THRESHOLD) {
+        if threshold.is_some_and(|t| t == 0 || t > MAX_RETRO_THRESHOLD)
+            || comments.is_some_and(|c| c == 0 || c > MAX_RETRO_COMMENTS)
+        {
             return Err(Reject::BadRetro);
         }
         let i = match self.retros.iter().position(|r| &r.target == target) {
             Some(i) => i,
             None if self.retros.len() >= MAX_RETRO_SCOPES => return Err(Reject::LimitReached),
             None => {
-                self.retros.push(RetroScope {
-                    target: target.clone(),
-                    threshold: None,
-                    off: false,
-                    since: 0,
-                    signals: Vec::new(),
-                    open: None,
-                    last: None,
-                });
+                self.retros.push(RetroScope::new(target.clone()));
                 self.retros.len() - 1
             }
         };
         let scope = &mut self.retros[i];
         scope.threshold = threshold;
+        scope.comments = comments;
         scope.off = off;
         if off {
             scope.signals.clear();
@@ -480,6 +683,17 @@ impl State {
                     return Err(Reject::TooLong);
                 }
             }
+            RetroChange::ReviewCheck { .. } => {
+                let check = proposed_check(change).expect("a review check");
+                // The same bounds as a person's `review_checks_set`.
+                super::review_checks::check_review_checks(&target, std::slice::from_ref(&check))?;
+                if self
+                    .review_checks_for(&target)
+                    .is_some_and(|rc| rc.checks.iter().any(|c| c.name == check.name.trim()))
+                {
+                    return Err(Reject::Duplicate);
+                }
+            }
         }
         let base = own.map(|r| r.version);
         let proposal = RetroProposal {
@@ -527,7 +741,13 @@ impl State {
         if p.decided.is_some() {
             return Err(Reject::ProposalClosed);
         }
-        if accepted {
+        if accepted && let Some(check) = proposed_check(&p.change) {
+            let checks = self.accepted_review_check(offset, &note.target, check)?;
+            match (self.review_checks.iter()).position(|r| r.target == checks.target) {
+                Some(i) => self.review_checks[i] = checks,
+                None => self.review_checks.push(checks),
+            }
+        } else if accepted {
             let set = self.accepted_rules(offset, &note.target, p)?;
             if let Some(set) = set {
                 match (self.rules.iter()).position(|r| r.root.is_none() && r.target == set.target) {
@@ -598,9 +818,37 @@ impl State {
                     set.ci = Some(map);
                 }
             }
-            RetroChange::Procedure { .. } => return Ok(None),
+            RetroChange::Procedure { .. } | RetroChange::ReviewCheck { .. } => return Ok(None),
         }
         Ok(Some(set))
+    }
+
+    /// The repo's review checks once `check` is added at `offset`, checked as
+    /// a person's `review_checks_set` is. A name the repo took meanwhile is a
+    /// stale proposal.
+    fn accepted_review_check(
+        &self,
+        offset: u64,
+        target: &Target,
+        check: ReviewCheck,
+    ) -> Result<super::review_checks::ReviewChecks, Reject> {
+        let own = self.review_checks_for(target);
+        if own.is_none() && self.review_checks.len() >= crate::work::MAX_LANE_SCOPES {
+            return Err(Reject::LimitReached);
+        }
+        let mut checks = own.map(|r| r.checks.clone()).unwrap_or_default();
+        if checks.iter().any(|c| c.name == check.name.trim()) {
+            return Err(Reject::StaleProposal);
+        }
+        if checks.len() >= MAX_REVIEW_CHECKS {
+            return Err(Reject::LimitReached);
+        }
+        checks.push(check);
+        Ok(super::review_checks::ReviewChecks {
+            target: target.clone(),
+            checks: super::review_checks::check_review_checks(target, &checks)?,
+            version: offset,
+        })
     }
 
     /// The retros open now, oldest first.

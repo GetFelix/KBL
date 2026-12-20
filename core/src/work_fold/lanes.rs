@@ -380,7 +380,7 @@ fn segment_matches(g: &[u8], s: &[u8]) -> bool {
 }
 
 /// A changed path normalised, or none when it names no file in the repo.
-fn file_path(path: &str) -> Option<String> {
+pub(super) fn file_path(path: &str) -> Option<String> {
     normalise(path).filter(|p| p != WHOLE_REPO && !p.ends_with('/'))
 }
 

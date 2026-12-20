@@ -1574,6 +1574,7 @@ impl State {
                     attempt: None,
                     at: offset,
                     severity: None,
+                    group: None,
                 },
             );
             if let Some(it) = self.items.get_mut(n) {

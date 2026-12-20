@@ -90,6 +90,14 @@ pub(crate) struct Tracked {
     /// The request and head whose structure the tracker took or refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) structure_reported: Option<(String, String)>,
+    /// The request, head and upstream change time whose review comments
+    /// were last read, so they are read again only when one moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) comments_read: Option<(String, String, String)>,
+    /// The comment and review ids already written, newest last, at most
+    /// [`crate::sync::MAX_COMMENTS_SEEN`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) comments_seen: Vec<String>,
 }
 
 /// How often a decision comment failed and how many polls to leave it alone

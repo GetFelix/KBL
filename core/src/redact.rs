@@ -1238,6 +1238,25 @@ pub fn redact_record(record: &mut WorkRecord) {
                     redact_opt(ci);
                 }
                 crate::work::RetroChange::Procedure { text, .. } => redact_in(text),
+                crate::work::RetroChange::ReviewCheck {
+                    name,
+                    paths,
+                    tier,
+                    text,
+                } => {
+                    redact_in(name);
+                    redact_all(paths);
+                    redact_opt(tier);
+                    redact_in(text);
+                }
+            }
+        }
+        // People's words on a request, copied onto the log.
+        WorkRecord::ReviewComments { comments, .. } => {
+            for c in comments {
+                redact_in(&mut c.id);
+                redact_opt(&mut c.path);
+                redact_in(&mut c.body);
             }
         }
         WorkRecord::RetroRejected { reason, .. } => redact_in(reason),

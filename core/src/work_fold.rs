@@ -110,7 +110,8 @@ pub use lanes::{
 pub use lines::{Line, LineCause, LineStint, LineStop};
 pub use projects::{MAX_ANCESTORS, Project, ProjectCount};
 pub use retro::{
-    RetroDecision, RetroNote, RetroProposal, RetroScope, RetroSignal, SignalKind, retro_count,
+    MAX_SEEN_COMMENTS, RetroDecision, RetroNote, RetroProposal, RetroScope, RetroSignal,
+    SignalKind, largest_comment_group, retro_count,
 };
 pub use review_checks::{
     CheckBrief, MAX_CHECK_PATHS, ReviewChecks, check_matches, check_review_checks,
@@ -4192,9 +4193,26 @@ impl State {
                 }
                 p.edits.push(offset);
             }
-            WorkRecord::HumanInput { item, attempt, .. } => {
+            WorkRecord::HumanInput {
+                item,
+                attempt,
+                input,
+                file,
+                ..
+            } => {
                 if rec.actor == Actor::Agent {
                     return Err(Reject::ActorNotAllowed);
+                }
+                // A file names what a review comment is about, as plain as a changed path.
+                if let Some(f) = file {
+                    if f.len() > crate::work::MAX_REVIEW_COMMENT_PATH {
+                        return Err(Reject::TooLong);
+                    }
+                    if *input != crate::work::HumanKind::ReviewComment
+                        || lanes::file_path(f).as_deref() != Some(f.as_str())
+                    {
+                        return Err(Reject::BadPath);
+                    }
                 }
                 match attempt {
                     Some(a) => self.path_mut(item, *a)?.human_inputs.push(offset),
@@ -5124,7 +5142,11 @@ impl State {
                 target,
                 threshold,
                 off,
-            } => self.retro_set(offset, rec, target, *threshold, *off)?,
+                comments,
+            } => self.retro_set(offset, rec, target, (*threshold, *comments), *off)?,
+            WorkRecord::ReviewComments { item, pr, comments } => {
+                self.review_comments(rec, item, pr, comments)?
+            }
             WorkRecord::ArchitectureRequested {
                 target,
                 reason,

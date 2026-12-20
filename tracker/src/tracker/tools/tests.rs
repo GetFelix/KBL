@@ -518,6 +518,7 @@ async fn context_is_written_by_a_holder_and_read_back_even_after_a_restart() {
     t.person_record(
         key("gab"),
         WorkRecord::HumanInput {
+            file: None,
             item: item("a1"),
             attempt: None,
             input: kbl_core::work::HumanKind::Note,
@@ -592,6 +593,7 @@ async fn text_over_the_inline_limit_must_be_an_artifact() {
         .person_record(
             key("gab"),
             WorkRecord::HumanInput {
+                file: None,
                 item: item("a1"),
                 attempt: None,
                 input: kbl_core::work::HumanKind::Note,

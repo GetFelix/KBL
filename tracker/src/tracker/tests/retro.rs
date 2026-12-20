@@ -106,6 +106,7 @@ async fn a_retro_reads_its_signals_but_no_holdout_and_its_accept_is_the_next_rul
         .unwrap();
     // Only a person tunes the threshold.
     let set = WorkRecord::RetroSet {
+        comments: None,
         target: felix(),
         threshold: Some(2),
         off: false,
@@ -247,5 +248,86 @@ async fn a_retro_reads_its_signals_but_no_holdout_and_its_accept_is_the_next_rul
             .unwrap()
             .contains("clippy -- -D warnings"),
         "{got}"
+    );
+}
+
+/// A retro the review comments on one part of the code opened gives its
+/// holder their words, with each comment's file and line.
+#[tokio::test]
+async fn a_retro_review_comments_opened_reads_what_was_said() {
+    let fake = Fake::default();
+    let t = start(&fake).await;
+    t.person_record(key("gab"), WorkRecord::FormatRaised { to: 63 })
+        .await
+        .unwrap();
+    t.person_record(
+        key("gab"),
+        WorkRecord::RetroSet {
+            comments: Some(2),
+            target: felix(),
+            threshold: None,
+            off: false,
+        },
+    )
+    .await
+    .unwrap();
+    seed_in_felix(&t, "c1").await;
+    let got = claim(&t, "w1").await;
+    assert_eq!(claimed_id(&got).as_deref(), Some("c1"), "{got}");
+    t.progress(
+        &agent("w1"),
+        &item("c1"),
+        Content::Text("fixed".into()),
+        None,
+        Some(PR.into()),
+    )
+    .await
+    .unwrap();
+    let said = |id: &str, line: u32, body: &str| kbl_core::work::ReviewComment {
+        id: id.into(),
+        path: Some("src/db/pool.rs".into()),
+        line: Some(line),
+        body: body.into(),
+        at_ms: 1,
+    };
+    t.ingest_record(
+        key("ingest-gh"),
+        WorkRecord::ReviewComments {
+            item: item("c1"),
+            pr: PR.into(),
+            comments: vec![
+                said("comment-1", 4, "Use the shared client here."),
+                said("comment-2", 9, "Again: the shared client."),
+            ],
+        },
+    )
+    .await
+    .unwrap();
+    let retro = {
+        let core = t.0.core.lock().await;
+        let open: Vec<_> = core.state.open_retros().map(|i| i.id.clone()).collect();
+        assert_eq!(open.len(), 1);
+        let note = core.state.items[&open[0]].retro.clone().unwrap();
+        assert_eq!(note.group.as_deref(), Some("path:src/db"));
+        open[0].clone()
+    };
+    let only_retro = Filter {
+        kinds: vec![WorkKind::Retro],
+        ..Filter::default()
+    };
+    let got = t
+        .next_filtered(&agent("w6"), Duration::ZERO, &[], &only_retro)
+        .await
+        .unwrap();
+    assert_eq!(got["item"]["id"], retro.as_str(), "{got}");
+    let ctx = t.context_read(&agent("w6"), &retro).await.unwrap();
+    let text = ctx.to_string();
+    assert!(
+        text.contains("src/db/pool.rs:4: Use the shared client here."),
+        "{ctx}"
+    );
+    assert!(
+        text.contains("src/db/pool.rs:9: Again: the shared client."),
+        "{ctx}"
     );
 }

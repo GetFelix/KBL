@@ -1,0 +1,30 @@
+{"v":62,"at_ms":1010,"by":"gabriel","actor":"person","kind":"format_raised","to":62}
+{"v":50,"at_ms":1020,"by":"ingest","actor":"tracker","kind":"imported","item":"r1","source":"github","upstream_id":"GetFelix/kbl#1","title":"fix the store, part 1"}
+{"v":50,"at_ms":1030,"by":"gabriel","actor":"person","kind":"accepted","item":"r1"}
+{"v":50,"at_ms":1040,"by":"ingest","actor":"tracker","kind":"imported","item":"r2","source":"github","upstream_id":"GetFelix/kbl#2","title":"fix the store, part 2"}
+{"v":50,"at_ms":1050,"by":"gabriel","actor":"person","kind":"accepted","item":"r2"}
+{"v":50,"at_ms":1060,"by":"ingest","actor":"tracker","kind":"imported","item":"r3","source":"github","upstream_id":"GetFelix/kbl#3","title":"fix the store, part 3"}
+{"v":50,"at_ms":1070,"by":"gabriel","actor":"person","kind":"accepted","item":"r3"}
+{"v":50,"at_ms":1080,"by":"ingest","actor":"tracker","kind":"imported","item":"r4","source":"github","upstream_id":"GetFelix/kbl#4","title":"fix the store, part 4"}
+{"v":50,"at_ms":1090,"by":"gabriel","actor":"person","kind":"accepted","item":"r4"}
+{"v":50,"at_ms":1100,"by":"w1","actor":"agent","kind":"claimed","item":"r1","attempt":1,"deadline_ms":1800000090000}
+{"v":50,"at_ms":1110,"by":"w1","actor":"agent","kind":"progress","item":"r1","attempt":1,"note":{"text":"opened"},"pr":"GetFelix/kbl#11"}
+{"v":50,"at_ms":1120,"by":"w1","actor":"agent","kind":"claimed","item":"r2","attempt":1,"deadline_ms":1800000090000}
+{"v":50,"at_ms":1130,"by":"w1","actor":"agent","kind":"progress","item":"r2","attempt":1,"note":{"text":"opened"},"pr":"GetFelix/kbl#12"}
+{"v":50,"at_ms":1140,"by":"w1","actor":"agent","kind":"claimed","item":"r3","attempt":1,"deadline_ms":1800000090000}
+{"v":50,"at_ms":1150,"by":"w1","actor":"agent","kind":"progress","item":"r3","attempt":1,"note":{"text":"opened"},"pr":"GetFelix/kbl#13"}
+{"v":63,"at_ms":1160,"by":"ingest","actor":"tracker","kind":"review_comments","item":"r1","pr":"GetFelix/kbl#11","comments":[{"id":"c0","path":"src/db/a.rs","line":3,"body":"we always use the shared client here","at_ms":5}]}
+{"v":63,"at_ms":1170,"by":"gabriel","actor":"person","kind":"format_raised","to":63}
+{"v":63,"at_ms":1180,"by":"ingest","actor":"tracker","kind":"review_comments","item":"r1","pr":"GetFelix/kbl#11","comments":[{"id":"c1","path":"src/db/a.rs","line":3,"body":"we always use the shared client here","at_ms":5},{"id":"c2","path":"src/db/b.rs","line":3,"body":"we always use the shared client here","at_ms":5}]}
+{"v":63,"at_ms":1190,"by":"w1","actor":"agent","kind":"review_comments","item":"r2","pr":"GetFelix/kbl#12","comments":[{"id":"c3","path":"src/db/c.rs","line":3,"body":"we always use the shared client here","at_ms":5}]}
+{"v":63,"at_ms":1200,"by":"ingest","actor":"tracker","kind":"review_comments","item":"r2","pr":"GetFelix/kbl#12","comments":[{"id":"c3","path":"src/db/pool/c.rs","line":3,"body":"we always use the shared client here","at_ms":5}]}
+{"v":63,"at_ms":1210,"by":"ingest","actor":"tracker","kind":"review_comments","item":"r2","pr":"GetFelix/kbl#12","comments":[{"id":"c3","path":"src/db/pool/c.rs","line":3,"body":"we always use the shared client here","at_ms":5}]}
+{"v":63,"at_ms":1220,"by":"gabriel","actor":"person","kind":"human_input","item":"r3","input":"review_comment","text":{"text":"same here"},"file":"src/db/a.rs"}
+{"v":63,"at_ms":1230,"by":"ingest","actor":"tracker","kind":"review_comments","item":"r3","pr":"GetFelix/kbl#13","comments":[{"id":"c4","path":"src/db/a.rs","line":3,"body":"we always use the shared client here","at_ms":5}]}
+{"v":50,"at_ms":1240,"by":"w2","actor":"agent","kind":"claimed","item":"wVdSPSjuQXLhhDs1PBJsJ","attempt":1,"deadline_ms":1800000090000}
+{"v":63,"at_ms":1250,"by":"w2","actor":"agent","kind":"retro_proposed","item":"wVdSPSjuQXLhhDs1PBJsJ","attempt":1,"change":{"kind":"review_check","name":"db","paths":["src/db/**"],"tier":"sonnet","text":"Requests that touch the store use the shared client, never a new one."},"why":"Five comments on src/db asked for the shared client.","signals":[17,22]}
+{"v":50,"at_ms":1260,"by":"w2","actor":"agent","kind":"done","item":"wVdSPSjuQXLhhDs1PBJsJ","attempt":1,"cost_micros":0}
+{"v":40,"at_ms":1270,"by":"gabriel","actor":"person","kind":"retro_accepted","item":"wVdSPSjuQXLhhDs1PBJsJ"}
+{"v":50,"at_ms":1280,"by":"w1","actor":"agent","kind":"claimed","item":"r4","attempt":1,"deadline_ms":1800000090000}
+{"v":50,"at_ms":1290,"by":"w1","actor":"agent","kind":"progress","item":"r4","attempt":1,"note":{"text":"opened"},"pr":"GetFelix/kbl#14"}
+{"v":38,"at_ms":1300,"by":"ingest","actor":"tracker","kind":"pr_changes","item":"r4","pr":"GetFelix/kbl#14","head":"abc123","paths":["src/db/x.rs"]}

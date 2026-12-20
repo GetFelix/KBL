@@ -3116,9 +3116,31 @@ agent changes rules.
   kind: only the largest group of findings of one severity adds to the
   count, so a review of many small notes does not open a retro alone.
   Failures of a retro item, or of a verify review, are never signals.
+- **Review comments (format 63).** What people with write access say on an
+  agent's request counts too. Ingest writes the comments it reads as
+  `review_comments` on the root (1 to 20 a record: the comment's id, its file
+  and line, its body redacted and cut to 2 KiB, and its time, never who
+  wrote it), and a person's `POST /v1/work/note` with `input:
+  "review_comment"` and a `file` counts the same way. Each comment is a
+  signal in a group: `check:<name>` for the first of the repo's [review
+  checks](#review-checks) whose globs match its file, else `path:` and the
+  file's first two directories (`path:.` at the top, `path:-` with no file).
+  Like findings, only the largest group adds to the count, and that group
+  also opens a retro on its own once it reaches 5, or `comments` (1 to 50)
+  in `POST /v1/work/retro`. The same comment id counts once, and a comment
+  that comes while the repo's retro is open never counts.
+  On GitHub, ingest reads them each time an open request of ours changes
+  (its head, or GitHub's change time): the bodies of reviews that asked for
+  changes or commented, and the newest 100 inline comments, at most
+  `review_comment_reads_per_poll` listings a poll (default 20). A thread of
+  replies counts once. Only people GitHub lists as owner, member or
+  collaborator count; the request's author, bots and ingest's own logins do
+  not. A comment's file goes on the record only when it is already plain.
+  Ingest remembers the last 500 ids it sent for a request, and a log below
+  format 63 is asked again next poll.
 - **The threshold.** A repo opens a retro when its count reaches 5, or the
   threshold a person set with `POST /v1/work/retro {source, repo, threshold?,
-  off?}` (`retro_set`, 1 to 50; `bad_retro` otherwise). `off: true` drops the
+  comments?, off?}` (`retro_set`, 1 to 50; `bad_retro` otherwise). `off: true` drops the
   repo's signals and opens nothing until it is turned on again. A lower
   threshold the count already meets opens the retro at once. Settings match
   the repo exactly, like rules.
@@ -3133,22 +3155,29 @@ agent changes rules.
   context has one entry per signal, `signal_001` and on, each pointing at the
   signal's record, so `work_context` reads back what was said: a release or
   give-up reason, a finding's title and scenario, the failed checks, a
-  refusal's reason. Nothing else is widened: the retro's holder reads no
+  refusal's reason, the review comments of a `review_comments` record, each
+  after its file and line. Nothing else is widened: the retro's holder reads no
   other root's context, no holdout scenario, and no item it does not hold.
 - **The proposal.** The holder calls `work_retro_propose` once, with one
   change, `why` (at most 2 KiB) and the offsets of the signals it rests on,
   each one the item lists: `{kind: "rules", text}` replaces the repo's rules
   text (at most 8 KiB), `{kind: "check", command, ci?}` adds a rules check
   and, with `ci`, the CI check that runs it, and `{kind: "procedure",
-  procedure, text}` names a `kbl-` procedure and the edit to it. A retro
+  procedure, text}` names a `kbl-` procedure and the edit to it. From format
+  63, `{kind: "review_check", name, paths, text, tier?}` proposes a review
+  check, under the same bounds as a person's. A retro review comments opened
+  is titled for its group, which its `retro` names as `group`. A retro
   whose signals share no cause finishes with no proposal and closes.
 - **A person decides.** A retro finished with a proposal waits in review.
   `POST /v1/work/retro/accept {item}` (`retro_accepted`) makes a rules or
   check change the repo's rules at that record, keeping the other parts, so
   every claim after it carries the new version; a rules text proposal whose
   repo text moved since it was made is refused as `stale_proposal`. An
-  accepted procedure edit is recorded, and the person makes the change in the
-  repo. `POST /v1/work/retro/reject {item, reason?}` (`retro_rejected`)
+  accepted review check joins the repo's [review checks](#review-checks) at
+  that record, so the next request whose paths it matches gets a check
+  review; a name the repo took meanwhile is `stale_proposal`, and a repo with
+  16 checks is `limit_reached`. An accepted procedure edit is recorded, and
+  the person makes the change in the repo. `POST /v1/work/retro/reject {item, reason?}` (`retro_rejected`)
   turns it down. Either closes the retro. Only a person decides, and not while
   an agent holds the item (`not_ready`).
 
@@ -3158,6 +3187,7 @@ agent changes rules.
 | `retro_proposed` | The retro's holder | The change, why and the signals it rests on. Format 40 |
 | `retro_accepted` | A person | The retro whose proposal becomes the repo's rules, or is recorded. Format 40 |
 | `retro_rejected` | A person | The retro and an optional reason. Format 40 |
+| `review_comments` | The tracker, for ingest | A root, its request and 1 to 20 comments with id, file, line, body and time; no author. Format 63 |
 
 ### Architecture station
 

@@ -3528,3 +3528,57 @@ fn the_sixty_second_format_holds_architecture_drift() {
         .collect();
     assert_eq!(trend, [(4, 2), (1, 0)]);
 }
+
+/// The sixty-third format holds review comments. A comment is refused before
+/// the raise and from an agent; the same comment id sent twice counts once.
+/// Four comments ingest read and a person's note on a file, all under
+/// `src/db`, open one retro for that group. Its holder proposes a review
+/// check, a person accepts it, and the next request touching `src/db` gets
+/// a check review. Its folded state is pinned in
+/// `wasm/golden/format_63.state.json`.
+const FORMAT_63_LOG: &str = include_str!("work_format_63.jsonl");
+
+#[test]
+fn the_sixty_third_format_holds_review_comments() {
+    use kbl_core::work::Target;
+    assert_eq!(kbl_core::work::FORMAT_V63, 63);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V63) };
+    let log = entries(FORMAT_63_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    let whys: Vec<Reject> = s.rejections.iter().map(|r| r.why).collect();
+    assert_eq!(whys, [Reject::Format, Reject::ActorNotAllowed]);
+    let retro = s
+        .items
+        .values()
+        .find(|i| i.work == kbl_core::work::WorkKind::Retro)
+        .unwrap();
+    assert_eq!(
+        retro.title,
+        "Retro: 5 review comments on path:src/db in GetFelix/kbl"
+    );
+    let note = retro.retro.as_ref().unwrap();
+    assert_eq!(note.group.as_deref(), Some("path:src/db"));
+    assert!(
+        note.proposal
+            .as_ref()
+            .unwrap()
+            .decided
+            .as_ref()
+            .unwrap()
+            .accepted
+    );
+    let kbl = Target {
+        source: "github".into(),
+        repo: "GetFelix/kbl".into(),
+    };
+    assert_eq!(s.review_checks_for(&kbl).unwrap().checks[0].name, "db");
+    let r4 = kbl_core::names::ItemId::new("r4".to_owned()).unwrap();
+    assert!(
+        s.items
+            .values()
+            .any(|i| i.parent.as_ref() == Some(&r4) && i.check.is_some())
+    );
+}

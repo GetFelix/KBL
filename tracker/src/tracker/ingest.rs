@@ -78,6 +78,8 @@ fn allowed(record: &WorkRecord) -> bool {
         | WorkRecord::PrStatus { .. }
         | WorkRecord::CheckEvidence { .. }
         | WorkRecord::PrChanges { .. }
+        // What people with write access said on a root's request; never who.
+        | WorkRecord::ReviewComments { .. }
         | WorkRecord::FlakeRetried { .. }
         | WorkRecord::SourceStalled { .. }
         | WorkRecord::MainStatus { .. }
@@ -411,6 +413,7 @@ impl<B: Broker> Tracker<B> {
                                 WorkRecord::PrStatus { .. }
                                     | WorkRecord::CheckEvidence { .. }
                                     | WorkRecord::PrChanges { .. }
+                                    | WorkRecord::ReviewComments { .. }
                                     | WorkRecord::CheckFailed { .. }
                                     | WorkRecord::Deployed { .. }
                                     | WorkRecord::RolledBack { .. }
