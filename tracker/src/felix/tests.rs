@@ -1,10 +1,10 @@
 use anyhow::Context;
-use felix_client::{CursorErrorReason, SubscribeCursorError};
+use felix_client::{CursorErrorReason, GroupClaims, SubscribeCursorError};
 
 use serde_json::json;
 
 use super::{
-    Claims, READY_CLAIMS, Refused, acks_are_durable, pages_to_tip, past_the_tail, settle_with,
+    READY_CLAIMS, Refused, acks_are_durable, claims_hold, pages_to_tip, past_the_tail, settle_with,
 };
 
 fn refused(reason: CursorErrorReason) -> anyhow::Error {
@@ -169,6 +169,7 @@ fn moving(after_ms: u64) -> anyhow::Error {
     e.detail = Some(felix_client::ErrorDetail {
         reason: Some("moving".into()),
         retry_after_ms: Some(after_ms),
+        limit_bytes: None,
     });
     e.into()
 }
@@ -243,5 +244,17 @@ fn a_broker_without_a_class_is_still_read_by_its_words() {
 /// change. Moving this to a leader-held setting needs a failover test first.
 #[test]
 fn the_ready_groups_are_durable() {
-    assert_eq!(READY_CLAIMS, Claims::Durable);
+    assert_eq!(READY_CLAIMS, GroupClaims::Durable);
+}
+
+/// A broker that keeps another setting than the one asked for stops the start
+/// for good, rather than letting the tracker hand out leader-held claims.
+#[test]
+fn a_claims_setting_the_broker_did_not_keep_is_refused() {
+    use GroupClaims::{Durable, Leader};
+    assert!(claims_hold("work.ready.0", Durable, Durable, Durable).is_ok());
+    for (answered, described) in [(Leader, Durable), (Durable, Leader), (Leader, Leader)] {
+        let err = claims_hold("work.ready.0", Durable, answered, described).unwrap_err();
+        assert!(err.downcast_ref::<Refused>().is_some(), "{err:#}");
+    }
 }
