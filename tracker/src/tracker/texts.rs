@@ -237,8 +237,27 @@ pub(super) fn signal_text(record: &WorkRecord) -> Option<Content> {
             "The tracker refused {op}: {}",
             json_word(reason)
         ))),
+        WorkRecord::ReviewComments { pr, comments, .. } => {
+            Some(Content::Text(review_comments_text(pr, comments)))
+        }
         _ => None,
     }
+}
+
+/// What people said on `pr`, one comment to a paragraph, each after its file
+/// and line where it has them. Who said it is not on the log.
+pub(super) fn review_comments_text(pr: &str, comments: &[kbl_core::work::ReviewComment]) -> String {
+    let mut out = format!("Review comments on {pr}:");
+    for c in comments {
+        out.push_str("\n\n");
+        match (&c.path, c.line) {
+            (Some(p), Some(l)) => out.push_str(&format!("{p}:{l}: ")),
+            (Some(p), None) => out.push_str(&format!("{p}: ")),
+            (None, _) => out.push_str("On the request: "),
+        }
+        out.push_str(&c.body);
+    }
+    out
 }
 
 /// A unit enum value as its wire name, such as `high` or `limit`.
