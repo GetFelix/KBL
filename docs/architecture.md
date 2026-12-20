@@ -271,6 +271,17 @@ count).
   counts are given. At most 2,000 roots of a repo are read, newest first,
   and the rest are counted.
 
+On the map, **Heat** in the bar turns this on. Pick what it counts (reverts
+and rollbacks, rework items and fix checks, merges changed again, or failed
+attempts) and the window (30 or 90 days); both stay in the address, so a
+heated view can be shared. Each box takes one of four steps of one warm hue,
+and its second line says the rate in words, such as "reverted 31% of 16",
+with a step glyph in the corner, so colour is never the only sign. A box
+with fewer than 5 merges is hatched and says "too few merges". The detail
+lists a selected box's counts and the roots behind the measure; with nothing
+selected it lists the three hottest parts inside, each a button that opens
+it. The list view sorts the parts inside hottest first.
+
 Hotspots rank parts of the code, never people or agents: no count is broken
 down by holder. `Architecture::hotspots` counts what
 `State::architecture_done` reads from the fold, and the app asks
