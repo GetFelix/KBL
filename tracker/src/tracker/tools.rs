@@ -629,6 +629,7 @@ impl<B: Broker> Tracker<B> {
                 out["assumptions"] = json!(r.assumptions);
                 out["assumed_total"] = json!(r.assumed_total);
             }
+            super::rulings_said(&core.state, item, &mut out, false);
             drop(core);
             // The part of the repo's map the work is in, read with no lock held.
             if let Some(slice) = self.architecture_slice(item).await {
@@ -1129,7 +1130,9 @@ impl<B: Broker> Tracker<B> {
         let offset = self
             .agent_append(&mut core, agent, item, op, record(attempt))
             .await?;
-        Ok(json!({ "item": item, "attempt": attempt, "offset": offset }))
+        let mut reply = json!({ "item": item, "attempt": attempt, "offset": offset });
+        super::rulings_said(&core.state, item, &mut reply, false);
+        Ok(reply)
     }
 
     /// Appends as the agent. A root out of budget is flagged, and the first cap
