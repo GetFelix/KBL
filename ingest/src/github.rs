@@ -898,7 +898,8 @@ impl<T: Transport> Source for Github<T> {
     }
 
     /// The newest 100 inline comments on the pull request, from people whose
-    /// words count toward a retro. `None` when GitHub does not list them.
+    /// words count toward a retro, a reply under its thread's id. `None` when
+    /// GitHub does not list them.
     async fn review_comments(
         &self,
         id: &IssueRef,
@@ -918,7 +919,11 @@ impl<T: Transport> Source for Github<T> {
                 .filter_map(|c| {
                     let body = c["body"].as_str().filter(|b| !b.trim().is_empty())?;
                     Some(ReviewComment {
-                        id: format!("comment-{}", c["id"].as_u64()?),
+                        // A reply takes its thread's id, so a thread counts once.
+                        id: format!(
+                            "comment-{}",
+                            c["in_reply_to_id"].as_u64().or_else(|| c["id"].as_u64())?
+                        ),
                         path: comment_path(c["path"].as_str()),
                         line: c["line"]
                             .as_u64()

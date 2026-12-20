@@ -256,3 +256,73 @@ async fn a_listing_github_will_not_give_is_tried_again() {
     ingest.poll(false).await.unwrap();
     assert_eq!(rig.tracker.count("review_comments"), 1);
 }
+
+#[tokio::test]
+async fn a_thread_of_replies_counts_once() {
+    let rig = rig();
+    let mut reply = inline(22, "carol", "MEMBER", "src/lib.rs", "2027-01-15T10:05:00Z");
+    reply["in_reply_to_id"] = json!(21);
+    let ingest = request(
+        &rig,
+        "2027-01-15T11:00:00Z",
+        vec![],
+        vec![
+            reply,
+            inline(21, "bob", "MEMBER", "src/lib.rs", "2027-01-15T10:04:00Z"),
+        ],
+    )
+    .await;
+    ingest.poll(false).await.unwrap();
+    let got = sent(&rig);
+    assert_eq!(
+        got.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+        ["comment-21"]
+    );
+    // The first one said, bob's at 10:04.
+    assert_eq!(got[0].at_ms, 1_800_007_440_000);
+}
+
+#[tokio::test]
+async fn no_listing_is_read_past_the_polls_budget() {
+    let rig = rig();
+    let (_, item) = rig.with_pr().await;
+    rig.finish(&item);
+    rig.tracker
+        .person(WorkRecord::FormatRaised { to: FORMAT_V63 });
+    serve(
+        &rig,
+        "2027-01-15T11:00:00Z",
+        vec![],
+        vec![inline(
+            21,
+            "bob",
+            "MEMBER",
+            "src/lib.rs",
+            "2027-01-15T10:04:00Z",
+        )],
+    );
+    let mut cfg = config(json!([admit_rule()]));
+    cfg.review_comment_reads_per_poll = 0;
+    let repos = cfg.repos();
+    let ingest = Ingest::new(
+        Github::new(
+            "https://api.github.com",
+            rig.gh.clone(),
+            vec!["KBL[bot]".into()],
+        ),
+        rig.tracker.clone(),
+        Settings {
+            rules: cfg.rules,
+            repos,
+            reconcile_period: None,
+            release_compares: cfg.release_compares_per_poll,
+            deploy_reads: cfg.deploy_reads_per_poll,
+            review_comment_reads: cfg.review_comment_reads_per_poll,
+            decide_commands: true,
+            merge_due: false,
+        },
+    );
+    ingest.poll(false).await.unwrap();
+    assert_eq!(listings(&rig), 0);
+    assert_eq!(rig.tracker.count("review_comments"), 0);
+}

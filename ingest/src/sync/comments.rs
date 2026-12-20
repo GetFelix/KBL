@@ -9,8 +9,6 @@ use kbl_core::work::{MAX_HEAD, MAX_REVIEW_COMMENTS, PrPhase, PrSnapshot, WorkRec
 use super::*;
 use crate::source::{Failure, IssueRef, Source as Upstream};
 
-/// Inline comment listings read a poll, across requests.
-pub(crate) const REVIEW_COMMENT_READS_PER_POLL: usize = 20;
 /// Comment ids a request remembers.
 pub(crate) const MAX_COMMENTS_SEEN: usize = 500;
 
@@ -49,7 +47,7 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
         let Some(pr) = IssueRef::parse(&status.pr) else {
             return Ok(());
         };
-        if p.comment_reads >= REVIEW_COMMENT_READS_PER_POLL || self.pages_left() < 2 {
+        if p.comment_reads >= self.settings.review_comment_reads || self.pages_left() < 2 {
             return Ok(());
         }
         p.comment_reads += 1;
@@ -67,7 +65,9 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             .collect();
         // Oldest first, so the log reads in the order they were said.
         new.sort_by(|a, b| a.at_ms.cmp(&b.at_ms).then_with(|| a.id.cmp(&b.id)));
-        new.dedup_by(|a, b| a.id == b.id);
+        // A thread's replies share its id: the first one said counts.
+        let mut ids = std::collections::HashSet::new();
+        new.retain(|c| ids.insert(c.id.clone()));
         let mut written: Vec<String> = Vec::new();
         for chunk in new.chunks(MAX_REVIEW_COMMENTS) {
             let record = WorkRecord::ReviewComments {

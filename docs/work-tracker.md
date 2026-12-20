@@ -3131,8 +3131,9 @@ agent changes rules.
   that comes while the repo's retro is open never counts.
   On GitHub, ingest reads them each time an open request of ours changes
   (its head, or GitHub's change time): the bodies of reviews that asked for
-  changes or commented, and the newest 100 inline comments, at most 20
-  listings a poll. Only people GitHub lists as owner, member or
+  changes or commented, and the newest 100 inline comments, at most
+  `review_comment_reads_per_poll` listings a poll (default 20). A thread of
+  replies counts once. Only people GitHub lists as owner, member or
   collaborator count; the request's author, bots and ingest's own logins do
   not. A comment's file goes on the record only when it is already plain.
   Ingest remembers the last 500 ids it sent for a request, and a log below

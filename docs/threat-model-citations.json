@@ -1230,7 +1230,7 @@
   "if *reads < found.len() || self.pages_left() < found.len() {"
  ],
  "ingest/src/sync/comments.rs#Ingest::report_comments": [
-  "if p.comment_reads >= REVIEW_COMMENT_READS_PER_POLL || self.pages_left() < 2 {",
+  "if p.comment_reads >= self.settings.review_comment_reads || self.pages_left() < 2 {",
   "for chunk in new.chunks(MAX_REVIEW_COMMENTS) {"
  ],
  "ingest/src/sync/features.rs#Ingest::relay_commands": [

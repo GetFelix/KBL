@@ -60,6 +60,8 @@ pub(crate) struct Settings {
     /// Deploy-step requests one poll may make: deployment listings, status
     /// reads, request listings and compares together.
     pub(crate) deploy_reads: u32,
+    /// The most inline comment listings one poll reads, for retro.
+    pub(crate) review_comment_reads: u32,
     /// Whether comments are read for `/decide` and `/kbl-link` commands.
     /// Off, proposals still sync and no command is read or relayed.
     pub(crate) decide_commands: bool,
@@ -139,7 +141,7 @@ struct Poll {
     /// The log refused `review_comments` as a format it does not take yet.
     no_comments: bool,
     /// Review comment listings read this poll.
-    comment_reads: usize,
+    comment_reads: u32,
 }
 
 impl<S: Source, T: Tracker> Ingest<S, T> {
