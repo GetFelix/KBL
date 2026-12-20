@@ -208,7 +208,9 @@ impl<B: Broker> Tracker<B> {
         self.begin().await?;
         {
             let core = self.0.core.lock().await;
-            if !Self::code_repo_wanted(&core.state, repo, source, closed) {
+            if !Self::code_repo_wanted(&core.state, repo, source, closed)
+                && !Self::drift_repo_wanted(&core.state, repo, source, closed)
+            {
                 return Err(refused("not_wanted"));
             }
         }

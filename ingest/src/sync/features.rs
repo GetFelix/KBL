@@ -232,8 +232,13 @@ impl<S: Upstream, T: Tracker> Ingest<S, T> {
             }
             p.state.features_after = Some(f.item.to_string());
         }
-        // Each repo's architecture files, with the heads asked above.
-        match self.architecture(&mut heads).await {
+        // Each repo's architecture files, with the heads asked above, then
+        // the call graph of one repo that has them, for its drift.
+        let read = match self.architecture(&mut heads).await {
+            Ok(()) => self.drift_index().await,
+            Err(e) => Err(e),
+        };
+        match read {
             Ok(()) => {}
             Err(e @ SourceError::RateLimited { .. }) => return Err(e),
             Err(e) if crate::lease::is_fenced(&e) => return Err(e),
