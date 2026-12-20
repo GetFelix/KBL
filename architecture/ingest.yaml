@@ -18,6 +18,8 @@ elements:
       - to: ingest/state
       - to: ingest/lease
       - to: ingest/metrics
+      - to: ingest/pagerduty
+        about: Reads incidents on each poll when a pagerduty block is set.
     elements:
       - kind: type
         name: Ingest
@@ -111,6 +113,15 @@ elements:
       - to: ingest/github
         about: Shares GitHub's HTTP transport.
   - kind: component
+    id: pagerduty
+    name: PagerDuty incidents
+    path: ingest/src/pagerduty.rs
+    about: Lists the mapped services' incidents each poll and writes each as an incident for its environment and repos.
+    uses:
+      - to: ingest/github
+        about: Shares GitHub's HTTP transport and its time parsing.
+      - to: core/records
+  - kind: component
     id: ado
     name: Azure DevOps adapter
     path: ingest/src/ado.rs
@@ -202,6 +213,8 @@ elements:
     about: kbl-ingest key, the worker's own key file, and the private files an opened secret is kept in.
     uses:
       - to: core/sealed
+      - to: ingest/lease
+        about: Names the worker instance its private files belong to.
   - kind: component
     id: check
     name: Preflight check

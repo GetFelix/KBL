@@ -39,6 +39,8 @@ elements:
       - to: core/docs
       - to: core/names
       - to: core/codec
+      - to: core/architecture
+        about: Places items on the map, through the state methods `architecture/place.rs` adds.
     elements:
       - kind: function
         name: fold
@@ -140,6 +142,10 @@ elements:
     uses:
       - to: core/callgraph
         about: Reads symbol names, and holds the files against a call graph.
+      - to: core/work-fold
+        about: Reads where items stand to place them on the map.
+      - to: core/overlap
+        about: Reads the files an item names.
     elements:
       - kind: model
         name: Architecture
@@ -237,6 +243,8 @@ elements:
       - to: core/intake
         about: Checks a rule template before it goes on the log.
       - to: core/names
+      - to: core/sealed
+        about: Checks the worker keys a group's secrets are sealed to.
 
   - kind: component
     id: run-log
@@ -255,6 +263,39 @@ elements:
     name: Intake rules
     path: core/src/intake.rs
     about: Which upstream issues ingest takes and what it does with them.
+    uses:
+      - to: core/work-fold
+        about: Checks a deploy rule's environment the way the fold does.
+
+  - kind: component
+    id: triage-policy
+    name: Triage policy
+    path: core/src/triage_policy.rs
+    about: Rules that let the tracker accept a finished triage on its own, from the fields triage recorded.
+    uses:
+      - to: core/records
+      - to: core/work-fold
+
+  - kind: component
+    id: replay
+    name: Policy replay
+    path: core/src/replay.rs
+    about: What a repo's past would have looked like under candidate lane rules, review checks or a triage policy.
+    uses:
+      - to: core/records
+      - to: core/work-fold
+      - to: core/triage-policy
+      - to: core/names
+
+  - kind: component
+    id: provenance
+    name: Provenance
+    path: core/src/provenance.rs
+    about: A merged root's provenance as an in-toto statement, from the fold alone.
+    uses:
+      - to: core/records
+      - to: core/work-fold
+      - to: core/names
 
   - kind: component
     id: spec-forms
