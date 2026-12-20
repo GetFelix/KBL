@@ -10,6 +10,7 @@ use dioxus::prelude::*;
 use super::Top;
 use super::panel::ItemLink;
 use crate::app::{self, Store};
+use crate::logic::arch::heat::{self, Hot, Measure, Shown};
 use crate::logic::arch::{
     ArchTree, ArchView, FRAME_TOP, Level, Part, Places, REREAD_WAITS_MS, Side, ask_may_have_landed,
     can_ask, code_href, kind_label, layout_around, level_of, link_text, links_of, near,
@@ -179,6 +180,11 @@ fn Tree(t: ArchTree, repos: Vec<String>, reread: EventHandler<()>) -> Element {
     let places = app::arch_places(store, &t.repo, &text)
         .and_then(Result::ok)
         .unwrap_or_default();
+    // With heat on, what came of the work merged in the window, per element.
+    let hot: Option<Hot> = v
+        .heat
+        .and_then(|_| app::arch_hot(store, &t.repo, &text, v.window))
+        .and_then(Result::ok);
     // Links open requests add that no person has covered, drawn apart and listed below.
     let waiting = store
         .snap
@@ -213,24 +219,35 @@ fn Tree(t: ArchTree, repos: Vec<String>, reread: EventHandler<()>) -> Element {
                 if let Some(a) = &level.about {
                     p { class: "arch-about", "{a}" }
                 }
+                if let (Some(m), Some(h)) = (v.heat, &hot) {
+                    p { class: "note arch-heat-legend", "{heat::legend(m, v.window, h.followup_days)}" }
+                    if h.moved > 0 || h.omitted > 0 {
+                        p { class: "note",
+                            if h.moved > 0 { "{plural(h.moved as usize, \"merged root\")} changed files no part holds now. " }
+                            if h.omitted > 0 { "{h.omitted} older merges were left out." }
+                        }
+                    }
+                } else if v.heat.is_some() {
+                    p { class: "note arch-heat-legend", "Heat appears once the log is read." }
+                }
                 match mode {
                     MapMode::Graph => rsx! {
                         p { class: "note graph-legend", "{LEGEND}" }
-                        Drawing { level: level.clone(), v: v.clone(), places: places.clone(), all: *all.read(), waiting: waiting.clone(), drift: t.drift.clone() }
+                        Drawing { level: level.clone(), v: v.clone(), places: places.clone(), all: *all.read(), waiting: waiting.clone(), drift: t.drift.clone(), hot: hot.clone() }
                     },
-                    MapMode::List => rsx! { List { level: level.clone(), places: places.clone() } },
+                    MapMode::List => rsx! { List { level: level.clone(), places: places.clone(), heat: v.heat, hot: hot.clone() } },
                     MapMode::Auto => rsx! {
                         div { class: "map-wide",
                             p { class: "note graph-legend", "{LEGEND}" }
-                            Drawing { level: level.clone(), v: v.clone(), places: places.clone(), all: *all.read(), waiting: waiting.clone(), drift: t.drift.clone() }
+                            Drawing { level: level.clone(), v: v.clone(), places: places.clone(), all: *all.read(), waiting: waiting.clone(), drift: t.drift.clone(), hot: hot.clone() }
                         }
-                        div { class: "map-narrow", List { level: level.clone(), places: places.clone() } }
+                        div { class: "map-narrow", List { level: level.clone(), places: places.clone(), heat: v.heat, hot: hot.clone() } }
                     },
                 }
                 if !waiting.is_empty() {
                     WaitingLinks { waiting }
                 }
-                Detail { level, v, places: places.clone(), t: t.clone() }
+                Detail { level, v, places: places.clone(), t: t.clone(), hot }
                 NotPlaced { places }
                 Problems { t }
             }
@@ -296,6 +313,42 @@ fn Bar(
                         all.set(!on);
                     },
                     "Show all links"
+                }
+            }
+            button {
+                class: "btn small",
+                r#type: "button",
+                "aria-pressed": if v.heat.is_some() { "true" } else { "false" },
+                title: "Colour each part by how merged work there went",
+                onclick: move |_| set(store, |x| x.heat = if x.heat.is_some() { None } else { Some(Measure::default()) }),
+                "Heat"
+            }
+            if let Some(m) = v.heat {
+                label { class: "select",
+                    "Count "
+                    select {
+                        value: "{m.key()}",
+                        onchange: move |e| {
+                            let k = e.value();
+                            set(store, |x| x.heat = Measure::from_key(&k).or(x.heat));
+                        },
+                        for o in Measure::ALL {
+                            option { key: "{o.key()}", value: "{o.key()}", "{o.label()}" }
+                        }
+                    }
+                }
+                label { class: "select",
+                    "Over "
+                    select {
+                        value: "{heat::window_days(v.window)}",
+                        onchange: move |e| {
+                            let w: u32 = e.value().parse().unwrap_or(0);
+                            set(store, |x| x.window = if w == heat::WINDOWS[0] { 0 } else { w });
+                        },
+                        for d in heat::WINDOWS {
+                            option { key: "{d}", value: "{d}", "{d} days" }
+                        }
+                    }
                 }
             }
             if repos.len() > 1 {
@@ -494,7 +547,12 @@ fn Drawing(
     all: bool,
     waiting: Vec<crate::logic::structure::Waiting>,
     drift: Option<crate::logic::arch::Drift>,
+    hot: Option<Hot>,
 ) -> Element {
+    let shown_of = |id: &str| -> Option<Shown> {
+        let (m, h) = (v.heat?, hot.as_ref()?);
+        Some(heat::shown(h.of(id), m, h.min_sample))
+    };
     let mut hover = use_signal(|| None::<String>);
     let sel = v
         .part
@@ -736,6 +794,7 @@ fn Drawing(
                         },
                         work: work_in(&places, &p.id).len(),
                         drift: crate::logic::arch::drift_badge(drift.as_ref(), &p.id).unwrap_or(0),
+                        heat: shown_of(&p.id),
                         label: {
                             let mut l = part_text(&level, &p);
                             let n = work_in(&places, &p.id).len();
@@ -744,6 +803,9 @@ fn Drawing(
                             }
                             if let Some(g) = crate::logic::arch::drift_badge(drift.as_ref(), &p.id) {
                                 l.push_str(&format!(", {}", crate::logic::arch::drift_badge_text(g)));
+                            }
+                            if let Some(h) = shown_of(&p.id) {
+                                l.push_str(&format!(", {}", h.text));
                             }
                             l
                         },
@@ -781,10 +843,18 @@ fn PartBox(
     y: f64,
     work: usize,
     drift: u32,
+    heat: Option<Shown>,
     onpoint: EventHandler<Option<String>>,
 ) -> Element {
     let store: Store = use_context();
     let (l1, l2) = part_lines(&p);
+    // With heat on, the second line carries the rate, so colour is never the only sign.
+    let l2 = heat.as_ref().map_or(l2, |h| h.text.clone());
+    let heat_step = heat.as_ref().and_then(|h| h.step);
+    let thin = heat
+        .as_ref()
+        .is_some_and(|h| h.step.is_none() && h.text.starts_with("too few"));
+    let glyph = heat_step.map(heat::glyph).unwrap_or_default();
     let tag = crate::logic::arch::state_tag(&p);
     let l1 = match tag {
         Some(t) => format!("{t} \u{b7} {l1}"),
@@ -826,11 +896,20 @@ fn PartBox(
                 }
             },
             rect { class: "gbox", width: "{W}", height: "{H}", rx: "6" }
+            if let Some(n) = heat_step.filter(|n| *n > 0) {
+                rect { class: "arch-heat heat-{n}", width: "{W}", height: "{H}", rx: "6" }
+            }
+            if thin {
+                rect { class: "arch-thin", width: "{W}", height: "{H}", rx: "6", fill: "url(#arch-hatch)" }
+            }
             if retiring {
                 rect { class: "arch-hatch", width: "{W}", height: "{H}", rx: "6", fill: "url(#arch-hatch)" }
             }
             text { class: "gline1", x: "10", y: "20", "{l1}" }
-            text { class: "gline2", x: "10", y: "38", "{l2}" }
+            text { class: if heat.is_some() { "gline2 arch-heat-text" } else { "gline2" }, x: "10", y: "38", "{l2}" }
+            if !glyph.is_empty() {
+                text { class: "arch-heat-glyph", x: "{W - 8.0}", y: "{H - 8.0}", text_anchor: "end", "aria-hidden": "true", "{glyph}" }
+            }
             if let Some(b) = work_badge(work) {
                 g { class: "arch-work",
                     rect { x: "{W - 38.0}", y: "-9", width: "32", height: "18", rx: "9" }
@@ -856,7 +935,7 @@ fn PartBox(
 
 /// What the selected part is, or the level itself when nothing is selected.
 #[component]
-fn Detail(level: Level, v: ArchView, places: Places, t: ArchTree) -> Element {
+fn Detail(level: Level, v: ArchView, places: Places, t: ArchTree, hot: Option<Hot>) -> Element {
     let store: Store = use_context();
     let sel = v
         .part
@@ -910,6 +989,9 @@ fn Detail(level: Level, v: ArchView, places: Places, t: ArchTree) -> Element {
                             if p.inside > 0 { "Open {p.name}" } else { "Show what it links to" }
                         }
                         WorkHere { id: p.id.clone(), name: p.name.clone(), places: places.clone() }
+                        if let (Some(m), Some(h)) = (v.heat, hot.clone()) {
+                            HeatHere { id: p.id.clone(), m, hot: h, level: None }
+                        }
                     }
                 }
                 None => rsx! {
@@ -942,6 +1024,9 @@ fn Detail(level: Level, v: ArchView, places: Places, t: ArchTree) -> Element {
                     }
                     p { class: "note", "Select a box to see what it is and what it links to. Double-click or press Enter to open it." }
                     WorkHere { id: level.at.id.clone(), name: level.at.name.clone(), places: places.clone() }
+                    if let (Some(m), Some(h)) = (v.heat, hot.clone()) {
+                        HeatHere { id: level.at.id.clone(), m, hot: h, level: Some(level.clone()) }
+                    }
                 },
             }
         }
@@ -973,7 +1058,14 @@ fn names(list: &[crate::logic::arch::Crumb]) -> String {
 
 /// The same level as rows: the parts inside, then what uses it and what it uses.
 #[component]
-fn List(level: Level, places: Places) -> Element {
+fn List(level: Level, places: Places, heat: Option<Measure>, hot: Option<Hot>) -> Element {
+    // With heat on, the parts inside sort hottest first and each row says its rate.
+    let ranked: Option<Vec<(String, Shown)>> = heat.zip(hot.as_ref()).map(|(m, h)| {
+        heat::ranked(&level, h, m)
+            .into_iter()
+            .map(|(p, s)| (p.id.clone(), s))
+            .collect()
+    });
     let groups: Vec<(&'static str, String, Vec<Part>)> = [
         (Side::In, "in", parts_word(&level.at.kind).to_string()),
         (Side::Users, "users", "Uses it".to_string()),
@@ -981,12 +1073,19 @@ fn List(level: Level, places: Places) -> Element {
     ]
     .into_iter()
     .map(|(side, key, label)| {
-        let rows: Vec<Part> = level
+        let mut rows: Vec<Part> = level
             .parts
             .iter()
             .filter(|p| p.side == side)
             .cloned()
             .collect();
+        if let Some(r) = ranked.as_ref().filter(|_| side == Side::In) {
+            rows.sort_by_key(|p| {
+                r.iter()
+                    .position(|(id, _)| *id == p.id)
+                    .unwrap_or(usize::MAX)
+            });
+        }
         (key, label, rows)
     })
     .filter(|(_, _, rows)| !rows.is_empty())
@@ -1004,7 +1103,13 @@ fn List(level: Level, places: Places) -> Element {
                     }
                     ul { class: "graph-rows",
                         for p in rows {
-                            Row { key: "{p.id}", level: level.clone(), work: work_in(&places, &p.id).len(), p }
+                            Row {
+                                key: "{p.id}",
+                                level: level.clone(),
+                                work: work_in(&places, &p.id).len(),
+                                heat: ranked.as_ref().and_then(|r| r.iter().find(|(id, _)| *id == p.id)).map(|(_, s)| s.text.clone()),
+                                p,
+                            }
                         }
                     }
                 }
@@ -1014,7 +1119,7 @@ fn List(level: Level, places: Places) -> Element {
 }
 
 #[component]
-fn Row(level: Level, p: Part, work: usize) -> Element {
+fn Row(level: Level, p: Part, work: usize, heat: Option<String>) -> Element {
     let store: Store = use_context();
     let (uses, used) = crate::logic::arch::link_counts(&level, &p.id);
     let mut bits = vec![kind_label(&p.kind)];
@@ -1035,6 +1140,9 @@ fn Row(level: Level, p: Part, work: usize) -> Element {
     }
     if work > 0 {
         bits.push(plural(work, "open item"));
+    }
+    if let Some(h) = heat {
+        bits.push(h);
     }
     let line = bits.join(" \u{b7} ");
     let open = p.id.clone();
@@ -1306,6 +1414,65 @@ fn RulesOf(level: Level, part: Part) -> Element {
                     }
                 }
                 p { class: "note", "Calls in the code are not checked here; CI checks them." }
+            }
+        }
+    }
+}
+
+/// What came of the work merged in the window at one element: its counts, the roots behind the
+/// measure, and, for the level itself, the hottest parts inside as buttons that open them.
+#[component]
+fn HeatHere(id: String, m: Measure, hot: Hot, level: Option<Level>) -> Element {
+    let store: Store = use_context();
+    let h = hot.of(&id).cloned();
+    let inside: Vec<(String, String, String)> = level
+        .as_ref()
+        .map(|l| {
+            heat::hottest_inside(l, &hot, m)
+                .into_iter()
+                .map(|(p, s)| (p.id.clone(), p.name.clone(), s.text))
+                .collect()
+        })
+        .unwrap_or_default();
+    rsx! {
+        div { class: "arch-heat-here",
+            match h.filter(|h| h.merged > 0) {
+                None => rsx! { p { class: "note", "No work merged here in the window." } },
+                Some(h) => {
+                    let shown = heat::shown(Some(&h), m, hot.min_sample);
+                    let examples = h.examples(m);
+                    rsx! {
+                        p { span { class: "note", "Merged work: " } "{heat::counts_line(&h)}" }
+                        p { class: "note", "{m.label()}: {shown.text}" }
+                        if !examples.is_empty() {
+                            p {
+                                span { class: "note", "For example " }
+                                for (n, e) in examples.into_iter().enumerate() {
+                                    span { key: "{e}",
+                                        if n > 0 { ", " }
+                                        ItemLink { id: e.clone(), label: None }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !inside.is_empty() {
+                p { class: "note", "Hottest inside:" }
+                ul { class: "arch-links",
+                    for (pid, name, text) in inside {
+                        li { key: "{pid}",
+                            button {
+                                class: "btn small link-like",
+                                r#type: "button",
+                                onclick: move |_| go(store, Some(pid.clone())),
+                                "{name}"
+                            }
+                            span { class: "note", " {text}" }
+                        }
+                    }
+                }
             }
         }
     }
