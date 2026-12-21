@@ -2682,6 +2682,96 @@ its own proposal, or review its own work. Two tokens run by one person count
 as two agents, so keeping an author and its reviewers on separate tokens is
 the operator's job.
 
+### Verified tests
+
+A fix's [revert check](decision-replay.md#what-gets-recorded) is the agent's
+claim. CI can run it again, so that "the test fails without the fix" is not
+taken on the author's word, as [check evidence](#check-evidence-on-the-head-commit)
+does for "the checks passed".
+
+**The job.** A repo adds the job from [ci/](ci/): for GitHub Actions
+[kbl-revert.github.yml](ci/kbl-revert.github.yml), for GitLab CI
+[kbl-revert.gitlab-ci.yml](ci/kbl-revert.gitlab-ci.yml) with
+[revert-check.gitlab-ci.yml](ci/revert-check.gitlab-ci.yml). KBL's own repo
+runs `.github/workflows/revert-check.yml`.
+
+1. The `kbl-fix` and `kbl-test` procedures end a commit with
+   `Kbl-Revert-Test: <test>` for each test a decision's `revert_check` names.
+   `kbl-tool revert-check --list` reads them from the commits of the request,
+   newest first, at most 8. A name is at most 188 bytes, so the check's name
+   fits in 200, does not start with `-` and holds no `$`.
+2. `kbl-tool revert-check --base <commit> --head <sha> --test <test>` checks
+   out the head aside, restores every changed file no test glob matches to its
+   content at the merge base, and runs the test, which must fail. It then runs
+   it at head, which must pass. The command is split on spaces and run without
+   a shell.
+3. The job is named `kbl-revert: <test>`, so its result is an ordinary check.
+   A test that does not build with the change reverted counts as failing
+   without it, and the job's summary says so.
+
+A repo sets the command and globs in `.kbl/revert-check.toml`, which is read
+at the merge base:
+
+```toml
+command = "cargo test {test}"
+passed_output = "{test} ... ok"   # optional
+tests = ["tests/**"]              # optional
+```
+
+Without `tests` the globs are `tests/**`, `**/*_test.*`, `**/test_*.*`,
+`**/*.test.*` and `**/tests.rs`. Some runners exit 0 when no test matches the
+name, as `cargo test` does; `passed_output` is text the run at head must then
+print.
+
+**What is verified.** A decision's revert check is verified when the root's
+check evidence on the request's head has a `passed` check named
+`kbl-revert: <test>`, byte for byte. The story gives `revert_check.verified` as
+`true`, `false` (the check failed) or `null` (no result), with its `url`. It
+is read from the evidence each time, so a push takes it away until CI has run
+the new head. Nothing is verified when the request changes a file that decides
+what CI runs (the built-in paths of [risk lanes](#risk-lanes), which include
+`.kbl/`), or when the head's changed files are unknown or cut short.
+
+Where branch protection names required checks, ingest still records the
+`kbl-revert:` ones, which no rule can list by name. On GitLab the tests run in a
+child pipeline, and ingest reads its `kbl-revert:` jobs when the head pipeline
+has a `kbl-revert-list` job.
+
+**Requiring it.** A person sets, per repo, the lanes whose requests need it
+(format 64):
+
+```json
+POST /v1/work/verification
+{ "source": "github", "repo": "GetFelix/felix",
+  "revert": { "lanes": ["medium", "high"] },
+  "mutation": { "check": "kbl-mutation", "lanes": ["high"] } }
+```
+
+It writes `verification_set`; the latest for a repo replaces the earlier, and
+one with neither part removes it. `lanes` left out is medium and high for
+`revert` and high for `mutation`. For a root whose lane is listed under
+`revert`, `merge_ready` also needs every decision that claimed to prove the fix
+to be verified, and a `fix` root needs at least one verified decision. The
+decisions of every item under the root count, except those of attempts a person
+closed and of items dismissed, rejected or cancelled. Without the setting
+nothing changes. What is missing or failed shows in the panel.
+
+**Mutation score.** The repo runs a mutation tool over its changed lines, and
+`kbl-tool mutation-gate --min 0.6 --report <file>` exits 1 when the share of
+mutants caught is below the minimum. It reads cargo-mutants'
+`outcomes.json`, a Stryker JSON report, mutmut's `mutmut-cicd-stats.json` and
+PIT's `mutations.xml`, and refuses a run that did not finish.
+[kbl-mutation.github.yml](ci/kbl-mutation.github.yml) is one such job. The
+check it reports is the one `mutation.check` names; for a listed lane it must
+be `passed` in the evidence. The score stays in the job's summary.
+
+**Limits.** The job runs the request's code, so it gets no tracker token and no
+secrets. A verified check shows that the test depends on the change, not that
+it is a good test: a test can detect the revert, for example by reading the
+source file. Any check of that name counts, so keep a push credential that can
+write commit statuses away from agents. The mutation tool and its own
+configuration come from the request.
+
 ### Risk lanes
 
 From format 38 a person can sort a repo's agent pull requests into a low,

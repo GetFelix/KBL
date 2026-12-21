@@ -861,9 +861,8 @@
   "\".github/workflows/\",",
   "\".gitlab-ci.yml\","
  ],
- "core/src/work_fold/lanes.rs#State::lane": [
-  "None => (Lane::High, LaneWhy::by(LaneBy::NoChanges)),",
-  "let would_merge = lane == Lane::Low && changes.is_some() && self.merge_ready(root);"
+ "core/src/work_fold/lanes.rs#State::lane_reached": [
+  "None => (Lane::High, LaneWhy::by(LaneBy::NoChanges)),"
  ],
  "core/src/work_fold/lanes.rs#State::lane_stats": [
   "let d = self.disagreement_with(&it.id, &broke);"
@@ -970,6 +969,15 @@
   "if rec.actor != Actor::Tracker {",
   "if hold.attempt != attempt {"
  ],
+ "core/src/work_fold/verification.rs#State::revert_proof": [
+  "let name = format!(\"{REVERT_CHECK_PREFIX}{test}\");"
+ ],
+ "core/src/work_fold/verification.rs#State::trust": [
+  ".any(|p| BUILT_IN_HIGH.iter().any(|g| glob_matches(g, p)))"
+ ],
+ "core/src/work_fold/verification.rs#State::verification_set": [
+  "if rec.actor != Actor::Person {"
+ ],
  "ingest/src/ado.rs#call": [
   "if res.status == 203 || (300..400).contains(&res.status) {"
  ],
@@ -1028,7 +1036,7 @@
   "fn check_gitlab(&self, g: &GitlabConfig) -> Result<()> {"
  ],
  "ingest/src/github.rs#check_evidence": [
-  "let (counted, pending) = counted_checks(runs, statuses, own, required);",
+  "let (mut counted, pending) = counted_checks(runs, statuses, own, required);",
   "(_, false) => CheckResult::NotRun,"
  ],
  "ingest/src/github.rs#command_thread": [
@@ -1441,6 +1449,9 @@
  "tool/src/arch.rs#files_at": [
   "if at.is_empty() || at.starts_with('-') || at.contains(\"..\") || at.contains(':') {"
  ],
+ "tool/src/revert.rs#check": [
+  "revert(&tree.dir, base, head, &config.tests)?;"
+ ],
  "tracker/src/auth.rs#SignIn::agent_token": [
   "\"iat\": now, \"exp\": now + AGENT_TOKEN_SECS, \"jti\": draw().ok()?, \"team\": team,"
  ],
@@ -1680,6 +1691,9 @@
  ],
  "tracker/src/http.rs#usage_of": [
   "fn usage_of(usage: Vec<Usage>, cost_micros: Option<u64>) -> Result<Vec<Usage>, Error> {"
+ ],
+ "tracker/src/http.rs#verification_set": [
+  "as_person(&call, rk, record).await"
  ],
  "tracker/src/http.rs#worker_alive": [
   "Ok(a) if a.supervisor().is_none() => a,"

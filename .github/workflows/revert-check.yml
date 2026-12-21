@@ -1,0 +1,84 @@
+# One `kbl-revert: <test>` check per test the commits name in a
+# `Kbl-Revert-Test:` trailer (docs/work-tracker.md#verified-tests). The jobs
+# run the request's own code, so they get no secrets and only read access.
+name: Revert check
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: revert-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASE: ${{ github.event.pull_request.base.sha }}
+  HEAD: ${{ github.event.pull_request.head.sha }}
+
+jobs:
+  list:
+    name: kbl-revert-list
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      tests: ${{ steps.list.outputs.tests }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # Built from the base, so a request cannot change what checks it.
+      - name: Build kbl-tool from the base
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          cargo build --locked -q --manifest-path "$RUNNER_TEMP/base/Cargo.toml" \
+            --target-dir target -p kbl-tool
+          cp target/debug/kbl-tool "$RUNNER_TEMP/kbl-tool"
+      - id: list
+        name: List the named tests
+        run: |
+          tests='[]'
+          # A base from before the command has nothing to check with.
+          if "$RUNNER_TEMP/kbl-tool" revert-check --help > /dev/null 2>&1; then
+            tests=$("$RUNNER_TEMP/kbl-tool" revert-check --base "$BASE" --head "$HEAD" --list)
+          fi
+          echo "tests=$tests" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.list.outputs.tests != '[]'
+        with:
+          name: kbl-revert-tool
+          path: ${{ runner.temp }}/kbl-tool
+          retention-days: 1
+
+  revert:
+    name: "kbl-revert: ${{ matrix.test }}"
+    needs: list
+    if: needs.list.outputs.tests != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        test: ${{ fromJSON(needs.list.outputs.tests) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: kbl-revert-tool
+          path: ${{ runner.temp }}
+      - name: Run the test with the change reverted, then at head
+        env:
+          TEST: ${{ matrix.test }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          chmod +x "$RUNNER_TEMP/kbl-tool"
+          "$RUNNER_TEMP/kbl-tool" revert-check --base "$BASE" --head "$HEAD" --test "$TEST"

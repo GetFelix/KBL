@@ -1,0 +1,14 @@
+# How `kbl-tool revert-check` runs one of this repo's tests
+# (docs/work-tracker.md#verified-tests). CI reads it from the merge base.
+
+# Name a whole test function, with or without its module path: `passed_output`
+# looks for the line cargo prints when it passed.
+command = "cargo test --workspace --locked {test}"
+passed_output = "{test} ... ok"
+tests = [
+    "**/tests/**",
+    "**/tests.rs",
+    "**/*_test.*",
+    "**/*.test.*",
+    "wasm/golden/**",
+]

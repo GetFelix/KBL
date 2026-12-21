@@ -31,8 +31,10 @@ A decision can carry a **revert check**: the name of a test, whether it failed
 with the fix reverted, and whether it passed with the fix restored. The test
 name is at most 400 bytes. Only a check where both held counts as proof, and
 the attempt keeps the offsets of those decisions (`proven`). The record is
-the agent's claim, as with any evidence. A reviewer who doubts it re-runs the
-test. See [Review as work](work-tracker.md#review-as-work).
+the agent's claim, as with any evidence. A repo can have CI run it again: the
+story then marks the check **verified by CI**, **claimed only** or **failed in
+CI**, and a person can make `merge_ready` wait for it. See
+[verified tests](work-tracker.md#verified-tests).
 
 `decide` needs the phase, `so_far`, why and the commit, and `kbl-mcp`
 refuses the call before it reaches the tracker when one is blank. The agent
@@ -223,6 +225,10 @@ number names no agent, model or reviewer. See
 
 ## Limits
 
+- A revert check CI verified shows the test depends on the change, not that the
+  test is a good one. The agent writes the test and could write one that only
+  notices the revert, so a reviewer still reads it
+  ([verified tests](work-tracker.md#verified-tests)).
 - An agent can record a reason that is not its real one. The checks above
   catch some of that, not all. The story is evidence for a reviewer, not a
   replacement for reading the diff.

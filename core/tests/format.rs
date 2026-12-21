@@ -3582,3 +3582,31 @@ fn the_sixty_third_format_holds_review_comments() {
             .any(|i| i.parent.as_ref() == Some(&r4) && i.check.is_some())
     );
 }
+
+/// The sixty-fourth format holds verified tests. A `verification_set` is
+/// refused before the raise and from an agent. Of three fixes that claim a
+/// revert check, the one CI confirmed is `merge_ready`; one that changes CI
+/// verifies nothing, and one with no check waits. Its folded state is pinned in
+/// `wasm/golden/format_64.state.json`.
+const FORMAT_64_LOG: &str = include_str!("work_format_64.jsonl");
+
+#[test]
+fn the_sixty_fourth_format_holds_verified_tests() {
+    assert_eq!(kbl_core::work::FORMAT_V64, 64);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V64) };
+    let log = entries(FORMAT_64_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    let whys: Vec<Reject> = s.rejections.iter().map(|r| r.why).collect();
+    assert_eq!(whys, [Reject::Format, Reject::ActorNotAllowed]);
+    let root = |n: &str| kbl_core::names::ItemId::new(n.to_owned()).unwrap();
+    let proof = |n: &str| s.revert_proof(&root(n), "reads_are_fresh");
+    assert_eq!(proof("r1").verified, Some(true));
+    assert_eq!((proof("r2").verified, proof("r2").ci_changed), (None, true));
+    assert_eq!(proof("r3").verified, None);
+    assert!(s.merge_ready(&root("r1")));
+    assert!(!s.merge_ready(&root("r2")));
+    assert!(!s.merge_ready(&root("r3")));
+}

@@ -1,0 +1,69 @@
+# Copy to .github/workflows/kbl-revert.yml. One `kbl-revert: <test>` check per
+# test the commits name in a `Kbl-Revert-Test:` trailer. Set the repo's test
+# command in .kbl/revert-check.toml, and add your toolchain's setup to the
+# `revert` job. The jobs run the request's own code: give them no secrets.
+name: KBL revert check
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BASE: ${{ github.event.pull_request.base.sha }}
+  HEAD: ${{ github.event.pull_request.head.sha }}
+  KBL_TAG: vX.Y.Z # a release whose kbl-tool has revert-check
+
+jobs:
+  list:
+    name: kbl-revert-list
+    runs-on: ubuntu-latest
+    outputs:
+      tests: ${{ steps.list.outputs.tests }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Get kbl-tool
+        run: |
+          cd "$RUNNER_TEMP"
+          name=kbl-$KBL_TAG-x86_64-unknown-linux-gnu
+          release=https://github.com/GetFelix/KBL/releases/download/$KBL_TAG
+          curl -fsSL -O "$release/$name.tar.gz" -O "$release/SHA256SUMS"
+          grep "$name.tar.gz" SHA256SUMS | sha256sum -c
+          tar -xzf "$name.tar.gz"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - id: list
+        run: echo "tests=$(kbl-tool revert-check --base "$BASE" --head "$HEAD" --list)" >> "$GITHUB_OUTPUT"
+
+  revert:
+    name: "kbl-revert: ${{ matrix.test }}"
+    needs: list
+    if: needs.list.outputs.tests != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        test: ${{ fromJSON(needs.list.outputs.tests) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Get kbl-tool
+        run: |
+          cd "$RUNNER_TEMP"
+          name=kbl-$KBL_TAG-x86_64-unknown-linux-gnu
+          release=https://github.com/GetFelix/KBL/releases/download/$KBL_TAG
+          curl -fsSL -O "$release/$name.tar.gz" -O "$release/SHA256SUMS"
+          grep "$name.tar.gz" SHA256SUMS | sha256sum -c
+          tar -xzf "$name.tar.gz"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      # Set up your toolchain here.
+      - env:
+          TEST: ${{ matrix.test }}
+        run: kbl-tool revert-check --base "$BASE" --head "$HEAD" --test "$TEST"

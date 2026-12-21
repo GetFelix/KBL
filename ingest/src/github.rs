@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use kbl_core::work::{
     CheckResult, CheckRun, FailedCheck, MAX_CHECK_NAME, MAX_CHECK_URL, MAX_EVIDENCE_CHECKS,
-    MAX_HEAD, Mergeable, PrChecks, PrPhase, PrReview, PrSnapshot,
+    MAX_HEAD, Mergeable, PrChecks, PrPhase, PrReview, PrSnapshot, REVERT_CHECK_PREFIX,
 };
 
 use crate::source::{
@@ -2219,7 +2219,16 @@ fn check_evidence(
     own: &[String],
     required: Option<&Vec<String>>,
 ) -> Option<Vec<CheckRun>> {
-    let (counted, pending) = counted_checks(runs, statuses, own, required);
+    let (mut counted, pending) = counted_checks(runs, statuses, own, required);
+    // A revert check is named after its test, so no protection rule can list
+    // it: the tracker still needs its result.
+    if let Some(req) = required.filter(|r| !r.is_empty()) {
+        let (all, _) = counted_checks(runs, statuses, own, None);
+        counted.extend(
+            all.into_iter()
+                .filter(|c| c.name.starts_with(REVERT_CHECK_PREFIX) && !req.contains(&c.name)),
+        );
+    }
     if pending
         || counted.is_empty()
         || counted.len() > MAX_EVIDENCE_CHECKS

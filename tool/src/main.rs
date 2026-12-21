@@ -11,9 +11,11 @@ mod code;
 mod experiment;
 mod felix;
 mod members;
+mod mutation;
 mod pilot;
 mod prices;
 mod replay;
+mod revert;
 mod run;
 mod source;
 mod teams;
@@ -102,6 +104,10 @@ enum Command {
     /// Check or print the architecture files under `architecture/`.
     #[command(subcommand)]
     Arch(arch::ArchCommand),
+    /// Check in CI that a test fails without the change it guards.
+    RevertCheck(revert::RevertArgs),
+    /// Check in CI that a mutation report scores at least a minimum.
+    MutationGate(mutation::MutationArgs),
     /// Turn a SCIP index into the call-graph file CI writes to `kbl-index`.
     CodeIndex(code::IndexArgs),
     /// Print the `code_analysis_read` ingest writes for a call-graph file and
@@ -233,6 +239,8 @@ async fn serve() -> Result<()> {
         Command::Source(command) => source::run(command),
         Command::Arch(arch::ArchCommand::History(args)) => arch::history::run(args).await,
         Command::Arch(command) => arch::run(command),
+        Command::RevertCheck(args) => revert::run(args),
+        Command::MutationGate(args) => mutation::run(args),
         Command::CodeIndex(args) => code::run_index(args),
         Command::CodeEdges(args) => code::run_edges(args),
     }

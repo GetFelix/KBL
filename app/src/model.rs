@@ -208,6 +208,8 @@ pub struct ItemRow {
     /// A retro's repo, count, group and proposal (format 40).
     pub retro: Option<crate::logic::retro::RetroRow>,
     pub semantic_conflict: bool,
+    /// What CI has not confirmed of a root's tests, where its repo asks.
+    pub verification_gaps: Vec<String>,
     pub check_tries: Vec<CheckTry>,
     /// The log's format when the page read it, the same for every row.
     pub format: u32,

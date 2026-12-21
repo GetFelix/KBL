@@ -54,6 +54,16 @@ elements:
             name: apply
             signature: "pub fn apply(&mut self, offset: u64, rec: &WorkLogged)"
           - kind: method
+            name: revert_proof
+            path: core/src/work_fold/verification.rs
+            about: What CI says of a decision's revert check on the request's head.
+            signature: "pub fn revert_proof(&self, root: &ItemId, test: &str) -> RevertProof"
+          - kind: method
+            name: verification_gaps
+            path: core/src/work_fold/verification.rs
+            about: What keeps a request from merge_ready under its repo's verification_set.
+            signature: "pub fn verification_gaps(&self, root: &ItemId) -> Vec<String>"
+          - kind: method
             name: work_map
             path: core/src/work_fold/work_map.rs
             signature: "pub fn work_map(&self, overlaps: &[Overlap]) -> WorkMap"

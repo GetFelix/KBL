@@ -22,7 +22,9 @@ use crate::work::{
 /// Paths that are always `high`, whatever a repo's rules say: CI's own
 /// configuration. A request that changes it changes the checks whose
 /// evidence a low lane would trust, so no rule may lower it.
-pub const BUILT_IN_HIGH: [&str; 7] = [
+pub const BUILT_IN_HIGH: [&str; 8] = [
+    // What `kbl-tool revert-check` runs and how.
+    ".kbl/",
     ".github/workflows/",
     ".github/actions/",
     ".gitlab-ci.yml",
@@ -31,6 +33,16 @@ pub const BUILT_IN_HIGH: [&str; 7] = [
     "azure-pipelines.yml",
     "Jenkinsfile",
 ];
+
+pub(super) struct LaneReached {
+    pr: String,
+    head: Option<String>,
+    pub(super) lane: Lane,
+    why: LaneWhy,
+    changes: bool,
+    /// The version of the repo's lane rules, when it has some.
+    rules: Option<u64>,
+}
 
 /// A repo's lane rules, globs normalised, and the offset of the `lanes_set`
 /// that set them, which is their version.
@@ -534,11 +546,9 @@ impl State {
         self.lane_candidate = Some(rules);
     }
 
-    /// The lane of the request a root reports, from its newest changes and
-    /// the lane rules of its repo now. None for an item that is not a root or
-    /// reports no request. Changes for another request, or for another head
-    /// than CI's evidence is on, are no changes: the lane is `high`.
-    pub fn lane(&self, root: &ItemId) -> Option<LaneView> {
+    /// [`State::lane`] without what it would have done, so `merge_ready` can
+    /// read a root's lane.
+    pub(super) fn lane_reached(&self, root: &ItemId) -> Option<LaneReached> {
         let r = self.items.get(root)?;
         if r.parent.is_some() {
             return None;
@@ -560,16 +570,39 @@ impl State {
             Some(s) => (Lane::High, s),
             None => (lane, why),
         };
+        Some(LaneReached {
+            pr,
+            head,
+            lane,
+            why,
+            changes: changes.is_some(),
+            rules: rules.map(|l| l.version),
+        })
+    }
+
+    /// The lane of the request a root reports, from its newest changes and
+    /// the lane rules of its repo now. None for an item that is not a root or
+    /// reports no request. Changes for another request, or for another head
+    /// than CI's evidence is on, are no changes: the lane is `high`.
+    pub fn lane(&self, root: &ItemId) -> Option<LaneView> {
+        let LaneReached {
+            pr,
+            head,
+            lane,
+            why,
+            changes,
+            rules,
+        } = self.lane_reached(root)?;
         // `merge_ready` stands on the evidence's head, which the changes are
         // on whenever both are known.
-        let would_merge = lane == Lane::Low && changes.is_some() && self.merge_ready(root);
+        let would_merge = lane == Lane::Low && changes && self.merge_ready(root);
         Some(LaneView {
             pr,
             head,
             lane,
             why,
             would_merge,
-            rules: rules.map(|l| l.version),
+            rules,
         })
     }
 

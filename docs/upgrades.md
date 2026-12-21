@@ -74,7 +74,7 @@ byte as before.
 
 Each build has one number, `FORMAT` in `core/src/work.rs`: the highest format
 it reads and writes. It reads every format from 1 up to that. Today `FORMAT`
-is 63.
+is 64.
 
 A log with no records starts at `FORMAT`: the tracker writes the raise as the
 log's first record when it starts on an empty log, so a new stack needs no
@@ -156,6 +156,7 @@ on it.
 | 61 | `pr_architecture` records what a request does to the repo's structure on its head, `structure_approved` lets a person cover the links between components it adds, rulings and proposals may name `edges` a current ruling covers, and lane rules may name `elements`; a structural request is `high`, never `would_merge`, and not `merge_ready` until covered ([structural changes](work-tracker.md#structural-changes)) | Until the raise, the fold refuses both records, a ruling or proposal with `edges` and a `lanes_set` with `elements` as `format`, and lanes and `merge_ready` read as before. A reader below 61 stops at the raise. Formats 1 to 60 fold to the same state as before, pinned by their golden states |
 | 62 | `architecture_drift` records, per outermost part, what `arch calls` finds the files leave out, each time the tracker holds a repo's architecture tree and call graph for the same commit and a count moved ([drift](architecture.md#drift)) | Until the raise, the fold refuses the record as `format` and the tracker writes none. A reader below 62 stops at the raise. Formats 1 to 61 fold to the same state as before, pinned by their golden states |
 | 63 | `review_comments` records what people with write access said on an agent's request, a note may name its `file`, comments count toward the repo's [retro](work-tracker.md#retro) by group with their own threshold (`comments` on `retro_set`), and a retro may propose a review check | Until the raise, the fold refuses `review_comments`, a note with `file`, a `retro_set` with `comments` and a review-check proposal as `format`, and retros count as before. A reader below 63 stops at the raise. Formats 1 to 62 fold to the same state as before, pinned by their golden states |
+| 64 | `verification_set` lists, per repo, the lanes whose requests need CI to confirm their revert checks and mutation score before they are `merge_ready` ([verified tests](work-tracker.md#verified-tests)) | Until the raise, the fold refuses the record as `format` and `merge_ready` reads as before. A reader below 64 stops at the raise. Formats 1 to 63 fold as before, except that an attempt with a revert check also keeps the test it named (`revert_tests`) |
 
 `org.events` ([teams](design.md#teams)) has its own number, `ORG_FORMAT` in `core/src/org.rs`, now 4. It follows the same rules. An org admin raises it with `POST /v1/org/records` and `{"record": {"kind": "format_raised", "to": 4}}`; a reader below the new format stops at the raise.
 

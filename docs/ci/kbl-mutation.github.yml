@@ -1,0 +1,50 @@
+# Copy to .github/workflows/kbl-mutation.yml, and name the check
+# `kbl-mutation` in the repo's verification setting. This one runs cargo-mutants
+# over the changed lines; another tool works too, as long as
+# `kbl-tool mutation-gate` reads its report. The job runs the request's own
+# code: give it no secrets.
+name: KBL mutation score
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  KBL_TAG: vX.Y.Z # a release whose kbl-tool has mutation-gate
+
+jobs:
+  mutation:
+    name: kbl-mutation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Get kbl-tool
+        run: |
+          cd "$RUNNER_TEMP"
+          name=kbl-$KBL_TAG-x86_64-unknown-linux-gnu
+          release=https://github.com/GetFelix/KBL/releases/download/$KBL_TAG
+          curl -fsSL -O "$release/$name.tar.gz" -O "$release/SHA256SUMS"
+          grep "$name.tar.gz" SHA256SUMS | sha256sum -c
+          tar -xzf "$name.tar.gz"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - run: cargo install --locked cargo-mutants
+      - name: Mutate the changed lines
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff "$BASE...HEAD" > "$RUNNER_TEMP/changed.diff"
+          # It exits non-zero for a missed mutant too; the gate decides.
+          status=0
+          cargo mutants --in-diff "$RUNNER_TEMP/changed.diff" || status=$?
+          if [ ! -f mutants.out/outcomes.json ]; then
+            test "$status" = 0
+            mkdir -p mutants.out
+            echo '{"total_mutants":0}' > mutants.out/outcomes.json
+          fi
+      - run: kbl-tool mutation-gate --min 0.6 --report mutants.out/outcomes.json

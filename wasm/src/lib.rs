@@ -410,6 +410,8 @@ impl Folder {
     /// triage's. `root` is true for an item with no parent. `merge_ready` is true
     /// only when a root's reported open PR has green checks, its final review
     /// recommends merging, and no review fixes remain open; a person still merges it.
+    /// `verification_gaps` lists what CI has not confirmed of a root's tests,
+    /// where its repo's `verification_set` asks for that in its lane.
     /// `accepted` and `flagged` say whether a person accepted it and whether one
     /// flagged it for a person.
     /// `triage` is the stage of a root's triage child, or null.
@@ -527,6 +529,7 @@ impl Folder {
                     .wait(&i.id)
                     .filter(|_| i.flagged && i.hold.is_none())
             );
+            row["verification_gaps"] = json!(self.state.verification_gaps(&i.id));
             row["holds_up"] = json!(held);
             row["root_blocker"] = json!(held > 0 && self.state.blockers(&i.id).is_empty());
             row["stage_since_ms"] = json!(stage.and_then(|st| self.metrics.since(&i.id, st)));
@@ -924,12 +927,15 @@ impl Folder {
     /// `rev` (changes whenever the item takes a record), `groups` (decisions by
     /// phase, each with its `edits` and `evidence`), `people`, `attempts` and
     /// `flags`. See `kbl_core::story`. A story is rebuilt only after its item
-    /// takes a record.
+    /// or its root takes a record.
     pub fn stories_json(&self) -> String {
         let mut cache = self.stories.borrow_mut();
         let mut out = String::from("{");
         for i in self.state.items.values().filter(|i| has_story(i)) {
-            let rev = self.revs.get(&i.id).copied().unwrap_or(0);
+            // The root's records carry CI's results, which its items' stories
+            // show.
+            let own = |id| self.revs.get(id).copied().unwrap_or(0);
+            let rev = own(&i.id) + if i.root == i.id { 0 } else { own(&i.root) };
             let stale = cache.get(&i.id).is_none_or(|(at, _)| *at != rev);
             if stale {
                 let built = story(&self.state, &i.id, |o| self.kept.get(&o)).map(|st| {

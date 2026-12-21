@@ -425,6 +425,7 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/contenders", post(contenders::<B>))
         .route("/v1/work/retro", post(retro_set::<B>))
         .route("/v1/work/auto-merge", post(auto_merge_set::<B>))
+        .route("/v1/work/verification", post(verification_set::<B>))
         .route("/v1/work/incidents", get(incidents::<B>))
         .route("/v1/work/structure", post(structure_approve::<B>))
         .route("/v1/work/incidents/settings", post(incident_settings::<B>))
@@ -1347,6 +1348,36 @@ struct AutoMergeBody {
     source: String,
     repo: String,
     on: bool,
+}
+
+/// A person sets which lanes' requests in a repo need CI to confirm their
+/// tests. Format 64.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerificationBody {
+    source: String,
+    repo: String,
+    #[serde(default)]
+    revert: Option<RevertBody>,
+    #[serde(default)]
+    mutation: Option<MutationBody>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevertBody {
+    /// Medium and high when left out.
+    #[serde(default)]
+    lanes: Option<Vec<kbl_core::work::Lane>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MutationBody {
+    check: String,
+    /// High when left out.
+    #[serde(default)]
+    lanes: Option<Vec<kbl_core::work::Lane>>,
 }
 
 /// A person stops a repo's line. Format 56.
@@ -2428,6 +2459,29 @@ async fn auto_merge_set<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<AutoMergeB
             repo: b.repo,
         },
         on: b.on,
+    };
+    as_person(&call, rk, record).await
+}
+
+/// A person sets which lanes' requests need CI to confirm their revert checks
+/// and mutation score, or removes the setting.
+async fn verification_set<B: Broker>(
+    call: Call<B>,
+    Keyed(b, rk): Keyed<VerificationBody>,
+) -> Response {
+    use kbl_core::work::{Lane, VerifyMutation, VerifyRevert};
+    let record = WorkRecord::VerificationSet {
+        target: Target {
+            source: b.source,
+            repo: b.repo,
+        },
+        revert: b.revert.map(|r| VerifyRevert {
+            lanes: r.lanes.unwrap_or_else(|| vec![Lane::Medium, Lane::High]),
+        }),
+        mutation: b.mutation.map(|m| VerifyMutation {
+            check: m.check,
+            lanes: m.lanes.unwrap_or_else(|| vec![Lane::High]),
+        }),
     };
     as_person(&call, rk, record).await
 }

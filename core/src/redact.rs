@@ -1401,6 +1401,8 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::ArchitectureSet { .. }
         | WorkRecord::LineSet { .. }
         | WorkRecord::AutoMergeSet { .. }
+        // A repo, lanes and the name of a CI check.
+        | WorkRecord::VerificationSet { .. }
         | WorkRecord::AutoMergeStarted { .. }
         // Element ids and links the tracker read from parsed files.
         | WorkRecord::PrArchitecture { .. }

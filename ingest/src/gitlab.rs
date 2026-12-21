@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use kbl_core::work::{
     CheckResult, CheckRun, FailedCheck, MAX_CHECK_NAME, MAX_CHECK_URL, MAX_EVIDENCE_CHECKS,
-    MAX_HEAD, PrChecks, PrPhase, PrReview, PrSnapshot,
+    MAX_HEAD, PrChecks, PrPhase, PrReview, PrSnapshot, REVERT_CHECK_PREFIX,
 };
 
 use crate::config::Rule;
@@ -38,6 +38,10 @@ const COMMENT_PAGES: usize = 20;
 const RELEASE_PAGES: usize = 5;
 const REF_PAGES: usize = 10;
 const PER_PAGE: &str = "100";
+/// The job of `docs/ci/kbl-revert.gitlab-ci.yml` that lists the tests, and the
+/// one that starts their child pipeline.
+const REVERT_LIST_JOB: &str = "kbl-revert-list";
+const REVERT_BRIDGE_JOB: &str = "kbl-revert";
 const MAX_WAIT: Duration = Duration::from_secs(3600);
 const DEFAULT_WAIT: Duration = Duration::from_secs(30);
 /// GitLab keeps no reason on a closed issue, so these labels say the work was
@@ -585,25 +589,13 @@ impl<T: Transport> Gitlab<T> {
         }
     }
 
-    /// Each job's result in a finished head pipeline, as check evidence on the
-    /// commit it ran: a job that failed and may fail, was skipped, or waits
-    /// for a hand is `not_run`. None while the pipeline runs, when the jobs
-    /// cannot be read in one page, or when none ran.
-    async fn evidence(
+    /// One pipeline's jobs as check results. None when they cannot all be
+    /// read in one page, when there are none, or while one still runs.
+    async fn job_checks(
         &self,
         project: &str,
-        pipeline: &Value,
-    ) -> Result<Option<(String, Vec<CheckRun>)>, SourceError> {
-        let (Some("success" | "failed"), Some(pid), Some(head)) = (
-            pipeline["status"].as_str(),
-            pipeline["id"].as_u64(),
-            pipeline["sha"].as_str(),
-        ) else {
-            return Ok(None);
-        };
-        if head.is_empty() || head.len() > MAX_HEAD {
-            return Ok(None);
-        }
+        pid: u64,
+    ) -> Result<Option<Vec<CheckRun>>, SourceError> {
         let pid = pid.to_string();
         let url = self.in_project(
             project,
@@ -645,6 +637,76 @@ impl<T: Transport> Gitlab<T> {
                     String::new()
                 },
             });
+        }
+        Ok(Some(checks))
+    }
+
+    /// The revert checks of the child pipeline the `kbl-revert` job of
+    /// pipeline `pid` started. Only jobs named as revert checks are read, so
+    /// the child cannot stand in for another check. None when it cannot be
+    /// read in full.
+    async fn revert_checks(
+        &self,
+        project: &str,
+        pid: u64,
+    ) -> Result<Option<Vec<CheckRun>>, SourceError> {
+        let pid = pid.to_string();
+        let url = self.in_project(
+            project,
+            &["pipelines", &pid, "bridges"],
+            &[("per_page", PER_PAGE)],
+        )?;
+        let res = self.call(Req::get(url)).await?;
+        let Some(bridges) = res.body.as_array().filter(|_| res.status == 200) else {
+            return Ok(None);
+        };
+        let child = bridges
+            .iter()
+            .find(|b| b["name"] == REVERT_BRIDGE_JOB)
+            .and_then(|b| b["downstream_pipeline"]["id"].as_u64());
+        // No child: no commit named a test.
+        let Some(child) = child else {
+            return Ok(Some(Vec::new()));
+        };
+        let Some(mut checks) = self.job_checks(project, child).await? else {
+            return Ok(None);
+        };
+        checks.retain(|c| c.name.starts_with(REVERT_CHECK_PREFIX));
+        Ok(Some(checks))
+    }
+
+    /// Each job's result in a finished head pipeline, as check evidence on the
+    /// commit it ran: a job that failed and may fail, was skipped, or waits
+    /// for a hand is `not_run`. None while the pipeline runs, when the jobs
+    /// cannot be read in one page, or when none ran.
+    async fn evidence(
+        &self,
+        project: &str,
+        pipeline: &Value,
+    ) -> Result<Option<(String, Vec<CheckRun>)>, SourceError> {
+        let (Some("success" | "failed"), Some(pid), Some(head)) = (
+            pipeline["status"].as_str(),
+            pipeline["id"].as_u64(),
+            pipeline["sha"].as_str(),
+        ) else {
+            return Ok(None);
+        };
+        if head.is_empty() || head.len() > MAX_HEAD {
+            return Ok(None);
+        }
+        let Some(mut checks) = self.job_checks(project, pid).await? else {
+            return Ok(None);
+        };
+        // Revert checks run in a child pipeline, one job per test, which
+        // the parent's job list leaves out.
+        if checks.iter().any(|c| c.name == REVERT_LIST_JOB) {
+            let Some(children) = self.revert_checks(project, pid).await? else {
+                return Ok(None);
+            };
+            checks.extend(children);
+            if checks.len() > MAX_EVIDENCE_CHECKS {
+                return Ok(None);
+            }
         }
         checks.sort_by(|a, b| a.name.cmp(&b.name).then(a.url.cmp(&b.url)));
         checks.dedup();
