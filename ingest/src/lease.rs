@@ -105,6 +105,8 @@ pub(crate) struct Lessee {
     /// Wakes the heartbeat when the problem changes, so the Sources page
     /// hears of it before the next renew.
     problem_changed: Notify,
+    /// The instance the heartbeat names this worker run by.
+    instance: std::sync::OnceLock<String>,
 }
 
 impl Lessee {
@@ -130,7 +132,29 @@ impl Lessee {
             changed: Notify::new(),
             problem: Mutex::new(None),
             problem_changed: Notify::new(),
+            instance: std::sync::OnceLock::new(),
         })
+    }
+
+    pub(crate) fn set_instance(&self, instance: String) {
+        let _ = self.instance.set(instance);
+    }
+
+    /// What a write to the tracker says about the leases it is made under:
+    /// this run's instance and the epoch of each source whose fence is open.
+    /// None for a file-managed worker, which holds no lease.
+    pub(crate) fn claim(&self) -> Option<Value> {
+        let instance = self.instance.get()?;
+        let mode = self.mode.lock().expect("lessee lock");
+        let Mode::Leased { held, renewed, .. } = &*mode else {
+            return None;
+        };
+        let epochs: serde_json::Map<String, Value> = held
+            .iter()
+            .filter(|(_, h)| self.left(*renewed, h.until).is_some())
+            .map(|(s, h)| (s.clone(), h.epoch.into()))
+            .collect();
+        Some(json!({ "instance": instance, "epochs": epochs }))
     }
 
     /// Sets why the worker cannot poll, or clears it.
@@ -300,9 +324,8 @@ impl Lessee {
         self.changed.notify_waiters();
     }
 
-    /// The epoch the worker holds `source` at, while its fence is open. The
-    /// tracker will fence state and record writes with it.
-    #[allow(dead_code)]
+    /// The epoch the worker holds `source` at, while its fence is open.
+    #[cfg(test)]
     pub(crate) fn epoch(&self, source: &str) -> Option<u64> {
         let mode = self.mode.lock().expect("lessee lock");
         let Mode::Leased { held, renewed, .. } = &*mode else {

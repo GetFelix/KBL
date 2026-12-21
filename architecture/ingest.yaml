@@ -145,6 +145,10 @@ elements:
     about: Ingest's side of the tracker's REST API; every record goes through it under ingest's own token.
     uses:
       - to: tracker/api
+      - to: ingest/per-source
+      - to: ingest/lease
+        about: Sends the epochs a write is made under.
+      - to: ingest/config
     elements:
       - kind: interface
         name: Tracker
@@ -159,6 +163,14 @@ elements:
     name: Poll state
     path: ingest/src/state.rs
     about: What ingest remembers between polls, kept in the tracker so a restart resumes.
+  - kind: component
+    id: per-source
+    name: State per source
+    path: ingest/src/per_source.rs
+    about: Merges the held sources' state entries for a poll and splits it again to save.
+    uses:
+      - to: ingest/state
+      - to: ingest/tracker-api
   - kind: component
     id: lease
     name: Leases

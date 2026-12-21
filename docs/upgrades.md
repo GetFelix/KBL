@@ -15,7 +15,14 @@ Upgrade in this order. No work is lost at any step.
    removes the pause, is
    [#124](https://github.com/GetFelix/KBL/issues/124).
 2. **Ingest and `kbl-mcp`.** Any order, any pace. They only call the
-   tracker's routes, and a newer tracker serves every older caller.
+   tracker's routes, and a newer tracker serves every older caller, with one
+   exception: an ingest worker in a worker group (`tracker.group`) built before
+   per-source state holds its leases but sends no epoch, so the newer tracker
+   refuses its records about leased sources with `stale_lease` until it is
+   upgraded. A newer ingest needs the newer tracker. On first start it splits
+   its saved state by source and deletes the old blob, so stop every worker of
+   a connection before starting the new ones: an older worker would start over
+   from nothing.
 3. **Dashboard.** Publish the new page. Open pages keep working until they
    reload.
 4. **Raise the format**, if the release notes say the release has a new one.

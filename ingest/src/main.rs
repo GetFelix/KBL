@@ -14,6 +14,7 @@ mod lease;
 mod managed;
 mod metrics;
 mod pagerduty;
+mod per_source;
 mod queued;
 mod rules;
 mod source;
@@ -185,6 +186,7 @@ async fn serve() -> Result<()> {
     let leasing = match cfg.tracker.group.clone() {
         Some(group) => {
             let instance = lease::instance()?;
+            lessee.set_instance(instance.clone());
             tokio::spawn(lease::config_task(
                 lease_api.clone(),
                 lessee.clone(),
@@ -535,7 +537,12 @@ async fn gitlab_source(
 }
 
 async fn drive<S: Source>(source: S, cfg: &Config, lanes: &Lanes, generation: u64) -> Result<Next> {
-    let tracker = tracker_api::Http::new(&lanes.url, lanes.token.clone())?;
+    let tracker = tracker_api::Http::new(&lanes.url, lanes.token.clone())?.keeping(
+        source.name(),
+        &cfg.rules,
+        cfg.repos(),
+        lanes.lessee.clone(),
+    );
     let incidents = match &cfg.pagerduty {
         Some(pd) => Some(pagerduty::Pagerduty::new(
             pd,
