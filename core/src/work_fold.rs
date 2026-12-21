@@ -7497,7 +7497,7 @@ fn main_green_entry() -> Key {
 /// The id of the `fix_check` for a failed run of `item`.
 fn run_fix_id(item: &ItemId, url: &str) -> ItemId {
     let hash = ArtifactId::of(format!("fix_run\n{item}\n{url}").as_bytes());
-    ItemId::new(format!("g{}", &hash.as_str()[..16])).expect("a valid id")
+    ItemId::new(format!("w{}", &hash.as_str()[2..22])).expect("hash characters are valid")
 }
 
 /// The context entry that points a failed run's `fix_check` at its record.
