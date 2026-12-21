@@ -115,6 +115,20 @@ try {
       await shoot(`${name}-${theme}${accent === 'orange' ? '-orange' : ''}`);
     }
   }
+
+  // Replay: nothing is explained until the scrubber is let go, then only what was recorded.
+  await page.goto(`${server.origin}/index.html?item=gh-2226&as=gabriel`);
+  await page.waitFor(`!!document.querySelector('.replay input[type=range]')`, 60000);
+  await settled();
+  const explained = () => page.eval(`[...document.querySelectorAll('.replay h4')].map((h) => h.textContent).join(',')`);
+  check(await explained() === '', 'replay: nothing is explained before the scrubber moves');
+  await page.eval(`document.querySelector('.replay input[type=range]').focus()`);
+  for (const type of ['keyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 });
+  await settled();
+  check(await explained() === 'So far,Right now,Why', 'replay: letting go explains the step');
+  await axe('replay');
+  check(page.problems.length === 0, 'replay: no refusals or page errors');
+  await shoot('replay');
 } finally {
   await page.close();
   await server.close();

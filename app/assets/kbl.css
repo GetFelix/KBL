@@ -309,6 +309,7 @@ kbd { font-family: var(--font-mono); font-size: 11px; color: var(--muted); borde
 .flags li .ref { margin-left: 2px; }
 .ref { font: inherit; font-size: var(--text-xs); color: var(--accent-ink); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; min-height: var(--target-min); }
 .phase { margin-top: var(--space-3); }
+.replay input[type=range] { width: 100%; margin: 0; accent-color: var(--accent); }
 .decisions { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); }
 .decision { border-left: 2px solid var(--accent); padding-left: var(--space-3); font-size: var(--text-sm); }
 .decision:focus-visible, .edits li:focus-visible, .plain-list li:focus-visible { outline-offset: 4px; }

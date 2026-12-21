@@ -38,6 +38,7 @@ pub mod palette;
 pub mod plain;
 pub mod pools;
 pub mod projects;
+pub mod replay;
 pub mod retro;
 pub mod seen;
 pub mod signin;
