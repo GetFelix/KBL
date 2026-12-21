@@ -171,6 +171,11 @@ impl Board {
         crate::logic::numbers::parse_report(&self.folder.metrics_json(now_ms, days))
     }
 
+    /// The factory scorecard over the last `days`, or None when the fold's answer does not read.
+    pub fn scorecard(&self, now_ms: f64, days: u32) -> Option<crate::logic::scorecard::Scorecard> {
+        crate::logic::scorecard::parse(&self.folder.scorecard_json(now_ms, days))
+    }
+
     /// What claims cost and every price set, from the fold.
     pub fn spend(&self) -> Option<crate::logic::spend::Spend> {
         crate::logic::spend::parse_spend(&self.folder.spend_json())

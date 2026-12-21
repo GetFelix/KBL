@@ -39,6 +39,7 @@ pub mod plain;
 pub mod pools;
 pub mod projects;
 pub mod retro;
+pub mod scorecard;
 pub mod seen;
 pub mod signin;
 pub mod sources;

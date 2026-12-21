@@ -80,11 +80,13 @@ elements:
     id: experiment
     name: Metrics export
     path: tool/src/experiment.rs
-    about: work metrics, the Metrics tab's numbers for a window as JSON or CSV.
+    about: work metrics and work scorecard, the Metrics tab's numbers for a window.
     uses:
       - to: wasm/folder
         about: Folds the log the way the dashboard does.
       - to: tool/felix
+      - to: tool/backup
+        about: A scorecard export names the fold's digest.
   - kind: component
     id: code
     name: Call graphs
