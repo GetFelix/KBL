@@ -562,3 +562,26 @@ async fn the_app_names_its_bot_login_from_its_slug() {
     // It asks as the App, so no installation token is minted for it.
     assert_eq!(rig.mints(), 0);
 }
+
+#[test]
+fn leased_repos_are_named_in_chunks_of_at_most_500() {
+    let leased: Vec<String> = (0..501).map(|n| format!("o/r{n:04}")).collect();
+    let first = chunk_of(leased.clone(), "O/R0000").unwrap();
+    assert_eq!((first.len(), first[0].as_str()), (500, "r0000"));
+    assert_eq!(chunk_of(leased.clone(), "o/r0500").unwrap(), ["r0500"]);
+    assert_eq!(chunk_of(leased, "o/elsewhere"), None);
+}
+
+#[tokio::test]
+async fn a_leased_repos_token_names_the_held_repos() {
+    let rig = Rig::new("chunks").await;
+    let auth = rig
+        .auth(Installation::Id(9))
+        .scoped_to(Arc::new(|| Some(vec!["o/a".into(), "o/b".into()])));
+    let scoped = auth.token_for(Some("o/b")).await.unwrap();
+    assert_eq!(auth.token_for(Some("O/A")).await.unwrap(), scoped);
+    assert_ne!(auth.token_for(Some("x/y")).await.unwrap(), scoped);
+    let minted = rig.fake.minted_with.lock().unwrap();
+    assert_eq!(minted[0]["repositories"], json!(["a", "b"]));
+    assert_eq!(minted[1].get("repositories"), None);
+}

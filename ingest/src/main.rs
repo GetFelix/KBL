@@ -328,6 +328,25 @@ pub(crate) fn github_token(
 /// A source's HTTP behind the lease fence.
 type Gated<T> = lease::Gate<budget::Budgeted<T>>;
 
+/// The App's tokens for a leased worker name only the repos it holds.
+fn scoped(token: Token, lessee: &Arc<lease::Lessee>) -> Token {
+    match token {
+        Token::App(app) => {
+            let lessee = lessee.clone();
+            Token::App(Box::new(app.scoped_to(Arc::new(move || {
+                lessee.leased().then(|| {
+                    lessee
+                        .held()
+                        .iter()
+                        .filter_map(|s| s.split_once(':').map(|(_, r)| r.to_owned()))
+                        .collect()
+                })
+            }))))
+        }
+        other => other,
+    }
+}
+
 async fn github_source(
     gh: &config::GithubConfig,
     lessee: &Arc<lease::Lessee>,
@@ -349,7 +368,10 @@ async fn github_source(
     let mut github = Github::new(
         &gh.api,
         lease::gated(
-            budget::budgeted(Reqwest::new(github_token(gh, budget)?)?, budget.clone()),
+            budget::budgeted(
+                Reqwest::new(scoped(github_token(gh, budget)?, lessee))?,
+                budget.clone(),
+            ),
             lessee.clone(),
         ),
         gh.own_logins.clone(),
