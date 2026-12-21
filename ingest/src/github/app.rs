@@ -322,7 +322,7 @@ impl AppAuth {
             if !repos.is_empty() {
                 body.insert("repositories".into(), json!(repos));
             }
-            let body = (!body.is_empty()).then(|| Value::Object(body));
+            let body = (!body.is_empty()).then_some(Value::Object(body));
             let (status, body) = self.call("POST", &url, &jwt, body.as_ref()).await?;
             let stale = status == 404 || status == 401;
             if stale && !rediscovered && !matches!(self.installation, Installation::Id(_)) {
