@@ -1812,9 +1812,6 @@
  "tracker/src/http/roles.rs#member_role": [
   "Some(o) => o.org.member(team.name(), person),"
  ],
- "tracker/src/http/roles.rs#need": [
-  "_ => return None,"
- ],
  "tracker/src/http/saves.rs#callback": [
   "add_cookie(&mut res, &binding_cookie(&saves, \"\"));"
  ],
