@@ -2486,7 +2486,7 @@
   "self.source.as_deref().is_none_or(|own| own == vendor)"
  ],
  "tracker/src/http/ingest/fence.rs#check": [
-  "Ok(Some((l, _))) if l.holder.as_deref() == Some(&me) && l.epoch == epoch => {"
+  "lease.holder.as_deref() == Some(me.as_str())"
  ],
  "tracker/src/http/ingest.rs#save": [
   "if let Err(res) = fence::check(&call, &w.key, body.lease.as_ref(), sources).await {"

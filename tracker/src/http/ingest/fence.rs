@@ -18,9 +18,10 @@ pub(super) struct Claim {
     epochs: BTreeMap<String, u64>,
 }
 
-/// Refuses a write about `sources` unless none of them is leased, or `claim`
-/// names one of the leased ones at the epoch `worker` holds it at now. A
-/// source no connection of the team serves has no lease, so nothing to fence.
+/// Refuses a write about `sources` unless none of them has ever been leased,
+/// or `claim` names one of the leased ones at the epoch `worker` holds it at
+/// now. A source no connection of the team serves has no lease, and one no
+/// worker has taken has no epoch, so there is nothing to fence.
 pub(super) async fn check<B: Broker>(
     call: &Call<B>,
     worker: &Key,
@@ -31,44 +32,21 @@ pub(super) async fn check<B: Broker>(
         return Ok(());
     };
     let team = call.team.name();
-    let Some(leased) = org.with_view(|state, _| state.leased_sources(team)) else {
+    let Some(connected) = org.with_view(|state, _| state.leased_sources(team)) else {
         return Err(Box::new(crate::http::org_unavailable()));
     };
-    let needed: Vec<&String> = sources
+    let me = claim.and_then(|c| {
+        let instance = Key::new(c.instance.clone()).ok()?;
+        Some((leases::member(worker, &instance), &c.epochs))
+    });
+    let mut fenced = false;
+    for source in sources
         .iter()
-        .filter_map(|s| leased.get(&s.to_ascii_lowercase()))
-        .collect();
-    if needed.is_empty() {
-        return Ok(());
-    }
-    let stale = || {
-        Box::new(refused(
-            StatusCode::CONFLICT,
-            "this worker does not hold the source's current lease",
-            "stale_lease",
-        ))
-    };
-    let Some(claim) = claim else {
-        return Err(stale());
-    };
-    let Ok(instance) = Key::new(claim.instance.clone()) else {
-        return Err(stale());
-    };
-    let me = leases::member(worker, &instance);
-    for source in needed {
-        let Some(epoch) = claim
-            .epochs
-            .iter()
-            .find(|(s, _)| s.eq_ignore_ascii_case(source))
-            .map(|(_, e)| *e)
-        else {
-            continue;
-        };
-        match call.tracker().source_lease(source).await {
-            Ok(Some((l, _))) if l.holder.as_deref() == Some(&me) && l.epoch == epoch => {
-                return Ok(());
-            }
-            Ok(_) => {}
+        .filter_map(|s| connected.get(&s.to_ascii_lowercase()))
+    {
+        let lease = match call.tracker().source_lease(source).await {
+            Ok(Some((l, _))) => l,
+            Ok(None) => continue,
             Err(_) => {
                 return Err(Box::new(refused(
                     StatusCode::BAD_GATEWAY,
@@ -76,7 +54,24 @@ pub(super) async fn check<B: Broker>(
                     "felix_unavailable",
                 )));
             }
+        };
+        fenced = true;
+        let held = me.as_ref().is_some_and(|(me, epochs)| {
+            lease.holder.as_deref() == Some(me.as_str())
+                && epochs
+                    .iter()
+                    .any(|(s, e)| s.eq_ignore_ascii_case(source) && *e == lease.epoch)
+        });
+        if held {
+            return Ok(());
         }
     }
-    Err(stale())
+    if !fenced {
+        return Ok(());
+    }
+    Err(Box::new(refused(
+        StatusCode::CONFLICT,
+        "this worker does not hold the source's current lease",
+        "stale_lease",
+    )))
 }
