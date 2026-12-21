@@ -188,7 +188,6 @@ pub(crate) struct Standing {
     /// A key retired by force could read it.
     pub(crate) exposed: bool,
     pub(crate) expires: Option<String>,
-    opened_by: BTreeSet<String>,
 }
 
 /// How the connection's secret at `version` stands, when the cache holds it.
@@ -207,7 +206,6 @@ pub(crate) async fn standing<B: Broker>(
         sealed_to: all.recipients(version),
         exposed: all.exposed.contains_key(&version),
         expires: all.expires.get(&version).cloned(),
-        opened_by: all.opened_by(version),
     })
 }
 
