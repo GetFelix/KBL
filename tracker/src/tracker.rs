@@ -1374,6 +1374,7 @@ impl<B: Broker> Tracker<B> {
 
     /// Writes `done`, then acks the delivery. `usage` is what the agent
     /// reports; the fold prices it and charges at least the cost floor.
+    #[cfg(test)]
     pub(crate) async fn complete(
         &self,
         agent: &AgentName,
