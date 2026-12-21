@@ -111,6 +111,7 @@ async fn a_team_token_reaches_only_the_sources_its_team_owns() {
     assert_eq!(root_items(&roots).len(), 2);
 
     // Saved state is kept for a vendor the team owns a source of.
+    o.broker("default").keeps.store(true, Ordering::SeqCst);
     let (status, body) = get_json(&o.app, "/v1/ingest/state/github", Some(&one)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, _) = get_json(&o.app, "/v1/ingest/state/jira", Some(&one)).await;
