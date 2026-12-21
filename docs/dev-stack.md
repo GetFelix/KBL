@@ -22,6 +22,10 @@ fsynced, which the tracker requires of `work.events`: it refuses to start on a s
 ([What Felix must guarantee](work-tracker.md#what-felix-must-guarantee)). The stack keeps nothing between starts, so every `up.sh`
 begins with a new tenant and an empty log.
 
+Felix 0.8 keeps each stream shard in a Raft group, which forms when the stream is first used and writes entries of its own that
+take offsets. The tracker's first write to a new log can therefore be refused with `work.events moved under this write; try
+again`. Nothing was stored, and sending the request again works.
+
 | What | Where |
 |---|---|
 | Control plane (REST) | `http://127.0.0.1:8443`, tenant `agents`, namespace `default` |
