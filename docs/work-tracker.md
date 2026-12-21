@@ -820,8 +820,9 @@ Other lanes are polled only when the item was not found there.
 Each poll that hands out a record counts as a delivery attempt in Felix, and
 Felix dead-letters a record after five. So:
 
-- Each restart costs every held item one attempt (taking it back is a
-  redelivery). A hold survives four restarts; the fifth dead-letters its record.
+- A restart costs a held item nothing when Felix still has its delivery:
+  from Felix 0.8 a member that takes back its own delivery gets the same
+  attempt, not a new one (Felix #2647).
 - The backlog of Ready records costs nothing when the held item is found.
 - When an agent's delivery is gone, the first Ready record of each lane polled
   costs one attempt, once.
