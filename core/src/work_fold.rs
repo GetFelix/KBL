@@ -814,6 +814,8 @@ pub struct Path {
 /// it proved the fix.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevertClaim {
+    /// The decision's offset.
+    pub at: u64,
     pub test: String,
     pub proven: bool,
 }
@@ -4132,6 +4134,7 @@ impl State {
                         p.proven.push(offset);
                     }
                     p.revert_tests.push(RevertClaim {
+                        at: offset,
                         test: c.test.clone(),
                         proven: c.proves(),
                     });

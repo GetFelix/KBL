@@ -30,14 +30,14 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      # Built from the base, so a request cannot change what checks it.
+      # Built from the base, inside its checkout and with no cache, so nothing
+      # of the request's, such as .cargo/config.toml, reaches what checks it.
       - name: Build kbl-tool from the base
         run: |
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
-          cargo build --locked -q --manifest-path "$RUNNER_TEMP/base/Cargo.toml" \
-            --target-dir target -p kbl-tool
-          cp target/debug/kbl-tool "$RUNNER_TEMP/kbl-tool"
+          cd "$RUNNER_TEMP/base"
+          cargo build --locked -q --target-dir "$RUNNER_TEMP/base-target" -p kbl-tool
+          cp "$RUNNER_TEMP/base-target/debug/kbl-tool" "$RUNNER_TEMP/kbl-tool"
       - id: list
         name: List the named tests
         run: |

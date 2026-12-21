@@ -11,7 +11,9 @@ Required result: a pull request that meets the item and the rules, linked with `
 5. Make the smallest complete change. Add or update the tests that show it works. For each test you
    record with `decide` and `revert_check`, end a commit message with the trailer
    `Kbl-Revert-Test: <test>`, the same name as in `revert_check`, so CI can run the check again. Name
-   a test the repo's test command finds by that name; an empty commit can carry a trailer.
+   a test the repo's test command finds by that name, in a test file, at most 8 per pull request; an
+   empty commit can carry a trailer. If you rename or drop a test you claimed, record a `decide` with
+   its old name and `failed_without_fix` false, which withdraws the claim.
 6. If the repository keeps an `architecture/` directory, keep it true in the same change: add, move
    or remove the parts, types, methods and `uses` links your change adds, moves or removes. Start
    from the `architecture` slice in `work_context`: a call your change adds between two parts that

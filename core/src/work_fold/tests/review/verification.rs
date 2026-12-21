@@ -224,6 +224,15 @@ fn every_proven_claim_must_be_verified() {
 }
 
 #[test]
+fn a_later_decision_withdraws_a_claim() {
+    // The test was renamed or dropped: the agent says it proves nothing now.
+    let mut l = fix_with(&[(TEST, true), ("gone", true), ("gone", false)]);
+    l.person(set(Some(&[Lane::Medium]), None));
+    l.tracker(checks(HEAD, &[(CHECK, CheckResult::Passed)]));
+    assert!(ready(&l), "{:?}", gaps(&l));
+}
+
+#[test]
 fn evidence_on_another_head_or_another_name_verifies_nothing() {
     let mut l = fix_with(&[(TEST, true)]);
     l.tracker(checks(

@@ -122,6 +122,13 @@ fn the_config_is_the_merge_bases() {
 }
 
 #[test]
+fn a_name_is_not_found_inside_another() {
+    assert!(shows("test a::reads ... ok", "reads ... ok"));
+    assert!(shows("reads ... ok", "reads ... ok"));
+    assert!(!shows("test spreads ... ok", "reads ... ok"));
+}
+
+#[test]
 fn a_name_reaches_the_runner_as_one_argument() {
     assert_eq!(
         argv("pytest -k {test}", "a b; rm").unwrap(),

@@ -57,4 +57,3 @@
 {"actor":"agent","at_ms":1056,"attempt":1,"by":"w3","deadline_ms":1800000090000,"item":"v2","kind":"claimed"}
 {"actor":"agent","at_ms":1057,"attempt":1,"by":"w3","file":"src/read.rs","item":"v2","kind":"finding","line":88,"scenario":"restart between fill and read returns the old value","severity":"high","title":"stale read after restart","verdict":"fix"}
 {"actor":"agent","at_ms":1058,"attempt":1,"by":"w3","item":"v2","kind":"review_verdict","verdict":"block","why":"a fix is still open"}
-{"actor":"person","at_ms":1059,"by":"gabriel","kind":"verification_set","mutation":{"check":"kbl-mutation","lanes":["high"]},"revert":{"lanes":["medium","high"]},"target":{"repo":"GetFelix/felix","source":"github"}}

@@ -501,19 +501,6 @@ fn every_record() -> Vec<WorkRecord> {
             why: "a fix is still open".into(),
             head: None,
         },
-        WorkRecord::VerificationSet {
-            target: Target {
-                source: "github".into(),
-                repo: "GetFelix/felix".into(),
-            },
-            revert: Some(VerifyRevert {
-                lanes: vec![Lane::Medium, Lane::High],
-            }),
-            mutation: Some(VerifyMutation {
-                check: "kbl-mutation".into(),
-                lanes: vec![Lane::High],
-            }),
-        },
     ]
 }
 
@@ -544,7 +531,7 @@ fn every_kind_round_trips_and_is_covered() {
     kinds.dedup();
     // Every first-format kind but `tier_changed` and `edited`, which
     // `tests/format.rs` covers along with `format_raised`.
-    assert_eq!(kinds.len(), 35);
+    assert_eq!(kinds.len(), 34);
 }
 
 /// A triage answer from before dependencies and splits has neither field and

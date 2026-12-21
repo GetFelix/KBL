@@ -2713,15 +2713,18 @@ A repo sets the command and globs in `.kbl/revert-check.toml`, which is read
 at the merge base:
 
 ```toml
-command = "cargo test {test}"
-passed_output = "{test} ... ok"   # optional
+command = "cargo test {test} -- --exact"
+passed_output = "test {test} ... ok"   # optional
 tests = ["tests/**"]              # optional
 ```
 
 Without `tests` the globs are `tests/**`, `**/*_test.*`, `**/test_*.*`,
 `**/*.test.*` and `**/tests.rs`. Some runners exit 0 when no test matches the
 name, as `cargo test` does; `passed_output` is text the run at head must then
-print.
+print. Make the command match one test exactly: a filter such as cargo's
+matches substrings, and any one of the tests it picks failing would count. The
+test has to be in a file the globs match, since one beside the code, such as a
+Rust `mod tests`, is reverted with it.
 
 **What is verified.** A decision's revert check is verified when the root's
 check evidence on the request's head has a `passed` check named
@@ -2753,8 +2756,15 @@ one with neither part removes it. `lanes` left out is medium and high for
 `revert`, `merge_ready` also needs every decision that claimed to prove the fix
 to be verified, and a `fix` root needs at least one verified decision. The
 decisions of every item under the root count, except those of attempts a person
-closed and of items dismissed, rejected or cancelled. Without the setting
-nothing changes. What is missing or failed shows in the panel.
+closed and of items dismissed, rejected or cancelled. The latest decision on a
+test stands, so an agent that renamed or dropped a test withdraws its claim
+with one that says `failed_without_fix: false`. Without the setting nothing
+changes. What is missing or failed shows in the panel.
+
+CI runs at most 8 names. A tree with more proven claims than that, or a claim
+on a name CI does not run (over 188 bytes, starting with `-` or holding `$`),
+stays unverified until the claim is withdrawn or a person changes the
+setting.
 
 **Mutation score.** The repo runs a mutation tool over its changed lines, and
 `kbl-tool mutation-gate --min 0.6 --report <file>` exits 1 when the share of
@@ -2763,12 +2773,16 @@ mutants caught is below the minimum. It reads cargo-mutants'
 PIT's `mutations.xml`, and refuses a run that did not finish.
 [kbl-mutation.github.yml](ci/kbl-mutation.github.yml) is one such job. The
 check it reports is the one `mutation.check` names; for a listed lane it must
-be `passed` in the evidence. The score stays in the job's summary.
+be `passed` in the evidence. Where branch protection names required checks,
+add this one to them, or ingest does not record it. The score stays in the
+job's summary.
 
 **Limits.** The job runs the request's code, so it gets no tracker token and no
 secrets. A verified check shows that the test depends on the change, not that
 it is a good test: a test can detect the revert, for example by reading the
-source file. Any check of that name counts, so keep a push credential that can
+source file. A build error counts as failing, and it may come from another
+file: a test that has nothing to do with the change passes if something else in
+the build needs it. Any check of that name counts, so keep a push credential that can
 write commit statuses away from agents. The mutation tool and its own
 configuration come from the request.
 

@@ -57,4 +57,3 @@
 {"kind":"claimed","item":"v2","attempt":1,"deadline_ms":1800000090000}
 {"kind":"finding","item":"v2","attempt":1,"severity":"high","file":"src/read.rs","line":88,"title":"stale read after restart","scenario":"restart between fill and read returns the old value","verdict":"fix"}
 {"kind":"review_verdict","item":"v2","attempt":1,"verdict":"block","why":"a fix is still open"}
-{"kind":"verification_set","target":{"source":"github","repo":"GetFelix/felix"},"revert":{"lanes":["medium","high"]},"mutation":{"check":"kbl-mutation","lanes":["high"]}}

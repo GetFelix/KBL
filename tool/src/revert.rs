@@ -195,12 +195,21 @@ fn check(repo: &Path, base: &str, head: &str, config: &Config, test: &str) -> Re
     let head_ran = config
         .passed_output
         .as_deref()
-        .is_none_or(|p| output.contains(&p.replace("{test}", test)));
+        .is_none_or(|p| shows(&output, &p.replace("{test}", test)));
     Ok(Outcome {
         reverted,
         head_passed,
         head_ran,
     })
+}
+
+/// Whether `output` holds `text` where no longer word runs into it, so a name
+/// is not found at the end of another test's.
+fn shows(output: &str, text: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    output
+        .match_indices(text)
+        .any(|(i, _)| !output[..i].chars().next_back().is_some_and(word))
 }
 
 /// Restores every changed file no test glob matches to its content at `base`.

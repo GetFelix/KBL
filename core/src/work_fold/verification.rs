@@ -3,6 +3,8 @@
 //! makes `merge_ready` wait for that in the lanes it lists.
 //! docs/work-tracker.md#verified-tests
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::lanes::BUILT_IN_HIGH;
@@ -116,13 +118,15 @@ impl State {
         }
     }
 
-    /// The test of every revert check claimed or run under `root`, with
-    /// whether the decision claimed it proved the fix. Attempts a person
-    /// closed, and items dropped without their work, are not on the request.
-    fn revert_claims(&self, root: &ItemId) -> impl Iterator<Item = (&str, bool)> {
-        self.items
+    /// Each test a revert check under `root` names, with whether the latest
+    /// decision on it claimed it proved the fix: a later decision that says it
+    /// does not withdraws the claim. Attempts a person closed, and items
+    /// dropped without their work, are not on the request.
+    fn revert_claims(&self, root: &ItemId) -> BTreeMap<&str, bool> {
+        let mut claims: Vec<_> = self
+            .items
             .values()
-            .filter(move |i| {
+            .filter(|i| {
                 i.root == *root
                     && !matches!(
                         i.closed,
@@ -131,7 +135,12 @@ impl State {
             })
             .flat_map(|i| i.paths.iter().filter(|p| !p.closed))
             .flat_map(|p| p.revert_tests.iter())
+            .collect();
+        claims.sort_by_key(|c| c.at);
+        claims
+            .into_iter()
             .map(|c| (c.test.as_str(), c.proven))
+            .collect()
     }
 
     /// What keeps a root's request from being `merge_ready` under its repo's
@@ -169,14 +178,12 @@ impl State {
         }
         if revert.is_some() {
             let mut verified = false;
-            let mut seen = Vec::new();
             for (test, proven) in self.revert_claims(root) {
                 let proof = self.revert_proof(root, test).verified;
                 verified |= proof == Some(true);
-                if !proven || proof == Some(true) || seen.contains(&test) {
+                if !proven || proof == Some(true) {
                     continue;
                 }
-                seen.push(test);
                 gaps.push(match proof {
                     Some(_) => format!("Revert check failed in CI: {test}"),
                     None => format!("Revert check missing from CI: {test}"),
