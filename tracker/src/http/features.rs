@@ -442,14 +442,7 @@ pub(super) async fn scenarios<B: Broker>(
     feature: ItemId,
     scenarios: Vec<kbl_core::work::Holdout>,
 ) -> Response {
-    act(
-        call,
-        headers,
-        rk,
-        feature,
-        FeatureAct::Scenarios { scenarios },
-    )
-    .await
+    act(call, rk, feature, FeatureAct::Scenarios { scenarios }).await
 }
 
 pub(super) async fn close<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<ReasonBody>) -> Response {
