@@ -1,0 +1,1 @@
+A GitHub rule with `"ask_on_issue": true` comments on the issue when its item, or one under it, waits on a person for an agent's question, an unclear triage or used up tries. The answer is still given in KBL. The comment quotes the question, so everyone who reads the issue reads it. The setting is off by default and needs issues: write.

@@ -649,6 +649,7 @@ impl Fake {
             .map(|(source, up, item)| {
                 let it = &i.state.items[item];
                 Root {
+                    asks: i.state.person_asks(item),
                     item: item.clone(),
                     source: source.to_owned(),
                     upstream_id: up.to_owned(),

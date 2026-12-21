@@ -69,6 +69,9 @@ pub(crate) struct Root {
     /// its start is already recorded. An older tracker sends none.
     #[serde(default)]
     pub(crate) auto_merge: Option<RootAutoMerge>,
+    /// What the root's tree waits on a person for. An older tracker sends none.
+    #[serde(default)]
+    pub(crate) asks: Vec<kbl_core::work_fold::PersonAsk>,
 }
 
 /// A root a lane-based merge would merge now (format 57).

@@ -35,6 +35,7 @@ use crate::work::{
 mod architecture;
 mod architecture_drift;
 mod architecture_history;
+mod asks;
 mod auto_merge;
 mod baselines;
 mod check_flips;
@@ -73,6 +74,7 @@ pub use architecture_drift::{DriftPoint, MAX_DRIFT_POINTS, RepoDrift};
 pub use architecture_history::{
     ArchitectureChange, ArchitectureHistory, MAX_ARCHITECTURE_CHANGES, MAX_CHANGE_ROOTS,
 };
+pub use asks::{AskKind, PersonAsk};
 pub use auto_merge::{AutoMerge, AutoMergeNote, Trip, TripWhy};
 pub use baselines::{
     Baseline, Baselines, LaneBaseline, MAX_REWORK_PATHS, MAX_REWORKED, Reworked, StationBaseline,

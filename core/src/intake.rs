@@ -133,6 +133,12 @@ pub struct Rule {
     /// private repo's issue is never named in a public one.
     #[serde(default)]
     pub link_waiter: bool,
+    /// GitHub: ingest comments on the issue when its item, or one under it,
+    /// waits on a person: an agent's question, an unclear triage or used up
+    /// tries. The comment carries the agent's question, so everyone who reads
+    /// the issue reads it. Needs issues: write.
+    #[serde(default)]
+    pub ask_on_issue: bool,
     /// GitHub: the deployment environments ingest watches for this repo's
     /// merged roots (`production`, `staging`). Unset, it watches up to 8,
     /// production environments first and transient (per-pull-request)
@@ -154,6 +160,7 @@ impl Rule {
             || self.transition_on_pr.is_some()
             || self.transition_on_merge.is_some()
             || self.open_prerequisites
+            || self.ask_on_issue
     }
 }
 
@@ -223,6 +230,9 @@ pub fn check_rule(vendor: &str, r: &Rule) -> Result<(), String> {
     }
     if vendor == "github" && write_back {
         return fail("comment, link_pr and transitions are for jira, ado and gitlab");
+    }
+    if vendor != "github" && r.ask_on_issue {
+        return fail("ask_on_issue is for github");
     }
     if vendor == "gitlab" {
         if r.link_pr {

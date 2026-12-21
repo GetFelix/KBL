@@ -730,18 +730,23 @@ pub(crate) async fn github_findings<T: Transport>(
             .iter()
             .any(|k| has(k) == Some(true));
         let triage = write || has("triage") == Some(true);
-        if r.open_prerequisites {
+        if r.open_prerequisites || r.ask_on_issue {
+            let setting = if r.open_prerequisites {
+                "open_prerequisites"
+            } else {
+                "ask_on_issue"
+            };
             out.push(match (known, triage) {
                 (true, true) => Finding::new(Level::Ok, &rule_scope, format!("issues: write on {}", r.repo)),
                 (true, false) => Finding::new(
                     Level::Error,
                     &rule_scope,
-                    format!("open_prerequisites needs issues: write on {}, which the credential lacks", r.repo),
+                    format!("{setting} needs issues: write on {}, which the credential lacks", r.repo),
                 ),
                 (false, _) => Finding::new(
                     Level::Warn,
                     &rule_scope,
-                    format!("open_prerequisites needs issues: write on {}; GitHub did not say what the credential may do", r.repo),
+                    format!("{setting} needs issues: write on {}; GitHub did not say what the credential may do", r.repo),
                 ),
             });
         }

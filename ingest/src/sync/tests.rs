@@ -10,6 +10,7 @@ use crate::testing::{Fake, Script, cut, fixture, issue, labels, ok, status};
 const LIST: &str = "/repos/GetFelix/felix/issues?";
 
 mod architecture;
+mod asks;
 mod auto_merge;
 mod changes;
 mod code;

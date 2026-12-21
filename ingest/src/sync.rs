@@ -21,14 +21,15 @@ use kbl_core::work::{
     Actor, CheckRun, CloseWhy, MAX_CHANGED_PATHS, MAX_CHECK_LOG, MAX_HEAD, MainState, PrChecks,
     PrPhase, PrSnapshot, WorkKind, WorkRecord,
 };
+use kbl_core::work_fold::{AskKind, PersonAsk};
 use sha2::{Digest, Sha256};
 use tracing::Instrument as _;
 
 use crate::config::{Mode, Rule, Triage};
 use crate::rules::{RuleExt as _, first_match};
 use crate::source::{
-    ChangedPaths, Changes, Closed, Comment, Compared, DeployQuery, Failure, Fetched, Issue,
-    IssueRef, LiveDeploy, MergeAnswer, Releases, Source, SourceError, WriteBack,
+    ChangedPaths, Changes, Closed, Comment, Compared, Decided, DeployQuery, Failure, Fetched,
+    Issue, IssueRef, LiveDeploy, MergeAnswer, Releases, Source, SourceError, WriteBack,
 };
 use crate::state::{Awaiting, Rerun, State, Tracked};
 use crate::tracker_api::{Appended, Flake, Prerequisite, Root, Tracker};
@@ -44,6 +45,10 @@ const TEXT_LIMIT: usize = 3500;
 const TITLE_LIMIT: usize = 200;
 /// Failed write-backs per issue before ingest stops trying.
 const MAX_WRITE_BACK_TRIES: u8 = 3;
+/// Comments about waits on a person that one poll posts.
+const MAX_ASKS_PER_POLL: usize = 5;
+/// The most of an agent's question a comment quotes, in characters.
+const MAX_ASK_CHARS: usize = 2000;
 /// Polls a re-run may keep showing the old failure before it counts as
 /// refused, which GitHub does silently for runs it will not restart.
 const MAX_RERUN_WAITS: u8 = 10;
@@ -322,6 +327,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         let span = tracing::info_span!("ingest.write_back", source = self.source.name());
         self.write_back(p).instrument(span).await?;
         self.announce(p).await?;
+        self.ask_on_issues(p).await?;
         // Last, so a crash after the issue is opened leaves it to the next
         // listing, which finds it by its marker.
         self.open_prerequisites(p, reconciled).await?;
@@ -2383,6 +2389,57 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         Ok(())
     }
 
+    /// Asks on the upstream issue about each new wait on a person, where the
+    /// rule sets `ask_on_issue`. A wait already asked about is kept in
+    /// `announced`, and a lost state finds its comment by the mark.
+    async fn ask_on_issues(&self, p: &mut Poll) -> Result<(), SourceError> {
+        let mut due: Vec<(String, IssueRef, String, PersonAsk)> = Vec::new();
+        for (key, root) in &p.roots {
+            let Some(t) = p.state.items.get(key) else {
+                continue;
+            };
+            let asks = self
+                .settings
+                .rules
+                .iter()
+                .any(|r| r.name == t.rule && r.ask_on_issue);
+            let Some(issue) = IssueRef::parse(key) else {
+                continue;
+            };
+            if !asks || root.closed || !t.in_scope || t.moved_to.is_some() {
+                continue;
+            }
+            for ask in &root.asks {
+                let done = format!("ask:{}:{}", ask.item, ask.at);
+                if !t.announced.contains(&done) {
+                    due.push((key.clone(), issue.clone(), done, ask.clone()));
+                }
+            }
+        }
+        due.sort_by(|a, b| (&a.0, &a.2).cmp(&(&b.0, &b.2)));
+        for (key, issue, done, ask) in due.into_iter().take(MAX_ASKS_PER_POLL) {
+            let mark = crate::source::mark(&key, "ask", &format!("{}:{}", ask.item, ask.at));
+            let body = format!("{}\n\n{mark}", ask_body(&ask));
+            match self.source.post_decision(&issue, &body, &mark).await {
+                Ok(Decided::Posted(_) | Decided::Found(_)) => {}
+                // It will never be taken, so it is not tried again.
+                Ok(Decided::Refused(why)) => {
+                    eprintln!("kbl-ingest: could not ask on {key}: {why}");
+                }
+                Err(e @ SourceError::RateLimited { .. }) => return Err(e),
+                Err(e) if crate::lease::is_fenced(&e) => return Err(e),
+                Err(e) => {
+                    eprintln!("kbl-ingest: could not ask on {key}: {e}");
+                    continue;
+                }
+            }
+            if let Some(t) = p.state.items.get_mut(&key) {
+                t.announced.insert(done);
+            }
+        }
+        Ok(())
+    }
+
     /// The pull request comes from an agent, so it is trusted only in the
     /// repo of the issue it works on, and only if a rule takes that repo. The
     /// adapter also checks its author against our own logins.
@@ -2806,6 +2863,51 @@ fn back_off(p: &mut Poll, key: &str) {
     if let Some(a) = p.state.awaiting.get_mut(key) {
         a.skip = RELEASE_BACKOFF_POLLS;
     }
+}
+
+/// The comment for a wait. The agent's words are fenced, so they mention
+/// nobody and no line of them reads as a command.
+fn ask_body(ask: &PersonAsk) -> String {
+    let lead = match ask.kind {
+        AskKind::Question => "An agent working on this issue needs an answer from a person.",
+        AskKind::Unclear => {
+            "Triage could not tell what this issue asks for, where it belongs or what would \
+             count as done."
+        }
+        AskKind::TriesUsed => {
+            "Agents used their tries on this issue without finishing it. A person decides \
+             whether to retry or close it."
+        }
+    };
+    let mut quoted: String = ask
+        .question
+        .iter()
+        .flat_map(|q| q.chars())
+        .take(MAX_ASK_CHARS)
+        .collect();
+    if ask
+        .question
+        .iter()
+        .any(|q| q.chars().count() > MAX_ASK_CHARS)
+    {
+        quoted.push_str("\n[cut; KBL has the whole question]");
+    }
+    if !ask.options.is_empty() {
+        quoted.push_str("\n\nOptions:");
+        for option in &ask.options {
+            quoted.push_str("\n- ");
+            quoted.push_str(option);
+        }
+    }
+    let mut body = lead.to_owned();
+    if !quoted.is_empty() {
+        // Longer than any run of backticks inside, so the text cannot end it.
+        let longest = quoted.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+        let fence = "`".repeat(longest.max(2) + 1);
+        body.push_str(&format!("\n\n{fence}text\n{}\n{fence}", quoted.trim()));
+    }
+    body.push_str("\n\nAnswer in KBL, under Needs you. A reply here does not return it to Ready.");
+    body
 }
 
 fn prune(p: &mut Poll) {

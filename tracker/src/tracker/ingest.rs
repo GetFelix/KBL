@@ -9,7 +9,7 @@ use kbl_core::work::{
     Actor, ArchitectureReason, CloseWhy, IncidentSource, PrPhase, ReviewPass, ReviewSpec, Source,
     WorkKind, WorkRecord,
 };
-use kbl_core::work_fold::{State, WriteBackState};
+use kbl_core::work_fold::{AskKind, PersonAsk, State, WriteBackState};
 use serde_json::{Value, json};
 
 use super::{Error, TextRead, Tracker};
@@ -660,7 +660,14 @@ impl<B: Broker> Tracker<B> {
         let mut fetched: HashMap<u64, TextRead> = HashMap::new();
         loop {
             let mut core = self.0.core.lock().await;
-            let roots: Vec<Value> = core
+            let mut asks: Vec<(ItemId, Vec<PersonAsk>)> = core
+                .state
+                .imported()
+                .filter(|(source, _, _)| only.is_none_or(|o| o == *source))
+                .map(|(_, _, item)| (item.clone(), core.state.person_asks(item)))
+                .filter(|(_, a)| !a.is_empty())
+                .collect();
+            let mut roots: Vec<Value> = core
                 .state
                 .imported()
                 .filter(|(source, _, _)| only.is_none_or(|o| o == *source))
@@ -720,7 +727,12 @@ impl<B: Broker> Tracker<B> {
             // Texts the cache let go are read with the lock dropped, then this is redone.
             let mut missing: Vec<u64> = Vec::new();
             let mut whys: HashMap<u64, Option<Content>> = HashMap::new();
-            for at in unopened.iter().filter_map(|u| u.4) {
+            let questions = asks
+                .iter()
+                .flat_map(|(_, a)| a)
+                .filter(|a| a.kind == AskKind::Question)
+                .map(|a| a.at);
+            for at in unopened.iter().filter_map(|u| u.4).chain(questions) {
                 if let Some(t) = Self::cached_text(&mut core, at) {
                     whys.insert(at, Some(t));
                 } else {
@@ -740,6 +752,20 @@ impl<B: Broker> Tracker<B> {
                 drop(core);
                 fetched.extend(self.read_texts(&missing).await?);
                 continue;
+            }
+            for a in asks.iter_mut().flat_map(|(_, a)| a) {
+                if a.kind == AskKind::Question
+                    && let Some(Some(Content::Text(t))) = whys.get(&a.at)
+                {
+                    a.question = Some(t.clone());
+                }
+            }
+            let asks: HashMap<ItemId, Vec<PersonAsk>> = asks.into_iter().collect();
+            for root in &mut roots {
+                let item = serde_json::from_value::<ItemId>(root["item"].clone());
+                if let Some(a) = item.ok().and_then(|i| asks.get(&i)) {
+                    root["asks"] = json!(a);
+                }
             }
             let mut prerequisites: Vec<Value> = Vec::new();
             for (id, title, target, waiter, at) in unopened {

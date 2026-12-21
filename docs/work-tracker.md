@@ -1314,6 +1314,14 @@ undone the same way, unless the close was the merge of the item's pull request
 (`closed_by_merge`). An imported root is saved as tracked only after its context
 and admission are written, so a poll that fails partway resumes them.
 
+A GitHub rule with `ask_on_issue: true` asks on the issue when the item imported from it, or one under it, waits on
+a person for an agent's question, an unclear triage or used up tries. Ingest posts one comment for each wait, at most
+5 a poll. A question's comment quotes its text and options, up to 2000 characters, in a fenced block, so it mentions
+nobody; a question too long to sit on the log inline is asked without its text. The answer is given in KBL, under
+Needs you, which returns the item to Ready. A reply on the issue is only context for the next agent. The setting is
+off by default, because everyone who can read the issue reads the question, and it needs issues: write. A comment
+GitHub refuses is logged and not tried again.
+
 Feature spaces add two reads and one write to each poll, for the open features whose repo a rule names
 ([Feature spaces](#feature-spaces)): the spec file at each published commit that has no copy yet, the comments of
 the feature's upstream issue, and one comment on that issue for each committed ruling. The reads need contents and
