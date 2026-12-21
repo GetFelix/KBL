@@ -1106,8 +1106,14 @@ impl Broker for Felix {
 /// How long a missing stream or cache is retried, as felix-client does.
 const NOT_FOUND_GRACE: Duration = Duration::from_secs(5);
 
-/// What a broker says while a new stream's shard has no owner yet or is still opening.
-const NOT_READY: [&str; 2] = ["not assigned", "still opening"];
+/// What a broker says while a new stream's shard has no owner yet or is still
+/// opening. A 0.8 broker says the shard's Raft group "is not open on this broker
+/// yet" until it has joined the group.
+const NOT_READY: [&str; 3] = [
+    "not assigned",
+    "still opening",
+    "is not open on this broker yet",
+];
 
 /// How long startup keeps retrying while a fresh broker settles its leases.
 const SETTLE_WAIT: Duration = Duration::from_secs(120);

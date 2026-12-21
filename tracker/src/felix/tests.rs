@@ -240,6 +240,17 @@ fn a_broker_without_a_class_is_still_read_by_its_words() {
     assert!(!super::is_not_ready(&anyhow::Error::from(other)));
 }
 
+/// A 0.8 broker refuses a group call until it has joined the shard's Raft group.
+#[test]
+fn a_raft_group_not_open_yet_is_not_ready() {
+    let opening = felix_client::BrokerError::new(
+        felix_client::ErrorCode::ShardUnavailable,
+        felix_client::RetryClass::Fatal,
+        "group seek not served: the Raft group of agents/default/agents.tasks.ready shard 0 is not open on this broker yet; retry",
+    );
+    assert!(super::is_not_ready(&anyhow::Error::from(opening)));
+}
+
 /// The ready groups are configured durable: a claim must survive a leader
 /// change. Moving this to a leader-held setting needs a failover test first.
 #[test]
