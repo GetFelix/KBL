@@ -6,8 +6,8 @@
 //! feature. Four kinds of link join them: a wait (a link or a derived edge), a
 //! split (a parent and the sub-task it was split into), a shared file (two
 //! items whose `files` entries overlap, from [`crate::overlap`]) and a
-//! relation. Only waits order the columns; the other links are drawn over the
-//! same layout.
+//! relation. Waits and splits order the columns, a sub-task right of the item
+//! it was split from; the other links are drawn over the same layout.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -177,7 +177,22 @@ impl State {
             .filter(|l| l.kind == LinkKind::Waits)
             .map(|l| (l.from.clone(), l.to.clone()))
             .collect();
-        let placed = graph::layout(&ids, &waits);
+        // A split also orders columns, parent before sub-task, unless a wait
+        // already runs the other way; cycles are still judged on waits alone.
+        let mut order = waits.clone();
+        order.extend(
+            links
+                .iter()
+                .filter(|l| l.kind == LinkKind::Split)
+                .filter(|l| !reaches(&waits, &l.to, &l.from))
+                .map(|l| (l.from.clone(), l.to.clone())),
+        );
+        let placed = graph::layout(&ids, &order);
+        let cyclic_waits = if order.len() == waits.len() {
+            placed.cyclic.clone()
+        } else {
+            graph::layout(&ids, &waits).cyclic
+        };
         let mut by_lane_col: BTreeMap<(usize, u32), Vec<(u32, &ItemId)>> = BTreeMap::new();
         for id in &kept {
             let cell = placed
@@ -204,7 +219,7 @@ impl State {
         }
 
         let holds = self.holds_up();
-        let cyclic: BTreeSet<&ItemId> = placed.cyclic.iter().collect();
+        let cyclic: BTreeSet<&ItemId> = cyclic_waits.iter().collect();
         let mut nodes = Vec::with_capacity(kept.len());
         let mut counts = vec![0usize; lane_keys.len()];
         for ((lane, col), cells) in &by_lane_col {
@@ -340,6 +355,21 @@ impl State {
         }
         out.into_iter().collect()
     }
+}
+
+/// Whether `to` can be reached from `from` along `edges`, each `(first, then)`.
+fn reaches(edges: &[(ItemId, ItemId)], from: &ItemId, to: &ItemId) -> bool {
+    let mut seen: BTreeSet<&ItemId> = BTreeSet::new();
+    let mut stack = vec![from];
+    while let Some(at) = stack.pop() {
+        if at == to {
+            return true;
+        }
+        if seen.insert(at) {
+            stack.extend(edges.iter().filter(|(a, _)| a == at).map(|(_, b)| b));
+        }
+    }
+    false
 }
 
 fn is_open(stage: Stage) -> bool {

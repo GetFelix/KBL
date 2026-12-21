@@ -164,6 +164,8 @@ fn splits_relations_and_shared_files_are_drawn_too() {
     );
     // A split sub-task stays in its feature's lane.
     assert_eq!(node(&m, "t1a").lane, 0);
+    // And sits right of the item it was split from.
+    assert!(node(&m, "t1a").col > node(&m, "t1").col);
 }
 
 #[test]
