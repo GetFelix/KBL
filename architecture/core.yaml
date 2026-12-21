@@ -425,6 +425,8 @@ elements:
     about: The decisions an agent recorded on an item, with the edits and evidence behind each.
     uses:
       - to: core/records
+      - to: core/work-fold
+        about: Asks what CI says of a decision's revert check.
 
   - kind: component
     id: legacy-env
