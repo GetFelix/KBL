@@ -578,8 +578,6 @@ fn FlagList(flags: Vec<crate::logic::story::Flag>, known: Vec<f64>) -> Element {
     }
 }
 
-/// The decisions the working agent recorded, by phase, with the edits and evidence behind each
-/// and the flags where a claim and the recorded steps disagree.
 /// The scrubber over the item's recorded steps. It explains the step where it is let go,
 /// and nothing while it is being dragged.
 #[component]
@@ -623,6 +621,20 @@ fn Replay(item: String, events: Vec<ActivityEvent>, story: Story, now: f64) -> E
                 oninput: move |e| {
                     if let Some(o) = e.value().parse::<usize>().ok().and_then(|i| stops.get(i)) {
                         dragged.set(Some((dragging.clone(), *o)));
+                    }
+                },
+                // The page's own shortcuts cancel these keys, and the scrubber would not move.
+                onkeydown: move |e: KeyboardEvent| {
+                    if matches!(
+                        e.key(),
+                        Key::ArrowLeft
+                            | Key::ArrowRight
+                            | Key::ArrowUp
+                            | Key::ArrowDown
+                            | Key::Home
+                            | Key::End
+                    ) {
+                        e.stop_propagation();
                     }
                 },
                 onchange: move |_| let_go(),
@@ -683,6 +695,8 @@ fn Replay(item: String, events: Vec<ActivityEvent>, story: Story, now: f64) -> E
     }
 }
 
+/// The decisions the working agent recorded, by phase, with the edits and evidence behind each
+/// and the flags where a claim and the recorded steps disagree.
 #[component]
 fn StorySection(item: ItemRow, story: Story) -> Element {
     let store: Store = use_context();
