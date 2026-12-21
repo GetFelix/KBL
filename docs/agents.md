@@ -16,7 +16,7 @@ binaries on your `PATH`. Each archive and `SHA256SUMS` carry a signed attestatio
 them; `gh attestation verify` (GitHub CLI 2.49 or later) checks it, and `SHA256SUMS` catches a corrupt download:
 
 ```bash
-tag=v0.6.0   # the release you want
+tag=v0.7.0   # the release you want
 target=x86_64-unknown-linux-gnu   # or aarch64-unknown-linux-gnu, aarch64-apple-darwin, x86_64-apple-darwin
 base=https://github.com/GetFelix/KBL/releases/download/$tag
 curl -fLO "$base/kbl-$tag-$target.tar.gz" -O "$base/SHA256SUMS"
