@@ -121,11 +121,11 @@ Once a release is tagged, its tracker and dashboard images are on ghcr.io, and
 the stack can pull them instead of building (ingest runs from the tracker's image):
 
 ```bash
-KBL_IMAGE_TAG=v0.6.0 dev/quickstart.sh
+KBL_IMAGE_TAG=v0.7.0 dev/quickstart.sh
 ```
 
 With `KBL_IMAGE_TAG` set, the script never builds. It refuses a checkout whose version differs from the tag
-("check out v0.6.0, or unset KBL_IMAGE_TAG to build") and prints at the start whether it is pulling or building.
+("check out v0.7.0, or unset KBL_IMAGE_TAG to build") and prints at the start whether it is pulling or building.
 
 Download `kbl-mcp`, `kbl-tool` and `kbl-ingest` from the same release ([Getting the binaries](agents.md#getting-the-binaries)).
 The images exist only after the first tag. The tracker, dashboard and every `dev/*.mjs` script need only Node and the
@@ -143,7 +143,7 @@ dev/local.sh stop                 # keeps everything
 dev/local.sh start                # the same team and log, and how far the tracker replayed it
 dev/local.sh status
 dev/local.sh reset --name default # deletes it, after you type its name
-dev/local.sh upgrade --tag v0.6.0 # or --build: pause claims, drain, back up, switch the pins
+dev/local.sh upgrade --tag v0.7.0 # or --build: pause claims, drain, back up, switch the pins
 dev/local.sh rollback             # back to the build before, if it reads the log's format
 ```
 

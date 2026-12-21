@@ -1,1 +1,0 @@
-Ingest reads incidents from PagerDuty: a `pagerduty` block in `ingest.json` maps services to an environment and repos, and each poll writes the mapped services' recent incidents as `incident` records, again when one resolves, within a page budget. The key needs read access to incidents only, and titles stay off the log unless `keep_titles` is set.

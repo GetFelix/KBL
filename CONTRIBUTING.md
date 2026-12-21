@@ -32,7 +32,11 @@
 A maintainer tags a commit on `main` and pushes the tag; nothing else publishes. The crates share one version, set
 once as `version` under `[workspace.package]` in `Cargo.toml`, and the binaries report it.
 
-1. Bump `version` in `Cargo.toml`, run `cargo update --workspace` so `Cargo.lock` follows, and merge that.
+1. Bump `version` in `Cargo.toml` and run `cargo update --workspace` so `Cargo.lock` follows. Do the same in `app/`,
+   its own workspace that CI builds with `--locked`: bump `version` in `app/Cargo.toml` and run `cargo update --workspace`
+   there. Set `version` and `appVersion` in `deploy/helm/kbl/Chart.yaml` (`node scripts/lint.mjs` checks them), the
+   release tags in `dev/quickstart.sh`, `docs/quick-start.md` and `docs/agents.md`, and today's `FORMAT` in
+   `docs/upgrades.md`. Merge that.
 2. Move the `changelog.d` fragments into `CHANGELOG.md` and merge that.
 3. Tag and push, with the tag set to `v` plus the version: `git tag v0.1.0 origin/main && git push origin v0.1.0`.
 

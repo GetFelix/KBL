@@ -74,7 +74,7 @@ byte as before.
 
 Each build has one number, `FORMAT` in `core/src/work.rs`: the highest format
 it reads and writes. It reads every format from 1 up to that. Today `FORMAT`
-is 54.
+is 63.
 
 A log with no records starts at `FORMAT`: the tracker writes the raise as the
 log's first record when it starts on an empty log, so a new stack needs no

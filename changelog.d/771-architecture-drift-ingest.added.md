@@ -1,1 +1,0 @@
-Ingest reads the call graph CI wrote to `kbl-index` for every repo whose architecture files it reads, one repo a poll, and the tracker takes it for such a repo from format 62 even when no feature reads code there, so every repo with architecture files gets its drift counted (#771).
