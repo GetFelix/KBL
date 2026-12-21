@@ -328,6 +328,8 @@ jobs:
             echo "a second create of the same run succeeded" >&2
             exit 1
           fi
+      - name: Try the grant table with each identity's own token
+        run: cargo test --locked -p kbl-tool -- --ignored each_identity
       - name: Start kbl-mcp and list its tools
         run: |
           cargo build --locked -p kbl-mcp

@@ -177,6 +177,12 @@ struct CreateArgs {
     /// How many workers the run lists, named w1, w2 and so on.
     #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=run::MAX_WORKERS as i64))]
     workers: u32,
+    /// The OIDC issuer the run's identities sign in with. Defaults to --idp.
+    #[arg(long)]
+    issuer: Option<String>,
+    /// The subject, at that issuer, of a person who may watch the run. Repeatable.
+    #[arg(long = "viewer", value_name = "SUBJECT")]
+    viewers: Vec<String>,
 }
 
 fn main() -> Result<()> {
@@ -247,7 +253,14 @@ async fn create(target: Target, args: CreateArgs) -> Result<()> {
     };
     let resources = run.resources();
     let started = run.started(now_ms()).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let roles = run::grants::roles(&target.tenant, &target.namespace, &run)?;
+    let issuer = args
+        .issuer
+        .unwrap_or_else(|| target.idp.clone())
+        .trim_end_matches('/')
+        .to_owned();
 
+    let target_namespace = target.namespace.clone();
     let session = Session::sign_in(target).await?;
     // Connect first: creating the resources spends the run id, so every
     // failure we can see coming has to happen before it.
@@ -266,6 +279,9 @@ async fn create(target: Target, args: CreateArgs) -> Result<()> {
     broker
         .create_group(&resources.tasks(), WORKERS_GROUP)
         .await?;
+    run::grants::grant(&session, &roles, &issuer, &args.viewers)
+        .await
+        .context("the run's resources exist, but its roles are incomplete. Pick another id")?;
     let offset = broker
         .publish(&resources.log(), started.encode())
         .await
@@ -281,6 +297,13 @@ async fn create(target: Target, args: CreateArgs) -> Result<()> {
         resources.log()
     );
     println!("  tasks    {} (group {WORKERS_GROUP})", resources.tasks());
+    let names: Vec<_> = roles.iter().map(|role| role.name.as_str()).collect();
+    println!(
+        "  roles    {}, each for subject {}/{}/<role> at {issuer}",
+        names.join(", "),
+        target_namespace,
+        args.run
+    );
     Ok(())
 }
 

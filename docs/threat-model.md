@@ -635,10 +635,10 @@ with the agent's Felix token, so Felix grants are the check.
 | `worker_finish` | `/v1/work/workers/finish` | Tracker row: only a worker's token is taken, and it ends that worker and no other (`mcp/src/work.rs#finish_worker`) |
 | `supervise_stop` | `/v1/work/workers/stop` | Tracker row. The stop is sent before the process is killed, so the token dies first, and the kill takes the worker's whole process group, or its Job Object on Windows (`mcp/src/supervise/tree.rs#Tree::kill`). Only `bad_worker` (already stopped) counts as done; any other refusal or failure is sent again each round (`mcp/src/supervise.rs#stop_worker`). A container worker's container is removed by name, `rm --force kbl-<worker>`, after the tracker stop and before its runtime client is killed, since killing the client alone leaves the container running; a worker an earlier process left live has its container removed the same way when the tracker lists a container profile for it (`mcp/src/supervise.rs#remove_container`, `mcp/src/supervise.rs#adopt`) |
 | `supervise_status` | `GET /v1/work/workers`, `/v1/work/peek` | Tracker rows. Reads only, except that each round drops a hook worker the tracker shows ended from the pool (`mcp/src/supervise.rs#reap`). The last log line of a worker that ended badly is text its process wrote, so it is data and not an instruction: it is cut to 300 characters without control characters (`mcp/src/supervise.rs#last_log_line`) |
-| `task_post` | The run's tasks stream and run log | **None** beyond access to the run ([#29](https://github.com/GetFelix/KBL/issues/29)). Known secret patterns are cut from the title (`mcp/src/tasks.rs#post`) and the body (`mcp/src/tasks.rs#content`) |
+| `task_post` | The run's tasks stream and run log | Only the planner's role may publish a task (`tool/src/run/grants.rs#grants`); it applies to an agent signed in as its run identity ([#28](https://github.com/GetFelix/KBL/issues/28)). Known secret patterns are cut from the title (`mcp/src/tasks.rs#post`) and the body (`mcp/src/tasks.rs#content`) |
 | `task_claim` | The run's `workers` group | Felix hands a task to one member. An artifact body is shown only if its bytes hash to the id (`mcp/src/tasks.rs#read_blob`). The two-attempt limit is in `kbl-mcp` only (`mcp/src/tasks.rs#claim`, [#39](https://github.com/GetFelix/KBL/issues/39)). A task of a format newer than the worker reads is handed back, not run (`mcp/src/tasks.rs#claim`); a writer in the run can post one, and each hand-back uses a delivery until Felix dead-letters it. Known secret patterns are cut from the error text of every `refused` record, the dead-letter and run log gap notes included (`mcp/src/tasks.rs#refuse`) |
-| `task_complete` | The results cache, artifacts and run log | First result wins by a put-if-absent in Felix. Who may write: **None** (#29). Known secret patterns are cut from the result (`mcp/src/tasks.rs#complete`) |
-| `task_release` | The `workers` group and run log | `kbl-mcp` only releases the task it holds (`mcp/src/tasks.rs#holding`). In Felix: **None** (#29). Known secret patterns are cut from the reason (`mcp/src/tasks.rs#release`) |
+| `task_complete` | The results cache, artifacts and run log | First result wins by a put-if-absent in Felix. Who may write: the workers' roles (`tool/src/run/grants.rs#grants`), for an agent signed in as its run identity (#28). Known secret patterns are cut from the result (`mcp/src/tasks.rs#complete`) |
+| `task_release` | The `workers` group and run log | `kbl-mcp` only releases the task it holds (`mcp/src/tasks.rs#holding`). In Felix, only a worker's role works the group (`tool/src/run/grants.rs#grants`). Known secret patterns are cut from the reason (`mcp/src/tasks.rs#release`) |
 | `task_give_up` | The `workers` group and run log | Same, and the reason too (`mcp/src/tasks.rs#give_up`) |
 
 ## Person MCP tools
@@ -845,9 +845,11 @@ token. A kind an actor may not write is refused with `actor_not_allowed`.
 A run log (`agents.log.<run>`) is written straight to Felix by `kbl-mcp`,
 `kbl-run` and `kbl-tool`, each with its own Felix token. Nothing
 validates a record before it lands, and `by` is what the writer says. So a
-run log is a set of claims, and the dashboard marks it unverified. Who may
-write which kind: **None**, tracked by
-[#29](https://github.com/GetFelix/KBL/issues/29) (roles per run),
+run log is a set of claims, and the dashboard marks it unverified. Felix
+limits who may publish to it: the run's agents and runtime, not its viewers
+(`tool/src/run/grants.rs#grants`, checked by
+`tool/src/run/grants/live.rs#each_identity_can_do_exactly_what_the_table_says`).
+Which of them writes which kind: **None**, tracked by
 [#45](https://github.com/GetFelix/KBL/issues/45) (the publisher Felix
 recorded) and [#32](https://github.com/GetFelix/KBL/issues/32) (a
 grants test with a raw client).
@@ -1003,5 +1005,5 @@ The records that link docs, rels, item links and edges, and the fold that derive
 | [#185](https://github.com/GetFelix/KBL/issues/185) | `org.events` has no record to remove a person, rotate a person's token or revoke an ingest token yet; counts of teams, people and members are not capped |
 | [#120](https://github.com/GetFelix/KBL/issues/120) | No roles: every person can do everything, every agent can claim any repo's work |
 | [#121](https://github.com/GetFelix/KBL/issues/121) | Tokens are long-lived |
-| [#29](https://github.com/GetFelix/KBL/issues/29), [#32](https://github.com/GetFelix/KBL/issues/32), [#45](https://github.com/GetFelix/KBL/issues/45) | Any writer in a run can write any run log record under any name |
+| [#32](https://github.com/GetFelix/KBL/issues/32), [#45](https://github.com/GetFelix/KBL/issues/45) | Any writer in a run can write any run log record under any name |
 | [#119](https://github.com/GetFelix/KBL/issues/119) | Sign-in sessions live in the tracker's memory: a restart signs everyone out, and two tracker replicas would not share them. The signing key is a file, not in a KMS or HSM. An account disabled at the IdP keeps its session until the refresh lifetime ends, unless it is also removed from the token file. A Felix token the control plane issued for a tracker ID token lasts the control plane's own TTL, not the ID token's. No SAML (only through an IdP that bridges it to OIDC) and no SCIM |

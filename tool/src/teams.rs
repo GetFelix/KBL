@@ -3,10 +3,10 @@
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
-use kbl_core::org::{ORG_EVENTS, ORG_NAMESPACE, ORG_TRACKER_CACHE, TeamName, TokenHash};
+use kbl_core::org::{ORG_EVENTS, ORG_NAMESPACE, ORG_TRACKER_CACHE, TeamName};
 use serde_json::{Value, json};
 
-use crate::felix::{Session, Target};
+use crate::felix::{Session, Target, policy, principal};
 
 /// The role that may manage every namespace the tracker serves.
 const TRACKER_ROLE: &str = "role:kbl-tracker";
@@ -34,19 +34,8 @@ pub(crate) struct CreateTeamArgs {
     tracker_token: String,
 }
 
-/// The id Felix keys a person or service on: sha256 of `issuer|subject`.
-pub(crate) fn principal(issuer: &str, subject: &str) -> String {
-    TokenHash::of(&format!("{issuer}|{subject}"))
-        .as_str()
-        .to_owned()
-}
-
 fn namespace_body(name: &str) -> Value {
     json!({ "namespace": name, "display_name": name })
-}
-
-fn policy(subject: &str, object: &str, action: &str) -> Value {
-    json!({ "subject": subject, "object": object, "action": action })
 }
 
 /// What the tracker may manage: the organization's namespace and the first team's.
