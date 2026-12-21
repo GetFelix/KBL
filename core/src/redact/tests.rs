@@ -330,6 +330,8 @@ fn every_free_text_field_of_every_kind_is_cut() {
         "source_stalled/repo",
         "rules_set/target/source",
         "rules_set/target/repo",
+        "verification_set/target/source",
+        "verification_set/target/repo",
         "refused/op",
         "pool_requested/project/source",
         "pool_requested/project/repo",
