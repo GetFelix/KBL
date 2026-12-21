@@ -3218,7 +3218,7 @@ dependencies = [
 
 [[package]]
 name = "kbl-app"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
@@ -3249,7 +3249,7 @@ dependencies = [
 
 [[package]]
 name = "kbl-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -3263,7 +3263,7 @@ dependencies = [
 
 [[package]]
 name = "kbl-wasm"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "kbl-core",
  "serde_json",
