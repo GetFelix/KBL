@@ -1729,13 +1729,10 @@
   "return reply(Err(Error::Invalid(\"an accept takes no reason\".into())));"
  ],
  "tracker/src/http/features.rs#architecture": [
-  "if let Err(res) = role_of(&call, &headers) {"
+  "if let Err(res) = role_of(&call) {"
  ],
  "tracker/src/http/features.rs#architecture_history": [
-  "if let Err(res) = role_of(&call, &headers) {"
- ],
- "tracker/src/http/features.rs#role_of": [
-  "Some(o) => o.org.role_in(call.team.name(), &person),"
+  "if let Err(res) = role_of(&call) {"
  ],
  "tracker/src/http/ingest.rs#architecture_request": [
   "let w = match call.worker() {"
@@ -1798,13 +1795,25 @@
   "if !call.teams.is_member(&call.team, &person) {"
  ],
  "tracker/src/http/members.rs#add": [
-  "if b.role != \"decider\" {"
+  "let who = match who(app, team, req.headers(), Power::TeamAdmin) {"
+ ],
+ "tracker/src/http/members.rs#add_person": [
+  "let token = (!app.teams.in_token_file(&person)).then_some(token);"
  ],
  "tracker/src/http/members.rs#revoke": [
-  "role: Some(Role::Decider),"
+  "let who = match who(app, team, req.headers(), Power::TeamAdmin) {"
  ],
  "tracker/src/http/org.rs#org_record": [
   "let (org, by) = match org_admin(&app, req.headers()) {"
+ ],
+ "tracker/src/http/roles.rs#check": [
+  "if role < need {"
+ ],
+ "tracker/src/http/roles.rs#member_role": [
+  "Some(o) => o.org.member(team.name(), person),"
+ ],
+ "tracker/src/http/roles.rs#need": [
+  "_ => return None,"
  ],
  "tracker/src/http/saves.rs#callback": [
   "add_cookie(&mut res, &binding_cookie(&saves, \"\"));"
@@ -1942,7 +1951,7 @@
   "self.person_by_email(email).as_ref() == Some(person)"
  ],
  "tracker/src/teams.rs#Teams::who": [
-  "if team.tokens.has_person(&person) {"
+  "if self.is_member(&team, &person) {"
  ],
  "tracker/src/teams.rs#admit": [
   "pub(crate) fn admit(&self, waits: bool) -> Option<OwnedSemaphorePermit> {"

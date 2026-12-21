@@ -9,25 +9,12 @@ use kbl_core::work::{DocKind, DocRole, RelKind, ThreadKind};
 use super::*;
 use crate::tracker::features::{EdgeAct, FeatureAct, NewFeature};
 
-/// The caller's person and role in the call's team: an org admin by token,
-/// then the role the org log grants. With an org log a token-file person with
-/// no role there has none, so a revoked person stays revoked, as in
-/// `sources.rs#who`. Without an org log a person of the team's token file is
-/// an org admin, as `/v1/me` says.
-pub(super) fn role_of<B: Broker>(
-    call: &Call<B>,
-    headers: &HeaderMap,
-) -> Result<(Key, Role), Box<Response>> {
+/// The caller's person and their role on what this call names, as
+/// `roles.rs#check` let them in.
+pub(super) fn role_of<B: Broker>(call: &Call<B>) -> Result<(Key, Role), Box<Response>> {
     let person = call.person().map_err(|d| Box::new(denied(d)))?;
-    if bearer(headers).is_some_and(|t| call.teams.org_admin(t).is_some()) {
-        return Ok((person, Role::OrgAdmin));
-    }
-    let granted = match call.teams.org() {
-        Some(o) => o.org.role_in(call.team.name(), &person),
-        None => call.team.has_file_person(&person).then_some(Role::OrgAdmin),
-    };
-    match granted {
-        Some(role) => Ok((person, role)),
+    match &call.granted {
+        Some(g) => Ok((person, g.role)),
         None => Err(Box::new(refused(
             StatusCode::FORBIDDEN,
             "this call is for a person of the team",
@@ -57,12 +44,8 @@ pub(super) struct CreateBody {
     max_depth: Option<u8>,
 }
 
-pub(super) async fn create<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Keyed(b, rk): Keyed<CreateBody>,
-) -> Response {
-    let (person, role) = match role_of(&call, &headers) {
+pub(super) async fn create<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<CreateBody>) -> Response {
+    let (person, role) = match role_of(&call) {
         Ok(found) => found,
         Err(res) => return *res,
     };
@@ -92,12 +75,8 @@ pub(super) struct FeatureBody {
 }
 
 /// The page's data and what the caller may do on it. Any person of the team reads it.
-pub(super) async fn get<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Json(b): Json<FeatureBody>,
-) -> Response {
-    let (person, role) = match role_of(&call, &headers) {
+pub(super) async fn get<B: Broker>(call: Call<B>, Json(b): Json<FeatureBody>) -> Response {
+    let (person, role) = match role_of(&call) {
         Ok(found) => found,
         Err(res) => return *res,
     };
@@ -120,12 +99,8 @@ pub(super) struct SpecCopyBody {
 /// The copy ingest stored of the spec at one of the feature's published
 /// commits, for the page's diff. Any person of the team reads it, as the page
 /// that names the commit; it writes nothing.
-pub(super) async fn spec_copy<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Json(b): Json<SpecCopyBody>,
-) -> Response {
-    if let Err(res) = role_of(&call, &headers) {
+pub(super) async fn spec_copy<B: Broker>(call: Call<B>, Json(b): Json<SpecCopyBody>) -> Response {
+    if let Err(res) = role_of(&call) {
         return *res;
     }
     reply(
@@ -145,12 +120,8 @@ pub(super) struct DocTextBody {
 /// The text ingest stored of a linked doc at its newest read, for the editor to
 /// start from. Any person of the team reads it, as the docs list that names the
 /// doc; it writes nothing.
-pub(super) async fn doc_text<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Json(b): Json<DocTextBody>,
-) -> Response {
-    if let Err(res) = role_of(&call, &headers) {
+pub(super) async fn doc_text<B: Broker>(call: Call<B>, Json(b): Json<DocTextBody>) -> Response {
+    if let Err(res) = role_of(&call) {
         return *res;
     }
     reply(call.tracker().feature_doc_text(&b.feature, b.doc).await)
@@ -163,12 +134,14 @@ const MINE_CAP: usize = 200;
 /// Any person of the team asks; the answer is only theirs, read from the token's
 /// person and the org log, never the body. It also says the caller's role and
 /// whether they may create a feature.
-pub(super) async fn mine<B: Broker>(call: Call<B>, headers: HeaderMap) -> Response {
-    let (person, role) = match role_of(&call, &headers) {
+pub(super) async fn mine<B: Broker>(call: Call<B>) -> Response {
+    let (person, role) = match role_of(&call) {
         Ok(found) => found,
         Err(res) => return *res,
     };
     let decider = (call.teams.org()).and_then(|o| o.org.decider_in(call.team.name(), &person));
+    // A role narrowed to some repos still creates features in them.
+    let member = call.granted.as_ref().map_or(role, |g| g.member);
     reply(
         (call.tracker())
             .feature_mine(&person, role, decider.as_deref(), MINE_CAP)
@@ -178,8 +151,8 @@ pub(super) async fn mine<B: Broker>(call: Call<B>, headers: HeaderMap) -> Respon
                 json!({
                     "features": features,
                     "truncated": truncated,
-                    "role": role,
-                    "create": role >= Role::Triager,
+                    "role": member,
+                    "create": member >= Role::Triager,
                 })
             }),
     )
@@ -190,12 +163,11 @@ pub(super) async fn mine<B: Broker>(call: Call<B>, headers: HeaderMap) -> Respon
 /// see what changed before committing again.
 async fn act<B: Broker>(
     call: &Call<B>,
-    headers: &HeaderMap,
     rk: Option<RequestKey>,
     feature: ItemId,
     act: FeatureAct,
 ) -> Response {
-    let (person, role) = match role_of(call, headers) {
+    let (person, role) = match role_of(call) {
         Ok(found) => found,
         Err(res) => return *res,
     };
@@ -235,13 +207,9 @@ pub(super) struct OwnerBody {
     owner: Key,
 }
 
-pub(super) async fn owner<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Keyed(b, rk): Keyed<OwnerBody>,
-) -> Response {
+pub(super) async fn owner<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<OwnerBody>) -> Response {
     let owner = FeatureAct::Owner { owner: b.owner };
-    act(&call, &headers, rk, b.feature, owner).await
+    act(&call, rk, b.feature, owner).await
 }
 
 #[derive(Deserialize)]
@@ -252,16 +220,12 @@ pub(super) struct LinkBody {
     path: String,
 }
 
-pub(super) async fn link_spec<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Keyed(b, rk): Keyed<LinkBody>,
-) -> Response {
+pub(super) async fn link_spec<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<LinkBody>) -> Response {
     let link = FeatureAct::LinkSpec {
         repo: b.repo,
         path: b.path,
     };
-    act(&call, &headers, rk, b.feature, link).await
+    act(&call, rk, b.feature, link).await
 }
 
 #[derive(Deserialize)]
@@ -278,7 +242,6 @@ pub(super) struct PublishBody {
 
 pub(super) async fn publish<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<PublishBody>,
 ) -> Response {
     let publish = FeatureAct::Publish {
@@ -286,7 +249,7 @@ pub(super) async fn publish<B: Broker>(
         covers: b.covers,
         resplit: b.resplit,
     };
-    act(&call, &headers, rk, b.feature, publish).await
+    act(&call, rk, b.feature, publish).await
 }
 
 #[derive(Deserialize)]
@@ -299,11 +262,10 @@ pub(super) struct ApprovePlanBody {
 
 pub(super) async fn approve_plan<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<ApprovePlanBody>,
 ) -> Response {
     let approve = FeatureAct::ApprovePlan { split: b.split };
-    act(&call, &headers, rk, b.feature, approve).await
+    act(&call, rk, b.feature, approve).await
 }
 
 #[derive(Deserialize)]
@@ -315,17 +277,13 @@ pub(super) struct ThreadBody {
     reply_to: Option<u32>,
 }
 
-pub(super) async fn thread<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Keyed(b, rk): Keyed<ThreadBody>,
-) -> Response {
+pub(super) async fn thread<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<ThreadBody>) -> Response {
     let entry = FeatureAct::Thread {
         kind: b.kind,
         text: b.text,
         reply_to: b.reply_to,
     };
-    act(&call, &headers, rk, b.feature, entry).await
+    act(&call, rk, b.feature, entry).await
 }
 
 #[derive(Deserialize)]
@@ -337,11 +295,10 @@ pub(super) struct ResolveBody {
 
 pub(super) async fn resolve<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<ResolveBody>,
 ) -> Response {
     let resolve = FeatureAct::Resolve { entry: b.entry };
-    act(&call, &headers, rk, b.feature, resolve).await
+    act(&call, rk, b.feature, resolve).await
 }
 
 #[derive(Deserialize)]
@@ -361,11 +318,7 @@ pub(super) struct CommitBody {
     edges: Vec<kbl_core::architecture::Edge>,
 }
 
-pub(super) async fn commit<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Keyed(b, rk): Keyed<CommitBody>,
-) -> Response {
+pub(super) async fn commit<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<CommitBody>) -> Response {
     let commit = FeatureAct::Commit {
         title: b.title,
         text: b.text,
@@ -375,7 +328,7 @@ pub(super) async fn commit<B: Broker>(
         affects: b.affects,
         edges: b.edges,
     };
-    act(&call, &headers, rk, b.feature, commit).await
+    act(&call, rk, b.feature, commit).await
 }
 
 #[derive(Deserialize)]
@@ -395,7 +348,6 @@ pub(super) struct SupersedeBody {
 
 pub(super) async fn supersede<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<SupersedeBody>,
 ) -> Response {
     let commit = FeatureAct::Commit {
@@ -407,7 +359,7 @@ pub(super) async fn supersede<B: Broker>(
         affects: b.affects,
         edges: b.edges,
     };
-    act(&call, &headers, rk, b.feature, commit).await
+    act(&call, rk, b.feature, commit).await
 }
 
 #[derive(Deserialize)]
@@ -424,7 +376,6 @@ pub(super) struct ProposeBody {
 
 pub(super) async fn propose<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<ProposeBody>,
 ) -> Response {
     let propose = FeatureAct::Propose {
@@ -433,7 +384,7 @@ pub(super) async fn propose<B: Broker>(
         section: b.section,
         edges: b.edges,
     };
-    act(&call, &headers, rk, b.feature, propose).await
+    act(&call, rk, b.feature, propose).await
 }
 
 #[derive(Deserialize)]
@@ -450,11 +401,7 @@ pub(super) struct AcceptBody {
     edges: Option<Vec<kbl_core::architecture::Edge>>,
 }
 
-pub(super) async fn accept<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Keyed(b, rk): Keyed<AcceptBody>,
-) -> Response {
+pub(super) async fn accept<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<AcceptBody>) -> Response {
     let accept = FeatureAct::Accept {
         proposal: b.proposal,
         expected_version: b.expected_version,
@@ -462,7 +409,7 @@ pub(super) async fn accept<B: Broker>(
         affects: b.affects,
         edges: b.edges,
     };
-    act(&call, &headers, rk, b.feature, accept).await
+    act(&call, rk, b.feature, accept).await
 }
 
 #[derive(Deserialize)]
@@ -473,16 +420,12 @@ pub(super) struct RejectBody {
     reason: String,
 }
 
-pub(super) async fn reject<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Keyed(b, rk): Keyed<RejectBody>,
-) -> Response {
+pub(super) async fn reject<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<RejectBody>) -> Response {
     let reject = FeatureAct::Reject {
         proposal: b.proposal,
         reason: b.reason,
     };
-    act(&call, &headers, rk, b.feature, reject).await
+    act(&call, rk, b.feature, reject).await
 }
 
 #[derive(Deserialize)]
@@ -495,7 +438,6 @@ pub(super) struct ReasonBody {
 /// Sets a feature's holdout scenarios: only someone who may decide it.
 pub(super) async fn scenarios<B: Broker>(
     call: &Call<B>,
-    headers: &HeaderMap,
     rk: Option<RequestKey>,
     feature: ItemId,
     scenarios: Vec<kbl_core::work::Holdout>,
@@ -510,13 +452,9 @@ pub(super) async fn scenarios<B: Broker>(
     .await
 }
 
-pub(super) async fn close<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Keyed(b, rk): Keyed<ReasonBody>,
-) -> Response {
+pub(super) async fn close<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<ReasonBody>) -> Response {
     let close = FeatureAct::Close { reason: b.reason };
-    act(&call, &headers, rk, b.feature, close).await
+    act(&call, rk, b.feature, close).await
 }
 
 #[derive(Deserialize)]
@@ -529,20 +467,15 @@ pub(super) struct RetryBody {
 /// Puts a failed write-back comment back in the queue. Owner or admin.
 pub(super) async fn retry_writeback<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<RetryBody>,
 ) -> Response {
     let retry = FeatureAct::RetryWriteback { ruling: b.ruling };
-    act(&call, &headers, rk, b.feature, retry).await
+    act(&call, rk, b.feature, retry).await
 }
 
-pub(super) async fn reopen<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Keyed(b, rk): Keyed<ReasonBody>,
-) -> Response {
+pub(super) async fn reopen<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<ReasonBody>) -> Response {
     let reopen = FeatureAct::Reopen { reason: b.reason };
-    act(&call, &headers, rk, b.feature, reopen).await
+    act(&call, rk, b.feature, reopen).await
 }
 
 #[derive(Deserialize)]
@@ -554,16 +487,12 @@ pub(super) struct StaleBody {
 }
 
 /// Marks built items stale by hand. Owner or decider.
-pub(super) async fn stale<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Keyed(b, rk): Keyed<StaleBody>,
-) -> Response {
+pub(super) async fn stale<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<StaleBody>) -> Response {
     let stale = FeatureAct::Stale {
         items: b.items,
         why: b.why,
     };
-    act(&call, &headers, rk, b.feature, stale).await
+    act(&call, rk, b.feature, stale).await
 }
 
 #[derive(Deserialize)]
@@ -575,26 +504,18 @@ pub(super) struct BudgetBody {
 }
 
 /// Raises the feature's work budget within the ceiling. Owner or admin.
-pub(super) async fn budget<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Keyed(b, rk): Keyed<BudgetBody>,
-) -> Response {
+pub(super) async fn budget<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<BudgetBody>) -> Response {
     let budget = FeatureAct::Budget {
         items: b.items,
         max_depth: b.max_depth,
     };
-    act(&call, &headers, rk, b.feature, budget).await
+    act(&call, rk, b.feature, budget).await
 }
 
 /// The docs page. Any person of the team reads it, as the feature page: the
 /// caller's role and grant come from the token and the org log, never the body.
-pub(super) async fn docs_get<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Json(b): Json<FeatureBody>,
-) -> Response {
-    let (person, role) = match role_of(&call, &headers) {
+pub(super) async fn docs_get<B: Broker>(call: Call<B>, Json(b): Json<FeatureBody>) -> Response {
+    let (person, role) = match role_of(&call) {
         Ok(found) => found,
         Err(res) => return *res,
     };
@@ -629,7 +550,6 @@ pub(super) struct DocLinkBody {
 /// Links a repo file to the feature. Owner, decider or admin.
 pub(super) async fn doc_link<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<DocLinkBody>,
 ) -> Response {
     let link = FeatureAct::DocLink {
@@ -638,7 +558,7 @@ pub(super) async fn doc_link<B: Broker>(
         path: b.path,
         title: b.title,
     };
-    act(&call, &headers, rk, b.feature, link).await
+    act(&call, rk, b.feature, link).await
 }
 
 #[derive(Deserialize)]
@@ -649,13 +569,9 @@ pub(super) struct DocBody {
 }
 
 /// Takes a doc off the feature, with its rels and item links. Owner, decider or admin.
-pub(super) async fn doc_unlink<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Keyed(b, rk): Keyed<DocBody>,
-) -> Response {
+pub(super) async fn doc_unlink<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<DocBody>) -> Response {
     let unlink = FeatureAct::DocUnlink { doc: b.doc };
-    act(&call, &headers, rk, b.feature, unlink).await
+    act(&call, rk, b.feature, unlink).await
 }
 
 #[derive(Deserialize)]
@@ -667,17 +583,13 @@ pub(super) struct RelBody {
     rel: RelKind,
 }
 
-pub(super) async fn doc_rel<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Keyed(b, rk): Keyed<RelBody>,
-) -> Response {
+pub(super) async fn doc_rel<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<RelBody>) -> Response {
     let rel = FeatureAct::DocRel {
         from: b.from,
         to: b.to,
         rel: b.rel,
     };
-    act(&call, &headers, rk, b.feature, rel).await
+    act(&call, rk, b.feature, rel).await
 }
 
 #[derive(Deserialize)]
@@ -689,11 +601,10 @@ pub(super) struct RelRemoveBody {
 
 pub(super) async fn doc_rel_remove<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<RelRemoveBody>,
 ) -> Response {
     let remove = FeatureAct::DocRelRemove { rel: b.rel };
-    act(&call, &headers, rk, b.feature, remove).await
+    act(&call, rk, b.feature, remove).await
 }
 
 #[derive(Deserialize)]
@@ -708,7 +619,6 @@ pub(super) struct ItemDocBody {
 
 pub(super) async fn item_doc<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<ItemDocBody>,
 ) -> Response {
     let link = FeatureAct::ItemDoc {
@@ -717,7 +627,7 @@ pub(super) async fn item_doc<B: Broker>(
         role: b.role,
         section: b.section,
     };
-    act(&call, &headers, rk, b.feature, link).await
+    act(&call, rk, b.feature, link).await
 }
 
 #[derive(Deserialize)]
@@ -730,14 +640,13 @@ pub(super) struct ItemDocRemoveBody {
 
 pub(super) async fn item_doc_remove<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<ItemDocRemoveBody>,
 ) -> Response {
     let remove = FeatureAct::ItemDocRemove {
         item: b.item,
         doc: b.doc,
     };
-    act(&call, &headers, rk, b.feature, remove).await
+    act(&call, rk, b.feature, remove).await
 }
 
 #[derive(Deserialize)]
@@ -752,7 +661,6 @@ pub(super) struct EdgeBody {
 
 async fn edge<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     rk: Option<RequestKey>,
     b: EdgeBody,
     how: EdgeAct,
@@ -762,50 +670,42 @@ async fn edge<B: Broker>(
         on: b.on,
         how,
     };
-    act(&call, &headers, rk, b.feature, edge).await
+    act(&call, rk, b.feature, edge).await
 }
 
-pub(super) async fn edge_add<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Keyed(b, rk): Keyed<EdgeBody>,
-) -> Response {
+pub(super) async fn edge_add<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<EdgeBody>) -> Response {
     let how = EdgeAct::Add { why: b.why.clone() };
-    edge(call, headers, rk, b, how).await
+    edge(call, rk, b, how).await
 }
 
 pub(super) async fn edge_remove<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<EdgeBody>,
 ) -> Response {
-    edge(call, headers, rk, b, EdgeAct::Remove).await
+    edge(call, rk, b, EdgeAct::Remove).await
 }
 
 pub(super) async fn edge_dismiss<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<EdgeBody>,
 ) -> Response {
-    edge(call, headers, rk, b, EdgeAct::Dismiss).await
+    edge(call, rk, b, EdgeAct::Dismiss).await
 }
 
 pub(super) async fn edge_restore<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<EdgeBody>,
 ) -> Response {
-    edge(call, headers, rk, b, EdgeAct::Restore).await
+    edge(call, rk, b, EdgeAct::Restore).await
 }
 
 /// Asks for an analysis of the feature's docs. It only counts the ask until
 /// the analysis item exists. Owner, decider or triager.
 pub(super) async fn analysis_request<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<FeatureBody>,
 ) -> Response {
-    act(&call, &headers, rk, b.feature, FeatureAct::AnalysisRequest).await
+    act(&call, rk, b.feature, FeatureAct::AnalysisRequest).await
 }
 
 #[derive(Deserialize)]
@@ -821,27 +721,25 @@ pub(super) struct LinkDecideBody {
 /// proposes, naming the proposal. Triager or above.
 pub(super) async fn analysis_accept<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<LinkDecideBody>,
 ) -> Response {
     if b.reason.is_some() {
         return reply(Err(Error::Invalid("an accept takes no reason".into())));
     }
     let accept = FeatureAct::AnalysisAccept { q: b.proposal };
-    act(&call, &headers, rk, b.feature, accept).await
+    act(&call, rk, b.feature, accept).await
 }
 
 /// Turns an analysis link proposal down, with a reason. Triager or above.
 pub(super) async fn analysis_reject<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<LinkDecideBody>,
 ) -> Response {
     let reject = FeatureAct::AnalysisReject {
         q: b.proposal,
         reason: b.reason.unwrap_or_default(),
     };
-    act(&call, &headers, rk, b.feature, reject).await
+    act(&call, rk, b.feature, reject).await
 }
 
 #[derive(Deserialize)]
@@ -856,7 +754,6 @@ pub(super) struct CodeLinkBody {
 /// Says an item changes or reads a code symbol. Triager and above.
 pub(super) async fn code_link<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<CodeLinkBody>,
 ) -> Response {
     let link = FeatureAct::ItemCode {
@@ -864,12 +761,11 @@ pub(super) async fn code_link<B: Broker>(
         repo: b.repo,
         symbol: b.symbol,
     };
-    act(&call, &headers, rk, b.feature, link).await
+    act(&call, rk, b.feature, link).await
 }
 
 pub(super) async fn code_unlink<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Keyed(b, rk): Keyed<CodeLinkBody>,
 ) -> Response {
     let unlink = FeatureAct::ItemCodeRemove {
@@ -877,7 +773,7 @@ pub(super) async fn code_unlink<B: Broker>(
         repo: b.repo,
         symbol: b.symbol,
     };
-    act(&call, &headers, rk, b.feature, unlink).await
+    act(&call, rk, b.feature, unlink).await
 }
 
 #[derive(Deserialize)]
@@ -891,12 +787,8 @@ pub(super) struct SymbolsBody {
 
 /// Symbols of a repo's call graph that start with `query`, for the link
 /// form. Viewer and above, rate limited per person; it writes nothing.
-pub(super) async fn code_symbols<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Json(b): Json<SymbolsBody>,
-) -> Response {
-    let (person, role) = match role_of(&call, &headers) {
+pub(super) async fn code_symbols<B: Broker>(call: Call<B>, Json(b): Json<SymbolsBody>) -> Response {
+    let (person, role) = match role_of(&call) {
         Ok(found) => found,
         Err(res) => return *res,
     };
@@ -935,10 +827,9 @@ pub(super) struct ArchitectureBody {
 /// for the architecture map. Any person of the team; it writes nothing.
 pub(super) async fn architecture<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Json(b): Json<ArchitectureBody>,
 ) -> Response {
-    if let Err(res) = role_of(&call, &headers) {
+    if let Err(res) = role_of(&call) {
         return *res;
     }
     reply(call.tracker().architecture_read(b.repo.as_deref()).await)
@@ -960,10 +851,9 @@ pub(super) struct ArchitectureHistoryBody {
 /// changed. Any person of the team; it writes nothing.
 pub(super) async fn architecture_history<B: Broker>(
     call: Call<B>,
-    headers: HeaderMap,
     Json(b): Json<ArchitectureHistoryBody>,
 ) -> Response {
-    if let Err(res) = role_of(&call, &headers) {
+    if let Err(res) = role_of(&call) {
         return *res;
     }
     reply(
@@ -982,12 +872,8 @@ pub(super) struct SliceBody {
 
 /// The slice of the call graph around a feature's linked code, for the call
 /// graph view. Any person of the team, as the docs page.
-pub(super) async fn code_slice<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Json(b): Json<SliceBody>,
-) -> Response {
-    if let Err(res) = role_of(&call, &headers) {
+pub(super) async fn code_slice<B: Broker>(call: Call<B>, Json(b): Json<SliceBody>) -> Response {
+    if let Err(res) = role_of(&call) {
         return *res;
     }
     reply(call.tracker().feature_code_slice(&b.feature, &b.repo).await)

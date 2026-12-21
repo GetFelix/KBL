@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use kbl_core::names::{ItemId, Key};
-use kbl_core::work::{WORK_EVENTS, WorkRecord, read};
+use kbl_core::work::{Target, WORK_EVENTS, WorkRecord, read};
 use kbl_core::work_fold::Stage;
 use serde_json::{Value, json};
 
@@ -210,6 +210,17 @@ impl<B: Broker> Tracker<B> {
             })
             .collect();
         Ok(json!({ "lines": lines, "at": s.at }))
+    }
+
+    /// The repo each item's work is in; none for one with no target in its
+    /// ancestry, or no such item.
+    pub(crate) async fn targets_of(&self, items: &[ItemId]) -> Result<Vec<Option<Target>>, Error> {
+        self.begin().await?;
+        let core = self.0.core.lock().await;
+        Ok(items
+            .iter()
+            .map(|id| core.state.target_of(id).cloned())
+            .collect())
     }
 
     /// One item as the fold holds it, with its stage and why it needs a person.

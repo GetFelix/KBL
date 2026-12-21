@@ -371,7 +371,7 @@ Each session needs a token of its own; `kbl-tool agent add` makes one
 | `POST /v1/ingest/slices` with the slice as the body | ingest | Stores the slice of a call graph an analysis names, at most 1 MiB, checked by `callgraph::parse_slice` (`bad_slice`), for a feature of the worker's source and a stored index (`no_such_index`), and answers `{digest}`. A `code_analysis_read` must name a slice stored here whose feature, repo, index and call paths are its own (`no_such_slice`, `slice_mismatch`) |
 | `GET`, `PUT /v1/ingest/state/{source}` | ingest | Ingest's saved state (cursor and bookkeeping), kept in the `work.tracker` cache. A `PUT` names the version it read and is refused with `stale_state` if another save came first |
 | `GET`, `PUT /v1/ingest/backoff/{pool}` | ingest | A budget pool's shared backoff, kept in the org's cache. `PUT {"wait_s": 120}` holds every worker of the pool off for that long (the later time wins, at most an hour); both answer `{"remaining_ms"}`. Refused with 403 unless one of the caller's team's connections spends the pool |
-| `GET /v1/me` | person | The person's teams and role in each. A person in the token file is an org admin: `{"person": "gabriel", "org_admin": true, "current_format": 24, "teams": [{"team": "default", "role": "admin", "review_limit": 3, "log_format": 24}]}`. `log_format` is the format the team's log is at, null while the team is not serving; `current_format` is the highest this build writes ([formats](upgrades.md#formats)) |
+| `GET /v1/me` | person | The person's teams and role in each. A person in the token file is an org admin: `{"person": "gabriel", "org_admin": true, "current_format": 24, "teams": [{"team": "default", "role": "admin", "review_limit": 3, "log_format": 24}]}`. `log_format` is the format the team's log is at, null while the team is not serving; `current_format` is the highest this build writes ([formats](upgrades.md#formats)). `role` is the person's role in the team (`admin` for an org admin), `repos` is there when it is narrowed, and a team where they have no role is left out |
 
 A call that ends a claim (`complete`, `release`, `give_up`, and a
 `prerequisite` post that ends it) can be retried safely when its answer was
@@ -623,7 +623,7 @@ proposals. These calls need a person's token and a log at [format 30](upgrades.m
 role before it writes, and a refused call writes nothing: `403` with `why` naming what the call needs, or `409` with the
 fold's reason. The caller's role is their grant on the org log, or `org_admin` for an org admin's token. A person of
 the team's token file with no grant is `org_admin` when the tracker runs without an org log, as `/v1/me` says, and
-`admin` when it has one.
+has no role when it has one.
 
 | Call | Records | Who |
 |---|---|---|
@@ -1653,7 +1653,7 @@ With [teams](#teams), each row holds per team: the tracker publishes to a team's
 
 ### Teams
 
-Partly built: the `org.events` records and fold exist in `kbl-core`. The tracker keeps a team table and serves the `/v1/teams/{team}/` paths and `GET /v1/me`. With `KBL_ORG_NAMESPACE` set it reads `org.events`, and `POST /v1/org/teams` (with `kbl-tool team create`) adds a team while it runs. Agents can be added and revoked on `org.events` ([One agent token per session](#one-agent-token-per-session)). Members, sources, ingest tokens and grants are not on `org.events` yet: the token file's people are the org admins, and its agents and ingest workers belong to `KBL_NAMESPACE`. This is the sketch for [Teams in design.md](design.md#teams)
+Partly built: the `org.events` records and fold exist in `kbl-core`. The tracker keeps a team table and serves the `/v1/teams/{team}/` paths and `GET /v1/me`. With `KBL_ORG_NAMESPACE` set it reads `org.events`, and `POST /v1/org/teams` (with `kbl-tool team create`) adds a team while it runs. Agents can be added and revoked on `org.events` ([One agent token per session](#one-agent-token-per-session)). Members are added with `member add` ([Roles inside a team](design.md#roles-inside-a-team)); every person route checks their role. Ingest tokens and grants are not on `org.events` yet: the token file's people are the org admins, and its agents and ingest workers belong to `KBL_NAMESPACE`. This is the sketch for [Teams in design.md](design.md#teams)
 ([#185](https://github.com/GetFelix/KBL/issues/185)). One tracker serves
 several teams, each in its own Felix namespace with its own `work.events`.
 
@@ -1698,9 +1698,9 @@ with the record's offset.
 | `GET /v1/me` | Any person | Nothing. Answers the person's teams and role in each |
 | `GET /v1/org/teams` | `org_admin` | Nothing. Every team, whether it was adopted, and whether it is serving. Also `org_writable`, see below. Built |
 | `POST /v1/org/teams` `{team, display_name?}` | `org_admin` | `team_created`. The tracker then creates the team's streams and group if they are missing, takes its lease and serves it. Answers `{team, created, offset, serving}`; a team already on the log answers `created: false`. Built |
-| `POST /v1/teams/{team}/members` `{person, role, repos?, subject?}` | Team `admin` | `person_added` for a new person, with a new token answered once; then `role_granted`. `repos` narrows the role to some of the team's repos |
-| `DELETE /v1/teams/{team}/members/{person}` | Team `admin` | `role_revoked` |
-| `POST /v1/teams/{team}/members` `{person, role: "decider", repos?}` | Team `admin`, `org_admin`. Built for `decider` only | `role_granted` with role `decider` for a person who is already a member, with `repos` as sources the team owns. Answers `{changed, offset}`. `409` with `why: format` until the org is at format 4, `not_member`, `unknown_person` or `unknown_source` as the log refuses. Any other `role` is `400` `role_not_supported` for now |
+| `POST /v1/teams/{team}/members` `{person, role, repos?}` | Team `admin`, `org_admin`. Built | `person_added` for a new person, with a new token answered once; then `role_granted`. `role` is `viewer`, `reviewer`, `triager` or `admin`, and `repos` narrows it to some of the team's sources (not `admin`). Answers `{changed, offset, token?}`. `409` with `why: unknown_source` or `role_scope` as the log refuses |
+| `DELETE /v1/teams/{team}/members/{person}` | Team `admin`, `org_admin`. Built | `role_revoked`. The last admin of a team stays |
+| `POST /v1/teams/{team}/members` `{person, role: "decider", repos?}` | Team `admin`, `org_admin`. Built for `decider` only | `role_granted` with role `decider` for a person who is already a member, with `repos` as sources the team owns. Answers `{changed, offset}`. `409` with `why: format` until the org is at format 4, `not_member`, `unknown_person` or `unknown_source` as the log refuses. Any other `role` is `400` `role_not_supported` |
 | `DELETE /v1/teams/{team}/members/{person}/decider` | Team `admin`, `org_admin`. Built | `role_revoked` with role `decider`. The member keeps their role. Answers `{changed, offset}` |
 | `POST /v1/teams/{team}/agents` `{agent}` | `org_admin` today; team `triager` once roles exist | `agent_added`, with a new token answered once: `{team, agent, token, offset}`. Built |
 | `GET /v1/teams/{team}/agents` | `org_admin` today; team `viewer` once roles exist | Nothing. Names, who added each, whether each is revoked, and what each holds. Token-file agents are listed with `token_file: true`; one whose name was revoked while minted carries `revoked_minted: true` instead of a second row. Built |

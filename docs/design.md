@@ -427,12 +427,12 @@ and grants, using the caller's Felix sign-in (`KBL_ID_TOKEN`).
 | Command | Who may run it | What it does |
 |---|---|---|
 | `kbl-tool team create <team>` | Org admin | Creates the namespace and the viewer and runs roles in Felix, adds the namespace to the `kbl-tracker` role, then `POST /v1/org/teams`. The tracker writes `team_created`, creates the team's streams and group as it does on start today, takes the team's lease, and serves it |
-| `kbl-tool member add <person> --team <team> --role <role> [--subject <oidc sub>]` | The team's admins, and org admins | `POST /v1/teams/{team}/members`. A new person gets `person_added` and a tracker token, printed once. Then `role_granted`. With `--subject`, it also assigns the person the team's viewer role in Felix for the dashboard |
+| `kbl-tool member add <person> --team <team> --role <role> [--repo <source>]...` | The team's admins, and org admins | Built. `POST /v1/teams/{team}/members`. A new person gets `person_added` and a tracker token, printed once. Then `role_granted`. Not built yet: `--subject`, which also assigns the person the team's viewer role in Felix for the dashboard |
 | `kbl-tool agent add <name> --team <team>` | The team's triagers and admins (org admins until roles exist). Built | `POST /v1/teams/{team}/agents`. Writes `agent_added` and prints the token once. The token works on the next call |
 | `kbl-tool agent revoke <name> --team <team>` | The person who added it, and team admins (org admins until roles exist). Built | `agent_revoked`. Every hold of that agent in the team is released with the reason `revoked`, as a lapsed claim is |
 | `kbl-tool member add <person> --team <team> --role decider [--repo <source>]...` | The team's admins, and org admins | Built for the decider grant only. `POST /v1/teams/{team}/members` writes `role_granted` with role `decider` for a member, covering the sources named or every source of the team. Needs org format 4 |
 | `kbl-tool member remove <person> --team <team> --role decider` | The team's admins, and org admins | Built. `DELETE /v1/teams/{team}/members/{person}/decider` writes `role_revoked` with role `decider`; the member stays |
-| `kbl-tool member remove <person> --team <team>` | Team admins, org admins | `role_revoked`, then removes the Felix assignment, which ends the person's open dashboard streams (revocation, security.md in Felix) |
+| `kbl-tool member remove <person> --team <team>` | Team admins, org admins | Built: `role_revoked`, after which the person's token is refused in the team. Not built yet: removing the Felix assignment, which ends the person's open dashboard streams (revocation, security.md in Felix) |
 | `kbl-tool source add <source> --team <team>` | Team admins | `source_added`. Refused when another team owns the source |
 | `kbl-tool ingest add <name> --team <team>` | Team admins | `ingest_added`, prints the token once |
 
@@ -455,11 +455,20 @@ refused call writes nothing and the fold of `work.events` does not change.
 
 | Role | Adds to the role before it |
 |---|---|
-| `viewer` | The dashboard, read only |
-| `reviewer` | Answer questions (`/v1/work/questions/answer`) |
-| `triager` | Accept, edit and reject proposals; change tiers; close and unlink; add agents |
-| `admin` | Budgets, rules, raw records (`/v1/work/records`); members, sources, ingest tokens and grants for the team |
-| `org_admin` | Create teams, and act as admin in every team. Raise a log's format |
+| `viewer` | Every read, and mapping one's own login |
+| `reviewer` | Answer questions, note and rate, ask for a review or changes, comment on a feature and propose a ruling |
+| `triager` | Act on items: accept, edit and reject proposals; change tiers; classify, park, block, close, link, assign, retry and steer; create features and wire their docs and edges |
+| `admin` | What acts on a repo or the whole team: budgets, prices, rules, lanes, lines, auto-merge, retros, flakes, pausing claims, stopping workers, structure approval, raw records (`/v1/work/records`); members, sources and grants for the team |
+| `org_admin` | Create teams, and act as admin in every team. Add and revoke agents, until triagers can. Raise a log's format |
+
+The table of routes is `tracker/src/http/roles.rs`; a route missing from it is
+an org admin's. A feature's owner and its deciders may also do what
+[feature spaces](design/feature-spaces.md#who-may-do-what) gives them,
+whatever their role.
+
+A role narrowed to repos counts in full only on a call that names work in
+those repos. On any other call its holder is a viewer. Reads are not
+narrowed: Felix lets a member read the team's whole log.
 
 ### Cross-team prerequisites and grants
 

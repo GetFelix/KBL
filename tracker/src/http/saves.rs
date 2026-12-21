@@ -61,7 +61,7 @@ pub(super) async fn save<B: Broker>(
     headers: HeaderMap,
     Json(b): Json<SaveBody>,
 ) -> Response {
-    let (person, role) = match role_of(&call, &headers) {
+    let (person, role) = match role_of(&call) {
         Ok(found) => found,
         Err(res) => return *res,
     };

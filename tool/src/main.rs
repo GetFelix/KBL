@@ -93,7 +93,7 @@ enum Command {
     /// Add, list and revoke a team's agents on the tracker.
     #[command(subcommand)]
     Agent(agents::AgentCommand),
-    /// Grant or revoke a team member's decider role on the tracker.
+    /// Give or take a team member's role on the tracker.
     #[command(subcommand)]
     Member(members::MemberCommand),
     /// Set up an upstream source for the ingest worker.
