@@ -411,6 +411,19 @@ pub fn restart_request(l: &LineRow) -> crate::logic::features::Request {
     }
 }
 
+/// The request that has an agent fix the red default branch `m`.
+pub fn fix_main_request(m: &MainRow, note: &str) -> crate::logic::features::Request {
+    let mut body = serde_json::json!({ "source": m.source, "repo": m.repo });
+    let note = note.trim();
+    if !note.is_empty() {
+        body["note"] = serde_json::json!({ "text": note });
+    }
+    crate::logic::features::Request {
+        path: "/v1/work/fix-main".into(),
+        body,
+    }
+}
+
 /// The default branches that are red: one blocks every merge into its repo.
 pub fn red_mains(rows: &[MainRow]) -> Vec<&MainRow> {
     rows.iter().filter(|m| m.state == "red").collect()
@@ -633,5 +646,22 @@ mod tests {
         let r = restart_request(&l);
         assert_eq!(r.path, "/v1/work/line/restart");
         assert_eq!(r.body["repo"], "GetFelix/KBL");
+    }
+
+    #[test]
+    fn a_fix_of_a_red_default_branch_names_the_repo_and_any_note() {
+        let m = MainRow {
+            source: "github".into(),
+            repo: "GetFelix/KBL".into(),
+            ..MainRow::default()
+        };
+        let r = fix_main_request(&m, "  ");
+        assert_eq!(r.path, "/v1/work/fix-main");
+        assert_eq!(
+            r.body,
+            serde_json::json!({ "source": "github", "repo": "GetFelix/KBL" })
+        );
+        let r = fix_main_request(&m, " revert the bump ");
+        assert_eq!(r.body["note"]["text"], "revert the bump");
     }
 }

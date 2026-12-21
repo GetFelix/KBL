@@ -121,7 +121,8 @@ person proof works. Anything not confirmed against vendor docs is listed under
    secret store. The App asks only for: Issues (read, or read and write when a rule comments or opens
    prerequisites), Pull requests (read, or read and write for the draft-on-drop write), Contents (read, for
    release compares), Checks and Commit statuses (read), Metadata (read, always granted). Administration (read)
-   is optional and only lets ingest read required checks on branch protection.
+   is optional and only lets ingest read required checks on branch protection; the ones a ruleset requires need
+   only Metadata.
 2. An org owner installs the App on **selected repositories**, never "all repositories" unless the team means
    it. GitHub shows the requested permissions on the install page; that page is the consent.
 3. The team admin creates a connection naming the installation (`installation_org` or `installation_id`).

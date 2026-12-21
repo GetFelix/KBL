@@ -8,8 +8,8 @@ use dioxus::prelude::*;
 use crate::app::{self, Auth, ConfirmKind, Store, WriteDialog};
 use crate::logic::writes::{
     WriteArgs, WriteKind, WriteStatus, answer_error, can, can_assign, can_set_needs, can_steer,
-    can_take_after_limit, can_undo, check_answer, check_steer, held_attempt, latest_for, needs_of,
-    pending, pending_text, shown_tier, summary,
+    can_take_after_limit, can_undo, check_answer, check_fix_note, check_steer, held_attempt,
+    latest_for, needs_of, pending, pending_text, shown_tier, summary,
 };
 use crate::model::ItemRow;
 
@@ -236,6 +236,17 @@ pub fn Actions(item: ItemRow) -> Element {
                     }
                 }
             }
+            if has(WriteKind::FixCheck) {
+                FixForm {
+                    key: "fix-{id}",
+                    field: "panel-fix-note",
+                    busy,
+                    onsend: { let id = id.clone(); move |note| send(store, &id, WriteArgs::FixCheck { note }) },
+                }
+            }
+            if let Some(f) = item.open_fix.clone() {
+                OpenFix { fix: f }
+            }
             if let Some(attempt) = steer_at {
                 SteerForm { key: "{id}-{attempt}", item: id.clone(), attempt, busy }
             }
@@ -442,6 +453,67 @@ fn SteerForm(item: String, attempt: u32, busy: bool) -> Element {
             p { id: "steer-error", class: "field-error", "{problem.read().unwrap_or_default()}" }
             div { class: "btns",
                 button { r#type: "submit", class: "btn", "aria-busy": busy.then_some("true"), "Send to agent" }
+            }
+        }
+    }
+}
+
+/// Has an agent fix a failed check or a red default branch, with a note for it if the person
+/// writes one.
+#[component]
+pub fn FixForm(field: String, busy: bool, onsend: EventHandler<String>) -> Element {
+    let store: Store = use_context();
+    let mut text = use_signal(String::new);
+    let mut problem = use_signal(|| None::<&'static str>);
+    let focus = field.clone();
+    let submit = move |e: FormEvent| {
+        e.prevent_default();
+        if busy {
+            return;
+        }
+        let note = text.peek().clone();
+        let p = check_fix_note(&note);
+        problem.set(p);
+        if p.is_some() {
+            crate::dom::focus(&focus);
+            return;
+        }
+        onsend.call(note);
+    };
+    rsx! {
+        form { class: "inbox-answer", onsubmit: submit,
+            label { r#for: "{field}", class: "inline-label", "Note for the agent (optional)" }
+            input {
+                id: "{field}",
+                r#type: "text",
+                class: "inbox-input",
+                autocomplete: "off",
+                "aria-describedby": "{field}-error",
+                "aria-invalid": problem.read().is_some().then_some("true"),
+                value: "{text}",
+                onfocus: move |_| super::palette::typing(store, true),
+                onblur: move |_| super::palette::typing(store, false),
+                oninput: move |e| text.set(e.value()),
+            }
+            button { r#type: "submit", class: "btn small primary", "aria-disabled": busy.then_some("true"), "Have an agent fix this" }
+            span { class: "field-error", id: "{field}-error", role: "alert", "{problem.read().unwrap_or_default()}" }
+        }
+    }
+}
+
+/// The fix that is open already, to follow instead of asking for another.
+#[component]
+pub fn OpenFix(fix: String) -> Element {
+    let store: Store = use_context();
+    let title = app::item_now(store, &fix).map_or_else(|| fix.clone(), |r| r.title);
+    rsx! {
+        p { class: "note",
+            "A fix is open: "
+            button {
+                class: "btn small link-like",
+                r#type: "button",
+                onclick: move |_| app::open_item(store, Some(fix.clone())),
+                "{title}"
             }
         }
     }

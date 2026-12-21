@@ -101,6 +101,8 @@ pub(super) fn text_of(record: &WorkRecord) -> Option<Content> {
         | WorkRecord::HumanInput { text, .. }
         | WorkRecord::Steered { text, .. }
         | WorkRecord::Question { text, .. } => Some(text.clone()),
+        // What a fix a person asked for with a note reads as context `asked`.
+        WorkRecord::FixAsked { note, .. } | WorkRecord::MainFixAsked { note, .. } => note.clone(),
         WorkRecord::ThreadEntry { text, .. } => Some(Content::Text(text.clone())),
         // What a `split`, `spec_update` or `rework` item reads as context `spec`, `published`, `ruling` and `replaced`.
         WorkRecord::SpecLinked { repo, path, .. } => {

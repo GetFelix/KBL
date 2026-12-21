@@ -1186,12 +1186,22 @@ pub fn redact_record(record: &mut WorkRecord) {
             redact_in(issue);
         }
         WorkRecord::FlakeRetried { check, .. } => redact_in(check),
+        WorkRecord::FixAsked { note, .. } | WorkRecord::MainFixAsked { note, .. } => {
+            if let Some(n) = note {
+                redact_content(n);
+            }
+        }
         WorkRecord::CheckFailed {
-            check, url, log, ..
+            check,
+            url,
+            log,
+            jobs,
+            ..
         } => {
             redact_in(check);
             redact_in(url);
             redact_in(log);
+            redact_all(jobs);
         }
         WorkRecord::ScenariosSet { scenarios, .. } => {
             for s in scenarios {
@@ -1267,11 +1277,16 @@ pub fn redact_record(record: &mut WorkRecord) {
             }
         }
         WorkRecord::MainStatus {
-            check, url, log, ..
+            check,
+            url,
+            log,
+            jobs,
+            ..
         } => {
             redact_opt(check);
             redact_opt(url);
             redact_opt(log);
+            redact_all(jobs);
         }
         WorkRecord::FeatureCreated { title, .. } | WorkRecord::DocLinked { title, .. } => {
             redact_in(title)

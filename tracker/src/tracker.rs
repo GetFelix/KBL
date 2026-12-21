@@ -41,8 +41,10 @@ mod architecture;
 pub(crate) mod code;
 mod doc_metrics;
 mod eligibility;
+mod fixes;
 mod holdouts;
 pub(crate) use architecture::{BackfillCommit, MAX_BACKFILL_BYTES};
+pub(crate) use fixes::FixOf;
 pub(crate) use holdouts::NewResult;
 mod pools;
 pub(crate) use pools::Poll;
@@ -4048,6 +4050,13 @@ const SEMANTIC_CONFLICT: &str = " Semantic conflict: the head was green before t
 /// What a `fix_check` for a flake suspect adds to its purpose (format 48).
 const FLAKE_SUSPECT: &str = " Flake suspect: this check has failed and then passed on the same commit before. Re-run the failed check once before changing code. If it passes, write that in a progress note and finish without a change; if it fails again, fix it as usual.";
 
+/// What a fix a person asked for with a note adds to its purpose (format 64).
+const ASKED: &str = " A person asked for this fix: read their note in context asked first.";
+
+/// What a `fix_check` with no recorded failure adds to its purpose: a person
+/// asked for it before ingest could report the check (format 64).
+const NO_LOG: &str = " No log of this failure is recorded, so there is no context check_log: open the failed job at fix_check.url, or the checks of the request's head commit.";
+
 /// What an `update_branch` opened because the default branch went green adds to its purpose.
 const MAIN_GREEN: &str = " The default branch is green again after a break this request's check inherited from it: merge it in so the check runs on the fix. If the check still fails after that, it is the request's own failure and becomes fix work.";
 
@@ -4079,6 +4088,13 @@ fn purpose_of(item: &kbl_core::work_fold::Item) -> Option<String> {
     };
     if suspect {
         out.push_str(FLAKE_SUSPECT);
+    }
+    let holds = |entry: &str| item.context.keys().any(|k| k.as_str() == entry);
+    if item.fix_check.is_some() && !holds("check_log") {
+        out.push_str(NO_LOG);
+    }
+    if (item.fix_check.is_some() || item.fix_main.is_some()) && holds("asked") {
+        out.push_str(ASKED);
     }
     Some(out)
 }

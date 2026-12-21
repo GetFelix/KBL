@@ -6,7 +6,7 @@ use kbl_core::work::{FORMAT_V28, MainState, WorkKind};
 use super::*;
 
 /// The default branch's head is `sha`, with these check runs on it.
-fn main_at(rig: &Rig, sha: &str, runs: Vec<Value>) {
+pub(super) fn main_at(rig: &Rig, sha: &str, runs: Vec<Value>) {
     rig.gh.on(
         "GET",
         "/repos/GetFelix/felix$",

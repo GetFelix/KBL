@@ -70,6 +70,10 @@ pub(crate) struct Tracked {
     /// head commit, so a re-poll of the same red does not fetch its log again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) check_reported: Option<(String, String, String)>,
+    /// The jobs named behind that failure, so it is reported again when more
+    /// of the same head's jobs fail.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) check_jobs: Vec<String>,
     /// The last time the request's checks were seen green: request, head
     /// commit and test merge commit. A red on the same head after the merge
     /// commit moved is a `semantic_conflict`.
@@ -192,8 +196,12 @@ fn is_zero_u64(n: &u64) -> bool {
 /// A default branch's last recorded state and the head it was read on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct MainSeen {
+    /// Empty while a red head's checks still run, so it is read again.
     pub(crate) head: String,
     pub(crate) state: MainState,
+    /// The jobs named behind a red one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) jobs: Vec<String>,
 }
 
 /// One flake re-run in progress, or already spent for this commit.

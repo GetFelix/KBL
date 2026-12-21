@@ -590,6 +590,8 @@ A person's token can also read the team's work. These calls write nothing:
 
 | Call | Answers with |
 |---|---|
+| `POST /v1/work/fix-check` `{item, note?}` (person token) | Has an agent fix the check that fails on the item's open request: `{fix, opened}`, where `opened` is false when a fix was open already. See [Asking for a fix](#asking-for-a-fix). Format 64 |
+| `POST /v1/work/fix-main` `{source, repo, note?}` (person token) | The same for a repo's red default branch |
 | `GET /v1/work/queue` | My queue: every item that waits on the caller, oldest wait first, then lower tier, as `{item, title, work, stage, needs, wait, tier, since_ms, root, assignee}`, with `count` (the whole queue) and `at`. `?limit=` trims `queue` to its first entries: 200 by default, at most 1000. `wait` is `proposal`, `question`, `failure`, `review` or `other`; an item whose reason changes starts a new wait from that record. An item a person snoozed or parked is left out while that wait continues (see [Card actions on My queue](#card-actions-on-my-queue)). `since_ms` is null for a wait the tracker did not see begin (it started before a snapshot), and those come first, since they are older than any known start. An item assigned to a person is only in that person's queue; anything else waiting is in everyone's. Person tokens only |
 | `GET /v1/work/items` | Every item, in id order, as `{item, title, work, stage, needs, tier, parent, root, held_by, flagged, assignee, closed}`, and `at`, the log offset the answer reflects. `?stage=needs_you` (or any stage, such as `ready`, `held` or `blocked`) lists only that stage; a stage that does not exist is a `400` |
 | `GET /v1/work/items/{item}` | The item as the fold holds it, with its `stage`, `needs` (why it waits on a person, or null), `waits_on` (the items it waits for) and, for a root with a request, its [`lane`](#risk-lanes) |
@@ -1091,6 +1093,7 @@ Each takes a person's token only; an agent's token gets `403`.
 | Rate a summary | `POST /v1/work/rate-summary` | `rate_summary` | yes |
 | Take, reassign | `POST /v1/work/take`, `/reassign` | `take_item`, `reassign_item` | yes |
 | Retry | `POST /v1/work/retry` | `retry_item` | no |
+| Have an agent fix a failed check | `POST /v1/work/fix-check` | none | yes |
 | Snooze | `POST /v1/work/snooze` | `snooze_item` | no |
 | Park, unpark | `POST /v1/work/park`, `/unpark` | `park_item`, `unpark_item` | no |
 | Block, lift | `POST /v1/work/block`, `/lift-block` | `block_item`, `lift_block` | no |
@@ -1099,8 +1102,9 @@ Each takes a person's token only; an agent's token gets `403`.
 | Request review, request changes, mark merged | `POST /v1/work/request-review`, `/request-changes`, `/mark-merged` | `request_review`, `request_changes`, `mark_merged` | no |
 | Close | `POST /v1/work/close` | `close_item` | yes |
 
-A column of `no` is an action the dashboard does not show yet; it is
-reachable by REST and MCP. Not in the table: `POST /v1/work/unlink`, a dependency edit with no tool (use `unblock_item`), reopening a root, which only
+A last column of `no` is an action the dashboard does not show yet; it is
+reachable by REST and MCP. A tool of `none` is one only REST and the dashboard
+have. Not in the table: `POST /v1/work/unlink`, a dependency edit with no tool (use `unblock_item`), reopening a root, which only
 upstream sync writes, and the org-level writes (budgets, prices, rules).
 
 Every write takes an optional `request_key`, as the REST calls do. A tool
@@ -1500,9 +1504,12 @@ What it does with GitHub:
   so none are lost; a status written by one of `own_logins`, or a check run
   written by an App whose `<slug>[bot]` login is in `own_logins`, is ignored
   (so a required check must come from another App, such as GitHub Actions). When
-  the credential may read the base branch's protection, only the required
-  checks count, and a required one with no result yet is pending; an empty
-  list means unknown and every check counts. A listing that failed or was cut
+  the credential may read which checks the base branch requires, only those
+  count, and a required one with no result yet is pending. They are the
+  checks its branch protection requires together with the ones its rulesets
+  require, each asked once a poll. When neither can be read, or none is
+  required, every check counts. A protection that exists but cannot be read
+  (it takes admin rights) adds nothing to what the rulesets name. A listing that failed or was cut
   short is pending, never green and never "no checks"; a red result is kept.
   A merge counts only into the repo's default branch and by someone other
   than `own_logins` (agents never merge their own work, a person does), and
@@ -2010,14 +2017,15 @@ When a repo's default branch goes red, the merges since it was last green are
 the suspects, and one item fixes it. From [format 28](upgrades.md#formats) the
 GitHub worker reads, each poll and after it has recorded this poll's merges,
 the check runs and commit statuses on the head of each followed repo's
-default branch. It counts only the checks the branch's protection requires
-when the credential may read it, else every check, and skips its own App's
+default branch. It counts only the checks the branch requires, as for a
+pull request, else every check, and skips its own App's
 runs and its own statuses as for a pull request. A pending or empty head
 reports nothing; a head already read to green or red is not read again. When
 the branch turns, it writes `main_status`: the repo, the head commit, `green`
 or `red`, and for red the first failing check by name, its link and the end
 of its job log (at most 4 KiB, or the check's own output). It writes only a
-change, so a red that stays red across new heads is one record. A report
+change, so a red that stays red across new heads is one record, unless
+[other jobs](#the-jobs-behind-a-failure) fail. A report
 refused with `format` is tried again on the next poll.
 
 The fold keeps each repo's default branch (at most 64) and the roots whose
@@ -2083,6 +2091,27 @@ a line too, with cause `kill_switch`. A stop by CI queue depth is planned
 | `line_restarted` | A person | The repo and why. Format 56 |
 | `line_set` | A person | The repo and `on_main_red`. Format 56 |
 
+### The jobs behind a failure
+
+A repo often requires one check that only sums up the others: a job that waits
+for every job of its run and fails when one of them did. Under its name every
+breakage looks the same, and its log says nothing. The required checks still
+decide whether a head is red. What is reported is the jobs behind the red:
+the required checks that failed, and each job that failed in the same Actions
+run before a failed required one started. GitHub does not say which jobs
+another waited for, so the order of their times stands in for it. Without a
+known required list, every failed check is behind the red.
+
+- **The check named.** `pr_status`, `check_failed` and `main_status` name the
+  first by name of the jobs that no other failure of the run came before, so
+  the link, the log excerpt and the flake list read the job that broke.
+- **`jobs`.** From [format 64](upgrades.md#formats) `check_failed` and
+  `main_status` also carry `jobs`, the names of every job behind the red (at
+  most 50). Below 64 ingest sends the same records without it.
+- **A red default branch whose jobs change** is written again: the repo's
+  jobs, head and log stay current, and a job that did not fail before opens a
+  `fix_main` when none is open. Its head is read until its checks settle.
+
 ### Failures inherited from the default branch
 
 From [format 45](upgrades.md#formats) a check that fails on a request while
@@ -2092,6 +2121,12 @@ arrives: if it is red and names that check, the failure is recorded with
 `inherited`, the `fix_main` that owns the break, and no `fix_check` opens,
 so no agent tries to repair someone else's break on the wrong branch and no
 fix try is used.
+
+From [format 64](upgrades.md#formats) the two are compared by the
+[jobs behind them](#the-jobs-behind-a-failure): the failure is inherited only
+when every job that failed on the request failed on the default branch too. A
+failure recorded as inherited is read again when more jobs of the same head
+fail. Where one side names no jobs, the checks are compared by name.
 
 - **The root waits on the default branch.** While that `fix_main` is open on
   a red branch, the root is not in Needs you for the failure. A different
@@ -2107,6 +2142,36 @@ fix try is used.
   or it has had its updates, the root goes to Needs you as a failed check.
 
 Below format 45 every failure opens fix work as before.
+
+### Asking for a fix
+
+The automatic path can leave a red check with no agent on it: the tries are
+used up, the failure waits on the default branch, or a fix ended with the
+check still red. From [format 64](upgrades.md#formats) a person can press
+**Have an agent fix this**, with an optional note, on a root whose open
+request has a failed check (in Needs you and in the item's actions) and on a
+red default branch (on Home).
+
+- **What opens.** `POST /v1/work/fix-check` writes `fix_asked`, and the fold
+  opens a `fix_check` under the root for the check the request fails now. It
+  carries the last failure recorded for that check, with its log as
+  `check_log`. `POST /v1/work/fix-main` writes `main_fix_asked`, which opens a
+  `fix_main` with the red's log as `main_log`; requests that waited on the
+  last one wait on this one. The note is context entry `asked`, and the fix's
+  purpose says to read it first.
+- **One fix at a time.** While a fix for the check or the branch is open,
+  none is added. The open fix takes the note, as any note on an item, and one
+  that stopped because its tries were used gets a fresh set. The reply is
+  `{fix, opened}` either way, and the dashboard links to the open fix.
+- **Limits.** Only a person may ask. A `fix_check` is paid from the root's
+  budget (`over_budget`, `too_deep`) but uses no `auto_fix_tries`. A request
+  or branch that is not red is `not_failing`, and a closed item is `closed`.
+  A [stopped line](#stopping-the-line) holds the fix like any other.
+- **No recorded failure.** When the request is red but ingest recorded no
+  failure of that check, the fix opens with the check's name and link from
+  the request's status, and its purpose says there is no `check_log`. A
+  default branch ingest never reported red is `not_failing`: nothing says
+  what to fix.
 
 ### A stalled pull request becomes update work
 
@@ -2662,8 +2727,12 @@ GitLab report it.
 - **When.** Once every counted check on the head has a result and any flake
   re-run has settled. The same checks count as for `pr_status`: the branch's
   required checks when they are known, and never a check run or status
-  written by KBL's own credential. Ingest writes it before the status, so a
-  green status for a new head never stands beside the old head's evidence.
+  written by KBL's own credential. Where the required checks are known, the
+  other checks that passed or did not run are listed after them, up to the
+  bound, so a rules check may name one; another check that failed or has no
+  result is left out, and never makes the head red. Ingest writes it before
+  the status, so a green status for a new head never stands beside the old
+  head's evidence.
 - **Once per result.** The same request, head and results again is a
   duplicate. New results on the same head (a re-run) replace the old.
 - **What reads it.** The review verdict binds to its head, `merge_ready`
@@ -3406,8 +3475,8 @@ what depends on them.
 | `resume` | Any agent | Whatever the asker was doing, carried on from the answer. Only an answer creates it |
 | `test` | Any agent | Test follow-up for an item, as progress records |
 | `review` | An agent that names the reviewer tier, and did not work on the request | Findings, and for a final review a verdict. A verify review gives one result per holdout scenario. Only the tracker creates it. See [Review as work](#review-as-work) and [Holdout scenarios](#holdout-scenarios) |
-| `fix_check` | A coding agent | A push to the root's pull request that makes the failed check pass. Only the tracker creates it, from a failed check. See [Failed checks become fix work](#failed-checks-become-fix-work) |
-| `fix_main` | A coding agent | A pull request that makes the repo's default branch green. Only the tracker creates it, from a red `main_status`. See [A red default branch becomes fix work](#a-red-default-branch-becomes-fix-work) |
+| `fix_check` | A coding agent | A push to the root's pull request that makes the failed check pass. The tracker creates it from a failed check, or a person [asks for it](#asking-for-a-fix). See [Failed checks become fix work](#failed-checks-become-fix-work) |
+| `fix_main` | A coding agent | A pull request that makes the repo's default branch green. The tracker creates it from a red `main_status`, or a person [asks for it](#asking-for-a-fix). See [A red default branch becomes fix work](#a-red-default-branch-becomes-fix-work) |
 | `retro` | Any agent | One proposal, a rules text, a check or a procedure edit, that a person accepts or rejects, or none when the signals share no cause. Only the fold creates it, when a repo's failure signals reach its threshold (format 40). See [Retro](#retro) |
 | `architecture` | Any agent | A pull request that changes only `architecture/`, or none when nothing drifted. Only the fold creates it, from ingest's draft and sweep requests or a person's ask (format 54). See [Architecture station](#architecture-station) |
 | `update_branch` | A coding agent | A push to the root's pull request that merges the default branch in and resolves the conflicts. Only the tracker creates it, from a `pr_status` that shows the request conflicting. See [A stalled pull request becomes update work](#a-stalled-pull-request-becomes-update-work) |
