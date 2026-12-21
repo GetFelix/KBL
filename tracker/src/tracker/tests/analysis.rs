@@ -460,7 +460,7 @@ async fn a_restart_on_a_log_with_docs_reads_links_edges_proposals_saves_and_code
     let links: CodeLinks =
         serde_json::from_value(listed["features"][0]["code"][0]["links"].clone()).unwrap();
     let out = kbl_core::callgraph::code_edges(&g.to_json(), &links).unwrap();
-    t.ingest_slice_put(None, out.slice_bytes.clone())
+    t.ingest_slice_put(None, None, out.slice_bytes.clone())
         .await
         .unwrap();
     t.ingest_record(key("ingest"), out.record).await.unwrap();
@@ -529,7 +529,10 @@ async fn a_doc_copy_is_stored_for_a_recorded_read_and_read_back_by_its_doc() {
     const TEXT: &str = "openapi: 3.0.0\npaths: {}\n";
     const HEAD: &str = "7c1e9a4b2d3f405162738495a6b7c8d9e0f1a2b3";
     // No read names the text yet, so nothing is stored.
-    assert_eq!(why(t.ingest_doc_put(TEXT).await.unwrap_err()), "not_wanted");
+    assert_eq!(
+        why(t.ingest_doc_put(TEXT, None).await.unwrap_err()),
+        "not_wanted"
+    );
     assert_eq!(
         why(t.feature_doc_text(&f, 1).await.unwrap_err()),
         "not_read"
@@ -551,13 +554,13 @@ async fn a_doc_copy_is_stored_for_a_recorded_read_and_read_back_by_its_doc() {
     assert_eq!(why(t.feature_doc_text(&f, 1).await.unwrap_err()), "no_copy");
     // Other text than the read's is still not wanted.
     assert_eq!(
-        why(t.ingest_doc_put("something else").await.unwrap_err()),
+        why(t.ingest_doc_put("something else", None).await.unwrap_err()),
         "not_wanted"
     );
-    let stored = t.ingest_doc_put(TEXT).await.unwrap();
+    let stored = t.ingest_doc_put(TEXT, None).await.unwrap();
     assert_eq!(stored["digest"], json!(digest));
     // Twice stores once.
-    t.ingest_doc_put(TEXT).await.unwrap();
+    t.ingest_doc_put(TEXT, None).await.unwrap();
     let got = t.feature_doc_text(&f, 1).await.unwrap();
     assert_eq!(got["text"], TEXT);
     assert_eq!(got["commit"], HEAD);
@@ -573,5 +576,8 @@ async fn a_doc_copy_is_stored_for_a_recorded_read_and_read_back_by_its_doc() {
     );
     // Over the editor's bound, refused before the gate.
     let big = "x".repeat(kbl_core::doc_read::MAX_DOC_BYTES + 1);
-    assert_eq!(why(t.ingest_doc_put(&big).await.unwrap_err()), "too_big");
+    assert_eq!(
+        why(t.ingest_doc_put(&big, None).await.unwrap_err()),
+        "too_big"
+    );
 }

@@ -8,7 +8,6 @@ use kbl_core::names::Key;
 use kbl_core::work::{Actor, LOGIN_CHALLENGE_TTL_MS, Target, WorkRecord};
 use kbl_core::work_fold::{DecideCmd, Feature, Verdict, challenge_digest};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 
 use super::*;
 
@@ -154,6 +153,7 @@ impl<B: Broker> Tracker<B> {
         &self,
         by: Key,
         tied: Option<&str>,
+        closed: Option<&Shut>,
         source: String,
         user_id: u64,
         login: &str,
@@ -162,7 +162,9 @@ impl<B: Broker> Tracker<B> {
         created_ms: u64,
         edited: bool,
     ) -> Result<Value, Error> {
-        if tied.is_some_and(|t| t != source) {
+        if tied.is_some_and(|t| t != source)
+            || closed.is_some_and(|c| c.team_bound() && !c.has_vendor(&source))
+        {
             return Err(refused("wrong_source"));
         }
         let login = norm(login);
@@ -202,7 +204,7 @@ impl<B: Broker> Tracker<B> {
         &self,
         by: Key,
         tied: Option<&str>,
-        closed: Option<&BTreeSet<String>>,
+        closed: Option<&Shut>,
         mut cmd: DecideCmd,
         may: impl FnOnce(&Key, &Feature, Option<&Target>) -> bool,
     ) -> Result<Value, Error> {
@@ -222,11 +224,11 @@ impl<B: Broker> Tracker<B> {
                 if tied.is_some_and(|s| s != t.source) {
                     return Err(refused("wrong_source"));
                 }
-                if closed.is_some_and(|c| {
-                    c.contains(&format!("{}:{}", t.source, t.repo).to_ascii_lowercase())
-                }) {
+                if closed.is_some_and(|c| !c.has_target(&t.source, &t.repo)) {
                     return Err(refused("source_closed"));
                 }
+            } else if closed.is_some_and(Shut::team_bound) {
+                return Err(refused("source_closed"));
             }
             let verdict = core
                 .state

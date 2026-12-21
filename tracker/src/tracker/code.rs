@@ -176,7 +176,7 @@ impl<B: Broker> Tracker<B> {
         state: &State,
         repo: &str,
         source: Option<&str>,
-        closed: Option<&BTreeSet<String>>,
+        closed: Option<&Shut>,
     ) -> bool {
         state.features.iter().any(|(id, f)| {
             let Some(t) = state.items.get(id).and_then(|i| i.target.as_ref()) else {
@@ -184,9 +184,7 @@ impl<B: Broker> Tracker<B> {
             };
             f.closed.is_none()
                 && source.is_none_or(|s| s == t.source)
-                && !closed.is_some_and(|c| {
-                    c.contains(&format!("{}:{repo}", t.source).to_ascii_lowercase())
-                })
+                && !closed.is_some_and(|c| c.contains(&format!("{}:{repo}", t.source)))
                 && state.code_work(id).iter().any(|w| w.repo == repo)
         })
     }
@@ -197,7 +195,7 @@ impl<B: Broker> Tracker<B> {
     pub(crate) async fn ingest_callgraph_put(
         &self,
         source: Option<&str>,
-        closed: Option<&BTreeSet<String>>,
+        closed: Option<&Shut>,
         repo: &str,
         commit: &str,
         bytes: Vec<u8>,
@@ -260,6 +258,7 @@ impl<B: Broker> Tracker<B> {
     pub(crate) async fn ingest_slice_put(
         &self,
         source: Option<&str>,
+        closed: Option<&Shut>,
         bytes: Vec<u8>,
     ) -> Result<Value, Error> {
         let slice = callgraph::parse_slice(&bytes).ok_or_else(|| refused("bad_slice"))?;
@@ -271,12 +270,17 @@ impl<B: Broker> Tracker<B> {
                 .features
                 .get(&slice.feature)
                 .is_some_and(|f| f.closed.is_none());
-            let own = core
+            let target = core
                 .state
                 .items
                 .get(&slice.feature)
-                .and_then(|i| i.target.as_ref())
-                .map(|t| t.source.as_str());
+                .and_then(|i| i.target.as_ref());
+            let own = target.map(|t| t.source.as_str());
+            if let Some(c) = closed.filter(|c| c.team_bound())
+                && !target.is_some_and(|t| c.has_target(&t.source, &t.repo))
+            {
+                return Err(refused("source_closed"));
+            }
             if !open {
                 return Err(refused("not_a_feature"));
             }

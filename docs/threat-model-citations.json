@@ -1741,7 +1741,7 @@
   "let w = match call.worker() {"
  ],
  "tracker/src/http/ingest.rs#closed_to": [
-  "let (at, set) = org.with_view(|state, at| (at, Arc::new(state.closed_to(team))))?;"
+  "Arc::new(state.closed_to(team)),"
  ],
  "tracker/src/http/ingest.rs#config": [
   "None => return busy(),"
@@ -1758,7 +1758,7 @@
   "let Some(role) = o.org.role_in(&team, person) else {"
  ],
  "tracker/src/http/ingest.rs#load": [
-  "Ok(w) if !w.may_keep(&source) => denied(STATE_OF_OTHER),"
+  "match may_keep(&app, &call, &source) {"
  ],
  "tracker/src/http/ingest.rs#pool_for": [
   "Err(Box::new(denied(POOL_OF_OTHER)))"
@@ -2232,7 +2232,7 @@
  ],
  "tracker/src/tracker/ingest.rs#ingest_doc_put": [
   "if text.len() > kbl_core::doc_read::MAX_DOC_BYTES {",
-  ".any(|d| d.read.as_ref().is_some_and(|r| r.digest == digest.as_str()))",
+  "d.read.as_ref().is_some_and(|r| r.digest == digest.as_str())",
   "return Err(refused(\"not_wanted\"));"
  ],
  "tracker/src/tracker/ingest.rs#ingest_features": [
@@ -2242,7 +2242,7 @@
   "ids.rotate_left(split);"
  ],
  "tracker/src/tracker/ingest.rs#ingest_record_inner": [
-  ".any(|id| closed.contains(&id.to_ascii_lowercase()))",
+  ".any(|id| closed.contains(id))",
   "&& text.len() > INLINE_LIMIT",
   "if !targets(&record).into_iter().all(reaches) {",
   "let reaches = |item: &ItemId| match (sources.get(item), source) {",
@@ -2484,5 +2484,20 @@
   "if !self.settings.merge_due {",
   "if !self.may_write_to(&key, &pr) {",
   "if !self.write(&rec).await? {"
+ ],
+ "core/src/org_fold.rs#owned_by": [
+  "let own = self.sources.iter().filter(|(_, t)| *t == team);"
+ ],
+ "tracker/src/tracker/ingest.rs#Shut::contains": [
+  "self.closed.contains(&id) || self.only.as_ref().is_some_and(|o| !o.contains(&id))"
+ ],
+ "tracker/src/tracker/ingest.rs#Shut::covers": [
+  "!ids.is_empty() && ids.iter().all(|id| !self.contains(id))"
+ ],
+ "tracker/src/http/ingest.rs#may_keep": [
+  "if !w.may_keep(source) || shut.is_some_and(|s| s.team_bound() && !s.has_vendor(source)) {"
+ ],
+ "tracker/src/http/agents.rs#add_ingest": [
+  "let caller = match who(app, team, req.headers(), Power::TeamAdmin) {"
  ]
 }

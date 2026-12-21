@@ -330,7 +330,8 @@ one, so a template cannot reach a repo outside the sources that name it.
   trusts. Ingest reads its own login from the credential where the vendor answers (a GitHub App's
   `<slug>[bot]`, Jira's `myself`, GitLab's `GET /user` for the bot user); only an org admin can add more.
 - `ingest_sources` in the token file becomes the vendor named on the worker's `ingest_key_added`, so the
-  source tie still holds.
+  source tie still holds. Not built: a token minted by `ingest add` is untied within its team, and reaches
+  every source the team owns and no other.
 
 **Checks.** Network checks need the credential, which only ingest holds, so ingest runs them. The dashboard asks
 with `POST /v1/teams/{team}/sources/{source}/check` for a saved source, or with the id of the person's own

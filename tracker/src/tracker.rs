@@ -48,7 +48,7 @@ mod pools;
 pub(crate) use pools::Poll;
 pub(crate) mod features;
 mod ingest;
-pub(crate) use ingest::FeatureWant;
+pub(crate) use ingest::{FeatureWant, Shut};
 pub(crate) mod logins;
 pub(crate) mod reads;
 mod request_keys;

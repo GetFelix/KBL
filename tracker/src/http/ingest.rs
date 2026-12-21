@@ -23,7 +23,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use super::{App, Call, Caller, StatusCode, denied, refused, reply};
 use crate::config::Worker;
 use crate::felix::Broker;
-use crate::tracker::FeatureWant;
+use crate::tracker::{FeatureWant, Shut};
 
 pub(super) fn routes<B: Broker>() -> Router<Arc<App<B>>> {
     Router::new()
@@ -147,39 +147,62 @@ async fn record<B: Broker>(
     };
     // With teams on, a record about another team's source or one this team
     // removed is refused, whatever the worker's own config says.
-    let closed = match call.teams.org() {
-        None => None,
-        Some(o) => match closed_to(&app, &o.org, call.team.name()) {
-            Some(c) => Some(c),
-            None => return super::org_unavailable(),
-        },
+    let closed = match shut(&app, &call, &w) {
+        Ok(c) => c,
+        Err(res) => return *res,
     };
     reply(
         call.tracker()
-            .ingest_record_checked(w.key, w.source.as_deref(), body.record, closed.as_deref())
+            .ingest_record_checked(w.key, w.source.as_deref(), body.record, closed.as_ref())
             .await,
     )
 }
 
-/// The sources `team` may not write records for, kept per org offset so a
-/// burst of records folds the org once. None while the org view is not backed.
+/// What `team` may not reach: the sources another team owns and those it
+/// removed, and, for a worker bound to the team, every source it does not
+/// own. The sets are kept per org offset so a burst of records folds the org
+/// once. None while the org view is not backed.
 fn closed_to<B: Broker>(
     app: &App<B>,
     org: &crate::org::Org<B>,
     team: &TeamName,
-) -> Option<Arc<std::collections::BTreeSet<String>>> {
+    worker: &Worker,
+) -> Option<Shut> {
     let offset = org.with_view(|_, at| at)?;
-    if let Some((at, set)) = app.closed.lock().expect("closed lock").get(team)
-        && *at == offset
-    {
-        return Some(set.clone());
-    }
-    let (at, set) = org.with_view(|state, at| (at, Arc::new(state.closed_to(team))))?;
-    app.closed
-        .lock()
-        .expect("closed lock")
-        .insert(team.clone(), (at, set.clone()));
-    Some(set)
+    let kept = app.closed.lock().expect("closed lock").get(team).cloned();
+    let sets = match kept {
+        Some((at, sets)) if at == offset => sets,
+        _ => {
+            let (at, sets) = org.with_view(|state, at| {
+                let sets = (
+                    Arc::new(state.closed_to(team)),
+                    Arc::new(state.owned_by(team)),
+                );
+                (at, sets)
+            })?;
+            app.closed
+                .lock()
+                .expect("closed lock")
+                .insert(team.clone(), (at, sets.clone()));
+            sets
+        }
+    };
+    let (closed, owned) = sets;
+    Some(Shut::new(closed, worker.team_bound.then_some(owned)))
+}
+
+/// [`closed_to`] for the caller's team; nothing is shut without teams.
+fn shut<B: Broker>(
+    app: &App<B>,
+    call: &Call<B>,
+    worker: &Worker,
+) -> Result<Option<Shut>, Box<Response>> {
+    let Some(o) = call.teams.org() else {
+        return Ok(None);
+    };
+    closed_to(app, &o.org, call.team.name(), worker)
+        .map(Some)
+        .ok_or_else(|| Box::new(super::org_unavailable()))
 }
 
 #[derive(Deserialize)]
@@ -207,18 +230,15 @@ async fn features<B: Broker>(
         Ok(w) => w,
         Err(d) => return denied(d),
     };
-    let closed = match call.teams.org() {
-        None => None,
-        Some(o) => match closed_to(&app, &o.org, call.team.name()) {
-            Some(c) => Some(c),
-            None => return super::org_unavailable(),
-        },
+    let closed = match shut(&app, &call, &w) {
+        Ok(c) => c,
+        Err(res) => return *res,
     };
     reply(
         call.tracker()
             .ingest_features(
                 w.source.as_deref(),
-                closed.as_deref(),
+                closed.as_ref(),
                 &FeatureWant {
                     source: params.source,
                     repos: params.repos.map(|r| {
@@ -273,7 +293,7 @@ async fn decide<B: Broker>(
             "needs_org_log",
         );
     };
-    let Some(closed) = closed_to(&app, &o.org, call.team.name()) else {
+    let Some(closed) = closed_to(&app, &o.org, call.team.name(), &w) else {
         return super::org_unavailable();
     };
     let team = call.team.name().clone();
@@ -318,16 +338,25 @@ struct ProveBody {
 
 /// `POST /v1/ingest/logins/prove`: the comment of `login` that carries a
 /// challenge's code. The tracker maps the login to whoever made the challenge.
-async fn prove_login<B: Broker>(call: Call<B>, Json(b): Json<ProveBody>) -> Response {
+async fn prove_login<B: Broker>(
+    State(app): State<Arc<App<B>>>,
+    call: Call<B>,
+    Json(b): Json<ProveBody>,
+) -> Response {
     let w = match call.worker() {
         Ok(w) => w,
         Err(d) => return denied(d),
+    };
+    let closed = match shut(&app, &call, &w) {
+        Ok(c) => c,
+        Err(res) => return *res,
     };
     reply(
         call.tracker()
             .ingest_prove_login(
                 w.key,
                 w.source.as_deref(),
+                closed.as_ref(),
                 b.source,
                 b.user_id,
                 &b.login,
@@ -341,19 +370,35 @@ async fn prove_login<B: Broker>(call: Call<B>, Json(b): Json<ProveBody>) -> Resp
 }
 
 /// `POST /v1/ingest/specs` `{text}`: stores a spec copy and answers with its hash.
-async fn spec_put<B: Broker>(call: Call<B>, Json(body): Json<SpecBody>) -> Response {
-    match call.worker() {
-        Ok(_) => reply(call.tracker().ingest_spec_put(&body.text).await),
-        Err(d) => denied(d),
+async fn spec_put<B: Broker>(
+    State(app): State<Arc<App<B>>>,
+    call: Call<B>,
+    Json(body): Json<SpecBody>,
+) -> Response {
+    let w = match call.worker() {
+        Ok(w) => w,
+        Err(d) => return denied(d),
+    };
+    match shut(&app, &call, &w) {
+        Ok(c) => reply(call.tracker().ingest_spec_put(&body.text, c.as_ref()).await),
+        Err(res) => *res,
     }
 }
 
 /// `POST /v1/ingest/docs` `{text}`: stores a copy of a linked doc's text that
 /// a recorded read names, and answers with its hash.
-async fn doc_put<B: Broker>(call: Call<B>, Json(body): Json<SpecBody>) -> Response {
-    match call.worker() {
-        Ok(_) => reply(call.tracker().ingest_doc_put(&body.text).await),
-        Err(d) => denied(d),
+async fn doc_put<B: Broker>(
+    State(app): State<Arc<App<B>>>,
+    call: Call<B>,
+    Json(body): Json<SpecBody>,
+) -> Response {
+    let w = match call.worker() {
+        Ok(w) => w,
+        Err(d) => return denied(d),
+    };
+    match shut(&app, &call, &w) {
+        Ok(c) => reply(call.tracker().ingest_doc_put(&body.text, c.as_ref()).await),
+        Err(res) => *res,
     }
 }
 
@@ -377,18 +422,15 @@ async fn callgraph_put<B: Broker>(
         Ok(w) => w,
         Err(d) => return denied(d),
     };
-    let closed = match call.teams.org() {
-        None => None,
-        Some(o) => match closed_to(&app, &o.org, call.team.name()) {
-            Some(c) => Some(c),
-            None => return super::org_unavailable(),
-        },
+    let closed = match shut(&app, &call, &w) {
+        Ok(c) => c,
+        Err(res) => return *res,
     };
     reply(
         call.tracker()
             .ingest_callgraph_put(
                 w.source.as_deref(),
-                closed.as_deref(),
+                closed.as_ref(),
                 &q.repo,
                 &q.commit,
                 body.to_vec(),
@@ -425,19 +467,16 @@ async fn architecture_put<B: Broker>(
         Ok(w) => w,
         Err(d) => return denied(d),
     };
-    let closed = match call.teams.org() {
-        None => None,
-        Some(o) => match closed_to(&app, &o.org, call.team.name()) {
-            Some(c) => Some(c),
-            None => return super::org_unavailable(),
-        },
+    let closed = match shut(&app, &call, &w) {
+        Ok(c) => c,
+        Err(res) => return *res,
     };
     let files = b.files.into_iter().map(|f| (f.path, f.text)).collect();
     reply(
         call.tracker()
             .ingest_architecture_put(
                 w.source.as_deref(),
-                closed.as_deref(),
+                closed.as_ref(),
                 &b.repo,
                 &b.commit,
                 files,
@@ -471,19 +510,16 @@ async fn architecture_request<B: Broker>(
         Ok(w) => w,
         Err(d) => return denied(d),
     };
-    let closed = match call.teams.org() {
-        None => None,
-        Some(o) => match closed_to(&app, &o.org, call.team.name()) {
-            Some(c) => Some(c),
-            None => return super::org_unavailable(),
-        },
+    let closed = match shut(&app, &call, &w) {
+        Ok(c) => c,
+        Err(res) => return *res,
     };
     let pairs = |v: Vec<ArchitectureFile>| v.into_iter().map(|f| (f.path, f.text)).collect();
     reply(
         call.tracker()
             .ingest_architecture_request(
                 w.source.as_deref(),
-                closed.as_deref(),
+                closed.as_ref(),
                 &b.repo,
                 &b.pr,
                 &b.head,
@@ -497,45 +533,75 @@ async fn architecture_request<B: Broker>(
 
 /// `POST /v1/ingest/slices` with the slice as the body: stores the slice an
 /// analysis names, answering with its digest.
-async fn slice_put<B: Broker>(call: Call<B>, body: Bytes) -> Response {
-    match call.worker() {
-        Ok(w) => reply(
+async fn slice_put<B: Broker>(
+    State(app): State<Arc<App<B>>>,
+    call: Call<B>,
+    body: Bytes,
+) -> Response {
+    let w = match call.worker() {
+        Ok(w) => w,
+        Err(d) => return denied(d),
+    };
+    match shut(&app, &call, &w) {
+        Ok(c) => reply(
             call.tracker()
-                .ingest_slice_put(w.source.as_deref(), body.to_vec())
+                .ingest_slice_put(w.source.as_deref(), c.as_ref(), body.to_vec())
                 .await,
         ),
-        Err(d) => denied(d),
+        Err(res) => *res,
     }
 }
 
-async fn roots<B: Broker>(call: Call<B>) -> Response {
-    match call.worker() {
-        Ok(w) => reply(call.tracker().ingest_roots(w.source.as_deref()).await),
-        Err(d) => denied(d),
+async fn roots<B: Broker>(State(app): State<Arc<App<B>>>, call: Call<B>) -> Response {
+    let w = match call.worker() {
+        Ok(w) => w,
+        Err(d) => return denied(d),
+    };
+    match shut(&app, &call, &w) {
+        Ok(c) => reply(
+            call.tracker()
+                .ingest_roots(w.source.as_deref(), c.as_ref())
+                .await,
+        ),
+        Err(res) => *res,
     }
 }
 
-async fn load<B: Broker>(call: Call<B>, Path(source): Path<String>) -> Response {
-    match call.worker() {
-        Ok(w) if !w.may_keep(&source) => denied(STATE_OF_OTHER),
-        Ok(_) => reply(call.tracker().ingest_state(&source).await),
-        Err(d) => denied(d),
+/// Refuses a worker the state kept for `source`: one tied to another source,
+/// or one bound to a team that owns no source of that vendor.
+fn may_keep<B: Broker>(app: &App<B>, call: &Call<B>, source: &str) -> Result<(), Box<Response>> {
+    let w = call.worker().map_err(|d| Box::new(denied(d)))?;
+    let shut = shut(app, call, &w)?;
+    if !w.may_keep(source) || shut.is_some_and(|s| s.team_bound() && !s.has_vendor(source)) {
+        return Err(Box::new(denied(STATE_OF_OTHER)));
+    }
+    Ok(())
+}
+
+async fn load<B: Broker>(
+    State(app): State<Arc<App<B>>>,
+    call: Call<B>,
+    Path(source): Path<String>,
+) -> Response {
+    match may_keep(&app, &call, &source) {
+        Ok(()) => reply(call.tracker().ingest_state(&source).await),
+        Err(res) => *res,
     }
 }
 
 async fn save<B: Broker>(
+    State(app): State<Arc<App<B>>>,
     call: Call<B>,
     Path(source): Path<String>,
     Json(body): Json<SaveBody>,
 ) -> Response {
-    match call.worker() {
-        Ok(w) if !w.may_keep(&source) => denied(STATE_OF_OTHER),
-        Ok(_) => reply(
+    match may_keep(&app, &call, &source) {
+        Ok(()) => reply(
             call.tracker()
                 .ingest_save(&source, &body.state, body.version)
                 .await,
         ),
-        Err(d) => denied(d),
+        Err(res) => *res,
     }
 }
 

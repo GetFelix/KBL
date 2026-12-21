@@ -1904,7 +1904,7 @@ async fn ingest_writes_upstream_records_as_the_tracker_under_its_own_name() {
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].by, key("ingest-gh"));
     assert_eq!(log[0].actor, Actor::Tracker);
-    let roots = t.ingest_roots(None).await.unwrap();
+    let roots = t.ingest_roots(None, None).await.unwrap();
     assert_eq!(roots["roots"][0]["upstream_id"], "GetFelix/felix#1");
     assert_eq!(roots["roots"][0]["closed"], false);
 }
@@ -2105,15 +2105,15 @@ async fn a_tied_worker_lists_only_its_sources_roots_but_the_github_worker_lists_
         s
     };
     assert_eq!(
-        sources(t.ingest_roots(Some("jira")).await.unwrap()),
+        sources(t.ingest_roots(Some("jira"), None).await.unwrap()),
         ["jira"]
     );
     assert_eq!(
-        sources(t.ingest_roots(Some("github")).await.unwrap()),
+        sources(t.ingest_roots(Some("github"), None).await.unwrap()),
         ["github", "jira"]
     );
     assert_eq!(
-        sources(t.ingest_roots(None).await.unwrap()),
+        sources(t.ingest_roots(None, None).await.unwrap()),
         ["github", "jira"]
     );
 }
