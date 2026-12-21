@@ -111,7 +111,7 @@ services:
         condition: service_started
 
   gateway:
-    image: ghcr.io/getfelix/felix-gateway:0.9.0
+    image: ghcr.io/getfelix/felix-gateway:0.11.0
     environment:
       GATEWAY_FELIX_BROKERS: broker:5000
       GATEWAY_FELIX_CA_FILE: /state/broker-cert.pem
@@ -223,7 +223,7 @@ services:
   # has one scope file and the one above is for runs.
   dashboard-gateway:
     profiles: [quickstart]
-    image: ghcr.io/getfelix/felix-gateway:0.9.0
+    image: ghcr.io/getfelix/felix-gateway:0.11.0
     environment:
       GATEWAY_FELIX_BROKERS: broker:5000
       GATEWAY_FELIX_CA_FILE: /state/broker-cert.pem
