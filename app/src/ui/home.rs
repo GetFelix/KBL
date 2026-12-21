@@ -703,6 +703,8 @@ pub fn Home() -> Element {
                     p { class: "note", "The log kept too few stage times to cover every day, so the earliest may undercount." }
                 }
             }
+
+            super::tail::Tail {}
         }
     }
 }

@@ -11,10 +11,12 @@ mod activity;
 mod features;
 mod intake;
 mod metrics;
+mod tail;
 
 pub use intake::{check_source_rules, check_template_rules, source_id_problem};
 /// Sealed secrets: the Sources page seals a pasted token to the worker keys in the browser.
 pub use kbl_core::sealed;
+pub use tail::TAIL_LINES;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -269,6 +271,8 @@ pub struct Folder {
     stories: RefCell<BTreeMap<ItemId, (u64, Option<String>)>>,
     /// What happened on each item, for the panel's timeline and history.
     activity: activity::Activity,
+    /// The newest events across items, for Home.
+    tail: tail::Tail,
     /// Flow, rework, cost and supervision, read from the accepted records.
     metrics: metrics::Metrics,
     /// When each root an `imported` record made arrived, in the tracker's clock.
@@ -321,6 +325,7 @@ impl Folder {
                         .map_or(0, |i| i.cost_micros)
                 };
                 let cost_before = spent(&self.state);
+                let was_merged = tail::merged(&self.state, &rec);
                 let new_import = match &rec.record {
                     WorkRecord::Imported {
                         item,
@@ -349,6 +354,10 @@ impl Folder {
                     .filter(|r| r.offset == offset)
                     .map(|r| r.why);
                 self.activity.note(offset, &rec, charged, refused);
+                if refused.is_none() {
+                    let just_merged = !was_merged && tail::merged(&self.state, &rec);
+                    self.tail.note(offset, &rec, just_merged);
+                }
                 self.metrics.note(&self.state, &rec, refused.is_some());
                 self.keep_files(offset, &rec, before);
                 self.keep_check_log(offset, &rec);
@@ -391,6 +400,12 @@ impl Folder {
     /// The last offset applied, or -1 before the first.
     pub fn at(&self) -> f64 {
         self.state.at.map_or(-1.0, |at| at as f64)
+    }
+
+    /// The last [`TAIL_LINES`] events across items, oldest first:
+    /// `[{offset, at_ms, by, kind, item}]`.
+    pub fn tail_json(&self) -> String {
+        self.tail.json()
     }
 
     /// The whole state, as the tracker would serialize it.
