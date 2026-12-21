@@ -279,7 +279,7 @@ fn a_fix_two_models_worked_counts_under_each_and_is_marked() {
         DAY,
         ("sup-b", "agent"),
         Some("sup"),
-        json!({ "kind": "claimed", "item": "r1", "attempt": 2, "deadline_ms": 9_000_000_000_000u64 }),
+        json!({ "kind": "claimed", "item": "r1", "attempt": 1, "deadline_ms": 9_000_000_000_000u64 }),
     );
     put(
         &mut f,
