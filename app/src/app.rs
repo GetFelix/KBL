@@ -2433,7 +2433,9 @@ fn send(mut store: Store, kind: WriteKind, jobs: Vec<Job>) {
     for w in &list {
         put(store, w.clone());
     }
-    spawn(async move {
+    // On the root scope: a dialog closes itself as it sends, and `spawn` would drop the request
+    // with it and leave the item pending for good.
+    dioxus::dioxus_core::spawn_forever(async move {
         for (w, j) in list.into_iter().zip(jobs) {
             let req = match j.req {
                 Ok(r) => r,
