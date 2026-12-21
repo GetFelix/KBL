@@ -1792,6 +1792,11 @@ async fn records<B: Broker>(
             "org_admin_only",
         );
     }
+    if call.granted.as_ref().is_some_and(|g| g.role < Role::Admin) {
+        return reply(Err(Error::Forbidden {
+            why: roles::why(Role::Admin).into(),
+        }));
+    }
     as_person(&call, rk, body.record).await
 }
 

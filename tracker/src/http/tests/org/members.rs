@@ -183,8 +183,10 @@ async fn add(o: &OrgApp, person: &str, role: &str, repos: &[&str]) -> String {
 /// Puts one item on `o/r` and one on `o/other`.
 async fn items(o: &OrgApp) {
     for (id, repo) in [("a1", "o/r"), ("b1", "o/other")] {
+        // An import's repo is its source and the issue's `owner/repo#n`.
         let mut record = imported(id);
-        record["record"]["target"] = json!({"source": "github", "repo": repo});
+        record["record"]["source"] = json!("github");
+        record["record"]["upstream_id"] = json!(format!("{repo}#1"));
         let (status, body) = call(&o.app, "/v1/work/records", Some("tok-ops"), record).await;
         assert_eq!(status, StatusCode::OK, "{body}");
     }

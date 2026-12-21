@@ -88,6 +88,9 @@ pub(super) fn need(method: &Method, path: &str) -> Option<Need> {
         | "metrics/summary-trust"
         | "metrics/lanes" => VIEWER,
 
+        // The handler asks more: an org admin for a feature record and an
+        // admin for any other.
+        "records" => VIEWER,
         // The handler asks more of a root that is not a feature.
         "scenarios" => VIEWER,
         // One's own login; the handler asks an org admin for another's.
@@ -167,8 +170,7 @@ pub(super) fn need(method: &Method, path: &str) -> Option<Need> {
         | "features/analysis/accept"
         | "features/analysis/reject" => TRIAGER,
 
-        "records"
-        | "claims/pause"
+        "claims/pause"
         | "pools/request"
         | "workers/stop"
         | "budget"
