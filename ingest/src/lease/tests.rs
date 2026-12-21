@@ -327,6 +327,7 @@ impl LeaseApi for Trackers {
         leave: bool,
         _: &[String],
         _: Option<&str>,
+        _: &[String],
     ) -> Result<Beat> {
         tokio::time::sleep(self.slow).await;
         if self.cut.lock().unwrap().iter().any(|c| c == me) {
@@ -389,6 +390,10 @@ impl LeaseApi for Trackers {
     }
 
     async fn sealed_secret(&self, _: &str, _: u64) -> Result<kbl_core::sealed::Envelope> {
+        bail!("no sealed secrets here")
+    }
+
+    async fn reseal(&self, _: &str, _: &Value) -> Result<()> {
         bail!("no sealed secrets here")
     }
 }

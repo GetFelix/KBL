@@ -5,7 +5,7 @@
 //! so even trackers that read membership at different moments never make two
 //! holders.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -15,6 +15,7 @@ use futures::StreamExt as _;
 use kbl_core::lease::{self, FENCE_MS, HEARTBEAT_MS, LEASE_MS, Lease, Step};
 use kbl_core::names::Key;
 use kbl_core::org::TeamName;
+use kbl_core::sealed::normalize_fingerprint;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -117,6 +118,10 @@ struct Membership {
     /// are given no sources, and the Sources page says why.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     problems: BTreeMap<String, String>,
+    /// Live members that did not re-seal a secret, to the fingerprints of
+    /// the group's keys their `trusted_keys` does not list.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    unpinned: BTreeMap<String, Vec<String>>,
 }
 
 impl Membership {
@@ -125,6 +130,7 @@ impl Membership {
         self.left.retain(|_, until| *until > now);
         let live = &self.live;
         self.problems.retain(|m, _| live.contains_key(m));
+        self.unpinned.retain(|m, _| live.contains_key(m));
     }
 
     /// The live members that can poll: the ones sources go to.
@@ -164,11 +170,16 @@ pub(crate) async fn workers<B: Broker>(
     for p in m.problems.values() {
         *problems.entry(p.as_str()).or_default() += 1;
     }
-    Some(json!({
+    let mut view = json!({
         "live": m.live.len(),
         "ready": m.ready().len(),
         "problems": problems,
-    }))
+    });
+    let unpinned: BTreeSet<&String> = m.unpinned.values().flatten().collect();
+    if !unpinned.is_empty() {
+        view["unpinned"] = json!(unpinned);
+    }
+    Some(view)
 }
 
 /// A random wait up to `JOIN_BACKOFF` doubled `attempt` times.
@@ -270,6 +281,7 @@ async fn join<B: Broker>(
     now: u64,
     leave: bool,
     problem: Option<&str>,
+    unpinned: &[String],
 ) -> Result<Vec<String>, Join> {
     for attempt in 0..JOIN_TRIES {
         if attempt > 0 {
@@ -299,6 +311,11 @@ async fn join<B: Broker>(
             Some(p) if !leave => m.problems.insert(me.to_owned(), p.to_owned()),
             _ => m.problems.remove(me),
         };
+        if leave || unpinned.is_empty() {
+            m.unpinned.remove(me);
+        } else {
+            m.unpinned.insert(me.to_owned(), unpinned.to_vec());
+        }
         match tracker.put_group_members(group, &m, version).await {
             Ok(true) => return Ok(m.ready()),
             Ok(false) => continue,
@@ -325,6 +342,9 @@ pub(super) struct HeartbeatBody {
     /// member, so the Sources page can say so, but is given no sources.
     #[serde(default)]
     problem: Option<String>,
+    /// Keys of the group the worker would not re-seal to, by fingerprint.
+    #[serde(default)]
+    unpinned: Vec<String>,
 }
 
 /// The worker as leases and the group name it: its token's name and instance.
@@ -383,6 +403,18 @@ pub(super) async fn heartbeat<B: Broker>(
             "invalid",
         );
     }
+    if body.unpinned.len() > kbl_core::org::MAX_KEYS_PER_GROUP
+        || body
+            .unpinned
+            .iter()
+            .any(|f| f.len() > 39 || normalize_fingerprint(f).is_none())
+    {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            "unpinned lists key fingerprints",
+            "invalid",
+        );
+    }
     let joined = join(
         tracker,
         &group,
@@ -390,6 +422,7 @@ pub(super) async fn heartbeat<B: Broker>(
         now,
         body.leave,
         body.problem.as_deref(),
+        &body.unpinned,
     )
     .await;
     if body.leave {

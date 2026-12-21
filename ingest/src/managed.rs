@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use tokio::sync::Notify;
 
-use kbl_core::sealed::{Envelope, SecretKey};
+use kbl_core::sealed::{Envelope, PublicKey, SecretKey, reseal_proof, seal};
 
 use crate::config::{AppConfig, Config, Installation, Rule};
 use crate::worker_key::Opened;
@@ -107,6 +107,49 @@ struct Queue {
 /// Checks waiting on this worker at most; the tracker queues fewer.
 const MAX_WAITING: usize = 8;
 
+/// A secret the tracker asks to have sealed again, to the group's keys.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Reseal {
+    pub(crate) connection: String,
+    pub(crate) version: u64,
+    challenge: PublicKey,
+    keys: Vec<PublicKey>,
+}
+
+/// What this worker can do about a [`Reseal`].
+#[derive(Debug, PartialEq)]
+pub(crate) enum Pins {
+    /// Every key is pinned here: fetch the secret and seal it again.
+    Ready,
+    /// These fingerprints are not in `trusted_keys`, so nothing is sealed.
+    Missing(Vec<String>),
+    /// This worker's key is not an active one of the group.
+    NotMine,
+}
+
+/// The re-seals an answer asks for. One that does not parse is skipped. A
+/// key's id comes from its bytes here, never from the tracker.
+pub(crate) fn reseals(answer: &Value) -> Vec<Reseal> {
+    let public = |v: &Value| PublicKey::from_base64(v.as_str()?).ok();
+    answer["reseal"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let keys = r["keys"].as_array()?;
+            Some(Reseal {
+                connection: r["connection"].as_str()?.to_owned(),
+                version: r["version"].as_u64()?,
+                challenge: public(&r["challenge"])?,
+                keys: keys
+                    .iter()
+                    .map(|k| public(&k["public"]))
+                    .collect::<Option<_>>()?,
+            })
+        })
+        .collect()
+}
+
 /// Ids remembered as taken: more than the tracker keeps.
 const MAX_TAKEN: usize = 64;
 
@@ -143,6 +186,78 @@ impl Managed {
         let c = &answer["connection"];
         let name = c["secret"].as_str()?.strip_prefix("sealed:")?;
         Some((name.to_owned(), c["secret_version"].as_u64().unwrap_or(0)))
+    }
+
+    /// Whether this worker may seal to the keys of `r`: each is its own or
+    /// one the operator pinned, so a tracker that adds a key of its own to
+    /// the list gets nothing.
+    pub(crate) fn pins(&self, r: &Reseal) -> Pins {
+        let Some(own) = self.key.as_ref().map(SecretKey::public) else {
+            return Pins::NotMine;
+        };
+        if !r.keys.contains(&own) {
+            return Pins::NotMine;
+        }
+        let missing: Vec<String> = r
+            .keys
+            .iter()
+            .filter(|k| **k != own)
+            .filter(|k| !self.cfg.trusted_keys.iter().any(|t| k.has_fingerprint(t)))
+            .map(PublicKey::fingerprint)
+            .collect();
+        if missing.is_empty() {
+            Pins::Ready
+        } else {
+            Pins::Missing(missing)
+        }
+    }
+
+    /// The body of `PUT /v1/ingest/secrets/{name}`: the secret in `envelope`
+    /// sealed again to the keys of `r`, under the same version, with the
+    /// proof that this worker holds its key. None when this worker may not,
+    /// or the envelope is not sealed to it.
+    pub(crate) fn reseal(
+        &self,
+        r: &Reseal,
+        envelope: &Envelope,
+        fill: &mut dyn FnMut(&mut [u8]),
+    ) -> Result<Option<Value>> {
+        anyhow::ensure!(
+            envelope.connection == r.connection && envelope.version == r.version,
+            "the tracker sent the sealed secret of {}@{} for {}@{}",
+            envelope.connection,
+            envelope.version,
+            r.connection,
+            r.version
+        );
+        let Some(key) = &self.key else {
+            return Ok(None);
+        };
+        if self.pins(r) != Pins::Ready
+            || !envelope
+                .recipient_keys()
+                .contains(key.public().id().as_str())
+        {
+            return Ok(None);
+        }
+        let mut plain = envelope.open(key)?;
+        let sealed = seal(
+            &envelope.team,
+            &r.connection,
+            r.version,
+            &r.keys,
+            &plain,
+            fill,
+        );
+        plain.fill(0);
+        let sealed = sealed?;
+        let proof = reseal_proof(key, &r.challenge, &sealed)
+            .context("the tracker's challenge key is not usable")?;
+        Ok(Some(serde_json::json!({
+            "envelope": sealed,
+            "key": key.public().id(),
+            "proof": proof,
+        })))
     }
 
     /// Removes the opened secrets from disk, when the worker stops.

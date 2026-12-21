@@ -488,6 +488,21 @@ impl Http {
         .await
     }
 
+    /// `PUT /v1/ingest/secrets/{connection}`: a re-seal of its secret.
+    pub(crate) async fn put_sealed_secret(
+        &self,
+        connection: &str,
+        body: &Value,
+    ) -> Result<(u16, Value)> {
+        self.send(
+            "/v1/ingest/secrets/{connection}",
+            self.client
+                .put(format!("{}/v1/ingest/secrets/{connection}", self.base))
+                .json(body),
+        )
+        .await
+    }
+
     /// `GET /v1/ingest/backoff/{pool}`: what is left of the pool's backoff.
     pub(crate) async fn pool_backoff_get(&self, pool: &str) -> Result<(u16, Value)> {
         self.send(

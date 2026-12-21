@@ -726,10 +726,15 @@ before it.
     poll say why in their heartbeat (`no_credential`, `no_worker_key`, `not_a_recipient`,
     `secret_unreadable`), get no leases, and the Sources page names the problem and the fix, or that no
     worker runs at all. The quick start runs its worker this way, so a token pasted in the dashboard reaches it
-    with no restart. *Not yet:* `trusted_keys` pinning and worker re-seal (a key added later shows as
-    "sealed to 1 of 2" and the secret is pasted again), the forced retirement's list, expiry warnings and
-    `kbl-tool` verbs. Keys are registered under `worker-keys`, not `ingest/{group}/keys`, so the route sits
-    with the team's other Sources routes.
+    with no restart. *Then:* `trusted_keys` pinning; worker re-seal through `PUT /v1/ingest/secrets/{name}`, asked for on the
+    config route, which carries an X25519 proof that the worker holds a key the secret is already sealed to
+    (the `challenge` in the request is the tracker's half); unpinned fingerprints in the heartbeat; a
+    fingerprint confirm before registering and before sealing; the forced retirement's list and "Needs
+    attention"; and expiry warnings from a date the org admin gives when pasting. The expiry and the forced
+    retirement's marks are kept beside the ciphertext in the team's cache, not on `connection_set` and
+    `ingest_key_retired`, so no format was raised and the log does not say a retirement was forced. Keys are
+    registered under `worker-keys`, not `ingest/{group}/keys`, so the route sits with the team's other
+    Sources routes. *Not yet:* `kbl-tool` verbs.
 13. **GitLab.** Credential and proof as above, with the adapter in #129.
 14. **KBL sign-in through the vendor's provider.** With #316, so a proof's subject can be matched to the person.
 
