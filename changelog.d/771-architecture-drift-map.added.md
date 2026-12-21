@@ -1,1 +1,0 @@
-The Architecture page shows a repo's drift under the station line: the links and files the files leave out at the last commit counted, a small line over recent counts and the trend in words. Each outermost box with links or files to add carries a `+n` badge. `POST /v1/work/code/architecture` for one repo answers a `drift` block (#771).

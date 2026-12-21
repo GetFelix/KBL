@@ -1,1 +1,0 @@
-The app's Metrics page lists incidents with the merges deployed to their environment just before each started; a person ticks the ones that caused it and presses **Confirm cause**, or **None of these**. An incident over a day old with no cause named shows above Needs you, a root's panel lists the incidents it caused, and the risk lanes table counts escaped defects.
