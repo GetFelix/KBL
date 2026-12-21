@@ -494,6 +494,17 @@ impl From<anyhow::Error> for SourceError {
     }
 }
 
+/// A workflow run that ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RunResult {
+    /// GitHub's conclusion, or `not_found`.
+    pub(crate) conclusion: String,
+    /// The commit it ran on.
+    pub(crate) head: String,
+    /// The failing jobs and the end of the first one's log.
+    pub(crate) failed: String,
+}
+
 pub(crate) trait Source: Send + Sync {
     /// The `source` field of the records, such as `github`.
     fn name(&self) -> &'static str;
@@ -640,6 +651,17 @@ pub(crate) trait Source: Send + Sync {
     ) -> impl Future<Output = Result<bool, SourceError>> + Send {
         let _ = (repo, url);
         async { Ok(false) }
+    }
+
+    /// How the workflow run at `url` in `repo` ended. None while it goes on,
+    /// or when the source cannot read runs.
+    fn run_result(
+        &self,
+        repo: &str,
+        url: &str,
+    ) -> impl Future<Output = Result<Option<RunResult>, SourceError>> + Send {
+        let _ = (repo, url);
+        async { Ok(None) }
     }
 
     /// The end of the log of the check at `url` in `repo`, at most `max`

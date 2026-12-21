@@ -22,7 +22,8 @@ use crate::github::{Req, Res, Transport};
 use crate::managed::{Managed, Problem};
 use crate::source::{
     Changes, Comment, Compared, Cursor, Decided, DeployQuery, DirEntry, Fetched, FileRead,
-    IssueRef, Links, LiveRead, PullRequest, Releases, RevertPr, Source, SourceError, WriteBack,
+    IssueRef, Links, LiveRead, PullRequest, Releases, RevertPr, RunResult, Source, SourceError,
+    WriteBack,
 };
 
 const FENCE: Duration = Duration::from_millis(FENCE_MS);
@@ -1070,6 +1071,10 @@ impl<S: Source> Source for Fenced<S> {
         }
         self.lessee.check(Some(repo))?;
         scoped(vec![repo.to_owned()], self.inner.rerun_failed(repo, url)).await
+    }
+
+    async fn run_result(&self, repo: &str, url: &str) -> Result<Option<RunResult>, SourceError> {
+        read_elsewhere(&self.lessee, repo, self.inner.run_result(repo, url)).await
     }
 
     async fn check_log(

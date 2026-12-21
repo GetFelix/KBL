@@ -1679,6 +1679,24 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
         WorkRecord::FlakeRetried { check, .. } => {
             bounded("check", check, kbl_core::work::MAX_CHECK_NAME)
         }
+        WorkRecord::RunEnded {
+            url,
+            conclusion,
+            head,
+            failed,
+            ..
+        } => {
+            bounded("url", url, kbl_core::work::MAX_CHECK_URL)?;
+            bounded("conclusion", conclusion, kbl_core::work::MAX_RUN_CONCLUSION)?;
+            // A run that was not found names no commit and no job.
+            if !head.is_empty() {
+                bounded("head", head, kbl_core::work::MAX_HEAD)?;
+            }
+            if !failed.is_empty() {
+                bounded("failed", failed, kbl_core::work::MAX_CHECK_LOG)?;
+            }
+            Ok(())
+        }
         WorkRecord::CheckFailed {
             pr,
             check,

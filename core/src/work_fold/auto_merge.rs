@@ -143,7 +143,7 @@ impl State {
     /// merging that head, so a merge the forge did not finish is asked again.
     pub fn auto_merge_ready(&self, root: &ItemId) -> Option<(String, String, bool)> {
         let it = self.items.get(root)?;
-        if it.parent.is_some() || it.closed.is_some() {
+        if it.parent.is_some() || it.closed.is_some() || !it.runs_passed() {
             return None;
         }
         let status = it.pr_status.as_ref()?;

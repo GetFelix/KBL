@@ -19,7 +19,7 @@ use kbl_core::content::Content;
 use kbl_core::names::{ItemId, Key};
 use kbl_core::work::{
     Actor, CheckRun, CloseWhy, MAX_CHANGED_PATHS, MAX_CHECK_LOG, MAX_HEAD, MainState, PrChecks,
-    PrPhase, PrSnapshot, WorkKind, WorkRecord,
+    PrPhase, PrSnapshot, WorkKind, WorkRecord, is_run_url,
 };
 use sha2::{Digest, Sha256};
 use tracing::Instrument as _;
@@ -304,6 +304,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         if self.source.reads_pull_requests() {
             self.pull_requests(p).await?;
             self.foreign_pull_requests(p).await?;
+            self.waited_runs(p).await?;
             // After the merges above, so the tracker counts them as suspects.
             self.mains(p).await?;
         }
@@ -623,6 +624,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                 pr: None,
                 claimed_at_ms: None,
                 pr_status: None,
+                waiting_runs: Vec::new(),
                 release: None,
                 awaits_release: false,
                 merged_at_ms: None,
@@ -1028,6 +1030,48 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
     /// Reads the pull request each open root reports and records its phase,
     /// reviews and checks when they changed. Only a request our credential
     /// opened, in the repo of its issue, is read; see [`Self::may_write_to`].
+    /// Reads each workflow run an item waits on and records the ones that
+    /// ended. A recorded run is no longer listed, so it is read no more.
+    async fn waited_runs(&self, p: &mut Poll) -> Result<(), SourceError> {
+        let mut due: Vec<(String, ItemId, String)> = p
+            .roots
+            .iter()
+            .filter(|(_, r)| !r.closed)
+            .flat_map(|(k, r)| {
+                r.waiting_runs
+                    .iter()
+                    .map(move |w| (k.clone(), w.item.clone(), w.url.clone()))
+            })
+            .collect();
+        due.sort();
+        for (key, item, url) in due {
+            let Some(repo) = IssueRef::parse(&key).map(|i| i.repo) else {
+                continue;
+            };
+            let served = self
+                .settings
+                .repos
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case(&repo));
+            if !served || !is_run_url(&repo, &url) {
+                continue;
+            }
+            let Some(run) = self.source.run_result(&repo, &url).await? else {
+                continue;
+            };
+            self.write(&WorkRecord::RunEnded {
+                item,
+                url,
+                conclusion: run.conclusion,
+                head: run.head,
+                failed: run.failed,
+                fix: false,
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
     async fn pull_requests(&self, p: &mut Poll) -> Result<(), SourceError> {
         let mut due: Vec<(String, IssueRef)> = p
             .roots
@@ -2603,6 +2647,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                 pr: None,
                 claimed_at_ms: None,
                 pr_status: None,
+                waiting_runs: Vec::new(),
                 release: None,
                 awaits_release: false,
                 merged_at_ms: None,

@@ -50,7 +50,7 @@ operations as MCP tools in `kbl-mcp` for agents:
 | `work_propose_link` | `{item?, link, reason, docs?}` for a held `analysis` item: proposes a link on the feature above it. `link` is one of `{what: "edge", item, on}`, `{what: "item_doc", item, a, role, section?}`, `{what: "doc", doc_kind, repo, path, title}`, `{what: "doc_rel", from, to, rel}` or `{what: "item_code", item, repo, symbol}`; `reason` is at most 200 bytes and `docs` names at most 4 linked docs it rests on. It writes `analysis_proposed` as the agent and links nothing; a triager accepts or rejects it in KBL. At most 40 of the agent's proposals are open on one feature |
 | `work_progress` | Records a plan, a branch or a PR. With `usage`, what each model used so far, `kbl-mcp` sends it with the claim's next extensions; with only `usage` nothing else is recorded |
 | `work_ask` / `work_answer` | Asks a person a question, which parks the item in Needs you and, from format 14, frees the agent, with optional `options` and a `default`. Answers one, with `chosen` or free text, while holding a `question` item under it. See [Questions with choices](#questions-with-choices) |
-| `work_complete` / `work_release` | Finishes the item or hands it back, with the `usage` each model used (see [Cost and spend](#cost-and-spend)). `work_release` takes `why`: `failed` (the default), `waits_on_person` or `waits_on_outside`; see [Questions and waits free the agent](#questions-and-waits-free-the-agent) |
+| `work_complete` / `work_release` | Finishes the item or hands it back, with the `usage` each model used (see [Cost and spend](#cost-and-spend)). `work_complete` takes `runs`, see [Waiting on workflow runs](#waiting-on-workflow-runs). `work_release` takes `why`: `failed` (the default), `waits_on_person` or `waits_on_outside`; see [Questions and waits free the agent](#questions-and-waits-free-the-agent) |
 | `decide`, `record_step`, `edit` | Record a decision, a command it ran, or a code change, on the item ([decision-replay.md](decision-replay.md#what-gets-recorded)). A fix's decision can carry a revert check |
 | `work_triage` | Answers the triage item the agent holds with a proposal for the item under triage: `tier` and `why`, a `size` (the tool's rubric: S one file, M a few files in one crate, L several crates, a format, concurrency, durability or a security boundary, XL needs design or a split; the sizes a team accepts are its vocabulary's, S, M and L by default), an optional `duplicate_of`, `depends_on`, `related` and `split`, or `unclear`. Work the item needs from another repo is posted first, with `work_post`. See [Kinds of work](#kinds-of-work) |
 | `work_finding`, `work_verdict` | Record a finding of the review the agent holds, and end a final review with a recommendation. See [Review as work](#review-as-work) |
@@ -358,7 +358,7 @@ Each session needs a token of its own; `kbl-tool agent add` makes one
 |---|---|---|
 | `POST /v1/work/next` `{wait_seconds}` | agent | Polls `p0` to `p3` as the agent, writes `claimed`, answers with the item, its `attempt` and the `claimed` record's `offset`. An agent that already holds one gets it again, marked `resumed` For an item under a feature the reply also has `feature` (`{id, spec, version, rulings}`, every current ruling with its text) and `rulings_version`, the version the `claimed` record kept. A body may carry `procedures`, a map from kind to `{name, revision}`: the work procedure the client attaches for each kind. It narrows nothing; on a log at [format 33](upgrades.md#formats) the `claimed` record keeps the one for the item's kind as `procedure`. `kbl-mcp` sends its own and puts the procedure's text on each claim reply as `procedure` (`{name, revision, text}`), fresh or resumed, and `kbl-worker` and `kbl-escalate` as `skills` on its first claim. |
 | `POST /v1/work/extend` `{item, usage?}` | agent | Extends the delivery. `usage` is what each model used since the claim or its last ask, the whole so far; from format 41 a rise is logged as `usage_reported` and charged, and once the root's cost budget is spent the extension answers `409` with `why: over_budget` and the claim ends (see [Usage as the claim goes](#usage-as-the-claim-goes)). Usage the fold refuses is answered as `usage_refused` and the extension stands. `409` with `why: lost` means the claim lapsed; `503` means the tracker could not confirm its lease, so call again. After a `stale_claim` that check renews the lease, possibly twice and behind a renewal already running, each lease call giving up after 3 seconds, so with a slow Felix the `503` can take tens of seconds For an item under a feature the reply also has `rulings_version` (the set now), `built_on` (the version the item is built on) and `rulings_moved: true` when they differ. |
-| `POST /v1/work/complete` `{item, claim?, attempt?, usage}` | agent | Writes `done`, then acks. Answers with the record's `offset`. A retry that lands while the tracker rebuilds after a lost reply gets `503`, so call again. A `fix` held by a worker bound to a project completes only once a pull request in that project is recorded on the item or an ancestor (with `work_progress`); otherwise it is refused as `no_evidence`, and the first refusal of the attempt is logged as `refused` with `op: complete`. Triage, augment and other kinds need none. When no change is needed, the worker asks with `work_ask` and a person closes the item with the reason |
+| `POST /v1/work/complete` `{item, claim?, attempt?, usage, runs?}` | agent | Writes `done`, then acks. `runs` is `[{url, wants?}]`, see [Waiting on workflow runs](#waiting-on-workflow-runs); a run that is not one of the item's repo is refused as `bad_run`. Answers with the record's `offset`. A retry that lands while the tracker rebuilds after a lost reply gets `503`, so call again. A `fix` held by a worker bound to a project completes only once a pull request in that project is recorded on the item or an ancestor (with `work_progress`); otherwise it is refused as `no_evidence`, and the first refusal of the attempt is logged as `refused` with `op: complete`. Triage, augment and other kinds need none. When no change is needed, the worker asks with `work_ask` and a person closes the item with the reason |
 | `POST /v1/work/release` `{item, claim?, attempt?, reason, usage}` | agent | Writes `released`, then hands the delivery back. Answers with the record's `offset` |
 | `POST /v1/work/give_up` `{item, claim?, attempt?, reason, usage}` | agent | Writes `gave_up`, then hands the delivery back, or acks it when the item is out of tries. Answers with the record's `offset` |
 | `POST /v1/work/records` `{record}` | person | Appends a record a person may write, if the fold accepts it |
@@ -1276,6 +1276,36 @@ Start each `kbl-mcp` session with one of those tokens as its
   not name gets `503` with `org_unavailable`: another tracker may have revoked
   it. It serves again once it has the lease back and has reread `org.events`.
 - Without teams on, the agent routes answer `404` with `teams_off`.
+
+### Waiting on workflow runs
+
+Some work is done except for evidence that takes hours, such as a model-checking
+run or a simulation sweep. The agent finishes with `work_complete` and names the
+runs in `runs`: at most 8 GitHub Actions run links in the item's repo, each with
+an optional note, `wants`, on what a pass shows. The attempt is over and the
+agent is free. The item is Blocked until every run succeeds. Then it moves on
+as if it had just finished: a fix goes to In review and may be merged by its
+lane, and other work is done. Until then nothing marks it ready to merge.
+
+`kbl-ingest` reads each waited-on run on every poll and writes `run_ended` with
+the conclusion, the commit the run was on and, for a failure, the failing jobs
+and the end of the first one's log. It reads only runs in a repo it is set up
+for, with the `actions: read` permission. There is no webhook for this.
+
+Only the conclusion `success` passes. `wants` is for people: the tracker runs no
+model, so the workflow has to fail when what it names does not hold. The run's
+commit is recorded and shown, not compared with the pull request's head, so a
+reviewer checks that the run was on the right code.
+
+A run that ends any other way opens a `fix_check` item under the waiting one,
+paid from the root's budget, with the failing jobs in context `run-failure`. The
+waiting item stays Blocked while that item is open and then goes to In review.
+A fix for a failed run may itself finish with `runs`. Up to `auto_fix_tries`
+fixes follow one another; past that, when the budget cannot pay, or when the run
+is not found, the item goes to Needs you. An item with a failed run is never
+merged by its lane: a person merges it. A redo or a reopen drops the wait.
+
+This needs log format 64, and a root imported from GitHub.
 
 ### Running the ingest worker
 

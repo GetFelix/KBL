@@ -900,6 +900,9 @@ struct CompleteBody {
     usage: Vec<Usage>,
     /// Replaced by `usage`: refused, so an agent built for it learns why.
     cost_micros: Option<u64>,
+    /// Workflow runs the item waits on before it moves on.
+    #[serde(default)]
+    runs: Vec<kbl_core::work::RunWanted>,
 }
 
 #[derive(Deserialize)]
@@ -1697,7 +1700,13 @@ async fn complete<B: Broker>(call: Call<B>, Json(body): Json<CompleteBody>) -> R
     match call.agent() {
         Ok(a) => reply(
             call.tracker()
-                .complete(&a, &body.item, claim_of(body.claim, body.attempt), usage)
+                .complete_on_runs(
+                    &a,
+                    &body.item,
+                    claim_of(body.claim, body.attempt),
+                    usage,
+                    body.runs,
+                )
                 .await,
         ),
         Err(d) => denied(d),

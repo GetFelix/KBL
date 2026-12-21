@@ -19,11 +19,12 @@ use crate::work::{
     MAX_ASK_OPTIONS, MAX_BLOCK_REASON, MAX_BLOCK_RESOURCE, MAX_CHECK_BYTES, MAX_FINDING_FILE,
     MAX_FINDING_TITLE, MAX_FINDINGS, MAX_MAIN_REPOS, MAX_MAIN_SUSPECTS, MAX_POOL_REASON,
     MAX_PR_REF, MAX_RELATED, MAX_REVERT_TEST, MAX_REVIEWER, MAX_REVIEWS_PER_ROOT, MAX_RULE_CHECKS,
-    MAX_RULE_SCOPES, MAX_RULES_TEXT, MAX_SCENARIO, MAX_TITLE, MAX_USAGE_ENTRIES, MAX_VERDICT_WHY,
-    MAX_WORKERS_PER_SUPERVISOR, MainState, MergeVerdict, Mergeable, NewPrerequisite, OVER_BUDGET,
-    PrChecks, PrPhase, PrReview, PrSnapshot, PriceUnit, RefusalReason, ReleaseWhy, ReviewPass,
-    ReviewSpec, SUPERVISOR_GONE, TIERS, Target, Then, Unclear, Usage, WORK_EVENTS, WorkKind,
-    WorkLogged, WorkRecord, valid_review_tier,
+    MAX_RULE_SCOPES, MAX_RULES_TEXT, MAX_RUN_CONCLUSION, MAX_RUN_WANTS, MAX_SCENARIO, MAX_TITLE,
+    MAX_USAGE_ENTRIES, MAX_VERDICT_WHY, MAX_WAIT_RUNS, MAX_WORKERS_PER_SUPERVISOR, MainState,
+    MergeVerdict, Mergeable, NewPrerequisite, OVER_BUDGET, PrChecks, PrPhase, PrReview, PrSnapshot,
+    PriceUnit, RUN_NOT_FOUND, RUN_SUCCESS, RefusalReason, ReleaseWhy, ReviewPass, ReviewSpec,
+    RunWanted, SUPERVISOR_GONE, TIERS, Target, Then, Unclear, Usage, WORK_EVENTS, WorkKind,
+    WorkLogged, WorkRecord, is_run_url, valid_review_tier,
 };
 use crate::work::{
     CheckResult, CheckRun, ClassDim, DEFAULT_SIZES, MAX_BRANCH_UPDATES, MAX_CHECK_LOG,
@@ -384,6 +385,29 @@ pub struct RulesInEffect {
     pub root_version: Option<u64>,
 }
 
+/// One workflow run an item waits on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitRun {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wants: String,
+    /// The run's conclusion, once it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conclusion: Option<String>,
+    /// The commit it ran on.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub head: String,
+    /// The `fix_check` item its failure opened, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<ItemId>,
+}
+
+impl WaitRun {
+    pub fn failed(&self) -> bool {
+        self.conclusion.as_deref().is_some_and(|c| c != RUN_SUCCESS)
+    }
+}
+
 /// The board column an item sits in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -475,6 +499,13 @@ pub enum PrWaits {
 }
 
 impl Item {
+    /// Whether every run the item waited on succeeded; true when it waited on none.
+    pub fn runs_passed(&self) -> bool {
+        self.runs
+            .iter()
+            .all(|r| r.conclusion.as_deref() == Some(RUN_SUCCESS))
+    }
+
     /// Made by a `prerequisite` record. A deferred finding also targets a
     /// repo and waits for a person, but is not one; neither is an item an
     /// agent wrote a `prerequisite` context entry onto.
@@ -1052,6 +1083,13 @@ pub struct Item {
     /// On a `fix_check` item: the failure it was opened for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix_check: Option<CheckFailure>,
+    /// The workflow runs the last finished attempt waited on, with how each
+    /// ended. Cleared when the item is redone or reopened.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<WaitRun>,
+    /// On a `fix_check` item opened for a failed run: that run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_run: Option<String>,
     /// On a `fix_main` item: the red default branch it was opened for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix_main: Option<MainFailure>,
@@ -1300,6 +1338,9 @@ pub enum Reject {
     NotAContender,
     /// A `check_failed` for a check the item's last status does not show failing.
     NotFailing,
+    /// A run to wait on that is not a distinct Actions run of the item's
+    /// repo, or a `run_ended` for a run the item does not wait on. Format 64.
+    BadRun,
     /// A verdict on a head commit other than the one CI last settled on for
     /// the request.
     StaleHead,
@@ -2266,7 +2307,18 @@ impl State {
     /// The stage of an open, accepted item that nobody holds and that does
     /// not need a person.
     fn accepted_stage(&self, id: &ItemId, it: &Item) -> Stage {
-        if it.pending_fork.is_none() && it.open_path().is_some_and(|p| p.done) {
+        // A run not yet ended, or a failed one whose fix is still open.
+        let on_runs = it.pending_fork.is_none()
+            && it.runs.iter().any(|r| {
+                r.conclusion.is_none()
+                    || r.fix
+                        .as_ref()
+                        .and_then(|f| self.items.get(f))
+                        .is_some_and(|f| f.closed.is_none())
+            });
+        if on_runs {
+            Stage::Blocked
+        } else if it.pending_fork.is_none() && it.open_path().is_some_and(|p| p.done) {
             Stage::InReview
         } else if self.held_from(id).any(|b| self.waits_on(id, b))
             || self.resuming(id)
@@ -2327,6 +2379,11 @@ impl State {
         }
         if it.merge_marked.is_some() {
             return Some(NeedsYou::MergeDisputed);
+        }
+        // A failed run nothing is fixing: no try was left, or the budget
+        // could not pay, or the run is not there.
+        if it.pending_fork.is_none() && it.runs.iter().any(|r| r.failed() && r.fix.is_none()) {
+            return Some(NeedsYou::CheckFailed);
         }
         // A holder may finish or release first; only then does the item stop.
         if it.left_scope && it.hold.is_none() {
@@ -2428,6 +2485,8 @@ impl State {
     fn merge_ready_but_structure(&self, root: &ItemId) -> bool {
         self.items.get(root).is_some_and(|r| {
             r.closed.is_none()
+                // A run it waits on has not passed.
+                && r.runs_passed()
                 && r.pr_status.as_ref().is_some_and(|status| {
                     r.pr.as_deref().is_some_and(|pr| {
                         status.pr == pr
@@ -2922,6 +2981,8 @@ impl State {
             assumptions: Vec::new(),
             assumed_total: 0,
             fix_check: None,
+            runs: Vec::new(),
+            fix_run: None,
             fix_main: None,
             update_branch: None,
             stale: None,
@@ -3839,7 +3900,13 @@ impl State {
                     it.pr = pr.clone();
                 }
             }
-            WorkRecord::Done { item, attempt, .. } => {
+            WorkRecord::Done {
+                item,
+                attempt,
+                runs,
+                ..
+            } => {
+                self.check_runs(item, runs)?;
                 let it = self.acting_on(item, *attempt, rec)?;
                 if it.closed.is_some() {
                     return Err(Reject::Closed);
@@ -3906,6 +3973,16 @@ impl State {
                 let it = self.item_mut(item)?;
                 it.paths[idx].done = true;
                 it.hold = None;
+                it.runs = runs
+                    .iter()
+                    .map(|r| WaitRun {
+                        url: r.url.clone(),
+                        wants: r.wants.clone(),
+                        conclusion: None,
+                        head: String::new(),
+                        fix: None,
+                    })
+                    .collect();
                 // A fix waits for its merge; other work is finished when its attempt is.
                 // A fix a review asked for lands in the request it came from. A
                 // retro with a proposal waits for a person to decide it.
@@ -3918,6 +3995,7 @@ impl State {
                 if (it.work != WorkKind::Fix || it.finding.is_some() || it.contender.is_some())
                     && !deciding
                     && !plan
+                    && runs.is_empty()
                 {
                     it.closed = Some(Closure::Completed);
                 }
@@ -4259,6 +4337,7 @@ impl State {
                 }
                 let it = self.item_mut(item)?;
                 it.redos += 1;
+                it.runs.clear();
                 it.pending_fork = Some(Fork {
                     from_attempt: *from_attempt,
                     at: *at,
@@ -4690,6 +4769,7 @@ impl State {
                 it.closed = None;
                 it.closed_by_sync = false;
                 it.reopened_by = Some(rec.actor);
+                it.runs.clear();
                 // A new merge needs a new release.
                 it.release = None;
                 // Back to Triage: a person accepts it again.
@@ -5096,6 +5176,16 @@ impl State {
                         it.lane_at_merge = Some(LaneOutcome::of(view, offset, rec.at_ms));
                     }
                 }
+            }
+            WorkRecord::RunEnded {
+                item,
+                url,
+                conclusion,
+                head,
+                failed,
+                fix,
+            } => {
+                self.run_ended(offset, rec, item, [url, conclusion, head, failed], *fix)?;
             }
             WorkRecord::CheckFailed {
                 item,
@@ -5737,6 +5827,141 @@ impl State {
         if over {
             self.close(id, Closure::Completed);
         }
+    }
+
+    /// The runs a completion may name: distinct Actions runs of the item's
+    /// own repo, so ingest reads nothing an agent picked elsewhere.
+    fn check_runs(&self, item: &ItemId, runs: &[RunWanted]) -> Result<(), Reject> {
+        if runs.is_empty() {
+            return Ok(());
+        }
+        let repo = self
+            .repo_of(item)
+            .filter(|t| t.source == "github")
+            .map(|t| t.repo.clone())
+            .ok_or(Reject::BadRun)?;
+        if runs.len() > MAX_WAIT_RUNS {
+            return Err(Reject::LimitReached);
+        }
+        for (n, r) in runs.iter().enumerate() {
+            if r.wants.len() > MAX_RUN_WANTS {
+                return Err(Reject::TooLong);
+            }
+            if !is_run_url(&repo, &r.url) || runs[..n].iter().any(|o| o.url == r.url) {
+                return Err(Reject::BadRun);
+            }
+        }
+        Ok(())
+    }
+
+    /// How many failed-run fixes stand between `item` and work that was not
+    /// opened for one: what `auto_fix_tries` counts for runs.
+    pub fn run_fix_depth(&self, item: &ItemId) -> usize {
+        std::iter::successors(self.items.get(item), |i| {
+            i.parent.as_ref().and_then(|p| self.items.get(p))
+        })
+        .take_while(|i| i.fix_run.is_some())
+        .count()
+    }
+
+    /// The runs items under the imported `root` still wait on, for ingest to read.
+    pub fn waiting_runs(&self, root: &ItemId) -> impl Iterator<Item = (&ItemId, &str)> {
+        self.items
+            .values()
+            .filter(move |i| i.root == *root && i.closed.is_none() && i.pending_fork.is_none())
+            .flat_map(|i| {
+                i.runs
+                    .iter()
+                    .filter(|r| r.conclusion.is_none())
+                    .map(move |r| (&i.id, r.url.as_str()))
+            })
+    }
+
+    /// Records how a run the item waits on ended. All successful, the item
+    /// moves on as if it had just finished. A failure with `fix` opens a
+    /// `fix_check` child, when the root's budget can pay for one.
+    fn run_ended(
+        &mut self,
+        offset: u64,
+        rec: &WorkLogged,
+        item: &ItemId,
+        [url, conclusion, head, failed]: [&String; 4],
+        fix: bool,
+    ) -> Result<(), Reject> {
+        if rec.actor != Actor::Tracker {
+            return Err(Reject::ActorNotAllowed);
+        }
+        if conclusion.is_empty() {
+            return Err(Reject::MissingField);
+        }
+        if conclusion.len() > MAX_RUN_CONCLUSION
+            || head.len() > MAX_HEAD
+            || failed.len() > MAX_CHECK_LOG
+        {
+            return Err(Reject::TooLong);
+        }
+        let it = self.item(item)?;
+        if it.closed.is_some() {
+            return Err(Reject::Closed);
+        }
+        let n = it
+            .runs
+            .iter()
+            .position(|r| r.url == *url)
+            .ok_or(Reject::BadRun)?;
+        if it.runs[n].conclusion.is_some() {
+            return Err(Reject::Duplicate);
+        }
+        let (root, depth, tier) = (it.root.clone(), it.depth.saturating_add(1), it.tier);
+        let id = run_fix_id(item, url);
+        let open = fix
+            && conclusion != RUN_SUCCESS
+            && conclusion != RUN_NOT_FOUND
+            && !self.items.contains_key(&id)
+            && self.budgets.get_mut(&root).is_some_and(|b| {
+                let pays = depth <= b.max_depth && b.items_left > 0 && b.cost_left_micros > 0;
+                if pays {
+                    b.items_left -= 1;
+                }
+                pays
+            });
+        if open {
+            let title: String = format!("Fix run: {url}").chars().take(200).collect();
+            let mut f = Self::blank(&id, WorkKind::FixCheck, &title);
+            f.parent = Some(item.clone());
+            f.root = root;
+            f.depth = depth;
+            f.accepted = true;
+            f.tier = tier;
+            f.context.insert(run_entry(), offset);
+            f.fix_run = Some(url.clone());
+            self.new_item(f);
+        }
+        let entry = Key::new(format!("run-{}", n + 1)).expect("a valid key");
+        let it = self.item_mut(item)?;
+        it.context.insert(entry, offset);
+        let run = &mut it.runs[n];
+        run.conclusion = Some(conclusion.clone());
+        run.head = head.clone();
+        run.fix = open.then_some(id);
+        if it
+            .runs
+            .iter()
+            .all(|r| r.conclusion.as_deref() == Some(RUN_SUCCESS))
+        {
+            self.after_runs(item)?;
+        }
+        Ok(())
+    }
+
+    /// Ends an item that only waited on its runs: work that needs no merge is
+    /// finished once they pass, and a fix goes on to review.
+    fn after_runs(&mut self, item: &ItemId) -> Result<(), Reject> {
+        let it = self.item_mut(item)?;
+        if (it.work != WorkKind::Fix || it.finding.is_some()) && it.contender.is_none() {
+            self.close(item, Closure::Completed);
+        }
+        Ok(())
     }
 
     /// Keeps CI's results on the latest settled head of a root's request. The
@@ -7267,6 +7492,17 @@ fn branch_conflict_entry() -> Key {
 /// `main_status` that opened it (format 45).
 fn main_green_entry() -> Key {
     Key::new("main_green").expect("a valid key")
+}
+
+/// The id of the `fix_check` for a failed run of `item`.
+fn run_fix_id(item: &ItemId, url: &str) -> ItemId {
+    let hash = ArtifactId::of(format!("fix_run\n{item}\n{url}").as_bytes());
+    ItemId::new(format!("g{}", &hash.as_str()[..16])).expect("a valid id")
+}
+
+/// The context entry that points a failed run's `fix_check` at its record.
+fn run_entry() -> Key {
+    Key::new("run-failure").expect("a valid key")
 }
 
 /// The id of the `fix_check` for a failure: the same however often it is reported.

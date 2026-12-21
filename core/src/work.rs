@@ -605,7 +605,48 @@ pub const FORMAT_V62: u32 = 62;
 pub const FORMAT_V63: u32 = 63;
 
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V63;
+/// The format of a wait on workflow runs: `runs` on `done`, and ingest's
+/// `run_ended`, which says how one of them ended.
+pub const FORMAT_V64: u32 = 64;
+
+/// Runs one completion may wait on, and the longest note on what each must
+/// show, in bytes. A run's link is at most [`MAX_CHECK_URL`] bytes.
+pub const MAX_WAIT_RUNS: usize = 8;
+pub const MAX_RUN_WANTS: usize = 200;
+/// Longest conclusion a `run_ended` carries, in bytes.
+pub const MAX_RUN_CONCLUSION: usize = 40;
+
+/// The conclusion that satisfies a wait.
+pub const RUN_SUCCESS: &str = "success";
+/// The conclusion of a run ingest could not find. No fix work follows it.
+pub const RUN_NOT_FOUND: &str = "not_found";
+
+/// A workflow run an attempt waits on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunWanted {
+    /// The run's page: `https://<host>/<owner>/<repo>/actions/runs/<id>`.
+    pub url: String,
+    /// What the run shows when it passes, for people to read. The run's
+    /// conclusion alone decides.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wants: String,
+}
+
+/// Whether `url` is the page of an Actions run in `repo` (`owner/name`).
+pub fn is_run_url(repo: &str, url: &str) -> bool {
+    let id = url
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'))
+        .filter(|(host, _)| !host.is_empty() && !host.contains('@'))
+        .and_then(|(_, path)| path.get(..repo.len()).zip(path.get(repo.len()..)))
+        .filter(|(at, _)| at.eq_ignore_ascii_case(repo))
+        .and_then(|(_, rest)| rest.strip_prefix("/actions/runs/"));
+    url.len() <= MAX_CHECK_URL
+        && id.is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
+pub const FORMAT: u32 = FORMAT_V64;
 
 /// The most links one `structure_approved` names, and its longest reason.
 pub const MAX_APPROVED_EDGES: usize = 20;
@@ -2074,6 +2115,10 @@ pub enum WorkRecord {
         /// The least this report is charged, set by the tracker.
         #[serde(default, skip_serializing_if = "is_zero")]
         floor_micros: u64,
+        /// Workflow runs whose success the item waits on before it moves on.
+        /// Format 64.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        runs: Vec<RunWanted>,
     },
     Released {
         item: ItemId,
@@ -2537,6 +2582,22 @@ pub enum WorkRecord {
         fix: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         semantic_conflict: bool,
+    },
+    /// Ingest saw the workflow run `url`, which the item waits on, end.
+    /// `head` is the commit it ran on and `failed` names its failing jobs
+    /// with a bounded excerpt of a log. With `fix` the fold opens a
+    /// `fix_check` child for a failure; the tracker sets it under the team's
+    /// `auto_fix_tries`. Format 64.
+    RunEnded {
+        item: ItemId,
+        url: String,
+        conclusion: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        head: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        failed: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fix: bool,
     },
     /// Ingest saw every counted check on the head commit `head` of the item's
     /// pull request `pr` settle, and records each one's result. Written once
@@ -3301,6 +3362,7 @@ impl WorkRecord {
             WorkRecord::FlakeSet { .. } => "flake_set",
             WorkRecord::FlakeCleared { .. } => "flake_cleared",
             WorkRecord::FlakeRetried { .. } => "flake_retried",
+            WorkRecord::RunEnded { .. } => "run_ended",
             WorkRecord::CheckFailed { .. } => "check_failed",
             WorkRecord::CheckEvidence { .. } => "check_evidence",
             WorkRecord::ScenariosSet { .. } => "scenarios_set",
@@ -3452,6 +3514,7 @@ impl WorkRecord {
             | WorkRecord::PrStatus { item, .. }
             | WorkRecord::FlakeRetried { item, .. }
             | WorkRecord::CheckFailed { item, .. }
+            | WorkRecord::RunEnded { item, .. }
             | WorkRecord::CheckEvidence { item, .. }
             | WorkRecord::ScenariosSet { item, .. }
             | WorkRecord::ScenarioResult { item, .. }
@@ -3659,6 +3722,8 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::RunEnded { .. } => FORMAT_V64,
+            WorkRecord::Done { runs, .. } if !runs.is_empty() => FORMAT_V64,
             WorkRecord::ReviewComments { .. }
             | WorkRecord::RetroSet {
                 comments: Some(_), ..

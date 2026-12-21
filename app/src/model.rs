@@ -144,6 +144,25 @@ pub struct CheckTry {
 }
 
 /// One item as the fold's `items_json` has it. See `ItemRow` in the TypeScript page's `fold.ts`.
+/// One workflow run an item waits on.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RunRow {
+    pub url: String,
+    pub wants: String,
+    /// None while the run goes on.
+    pub conclusion: Option<String>,
+}
+
+impl RunRow {
+    /// `running`, or the run's conclusion in words.
+    pub fn status(&self) -> String {
+        self.conclusion
+            .as_deref()
+            .map_or_else(|| "running".to_owned(), |c| c.replace('_', " "))
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ItemRow {
@@ -209,6 +228,8 @@ pub struct ItemRow {
     pub retro: Option<crate::logic::retro::RetroRow>,
     pub semantic_conflict: bool,
     pub check_tries: Vec<CheckTry>,
+    /// The workflow runs the item waited on.
+    pub runs: Vec<RunRow>,
     /// The log's format when the page read it, the same for every row.
     pub format: u32,
 }

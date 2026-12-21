@@ -14,15 +14,16 @@ use anyhow::{Context, anyhow};
 use serde_json::{Value, json};
 
 use kbl_core::work::{
-    CheckResult, CheckRun, FailedCheck, MAX_CHECK_NAME, MAX_CHECK_URL, MAX_EVIDENCE_CHECKS,
-    MAX_HEAD, Mergeable, PrChecks, PrPhase, PrReview, PrSnapshot,
+    CheckResult, CheckRun, FailedCheck, MAX_CHECK_LOG, MAX_CHECK_NAME, MAX_CHECK_URL,
+    MAX_EVIDENCE_CHECKS, MAX_HEAD, MAX_RUN_CONCLUSION, Mergeable, PrChecks, PrPhase, PrReview,
+    PrSnapshot, RUN_NOT_FOUND, RUN_SUCCESS,
 };
 
 use crate::source::{
     ChangedPaths, Changes, Closed, Comment, Compared, Cursor, Decided, DeployQuery, DirEntry,
     Failure, Fetched, FileRead, HeadLabels, Issue, IssueRef, Links, LiveDeploy, LiveRead, MainRun,
-    Marked, MergeAnswer, PullRequest, Release, Releases, RevertPr, ReviewRead, Source, SourceError,
-    Thread, WriteBack,
+    Marked, MergeAnswer, PullRequest, Release, Releases, RevertPr, ReviewRead, RunResult, Source,
+    SourceError, Thread, WriteBack,
 };
 use crate::sync::tail;
 use kbl_core::work::{MAX_DEPLOY_ENVS, ReviewComment};
@@ -1453,6 +1454,74 @@ impl<T: Transport> Source for Github<T> {
             checks,
             failing,
             output,
+        }))
+    }
+
+    async fn run_result(&self, repo: &str, url: &str) -> Result<Option<RunResult>, SourceError> {
+        let id = url.rsplit('/').next().and_then(|id| id.parse::<u64>().ok());
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        let api = format!("{}/repos/{repo}/actions/runs/{id}", self.api);
+        let run = self.call(Req::get(api.clone())).await?;
+        match run.status {
+            200 => {}
+            404 => {
+                return Ok(Some(RunResult {
+                    conclusion: RUN_NOT_FOUND.to_owned(),
+                    head: String::new(),
+                    failed: String::new(),
+                }));
+            }
+            // No `actions: read`, or a passing fault: asked again next poll.
+            s => {
+                eprintln!("kbl-ingest: GitHub would not give the run {url}: {s}");
+                return Ok(None);
+            }
+        }
+        if run.body["status"].as_str() != Some("completed") {
+            return Ok(None);
+        }
+        let Some(conclusion) = run.body["conclusion"].as_str() else {
+            return Ok(None);
+        };
+        let conclusion = cut_bytes(conclusion, MAX_RUN_CONCLUSION);
+        let head = cut_bytes(run.body["head_sha"].as_str().unwrap_or_default(), MAX_HEAD);
+        let mut failed = String::new();
+        if conclusion != RUN_SUCCESS {
+            let jobs = self
+                .call(Req::get(format!("{api}/jobs?filter=latest&per_page=100")))
+                .await?;
+            let jobs = (jobs.status == 200)
+                .then(|| jobs.body["jobs"].as_array().cloned())
+                .flatten()
+                .unwrap_or_default();
+            let mut first = None;
+            for job in &jobs {
+                let ended = job["conclusion"].as_str().unwrap_or_default();
+                if matches!(ended, "success" | "skipped" | "neutral" | "") {
+                    continue;
+                }
+                let link = job["html_url"].as_str().unwrap_or_default();
+                first.get_or_insert(link);
+                failed.push_str(&format!(
+                    "{}: {ended} {link}\n",
+                    job["name"].as_str().unwrap_or("?")
+                ));
+            }
+            failed = cut_bytes(&failed, MAX_CHECK_LOG / 4);
+            if let Some(link) = first {
+                let room = MAX_CHECK_LOG - failed.len() - 1;
+                if let Some(log) = self.check_log(repo, link, room).await? {
+                    failed.push('\n');
+                    failed.push_str(&log);
+                }
+            }
+        }
+        Ok(Some(RunResult {
+            conclusion,
+            head,
+            failed,
         }))
     }
 

@@ -23,8 +23,9 @@ use kbl_core::content::Content;
 use kbl_core::names::{AgentName, ItemId, Key};
 use kbl_core::work::{
     Actor, Assignee, FORMAT_V1, FORMAT_V15, FORMAT_V41, LANES, OVER_BUDGET, PrChecks, PrPhase,
-    REVIEW_LANES, ReadError, ReadyRecord, RefusalReason, ReleaseWhy, TIERS, USAGE_REPORT_EVERY_MS,
-    Usage, WORK_EVENTS, WorkKind, WorkLogged, WorkRecord, read, ready_stream, valid_review_tier,
+    REVIEW_LANES, ReadError, ReadyRecord, RefusalReason, ReleaseWhy, RunWanted, TIERS,
+    USAGE_REPORT_EVERY_MS, Usage, WORK_EVENTS, WorkKind, WorkLogged, WorkRecord, read,
+    ready_stream, valid_review_tier,
 };
 use kbl_core::work_fold::{Light, Reject, Stage, State};
 use serde::{Deserialize, Serialize};
@@ -1380,6 +1381,20 @@ impl<B: Broker> Tracker<B> {
         which: Option<Which>,
         usage: Vec<Usage>,
     ) -> Result<Value, Error> {
+        self.complete_on_runs(agent, item, which, usage, Vec::new())
+            .await
+    }
+
+    /// [`Self::complete`], with workflow runs the item waits on before it
+    /// moves on.
+    pub(crate) async fn complete_on_runs(
+        &self,
+        agent: &AgentName,
+        item: &ItemId,
+        which: Option<Which>,
+        usage: Vec<Usage>,
+        runs: Vec<RunWanted>,
+    ) -> Result<Value, Error> {
         self.finish(
             agent,
             item,
@@ -1392,6 +1407,7 @@ impl<B: Broker> Tracker<B> {
                 cost_micros: 0,
                 usage,
                 floor_micros: self.floor(),
+                runs,
             },
             json!({ "item": item, "status": "done" }),
         )
@@ -4048,6 +4064,9 @@ const SEMANTIC_CONFLICT: &str = " Semantic conflict: the head was green before t
 /// What a `fix_check` for a flake suspect adds to its purpose (format 48).
 const FLAKE_SUSPECT: &str = " Flake suspect: this check has failed and then passed on the same commit before. Re-run the failed check once before changing code. If it passes, write that in a progress note and finish without a change; if it fails again, fix it as usual.";
 
+/// What a `fix_check` opened for a failed run is for.
+const RUN_FIX_PURPOSE: &str = "Fix run: make the workflow run in fix_run pass, pushing to the root's pull request. Read context run-failure for its failing jobs. To show it passes, start the workflow again and complete with that run's link in `runs`.";
+
 /// What an `update_branch` opened because the default branch went green adds to its purpose.
 const MAIN_GREEN: &str = " The default branch is green again after a break this request's check inherited from it: merge it in so the check runs on the fix. If the check still fails after that, it is the request's own failure and becomes fix work.";
 
@@ -4065,6 +4084,9 @@ fn purpose_of(item: &kbl_core::work_fold::Item) -> Option<String> {
     }
     if item.check.is_some() {
         return Some(CHECK_PURPOSE.to_owned());
+    }
+    if item.fix_run.is_some() {
+        return Some(RUN_FIX_PURPOSE.to_owned());
     }
     let p = purpose(item.work)?;
     let semantic = item.fix_check.as_ref().is_some_and(|f| f.semantic_conflict);
@@ -4096,7 +4118,12 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
                 || i.update_branch.is_some()
         })
         .and_then(|i| i.parent.as_ref())
-        .and_then(|p| state.items.get(p));
+        .and_then(|p| state.items.get(p))
+        // A failed run's fix pushes to the root's request, however deep it sits.
+        .or_else(|| {
+            item.filter(|i| i.fix_run.is_some())
+                .and_then(|i| state.items.get(&i.root))
+        });
     let pr_branch = match owner {
         Some(root) => kbl_core::work::pr_branch(&root.id),
         None => kbl_core::work::pr_branch(&delivery.item),
@@ -4127,6 +4154,8 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
             "finding": item.and_then(|i| i.finding),
             // The failed check to make pass; its log excerpt is context `check_log`.
             "fix_check": item.and_then(|i| i.fix_check.as_ref()),
+            // The failed run to make pass; its jobs are context `run-failure`.
+            "fix_run": item.and_then(|i| i.fix_run.as_ref()),
             // The red default branch to make green; its log excerpt is context `main_log`.
             "fix_main": item.and_then(|i| i.fix_main.as_ref()),
             // The conflicting request to bring up to date; its state is context `branch_conflict`.
