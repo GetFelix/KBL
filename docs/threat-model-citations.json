@@ -291,12 +291,12 @@
  "core/src/triage_policy.rs#TriagePolicy::parse": [
   "if rule.tiers.iter().any(|t| *t >= TIERS) {"
  ],
- "core/src/work.rs#PrSnapshot::consistent": [
-  "&& m.len() == 40"
- ],
  "core/src/work.rs#ProcedureRef::is_valid": [
   "&& self.name.len() <= MAX_PROCEDURE_NAME",
   "&& self.revision.len() <= MAX_PROCEDURE_REVISION"
+ ],
+ "core/src/work.rs#PrSnapshot::consistent": [
+  "&& m.len() == 40"
  ],
  "core/src/work.rs#Target::is_project": [
   "PROJECT_SOURCES.contains(&self.source.as_str())",
@@ -326,6 +326,19 @@
  "core/src/work_fold.rs#branch_conflict": [
   "if status.phase != PrPhase::Open || status.mergeable != Some(Mergeable::Conflicting) {",
   "self.open_branch_update(offset, root, &status.pr, false);"
+ ],
+ "core/src/work_fold.rs#draw_ask": [
+  "return Err(Reject::AsksSpent);"
+ ],
+ "core/src/work_fold.rs#note_assumption": [
+  "if r.assumptions.len() < MAX_ASSUMPTIONS {",
+  "question: cut_chars(question, ASSUMPTION_TEXT),"
+ ],
+ "core/src/work_fold.rs#open_branch_update": [
+  "if tries >= MAX_BRANCH_UPDATES || self.items.contains_key(&id) {"
+ ],
+ "core/src/work_fold.rs#main_went_green": [
+  "self.open_branch_update(offset, &root, &pr, true);"
  ],
  "core/src/work_fold.rs#can_take": [
   ".all(|n| capabilities.iter().any(|c| c.eq_ignore_ascii_case(n)))"
@@ -363,9 +376,6 @@
   "if checks.len() > MAX_EVIDENCE_CHECKS {",
   "return Err(Reject::WrongPr);"
  ],
- "core/src/work_fold.rs#draw_ask": [
-  "return Err(Reject::AsksSpent);"
- ],
  "core/src/work_fold.rs#finding": [
   "self.agent_holder(review, attempt, rec)?;",
   "if file.len() > MAX_FINDING_FILE",
@@ -384,9 +394,6 @@
   "if rec.actor != Actor::Tracker {",
   "Some(i) if self.mains[i].state == state => return Err(Reject::NoChange),"
  ],
- "core/src/work_fold.rs#main_went_green": [
-  "self.open_branch_update(offset, &root, &pr, true);"
- ],
  "core/src/work_fold.rs#may_answer": [
   ".filter(|q| q.work == WorkKind::Question)"
  ],
@@ -402,13 +409,6 @@
  "core/src/work_fold.rs#needs_you": [
   "if it.flagged && it.hold.is_none() {",
   "if matches!(it.assignee, Some(Assignee::Person(_)))"
- ],
- "core/src/work_fold.rs#note_assumption": [
-  "if r.assumptions.len() < MAX_ASSUMPTIONS {",
-  "question: cut_chars(question, ASSUMPTION_TEXT),"
- ],
- "core/src/work_fold.rs#open_branch_update": [
-  "if tries >= MAX_BRANCH_UPDATES || self.items.contains_key(&id) {"
  ],
  "core/src/work_fold.rs#park_wait": [
   "p.tries = p.tries.saturating_sub(1);"
@@ -561,7 +561,7 @@
   "return Err(Reject::Duplicate);"
  ],
  "core/src/work_fold/asks.rs#State::person_asks": [
-  "match self.needs_you(id) {"
+  "let (kind, at) = match self.needs_you(id) {"
  ],
  "core/src/work_fold/auto_merge.rs#State::auto_merge_ready": [
   "if !a.on || a.rules.is_none() || a.rules != view.rules {",
@@ -577,10 +577,6 @@
  ],
  "core/src/work_fold/auto_merge.rs#State::trip_auto_merge": [
   "self.stop_line(offset, at_ms, &target, LineCause::KillSwitch, reason, None);"
- ],
- "core/src/work_fold/baselines.rs#State::baselines": [
-  "if m.at_ms.saturating_add(within) > to_ms {",
-  "if let Some((n, by_pr, shared)) = followup(list, i, within) {"
  ],
  "core/src/work_fold/code.rs#State::check_item_code": [
   "if !plain_repo(repo) || check_symbol(symbol).is_err() {",
@@ -639,6 +635,10 @@
   "if pr.len() > MAX_PR_REF {",
   "if it.pr.as_deref() == Some(pr) {",
   "if it.reverted.is_some() {"
+ ],
+ "core/src/work_fold/baselines.rs#State::baselines": [
+  "if m.at_ms.saturating_add(within) > to_ms {",
+  "if let Some((n, by_pr, shared)) = followup(list, i, within) {"
  ],
  "core/src/work_fold/deploys.rs#State::rolled_back": [
   ".ok_or(Reject::UnknownEntry)?;",
@@ -871,6 +871,25 @@
  "core/src/work_fold/lanes.rs#State::lane_stats": [
   "let d = self.disagreement_with(&it.id, &broke);"
  ],
+ "core/src/work_fold/lanes.rs#check_lane_rules": [
+  "return Err(Reject::BadLane);"
+ ],
+ "core/src/work_fold/retro.rs#State::accepted_review_check": [
+  "return Err(Reject::StaleProposal);",
+  "checks: super::review_checks::check_review_checks(target, &checks)?,"
+ ],
+ "core/src/work_fold/retro.rs#State::comment_signal": [
+  ".is_some_and(|s| s.seen.iter().any(|x| x == id))"
+ ],
+ "core/src/work_fold/retro.rs#State::review_comments": [
+  "if rec.actor != Actor::Tracker {",
+  "if comments.len() > MAX_REVIEW_COMMENTS {",
+  "return Err(Reject::BadPath);",
+  "if it.pr.as_deref() != Some(pr) {"
+ ],
+ "core/src/work_fold/review_checks.rs#check_review_checks": [
+  "return Err(Reject::BadReviewCheck);"
+ ],
  "core/src/work_fold/lanes.rs#State::lanes_set": [
   "if rec.actor != Actor::Person {",
   "return Err(Reject::BadLane);"
@@ -881,9 +900,6 @@
  ],
  "core/src/work_fold/lanes.rs#State::with_lane_candidate": [
   "self.lane_candidate = Some(rules);"
- ],
- "core/src/work_fold/lanes.rs#check_lane_rules": [
-  "return Err(Reject::BadLane);"
  ],
  "core/src/work_fold/lines.rs#State::line_holds": [
   "WorkKind::FixCheck => stop.cause != LineCause::MainRed,"
@@ -902,16 +918,9 @@
   "if rec.actor != Actor::Person {",
   "reason_ok(reason)?;"
  ],
- "core/src/work_fold/retro.rs#State::accepted_review_check": [
-  "return Err(Reject::StaleProposal);",
-  "checks: super::review_checks::check_review_checks(target, &checks)?,"
- ],
  "core/src/work_fold/retro.rs#State::accepted_rules": [
   "if own.map(|r| r.version) != p.base {",
   "return Err(Reject::StaleProposal);"
- ],
- "core/src/work_fold/retro.rs#State::comment_signal": [
-  ".is_some_and(|s| s.seen.iter().any(|x| x == id))"
  ],
  "core/src/work_fold/retro.rs#State::maybe_open_retro": [
   "if scope.off || scope.open.is_some() || (count < threshold && by_comments.is_none()) {",
@@ -936,26 +945,9 @@
  "core/src/work_fold/retro.rs#State::retro_signal": [
   "if it.work == WorkKind::Retro || root_kind == Some(WorkKind::Retro) || it.verify.is_some() {"
  ],
- "core/src/work_fold/retro.rs#State::review_comments": [
-  "if rec.actor != Actor::Tracker {",
-  "if comments.len() > MAX_REVIEW_COMMENTS {",
-  "return Err(Reject::BadPath);",
-  "if it.pr.as_deref() != Some(pr) {"
- ],
  "core/src/work_fold/retro.rs#State::track_retro": [
   "if self.format() < FORMAT_V40 {",
   "} if agent && why.is_none_or(|w| w == ReleaseWhy::Failed) => Some(("
- ],
- "core/src/work_fold/review_checks.rs#State::open_check_reviews": [
-  "if for_request >= MAX_CHECK_REVIEWS_PER_REQUEST",
-  "let Some(matched) = check_matches(check, &changes) else {"
- ],
- "core/src/work_fold/review_checks.rs#State::review_checks_set": [
-  "if rec.actor != Actor::Person {",
-  "let kept = check_review_checks(target, checks)?;"
- ],
- "core/src/work_fold/review_checks.rs#check_review_checks": [
-  "return Err(Reject::BadReviewCheck);"
  ],
  "core/src/work_fold/structure.rs#State::pr_architecture": [
   "if rec.actor != Actor::Tracker {",
@@ -1045,9 +1037,6 @@
  "ingest/src/github.rs#command_thread": [
   "let walk = self.walk_comments(id, after, pages).await?;"
  ],
- "ingest/src/github.rs#compare": [
-  "404 => Ok(Compared::Unknown),"
- ],
  "ingest/src/github.rs#counted_checks": [
   ".any(|o| o.eq_ignore_ascii_case(&format!(\"{app}[bot]\")))",
   "if own.iter().any(|o| o.eq_ignore_ascii_case(by)) {"
@@ -1061,19 +1050,12 @@
   ".take(MAX_DIR_ENTRIES)",
   "let name = e[\"name\"].as_str().filter(|n| plain(n))?;"
  ],
- "ingest/src/github.rs#live_deploys": [
-  "|| d[\"transient_environment\"].as_bool() == Some(true)",
-  "envs.sort_by_key(|e| !e.production);"
- ],
  "ingest/src/github.rs#marker_with_write": [
   ".filter(|r| r[\"created_at\"].as_str().is_some_and(|t| t >= updated_at))"
  ],
  "ingest/src/github.rs#may_write": [
   "let yes = res.status == 200 && matches!(level, \"admin\" | \"write\");",
   "if let Some(known) = self.writers.lock().expect(\"writers\").get(&key) {"
- ],
- "ingest/src/github.rs#merge_pr": [
-  "json!({ \"sha\": head, \"merge_method\": \"squash\" }),"
  ],
  "ingest/src/github.rs#post_decision": [
   "if c.body.trim_end().ends_with(mark)",
@@ -1100,13 +1082,6 @@
  ],
  "ingest/src/github.rs#read_raw": [
   "(200, Some(text)) if raw && text.len() <= max => FileRead::Text(text.to_owned()),"
- ],
- "ingest/src/github.rs#reverted_by": [
-  "let Some(named) = line.strip_prefix(\"Reverts \") else {"
- ],
- "ingest/src/github.rs#reverted_commits": [
-  "if sha.len() == 40",
-  "&& sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))"
  ],
  "ingest/src/github.rs#review_state": [
   "fn review_state(reviews: &Value, author: &str, asked: bool) -> PrReview {"
@@ -1193,11 +1168,6 @@
  "ingest/src/sync.rs#Ingest::ask_on_issues": [
   ".any(|r| r.name == t.rule && r.ask_on_issue);"
  ],
- "ingest/src/sync.rs#Ingest::auto_merges": [
-  "if !self.settings.merge_due {",
-  "if !self.may_write_to(&key, &pr) {",
-  "if !self.write(&rec).await? {"
- ],
  "ingest/src/sync.rs#Ingest::incidents": [
   "eprintln!(\"kbl-ingest: could not read PagerDuty incidents: {e:#}\");"
  ],
@@ -1216,6 +1186,27 @@
  "ingest/src/sync.rs#foreign_pull_requests": [
   ".any(|repo| repo.eq_ignore_ascii_case(&pr.repo));"
  ],
+ "ingest/src/github.rs#live_deploys": [
+  "|| d[\"transient_environment\"].as_bool() == Some(true)",
+  "envs.sort_by_key(|e| !e.production);"
+ ],
+ "ingest/src/github.rs#compare": [
+  "404 => Ok(Compared::Unknown),"
+ ],
+ "ingest/src/github.rs#merge_pr": [
+  "json!({ \"sha\": head, \"merge_method\": \"squash\" }),"
+ ],
+ "ingest/src/github.rs#reverted_by": [
+  "let Some(named) = line.strip_prefix(\"Reverts \") else {"
+ ],
+ "ingest/src/github.rs#reverted_commits": [
+  "if sha.len() == 40",
+  "&& sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))"
+ ],
+ "ingest/src/sync.rs#outside": [
+  "if rule.outside_authors == Some(Mode::Admit)",
+  "Ok(writes == Some(false))"
+ ],
  "ingest/src/sync.rs#link": [
   "if links.complete {"
  ],
@@ -1231,10 +1222,6 @@
  ],
  "ingest/src/sync.rs#opening_rule": [
   "fn opening_rule(&self, repo: &str) -> Option<&Rule> {"
- ],
- "ingest/src/sync.rs#outside": [
-  "if rule.outside_authors == Some(Mode::Admit)",
-  "Ok(writes == Some(false))"
  ],
  "ingest/src/sync.rs#park_unmapped": [
   "if rule.target_for(issue).is_some() {"
@@ -1463,9 +1450,6 @@
  "tool/src/arch.rs#files_at": [
   "if at.is_empty() || at.starts_with('-') || at.contains(\"..\") || at.contains(':') {"
  ],
- "tool/src/backup.rs#work_records": [
-  "let backup = parse_backup(Log::Work, &text)?;"
- ],
  "tracker/src/auth.rs#SignIn::agent_token": [
   "\"iat\": now, \"exp\": now + AGENT_TOKEN_SECS, \"jti\": draw().ok()?, \"team\": team,"
  ],
@@ -1692,10 +1676,6 @@
  ],
  "tracker/src/http.rs#retro_set": [
   "as_person(&call, rk, record).await"
- ],
- "tracker/src/http.rs#review_checks": [
-  "if let Err(d) = call.person() {",
-  ".find(|t| !call.tracker().is_review_tier(t))"
  ],
  "tracker/src/http.rs#structure_approve": [
   "as_person(&call, rk, record).await"
@@ -2067,31 +2047,25 @@
   "if s.stage(id) != Some(Stage::Triage) {",
   "if it.outside_author {"
  ],
- "tracker/src/tracker/architecture.rs#Tracker::architecture_backfill": [
-  "return Err(refused(\"too_many_commits\"));",
-  "files_ok(&c.commit, &c.files)?;",
-  "return Err(refused(\"history_started\"));",
-  ".append(&mut core, Actor::Person, person.clone(), record)"
+ "tracker/src/tracker/architecture.rs#Tracker::architecture_read": [
+  ".ok_or_else(|| refused(\"no_such_tree\"))?,"
  ],
  "tracker/src/tracker/architecture.rs#Tracker::architecture_history_read": [
   "Some(WorkRecord::ArchitectureChanged { delta, .. }) => delta,",
   "_ => return Err(refused(\"no_such_change\")),"
  ],
+ "tracker/src/tracker/architecture.rs#Tracker::architecture_slice": [
+  "let repo = core.state.repo_of(item)?.repo.clone();"
+ ],
  "tracker/src/tracker/architecture.rs#Tracker::architecture_history_write": [
   "if core.state.format() < kbl_core::work::FORMAT_V58 {",
   ".append(&mut core, Actor::Tracker, self.0.me.clone(), record)"
  ],
- "tracker/src/tracker/architecture.rs#Tracker::architecture_read": [
-  ".ok_or_else(|| refused(\"no_such_tree\"))?,"
- ],
- "tracker/src/tracker/architecture.rs#Tracker::architecture_slice": [
-  "let repo = core.state.repo_of(item)?.repo.clone();"
- ],
- "tracker/src/tracker/architecture.rs#Tracker::ingest_architecture_put": [
-  "files_ok(commit, &files)?;",
-  "return Err(refused(\"not_wanted\"));",
-  "return Err(refused(\"too_many_repos\"));",
-  ".io(None, self.0.broker.cursor_put(LIST, bytes, version))"
+ "tracker/src/tracker/architecture.rs#Tracker::architecture_backfill": [
+  "return Err(refused(\"too_many_commits\"));",
+  "files_ok(&c.commit, &c.files)?;",
+  "return Err(refused(\"history_started\"));",
+  ".append(&mut core, Actor::Person, person.clone(), record)"
  ],
  "tracker/src/tracker/architecture.rs#Tracker::ingest_architecture_request": [
   "files_ok(head, &files)?;",
@@ -2100,6 +2074,15 @@
  "tracker/src/tracker/architecture.rs#files_ok": [
   "return Err(refused(\"bad_commit\"));",
   "if files.iter().any(|(p, _)| !file_path_ok(p)) {"
+ ],
+ "tracker/src/tracker/architecture.rs#Tracker::ingest_architecture_put": [
+  "files_ok(commit, &files)?;",
+  "return Err(refused(\"not_wanted\"));",
+  "return Err(refused(\"too_many_repos\"));",
+  ".io(None, self.0.broker.cursor_put(LIST, bytes, version))"
+ ],
+ "tool/src/backup.rs#work_records": [
+  "let backup = parse_backup(Log::Work, &text)?;"
  ],
  "tracker/src/tracker/architecture/drift.rs#Tracker::drift_repo_wanted": [
   "state.format() >= kbl_core::work::FORMAT_V62",
@@ -2493,5 +2476,22 @@
  ],
  "wasm/src/features.rs#MAX_GRAPH_EDGES": [
   "const MAX_GRAPH_EDGES: usize = 2000;"
+ ],
+ "tracker/src/http.rs#review_checks": [
+  "if let Err(d) = call.person() {",
+  ".find(|t| !call.tracker().is_review_tier(t))"
+ ],
+ "core/src/work_fold/review_checks.rs#State::review_checks_set": [
+  "if rec.actor != Actor::Person {",
+  "let kept = check_review_checks(target, checks)?;"
+ ],
+ "core/src/work_fold/review_checks.rs#State::open_check_reviews": [
+  "if for_request >= MAX_CHECK_REVIEWS_PER_REQUEST",
+  "let Some(matched) = check_matches(check, &changes) else {"
+ ],
+ "ingest/src/sync.rs#Ingest::auto_merges": [
+  "if !self.settings.merge_due {",
+  "if !self.may_write_to(&key, &pr) {",
+  "if !self.write(&rec).await? {"
  ]
 }
