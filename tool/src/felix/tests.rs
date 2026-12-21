@@ -39,6 +39,12 @@ fn only_a_shard_that_is_not_ready_is_retried() {
         anyhow::anyhow!("group seek not served: this broker is still opening the shard")
             .context("create group workers on agents.tasks.demo");
     assert!(is_not_ready(&not_ready));
+    let raft_not_open = anyhow::anyhow!(
+        "group seek refused: group seek not served: the Raft group of agents/default/agents.tasks.ci shard 0 is not open on this broker yet; retry"
+    )
+    .context("create group workers on agents.tasks.ci");
+    assert!(is_not_ready(&raft_not_open));
+    assert!(is_leaderless(&raft_not_open));
     assert!(!is_not_ready(&anyhow::anyhow!("permission denied")));
 }
 

@@ -36,6 +36,7 @@ try {
   );
 
   // A worker restarted under its name takes its task back without waiting out the claim.
+  // Felix 0.8 hands it back as the same delivery, so the attempt stays at 1 (Felix #2647).
   await planner.tool("task_post", { id: "mine", title: "mine", body: "x" });
   const before = await agent("w3");
   const mine = await before.tool("task_claim", { wait_seconds: 5 });
@@ -44,7 +45,7 @@ try {
   const started = Date.now();
   const after = await agent("w3");
   const back = await after.tool("task_claim", { wait_seconds: 10 });
-  check(back.claimed && back.task.id === "mine" && back.attempt === 2, "w3, restarted, got the task back");
+  check(back.claimed && back.task.id === "mine" && back.attempt === 1, "w3, restarted, got the task back as the same attempt");
   check(Date.now() - started < 30_000, "without waiting for the 90 second claim to lapse");
   await after.tool("task_complete", { task: "mine", result: "w3 did it" });
 

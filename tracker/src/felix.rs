@@ -12,8 +12,8 @@ use bytes::Bytes;
 pub(crate) use felix_client::ConditionalWrite;
 use felix_client::{
     AckMode, BrokerError, CacheCondition, ClientConfig, Connection, CursorErrorReason, ErrorCode,
-    GroupMember, GroupPollOptions, GroupRecord, RetryClass, StartPosition, SubscribeCursorError,
-    quic_client_config, root_store_from_pem_file,
+    GroupClaims, GroupMember, GroupPollOptions, GroupRecord, RetryClass, StartPosition,
+    SubscribeCursorError, quic_client_config, root_store_from_pem_file,
 };
 use kbl_core::org::{ORG_EVENTS, ORG_TRACKER_CACHE};
 use kbl_core::work::{LANES, READY_GROUP, WORK_EVENTS, ready_stream};
@@ -473,10 +473,20 @@ pub(crate) async fn connect(target: Target, kind: Kind) -> Result<Felix> {
         for lane in 0..LANES {
             let stream = ready_stream(lane);
             settle("create the ready groups", || felix.ensure_group(&stream)).await?;
+            settle("configure the ready groups' claims", || {
+                felix.configure_claims(&stream, READY_CLAIMS)
+            })
+            .await?;
         }
     }
     Ok(felix)
 }
+
+/// The ready groups stay durable: an agent that claimed an item must not see
+/// it handed to someone else after a failover. Felix's `leader` claims keep
+/// them in the leader's memory and would give the item out again, and a group
+/// nobody configured is `leader`.
+pub(crate) const READY_CLAIMS: GroupClaims = GroupClaims::Durable;
 
 /// Reads `work.events` from the control plane and refuses it unless its acks
 /// are durable.
@@ -688,6 +698,43 @@ impl Felix {
         }
         Ok(())
     }
+}
+
+impl Felix {
+    /// Sets the group's claims on `stream`, on every start so a group made by
+    /// an older KBL is switched too, then reads the setting back. Needs the
+    /// `group.manage` permission, which the tracker's `ns.manage` grants.
+    async fn configure_claims(&self, stream: &str, claims: GroupClaims) -> Result<()> {
+        let client = self.main().await?;
+        let (tenant, namespace) = (self.tenant(), self.namespace());
+        let set =
+            placed(|| client.group_configure(tenant, namespace, stream, 0, READY_GROUP, claims))
+                .await
+                .with_context(|| format!("set {READY_GROUP}'s claims on {stream}"))?;
+        // A broker answers with the setting in force; reading it back as well
+        // catches a broker that answered one thing and kept another.
+        let info = placed(|| client.group_describe(tenant, namespace, stream, 0, READY_GROUP))
+            .await
+            .with_context(|| format!("describe {READY_GROUP} on {stream}"))?;
+        claims_hold(stream, claims, set, info.claims)
+    }
+}
+
+/// Refuses a claims setting the broker did not keep.
+fn claims_hold(
+    stream: &str,
+    want: GroupClaims,
+    answered: GroupClaims,
+    described: GroupClaims,
+) -> Result<()> {
+    if answered != want || described != want {
+        return Err(Refused(format!(
+            "{READY_GROUP} on {stream} should hold {want:?} claims, but the broker answered \
+             {answered:?} and describes {described:?}"
+        ))
+        .into());
+    }
+    Ok(())
 }
 
 impl Broker for Felix {
@@ -1059,8 +1106,14 @@ impl Broker for Felix {
 /// How long a missing stream or cache is retried, as felix-client does.
 const NOT_FOUND_GRACE: Duration = Duration::from_secs(5);
 
-/// What a broker says while a new stream's shard has no owner yet or is still opening.
-const NOT_READY: [&str; 2] = ["not assigned", "still opening"];
+/// What a broker says while a new stream's shard has no owner yet or is still
+/// opening. A 0.8 broker says the shard's Raft group "is not open on this broker
+/// yet" until it has joined the group.
+const NOT_READY: [&str; 3] = [
+    "not assigned",
+    "still opening",
+    "is not open on this broker yet",
+];
 
 /// How long startup keeps retrying while a fresh broker settles its leases.
 const SETTLE_WAIT: Duration = Duration::from_secs(120);
@@ -1208,8 +1261,9 @@ async fn send(request: reqwest::RequestBuilder, doing: &str) -> Result<reqwest::
     bail!("{message}")
 }
 
-/// A request the control plane or IdP refused as wrong (a 4xx). Waiting does
-/// not change the answer, so startup does not retry it.
+/// A request refused as wrong: a 4xx from the control plane or IdP, or a
+/// broker that did not keep a group's claims setting. Waiting does not change
+/// the answer, so startup does not retry it.
 #[derive(Debug)]
 struct Refused(String);
 

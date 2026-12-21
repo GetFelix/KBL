@@ -821,8 +821,9 @@ Other lanes are polled only when the item was not found there.
 Each poll that hands out a record counts as a delivery attempt in Felix, and
 Felix dead-letters a record after five. So:
 
-- Each restart costs every held item one attempt (taking it back is a
-  redelivery). A hold survives four restarts; the fifth dead-letters its record.
+- A restart costs a held item nothing when Felix still has its delivery:
+  from Felix 0.8 a member that takes back its own delivery gets the same
+  attempt, not a new one (Felix #2647).
 - The backlog of Ready records costs nothing when the held item is found.
 - When an agent's delivery is gone, the first Ready record of each lane polled
   costs one attempt, once.
@@ -4857,3 +4858,7 @@ The first source is GetFelix/felix. Only issues labelled `agent-ok` are
 imported as claimable, and replication and storage safety work stays out. An
 agent works in its own worktree and opens a pull request, which goes through
 the same review and CI as any other. The tracker never merges.
+
+## Why the ready groups are durable
+
+The tracker sets the ready groups' claims to durable on every start, so a group made by an older KBL is switched too. An agent that claimed an item must not see it handed to someone else after a failover, and Felix's leader-held claims live in the leader's memory, so a new leader would give the item out again. Felix 0.8 gives a group nobody configured leader-held claims, so the setting is not optional. The tracker reads it back after setting it and refuses to start if the broker kept anything else. Setting claims needs `group.manage`, which the tracker gets through its `ns.manage` grant on the team's namespace.

@@ -1,0 +1,1 @@
+The tracker sets its ready groups' claims to durable on every start and reads the setting back, refusing to start if the broker kept anything else. On Felix 0.8 a group nobody configured holds leader claims, which a failover would hand to a second agent. The tracker's `ns.manage` grant carries the `group.manage` this needs.

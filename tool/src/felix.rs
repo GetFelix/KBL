@@ -9,8 +9,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 pub(crate) use felix_client::ConditionalWrite;
 use felix_client::{
-    AckMode, ClientConfig, Connection, CursorErrorReason, StartPosition, SubscribeCursorError,
-    quic_client_config, root_store_from_pem_file,
+    AckMode, BrokerError, ClientConfig, Connection, CursorErrorReason, RetryClass, StartPosition,
+    SubscribeCursorError, quic_client_config, root_store_from_pem_file,
 };
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -335,7 +335,7 @@ where
 }
 
 /// What a broker says while its shard has no leader to serve the request.
-const LEADERLESS: [&str; 7] = [
+const LEADERLESS: [&str; 8] = [
     "no longer holds a lease",
     "lease lapsed",
     "publish not served",
@@ -343,10 +343,17 @@ const LEADERLESS: [&str; 7] = [
     "no committed mark yet",
     "shard is not assigned to any broker",
     "still opening",
+    "is not open on this broker yet",
 ];
 
-/// What a broker says while a new stream's shard has no owner yet or is still opening.
-const NOT_READY: [&str; 2] = ["shard is not assigned to any broker", "still opening"];
+/// What a broker says while a new stream's shard has no owner yet or is still
+/// opening. A 0.8 broker says the shard's Raft group "is not open on this broker
+/// yet" until it has joined the group.
+const NOT_READY: [&str; 3] = [
+    "shard is not assigned to any broker",
+    "still opening",
+    "is not open on this broker yet",
+];
 
 /// Runs `op`, trying again while the broker says the shard is not ready. The
 /// control plane places a new stream's shard after it answers the create. No
@@ -424,6 +431,14 @@ pub(crate) fn is_leaderless(err: &anyhow::Error) -> bool {
 }
 
 fn is_not_ready(err: &anyhow::Error) -> bool {
+    // Felix classes a refusal it sends before applying anything as retry or
+    // retry_after.
+    if let Some(broker) = err.downcast_ref::<BrokerError>()
+        && matches!(broker.retry, RetryClass::Retry | RetryClass::RetryAfter)
+    {
+        return true;
+    }
+    // An older broker sends no class, only the words.
     let text = format!("{err:#}");
     NOT_READY.iter().any(|marker| text.contains(marker))
 }
