@@ -359,7 +359,7 @@
   "ReviewPass::Verify | ReviewPass::Check | ReviewPass::Select"
  ],
  "core/src/work_fold.rs#check_runs": [
-  "if !is_run_url(repo, &r.url) || runs[..n].iter().any(|o| o.url == r.url) {"
+  "if !is_run_url(&repo, &r.url) || runs[..n].iter().any(|o| o.url == r.url) {"
  ],
  "core/src/work_fold.rs#check_then": [
   "if par.depth.saturating_add(1) > max {",
