@@ -1485,7 +1485,7 @@ fn AccessPanel(page: Page, name: String, open: Signal<Option<String>>) -> Elemen
                                                 let path = format!("worker-keys/{}", encode_component(&g));
                                                 let (o, body) = app::sources_call(store, "GET", path, None).await;
                                                 if matches!(o, Outcome::Ok { .. }) {
-                                                    let opens = body.and_then(|b| parse_opens(&b).remove(&id));
+                                                    let opens = parse_opens(&body).remove(&id);
                                                     retiring.set(Some((id, opens)));
                                                 } else {
                                                     error.set(refusal_message(&o));

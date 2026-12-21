@@ -393,7 +393,7 @@ async fn retire(o: &OrgApp, key: &SecretKey, force: bool) -> (StatusCode, Value)
     .await
 }
 
-async fn config(o: &OrgApp) -> Value {
+async fn asked_config(o: &OrgApp) -> Value {
     let (status, body) = get_json(&o.app, "/v1/ingest/config?group=g1", Some("tok-i1")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     body
@@ -405,7 +405,7 @@ async fn reseal(
     proof_of: &SecretKey,
     to: &Envelope,
 ) -> (StatusCode, Value) {
-    let asked = config(o).await;
+    let asked = asked_config(o).await;
     let challenge = asked["reseal"][0]["challenge"].as_str().unwrap();
     let challenge = PublicKey::from_base64(challenge).unwrap();
     let body = json!({
@@ -435,10 +435,10 @@ async fn a_worker_holding_the_secret_seals_it_to_the_keys_the_group_now_has() {
     .await;
     assert_eq!(status, StatusCode::OK);
     // Sealed to the group's keys: nothing to do.
-    assert!(config(&o).await["reseal"].is_null());
+    assert!(asked_config(&o).await["reseal"].is_null());
 
     add_key(&o, "tok-ops", &two.public().line()).await;
-    let asked = config(&o).await;
+    let asked = asked_config(&o).await;
     assert_eq!(asked["connection"]["sealed_to"], json!([one.public().id()]));
     assert_eq!(asked["reseal"][0]["connection"], "gh");
     assert_eq!(asked["reseal"][0]["version"], 2);
@@ -461,7 +461,7 @@ async fn a_worker_holding_the_secret_seals_it_to_the_keys_the_group_now_has() {
     );
     let (status, body) = reseal(&o, &one, &one, &both).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(config(&o).await["reseal"].is_null());
+    assert!(asked_config(&o).await["reseal"].is_null());
     let (_, got) = get_json(&o.app, "/v1/ingest/secrets/gh", Some("tok-i1")).await;
     assert_eq!(serde_json::from_value::<Envelope>(got).unwrap(), both);
     assert_eq!(connection(&o).await["secret_version"], 2);
@@ -470,7 +470,7 @@ async fn a_worker_holding_the_secret_seals_it_to_the_keys_the_group_now_has() {
     // the secret is to be sealed again without it.
     assert_eq!(retire(&o, &one, false).await.0, StatusCode::OK);
     assert_eq!(
-        config(&o).await["reseal"][0]["keys"]
+        asked_config(&o).await["reseal"][0]["keys"]
             .as_array()
             .unwrap()
             .len(),

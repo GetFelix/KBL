@@ -781,7 +781,10 @@ async fn the_heartbeat_reply_carries_until_ms_to_the_worker() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let api = crate::tracker_api::Http::new(&base, "tok".into()).unwrap();
-    let (got, pool) = api.heartbeat("g1", "i1", false, &[], None).await.unwrap();
+    let (got, pool) = api
+        .heartbeat("g1", "i1", false, &[], None, &[])
+        .await
+        .unwrap();
     assert_eq!(pool, Some(5));
     assert_eq!(
         got,
