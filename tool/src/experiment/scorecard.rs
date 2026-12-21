@@ -79,7 +79,7 @@ pub(crate) fn export(
         Ok(rec) => Some(rec.at_ms),
         Err(ReadError::Newer { .. } | ReadError::Malformed(_)) => None,
     });
-    let end = to_ms.unwrap_or_else(|| match newest {
+    let end = to_ms.unwrap_or(match newest {
         Some(t) if at_given => t,
         _ => now_ms,
     });
