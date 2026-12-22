@@ -4,7 +4,7 @@
 //! person writes.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -59,7 +59,15 @@ pub(super) fn routes<B: Broker>() -> Router<Arc<App<B>>> {
         )
         .route("/v1/ingest/decide", post(decide::<B>))
         .route("/v1/ingest/logins/prove", post(prove_login::<B>))
-        .route("/v1/ingest/state/{source}", get(load::<B>).put(save::<B>))
+        .route(
+            "/v1/ingest/state/{source}",
+            get(load::<B>)
+                .put(save::<B>)
+                .delete(delete_old::<B>)
+                // 4 MiB of state, with room for the lease claim around it.
+                .layer(DefaultBodyLimit::max(5 << 20)),
+        )
+        .route("/v1/ingest/status/{source}", put(status::<B>))
         .route("/v1/ingest/config", get(config::<B>))
         .route("/v1/ingest/leases", put(leases::heartbeat::<B>))
         .route(
@@ -76,6 +84,7 @@ pub(super) fn routes<B: Broker>() -> Router<Arc<App<B>>> {
         )
 }
 
+mod fence;
 pub(super) mod leases;
 
 /// Config long polls held at once across the tracker. One per worker; well
@@ -116,6 +125,8 @@ struct BackoffBody {
 #[derive(Deserialize)]
 struct RecordBody {
     record: WorkRecord,
+    #[serde(default)]
+    lease: Option<fence::Claim>,
 }
 
 #[derive(Deserialize)]
@@ -123,6 +134,22 @@ struct SaveBody {
     state: serde_json::Value,
     /// The version the state was read at; none when it was absent.
     version: Option<u64>,
+    #[serde(default)]
+    lease: Option<fence::Claim>,
+}
+
+#[derive(Deserialize)]
+struct DeleteQuery {
+    version: u64,
+}
+
+#[derive(Deserialize)]
+struct StatusBody {
+    ok: bool,
+    #[serde(default)]
+    items: u64,
+    #[serde(default)]
+    lease: Option<fence::Claim>,
 }
 
 const STATE_OF_OTHER: super::Denied = (
@@ -157,6 +184,15 @@ async fn record<B: Broker>(
             None => return super::org_unavailable(),
         },
     };
+    if call.teams.org().is_some() {
+        let sources = match call.tracker().ingest_record_sources(&body.record).await {
+            Ok(s) => s,
+            Err(e) => return reply(Err(e)),
+        };
+        if let Err(res) = fence::check(&call, &w.key, body.lease.as_ref(), &sources).await {
+            return *res;
+        }
+    }
     reply(
         call.tracker()
             .ingest_record_checked(w.key, w.source.as_deref(), body.record, closed.as_deref())
@@ -531,15 +567,71 @@ async fn save<B: Broker>(
     Path(source): Path<String>,
     Json(body): Json<SaveBody>,
 ) -> Response {
+    let w = match call.worker() {
+        Ok(w) if w.may_keep(&source) => w,
+        Ok(_) => return denied(STATE_OF_OTHER),
+        Err(d) => return denied(d),
+    };
+    // Splitting the old blob creates entries for sources other workers hold.
+    let split = match source.split_once(':') {
+        Some((vendor, _)) if body.version.is_none() => {
+            match call.tracker().ingest_has_old(vendor).await {
+                Ok(has) => has,
+                Err(e) => return reply(Err(e)),
+            }
+        }
+        _ => false,
+    };
+    if !split {
+        let sources = std::slice::from_ref(&source);
+        if let Err(res) = fence::check(&call, &w.key, body.lease.as_ref(), sources).await {
+            return *res;
+        }
+    }
+    reply(
+        call.tracker()
+            .ingest_save(&source, &body.state, body.version)
+            .await,
+    )
+}
+
+/// `DELETE /v1/ingest/state/{source}?version=`: removes the blob an older
+/// build kept under an adapter's name.
+async fn delete_old<B: Broker>(
+    call: Call<B>,
+    Path(source): Path<String>,
+    Query(q): Query<DeleteQuery>,
+) -> Response {
     match call.worker() {
         Ok(w) if !w.may_keep(&source) => denied(STATE_OF_OTHER),
-        Ok(_) => reply(
-            call.tracker()
-                .ingest_save(&source, &body.state, body.version)
-                .await,
-        ),
+        Ok(_) => reply(call.tracker().ingest_delete_old(&source, q.version).await),
         Err(d) => denied(d),
     }
+}
+
+/// `PUT /v1/ingest/status/{source}`: how the holder's last poll went.
+async fn status<B: Broker>(
+    call: Call<B>,
+    Path(source): Path<String>,
+    Json(body): Json<StatusBody>,
+) -> Response {
+    let w = match call.worker() {
+        Ok(w) if w.may_keep(&source) => w,
+        Ok(_) => return denied(STATE_OF_OTHER),
+        Err(d) => return denied(d),
+    };
+    let sources = std::slice::from_ref(&source);
+    if let Err(res) = fence::check(&call, &w.key, body.lease.as_ref(), sources).await {
+        return *res;
+    }
+    let at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    reply(
+        call.tracker()
+            .ingest_status(&source, body.ok, body.items, &w.key, at_ms)
+            .await,
+    )
 }
 
 const POOL_OF_OTHER: super::Denied = (

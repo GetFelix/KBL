@@ -1770,9 +1770,6 @@
   "let Some(o) = call.teams.org() else {",
   "let Some(role) = o.org.role_in(&team, person) else {"
  ],
- "tracker/src/http/ingest.rs#load": [
-  "Ok(w) if !w.may_keep(&source) => denied(STATE_OF_OTHER),"
- ],
  "tracker/src/http/ingest.rs#pool_for": [
   "Err(Box::new(denied(POOL_OF_OTHER)))"
  ],
@@ -2297,9 +2294,6 @@
   "if text.len() > kbl_core::work::MAX_SPEC_BYTES {",
   "return Err(refused(\"not_wanted\"));"
  ],
- "tracker/src/tracker/ingest.rs#ingest_state": [
-  "let name = state_name(source)?;"
- ],
  "tracker/src/tracker/logins.rs#Tracker::ingest_decide": [
   "if tied.is_some_and(|s| s != t.source) {",
   ".decide_verdict(&cmd, now_ms(), |p| may(p, f, target));"
@@ -2515,5 +2509,26 @@
   "if !self.settings.merge_due {",
   "if !self.may_write_to(&key, &pr) {",
   "if !self.write(&rec).await? {"
+ ],
+ "tracker/src/tracker/ingest.rs#state_name": [
+  "return Ok(format!(\"ingest/state/{source}\"));"
+ ],
+ "tracker/src/config.rs#Worker::may_keep": [
+  "self.source.as_deref().is_none_or(|own| own == vendor)"
+ ],
+ "tracker/src/http/ingest/fence.rs#check": [
+  "lease.holder.as_deref() == Some(me.as_str())"
+ ],
+ "tracker/src/http/ingest.rs#save": [
+  "if let Err(res) = fence::check(&call, &w.key, body.lease.as_ref(), sources).await {"
+ ],
+ "tracker/src/tracker/ingest.rs#ingest_delete_old": [
+  "match self.0.broker.cursor_delete(name.as_str(), version).await {"
+ ],
+ "tracker/src/http/ingest.rs#status": [
+  "if let Err(res) = fence::check(&call, &w.key, body.lease.as_ref(), sources).await {"
+ ],
+ "tracker/src/tracker/ingest.rs#ingest_status": [
+  "let bytes = state.map_or(0, |(b, _)| b.len());"
  ]
 }

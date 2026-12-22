@@ -663,6 +663,11 @@ before it.
    live workers and the local 60 s upstream fence. Rules stay in `ingest.json`.
 2. **Per-source state and fencing.** `ingest/state/{source}` with the blob split on first start, epoch
    fencing on state and records, per-source status keys, installation tokens in chunks of at most 500.
+   *Built in #342:* all four. A source is fenced once a worker has leased it, and an entry may be created without
+   a lease only while the old blob waits to be split. A request about a repo the worker holds no lease on, or about
+   no repo, uses a token for the whole installation. A state past 75% of the cap is logged and marked `near_cap` in
+   `ingest/status/{source}`. *Not yet:* the Sources page does not read `ingest/status`, so it shows no
+   "Needs attention" for it.
 3. **Request budget and adaptive polling.** The tracker's split per worker on the config route, token buckets
    charged what the vendor reports, an interval per source, shared `blocked_until` per pool, reconcile spread
    over polls, pull request and checks reads that follow change and stay within the share.

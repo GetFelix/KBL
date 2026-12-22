@@ -3,6 +3,7 @@
 //! about to expire. The key, the JWT and the token are never logged and
 //! never put in an error.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -74,6 +75,27 @@ pub(crate) fn narrowed(granted: &Value) -> Option<Value> {
     Some(Value::Object(out))
 }
 
+/// The most repositories GitHub lets one installation token name.
+const MAX_REPOS: usize = 500;
+
+/// The leased repos, as `owner/name`, or none for a worker with no lease,
+/// whose token then reaches the whole installation.
+pub(crate) type Leased = Arc<dyn Fn() -> Option<Vec<String>> + Send + Sync>;
+
+/// The repository names of the chunk of `leased` that holds `repo`
+/// (`owner/name`), or none when it is not leased.
+fn chunk_of(mut leased: Vec<String>, repo: &str) -> Option<Vec<String>> {
+    leased.sort_by_key(|r| r.to_ascii_lowercase());
+    let at = leased.iter().position(|r| r.eq_ignore_ascii_case(repo))?;
+    let start = at / MAX_REPOS * MAX_REPOS;
+    Some(
+        leased[start..(start + MAX_REPOS).min(leased.len())]
+            .iter()
+            .map(|r| r.split_once('/').map_or(r.as_str(), |(_, n)| n).to_owned())
+            .collect(),
+    )
+}
+
 /// Unix seconds. A function so tests move time.
 pub(crate) type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 /// Where progress lines go. A function so tests can read them.
@@ -90,6 +112,18 @@ pub(crate) fn system_clock() -> Clock {
 pub(crate) fn stderr_log() -> Log {
     Arc::new(|m| eprintln!("kbl-ingest: {m}"))
 }
+
+/// GitHub's `422` to a mint: it cannot name these repositories.
+#[derive(Debug)]
+struct Unprocessable(String);
+
+impl fmt::Display for Unprocessable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unprocessable {}
 
 struct Cached {
     token: String,
@@ -110,7 +144,12 @@ pub(crate) struct AppAuth {
     /// to the vendor like any other.
     budget: Option<Arc<Budget>>,
     // Held across the mint, so requests that arrive together mint once.
-    cache: Mutex<Option<Cached>>,
+    // Keyed by the repositories the token names; none names them all.
+    cache: Mutex<BTreeMap<Vec<String>, Cached>>,
+    leased: Option<Leased>,
+    /// Chunks GitHub refused to mint for, such as one naming a repository
+    /// the installation does not hold.
+    refused: std::sync::Mutex<BTreeSet<Vec<String>>>,
     installation_id: Mutex<Option<u64>>,
     /// What the installation granted the App, as GitHub last said.
     granted: Mutex<Option<Value>>,
@@ -159,7 +198,9 @@ impl AppAuth {
             clock,
             log,
             budget: None,
-            cache: Mutex::new(None),
+            cache: Mutex::new(BTreeMap::new()),
+            leased: None,
+            refused: std::sync::Mutex::default(),
             installation_id: Mutex::new(match cfg.installation {
                 Installation::Id(id) => Some(id),
                 _ => None,
@@ -173,34 +214,75 @@ impl AppAuth {
         self
     }
 
+    /// Scopes each token to a chunk of the repos `leased` answers.
+    pub(crate) fn scoped_to(mut self, leased: Leased) -> Self {
+        self.leased = Some(leased);
+        self
+    }
+
     /// The App id, for error messages. Not a secret.
     pub(crate) fn id(&self) -> &str {
         &self.app_id
     }
 
-    /// A token with more than the refresh margin left, minted if needed.
+    /// A token for the whole installation, minted if needed.
+    #[cfg(test)]
     pub(crate) async fn token(&self) -> Result<String> {
+        self.token_for(None).await
+    }
+
+    /// A token with more than the refresh margin left, minted if needed, for a
+    /// request about `repo`. A leased repo gets the token of its chunk of at
+    /// most [`MAX_REPOS`]. A request about no repo, or one outside the leases
+    /// (a read of a pull request elsewhere), gets the whole installation's.
+    pub(crate) async fn token_for(&self, repo: Option<&str>) -> Result<String> {
+        let chunk = repo.and_then(|repo| chunk_of(self.leased.as_ref()?()?, repo));
+        let Some(chunk) = chunk else {
+            return self.cached(Vec::new()).await;
+        };
+        let refused = self
+            .refused
+            .lock()
+            .expect("refused chunks")
+            .contains(&chunk);
+        if !refused {
+            match self.cached(chunk.clone()).await {
+                Err(e) if e.is::<Unprocessable>() => {
+                    (self.log)(&format!(
+                        "{e}; minting a token for each of these {} repositories alone",
+                        chunk.len()
+                    ));
+                    self.refused.lock().expect("refused chunks").insert(chunk);
+                }
+                other => return other,
+            }
+        }
+        let name = repo.and_then(|r| r.split_once('/')).map(|(_, n)| n);
+        self.cached(name.into_iter().map(str::to_owned).collect())
+            .await
+    }
+
+    async fn cached(&self, repos: Vec<String>) -> Result<String> {
         let mut cache = self.cache.lock().await;
         let now = (self.clock)();
-        if let Some(c) = cache.as_ref()
+        if let Some(c) = cache.get(&repos)
             && (c.expires_at > now + REFRESH_BEFORE
                 || (c.minted_at..c.minted_at + REUSE_FOR).contains(&now))
         {
             return Ok(c.token.clone());
         }
-        let fresh = self.mint(now).await?;
+        let fresh = self.mint(now, &repos).await?;
         let token = fresh.token.clone();
-        *cache = Some(fresh);
+        // Chunks move as leases do; an expired one is not minted again.
+        cache.retain(|_, c| c.expires_at > now);
+        cache.insert(repos, fresh);
         Ok(token)
     }
 
     /// Drops the cached token, for GitHub having refused it.
     pub(crate) async fn forget(&self, token: &str) {
-        let mut cache = self.cache.lock().await;
         // Another request may have refreshed already; keep that one.
-        if cache.as_ref().is_some_and(|c| c.token == token) {
-            *cache = None;
-        }
+        self.cache.lock().await.retain(|_, c| c.token != token);
     }
 
     /// The login this App's comments carry, `<slug>[bot]`, which GitHub gives
@@ -224,7 +306,7 @@ impl AppAuth {
         Ok(format!("{slug}[bot]"))
     }
 
-    async fn mint(&self, now: u64) -> Result<Cached> {
+    async fn mint(&self, now: u64, repos: &[String]) -> Result<Cached> {
         let jwt = self.jwt(now)?;
         // A looked-up installation id goes stale when the App is uninstalled
         // and installed again, so a refused id is dropped and found once more.
@@ -233,7 +315,14 @@ impl AppAuth {
             let id = self.installation_id(&jwt).await?;
             let url = format!("{}/app/installations/{id}/access_tokens", self.api);
             let ask = self.granted(&jwt, id).await.as_ref().and_then(narrowed);
-            let body = ask.map(|p| json!({ "permissions": p }));
+            let mut body = serde_json::Map::new();
+            if let Some(p) = ask {
+                body.insert("permissions".into(), p);
+            }
+            if !repos.is_empty() {
+                body.insert("repositories".into(), json!(repos));
+            }
+            let body = (!body.is_empty()).then_some(Value::Object(body));
             let (status, body) = self.call("POST", &url, &jwt, body.as_ref()).await?;
             let stale = status == 404 || status == 401;
             if stale && !rediscovered && !matches!(self.installation, Installation::Id(_)) {
@@ -247,6 +336,13 @@ impl AppAuth {
             }
             break (id, status, body);
         };
+        if status == 422 && !repos.is_empty() {
+            return Err(anyhow::Error::new(Unprocessable(format!(
+                "GitHub would not mint a token naming {} repositories: {}",
+                repos.len(),
+                message(&body)
+            ))));
+        }
         if status != 201 && status != 200 {
             bail!(
                 "GitHub refused to mint an installation token for App {} installation {id} ({status}): {}",
