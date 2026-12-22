@@ -233,7 +233,7 @@ async fn an_analysis_must_name_a_stored_slice_that_agrees_and_derives_its_edges(
     let got = t.ingest_record(ingest.clone(), out.record.clone()).await;
     assert_eq!(why(got.unwrap_err()), "no_such_slice");
     let stored = t
-        .ingest_slice_put(None, out.slice_bytes.clone())
+        .ingest_slice_put(None, None, out.slice_bytes.clone())
         .await
         .unwrap();
     let WorkRecord::CodeAnalysisRead { slice, .. } = &out.record else {
@@ -262,7 +262,7 @@ async fn an_analysis_must_name_a_stored_slice_that_agrees_and_derives_its_edges(
     let read = t.feature_code_slice(&f, "o/r").await.unwrap();
     assert_eq!(read["slice"]["paths"][0]["path"], json!(["b", "x", "a"]));
     // A slice that is not one is refused, and so is one for a missing index.
-    let got = t.ingest_slice_put(None, b"{}".to_vec()).await;
+    let got = t.ingest_slice_put(None, None, b"{}".to_vec()).await;
     assert_eq!(why(got.unwrap_err()), "bad_slice");
     let other = CodeLinks {
         links: vec![CodeLink {
@@ -276,7 +276,7 @@ async fn an_analysis_must_name_a_stored_slice_that_agrees_and_derives_its_edges(
         kbl_core::artifact::ArtifactId::of(b"no").as_str(),
         &other,
     );
-    let got = t.ingest_slice_put(None, lone.slice_bytes).await;
+    let got = t.ingest_slice_put(None, None, lone.slice_bytes).await;
     assert_eq!(why(got.unwrap_err()), "no_such_index");
 }
 

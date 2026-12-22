@@ -464,7 +464,7 @@ async fn findings_become_children_and_proposals_and_a_verdict_ends_the_final_rev
         assert_eq!(v.verdict, MergeVerdict::Merge);
         assert!(core.state.merge_ready(&item("a1")));
     }
-    let roots = t.ingest_roots(None).await.unwrap();
+    let roots = t.ingest_roots(None, None).await.unwrap();
     assert_eq!(roots["roots"][0]["merge_ready"], true);
     t.ingest_record(
         key("ingest-gh"),
@@ -483,7 +483,7 @@ async fn findings_become_children_and_proposals_and_a_verdict_ends_the_final_rev
     )
     .await
     .unwrap();
-    let roots = t.ingest_roots(None).await.unwrap();
+    let roots = t.ingest_roots(None, None).await.unwrap();
     assert_eq!(roots["roots"][0]["merge_ready"], false);
     // Merging stays a person's action: nothing here closed the root.
     let core = t.0.core.lock().await;

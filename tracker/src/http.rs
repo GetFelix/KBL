@@ -79,15 +79,21 @@ struct App<B> {
     /// `ingest.json` has rules, which keeps its sources file-managed.
     file_managed:
         std::sync::Mutex<std::collections::HashMap<kbl_core::org::TeamName, std::time::Instant>>,
-    /// The lower-case ids of the sources each team may not write records
-    /// for, as of an org offset.
+    /// The lower-case ids of the sources closed to each team and of those
+    /// it owns, as of an org offset.
     closed: std::sync::Mutex<std::collections::HashMap<kbl_core::org::TeamName, ClosedAt>>,
     /// Bumped when a source check is queued here, to wake held config polls.
     checks_changed: tokio::sync::watch::Sender<u64>,
 }
 
-/// An org offset and the source ids closed to a team as of it.
-type ClosedAt = (u64, Arc<std::collections::BTreeSet<String>>);
+/// An org offset and, as of it, the source ids closed to a team and its own.
+type ClosedAt = (
+    u64,
+    (
+        Arc<std::collections::BTreeSet<String>>,
+        Arc<std::collections::BTreeSet<String>>,
+    ),
+);
 
 /// The team named by a `/v1/teams/{team}/` path, set by [`in_team`] only.
 #[derive(Clone)]
@@ -505,6 +511,20 @@ async fn in_team<B: Broker>(work: Router, app: Arc<App<B>>, req: Request) -> Res
         let res = agents::route(app, &team, &rest, req).await;
         record_request(
             "/v1/teams/{team}/agents/{*rest}",
+            method.as_str(),
+            res.status(),
+            started.elapsed(),
+        );
+        return res;
+    }
+    // `ingest/...` is the team form of the worker's own routes, below.
+    if rest == "ingest" {
+        let team = team.to_owned();
+        let method = req.method().clone();
+        let started = std::time::Instant::now();
+        let res = agents::add_ingest(&app, &team, req).await;
+        record_request(
+            "/v1/teams/{team}/ingest",
             method.as_str(),
             res.status(),
             started.elapsed(),

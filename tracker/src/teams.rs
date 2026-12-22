@@ -18,7 +18,7 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::JoinSet;
 
 use crate::auth::SignIn;
-use crate::config::{Caller, Tokens};
+use crate::config::{Caller, Tokens, Worker as IngestWorker};
 use crate::felix::Broker;
 use crate::org::{Org, OrgUnavailable};
 use crate::saves::Saves;
@@ -95,6 +95,11 @@ impl<B> Team<B> {
     /// The agents the token file names in this team.
     pub(crate) fn file_agents(&self) -> Vec<AgentName> {
         self.tokens.agent_names()
+    }
+
+    /// Whether the token file names an ingest worker of this name in this team.
+    pub(crate) fn has_file_ingest(&self, worker: &str) -> bool {
+        self.tokens.has_ingest(worker)
     }
 
     /// Whether the token file names this person in this team.
@@ -335,12 +340,23 @@ impl<B: Broker> Teams<B> {
                 found.push((team.clone(), caller));
             }
         }
-        // An agent added with `agent add` is on org.events, bound to one team.
+        // An agent added with `agent add`, or an ingest worker added with
+        // `ingest add`, is on org.events, bound to one team.
         match self.org.as_ref().map(|o| o.org.who(token)) {
             Some(Ok(Some(Principal::Agent { team, agent }))) => {
                 if let (Some(team), Ok(agent)) = (self.find(&team), AgentName::new(agent.as_str()))
                 {
                     found.push((team, Caller::Agent(agent)));
+                }
+            }
+            Some(Ok(Some(Principal::Ingest { team, name }))) => {
+                if let Some(team) = self.find(&team) {
+                    let worker = IngestWorker {
+                        key: name,
+                        source: None,
+                        team_bound: true,
+                    };
+                    found.push((team, Caller::Ingest(worker)));
                 }
             }
             // A person added with `member add`, in the teams they are a member of.

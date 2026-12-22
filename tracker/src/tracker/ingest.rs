@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::{Error, TextRead, Tracker};
 use crate::felix::Broker;
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 /// Features one listing names, and spec commits it asks to copy for each.
 const MAX_LISTED_FEATURES: usize = 100;
@@ -40,6 +41,90 @@ const MAX_STATE_BYTES: usize = 4 << 20;
 /// request's state on a root from any source, since an agent's request lives
 /// here whatever tracker the issue is in.
 const PULL_REQUEST_SOURCE: &str = "github";
+
+/// The sources one ingest call may not reach, by lower-case source id.
+#[derive(Default)]
+pub(crate) struct Shut {
+    /// Another team's sources, and those this team removed.
+    closed: Arc<BTreeSet<String>>,
+    /// For a token bound to a team, the only sources it reaches.
+    only: Option<Arc<BTreeSet<String>>>,
+}
+
+impl Shut {
+    pub(crate) fn new(closed: Arc<BTreeSet<String>>, only: Option<Arc<BTreeSet<String>>>) -> Self {
+        Self { closed, only }
+    }
+
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        let id = id.to_ascii_lowercase();
+        self.closed.contains(&id) || self.only.as_ref().is_some_and(|o| !o.contains(&id))
+    }
+
+    /// Whether the token is bound to a team, so everything it does not own
+    /// is shut, not only what another team owns.
+    pub(crate) fn team_bound(&self) -> bool {
+        self.only.is_some()
+    }
+
+    /// Whether a team-bound token's team owns a source of `vendor`.
+    pub(crate) fn has_vendor(&self, vendor: &str) -> bool {
+        self.only.as_ref().is_some_and(|o| {
+            o.iter()
+                .any(|s| s.split_once(':').is_some_and(|(v, _)| v == vendor))
+        })
+    }
+
+    /// Whether a team-bound token may keep state under `source`: the id of a
+    /// source its team owns, or the name of a vendor it has a source of.
+    pub(crate) fn keeps(&self, source: &str) -> bool {
+        if source.contains(':') {
+            self.only.is_some() && !self.contains(source)
+        } else {
+            self.has_vendor(source)
+        }
+    }
+
+    pub(crate) fn has_target(&self, source: &str, repo: &str) -> bool {
+        !self.contains(&format!("{source}:{repo}"))
+    }
+
+    /// Whether every source `record` touches is the team's, and it touches at
+    /// least one: each existing item it names, by its root's target and its
+    /// own, and each source the record names itself. A record this cannot
+    /// place is refused.
+    fn covers(&self, state: &State, record: &WorkRecord) -> bool {
+        let mut ids = source_ids(state, record);
+        match record {
+            WorkRecord::SourceStalled { source, repo, .. } => {
+                ids.push(format!("{source}:{repo}"));
+            }
+            WorkRecord::Incident { repos, .. } => {
+                ids.extend(repos.iter().map(|t| format!("{}:{}", t.source, t.repo)));
+            }
+            _ => {}
+        }
+        // An import names its item before the item is there, or attaches an
+        // accepted prerequisite; either way its own id says the source.
+        if !matches!(record, WorkRecord::Imported { .. }) {
+            for id in targets(record).into_iter().chain(record.item()) {
+                let Some(item) = state.items.get(id) else {
+                    continue;
+                };
+                let root = state.items.get(&item.root).and_then(|r| r.target.as_ref());
+                let Some(root) = root else {
+                    return false;
+                };
+                ids.extend(
+                    std::iter::once(root)
+                        .chain(item.target.as_ref())
+                        .map(|t| format!("{}:{}", t.source, t.repo)),
+                );
+            }
+        }
+        !ids.is_empty() && ids.iter().all(|id| !self.contains(id))
+    }
+}
 
 /// Whether ingest may write this record. Budgets, claims, answers and the
 /// records a person writes are not among them. Of the feature records it may
@@ -320,15 +405,16 @@ impl<B: Broker> Tracker<B> {
     /// Appends an upstream sync record if the fold accepts it. A worker tied
     /// to a `source` acts only on that source's roots, except that the pull
     /// request worker may also record the state of a request for any root.
-    /// A record about a source in `closed` (lower-case source ids) is
-    /// refused: one another team owns, or one this team removed. A root is
-    /// matched by its repo, so a Jira root, which has none, is not checked.
+    /// A record about a source in `closed` is refused: one another team
+    /// owns, or one this team removed. A root is matched by its target, and
+    /// one without a target is not checked. For a team-bound token a record
+    /// must be placed in the team's own sources ([`Shut::covers`]).
     pub(crate) async fn ingest_record_checked(
         &self,
         by: Key,
         source: Option<&str>,
         record: WorkRecord,
-        closed: Option<&BTreeSet<String>>,
+        closed: Option<&Shut>,
     ) -> Result<Value, Error> {
         let proposal = matches!(record, WorkRecord::RulingProposed { .. });
         let result = self.ingest_record_inner(by, source, record, closed).await;
@@ -349,7 +435,7 @@ impl<B: Broker> Tracker<B> {
         by: Key,
         source: Option<&str>,
         mut record: WorkRecord,
-        closed: Option<&BTreeSet<String>>,
+        closed: Option<&Shut>,
     ) -> Result<Value, Error> {
         if !allowed(&record) {
             return Err(refused("not_allowed"));
@@ -481,9 +567,10 @@ impl<B: Broker> Tracker<B> {
                 return Err(refused("wrong_source"));
             }
             if let Some(closed) = closed
-                && source_ids(&core.state, &record)
+                && (source_ids(&core.state, &record)
                     .iter()
-                    .any(|id| closed.contains(&id.to_ascii_lowercase()))
+                    .any(|id| closed.contains(id))
+                    || (closed.team_bound() && !closed.covers(&core.state, &record)))
             {
                 return Err(refused("source_closed"));
             }
@@ -667,7 +754,11 @@ impl<B: Broker> Tracker<B> {
     /// may open an upstream issue for. A worker tied to a source other than the
     /// pull request source sees only that source's; the pull request worker
     /// sees every root, to record a request's state on it.
-    pub(crate) async fn ingest_roots(&self, tied: Option<&str>) -> Result<Value, Error> {
+    pub(crate) async fn ingest_roots(
+        &self,
+        tied: Option<&str>,
+        closed: Option<&Shut>,
+    ) -> Result<Value, Error> {
         let only = tied.filter(|s| *s != PULL_REQUEST_SOURCE);
         self.begin().await?;
         let mut fetched: HashMap<u64, TextRead> = HashMap::new();
@@ -679,6 +770,11 @@ impl<B: Broker> Tracker<B> {
                 .filter(|(source, _, _)| only.is_none_or(|o| o == *source))
                 .filter_map(|(source, upstream_id, item)| {
                     let it = core.state.items.get(item)?;
+                    if let Some(c) = closed.filter(|c| c.team_bound())
+                        && !(it.target.as_ref()).is_some_and(|t| c.has_target(&t.source, &t.repo))
+                    {
+                        return None;
+                    }
                     Some(json!({
                         "item": item,
                         "source": source,
@@ -722,7 +818,11 @@ impl<B: Broker> Tracker<B> {
                 .into_iter()
                 .filter_map(|(it, waiter)| {
                     let target = it.target.as_ref()?;
-                    if only.is_some_and(|o| o != target.source.as_str()) {
+                    if only.is_some_and(|o| o != target.source.as_str())
+                        || closed.is_some_and(|c| {
+                            c.team_bound() && !c.has_target(&target.source, &target.repo)
+                        })
+                    {
                         return None;
                     }
                     let at = it.context.get(&prerequisite).copied();
@@ -912,14 +1012,12 @@ impl<B: Broker> Tracker<B> {
     pub(crate) async fn ingest_features(
         &self,
         tied: Option<&str>,
-        closed: Option<&BTreeSet<String>>,
+        closed: Option<&Shut>,
         want: &FeatureWant,
     ) -> Result<Value, Error> {
         self.begin().await?;
         let core = self.0.core.lock().await;
-        let shut = |source: &str, repo: &str| {
-            closed.is_some_and(|c| c.contains(&format!("{source}:{repo}").to_ascii_lowercase()))
-        };
+        let shut = |source: &str, repo: &str| closed.is_some_and(|c| !c.has_target(source, repo));
         let mut ids: Vec<&ItemId> = core.state.features.keys().collect();
         ids.sort();
         // Past the cursor first, then wrapped around to the start.
@@ -1066,7 +1164,11 @@ impl<B: Broker> Tracker<B> {
     /// The same bytes twice store once. A hash is only known after the copy is
     /// read, so the gate is that some open feature has a published commit
     /// still waiting for its copy; with none waiting nothing is stored.
-    pub(crate) async fn ingest_spec_put(&self, text: &str) -> Result<Value, Error> {
+    pub(crate) async fn ingest_spec_put(
+        &self,
+        text: &str,
+        closed: Option<&Shut>,
+    ) -> Result<Value, Error> {
         if text.len() > kbl_core::work::MAX_SPEC_BYTES {
             return Err(refused("too_big"));
         }
@@ -1074,10 +1176,19 @@ impl<B: Broker> Tracker<B> {
         self.begin().await?;
         let waiting = {
             let core = self.0.core.lock().await;
-            core.state
-                .features
-                .values()
-                .any(|f| f.closed.is_none() && f.published.iter().any(|c| c.digest.is_none()))
+            core.state.features.iter().any(|(id, f)| {
+                f.closed.is_none()
+                    && f.published.iter().any(|c| c.digest.is_none())
+                    && closed.filter(|c| c.team_bound()).is_none_or(|c| {
+                        (core.state.items.get(id).and_then(|i| i.target.as_ref())).is_some_and(
+                            |t| {
+                                let spec = f.spec.as_ref();
+                                c.has_target(&t.source, &t.repo)
+                                    && spec.is_none_or(|l| c.has_target(&t.source, &l.repo))
+                            },
+                        )
+                    })
+            })
         };
         if !waiting {
             return Err(refused("not_wanted"));
@@ -1100,7 +1211,11 @@ impl<B: Broker> Tracker<B> {
     /// open feature has a linked doc whose newest good read names this hash, so
     /// only text ingest read and recorded is stored. The same bytes twice store
     /// once, and a doc that is also a spec shares nothing with the spec copies.
-    pub(crate) async fn ingest_doc_put(&self, text: &str) -> Result<Value, Error> {
+    pub(crate) async fn ingest_doc_put(
+        &self,
+        text: &str,
+        closed: Option<&Shut>,
+    ) -> Result<Value, Error> {
         if text.len() > kbl_core::doc_read::MAX_DOC_BYTES {
             return Err(refused("too_big"));
         }
@@ -1108,12 +1223,18 @@ impl<B: Broker> Tracker<B> {
         self.begin().await?;
         let wanted = {
             let core = self.0.core.lock().await;
-            core.state.features.values().any(|f| {
+            core.state.features.iter().any(|(id, f)| {
+                let target = core.state.items.get(id).and_then(|i| i.target.as_ref());
                 f.closed.is_none()
-                    && f.docs
-                        .docs
-                        .values()
-                        .any(|d| d.read.as_ref().is_some_and(|r| r.digest == digest.as_str()))
+                    && f.docs.docs.values().any(|d| {
+                        d.read.as_ref().is_some_and(|r| r.digest == digest.as_str())
+                            && closed.filter(|c| c.team_bound()).is_none_or(|c| {
+                                target.is_some_and(|t| {
+                                    c.has_target(&t.source, &t.repo)
+                                        && c.has_target(&t.source, &d.repo)
+                                })
+                            })
+                    })
             })
         };
         if !wanted {

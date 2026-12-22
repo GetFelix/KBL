@@ -105,6 +105,9 @@ impl Worker {
 pub(crate) struct Worker {
     pub(crate) key: Key,
     pub(crate) source: Option<String>,
+    /// Minted for one team and on `org.events`, so it reaches only the
+    /// sources that team owns. The token file's workers are not.
+    pub(crate) team_bound: bool,
 }
 
 #[derive(Clone, Default)]
@@ -230,7 +233,12 @@ impl Tokens {
             .into_iter()
             .map(|(token, key)| {
                 let source = file.ingest_sources.get(key.as_str()).cloned();
-                (token, Worker { key, source })
+                let worker = Worker {
+                    key,
+                    source,
+                    team_bound: false,
+                };
+                (token, worker)
             })
             .collect();
         Ok(Self {
@@ -271,6 +279,10 @@ impl Tokens {
 
     pub(crate) fn agent_names(&self) -> Vec<AgentName> {
         self.agents.iter().map(|(_, a)| a.clone()).collect()
+    }
+
+    pub(crate) fn has_ingest(&self, worker: &str) -> bool {
+        self.ingest.iter().any(|(_, w)| w.key.as_str() == worker)
     }
 
     pub(crate) fn has_person(&self, person: &Key) -> bool {

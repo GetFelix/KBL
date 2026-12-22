@@ -93,6 +93,9 @@ enum Command {
     /// Add, list and revoke a team's agents on the tracker.
     #[command(subcommand)]
     Agent(agents::AgentCommand),
+    /// Add an ingest worker to a team on the tracker.
+    #[command(subcommand)]
+    Ingest(agents::IngestCommand),
     /// Give or take a team member's role on the tracker.
     #[command(subcommand)]
     Member(members::MemberCommand),
@@ -240,6 +243,7 @@ async fn serve() -> Result<()> {
         Command::Team(TeamCommand::Create(args)) => teams::team_create(target, args).await,
         Command::Prices(PricesCommand::Import(args)) => prices::import(target, args).await,
         Command::Agent(command) => agents::run(&target.namespace, command).await,
+        Command::Ingest(command) => agents::run_ingest(&target.namespace, command).await,
         Command::Member(command) => members::run(&target.namespace, command).await,
         Command::Source(command) => source::run(command),
         Command::Arch(arch::ArchCommand::History(args)) => arch::history::run(args).await,

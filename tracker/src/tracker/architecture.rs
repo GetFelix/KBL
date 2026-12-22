@@ -168,15 +168,13 @@ impl<B: Broker> Tracker<B> {
         state: &State,
         repo: &str,
         source: Option<&str>,
-        closed: Option<&BTreeSet<String>>,
+        closed: Option<&Shut>,
     ) -> Option<String> {
         state.items.values().find_map(|i| {
             let t = i.target.as_ref()?;
             (t.repo == repo
                 && source.is_none_or(|s| s == t.source)
-                && !closed.is_some_and(|c| {
-                    c.contains(&format!("{}:{repo}", t.source).to_ascii_lowercase())
-                }))
+                && !closed.is_some_and(|c| c.contains(&format!("{}:{repo}", t.source))))
             .then(|| t.source.clone())
         })
     }
@@ -199,7 +197,7 @@ impl<B: Broker> Tracker<B> {
     pub(crate) async fn ingest_architecture_put(
         &self,
         source: Option<&str>,
-        closed: Option<&BTreeSet<String>>,
+        closed: Option<&Shut>,
         repo: &str,
         commit: &str,
         files: Vec<(String, String)>,
@@ -316,7 +314,7 @@ impl<B: Broker> Tracker<B> {
     pub(crate) async fn ingest_architecture_request(
         &self,
         source: Option<&str>,
-        closed: Option<&BTreeSet<String>>,
+        closed: Option<&Shut>,
         repo: &str,
         pr: &str,
         head: &str,
@@ -345,9 +343,11 @@ impl<B: Broker> Tracker<B> {
                 i.parent.is_none()
                     && i.closed.is_none()
                     && i.pr.as_deref() == Some(pr)
-                    && i.target
-                        .as_ref()
-                        .is_some_and(|t| t.repo == repo && source.is_none_or(|w| w == t.source))
+                    && i.target.as_ref().is_some_and(|t| {
+                        t.repo == repo
+                            && source.is_none_or(|w| w == t.source)
+                            && closed.is_none_or(|c| c.has_target(&t.source, repo))
+                    })
             }) else {
                 return Err(refused("not_wanted"));
             };

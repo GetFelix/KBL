@@ -1745,7 +1745,7 @@ with the record's offset.
 | `GET /v1/teams/{team}/agents` | `org_admin` today; team `viewer` once roles exist | Nothing. Names, who added each, whether each is revoked, and what each holds. Token-file agents are listed with `token_file: true`; one whose name was revoked while minted carries `revoked_minted: true` instead of a second row. Built |
 | `DELETE /v1/teams/{team}/agents/{agent}` | `org_admin` today; whoever added it, or team `admin`, once roles exist | `agent_revoked`, then a `released` with the reason `revoked` on the team's log for each hold. Answers `{revoked, released, offset}`. Built |
 | `POST /v1/teams/{team}/sources` `{source, repo}` | Team `admin` | `source_added`. `409` with `why: source_owned` when another team owns it |
-| `POST /v1/teams/{team}/ingest` `{name}` | Team `admin` | `ingest_added`, with a new token answered once |
+| `POST /v1/teams/{team}/ingest` `{name}` | Team `admin`, `org_admin` | `ingest_added`, with a new token answered once: `{team, name, token, offset}`. `409` with `why: name_taken` when the token file or the log has the name. `kbl-tool ingest add <name> --team` calls it. Built |
 | `POST /v1/teams/{team}/grants` `{from_team, agents?, repos?, max_pending?}` | Team `admin` of the receiving team | `grant_added`: agents of `from_team` may file prerequisites here |
 | `DELETE /v1/teams/{team}/grants/{from_team}` | Team `admin` | `grant_removed`. Proposals already filed stay |
 | `GET /v1/teams/{team}/connections?limit=&after=` | Any person of the team | Nothing. A page of the team's connections (50 by default, at most 200, `next` names the cursor): vendor, group, pool, secret reference and version, never a secret, and how many sources each serves and runs. Built |
@@ -1772,8 +1772,15 @@ The source records need org format 3 (`format_raised` through `POST /v1/org/reco
 `member add --subject` also write the Felix side
 ([Adding a team with no restart](design.md#adding-a-team-with-no-restart)).
 
-**Ingest.** A config names its team, and only sources the team owns are
-read. One process may hold several blocks:
+**Ingest.** A token minted by `ingest add` reaches only the sources the log
+records as its team's (`source_added` or `sources_connected`): their records,
+roots, features, stored copies, secrets and saved state. A source no team owns
+is closed to it, so add a team's sources before its worker starts. It is not
+tied to one vendor; `ingest_sources` ties only the token file's workers, which
+behave as before. A minted token cannot be revoked yet. Built.
+
+A config names its team, and only sources the team owns are
+read. Team blocks in the config are not built yet. One process may hold several blocks:
 
 ```json
 {
