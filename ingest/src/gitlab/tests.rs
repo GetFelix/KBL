@@ -862,6 +862,54 @@ async fn a_finished_pipeline_is_check_evidence_on_its_commit() {
 }
 
 #[tokio::test]
+async fn revert_checks_are_read_from_the_child_pipeline() {
+    use kbl_core::work::CheckResult;
+    let lab = Lab::new(|req| {
+        let p = path(req);
+        if p == format!("{PROJECT}/merge_requests/7") {
+            return res(
+                200,
+                mr(|v| {
+                    v["head_pipeline"] = json!({ "id": 55, "status": "success", "sha": "abc123" });
+                }),
+            );
+        }
+        if p.ends_with("/pipelines/55/jobs") {
+            return res(
+                200,
+                json!([{ "name": "kbl-revert-list", "status": "success" }]),
+            );
+        }
+        if p.ends_with("/pipelines/55/bridges") {
+            return res(
+                200,
+                json!([{ "name": "kbl-revert", "downstream_pipeline": { "id": 56 } }]),
+            );
+        }
+        if p.ends_with("/pipelines/56/jobs") {
+            return res(
+                200,
+                json!([
+                    { "name": "kbl-revert: reads_are_fresh", "status": "success" },
+                    { "name": "test", "status": "success" },
+                ]),
+            );
+        }
+        res(404, Value::Null)
+    });
+    let (_, checks) = read(&lab).await.failure.evidence.unwrap();
+    let seen: Vec<_> = checks.iter().map(|c| (c.name.as_str(), c.result)).collect();
+    // Only a revert check is taken from the child.
+    assert_eq!(
+        seen,
+        [
+            ("kbl-revert-list", CheckResult::Passed),
+            ("kbl-revert: reads_are_fresh", CheckResult::Passed),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn pipelines_map_to_checks() {
     let checks = |status: Option<&str>| {
         let status = status.map(str::to_owned);

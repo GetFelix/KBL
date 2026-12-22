@@ -1,0 +1,35 @@
+# Add these jobs to .gitlab-ci.yml itself, and copy
+# revert-check.gitlab-ci.yml to .kbl/. A request that changes either verifies
+# nothing. Keep the job names: ingest reads the child pipeline by them.
+
+kbl-revert-list:
+  image: debian:stable-slim
+  variables:
+    GIT_DEPTH: "0"
+    KBL_TAG: vX.Y.Z # a release whose kbl-tool has revert-check
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  before_script:
+    - apt-get update -qq && apt-get install -qq -y git curl ca-certificates > /dev/null
+    - name=kbl-$KBL_TAG-x86_64-unknown-linux-gnu
+    - release=https://github.com/GetFelix/KBL/releases/download/$KBL_TAG
+    - curl -fsSL -O "$release/$name.tar.gz" -O "$release/SHA256SUMS"
+    - grep "$name.tar.gz" SHA256SUMS | sha256sum -c
+    - tar -xzf "$name.tar.gz"
+  script:
+    - >
+      "./kbl-$KBL_TAG-x86_64-unknown-linux-gnu/kbl-tool" revert-check --gitlab-child
+      --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
+      --head "${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}" > kbl-revert.json
+  artifacts:
+    paths: [kbl-revert.json]
+
+kbl-revert:
+  needs: [kbl-revert-list]
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  trigger:
+    include:
+      - artifact: kbl-revert.json
+        job: kbl-revert-list
+    strategy: depend

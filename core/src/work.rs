@@ -655,8 +655,17 @@ pub fn is_run_url(repo: &str, url: &str) -> bool {
         && id.is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// The format of tracker-verified test checks: a person's `verification_set`
+/// says which lanes' requests need their revert checks confirmed by CI, and
+/// which a mutation check (docs/work-tracker.md#verified-tests).
+pub const FORMAT_V66: u32 = 66;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V65;
+pub const FORMAT: u32 = FORMAT_V66;
+
+/// What a CI check that verifies one revert check is named, before the test's
+/// name.
+pub const REVERT_CHECK_PREFIX: &str = "kbl-revert: ";
 
 /// The most links one `structure_approved` names, and its longest reason.
 pub const MAX_APPROVED_EDGES: usize = 20;
@@ -1302,6 +1311,23 @@ impl RevertCheck {
     pub fn proves(&self) -> bool {
         self.failed_without_fix && self.passed_with_fix
     }
+}
+
+/// The lanes whose requests are `merge_ready` only once CI confirmed every
+/// revert check their decisions claim. Format 66.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyRevert {
+    pub lanes: Vec<Lane>,
+}
+
+/// The CI check that holds a repo's mutation score on changed lines, and the
+/// lanes whose requests need it passed to be `merge_ready`. Format 66.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyMutation {
+    pub check: String,
+    pub lanes: Vec<Lane>,
 }
 
 /// Most options a question may offer.
@@ -2800,6 +2826,16 @@ pub enum WorkRecord {
     /// repo's lane gate open; turning it on again after the kill switch
     /// tripped is a person's choice. Format 57.
     AutoMergeSet { target: Target, on: bool },
+    /// A person sets which lanes' requests in `target` need CI to confirm
+    /// their tests. The latest record for a repo replaces the earlier;
+    /// neither field removes it. Format 66.
+    VerificationSet {
+        target: Target,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revert: Option<VerifyRevert>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mutation: Option<VerifyMutation>,
+    },
     /// Something went wrong in `env` from `started_ms`, in the source's own
     /// words: `id` is its reference, unique per source. `repos` are the repos
     /// it may concern. Ingest writes it as the tracker; a person may write
@@ -3415,6 +3451,7 @@ impl WorkRecord {
             WorkRecord::ArchitectureChanged { .. } => "architecture_changed",
             WorkRecord::ArchitectureDrift { .. } => "architecture_drift",
             WorkRecord::AutoMergeSet { .. } => "auto_merge_set",
+            WorkRecord::VerificationSet { .. } => "verification_set",
             WorkRecord::Incident { .. } => "incident",
             WorkRecord::IncidentAttributed { .. } => "incident_attributed",
             WorkRecord::IncidentSettingsSet { .. } => "incident_settings_set",
@@ -3622,6 +3659,7 @@ impl WorkRecord {
             | WorkRecord::LineRestarted { .. }
             | WorkRecord::LineSet { .. }
             | WorkRecord::AutoMergeSet { .. }
+            | WorkRecord::VerificationSet { .. }
             | WorkRecord::Incident { .. }
             | WorkRecord::IncidentAttributed { .. }
             | WorkRecord::IncidentSettingsSet { .. }
@@ -3767,6 +3805,7 @@ impl WorkRecord {
             }
             WorkRecord::RunEnded { .. } => FORMAT_V65,
             WorkRecord::Done { runs, .. } if !runs.is_empty() => FORMAT_V65,
+            WorkRecord::VerificationSet { .. } => FORMAT_V66,
             WorkRecord::ReviewComments { .. }
             | WorkRecord::RetroSet {
                 comments: Some(_), ..

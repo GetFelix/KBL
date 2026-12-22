@@ -60,6 +60,7 @@ mod snapshots;
 mod structure;
 mod trust;
 mod usage;
+mod verification;
 mod waiting_since;
 mod work_map;
 
@@ -121,6 +122,7 @@ pub use review_checks::{
 pub use structure::{CoveredEdge, MAX_ROOT_APPROVED, StructureNote, StructureView};
 pub use trust::{MIN_SAMPLE, TrustStats};
 pub use usage::Reported;
+pub use verification::{RevertProof, Verification};
 pub use waiting_since::WaitingSince;
 pub use work_map::{Lane, LaneKind, LinkKind, MAX_MAP_NODES, MapLink, MapNode, WorkMap};
 
@@ -828,6 +830,9 @@ pub struct Path {
     /// and passed with it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proven: Vec<u64>,
+    /// The test each decision's revert check named, which CI verifies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revert_tests: Vec<RevertClaim>,
     /// A person's latest mark of the summary this attempt handed off: true if
     /// accurate. None until someone marks it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -835,6 +840,16 @@ pub struct Path {
     /// The work procedure the latest try was claimed under. Format 33.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub procedure: Option<crate::work::ProcedureRef>,
+}
+
+/// The test a decision's revert check named, and whether the decision claimed
+/// it proved the fix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevertClaim {
+    /// The decision's offset.
+    pub at: u64,
+    pub test: String,
+    pub proven: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -1727,6 +1742,9 @@ pub struct State {
     /// Each repo's risk lane rules, the latest record per repo. Format 38.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lanes: Vec<LaneRules>,
+    /// Each repo's `verification_set`, the latest record per repo. Format 66.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verifications: Vec<Verification>,
     /// A replay's candidate lane rules, in force over `lanes` for their repo.
     /// Set only by [`State::with_lane_candidate`], never by a record.
     #[serde(skip)]
@@ -2533,6 +2551,7 @@ impl State {
                 && !self.open_fixes(root)
                 && self.rules_pass_in_ci(root)
                 && self.holdouts_pass(root)
+                && self.verification_gaps(root).is_empty()
         })
     }
 
@@ -3859,6 +3878,7 @@ impl State {
                         capped: false,
                         findings: 0,
                         proven: Vec::new(),
+                        revert_tests: Vec::new(),
                         summary_accurate: None,
                         procedure: procedure.clone(),
                     });
@@ -4216,8 +4236,15 @@ impl State {
                     return Err(Reject::LimitReached);
                 }
                 p.decisions.push(offset);
-                if revert_check.as_ref().is_some_and(|c| c.proves()) {
-                    p.proven.push(offset);
+                if let Some(c) = revert_check {
+                    if c.proves() {
+                        p.proven.push(offset);
+                    }
+                    p.revert_tests.push(RevertClaim {
+                        at: offset,
+                        test: c.test.clone(),
+                        proven: c.proves(),
+                    });
                 }
                 if *assumed {
                     self.note_assumption(offset, item, *attempt, question, chosen, why)?;
@@ -5364,6 +5391,11 @@ impl State {
                 target,
                 window_hours,
             } => self.incident_settings_set(rec, target, *window_hours)?,
+            WorkRecord::VerificationSet {
+                target,
+                revert,
+                mutation,
+            } => self.verification_set(rec, target, revert.as_ref(), mutation.as_ref())?,
             WorkRecord::AutoMergeSet { target, on } => {
                 self.auto_merge_set(offset, rec, target, *on)?
             }

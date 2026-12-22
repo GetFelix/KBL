@@ -466,6 +466,11 @@ pub(super) fn HandoffBlock(item: ItemRow, ho: Handoff, place: Option<String>) ->
                         "{c.trim_start_matches(\"Checks \")}"
                     }
                 }
+                if item.pr_phase.as_deref() == Some("open") {
+                    for gap in item.verification_gaps.iter() {
+                        li { key: "{gap}", span { class: "label", "Not merge-ready " } "{gap}" }
+                    }
+                }
                 if let Some(f) = failed {
                     li { span { class: "label", "Steps " } "{f}" }
                 }
@@ -799,6 +804,12 @@ fn StorySection(item: ItemRow, story: Story) -> Element {
                                         span { class: "label", "Revert check " }
                                         "{rc.test}: "
                                         if d.proven { "failed without the fix, passed with it" } else { "did not prove it" }
+                                        ". "
+                                        strong { "{rc.badge()}" }
+                                        if let Some(url) = rc.url.clone().filter(|u| u.starts_with("https://")) {
+                                            " "
+                                            a { href: "{url}", target: "_blank", rel: "noreferrer", "check run" }
+                                        }
                                     }
                                 }
                                 if !d.evidence.is_empty() {

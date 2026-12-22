@@ -1235,6 +1235,11 @@ pub fn redact_record(record: &mut WorkRecord) {
                 redact_all(&mut r.labels);
             }
         }
+        WorkRecord::VerificationSet { mutation, .. } => {
+            if let Some(m) = mutation {
+                redact_in(&mut m.check);
+            }
+        }
         WorkRecord::PrChanges { paths, labels, .. } => {
             redact_all(paths);
             redact_all(labels);

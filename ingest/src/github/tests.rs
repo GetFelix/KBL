@@ -466,6 +466,33 @@ fn a_required_context_can_be_a_commit_status() {
 }
 
 #[test]
+fn evidence_keeps_revert_checks_no_protection_rule_can_list() {
+    use kbl_core::work::CheckResult;
+    let r = req(&["unit"]);
+    let settled = runs(&[
+        ("unit", "success"),
+        ("kbl-revert: reads_are_fresh", "success"),
+        ("nightly", "failure"),
+    ]);
+    let got = check_evidence(Some(&settled), Some(&nostatus()), &[], Some(&r)).unwrap();
+    let seen: Vec<_> = got.iter().map(|c| (c.name.as_str(), c.result)).collect();
+    assert_eq!(
+        seen,
+        [
+            ("kbl-revert: reads_are_fresh", CheckResult::Passed),
+            ("unit", CheckResult::Passed),
+        ]
+    );
+    // One still running holds the evidence back.
+    let mut running = settled.clone();
+    running["check_runs"][1]["conclusion"] = Value::Null;
+    assert_eq!(
+        check_evidence(Some(&running), Some(&nostatus()), &[], Some(&r)),
+        None
+    );
+}
+
+#[test]
 fn evidence_is_each_counted_check_once_all_have_a_result() {
     use kbl_core::work::CheckResult;
     let r = req(&["unit", "lint", "docs"]);

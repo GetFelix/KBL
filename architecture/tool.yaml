@@ -90,6 +90,21 @@ elements:
       - to: tool/backup
         about: A scorecard export names the fold's digest.
   - kind: component
+    id: revert-check
+    name: Revert check
+    path: tool/src/revert.rs
+    about: In CI, runs a named test with the change reverted and at head; it fails unless the test needs the change.
+    uses:
+      - to: core/work-fold
+        about: Matches the test globs as lane rules match paths.
+      - to: core/records
+        about: Names the check the fold reads.
+  - kind: component
+    id: mutation-gate
+    name: Mutation gate
+    path: tool/src/mutation.rs
+    about: Reads a mutation tool's report and fails below a minimum score.
+  - kind: component
     id: code
     name: Call graphs
     path: tool/src/code.rs

@@ -1,0 +1,19 @@
+# Copy to .kbl/revert-check.gitlab-ci.yml. The job each `kbl-revert: <test>`
+# job of the child pipeline extends. Use an image with your toolchain, and give
+# it no secrets: it runs the request's own code.
+
+.kbl-revert-test:
+  image: rust:latest
+  variables:
+    GIT_DEPTH: "0"
+    KBL_TAG: vX.Y.Z # a release whose kbl-tool has revert-check
+  before_script:
+    - name=kbl-$KBL_TAG-x86_64-unknown-linux-gnu
+    - release=https://github.com/GetFelix/KBL/releases/download/$KBL_TAG
+    - curl -fsSL -O "$release/$name.tar.gz" -O "$release/SHA256SUMS"
+    - grep "$name.tar.gz" SHA256SUMS | sha256sum -c
+    - tar -xzf "$name.tar.gz"
+  script:
+    - >
+      "./kbl-$KBL_TAG-x86_64-unknown-linux-gnu/kbl-tool" revert-check
+      --base "$KBL_REVERT_BASE" --head "$KBL_REVERT_HEAD" --test "$KBL_REVERT_TEST"

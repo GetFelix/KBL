@@ -330,6 +330,8 @@ fn every_free_text_field_of_every_kind_is_cut() {
         "source_stalled/repo",
         "rules_set/target/source",
         "rules_set/target/repo",
+        "verification_set/target/source",
+        "verification_set/target/repo",
         "refused/op",
         "pool_requested/project/source",
         "pool_requested/project/repo",
@@ -342,6 +344,7 @@ fn every_free_text_field_of_every_kind_is_cut() {
         r#"{"kind":"triaged","item":"r1","tier":1,"why":"w","split":["a","b"]}"#,
         r#"{"kind":"released","item":"r1","attempt":1,"reason":"r"}"#,
         r#"{"kind":"edited","item":"r1","title":"t"}"#,
+        r#"{"kind":"verification_set","target":{"source":"github","repo":"a/b"},"mutation":{"check":"c","lanes":["high"]}}"#,
     ];
     let wire = include_str!("../../tests/work_wire.jsonl").lines();
     for line in wire.chain(extra) {

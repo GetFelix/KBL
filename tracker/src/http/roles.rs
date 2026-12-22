@@ -180,6 +180,7 @@ pub(super) fn need(method: &Method, path: &str) -> Option<Need> {
         | "rules"
         | "lanes"
         | "review-checks"
+        | "verification"
         | "retro"
         | "retro/accept"
         | "retro/reject"

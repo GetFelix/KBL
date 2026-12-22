@@ -14,7 +14,7 @@ use serde::Serialize;
 use crate::content::Content;
 use crate::names::ItemId;
 use crate::work::{Evidence, HumanKind, Phase, RevertCheck, WORK_EVENTS, WorkLogged, WorkRecord};
-use crate::work_fold::{Item, Path, State};
+use crate::work_fold::{Item, Path, RevertProof, State};
 
 #[cfg(test)]
 mod tests;
@@ -176,7 +176,7 @@ pub struct DecisionLine {
     pub why: String,
     pub commit: String,
     pub evidence: Vec<Cited>,
-    pub revert_check: Option<RevertCheck>,
+    pub revert_check: Option<RevertLine>,
     /// The revert check showed the test guards the fix.
     pub proven: bool,
     /// The agent chose without asking a person (format 46).
@@ -184,6 +184,15 @@ pub struct DecisionLine {
     pub assumed: bool,
     /// The edits that carry this decision out, in offset order.
     pub edits: Vec<EditLine>,
+}
+
+/// A decision's revert check as the agent claimed it, and what CI says of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RevertLine {
+    #[serde(flatten)]
+    pub claim: RevertCheck,
+    #[serde(flatten)]
+    pub proof: RevertProof,
 }
 
 /// An offset a decision cites. `found` is what the log holds there, when the
@@ -305,7 +314,7 @@ pub fn story<'a>(
             let Some(Kept::Decision(d)) = kept(o) else {
                 continue;
             };
-            let line = decision_line(o, d, p, &edits, &kept);
+            let line = decision_line(state, &it.root, o, d, p, &edits, &kept);
             decision_flags(o, d, &line, p, &kept, &mut flags);
             lines.insert(o, (d.phase, line));
         }
@@ -361,6 +370,8 @@ pub fn story<'a>(
 }
 
 fn decision_line<'a>(
+    state: &State,
+    root: &ItemId,
     offset: u64,
     d: &KeptDecision,
     path: &Path,
@@ -389,7 +400,10 @@ fn decision_line<'a>(
                     .flatten(),
             })
             .collect(),
-        revert_check: d.revert_check.clone(),
+        revert_check: d.revert_check.clone().map(|claim| RevertLine {
+            proof: state.revert_proof(root, &claim.test),
+            claim,
+        }),
         proven: path.proven.contains(&offset),
         assumed: d.assumed,
         edits: edits

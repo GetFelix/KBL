@@ -57,6 +57,25 @@ pub struct RevertCheck {
     pub failed_without_fix: bool,
     #[serde(default)]
     pub passed_with_fix: bool,
+    /// What CI says of the `kbl-revert:` check on the request's head.
+    #[serde(default)]
+    pub verified: Option<bool>,
+    #[serde(default)]
+    pub ci_changed: bool,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+impl RevertCheck {
+    /// The badge that says who vouches for the check.
+    pub fn badge(&self) -> &'static str {
+        match self.verified {
+            _ if self.ci_changed => "not verified: the request changes CI",
+            Some(true) => "verified by CI",
+            Some(false) => "failed in CI",
+            None => "claimed only",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -452,6 +471,25 @@ mod tests {
                     exit_code: 0
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn a_revert_check_says_who_vouches_for_it() {
+        let check = |verified, ci_changed| RevertCheck {
+            test: "t".into(),
+            failed_without_fix: true,
+            passed_with_fix: true,
+            verified,
+            ci_changed,
+            url: None,
+        };
+        assert_eq!(check(Some(true), false).badge(), "verified by CI");
+        assert_eq!(check(Some(false), false).badge(), "failed in CI");
+        assert_eq!(check(None, false).badge(), "claimed only");
+        assert_eq!(
+            check(None, true).badge(),
+            "not verified: the request changes CI"
         );
     }
 }
