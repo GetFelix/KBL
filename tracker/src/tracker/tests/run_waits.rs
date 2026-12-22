@@ -34,7 +34,7 @@ async fn a_failed_run_ingest_reports_becomes_work_the_tracker_decides_on() {
     t.complete_on_runs(&agent("w1"), &item("a1"), None, Vec::new(), runs)
         .await
         .unwrap();
-    let listed = t.ingest_roots(None).await.unwrap();
+    let listed = t.ingest_roots(None, None).await.unwrap();
     assert_eq!(
         listed["roots"][0]["waiting_runs"][0]["url"], RUN,
         "{listed}"
