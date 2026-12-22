@@ -384,6 +384,17 @@ pub struct Sources {
     pub stalled: Vec<Stalled>,
 }
 
+/// One event of Home's live tail, as the fold's `tail_json` has it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct TailRow {
+    pub offset: u64,
+    pub at_ms: f64,
+    pub by: String,
+    /// The record's kind, or `merged` for the status that showed the merge.
+    pub kind: String,
+    pub item: String,
+}
+
 /// Open items in each stage at the end of one day.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FlowDay {

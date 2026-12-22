@@ -459,6 +459,11 @@ svg.defs { position: absolute; }
 .since-link[data-kind=merged]::before, .since-link[data-kind=done]::before { background: var(--ok); }
 .since-link:hover { border-color: var(--line-strong); }
 .since-link:focus-visible, .queue-row:focus-visible, .link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.tail-list { list-style: none; margin: 0; padding: 0; font-size: var(--text-sm); }
+.tail-list li { padding: 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.tail-list li:last-child { border-bottom: 0; }
+.tail-list a:focus-visible, .tail-list button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.tail-time { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 6px; }
 .home-queue-list { list-style: none; margin: 0; padding: 0; }
 .home-queue-item { border-bottom: 1px solid var(--line); }
 .home-queue-item:last-child { border-bottom: 0; }

@@ -51,6 +51,7 @@ pub mod stages;
 pub mod story;
 pub mod structure;
 pub mod system;
+pub mod tail;
 pub mod theme;
 pub mod views;
 pub mod work_map;

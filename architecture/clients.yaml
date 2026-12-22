@@ -53,7 +53,7 @@ elements:
     id: activity
     name: Item activity
     path: wasm/src/activity.rs
-    about: What happened on each item, in log order, for the panel's timeline.
+    about: What happened on each item, in log order, for the panel's timeline, and the newest events across items for Home.
   - kind: component
     id: intake
     name: Intake checks

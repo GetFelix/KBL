@@ -30,6 +30,7 @@ mod sources;
 mod spec_diff;
 mod spec_margin;
 mod spend;
+mod tail;
 mod triage;
 mod work;
 mod work_map;
