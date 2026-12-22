@@ -307,16 +307,24 @@ impl<B: Broker> Teams<B> {
                 .is_some_and(|o| o.org.is_member(&team.name, person))
     }
 
+    /// Whether a token file names this person, so they need no token of their
+    /// own to call.
+    pub(crate) fn in_token_file(&self, person: &Key) -> bool {
+        self.all().iter().any(|t| t.tokens.has_person(person))
+            || (self.org.as_ref()).is_some_and(|o| o.admins.has_person(person))
+    }
+
     /// Every team the token belongs to, with who it is there. Each team's
     /// tokens are compared in full, so the time taken does not say where a
     /// token matched. Unavailable when only the org view could know the
     /// token and it cannot answer: it may hold a revoke this tracker missed.
     pub(crate) fn who(&self, token: &str) -> Result<Vec<Found<B>>, OrgUnavailable> {
         let mut found = Vec::new();
-        // A signed-in person is in the teams whose token file names them.
+        // A signed-in person is in the teams whose token file names them, and
+        // those they are a member of on the org log.
         if let Some(person) = self.signed_in(token) {
             for team in self.all() {
-                if team.tokens.has_person(&person) {
+                if self.is_member(&team, &person) {
                     found.push((team.clone(), Caller::Person(person.clone())));
                 }
             }
@@ -333,6 +341,16 @@ impl<B: Broker> Teams<B> {
                 if let (Some(team), Ok(agent)) = (self.find(&team), AgentName::new(agent.as_str()))
                 {
                     found.push((team, Caller::Agent(agent)));
+                }
+            }
+            // A person added with `member add`, in the teams they are a member of.
+            Some(Ok(Some(Principal::Person(person)))) => {
+                for team in self.all() {
+                    if self.is_member(&team, &person)
+                        && !found.iter().any(|(t, _)| t.name() == team.name())
+                    {
+                        found.push((team, Caller::Person(person.clone())));
+                    }
                 }
             }
             Some(Err(e)) if found.is_empty() => return Err(e),
