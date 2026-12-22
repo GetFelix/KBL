@@ -318,6 +318,8 @@ pub enum Overlay {
     SaveView(Option<String>),
     /// Queue triage for existing issues, for the shown project.
     QueueTriage,
+    /// Stopping a repo's line.
+    StopLine,
 }
 
 /// Where this browser keeps saved views and the child-cards choice: the same keys as the

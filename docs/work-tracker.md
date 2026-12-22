@@ -2046,7 +2046,7 @@ would push to the repo waits until a person restarts it.
 
 - **Who stops it.** A person at any time, with `POST /v1/work/line/stop`
   (`line_stopped`, a reason of up to 500 bytes and an optional `fix` item), or
-  from Home. A repo opted in with `POST /v1/work/line/settings
+  from Home's **Stop a line** button or the command palette. A repo opted in with `POST /v1/work/line/settings
   {on_main_red: true}` (`line_set`, off by default) is stopped by the fold
   itself when it applies a red `main_status`, with cause `main_red`, naming
   the `fix_main` the red opened or found. The stop is part of folding that
@@ -2059,7 +2059,9 @@ would push to the repo waits until a person restarts it.
   tree, any `fix_main`, and a review's fix on a request that is already open,
   which would strand the request. Triage, questions, reviews, analysis,
   architecture and retro carry on. A held item stays Ready; it is not Blocked
-  and does not go to Needs you. Work an agent already holds is not taken back.
+  and does not go to Needs you. Work an agent already holds is not taken back:
+  its next `work_extend` answers with `line_stopped` (the reason and cause),
+  and it may finish.
 - **Where it shows.** Eligibility names `line_stopped` for an agent whose
   only Ready work is held, and `work_next` answers an agent that found
   nothing with `lines_stopped`: each stopped repo holding Ready work, with
@@ -2069,7 +2071,7 @@ would push to the repo waits until a person restarts it.
 - **Restart.** A person writes `line_restarted` with why, from
   `POST /v1/work/line/restart` or Home. A green default branch does not
   restart a line on its own: a green after a flaky failure may not mean the
-  cause is gone. The line keeps its last 20 stops with when and why each
+  cause is gone. The reply says how many items were `waiting`. The line keeps its last 20 stops with when and why each
   ended (`GET /v1/work/lines`).
 
 KBL does not control git: a person can still merge in GitHub while the line

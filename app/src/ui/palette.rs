@@ -9,6 +9,7 @@ use super::work;
 use crate::app::{self, ConfirmKind, Overlay, Store, WriteDialog};
 use crate::logic::features::{light_word, sort_rows};
 use crate::logic::group_by::{GROUP_KEYS, NO_GROUP, effective_group, group_label};
+use crate::logic::home::{stop_request, stoppable_repos};
 use crate::logic::keys::{
     COMMANDS, KeyPress, SEQUENCE_MS, command, command_for, display_chord, sequence_command,
     starts_sequence,
@@ -23,7 +24,10 @@ use crate::logic::views::{
     Facet, Layout, View, ViewSpec, decode_spec, delete_view, facet_value_label, facets,
     name_problem, rename_view, save_view, set_filter, summary,
 };
-use crate::logic::writes::{ASSIGN_FORMAT, FLAG_FORMAT, NEEDS_FORMAT, WriteKind, can, log_takes};
+use crate::logic::writes::{
+    ASSIGN_FORMAT, FLAG_FORMAT, LINE_FORMAT, MAX_LINE_REASON, NEEDS_FORMAT, WriteKind, can,
+    log_takes,
+};
 use crate::net;
 
 /// The commands this app carries out. Others in the list wait for later parts.
@@ -39,6 +43,7 @@ pub const HANDLED: &[&str] = &[
     "right",
     "open",
     "close",
+    "stopLine",
     "view-home",
     "view-all",
     "view-inbox",
@@ -244,6 +249,7 @@ pub fn run(mut store: Store, id: &str) {
     match id {
         "palette" => store.overlay.set(Overlay::Palette),
         "help" => store.overlay.set(Overlay::Help),
+        "stopLine" => store.overlay.set(Overlay::StopLine),
         "theme" => {
             let t = *store.theme.peek();
             store.theme.set(t.other());
@@ -587,6 +593,13 @@ fn offered(store: Store, id: &str) -> bool {
         "assign" => signed_in && log_takes(items, ASSIGN_FORMAT),
         "needs" => signed_in && log_takes(items, NEEDS_FORMAT),
         "redo" => signed_in,
+        "stopLine" => {
+            signed_in
+                && log_takes(items, LINE_FORMAT)
+                && snap
+                    .as_ref()
+                    .is_some_and(|s| !stoppable_repos(&s.items, &s.mains, &s.lines).is_empty())
+        }
         "goFeature" => snap.as_ref().is_some_and(|s| !s.features.is_empty()),
         // Linking is the Artifacts tab's; the spec on the Spec tab is linked already.
         "docLink" => store.editing.peek().is_some(),
@@ -717,6 +730,7 @@ pub fn Overlays() -> Element {
         Overlay::Help => rsx! { Help {} },
         Overlay::SaveView(editing) => rsx! { SaveView { editing } },
         Overlay::QueueTriage => rsx! { super::triage::QueueTriage {} },
+        Overlay::StopLine => rsx! { StopLine {} },
     }
 }
 
@@ -1043,6 +1057,104 @@ fn SaveView(editing: Option<String>) -> Element {
                     }
                     button { class: "btn ghost", r#type: "button", onclick: move |_| store.overlay.set(Overlay::None), "Cancel" }
                     button { class: "btn primary", r#type: "submit", "Save" }
+                }
+            }
+        }
+    }
+}
+
+/// Stops a repo's line: which repo, and why.
+#[component]
+fn StopLine() -> Element {
+    let mut store: Store = use_context();
+    let repos = use_hook(|| {
+        store
+            .snap
+            .peek()
+            .as_ref()
+            .map_or_else(Vec::new, |s| stoppable_repos(&s.items, &s.mains, &s.lines))
+    });
+    let mut picked = use_signal(|| 0usize);
+    let mut reason = use_signal(String::new);
+    let mut sending = use_signal(|| false);
+    let mut problem = use_signal(|| None::<String>);
+    let choices = repos.clone();
+    let submit = move |e: FormEvent| {
+        e.prevent_default();
+        let Some(repo) = choices.get(*picked.peek()) else {
+            return;
+        };
+        let r = match stop_request(repo, &reason.peek()) {
+            Ok(r) => r,
+            Err(why) => {
+                problem.set(Some(why.into()));
+                return;
+            }
+        };
+        sending.set(true);
+        problem.set(None);
+        spawn(async move {
+            match app::feature_send(store, r).await {
+                Ok(_) => store.overlay.set(Overlay::None),
+                Err((why, _)) => {
+                    problem.set(Some(why));
+                    sending.set(false);
+                }
+            }
+        });
+    };
+    let invalid = problem.read().is_some();
+    let busy = *sending.read();
+    rsx! {
+        div { class: "scrim", onclick: move |_| store.overlay.set(Overlay::None) }
+        div {
+            class: "dialog surface",
+            role: "dialog",
+            "aria-modal": "true",
+            "aria-labelledby": "stop-line-title",
+            h2 { id: "stop-line-title", class: "title", "Stop a repo's line" }
+            p { class: "note",
+                "New work that would push to the repo waits until someone restarts it. Work already held carries on."
+            }
+            form { onsubmit: submit,
+                div { class: "field",
+                    label { r#for: "stop-line-repo", class: "field-label", "Repository" }
+                    select {
+                        id: "stop-line-repo",
+                        class: "field-select",
+                        onchange: move |e| picked.set(e.value().parse().unwrap_or(0)),
+                        for (n , r) in repos.iter().enumerate() {
+                            option { key: "{n}", value: "{n}", selected: *picked.read() == n, "{r.repo} ({r.source})" }
+                        }
+                    }
+                }
+                div { class: "field",
+                    label { r#for: "stop-line-reason", class: "field-label", "Why" }
+                    input {
+                        id: "stop-line-reason",
+                        r#type: "text",
+                        autocomplete: "off",
+                        required: true,
+                        maxlength: "{MAX_LINE_REASON}",
+                        "aria-describedby": "stop-line-error",
+                        "aria-invalid": if invalid { Some("true") } else { None },
+                        value: "{reason}",
+                        onmounted: move |e| async move {
+                            let _ = e.data().set_focus(true).await;
+                        },
+                        oninput: move |e| reason.set(e.value()),
+                    }
+                    p { id: "stop-line-error", class: "field-error", role: "alert",
+                        if let Some(p) = problem.read().as_ref() {
+                            "{p}"
+                        }
+                    }
+                }
+                div { class: "btns end",
+                    button { class: "btn ghost", r#type: "button", onclick: move |_| store.overlay.set(Overlay::None), "Cancel" }
+                    button { class: "btn primary", r#type: "submit", disabled: busy,
+                        if busy { "Stopping" } else { "Stop the line" }
+                    }
                 }
             }
         }

@@ -30,6 +30,7 @@ pub const COMMANDS: &[Command] = &[
     Command { id: "workers", label: "Show supervisors and their workers", group: "View", keys: &[], editor: false },
     Command { id: "metrics", label: "Show metrics", group: "View", keys: &[], editor: false },
     Command { id: "prices", label: "Models and prices", group: "View", keys: &[], editor: false },
+    Command { id: "stopLine", label: "Stop a repo's line", group: "General", keys: &[], editor: false },
     Command { id: "view-home", label: "Go home: the flow, your queue and the agents working", group: "View", keys: &["O"], editor: false },
     Command { id: "sources", label: "Settings: Sources", group: "View", keys: &[], editor: false },
     Command { id: "view-all", label: "Show all work", group: "View", keys: &[], editor: false },
