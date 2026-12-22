@@ -1,5 +1,7 @@
 //! What a new run is: its agents, its resources, and the `run_started` record.
 
+pub(crate) mod grants;
+
 use kbl_core::names::{AgentName, InvalidName, Key, Resources, RunId};
 use kbl_core::record::{AgentSpec, Logged, Record};
 use serde_json::{Value, json};

@@ -1286,6 +1286,10 @@ impl<B: Broker> Tracker<B> {
                         });
                     }
                 }
+                // The claim stands: a stop takes no held work back.
+                if let Some(stop) = core.state.line_holds(item) {
+                    reply["line_stopped"] = json!({ "reason": stop.reason, "cause": stop.cause });
+                }
                 // The set may have moved since the claim. The agent can read
                 // it with `work_rulings`, and an ack moves the item's version up.
                 rulings_said(&core.state, item, &mut reply, true);
@@ -1520,13 +1524,24 @@ impl<B: Broker> Tracker<B> {
         tools::check_sizes(&record)?;
         self.begin().await?;
         let kind = record.kind();
-        let offset = {
+        let (offset, waiting) = {
             let mut core = self.0.core.lock().await;
-            self.append(&mut core, Actor::Person, person, record)
-                .await?
+            // Counted before the restart, which leaves nothing waiting.
+            let waiting = match &record {
+                WorkRecord::LineRestarted { target, .. } => Some(core.state.line_waiting(target)),
+                _ => None,
+            };
+            let offset = self
+                .append(&mut core, Actor::Person, person, record)
+                .await?;
+            (offset, waiting)
         };
         self.sync_ready().await;
-        Ok(json!({ "kind": kind, "offset": offset }))
+        let mut reply = json!({ "kind": kind, "offset": offset });
+        if let Some(n) = waiting {
+            reply["waiting"] = n.into();
+        }
+        Ok(reply)
     }
 
     /// `person_record` for a `price_set` that replaces the price a person read:

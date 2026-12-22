@@ -328,12 +328,17 @@ jobs:
             echo "a second create of the same run succeeded" >&2
             exit 1
           fi
+      - name: Try the grant table with each identity's own token
+        run: cargo test --locked -p kbl-tool -- --ignored each_identity
       - name: Start kbl-mcp and list its tools
         run: |
           cargo build --locked -p kbl-mcp
           node dev/check-mcp.mjs
       - name: Run the task tools against Felix
         run: node dev/check-tasks.mjs
+      # Claude Code's config with a scripted host, since CI has no model.
+      - name: Join a run as a worker from Claude Code's config
+        run: node dev/check-claude-code.mjs --host node dev/lib/claude-standin.mjs
       - name: Run the tracker's claim path against Felix
         run: |
           cargo build --locked -p kbl-tool -p kbl-mcp -p kbl-tracker

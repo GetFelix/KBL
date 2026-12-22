@@ -22,7 +22,7 @@ use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use kbl_core::content::Content;
 use kbl_core::names::{AgentName, ItemId, Key};
-use kbl_core::org::TokenHash;
+use kbl_core::org::{Role, TokenHash};
 use kbl_core::work::{
     Actor, ArchitectureReason, Assignee, CloseWhy, DoneWhen, Evidence, FindingVerdict, HumanKind,
     MergeVerdict, Phase, PriceUnit, ProcedureRef, ReleaseWhy, RequestKey, RevertCheck, Severity,
@@ -55,6 +55,7 @@ pub(crate) mod ingest;
 mod logins;
 mod members;
 mod org;
+mod roles;
 mod saves;
 mod sources;
 
@@ -120,6 +121,7 @@ pub(crate) fn router_with<B: Broker>(
     // `/v1/work/items/{item}`, never an item id. The team-scoped catch-all is added
     // after the layer: the inner router's routes are counted once, not twice.
     let work = work_routes::<B>()
+        .route_layer(from_fn_with_state(app.clone(), roles::check::<B>))
         .route_layer(from_fn_with_state(app.clone(), observe::<B>))
         .with_state(app.clone());
     let scoped = work.clone();
@@ -629,6 +631,8 @@ struct Call<B> {
     team: Arc<Team<B>>,
     teams: Arc<Teams<B>>,
     caller: Caller,
+    /// A person's role on this call; none for an agent or ingest.
+    granted: Option<roles::Granted>,
     /// The hash of the bearer token, which a worker's start binds it to.
     token: TokenHash,
     _slot: OwnedSemaphorePermit,
@@ -685,11 +689,26 @@ impl<B: Broker> FromRequestParts<Arc<App<B>>> for Call<B> {
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
             return Err(res);
         };
+        // `roles::check` let this person in to this team, or nobody did: the
+        // org may have changed between its look at the token and this one.
+        let granted = parts.extensions.get::<roles::Granted>().cloned();
+        if let Caller::Person(p) = &caller
+            && !granted
+                .as_ref()
+                .is_some_and(|g| g.person == *p && g.team == *team.name())
+        {
+            return Err(refused(
+                StatusCode::FORBIDDEN,
+                "this call is for a person of the team",
+                "not_a_team_person",
+            ));
+        }
         Ok(Self {
             tracker,
             team,
             teams: app.teams.clone(),
             caller,
+            granted,
             token,
             _slot: slot,
         })
@@ -740,13 +759,13 @@ impl<B> Call<B> {
     }
 }
 
-/// The person's teams and their role in each. A person in the token file is
-/// an org admin, so is an admin in every team that file belongs to.
+/// The person's teams and their role in each, with the repos a role is
+/// narrowed to. A team where they hold no role is left out.
 async fn me<B: Broker>(State(app): State<Arc<App<B>>>, headers: HeaderMap) -> Response {
-    let found = match bearer(&headers).map(|t| app.teams.who(t)) {
-        Some(Ok(found)) => found,
-        Some(Err(OrgUnavailable)) => return org_unavailable(),
-        None => Vec::new(),
+    let token = bearer(&headers).unwrap_or_default();
+    let found = match app.teams.who(token) {
+        Ok(found) => found,
+        Err(OrgUnavailable) => return org_unavailable(),
     };
     let Some((_, first)) = found.first() else {
         return denied((StatusCode::UNAUTHORIZED, "unknown or missing token"));
@@ -754,20 +773,31 @@ async fn me<B: Broker>(State(app): State<Arc<App<B>>>, headers: HeaderMap) -> Re
     let Caller::Person(person) = first else {
         return denied((StatusCode::FORBIDDEN, "this call is for a person's token"));
     };
+    let mut org_admin = app.teams.org_admin(token).is_some();
     let mut teams: Vec<Value> = Vec::new();
     for (t, _) in &found {
+        let Some((role, repos)) = roles::member_role(&app.teams, t, token, person) else {
+            continue;
+        };
+        org_admin |= role == Role::OrgAdmin;
+        // An org admin is an admin of the team; `org_admin` says the rest.
+        let role = role.min(Role::Admin);
         // Null while the team is not serving, like its other calls answer 503.
         let limit = t.tracker().map(|tr| tr.review_limit());
         let format = match t.tracker() {
             Some(tr) => Some(tr.log_format().await),
             None => None,
         };
-        teams.push(json!({
-            "team": t.name(), "role": "admin", "review_limit": limit, "log_format": format,
-        }));
+        let mut team = json!({
+            "team": t.name(), "role": role, "review_limit": limit, "log_format": format,
+        });
+        if !repos.is_empty() {
+            team["repos"] = json!(repos);
+        }
+        teams.push(team);
     }
     Json(json!({
-        "person": person, "org_admin": true, "teams": teams,
+        "person": person, "org_admin": org_admin, "teams": teams,
         "current_format": kbl_core::work::FORMAT,
     }))
     .into_response()
@@ -1782,6 +1812,11 @@ async fn records<B: Broker>(
             "org_admin_only",
         );
     }
+    if call.granted.as_ref().is_some_and(|g| g.role < Role::Admin) {
+        return reply(Err(Error::Forbidden {
+            why: roles::why(Role::Admin).into(),
+        }));
+    }
     as_person(&call, rk, body.record).await
 }
 
@@ -2706,16 +2741,17 @@ async fn rules_read<B: Broker>(call: Call<B>, Json(b): Json<ItemBody>) -> Respon
 
 /// A person sets the holdout scenarios of a root, or of a feature, where
 /// the feature routes' decider check applies.
-async fn scenarios<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Keyed(b, rk): Keyed<ScenariosBody>,
-) -> Response {
+async fn scenarios<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<ScenariosBody>) -> Response {
     if let Err(d) = call.person() {
         return denied(d);
     }
     if call.tracker().is_feature(&b.item).await {
-        return features::scenarios(&call, &headers, rk, b.item, b.scenarios).await;
+        return features::scenarios(&call, rk, b.item, b.scenarios).await;
+    }
+    if call.granted.as_ref().is_none_or(|g| g.role < Role::Triager) {
+        return reply(Err(Error::Forbidden {
+            why: roles::why(Role::Triager).into(),
+        }));
     }
     let record = WorkRecord::ScenariosSet {
         item: b.item,

@@ -325,7 +325,7 @@ fn org_error(e: OrgError, felix_note: &str) -> Response {
 }
 
 /// 32 random bytes as hex. Only the SHA-256 is kept, on `org.events`.
-fn mint() -> Result<String, getrandom::Error> {
+pub(super) fn mint() -> Result<String, getrandom::Error> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())

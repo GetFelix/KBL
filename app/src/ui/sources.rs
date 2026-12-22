@@ -18,10 +18,10 @@ use crate::logic::signin::encode_component;
 use crate::logic::sources::{
     Access, Blocked, Bulk, Check, CheckReport, Connection, Level, Paste, RuleChoice, SourceDetail,
     SourceRow, State, Status, Template, Vendor, Verdict, Workers, access_message, blocked_of,
-    bulk_confirm, bulk_result, filter_sources, issue_link, key_line_problem, key_problem,
-    parse_connections, parse_detail, parse_sources, parse_templates, parse_workers, paste_problem,
-    preview_verdict, refusal_message, report_summary, rules_text, sealed_body, secret_problem,
-    status_of, with_workers, workers_text,
+    bulk_confirm, bulk_result, filter_sources, issue_link, key_line_fingerprint, key_line_problem,
+    key_problem, parse_connections, parse_detail, parse_opens, parse_sources, parse_templates,
+    parse_workers, paste_problem, preview_verdict, refusal_message, report_summary, rules_text,
+    sealed_body, secret_problem, status_of, with_workers, workers_text,
 };
 use crate::tracker::Outcome;
 
@@ -1116,6 +1116,7 @@ fn ConnectionsTab(page: Page) -> Element {
                                         let gone = c.name.clone();
                                         let opening = c.name.clone();
                                         let access = c.secret_text();
+                                        let attention = c.attention(crate::net::now_ms());
                                         let workers = workers_text(lists.workers.get(&c.name));
                                         let blocked = blocked_of(lists.workers.get(&c.name));
                                         rsx! {
@@ -1124,6 +1125,9 @@ fn ConnectionsTab(page: Page) -> Element {
                                                 td { "{c.vendor.label()}" }
                                                 td { "data-access": "{c.name}",
                                                     if c.sealed() { "{access}" } else { code { class: "mono", "{access}" } }
+                                                    if let Some(a) = attention {
+                                                        p { class: "field-error", "data-attention": "{c.name}", "{a}" }
+                                                    }
                                                 }
                                                 td { "data-workers": "{c.name}", title: blocked.map(Blocked::text).unwrap_or_default(),
                                                     if blocked.is_some() {
@@ -1219,16 +1223,36 @@ fn AccessPanel(page: Page, name: String, open: Signal<Option<String>>) -> Elemen
     let mut key_line = use_signal(String::new);
     let mut error = use_signal(String::new);
     let mut busy = use_signal(|| false);
+    let mut expires = use_signal(String::new);
+    // The keys whose fingerprints the person said they compared; another set asks again.
+    let mut compared = use_signal(Vec::<String>::new);
+    let mut checked_line = use_signal(String::new);
+    // The key whose retirement waits for a choice, with what it could read.
+    let mut retiring = use_signal(|| None::<(String, Option<Vec<String>>)>);
     let mut open = open;
     let lists = page.lists.read().clone();
     let Some(c) = lists.connections.iter().find(|c| c.name == name).cloned() else {
         return rsx! {};
     };
+    let ids: Vec<String> = c.keys.iter().map(|k| k.id.clone()).collect();
+    let confirmed = !ids.is_empty() && *compared.read() == ids;
+    let line_fingerprint = key_line_fingerprint(&key_line.read());
+    let line_confirmed =
+        line_fingerprint.is_some() && *checked_line.read() == key_line.read().trim();
+    let attention = c.attention(crate::net::now_ms());
+    let unpinned = page
+        .lists
+        .read()
+        .workers
+        .get(&c.name)
+        .map(|w| w.unpinned.clone())
+        .unwrap_or_default();
     let github = c.vendor == Vendor::Github;
     let is_app = *use_app.read() && github;
     let (conn, group) = (c.clone(), c.group.clone());
+    let shown_ids = ids.clone();
     let save = move |_| {
-        if *busy.peek() {
+        if *busy.peek() || *compared.peek() != shown_ids {
             return;
         }
         let paste = if *use_app.peek() && github {
@@ -1270,7 +1294,13 @@ fn AccessPanel(page: Page, name: String, open: Signal<Option<String>>) -> Elemen
                 error.set(e);
                 return;
             }
-            Ok(b) => b,
+            Ok(mut b) => {
+                let day = expires.peek().trim().to_string();
+                if !day.is_empty() {
+                    b["expires"] = serde_json::Value::String(day);
+                }
+                b
+            }
         };
         busy.set(true);
         error.set(String::new());
@@ -1297,7 +1327,7 @@ fn AccessPanel(page: Page, name: String, open: Signal<Option<String>>) -> Elemen
     let register = move |_| {
         let line = key_line.peek().trim().to_string();
         let why = key_line_problem(&line);
-        if !why.is_empty() {
+        if !why.is_empty() || *checked_line.peek() != line {
             error.set(why);
             return;
         }
@@ -1360,6 +1390,9 @@ fn AccessPanel(page: Page, name: String, open: Signal<Option<String>>) -> Elemen
                 button { class: "btn small ghost", r#type: "button", aria_label: "Close access", onclick: move |_| open.set(None), "Close" }
             }
             p { class: "note", "Now: {c.secret_text()}. What you paste is sealed in this page to the worker keys below, so only those workers can open it. The tracker keeps it sealed and never shows it again, to anyone. Only an org admin can save it." }
+            if let Some(a) = attention {
+                p { class: "field-error", "data-attention": "", "{a}" }
+            }
             if github {
                 div { class: "chips", role: "radiogroup", aria_label: "How the workers sign in",
                     button { class: "chip", r#type: "button", role: "radio", aria_checked: if is_app { "false" } else { "true" }, "data-on": if is_app { None } else { Some("") }, onclick: move |_| use_app.set(false), "Token" }
@@ -1400,8 +1433,29 @@ fn AccessPanel(page: Page, name: String, open: Signal<Option<String>>) -> Elemen
                     }
                 }
             }
+            div { class: "field",
+                label { class: "field-label", r#for: "src-expires", "Expires on (optional)" }
+                input {
+                    id: "src-expires",
+                    r#type: "date",
+                    value: "{expires}",
+                    oninput: move |e| expires.set(e.value()),
+                }
+                span { class: "hint src-hint", "The day {c.vendor.label()} stops accepting it. This page warns two weeks before." }
+            }
+            if !c.keys.is_empty() {
+                label { class: "src-confirm",
+                    input {
+                        r#type: "checkbox",
+                        "data-confirm-keys": "",
+                        checked: confirmed,
+                        onchange: move |e| compared.set(if e.checked() { ids.clone() } else { Vec::new() }),
+                    }
+                    "I compared each fingerprint below with its worker's output"
+                }
+            }
             div { class: "btns",
-                button { class: "btn small primary", r#type: "button", "data-save-access": "", disabled: *busy.read() || c.keys.is_empty(), onclick: save, "Seal and save" }
+                button { class: "btn small primary", r#type: "button", "data-save-access": "", disabled: *busy.read() || !confirmed, onclick: save, "Seal and save" }
                 if c.secret != "none" {
                     button { class: "btn small ghost", r#type: "button", "data-clear-access": "", onclick: clear, "Remove the secret" }
                 }
@@ -1419,7 +1473,7 @@ fn AccessPanel(page: Page, name: String, open: Signal<Option<String>>) -> Elemen
                                 li { key: "{k.id}", "data-worker-key": "{k.id}",
                                     span { class: "mono", "{k.fingerprint}" }
                                     if c.sealed() {
-                                        span { class: "note", if sealed { " can open the current secret" } else { " cannot open the current secret: paste it again" } }
+                                        span { class: "note", if sealed { " can open the current secret" } else { " cannot open the current secret yet" } }
                                     }
                                     button {
                                         class: "btn small ghost src-remove",
@@ -1428,10 +1482,14 @@ fn AccessPanel(page: Page, name: String, open: Signal<Option<String>>) -> Elemen
                                         onclick: move |_| {
                                             let (g, id) = (g.clone(), id.clone());
                                             spawn(async move {
-                                                let path = format!("worker-keys/{}/{}", encode_component(&g), encode_component(&id));
-                                                let (o, _) = app::sources_call(store, "DELETE", path, None).await;
-                                                status.set(if matches!(o, Outcome::Ok { .. }) { "Retired the worker key.".to_string() } else { refusal_message(&o) });
-                                                page.load(store, false);
+                                                let path = format!("worker-keys/{}", encode_component(&g));
+                                                let (o, body) = app::sources_call(store, "GET", path, None).await;
+                                                if matches!(o, Outcome::Ok { .. }) {
+                                                    let opens = parse_opens(&body).remove(&id);
+                                                    retiring.set(Some((id, opens)));
+                                                } else {
+                                                    error.set(refusal_message(&o));
+                                                }
                                             });
                                         },
                                         "Retire"
@@ -1442,11 +1500,69 @@ fn AccessPanel(page: Page, name: String, open: Signal<Option<String>>) -> Elemen
                     }
                 }
             }
+            if let Some((id, opens)) = retiring.read().clone() {
+                {
+                    let fingerprint = c.keys.iter().find(|k| k.id == id).map(|k| k.fingerprint.clone()).unwrap_or_default();
+                    let rotate = match &opens {
+                        Some(names) if names.is_empty() => "It could read no pasted secret.".to_string(),
+                        Some(names) => format!("If it is lost or leaked, rotate at the vendor and paste again the secrets of: {}.", names.join(", ")),
+                        None => "The tracker could not say which secrets it could read.".to_string(),
+                    };
+                    let retire = |force: bool| {
+                        let (g, id) = (group.clone(), id.clone());
+                        move |_| {
+                            let (g, id) = (g.clone(), id.clone());
+                            spawn(async move {
+                                let force = if force { "?force=true" } else { "" };
+                                let path = format!("worker-keys/{}/{}{force}", encode_component(&g), encode_component(&id));
+                                let (o, _) = app::sources_call(store, "DELETE", path, None).await;
+                                if matches!(o, Outcome::Ok { .. }) {
+                                    retiring.set(None);
+                                    error.set(String::new());
+                                    status.set("Retired the worker key.".to_string());
+                                } else {
+                                    error.set(refusal_message(&o));
+                                }
+                                page.load(store, false);
+                            });
+                        }
+                    };
+                    let (plain, forced) = (retire(false), retire(true));
+                    rsx! {
+                        div { class: "src-retire", "data-retire": "{id}",
+                            p { class: "note", "Retire {fingerprint}? {rotate}" }
+                            div { class: "btns",
+                                button { class: "btn small", r#type: "button", "data-retire-plain": "", onclick: plain, "Retire" }
+                                button { class: "btn small", r#type: "button", "data-retire-force": "", onclick: forced, "Lost or leaked: retire now" }
+                                button { class: "btn small ghost", r#type: "button", onclick: move |_| retiring.set(None), "Cancel" }
+                            }
+                        }
+                    }
+                }
+            }
+            if !unpinned.is_empty() {
+                p { class: "field-error", "data-unpinned": "",
+                    "A worker did not re-seal. Add to trusted_keys in its ingest.json, once they match their workers' output: "
+                    span { class: "mono", {unpinned.join(", ")} }
+                }
+            }
             div { class: "src-form",
                 {hidden("src-key-line", "Register a worker key (the line kbl-ingest key prints)", key_line)}
             }
+            if let Some(f) = line_fingerprint.clone() {
+                label { class: "src-confirm",
+                    input {
+                        r#type: "checkbox",
+                        "data-confirm-line": "",
+                        checked: line_confirmed,
+                        onchange: move |e| checked_line.set(if e.checked() { key_line.peek().trim().to_string() } else { String::new() }),
+                    }
+                    "The worker printed the fingerprint "
+                    span { class: "mono", "{f}" }
+                }
+            }
             div { class: "btns",
-                button { class: "btn small", r#type: "button", "data-register-key": "", onclick: register, "Register key" }
+                button { class: "btn small", r#type: "button", "data-register-key": "", disabled: !line_confirmed, onclick: register, "Register key" }
             }
             if !err.is_empty() {
                 p { class: "field-error", role: "alert", "{err}" }

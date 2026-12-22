@@ -122,6 +122,28 @@ async fn a_team_token_reaches_only_the_sources_its_team_owns() {
         assert_eq!(status, expected, "{vendor}: {body}");
     }
 
+    // A source's own state is only for a team that owns the source, whichever
+    // call names it, even when the team owns another source of the vendor.
+    for source in ["github:o%2Ftwo", "github:o%2Fnobody"] {
+        let state = format!("/v1/ingest/state/{source}");
+        let status_path = format!("/v1/ingest/status/{source}");
+        let save = json!({ "state": {}, "version": null });
+        let polled = json!({ "ok": true, "items": 0 });
+        let delete = Request::delete(format!("{state}?version=1"));
+        let (read, _) = get_json(&o.app, &state, Some(&one)).await;
+        let (saved, _) = send(&o.app, Request::put(&state), Some(&one), save).await;
+        let (put, _) = send(&o.app, Request::put(&status_path), Some(&one), polled).await;
+        let (deleted, _) = send(&o.app, delete, Some(&one), Value::Null).await;
+        assert_eq!(
+            [read, saved, put, deleted],
+            [StatusCode::FORBIDDEN; 4],
+            "{source}"
+        );
+    }
+    let own = "/v1/ingest/state/github:o%2Fone";
+    let (status, body) = get_json(&o.app, own, Some(&one)).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+
     // The token is its team's: the other team's path does not know it.
     let (status, body) = get_json(&o.app, "/v1/teams/other/ingest/roots", Some(&one)).await;
     assert_eq!(

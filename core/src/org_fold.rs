@@ -340,6 +340,17 @@ impl OrgState {
         self.format
     }
 
+    /// Every source one of `team`'s connections serves, the ones workers
+    /// lease, by its id in lower case.
+    pub fn leased_sources(&self, team: &TeamName) -> BTreeMap<String, String> {
+        self.connections
+            .iter()
+            .filter(|((t, _), _)| t == team)
+            .flat_map(|(_, c)| &c.sources)
+            .map(|s| (s.to_ascii_lowercase(), s.clone()))
+            .collect()
+    }
+
     /// The team's connection that worker group `group` serves, by name.
     pub fn connection_of_group(&self, team: &TeamName, group: &Key) -> Option<(&Key, &Connection)> {
         self.connections

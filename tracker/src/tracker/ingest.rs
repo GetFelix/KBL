@@ -75,6 +75,16 @@ impl Shut {
         })
     }
 
+    /// Whether a team-bound token may keep state under `source`: the id of a
+    /// source its team owns, or the name of a vendor it has a source of.
+    pub(crate) fn keeps(&self, source: &str) -> bool {
+        if source.contains(':') {
+            self.only.is_some() && !self.contains(source)
+        } else {
+            self.has_vendor(source)
+        }
+    }
+
     pub(crate) fn has_target(&self, source: &str, repo: &str) -> bool {
         !self.contains(&format!("{source}:{repo}"))
     }
@@ -1236,6 +1246,87 @@ impl<B: Broker> Tracker<B> {
         }
     }
 
+    /// Removes the blob an older ingest kept under `name`, once it is split
+    /// into per-source entries.
+    pub(crate) async fn ingest_delete_old(&self, name: &str, version: u64) -> Result<Value, Error> {
+        let name = Key::new(name).map_err(|_| refused("invalid"))?;
+        match self.0.broker.cursor_delete(name.as_str(), version).await {
+            Ok(true) => Ok(json!({})),
+            Ok(false) => Err(refused("stale_state")),
+            Err(e) => Err(Error::Felix(e)),
+        }
+    }
+
+    /// Writes how a source's last poll went to `ingest/status/{source}`, with
+    /// the size of its state and whether that is past three quarters of the cap.
+    pub(crate) async fn ingest_status(
+        &self,
+        source: &str,
+        ok: bool,
+        items: u64,
+        worker: &Key,
+        at_ms: u64,
+    ) -> Result<Value, Error> {
+        if !is_source_id(source) {
+            return Err(refused("invalid"));
+        }
+        let state = self
+            .0
+            .broker
+            .cursor_get(&state_name(source)?)
+            .await
+            .map_err(Error::Felix)?;
+        let bytes = state.map_or(0, |(b, _)| b.len());
+        let near_cap = bytes >= MAX_STATE_BYTES / 4 * 3;
+        let status = json!({
+            "ok": ok,
+            "items": items,
+            "state_bytes": bytes,
+            "near_cap": near_cap,
+            "worker": worker,
+            "at_ms": at_ms,
+        });
+        let name = format!("ingest/status/{source}");
+        let version = self
+            .0
+            .broker
+            .cursor_get(&name)
+            .await
+            .map_err(Error::Felix)?
+            .map(|(_, v)| v);
+        // Only the lease holder writes it, so a lost race is its own retry.
+        self.0
+            .broker
+            .cursor_put(&name, status.to_string().into_bytes(), version)
+            .await
+            .map_err(Error::Felix)?;
+        Ok(json!({ "near_cap": near_cap }))
+    }
+
+    /// Whether `name`'s old blob is still there to be split.
+    pub(crate) async fn ingest_has_old(&self, name: &str) -> Result<bool, Error> {
+        let name = Key::new(name).map_err(|_| refused("invalid"))?;
+        let got = self.0.broker.cursor_get(name.as_str()).await;
+        Ok(got.map_err(Error::Felix)?.is_some())
+    }
+
+    /// The `vendor:repo` sources `record` is about: those of the items it
+    /// names, and the repos their issues were imported from.
+    pub(crate) async fn ingest_record_sources(
+        &self,
+        record: &WorkRecord,
+    ) -> Result<Vec<String>, Error> {
+        self.begin().await?;
+        let core = self.0.core.lock().await;
+        let mut ids = source_ids(&core.state, record);
+        let roots: BTreeSet<&ItemId> = targets(record)
+            .into_iter()
+            .filter_map(|item| core.state.items.get(item).map(|it| &it.root))
+            .collect();
+        ids.extend(core.state.upstream_repos(&roots));
+        Ok(ids)
+    }
+
     /// Saves ingest's state if nobody saved since `version`.
     pub(crate) async fn ingest_save(
         &self,
@@ -1277,7 +1368,22 @@ pub(super) fn doc_name(digest: &str) -> String {
     format!("doc:{digest}")
 }
 
+/// Whether `source` reads as `vendor:repo`.
+pub(crate) fn is_source_id(source: &str) -> bool {
+    source.split_once(':').is_some_and(|(vendor, repo)| {
+        Key::new(vendor).is_ok()
+            && !repo.is_empty()
+            && source.len() <= 300
+            && !repo.chars().any(|c| c.is_control() || c.is_whitespace())
+    })
+}
+
+/// The cursor name of a source's state: `ingest/state/{source}` for a source
+/// id, and the adapter's name for the blob older builds kept.
 fn state_name(source: &str) -> Result<String, Error> {
+    if is_source_id(source) {
+        return Ok(format!("ingest/state/{source}"));
+    }
     Key::new(source)
         .map(|k| k.as_str().to_owned())
         .map_err(|_| refused("invalid"))

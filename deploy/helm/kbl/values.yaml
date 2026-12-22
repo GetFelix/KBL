@@ -27,9 +27,10 @@ felix:
     existingConfigMap: ""
     key: ca.crt
     pem: ""
-  # Where the tracker gets the ID token it trades for a Felix token. Set
-  # idp to your identity provider's token endpoint base, or name a Secret that
-  # holds a ready ID token. An ID token that expires is not renewed.
+  # Where the tracker gets the ID token it trades for a Felix token. Name a
+  # Secret that holds a ready ID token; it is not renewed, so replace it and
+  # restart before it expires. idp works only with the development stand-in
+  # provider (docs/self-hosting.md).
   idp: ""
   idTokenSecret:
     name: ""

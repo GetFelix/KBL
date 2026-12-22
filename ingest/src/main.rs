@@ -14,6 +14,7 @@ mod lease;
 mod managed;
 mod metrics;
 mod pagerduty;
+mod per_source;
 mod queued;
 mod rules;
 mod source;
@@ -185,6 +186,7 @@ async fn serve() -> Result<()> {
     let leasing = match cfg.tracker.group.clone() {
         Some(group) => {
             let instance = lease::instance()?;
+            lessee.set_instance(instance.clone());
             tokio::spawn(lease::config_task(
                 lease_api.clone(),
                 lessee.clone(),
@@ -326,6 +328,25 @@ pub(crate) fn github_token(
 /// A source's HTTP behind the lease fence.
 type Gated<T> = lease::Gate<budget::Budgeted<T>>;
 
+/// The App's tokens for a leased worker name only the repos it holds.
+fn scoped(token: Token, lessee: &Arc<lease::Lessee>) -> Token {
+    match token {
+        Token::App(app) => {
+            let lessee = lessee.clone();
+            Token::App(Box::new(app.scoped_to(Arc::new(move || {
+                lessee.leased().then(|| {
+                    lessee
+                        .held()
+                        .iter()
+                        .filter_map(|s| s.split_once(':').map(|(_, r)| r.to_owned()))
+                        .collect()
+                })
+            }))))
+        }
+        other => other,
+    }
+}
+
 async fn github_source(
     gh: &config::GithubConfig,
     lessee: &Arc<lease::Lessee>,
@@ -347,7 +368,10 @@ async fn github_source(
     let mut github = Github::new(
         &gh.api,
         lease::gated(
-            budget::budgeted(Reqwest::new(github_token(gh, budget)?)?, budget.clone()),
+            budget::budgeted(
+                Reqwest::new(scoped(github_token(gh, budget)?, lessee))?,
+                budget.clone(),
+            ),
             lessee.clone(),
         ),
         gh.own_logins.clone(),
@@ -535,7 +559,12 @@ async fn gitlab_source(
 }
 
 async fn drive<S: Source>(source: S, cfg: &Config, lanes: &Lanes, generation: u64) -> Result<Next> {
-    let tracker = tracker_api::Http::new(&lanes.url, lanes.token.clone())?;
+    let tracker = tracker_api::Http::new(&lanes.url, lanes.token.clone())?.keeping(
+        source.name(),
+        &cfg.rules,
+        cfg.repos(),
+        lanes.lessee.clone(),
+    );
     let incidents = match &cfg.pagerduty {
         Some(pd) => Some(pagerduty::Pagerduty::new(
             pd,

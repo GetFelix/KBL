@@ -191,6 +191,18 @@ impl<B: Broker> Org<B> {
         view.state.role_in(team, person).is_some()
     }
 
+    /// `person`'s role in `team` and the repos it is narrowed to, by the last
+    /// fold.
+    pub(crate) fn member(&self, team: &TeamName, person: &Key) -> Option<(Role, Vec<String>)> {
+        let view = self.view.read().expect("org view lock");
+        let role = view.state.role_in(team, person)?;
+        let repos = match view.state.member(team, person) {
+            Some(m) if role != Role::OrgAdmin => m.repos.clone(),
+            _ => Vec::new(),
+        };
+        Some((role, repos))
+    }
+
     /// `person`'s role in `team` by the last fold. An org admin is one in every team.
     pub(crate) fn role_in(&self, team: &TeamName, person: &Key) -> Option<Role> {
         let view = self.view.read().expect("org view lock");

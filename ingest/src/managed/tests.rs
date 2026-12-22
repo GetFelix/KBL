@@ -1,5 +1,7 @@
 use serde_json::{Value, json};
 
+use kbl_core::sealed::{Envelope, SecretKey, reseal_proof, seal};
+
 use super::*;
 
 fn managed(worker: Value) -> Arc<Managed> {
@@ -277,4 +279,74 @@ fn an_app_on_the_connection_signs_in_with_the_pasted_private_key() {
     assert_eq!(Some(app.private_key_file), assigned.secret.clone());
     assert!(gh.token_file.is_none());
     m.forget_secrets();
+}
+
+fn holder(seed: u8, trusted: &[String]) -> Arc<Managed> {
+    let cfg = json!({
+        "tracker": { "url": "http://t", "token_env": "T", "group": "g1" },
+        "github": { "token_env": "G" },
+        "trusted_keys": trusted,
+    });
+    let cfg = Config::parse(&cfg.to_string()).unwrap();
+    Managed::with_key(cfg, Some(SecretKey::from_bytes([seed; 32])))
+}
+
+#[test]
+fn a_secret_is_sealed_again_only_to_keys_the_operator_pinned() {
+    let [old, new, challenge] = [1u8, 2, 9].map(|s| SecretKey::from_bytes([s; 32]));
+    let mut n = 0u8;
+    let mut fill = |b: &mut [u8]| {
+        for x in b {
+            n = n.wrapping_add(37);
+            *x = n;
+        }
+    };
+    let envelope = seal("t", "gh", 2, &[old.public()], b"ghp_secret", &mut fill).unwrap();
+    let ask = |keys: &[&SecretKey]| {
+        let keys: Vec<Value> = keys
+            .iter()
+            .map(|k| json!({ "id": "ignored", "public": k.public().to_base64() }))
+            .collect();
+        let answer = json!({ "reseal": [{
+            "connection": "gh", "version": 2,
+            "challenge": challenge.public().to_base64(), "keys": keys,
+        }] });
+        reseals(&answer).remove(0)
+    };
+    let r = ask(&[&old, &new]);
+
+    // Not pinned: the key is named and nothing is sealed.
+    let m = holder(1, &[]);
+    assert_eq!(m.pins(&r), Pins::Missing(vec![new.public().fingerprint()]));
+    assert_eq!(m.reseal(&r, &envelope, &mut fill).unwrap(), None);
+
+    let pinned = new.public().fingerprint().replace(' ', "").to_uppercase();
+    let m = holder(1, std::slice::from_ref(&pinned));
+    assert_eq!(m.pins(&r), Pins::Ready);
+    let body = m.reseal(&r, &envelope, &mut fill).unwrap().unwrap();
+    let sealed: Envelope = serde_json::from_value(body["envelope"].clone()).unwrap();
+    assert_eq!((sealed.team.as_str(), sealed.version), ("t", 2));
+    assert_eq!(sealed.open(&new).unwrap(), b"ghp_secret");
+    assert_eq!(body["key"], old.public().id().as_str());
+    // The proof is one the challenge's holder can check.
+    assert_eq!(
+        body["proof"].as_str(),
+        reseal_proof(&challenge, &old.public(), &sealed).as_deref()
+    );
+
+    // A worker whose key is not active, or cannot open it, does nothing.
+    assert_eq!(holder(3, &[pinned]).pins(&r), Pins::NotMine);
+    let m = holder(2, &[old.public().fingerprint()]);
+    assert_eq!(m.reseal(&r, &envelope, &mut fill).unwrap(), None);
+}
+
+#[test]
+fn a_trusted_key_that_is_not_a_fingerprint_refuses_the_file() {
+    let cfg = json!({
+        "tracker": { "url": "http://t", "token_env": "T", "group": "g1" },
+        "github": { "token_env": "G" },
+        "trusted_keys": ["kdeadbeef"],
+    });
+    let e = Config::parse(&cfg.to_string()).err().unwrap();
+    assert!(e.to_string().contains("trusted_keys"), "{e}");
 }
