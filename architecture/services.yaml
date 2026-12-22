@@ -50,7 +50,7 @@ elements:
     elements:
       - kind: function
         name: ingest_architecture_put
-        signature: "pub(crate) async fn ingest_architecture_put(&self, source: Option<&str>, closed: Option<&BTreeSet<String>>, repo: &str, commit: &str, files: Vec<(String, String)>) -> Result<Value, Error>"
+        signature: "pub(crate) async fn ingest_architecture_put(&self, source: Option<&str>, closed: Option<&Shut>, repo: &str, commit: &str, files: Vec<(String, String)>) -> Result<Value, Error>"
       - kind: function
         name: architecture_read
         signature: "pub(crate) async fn architecture_read(&self, repo: Option<&str>) -> Result<Value, Error>"

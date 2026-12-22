@@ -147,6 +147,7 @@ async fn only_a_repo_with_work_and_plain_files_are_taken() {
         "too_large"
     );
     let closed = std::collections::BTreeSet::from(["github:o/r".to_owned()]);
+    let closed = crate::tracker::Shut::new(std::sync::Arc::new(closed), None);
     let shut = t
         .ingest_architecture_put(Some("github"), Some(&closed), "o/r", C1, ok)
         .await;

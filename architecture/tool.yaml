@@ -40,7 +40,7 @@ elements:
     id: agents
     name: Agent tokens
     path: tool/src/agents.rs
-    about: agent add, list and revoke, one token per kbl-mcp session.
+    about: agent add, list and revoke, one token per kbl-mcp session, and ingest add, a token bound to one team.
   - kind: component
     id: source
     name: Source setup

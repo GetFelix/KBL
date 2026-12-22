@@ -15,6 +15,7 @@ mod code;
 mod decide;
 mod docs;
 mod features;
+mod ingest;
 mod leases;
 mod members;
 mod saves;

@@ -1,4 +1,4 @@
-//! The agent routes: `agent add`, `list` and `revoke`. An agent added here is
+//! The agent routes: `agent add`, `list` and `revoke`; and `ingest add`. An agent added here is
 //! on `org.events` as a token hash bound to one team, and its token works on
 //! the next call. Revoking it releases what it holds, as a lapsed claim is.
 
@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::org::org_admin;
+use super::sources::{Power, who};
 use super::{App, refused};
 use crate::felix::Broker;
 use crate::org::OrgError;
@@ -102,13 +103,7 @@ async fn add<B: Broker>(app: &Arc<App<B>>, team: &str, req: Request) -> Response
     }
     let token = match mint() {
         Ok(t) => t,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": format!("no random token: {e}") })),
-            )
-                .into_response();
-        }
+        Err(e) => return no_token(e),
     };
     let record = OrgRecord::AgentAdded {
         team: team.name().clone(),
@@ -133,6 +128,75 @@ async fn add<B: Broker>(app: &Arc<App<B>>, team: &str, req: Request) -> Response
             "the agent may or may not have been added; run `agent list`, and if it is there, revoke it and add a new name",
         ),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IngestBody {
+    name: String,
+}
+
+/// `POST /v1/teams/{team}/ingest` `{name}`: mints an ingest token bound to the
+/// team, writes `ingest_added` with its hash, and answers the token once. It
+/// is for a team admin.
+pub(super) async fn add_ingest<B: Broker>(app: &Arc<App<B>>, team: &str, req: Request) -> Response {
+    if req.method() != Method::POST {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    let caller = match who(app, team, req.headers(), Power::TeamAdmin) {
+        Ok(w) => w,
+        Err(res) => return *res,
+    };
+    let body = match to_bytes(req.into_body(), MAX_BODY).await {
+        Ok(bytes) => serde_json::from_slice::<IngestBody>(&bytes).ok(),
+        Err(_) => None,
+    };
+    let Some(Ok(name)) = body.map(|b| Key::new(b.name)) else {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            "the body is {name}, and a name is 1 to 64 of [A-Za-z0-9_-]",
+            "invalid",
+        );
+    };
+    // Two workers of one name would share their leases.
+    let in_file = app.teams.find(&caller.team);
+    if in_file.is_some_and(|t| t.has_file_ingest(name.as_str())) {
+        return refused(
+            StatusCode::CONFLICT,
+            "the token file already names this ingest worker",
+            "name_taken",
+        );
+    }
+    let token = match mint() {
+        Ok(t) => t,
+        Err(e) => return no_token(e),
+    };
+    let record = OrgRecord::IngestAdded {
+        team: caller.team.clone(),
+        name: name.clone(),
+        token_sha256: TokenHash::of(&token),
+    };
+    match caller.org.append(caller.by, record).await {
+        Ok((_, offset)) => Json(json!({
+            "team": caller.team,
+            "name": name,
+            "token": token,
+            "offset": offset,
+        }))
+        .into_response(),
+        Err(e) => org_error(
+            e,
+            "the ingest worker may or may not have been added; its token is lost, so add one under a new name",
+        ),
+    }
+}
+
+fn no_token(e: getrandom::Error) -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": format!("no random token: {e}") })),
+    )
+        .into_response()
 }
 
 /// `GET /v1/teams/{team}/agents`: every agent of the team, revoked ones too,

@@ -1,5 +1,6 @@
 //! `agent add`, `list` and `revoke`: one agent token per `kbl-mcp` session,
 //! minted by the tracker with no restart. See docs/work-tracker.md, "Agents".
+//! And `ingest add`, the same for an ingest worker bound to a team.
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
@@ -27,14 +28,27 @@ pub(crate) enum AgentCommand {
     },
 }
 
+#[derive(Subcommand)]
+pub(crate) enum IngestCommand {
+    /// Mint a token for a new ingest worker of the team and print it. It is
+    /// shown once, and reaches only the sources the team owns.
+    Add {
+        /// The worker's name: letters, digits, `_` and `-`.
+        name: String,
+        #[command(flatten)]
+        tracker: TrackerArgs,
+    },
+}
+
 #[derive(Args)]
 pub(crate) struct TrackerArgs {
-    /// The team the agent works in. Defaults to `--namespace`.
+    /// The team to act in. Defaults to `--namespace`.
     #[arg(long)]
     team: Option<String>,
     #[arg(long, env = "KBL_TRACKER_URL", default_value = "http://127.0.0.1:8790")]
     tracker_url: String,
-    /// An organization admin's tracker token. `member` also takes a team admin's.
+    /// An organization admin's tracker token. `member` and `ingest` also take
+    /// a team admin's.
     #[arg(long, env = "KBL_TRACKER_TOKEN", hide_env_values = true)]
     tracker_token: String,
 }
@@ -96,6 +110,21 @@ pub(crate) async fn run(namespace: &str, command: AgentCommand) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+pub(crate) async fn run_ingest(namespace: &str, command: IngestCommand) -> Result<()> {
+    let IngestCommand::Add { name, tracker } = command;
+    let req = reqwest::Client::new()
+        .post(tracker.team_url(namespace, "ingest"))
+        .json(&json!({ "name": name }));
+    let body = send(req, &tracker).await?;
+    eprintln!(
+        "added ingest worker {name} to team {}. Give this token to its kbl-ingest as the tracker token; it is not shown again:",
+        body["team"].as_str().unwrap_or("?")
+    );
+    // The token alone on stdout, as `agent add` prints it.
+    println!("{}", body["token"].as_str().unwrap_or_default());
     Ok(())
 }
 
