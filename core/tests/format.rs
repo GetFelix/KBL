@@ -873,6 +873,7 @@ fn usage_floors_and_prices_are_format_8() {
         cost_micros: 0,
         usage,
         floor_micros,
+        runs: Vec::new(),
     };
     let aic = Usage::Aic {
         model: "m".into(),

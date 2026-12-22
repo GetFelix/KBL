@@ -181,7 +181,7 @@ fn allowed(record: &WorkRecord) -> bool {
         // person's, and which roots caused it is a person's call.
         WorkRecord::Incident { source, .. } => *source != IncidentSource::Manual,
         // Whether it opens fix work is the tracker's call, under `auto_fix_tries`.
-        WorkRecord::CheckFailed { fix, .. } => !fix,
+        WorkRecord::CheckFailed { fix, .. } | WorkRecord::RunEnded { fix, .. } => !fix,
         // Upstream's labels and milestone and a rule's class; never a person's title or tier.
         WorkRecord::Edited { title, tier, .. } => title.is_none() && tier.is_none(),
         // The two items an admitted root starts with.
@@ -209,6 +209,7 @@ fn targets(record: &WorkRecord) -> Vec<&ItemId> {
         | WorkRecord::PrChanges { item, .. }
         | WorkRecord::FlakeRetried { item, .. }
         | WorkRecord::CheckFailed { item, .. }
+        | WorkRecord::RunEnded { item, .. }
         | WorkRecord::Reopened { item }
         | WorkRecord::Shipped { item, .. }
         | WorkRecord::Deployed { item, .. }
@@ -507,7 +508,14 @@ impl<B: Broker> Tracker<B> {
                             ))
                 }
             };
-            if !targets(&record).into_iter().all(reaches) {
+            // A run's wait may be on a child of an imported root.
+            let reached = match &record {
+                WorkRecord::RunEnded { item, .. } => {
+                    core.state.items.get(item).is_some_and(|i| reaches(&i.root))
+                }
+                _ => targets(&record).into_iter().all(reaches),
+            };
+            if !reached {
                 return Err(refused("not_imported"));
             }
             drop(sources);
@@ -665,6 +673,11 @@ impl<B: Broker> Tracker<B> {
                 *fix = tries < usize::from(self.0.settings.auto_fix_tries)
                     && !core.state.fix_check_open(item, pr, check);
             }
+            // A failed run becomes fix work while its chain of fixes has
+            // tries left; otherwise a person reads it.
+            if let WorkRecord::RunEnded { item, fix, .. } = &mut record {
+                *fix = core.state.run_fix_depth(item) < usize::from(self.0.settings.auto_fix_tries);
+            }
             let opened = match &record {
                 WorkRecord::PrStatus { item, status } if status.phase == PrPhase::Open => {
                     Some((item.clone(), status.pr.clone()))
@@ -777,6 +790,11 @@ impl<B: Broker> Tracker<B> {
                         "pr": it.pr,
                         "claimed_at_ms": it.first_claim_ms,
                         "pr_status": it.pr_status,
+                        "waiting_runs": core
+                            .state
+                            .waiting_runs(item)
+                            .map(|(item, url)| json!({ "item": item, "url": url }))
+                            .collect::<Vec<_>>(),
                         "merge_ready": core.state.merge_ready(item),
                         "release": it.release,
                         "awaits_release": core.state.awaits_release(item),

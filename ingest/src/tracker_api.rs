@@ -55,6 +55,9 @@ pub(crate) struct Root {
     /// wrote when the agent changed `pr` in between.
     #[serde(default)]
     pub(crate) pr_status: Option<kbl_core::work::PrSnapshot>,
+    /// The workflow runs items under this root wait on.
+    #[serde(default)]
+    pub(crate) waiting_runs: Vec<WaitingRun>,
     /// The release that carries it, once a `shipped` record names one.
     #[serde(default)]
     pub(crate) release: Option<String>,
@@ -75,6 +78,13 @@ pub(crate) struct Root {
     /// its start is already recorded. An older tracker sends none.
     #[serde(default)]
     pub(crate) auto_merge: Option<RootAutoMerge>,
+}
+
+/// A run an item waits on.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct WaitingRun {
+    pub(crate) item: ItemId,
+    pub(crate) url: String,
 }
 
 /// A root a lane-based merge would merge now (format 57).

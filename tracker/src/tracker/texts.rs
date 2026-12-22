@@ -124,6 +124,15 @@ pub(super) fn text_of(record: &WorkRecord) -> Option<Content> {
         WorkRecord::Decision { so_far, .. } => Some(Content::Text(so_far.clone())),
         WorkRecord::Triaged { why, .. } => Some(Content::Text(why.clone())),
         WorkRecord::Prerequisite { new: Some(n), .. } => Some(n.why.clone()),
+        WorkRecord::RunEnded {
+            url,
+            conclusion,
+            head,
+            failed,
+            ..
+        } => Some(Content::Text(format!(
+            "The run {url} ended with {conclusion} on {head}.\n\n{failed}"
+        ))),
         WorkRecord::CheckFailed {
             check,
             url,

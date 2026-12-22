@@ -1203,6 +1203,16 @@ pub fn redact_record(record: &mut WorkRecord) {
             redact_in(log);
             redact_all(jobs);
         }
+        WorkRecord::RunEnded { url, failed, .. } => {
+            redact_in(url);
+            redact_in(failed);
+        }
+        WorkRecord::Done { runs, .. } => {
+            for r in runs {
+                redact_in(&mut r.url);
+                redact_in(&mut r.wants);
+            }
+        }
         WorkRecord::ScenariosSet { scenarios, .. } => {
             for s in scenarios {
                 redact_in(&mut s.name);
@@ -1360,7 +1370,6 @@ pub fn redact_record(record: &mut WorkRecord) {
         | WorkRecord::Related { .. }
         | WorkRecord::Unrelated { .. }
         | WorkRecord::Claimed { .. }
-        | WorkRecord::Done { .. }
         | WorkRecord::ForkedFrom { .. }
         | WorkRecord::Closed { .. }
         | WorkRecord::Rejected { .. }

@@ -81,7 +81,7 @@ byte as before.
 
 Each build has one number, `FORMAT` in `core/src/work.rs`: the highest format
 it reads and writes. It reads every format from 1 up to that. Today `FORMAT`
-is 64.
+is 65.
 
 A log with no records starts at `FORMAT`: the tracker writes the raise as the
 log's first record when it starts on an empty log, so a new stack needs no
@@ -164,6 +164,7 @@ on it.
 | 62 | `architecture_drift` records, per outermost part, what `arch calls` finds the files leave out, each time the tracker holds a repo's architecture tree and call graph for the same commit and a count moved ([drift](architecture.md#drift)) | Until the raise, the fold refuses the record as `format` and the tracker writes none. A reader below 62 stops at the raise. Formats 1 to 61 fold to the same state as before, pinned by their golden states |
 | 63 | `review_comments` records what people with write access said on an agent's request, a note may name its `file`, comments count toward the repo's [retro](work-tracker.md#retro) by group with their own threshold (`comments` on `retro_set`), and a retro may propose a review check | Until the raise, the fold refuses `review_comments`, a note with `file`, a `retro_set` with `comments` and a review-check proposal as `format`, and retros count as before. A reader below 63 stops at the raise. Formats 1 to 62 fold to the same state as before, pinned by their golden states |
 | 64 | `fix_asked` and `main_fix_asked` let a person [have an agent fix](work-tracker.md#asking-for-a-fix) a failed check or a red default branch, and `check_failed` and `main_status` may name the [`jobs`](work-tracker.md#the-jobs-behind-a-failure) behind a red, which decide whether a failure is inherited and keep a red branch current | Until the raise, the fold refuses both new records and `jobs` as `format`, ingest sends failures without `jobs`, and failures are compared by the check's name. A reader below 64 stops at the raise. Formats 1 to 63 fold to the same state as before, pinned by their golden states |
+| 65 | `done` may name workflow `runs` the item waits on, and ingest's `run_ended` says how each ended ([Waiting on workflow runs](work-tracker.md#waiting-on-workflow-runs)) | Until the raise, a `done` with `runs` and `run_ended` are refused as `format`. A reader below 65 stops at the raise. Formats 1 to 64 fold to the same state as before |
 
 `org.events` ([teams](design.md#teams)) has its own number, `ORG_FORMAT` in `core/src/org.rs`, now 4. It follows the same rules. An org admin raises it with `POST /v1/org/records` and `{"record": {"kind": "format_raised", "to": 4}}`; a reader below the new format stops at the raise.
 

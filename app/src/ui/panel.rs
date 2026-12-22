@@ -971,6 +971,7 @@ fn Linked(item: ItemRow) -> Element {
         && waits.is_empty()
         && l.blocks.is_empty()
         && related.is_empty()
+        && item.runs.is_empty()
     {
         return rsx! {};
     }
@@ -985,6 +986,24 @@ fn Linked(item: ItemRow) -> Element {
                             a { href: "{url}", target: "_blank", rel: "noopener noreferrer", "{pr}" }
                         } else {
                             "{pr}"
+                        }
+                    }
+                }
+            }
+            if !item.runs.is_empty() {
+                h4 { "Workflow runs" }
+                ul { class: "plain-list",
+                    for r in item.runs.iter() {
+                        li { key: "{r.url}",
+                            // The fold takes only an https Actions run link.
+                            a { href: "{r.url}", target: "_blank", rel: "noopener noreferrer",
+                                "Run {r.url.rsplit('/').next().unwrap_or_default()}"
+                            }
+                            " "
+                            span { class: "chip", "{r.status()}" }
+                            if !r.wants.is_empty() {
+                                span { class: "muted", " {r.wants}" }
+                            }
                         }
                     }
                 }

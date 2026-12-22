@@ -103,6 +103,17 @@ async fn a_team_token_reaches_only_the_sources_its_team_owns() {
         (StatusCode::CONFLICT, Some("source_closed"))
     );
 
+    // Nor how a workflow run of such an item ended.
+    let ended = json!({ "record": {
+        "kind": "run_ended", "item": "a3", "conclusion": "success",
+        "url": "https://github.com/o/nobody/actions/runs/7",
+    } });
+    let (status, body) = record(&o, &one, ended).await;
+    assert_eq!(
+        (status, why(&body)),
+        (StatusCode::CONFLICT, Some("source_closed"))
+    );
+
     let (_, roots) = get_json(&o.app, "/v1/ingest/roots", Some(&one)).await;
     assert_eq!(root_items(&roots), ["a1"]);
     let (_, roots) = get_json(&o.app, "/v1/ingest/roots", Some(&two)).await;

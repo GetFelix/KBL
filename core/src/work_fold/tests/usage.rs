@@ -40,6 +40,7 @@ fn done_with(item: &str, usage: Vec<Usage>, floor_micros: u64) -> WorkRecord {
         cost_micros: 0,
         usage,
         floor_micros,
+        runs: Vec::new(),
     }
 }
 

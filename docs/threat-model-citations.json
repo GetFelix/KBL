@@ -364,6 +364,9 @@
   "if reviews >= MAX_REVIEWS_PER_ROOT {",
   "ReviewPass::Verify | ReviewPass::Check | ReviewPass::Select"
  ],
+ "core/src/work_fold.rs#check_runs": [
+  "if !is_run_url(&repo, &r.url) || runs[..n].iter().any(|o| o.url == r.url) {"
+ ],
  "core/src/work_fold.rs#check_then": [
   "if par.depth.saturating_add(1) > max {",
   "if rec.actor != Actor::Person {",
@@ -451,6 +454,9 @@
  ],
  "core/src/work_fold.rs#rules_pass_in_ci": [
   ".all(|c| c.ci.is_none() || c.result == Some(CheckResult::Passed))"
+ ],
+ "core/src/work_fold.rs#run_ended": [
+  "if rec.actor != Actor::Tracker {"
  ],
  "core/src/work_fold.rs#step_record": [
   "if self.upstream.contains_key(&up) {",
@@ -2272,7 +2278,7 @@
  "tracker/src/tracker/ingest.rs#ingest_record_inner": [
   ".any(|id| closed.contains(id))",
   "&& text.len() > INLINE_LIMIT",
-  "if !targets(&record).into_iter().all(reaches) {",
+  "return Err(refused(\"not_imported\"));",
   "let reaches = |item: &ItemId| match (sources.get(item), source) {",
   "if source.is_some() && imports.is_some() && imports != source {",
   "if let WorkRecord::Closed {",

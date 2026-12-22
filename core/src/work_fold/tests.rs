@@ -89,6 +89,7 @@ fn done(item: &str, attempt: u32, cost_micros: u64) -> WorkRecord {
         cost_micros,
         usage: Vec::new(),
         floor_micros: 0,
+        runs: Vec::new(),
     }
 }
 fn evidence(offset: u64) -> Evidence {
@@ -3254,6 +3255,7 @@ mod related;
 mod retro;
 mod review;
 mod review_actions;
+mod run_waits;
 mod snapshots;
 mod specs;
 mod spend;

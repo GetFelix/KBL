@@ -88,6 +88,7 @@ impl Log {
                 cost_micros: 0,
                 usage: Vec::new(),
                 floor_micros: 0,
+                runs: Vec::new(),
             },
         );
     }

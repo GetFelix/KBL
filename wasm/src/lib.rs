@@ -540,6 +540,7 @@ impl Folder {
                 "triage": triage,
                 "triage_skipped": i.triage_skipped,
                 "admitted_by": i.admitted_by,
+                "runs": i.runs,
                 "check_tries": self.check_tries(i),
             });
             // Set apart: one more field in the macro above overflows its recursion limit.
