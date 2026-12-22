@@ -5,7 +5,9 @@ elements:
     id: run
     name: Runs
     path: tool/src/run.rs
-    about: What a new run is, its agents and resources, and its run_started record.
+    about: What a new run is, its agents, resources and Felix roles, and its run_started record.
+    uses:
+      - to: tool/felix
   - kind: component
     id: felix
     name: Felix setup
@@ -80,11 +82,13 @@ elements:
     id: experiment
     name: Metrics export
     path: tool/src/experiment.rs
-    about: work metrics, the Metrics tab's numbers for a window as JSON or CSV.
+    about: work metrics and work scorecard, the Metrics tab's numbers for a window.
     uses:
       - to: wasm/folder
         about: Folds the log the way the dashboard does.
       - to: tool/felix
+      - to: tool/backup
+        about: A scorecard export names the fold's digest.
   - kind: component
     id: revert-check
     name: Revert check

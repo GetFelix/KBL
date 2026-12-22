@@ -92,9 +92,11 @@ pub(crate) enum Caller {
 }
 
 impl Worker {
-    /// Whether the worker may read and save the cursor kept for `source`.
+    /// Whether the worker may read and save the state kept for `source`: an
+    /// adapter's name, or a `vendor:repo` source id of it.
     pub(crate) fn may_keep(&self, source: &str) -> bool {
-        self.source.as_deref().is_none_or(|own| own == source)
+        let vendor = source.split_once(':').map_or(source, |(v, _)| v);
+        self.source.as_deref().is_none_or(|own| own == vendor)
     }
 }
 

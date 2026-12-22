@@ -1,7 +1,9 @@
 //! Ingest's side of the tracker's REST API. Ingest never writes to Felix
 //! itself: every record goes through the tracker under ingest's own token.
 
+use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use kbl_core::names::{ItemId, Key};
@@ -9,6 +11,10 @@ use kbl_core::work::{Actor, WorkRecord};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::Instrument as _;
+
+use crate::config::Rule;
+use crate::lease::Lessee;
+use crate::per_source::{self, Loaded, Store, source_id};
 
 /// An imported root, as the tracker folds it.
 #[derive(Debug, Clone, Deserialize)]
@@ -49,6 +55,9 @@ pub(crate) struct Root {
     /// wrote when the agent changed `pr` in between.
     #[serde(default)]
     pub(crate) pr_status: Option<kbl_core::work::PrSnapshot>,
+    /// The workflow runs items under this root wait on.
+    #[serde(default)]
+    pub(crate) waiting_runs: Vec<WaitingRun>,
     /// The release that carries it, once a `shipped` record names one.
     #[serde(default)]
     pub(crate) release: Option<String>,
@@ -69,6 +78,13 @@ pub(crate) struct Root {
     /// its start is already recorded. An older tracker sends none.
     #[serde(default)]
     pub(crate) auto_merge: Option<RootAutoMerge>,
+}
+
+/// A run an item waits on.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct WaitingRun {
+    pub(crate) item: ItemId,
+    pub(crate) url: String,
 }
 
 /// A root a lane-based merge would merge now (format 57).
@@ -359,6 +375,11 @@ pub(crate) trait Tracker: Send + Sync {
         state: &Value,
         version: Option<u64>,
     ) -> impl Future<Output = Result<u64>> + Send;
+
+    /// Reports how the last poll went to each source's `ingest/status`.
+    fn status(&self, _ok: bool) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
+    }
 }
 
 pub(crate) struct Http {
@@ -368,6 +389,42 @@ pub(crate) struct Http {
     /// Says on the config call that this worker's file has rules, so the
     /// tracker refuses it in a team whose sources it manages.
     file_managed: bool,
+    /// Set for the worker that polls, whose state is kept per source.
+    keeper: Option<Keeper>,
+}
+
+/// What keeping one source's state needs.
+struct Keeper {
+    vendor: &'static str,
+    /// Rule name to the repo it reads.
+    rules: BTreeMap<String, String>,
+    /// The configured repos, polled when no lease says otherwise.
+    repos: Vec<String>,
+    lessee: Arc<Lessee>,
+    loaded: tokio::sync::Mutex<Loaded>,
+}
+
+impl Keeper {
+    /// The sources this poll works on: the ones held, or every configured
+    /// repo for a file-managed worker.
+    fn sources(&self) -> Vec<String> {
+        let mut sources: Vec<String> = if self.lessee.leased() {
+            self.lessee
+                .held()
+                .iter()
+                .filter_map(|s| s.split_once(':'))
+                .map(|(_, repo)| source_id(self.vendor, repo))
+                .collect()
+        } else {
+            self.repos
+                .iter()
+                .map(|r| source_id(self.vendor, r))
+                .collect()
+        };
+        sources.sort();
+        sources.dedup();
+        sources
+    }
 }
 
 impl Http {
@@ -379,7 +436,44 @@ impl Http {
                 .timeout(std::time::Duration::from_secs(30))
                 .build()?,
             file_managed: false,
+            keeper: None,
         })
+    }
+
+    /// Keeps state per source, under the leases `lessee` holds.
+    pub(crate) fn keeping(
+        mut self,
+        vendor: &'static str,
+        rules: &[Rule],
+        repos: Vec<String>,
+        lessee: Arc<Lessee>,
+    ) -> Self {
+        self.keeper = Some(Keeper {
+            vendor,
+            rules: rules
+                .iter()
+                .map(|r| (r.name.clone(), r.repo.clone()))
+                .collect(),
+            repos,
+            lessee,
+            loaded: tokio::sync::Mutex::default(),
+        });
+        self
+    }
+
+    /// The URL of one source's `what` route. A source id holds `/`, so it is
+    /// pushed as one segment.
+    fn source_url(&self, what: &str, source: &str) -> Result<reqwest::Url> {
+        let mut url = reqwest::Url::parse(&self.base).context("the tracker URL")?;
+        url.path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("the tracker URL has no path"))?
+            .pop_if_empty()
+            .extend(["v1", "ingest", what, source]);
+        Ok(url)
+    }
+
+    fn claim(&self) -> Option<Value> {
+        self.keeper.as_ref().and_then(|k| k.lessee.claim())
     }
 
     /// Marks the config calls as from a worker whose file has rules.
@@ -484,6 +578,21 @@ impl Http {
             self.client
                 .get(format!("{}/v1/ingest/secrets/{connection}", self.base))
                 .query(&[("version", version)]),
+        )
+        .await
+    }
+
+    /// `PUT /v1/ingest/secrets/{connection}`: a re-seal of its secret.
+    pub(crate) async fn put_sealed_secret(
+        &self,
+        connection: &str,
+        body: &Value,
+    ) -> Result<(u16, Value)> {
+        self.send(
+            "/v1/ingest/secrets/{connection}",
+            self.client
+                .put(format!("{}/v1/ingest/secrets/{connection}", self.base))
+                .json(body),
         )
         .await
     }
@@ -746,12 +855,16 @@ impl Tracker for Http {
     }
 
     async fn append(&self, record: &WorkRecord) -> Result<Appended> {
+        let mut sent = json!({ "record": record });
+        if let Some(claim) = self.claim() {
+            sent["lease"] = claim;
+        }
         let (status, body) = self
             .send(
                 "/v1/ingest/records",
                 self.client
                     .post(format!("{}/v1/ingest/records", self.base))
-                    .json(&json!({ "record": record })),
+                    .json(&sent),
             )
             .await?;
         match status {
@@ -767,11 +880,60 @@ impl Tracker for Http {
     }
 
     async fn load(&self, source: &str) -> Result<Saved> {
+        let Some(k) = &self.keeper else {
+            return self.get(source).await;
+        };
+        let mut loaded = k.loaded.lock().await;
+        per_source::load(self, k.vendor, &k.sources(), &k.rules, &mut loaded).await
+    }
+
+    async fn save(&self, source: &str, state: &Value, version: Option<u64>) -> Result<u64> {
+        let Some(k) = &self.keeper else {
+            return self.put(source, state, version).await;
+        };
+        let mut loaded = k.loaded.lock().await;
+        per_source::save(self, k.vendor, &k.rules, state, version, &mut loaded).await
+    }
+
+    async fn status(&self, ok: bool) -> Result<()> {
+        let Some(k) = &self.keeper else {
+            return Ok(());
+        };
+        let sizes = k.loaded.lock().await.sizes();
+        for (source, bytes, items) in sizes {
+            if bytes >= per_source::MAX_ENTRY_BYTES / 4 * 3 {
+                eprintln!(
+                    "kbl-ingest: warning: the state of {source} is {bytes} bytes of the {} it may take",
+                    per_source::MAX_ENTRY_BYTES
+                );
+            }
+            let mut sent = json!({ "ok": ok, "items": items });
+            if let Some(claim) = self.claim() {
+                sent["lease"] = claim;
+            }
+            let (status, body) = self
+                .send(
+                    "/v1/ingest/status/{source}",
+                    self.client
+                        .put(self.source_url("status", &source)?)
+                        .json(&sent),
+                )
+                .await?;
+            // A tracker older than per-source status has no such route.
+            if !matches!(status, 200 | 404 | 405) {
+                bail!("could not report the status of {source}: {status}: {body}");
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Store for Http {
+    async fn get(&self, name: &str) -> Result<Saved> {
         let (status, body) = self
             .send(
                 "/v1/ingest/state/{source}",
-                self.client
-                    .get(format!("{}/v1/ingest/state/{source}", self.base)),
+                self.client.get(self.source_url("state", name)?),
             )
             .await?;
         if status != 200 {
@@ -781,18 +943,35 @@ impl Tracker for Http {
         Ok((state, body["version"].as_u64()))
     }
 
-    async fn save(&self, source: &str, state: &Value, version: Option<u64>) -> Result<u64> {
+    async fn put(&self, name: &str, state: &Value, version: Option<u64>) -> Result<u64> {
+        let mut sent = json!({ "state": state, "version": version });
+        if let Some(claim) = self.claim() {
+            sent["lease"] = claim;
+        }
         let (status, body) = self
             .send(
                 "/v1/ingest/state/{source}",
-                self.client
-                    .put(format!("{}/v1/ingest/state/{source}", self.base))
-                    .json(&json!({ "state": state, "version": version })),
+                self.client.put(self.source_url("state", name)?).json(&sent),
             )
             .await?;
         match (status, body["version"].as_u64()) {
             (200, Some(v)) => Ok(v),
             _ => bail!("could not save the state: {status}: {body}"),
+        }
+    }
+
+    async fn delete(&self, name: &str, version: u64) -> Result<()> {
+        let (status, body) = self
+            .send(
+                "/v1/ingest/state/{source}",
+                self.client
+                    .delete(self.source_url("state", name)?)
+                    .query(&[("version", version)]),
+            )
+            .await?;
+        match status {
+            200 => Ok(()),
+            _ => bail!("could not delete the old state: {status}: {body}"),
         }
     }
 }

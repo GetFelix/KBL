@@ -394,6 +394,17 @@ fn nostatus() -> Value {
     json!({ "statuses": [] })
 }
 
+/// The state and the failing check alone, which most tests read.
+fn check_state(
+    runs: Option<&Value>,
+    statuses: Option<&Value>,
+    own: &[String],
+    required: Option<&Vec<String>>,
+) -> (PrChecks, Option<FailedCheck>) {
+    let read = super::check_state(runs, statuses, own, required);
+    (read.checks, read.failing)
+}
+
 fn req(names: &[&str]) -> Vec<String> {
     names.iter().map(|n| (*n).to_owned()).collect()
 }

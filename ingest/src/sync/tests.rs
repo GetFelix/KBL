@@ -9,6 +9,7 @@ use crate::testing::{Fake, Script, cut, fixture, issue, labels, ok, status};
 
 const LIST: &str = "/repos/GetFelix/felix/issues?";
 
+mod aggregate;
 mod architecture;
 mod auto_merge;
 mod changes;
@@ -1901,6 +1902,7 @@ impl Rig {
                 cost_micros: 0,
                 usage: Vec::new(),
                 floor_micros: 0,
+                runs: Vec::new(),
             },
         );
     }

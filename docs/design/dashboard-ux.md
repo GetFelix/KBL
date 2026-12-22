@@ -72,7 +72,10 @@ still does for the app: `app/check/browser.mjs` opens the release-shaped web bui
   blockers that hold up the most work sit above the strip, because they hold everything else back. An approval
   never counts as review on Home; "Approved, not merged" is only a PR state. A count that changes on a live
   update bumps once; nothing loops but the live dot and the slowest-stage glow, and both stop under
-  `prefers-reduced-motion`.
+  `prefers-reduced-motion`. "Recent activity", at the foot of Home, lists the last 20 claims, handoffs, questions,
+  rulings and merges, newest first, each with its time, actor and a link. It holds still while pointed at or
+  focused, and reads new lines out politely only while it moves. In one project's scope it shows those of the
+  last 20 that are in the project.
 - **Views.** The sidebar lists Home, All work, Needs you and Blocked, and the palette has a command for each. The view is in the
   address (`?view=blocked`). A bare address opens Home; an older link with a search, filter, grouping, layout or
   item but no `view=` opens All work, as it did. A sidebar link opens its view plain (no filters or search, as a list); the palette's

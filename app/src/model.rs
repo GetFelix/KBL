@@ -134,6 +134,9 @@ pub struct CheckTry {
     pub url: String,
     #[serde(default)]
     pub fix: Option<String>,
+    /// The fix a person last asked for.
+    #[serde(default)]
+    pub asked: Option<String>,
     #[serde(default)]
     pub semantic_conflict: Option<bool>,
     /// The `fix_main` it waits on: the default branch fails the same check.
@@ -144,6 +147,25 @@ pub struct CheckTry {
 }
 
 /// One item as the fold's `items_json` has it. See `ItemRow` in the TypeScript page's `fold.ts`.
+/// One workflow run an item waits on.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RunRow {
+    pub url: String,
+    pub wants: String,
+    /// None while the run goes on.
+    pub conclusion: Option<String>,
+}
+
+impl RunRow {
+    /// `running`, or the run's conclusion in words.
+    pub fn status(&self) -> String {
+        self.conclusion
+            .as_deref()
+            .map_or_else(|| "running".to_owned(), |c| c.replace('_', " "))
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ItemRow {
@@ -194,6 +216,10 @@ pub struct ItemRow {
     pub pr_checks: Option<String>,
     pub pr_mergeable: Option<String>,
     pub failing_check: Option<String>,
+    /// The open fix for that check.
+    pub open_fix: Option<String>,
+    /// Whether a person may ask for an agent to fix it.
+    pub fix_ask: bool,
     pub pr_review: Option<String>,
     pub pr_waits: Option<String>,
     pub holds_up: Option<u32>,
@@ -211,6 +237,8 @@ pub struct ItemRow {
     /// What CI has not confirmed of a root's tests, where its repo asks.
     pub verification_gaps: Vec<String>,
     pub check_tries: Vec<CheckTry>,
+    /// The workflow runs the item waited on.
+    pub runs: Vec<RunRow>,
     /// The log's format when the page read it, the same for every row.
     pub format: u32,
 }
@@ -280,6 +308,10 @@ pub struct MainRow {
     pub url: Option<String>,
     pub merged: Vec<Merged>,
     pub fix: Option<String>,
+    /// The fix, while it is open.
+    pub open_fix: Option<String>,
+    /// Whether a person may ask for an agent to fix it.
+    pub fix_ask: bool,
 }
 
 /// A repo a line belongs to.
@@ -384,6 +416,17 @@ pub struct Stalled {
 pub struct Sources {
     pub sources: Vec<SourceCount>,
     pub stalled: Vec<Stalled>,
+}
+
+/// One event of Home's live tail, as the fold's `tail_json` has it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct TailRow {
+    pub offset: u64,
+    pub at_ms: f64,
+    pub by: String,
+    /// The record's kind, or `merged` for the status that showed the merge.
+    pub kind: String,
+    pub item: String,
 }
 
 /// Open items in each stage at the end of one day.

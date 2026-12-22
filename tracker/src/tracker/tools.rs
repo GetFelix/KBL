@@ -1412,6 +1412,17 @@ pub(super) fn bounded(name: &str, value: &str, max: usize) -> Result<(), Error> 
     Ok(())
 }
 
+fn check_jobs(jobs: &[String]) -> Result<(), Error> {
+    if jobs.len() > kbl_core::work::MAX_FAILED_JOBS {
+        return Err(Error::Invalid(format!(
+            "at most {} jobs",
+            kbl_core::work::MAX_FAILED_JOBS
+        )));
+    }
+    jobs.iter()
+        .try_for_each(|j| bounded("a job", j, kbl_core::work::MAX_CHECK_NAME))
+}
+
 fn field(name: &str, value: &str) -> Result<(), Error> {
     if value.len() > MAX_FIELD {
         return Err(Error::Invalid(format!(
@@ -1471,6 +1482,14 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
         WorkRecord::Context { text, .. }
         | WorkRecord::HumanInput { text, .. }
         | WorkRecord::Steered { text, .. } => check_content("text", text),
+        WorkRecord::FixAsked { note, .. } => {
+            note.as_ref().map_or(Ok(()), |n| check_content("note", n))
+        }
+        WorkRecord::MainFixAsked { target, note } => {
+            bounded("source", &target.source, kbl_core::work::MAX_PR_REF)?;
+            bounded("repo", &target.repo, kbl_core::work::MAX_PR_REF)?;
+            note.as_ref().map_or(Ok(()), |n| check_content("note", n))
+        }
         WorkRecord::Edited {
             title,
             depends_on,
@@ -1679,14 +1698,34 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
         WorkRecord::FlakeRetried { check, .. } => {
             bounded("check", check, kbl_core::work::MAX_CHECK_NAME)
         }
+        WorkRecord::RunEnded {
+            url,
+            conclusion,
+            head,
+            failed,
+            ..
+        } => {
+            bounded("url", url, kbl_core::work::MAX_CHECK_URL)?;
+            bounded("conclusion", conclusion, kbl_core::work::MAX_RUN_CONCLUSION)?;
+            // A run that was not found names no commit and no job.
+            if !head.is_empty() {
+                bounded("head", head, kbl_core::work::MAX_HEAD)?;
+            }
+            if !failed.is_empty() {
+                bounded("failed", failed, kbl_core::work::MAX_CHECK_LOG)?;
+            }
+            Ok(())
+        }
         WorkRecord::CheckFailed {
             pr,
             check,
             url,
             head,
             log,
+            jobs,
             ..
         } => {
+            check_jobs(jobs)?;
             bounded("pr", pr, kbl_core::work::MAX_PR_REF)?;
             bounded("check", check, kbl_core::work::MAX_CHECK_NAME)?;
             bounded("head", head, kbl_core::work::MAX_HEAD)?;
@@ -1708,8 +1747,10 @@ pub(super) fn check_sizes(record: &WorkRecord) -> Result<(), Error> {
             check,
             url,
             log,
+            jobs,
             ..
         } => {
+            check_jobs(jobs)?;
             bounded("source", source, kbl_core::work::MAX_PR_REF)?;
             bounded("repo", repo, kbl_core::work::MAX_PR_REF)?;
             bounded("head", head, kbl_core::work::MAX_HEAD)?;

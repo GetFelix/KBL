@@ -9,6 +9,7 @@ const PR: &str = "GetFelix/felix#9";
 
 fn failed(head: &str) -> WorkRecord {
     WorkRecord::CheckFailed {
+        jobs: Vec::new(),
         item: id("r1"),
         pr: PR.into(),
         check: "lint".into(),

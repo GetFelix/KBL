@@ -7,12 +7,13 @@ use super::charts::{
     AgeBar, AgingChart, BarGradient, Donut, FLOW_STACK, FlowChart, Gauge, Slice, band_series,
 };
 use super::{NoLog, Top};
-use crate::app::{self, Auth, Conn, Store};
+use crate::app::{self, Auth, Conn, Overlay, Store};
 use crate::logic::card::lead;
 use crate::logic::charts::{AGING_DOTS, FLOW_MIN_DAYS, aging_points, cap_aging, flow_window};
 use crate::logic::home::{
-    FLEET_TOP, QUEUE_TOP, STUCK_TOP, fleet, flow_segments, next_up, queue_top, red_mains,
-    restart_request, root_blockers, stopped_lines, stopped_text, stuck_items, wait_summary,
+    FLEET_TOP, QUEUE_TOP, STUCK_TOP, fix_main_request, fleet, flow_segments, next_up, queue_top,
+    red_mains, restart_request, root_blockers, stoppable_repos, stopped_lines, stopped_text,
+    stuck_items, wait_summary,
 };
 use crate::logic::metrics::{AgeTone, baselines, binding_stage, dur, slowest_stage};
 use crate::logic::moving::{ChainRow, Inputs, RowState, diagnose, first_problem};
@@ -22,6 +23,7 @@ use crate::logic::seen::{SinceEntry, since_last, since_text};
 use crate::logic::stages::stage_label;
 use crate::logic::system::{FlagTo, system_health};
 use crate::logic::views::View;
+use crate::logic::writes::{LINE_FORMAT, log_takes};
 
 /// `2d 4h` as number and unit pairs, so the units can be drawn small beside the figures.
 pub fn units(d: &str) -> Vec<(String, String)> {
@@ -152,6 +154,9 @@ pub fn Home() -> Element {
     };
 
     let stopped = stopped_lines(&s.lines);
+    let can_stop = app::signed_in(store).is_some()
+        && log_takes(items, LINE_FORMAT)
+        && !stoppable_repos(items, &s.mains, &s.lines).is_empty();
     let mains = &s.mains;
     let red = red_mains(mains);
     let green = mains.iter().filter(|m| m.state == "green").count();
@@ -455,10 +460,24 @@ pub fn Home() -> Element {
                         span { i { class: "dot bad", aria_hidden: "true" } "{red.len()} red" }
                     }
                 }
+                if can_stop {
+                    button {
+                        class: "btn small ghost",
+                        r#type: "button",
+                        onclick: move |_| {
+                            let mut store = store;
+                            store.overlay.set(Overlay::StopLine);
+                        },
+                        "Stop a line"
+                    }
+                }
             }
 
             for l in stopped.iter() {
                 StoppedLine { key: "{l.target.repo}", line: (*l).clone() }
+            }
+            for m in red.iter().filter(|m| m.fix_ask || m.open_fix.is_some()) {
+                RedMain { key: "red-{m.source}-{m.repo}", main: (*m).clone() }
             }
 
             if !holding.is_empty() {
@@ -703,6 +722,8 @@ pub fn Home() -> Element {
                     p { class: "note", "The log kept too few stage times to cover every day, so the earliest may undercount." }
                 }
             }
+
+            super::tail::Tail {}
         }
     }
 }
@@ -915,6 +936,49 @@ mod tests {
         );
         assert_eq!(units("45s"), vec![("45".into(), "s".into())]);
         assert!(units("On time").iter().any(|(n, _)| n.is_empty()));
+    }
+}
+
+/// A red default branch: the fix that is open for it, or the way to have an agent fix it.
+#[component]
+fn RedMain(main: crate::model::MainRow) -> Element {
+    let store: Store = use_context();
+    let mut sending = use_signal(|| false);
+    let mut said = use_signal(|| None::<String>);
+    let signed_in = app::signed_in(store).is_some();
+    let busy = *sending.read();
+    let repo = main.repo.clone();
+    let failed = main
+        .check
+        .as_deref()
+        .map(|c| format!("{c} failed. "))
+        .unwrap_or_default();
+    let field = format!("home-fix-{}", repo.replace('/', "-"));
+    let ask = main.fix_ask;
+    let open = main.open_fix.clone();
+    let send = move |note: String| {
+        let r = fix_main_request(&main, &note);
+        sending.set(true);
+        said.set(None);
+        spawn(async move {
+            if let Err((why, _)) = app::feature_send(store, r).await {
+                said.set(Some(why));
+            }
+            sending.set(false);
+        });
+    };
+    rsx! {
+        section { class: "surface span-12 alert",
+            p { class: "title", "The default branch of {repo} is red" }
+            p { class: "note", "{failed}Merges into this repo wait until it is green again." }
+            if let Some(f) = open {
+                super::actions::OpenFix { fix: f }
+            }
+            if ask && signed_in {
+                super::actions::FixForm { field, busy, onsend: send }
+            }
+            p { class: "note", role: "status", "{said.read().clone().unwrap_or_default()}" }
+        }
     }
 }
 

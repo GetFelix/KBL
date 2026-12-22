@@ -203,6 +203,11 @@ pub(crate) struct PullRequest {
 pub(crate) struct Failure {
     /// The failed check's output: its title, summary and text.
     pub(crate) output: String,
+    /// Every job behind the failure, the failing check among them, sorted:
+    /// empty when the source cannot tell.
+    pub(crate) jobs: Vec<String>,
+    /// Every counted check has a result, so `jobs` is the whole list.
+    pub(crate) settled: bool,
     /// The head commit the checks ran on.
     pub(crate) head: String,
     /// The commit upstream made to test the head merged into its base branch,
@@ -310,6 +315,10 @@ pub(crate) struct MainRun {
     pub(crate) failing: Option<FailedCheck>,
     /// The failing check's own output, read when its job log cannot be.
     pub(crate) output: String,
+    /// Every job behind the red, as on [`Failure`].
+    pub(crate) jobs: Vec<String>,
+    /// Every counted check has a result.
+    pub(crate) settled: bool,
 }
 
 /// A published release.
@@ -494,6 +503,17 @@ impl From<anyhow::Error> for SourceError {
     }
 }
 
+/// A workflow run that ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RunResult {
+    /// GitHub's conclusion, or `not_found`.
+    pub(crate) conclusion: String,
+    /// The commit it ran on.
+    pub(crate) head: String,
+    /// The failing jobs and the end of the first one's log.
+    pub(crate) failed: String,
+}
+
 pub(crate) trait Source: Send + Sync {
     /// The `source` field of the records, such as `github`.
     fn name(&self) -> &'static str;
@@ -640,6 +660,17 @@ pub(crate) trait Source: Send + Sync {
     ) -> impl Future<Output = Result<bool, SourceError>> + Send {
         let _ = (repo, url);
         async { Ok(false) }
+    }
+
+    /// How the workflow run at `url` in `repo` ended. None while it goes on,
+    /// or when the source cannot read runs.
+    fn run_result(
+        &self,
+        repo: &str,
+        url: &str,
+    ) -> impl Future<Output = Result<Option<RunResult>, SourceError>> + Send {
+        let _ = (repo, url);
+        async { Ok(None) }
     }
 
     /// The end of the log of the check at `url` in `repo`, at most `max`

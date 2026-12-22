@@ -196,14 +196,22 @@ export async function raiseFormat(token, to) {
 
 // A call to the tracker as a person; throws the tracker's error text.
 export async function personRecord(token, record) {
-  const response = await fetch(`${TRACKER_URL}/v1/work/records`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    body: JSON.stringify({ record }),
-  });
-  const body = await response.json();
-  if (!response.ok) throw new Error(`record ${record.kind}: ${body.error}`);
-  return body;
+  for (let tries = 1; ; tries++) {
+    const response = await fetch(`${TRACKER_URL}/v1/work/records`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ record }),
+    });
+    const body = await response.json();
+    if (response.ok) return body;
+    // A Raft shard writes entries of its own as it forms or changes leader, which can
+    // take the offset the tracker asked for. A refused write stored nothing.
+    if (tries < 5 && body.error?.includes("moved under this write")) {
+      await sleep(500);
+      continue;
+    }
+    throw new Error(`record ${record.kind}: ${body.error}`);
+  }
 }
 
 // A person's call to one of the tracker's dashboard routes. Throws on a refusal,

@@ -115,6 +115,9 @@
  "app/src/logic/sources.rs#sealed_body": [
   ".filter_map(|k| PublicKey::from_base64(&k.public).ok())"
  ],
+ "app/src/logic/sources.rs#worker_key": [
+  "fingerprint: key.fingerprint(),"
+ ],
  "app/src/native_sign_in.rs#draw": [
   "getrandom::fill(&mut v)",
   "Ok(Pkce::from_bytes(&v, &s))"
@@ -279,6 +282,9 @@
   ".ok_or(SealError::NotARecipient)?;",
   ".map_err(|_| SealError::Unopenable)?;"
  ],
+ "core/src/sealed.rs#reseal_proof": [
+  "let shared = mine.0.diffie_hellman(&XPublic::from(theirs.0));"
+ ],
  "core/src/spec_marks.rs#cover": [
   "return Err(\"That section is no longer in the text.\".into());",
   "if s.covers.contains(&n) {",
@@ -358,6 +364,9 @@
   "if reviews >= MAX_REVIEWS_PER_ROOT {",
   "ReviewPass::Verify | ReviewPass::Check | ReviewPass::Select"
  ],
+ "core/src/work_fold.rs#check_runs": [
+  "if !is_run_url(&repo, &r.url) || runs[..n].iter().any(|o| o.url == r.url) {"
+ ],
  "core/src/work_fold.rs#check_then": [
   "if par.depth.saturating_add(1) > max {",
   "if rec.actor != Actor::Person {",
@@ -392,7 +401,7 @@
  ],
  "core/src/work_fold.rs#main_status": [
   "if rec.actor != Actor::Tracker {",
-  "Some(i) if self.mains[i].state == state => return Err(Reject::NoChange),"
+  "if jobs.is_empty() || self.mains[i].jobs == jobs {"
  ],
  "core/src/work_fold.rs#may_answer": [
   ".filter(|q| q.work == WorkKind::Question)"
@@ -445,6 +454,9 @@
  ],
  "core/src/work_fold.rs#rules_pass_in_ci": [
   ".all(|c| c.ci.is_none() || c.result == Some(CheckResult::Passed))"
+ ],
+ "core/src/work_fold.rs#run_ended": [
+  "if rec.actor != Actor::Tracker {"
  ],
  "core/src/work_fold.rs#step_record": [
   "if self.upstream.contains_key(&up) {",
@@ -1036,7 +1048,7 @@
   "fn check_gitlab(&self, g: &GitlabConfig) -> Result<()> {"
  ],
  "ingest/src/github.rs#check_evidence": [
-  "let (mut counted, pending) = counted_checks(runs, statuses, own, required);",
+  "others.retain(|c| matches!(c.outcome, Outcome::Pass));",
   "(_, false) => CheckResult::NotRun,"
  ],
  "ingest/src/github.rs#command_thread": [
@@ -1160,6 +1172,9 @@
  ],
  "ingest/src/managed.rs#Managed::open": [
   "envelope.connection == name && envelope.version == version,"
+ ],
+ "ingest/src/managed.rs#Managed::pins": [
+  ".filter(|k| !self.cfg.trusted_keys.iter().any(|t| k.has_fingerprint(t)))"
  ],
  "ingest/src/pagerduty.rs#Pagerduty::record": [
   "let title = if self.keep_titles {"
@@ -1452,6 +1467,13 @@
  "tool/src/revert.rs#check": [
   "revert(&tree.dir, base, head, &config.tests)?;"
  ],
+ "tool/src/run/grants.rs#grants": [
+  "(group(VIEWER_GROUP), CONSUME),",
+  "Kind::Planner => vec!["
+ ],
+ "tool/src/run/grants/live.rs#each_identity_can_do_exactly_what_the_table_says": [
+  "if allowed(&session, *op).await != expected {"
+ ],
  "tracker/src/auth.rs#SignIn::agent_token": [
   "\"iat\": now, \"exp\": now + AGENT_TOKEN_SECS, \"jti\": draw().ok()?, \"team\": team,"
  ],
@@ -1743,13 +1765,10 @@
   "return reply(Err(Error::Invalid(\"an accept takes no reason\".into())));"
  ],
  "tracker/src/http/features.rs#architecture": [
-  "if let Err(res) = role_of(&call, &headers) {"
+  "if let Err(res) = role_of(&call) {"
  ],
  "tracker/src/http/features.rs#architecture_history": [
-  "if let Err(res) = role_of(&call, &headers) {"
- ],
- "tracker/src/http/features.rs#role_of": [
-  "Some(o) => o.org.role_in(call.team.name(), &person),"
+  "if let Err(res) = role_of(&call) {"
  ],
  "tracker/src/http/ingest.rs#architecture_request": [
   "let w = match call.worker() {"
@@ -1771,11 +1790,11 @@
   "let Some(o) = call.teams.org() else {",
   "let Some(role) = o.org.role_in(&team, person) else {"
  ],
- "tracker/src/http/ingest.rs#load": [
-  "Ok(w) if !w.may_keep(&source) => denied(STATE_OF_OTHER),"
- ],
  "tracker/src/http/ingest.rs#pool_for": [
   "Err(Box::new(denied(POOL_OF_OTHER)))"
+ ],
+ "tracker/src/http/ingest.rs#reseal_secret": [
+  "let worker = match call.worker() {"
  ],
  "tracker/src/http/ingest.rs#sealed_secret": [
   ".filter(|c| worker.source.as_deref().is_none_or(|v| v == c.vendor))",
@@ -1812,13 +1831,22 @@
   "if !call.teams.is_member(&call.team, &person) {"
  ],
  "tracker/src/http/members.rs#add": [
-  "if b.role != \"decider\" {"
+  "let who = match who(app, team, req.headers(), Power::TeamAdmin) {"
+ ],
+ "tracker/src/http/members.rs#add_person": [
+  "let token = (!app.teams.in_token_file(&person)).then_some(token);"
  ],
  "tracker/src/http/members.rs#revoke": [
-  "role: Some(Role::Decider),"
+  "let who = match who(app, team, req.headers(), Power::TeamAdmin) {"
  ],
  "tracker/src/http/org.rs#org_record": [
   "let (org, by) = match org_admin(&app, req.headers()) {"
+ ],
+ "tracker/src/http/roles.rs#check": [
+  "if role < need {"
+ ],
+ "tracker/src/http/roles.rs#member_role": [
+  "Some(o) => o.org.member(team.name(), person),"
  ],
  "tracker/src/http/saves.rs#callback": [
   "add_cookie(&mut res, &binding_cookie(&saves, \"\"));"
@@ -1897,11 +1925,17 @@
   "let who = match who(app, team, req.headers(), Power::OrgAdmin) {",
   "let Ok(public) = PublicKey::parse(&b.key) else {"
  ],
+ "tracker/src/http/sources/secrets.rs#for_config": [
+  "if active.is_empty() || to == active {"
+ ],
  "tracker/src/http/sources/secrets.rs#put_secret": [
   "let who = match who(app, team, req.headers(), Power::OrgAdmin) {",
   "if b.envelope.team != who.team.as_str() || b.envelope.connection != name.as_str() {",
   "if b.envelope.version != next {",
   "\"recipients_changed\","
+ ],
+ "tracker/src/http/sources/secrets.rs#reseal": [
+  "if !proven || !old.contains(&b.key) {"
  ],
  "tracker/src/http/sources/secrets.rs#retire_key": [
   "let who = match who(app, team, req.headers(), Power::OrgAdmin) {",
@@ -1956,7 +1990,7 @@
   "self.person_by_email(email).as_ref() == Some(person)"
  ],
  "tracker/src/teams.rs#Teams::who": [
-  "if team.tokens.has_person(&person) {"
+  "if self.is_member(&team, &person) {"
  ],
  "tracker/src/teams.rs#admit": [
   "pub(crate) fn admit(&self, waits: bool) -> Option<OwnedSemaphorePermit> {"
@@ -2258,7 +2292,7 @@
  "tracker/src/tracker/ingest.rs#ingest_record_inner": [
   ".any(|id| closed.contains(&id.to_ascii_lowercase()))",
   "&& text.len() > INLINE_LIMIT",
-  "if !targets(&record).into_iter().all(reaches) {",
+  "return Err(refused(\"not_imported\"));",
   "let reaches = |item: &ItemId| match (sources.get(item), source) {",
   "if source.is_some() && imports.is_some() && imports != source {",
   "if let WorkRecord::Closed {",
@@ -2279,9 +2313,6 @@
  "tracker/src/tracker/ingest.rs#ingest_spec_put": [
   "if text.len() > kbl_core::work::MAX_SPEC_BYTES {",
   "return Err(refused(\"not_wanted\"));"
- ],
- "tracker/src/tracker/ingest.rs#ingest_state": [
-  "let name = state_name(source)?;"
  ],
  "tracker/src/tracker/logins.rs#Tracker::ingest_decide": [
   "if tied.is_some_and(|s| s != t.source) {",
@@ -2498,5 +2529,49 @@
   "if !self.settings.merge_due {",
   "if !self.may_write_to(&key, &pr) {",
   "if !self.write(&rec).await? {"
+ ],
+ "core/src/work_fold/fixes.rs#State::fix_asked": [
+  "if rec.actor != Actor::Person {",
+  "if self.open_check_fix(&root).is_some() {",
+  "budget.items_left -= 1;"
+ ],
+ "core/src/work_fold/fixes.rs#State::main_fix_asked": [
+  "if rec.actor != Actor::Person {",
+  "if self.open_fix_main(&self.mains[i]).is_some() {"
+ ],
+ "core/src/work_fold/fixes.rs#State::main_still_red": [
+  "if more && self.open_fix_main(&self.mains[i]).is_none() {"
+ ],
+ "core/src/work_fold/fixes.rs#jobs_ok": [
+  "if jobs.len() > MAX_FAILED_JOBS {",
+  "if jobs.iter().any(|j| j.len() > MAX_CHECK_NAME) {"
+ ],
+ "tracker/src/http.rs#ask_fix": [
+  "match call.person() {"
+ ],
+ "tracker/src/tracker/fixes.rs#Tracker::person_fix": [
+  "kbl_core::redact::redact_record(&mut ask);",
+  "tools::check_sizes(&ask)?;"
+ ],
+ "tracker/src/tracker/ingest.rs#state_name": [
+  "return Ok(format!(\"ingest/state/{source}\"));"
+ ],
+ "tracker/src/config.rs#Worker::may_keep": [
+  "self.source.as_deref().is_none_or(|own| own == vendor)"
+ ],
+ "tracker/src/http/ingest/fence.rs#check": [
+  "lease.holder.as_deref() == Some(me.as_str())"
+ ],
+ "tracker/src/http/ingest.rs#save": [
+  "if let Err(res) = fence::check(&call, &w.key, body.lease.as_ref(), sources).await {"
+ ],
+ "tracker/src/tracker/ingest.rs#ingest_delete_old": [
+  "match self.0.broker.cursor_delete(name.as_str(), version).await {"
+ ],
+ "tracker/src/http/ingest.rs#status": [
+  "if let Err(res) = fence::check(&call, &w.key, body.lease.as_ref(), sources).await {"
+ ],
+ "tracker/src/tracker/ingest.rs#ingest_status": [
+  "let bytes = state.map_or(0, |(b, _)| b.len());"
  ]
 }

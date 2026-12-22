@@ -19,7 +19,7 @@ use kbl_core::content::Content;
 use kbl_core::names::{ItemId, Key};
 use kbl_core::work::{
     Actor, CheckRun, CloseWhy, MAX_CHANGED_PATHS, MAX_CHECK_LOG, MAX_HEAD, MainState, PrChecks,
-    PrPhase, PrSnapshot, WorkKind, WorkRecord,
+    PrPhase, PrSnapshot, WorkKind, WorkRecord, is_run_url,
 };
 use sha2::{Digest, Sha256};
 use tracing::Instrument as _;
@@ -198,6 +198,9 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         );
         let result = self.poll_once(reconcile).instrument(span.clone()).await;
         span.record("outcome", if result.is_ok() { "ok" } else { "failed" });
+        if let Err(e) = self.tracker.status(result.is_ok()).await {
+            eprintln!("kbl-ingest: {e:#}");
+        }
         crate::metrics::poll_finished(self.source.name(), started.elapsed(), &result);
         result
     }
@@ -304,6 +307,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         if self.source.reads_pull_requests() {
             self.pull_requests(p).await?;
             self.foreign_pull_requests(p).await?;
+            self.waited_runs(p).await?;
             // After the merges above, so the tracker counts them as suspects.
             self.mains(p).await?;
         }
@@ -395,17 +399,24 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                 // Nothing to judge yet; read the head again next poll.
                 PrChecks::Pending | PrChecks::NoChecks => continue,
             };
-            if seen.is_some_and(|m| m.state == state) {
-                p.state.mains.insert(
-                    repo.clone(),
-                    crate::state::MainSeen {
-                        head: run.head,
-                        state,
-                    },
-                );
+            // A red whose jobs changed is written again: which jobs are red
+            // decides what a request's failure is inherited from.
+            let same_jobs = |m: &crate::state::MainSeen| {
+                state == MainState::Green
+                    || !run.settled
+                    || run.jobs.is_empty()
+                    || m.jobs == run.jobs
+            };
+            if let Some(m) = seen.filter(|m| m.state == state && same_jobs(m)) {
+                let next = crate::state::MainSeen {
+                    head: if run.settled { run.head } else { String::new() },
+                    state,
+                    jobs: m.jobs.clone(),
+                };
+                p.state.mains.insert(repo.clone(), next);
                 continue;
             }
-            let record = match (&state, &run.failing) {
+            let mut record = match (&state, &run.failing) {
                 (MainState::Red, Some(f)) => {
                     let log = self.source.check_log(repo, &f.url, MAX_CHECK_LOG).await?;
                     let log = log.unwrap_or_else(|| tail(&run.output, MAX_CHECK_LOG));
@@ -417,6 +428,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                         check: Some(f.name.clone()),
                         url: (!f.url.is_empty()).then(|| f.url.clone()),
                         log: (!log.is_empty()).then_some(log),
+                        jobs: run.jobs.clone(),
                     }
                 }
                 (MainState::Red, None) => continue,
@@ -428,9 +440,19 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                     check: None,
                     url: None,
                     log: None,
+                    jobs: Vec::new(),
                 },
             };
-            match self.tracker.append(&record).await? {
+            let mut appended = self.tracker.append(&record).await?;
+            // A log below format 64 takes the red without its jobs.
+            if matches!(&appended, Appended::Refused(why) if why == "format")
+                && let WorkRecord::MainStatus { jobs, .. } = &mut record
+                && !jobs.is_empty()
+            {
+                jobs.clear();
+                appended = self.tracker.append(&record).await?;
+            }
+            match appended {
                 Appended::Written => {}
                 Appended::Refused(why) if why == "duplicate" || why == "no_change" => {}
                 // Only `format` can pass later, after the raise; any other
@@ -444,13 +466,16 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                     }
                 }
             }
-            p.state.mains.insert(
-                repo.clone(),
-                crate::state::MainSeen {
-                    head: run.head,
-                    state,
+            let next = crate::state::MainSeen {
+                head: if run.settled || state == MainState::Green {
+                    run.head
+                } else {
+                    String::new()
                 },
-            );
+                state,
+                jobs: run.jobs,
+            };
+            p.state.mains.insert(repo.clone(), next);
         }
         Ok(())
     }
@@ -623,6 +648,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                 pr: None,
                 claimed_at_ms: None,
                 pr_status: None,
+                waiting_runs: Vec::new(),
                 release: None,
                 awaits_release: false,
                 merged_at_ms: None,
@@ -1028,6 +1054,48 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
     /// Reads the pull request each open root reports and records its phase,
     /// reviews and checks when they changed. Only a request our credential
     /// opened, in the repo of its issue, is read; see [`Self::may_write_to`].
+    /// Reads each workflow run an item waits on and records the ones that
+    /// ended. A recorded run is no longer listed, so it is read no more.
+    async fn waited_runs(&self, p: &mut Poll) -> Result<(), SourceError> {
+        let mut due: Vec<(String, ItemId, String)> = p
+            .roots
+            .iter()
+            .filter(|(_, r)| !r.closed)
+            .flat_map(|(k, r)| {
+                r.waiting_runs
+                    .iter()
+                    .map(move |w| (k.clone(), w.item.clone(), w.url.clone()))
+            })
+            .collect();
+        due.sort();
+        for (key, item, url) in due {
+            let Some(repo) = IssueRef::parse(&key).map(|i| i.repo) else {
+                continue;
+            };
+            let served = self
+                .settings
+                .repos
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case(&repo));
+            if !served || !is_run_url(&repo, &url) {
+                continue;
+            }
+            let Some(run) = self.source.run_result(&repo, &url).await? else {
+                continue;
+            };
+            self.write(&WorkRecord::RunEnded {
+                item,
+                url,
+                conclusion: run.conclusion,
+                head: run.head,
+                failed: run.failed,
+                fix: false,
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
     async fn pull_requests(&self, p: &mut Poll) -> Result<(), SourceError> {
         let mut due: Vec<(String, IssueRef)> = p
             .roots
@@ -1414,7 +1482,10 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         let Some(t) = p.state.items.get(key) else {
             return Ok(());
         };
-        if t.check_reported.as_ref() == Some(&seen) {
+        // Reported again only once the head's checks settled with other jobs
+        // failed than it named.
+        let more = failure.settled && !failure.jobs.is_empty() && t.check_jobs != failure.jobs;
+        if t.check_reported.as_ref() == Some(&seen) && !more {
             return Ok(());
         }
         let log = match IssueRef::parse(&status.pr).map(|r| r.repo) {
@@ -1438,8 +1509,17 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
             log,
             fix: false,
             semantic_conflict,
+            jobs: failure.jobs.clone(),
         };
         let mut appended = self.tracker.append(&record).await?;
+        // A log below format 64 takes the failure without its jobs.
+        if matches!(&appended, Appended::Refused(why) if why == "format")
+            && let WorkRecord::CheckFailed { jobs, .. } = &mut record
+            && !jobs.is_empty()
+        {
+            jobs.clear();
+            appended = self.tracker.append(&record).await?;
+        }
         // A log below format 29 takes the failure without the tag.
         if matches!(&appended, Appended::Refused(why) if why == "format")
             && let WorkRecord::CheckFailed {
@@ -1464,6 +1544,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         }
         if let Some(t) = p.state.items.get_mut(key) {
             t.check_reported = Some(seen);
+            t.check_jobs.clone_from(&failure.jobs);
         }
         Ok(())
     }
@@ -2603,6 +2684,7 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
                 pr: None,
                 claimed_at_ms: None,
                 pr_status: None,
+                waiting_runs: Vec::new(),
                 release: None,
                 awaits_release: false,
                 merged_at_ms: None,
@@ -2704,6 +2786,7 @@ fn tracked_as(item: &ItemId, rule: &str, issue: &Issue) -> Tracked {
         moved_to: None,
         prerequisite: false,
         check_reported: None,
+        check_jobs: Vec::new(),
         green_on: None,
         evidence_reported: None,
         changes_reported: None,

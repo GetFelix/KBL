@@ -14,6 +14,7 @@ use crate::logic::handoff::{
     mark_text, marks, pr_url,
 };
 use crate::logic::overlap::CardOverlaps;
+use crate::logic::replay::{moment, steps};
 use crate::logic::stages::stage_label;
 use crate::logic::story::{
     Story, attempt_flags, cited_steps, cited_text, decision_count, flags_for, fork_text,
@@ -148,6 +149,7 @@ fn PanelFor(id: String) -> Element {
                             HandoffBlock { item: item.clone(), ho, place: None }
                         }
                         if let Some(story) = story.clone() {
+                            Replay { item: item.id.clone(), events: events.clone(), story: story.clone(), now }
                             StorySection { item: item.clone(), story }
                         }
                         if let Some(r) = item.retro.clone() {
@@ -581,6 +583,123 @@ fn FlagList(flags: Vec<crate::logic::story::Flag>, known: Vec<f64>) -> Element {
     }
 }
 
+/// The scrubber over the item's recorded steps. It explains the step where it is let go,
+/// and nothing while it is being dragged.
+#[component]
+fn Replay(item: String, events: Vec<ActivityEvent>, story: Story, now: f64) -> Element {
+    // Where the scrubber was let go and where it is being dragged, as offsets, so records
+    // that arrive meanwhile move neither. Each names its item: the panel is reused.
+    let mut released = use_signal(|| None::<(String, f64)>);
+    let mut dragged = use_signal(|| None::<(String, f64)>);
+    let at = steps(&events, &story);
+    if at.is_empty() {
+        return rsx! {};
+    }
+    let held = |s: Option<(String, f64)>| s.filter(|(id, _)| *id == item).map(|(_, o)| o);
+    let (released_at, dragged_at) = (held(released()), held(dragged()));
+    let last = at.len() - 1;
+    let index = dragged_at
+        .or(released_at)
+        .map_or(last, |o| at.partition_point(|a| *a < o).min(last));
+    let place = format!("Step {} of {}, record {}", index + 1, at.len(), at[index]);
+    let shown = released_at.filter(|_| dragged_at.is_none());
+    let seen = shown.map(|o| moment(&events, &story, o));
+    let (stops, dragging) = (at.clone(), item.clone());
+    // `change` does not fire when a drag ends where it began, so the pointer's release
+    // lets go too.
+    let mut let_go = move || {
+        if let Some(d) = dragged.take() {
+            released.set(Some(d));
+        }
+    };
+    rsx! {
+        section { class: "panel-block replay", aria_labelledby: "replay-title",
+            h3 { class: "panel-sec", id: "replay-title", "Replay" }
+            input {
+                r#type: "range",
+                min: "0",
+                max: "{last}",
+                step: "1",
+                value: "{index}",
+                aria_label: "Recorded step",
+                aria_valuetext: "{place}",
+                oninput: move |e| {
+                    if let Some(o) = e.value().parse::<usize>().ok().and_then(|i| stops.get(i)) {
+                        dragged.set(Some((dragging.clone(), *o)));
+                    }
+                },
+                // The page's own shortcuts cancel these keys, and the scrubber would not move.
+                onkeydown: move |e: KeyboardEvent| {
+                    if matches!(
+                        e.key(),
+                        Key::ArrowLeft
+                            | Key::ArrowRight
+                            | Key::ArrowUp
+                            | Key::ArrowDown
+                            | Key::Home
+                            | Key::End
+                    ) {
+                        e.stop_propagation();
+                    }
+                },
+                onchange: move |_| let_go(),
+                onpointerup: move |_| let_go(),
+                onpointercancel: move |_| let_go(),
+            }
+            p { class: "muted small", "{place}" }
+            div { aria_live: "polite",
+                if let Some(m) = seen {
+                    h4 { "So far" }
+                    match &m.decision {
+                        Some((_, d)) => rsx! { p { "{d.so_far}" } },
+                        None => rsx! { p { class: "muted", "No decision had been recorded yet." } },
+                    }
+                    h4 { "Right now" }
+                    if let Some(e) = &m.event {
+                        p {
+                            strong { "{e.title}" }
+                            span { class: "muted", " {e.who} · " }
+                            Ago { ms: e.at_ms, now }
+                        }
+                        if let Some(d) = &e.detail {
+                            p { "{d}" }
+                        }
+                        if let Some(out) = e.output.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
+                            details { class: "tl-output",
+                                summary { "Output tail" }
+                                pre { "{out}" }
+                            }
+                        }
+                    } else if let Some((_, d)) = &m.decision {
+                        p {
+                            strong { "{d.chosen}" }
+                            span { class: "muted", " {d.by}, attempt {d.attempt}" }
+                        }
+                    }
+                    if let Some((phase, d)) = &m.decision {
+                        h4 { "Why" }
+                        p { "{d.why}" }
+                        p { class: "muted small",
+                            "{phase_label(phase)} decision {d.offset}, attempt {d.attempt}: {d.chosen}"
+                        }
+                        if !m.evidence.is_empty() {
+                            ul { class: "evidence",
+                                for c in m.evidence.iter() {
+                                    li { key: "{c.offset}", "{cited_text(c)}" }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    p { class: "muted",
+                        "Let go of the scrubber, or use the arrow keys, to see what had been recorded by that step."
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The decisions the working agent recorded, by phase, with the edits and evidence behind each
 /// and the flags where a claim and the recorded steps disagree.
 #[component]
@@ -863,6 +982,7 @@ fn Linked(item: ItemRow) -> Element {
         && waits.is_empty()
         && l.blocks.is_empty()
         && related.is_empty()
+        && item.runs.is_empty()
     {
         return rsx! {};
     }
@@ -877,6 +997,24 @@ fn Linked(item: ItemRow) -> Element {
                             a { href: "{url}", target: "_blank", rel: "noopener noreferrer", "{pr}" }
                         } else {
                             "{pr}"
+                        }
+                    }
+                }
+            }
+            if !item.runs.is_empty() {
+                h4 { "Workflow runs" }
+                ul { class: "plain-list",
+                    for r in item.runs.iter() {
+                        li { key: "{r.url}",
+                            // The fold takes only an https Actions run link.
+                            a { href: "{r.url}", target: "_blank", rel: "noopener noreferrer",
+                                "Run {r.url.rsplit('/').next().unwrap_or_default()}"
+                            }
+                            " "
+                            span { class: "chip", "{r.status()}" }
+                            if !r.wants.is_empty() {
+                                span { class: "muted", " {r.wants}" }
+                            }
                         }
                     }
                 }

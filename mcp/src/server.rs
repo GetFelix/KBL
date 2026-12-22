@@ -360,6 +360,19 @@ struct WorkCompleteArgs {
     usage: Option<Vec<UsageArg>>,
     /// Not read any more: sending it is refused. Report `usage` instead.
     cost_micros: Option<u64>,
+    /// GitHub Actions runs in the item's repo that must succeed before the item moves
+    /// on, at most 8. Name them when the work is done but its evidence takes hours.
+    runs: Option<Vec<RunArg>>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct RunArg {
+    /// The run's page: `https://github.com/<owner>/<repo>/actions/runs/<id>`.
+    url: String,
+    /// What the run shows when it passes, for people to read. Only the run's
+    /// conclusion decides, so the workflow must fail when this does not hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wants: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1146,7 +1159,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Keep the claim on the item you hold standing. For an item under a feature it also answers `rulings_moved` when a decider changed the set; call work_rulings to read what changed. work_next already does this every 30 seconds, with the latest `usage` you gave; call it only to check the claim. Once the root's cost budget is spent the tracker ends the claim (`over_budget`): stop, the item waits for a person."
+        description = "Keep the claim on the item you hold standing. For an item under a feature it also answers `rulings_moved` when a decider changed the set; call work_rulings to read what changed. work_next already does this every 30 seconds, with the latest `usage` you gave; call it only to check the claim. Once the root's cost budget is spent the tracker ends the claim (`over_budget`): stop, the item waits for a person. `line_stopped` means a person or a red default branch stopped the repo's line since your claim: you keep the item and may finish it."
     )]
     async fn work_extend(
         &self,
@@ -1160,15 +1173,17 @@ impl Server {
     }
 
     #[tool(
-        description = "Finish the item you hold and report what each model used. It is refused while the item has open children. A fix by a worker bound to a project needs its pull request recorded first with work_progress; if no change is needed, ask with work_ask instead."
+        description = "Finish the item you hold and report what each model used. It is refused while the item has open children. A fix by a worker bound to a project needs its pull request recorded first with work_progress; if no change is needed, ask with work_ask instead. If only workflow runs are still to finish, name them in `runs`: you are free at once, the item waits on them, moves on when they all succeed, and a failed one becomes fix work."
     )]
     async fn work_complete(
         &self,
         Parameters(a): Parameters<WorkCompleteArgs>,
     ) -> Result<String, String> {
-        self.work()?
-            .complete(&a.item, charge(a.usage, a.cost_micros))
-            .await
+        let mut body = charge(a.usage, a.cost_micros);
+        if let Some(runs) = a.runs {
+            body["runs"] = json!(runs);
+        }
+        self.work()?.complete(&a.item, body).await
     }
 
     #[tool(

@@ -30,6 +30,7 @@ pub enum WriteKind {
     Needs,
     Advice,
     Unadmit,
+    FixCheck,
     Undo,
 }
 
@@ -93,6 +94,10 @@ pub const ASSIGN_FORMAT: u32 = 12;
 pub const BLOCK_FORMAT: u32 = 16;
 /// The first log format that takes `needs` on an item.
 pub const NEEDS_FORMAT: u32 = 20;
+/// The first log format that takes `line_stopped` and `line_restarted` records.
+pub const LINE_FORMAT: u32 = 56;
+/// The longest reason a line's stop takes, as the fold counts it.
+pub const MAX_LINE_REASON: usize = 500;
 /// Most needs one item carries, as the fold counts them.
 pub const MAX_NEEDS: usize = 8;
 /// The longest reason and resource name a block takes, and how far ahead it may end.
@@ -356,12 +361,14 @@ pub fn can(kind: WriteKind, i: &ItemRow, now: f64) -> bool {
                 && i.wait.as_ref().is_some_and(|w| w.why == "waits_on_outside")
         }
         WriteKind::LiftBlock => i.format >= BLOCK_FORMAT && open(i) && block_holds(i, now),
+        // The fold's own word: it knows the log's format and any fix that is open.
+        WriteKind::FixCheck => i.fix_ask,
         _ => false,
     }
 }
 
 /// The kinds `can` answers for, in the order the panel offers them.
-pub const ITEM_KINDS: [WriteKind; 10] = [
+pub const ITEM_KINDS: [WriteKind; 11] = [
     WriteKind::Accept,
     WriteKind::Unadmit,
     WriteKind::Reject,
@@ -372,6 +379,7 @@ pub const ITEM_KINDS: [WriteKind; 10] = [
     WriteKind::Unflag,
     WriteKind::Block,
     WriteKind::LiftBlock,
+    WriteKind::FixCheck,
 ];
 
 /// Why an item is closed.
@@ -437,6 +445,10 @@ pub enum WriteArgs {
     LiftBlock,
     /// Takes back an acceptance the triage policy made.
     Unadmit,
+    /// Has an agent fix the check that fails on the item's request.
+    FixCheck {
+        note: String,
+    },
     /// Marks the summary an attempt handed off as accurate or not. The latest mark stands.
     Rate {
         attempt: u32,
@@ -486,6 +498,7 @@ impl WriteArgs {
             WriteArgs::Block { .. } => WriteKind::Block,
             WriteArgs::LiftBlock => WriteKind::LiftBlock,
             WriteArgs::Unadmit => WriteKind::Unadmit,
+            WriteArgs::FixCheck { .. } => WriteKind::FixCheck,
             WriteArgs::Rate { .. } => WriteKind::Rate,
             WriteArgs::Take => WriteKind::Take,
             WriteArgs::Reassign { .. } => WriteKind::Reassign,
@@ -534,6 +547,14 @@ pub fn request(item: &str, a: &WriteArgs) -> Request {
         }
         WriteArgs::LiftBlock => plain("/v1/work/lift-block"),
         WriteArgs::Unadmit => plain("/v1/work/proposals/undo-admission"),
+        WriteArgs::FixCheck { note } => {
+            let mut r = plain("/v1/work/fix-check");
+            let text = note.trim();
+            if !text.is_empty() {
+                r.body["note"] = json!({ "text": text });
+            }
+            r
+        }
         WriteArgs::Rate { attempt, accurate } => Request::new(
             "/v1/work/rate-summary",
             json!({ "item": item, "attempt": attempt, "accurate": accurate }),
@@ -719,6 +740,12 @@ pub fn check_steer(text: &str) -> Option<&'static str> {
         return Some("Write the note for the agent.");
     }
     (text.len() > MAX_TEXT).then_some("Keep the note under 4 KiB, or link to the longer text.")
+}
+
+/// What is wrong with the note on an ask for a fix, or None. It may be empty.
+pub fn check_fix_note(text: &str) -> Option<&'static str> {
+    (text.trim().len() > MAX_TEXT)
+        .then_some("Keep the note under 4 KiB, or link to the longer text.")
 }
 
 /// Why an assign picker's name is empty, or None.
@@ -915,6 +942,9 @@ fn stale(kind: WriteKind, id: &str, items: &[ItemRow], now_ms: f64) -> Option<St
         WriteKind::Flag if open(now) && now.flagged => {
             Some(format!("{id} is already flagged, so nothing was sent."))
         }
+        WriteKind::FixCheck => Some(format!(
+            "{id} has an open fix or no failed check now, so nothing was sent."
+        )),
         WriteKind::Unflag if open(now) => {
             Some(format!("{id} is not flagged now, so nothing was sent."))
         }
@@ -1042,6 +1072,7 @@ pub fn pending_text(kind: WriteKind) -> &'static str {
         WriteKind::Block => "Blocking\u{2026}",
         WriteKind::LiftBlock => "Lifting the block\u{2026}",
         WriteKind::Unadmit => "Taking back the acceptance\u{2026}",
+        WriteKind::FixCheck => "Opening the fix\u{2026}",
         WriteKind::Rate => "Marking the summary\u{2026}",
         WriteKind::Take => "Taking\u{2026}",
         WriteKind::Reassign => "Assigning\u{2026}",
@@ -1075,6 +1106,7 @@ fn done_text(kind: WriteKind) -> (&'static str, &'static str) {
             "Taking back the policy acceptance of",
             "Took back the policy acceptance of",
         ),
+        WriteKind::FixCheck => ("Opening a fix for", "Asked an agent to fix the check on"),
         WriteKind::Undo => ("Undoing the tier change on", "Undid the tier change on"),
     }
 }
@@ -2005,6 +2037,22 @@ mod tests {
                 i.admitted_by = by.map(str::to_string);
             })
         };
+        let red = ItemRow {
+            fix_ask: true,
+            ..mk("in_review", None)
+        };
+        assert!(can(WriteKind::FixCheck, &red, 0.0));
+        assert!(!can(WriteKind::FixCheck, &mk("in_review", None), 0.0));
+        let r = request("r1", &WriteArgs::FixCheck { note: " ".into() });
+        assert_eq!(r.path, "/v1/work/fix-check");
+        assert_eq!(r.body, json!({ "item": "r1" }));
+        let r = request(
+            "r1",
+            &WriteArgs::FixCheck {
+                note: "pin serde ".into(),
+            },
+        );
+        assert_eq!(r.body["note"]["text"], "pin serde");
         assert!(can(WriteKind::Unadmit, &mk("ready", Some("p1")), 0.0));
         assert!(!can(WriteKind::Unadmit, &mk("ready", None), 0.0));
         assert!(!can(WriteKind::Unadmit, &mk("held", Some("p1")), 0.0));

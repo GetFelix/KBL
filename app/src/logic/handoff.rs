@@ -107,10 +107,11 @@ pub fn checks_text(i: &ItemRow) -> Option<String> {
 /// One line per failed try: the check, the short head commit and whether a fix was opened.
 pub fn try_text(t: &CheckTry, n: usize) -> String {
     let head: String = t.head.chars().take(7).collect();
-    let fix = match (&t.fix, &t.inherited) {
-        (Some(f), _) => format!(", fix {f}"),
-        (None, Some(m)) => format!(", red on the default branch too, waits on {m}"),
-        (None, None) => ", no fix opened".into(),
+    let fix = match (&t.fix, &t.asked, &t.inherited) {
+        (Some(f), _, _) => format!(", fix {f}"),
+        (None, Some(a), _) => format!(", fix {a} asked for"),
+        (None, None, Some(m)) => format!(", red on the default branch too, waits on {m}"),
+        (None, None, None) => ", no fix opened".into(),
     };
     format!("Try {n}: {} on {head}{fix}", t.check)
 }
@@ -403,6 +404,14 @@ mod try_tests {
             ..t.clone()
         };
         assert_eq!(try_text(&fixed, 2), "Try 2: lint on abcdef1, fix w1");
+        let asked = CheckTry {
+            asked: Some("w2".into()),
+            ..t.clone()
+        };
+        assert_eq!(
+            try_text(&asked, 2),
+            "Try 2: lint on abcdef1, fix w2 asked for"
+        );
         let inherited = CheckTry {
             inherited: Some("wm".into()),
             ..t

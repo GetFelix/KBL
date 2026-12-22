@@ -667,6 +667,14 @@ impl Fake {
                     pr: it.pr.clone(),
                     claimed_at_ms: it.first_claim_ms,
                     pr_status: it.pr_status.clone(),
+                    waiting_runs: i
+                        .state
+                        .waiting_runs(item)
+                        .map(|(item, url)| crate::tracker_api::WaitingRun {
+                            item: item.clone(),
+                            url: url.to_owned(),
+                        })
+                        .collect(),
                     release: it.release.clone(),
                     awaits_release: i.state.awaits_release(item),
                     merged_at_ms: it.lane_at_merge.as_ref().map(|o| o.at_ms),

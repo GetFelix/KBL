@@ -220,6 +220,7 @@ async fn a_failure_refused_at_the_cap_is_not_read_again() {
     // The root's failures fill up to the cap.
     for n in 1..32 {
         rig.tracker.tracker(WorkRecord::CheckFailed {
+            jobs: Vec::new(),
             item: item.clone(),
             pr: pr.clone(),
             check: "lint".into(),

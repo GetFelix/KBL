@@ -101,6 +101,7 @@ fn every_record() -> Vec<WorkRecord> {
             cost_micros: 1_250_000,
             usage: Vec::new(),
             floor_micros: 0,
+            runs: Vec::new(),
         },
         WorkRecord::Released {
             item: item("r1"),
@@ -414,6 +415,7 @@ fn every_record() -> Vec<WorkRecord> {
             cost_micros: 0,
             usage: Vec::new(),
             floor_micros: 0,
+            runs: Vec::new(),
         },
         WorkRecord::PrStatus {
             item: item("rv"),
@@ -475,6 +477,7 @@ fn every_record() -> Vec<WorkRecord> {
             cost_micros: 0,
             usage: Vec::new(),
             floor_micros: 0,
+            runs: Vec::new(),
         },
         WorkRecord::Claimed {
             item: item("v2"),
@@ -579,6 +582,7 @@ fn a_logged_record_carries_the_principal_and_role() {
             cost_micros: 0,
             usage: Vec::new(),
             floor_micros: 0,
+            runs: Vec::new(),
         },
     );
     assert_eq!(

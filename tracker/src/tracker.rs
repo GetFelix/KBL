@@ -23,8 +23,9 @@ use kbl_core::content::Content;
 use kbl_core::names::{AgentName, ItemId, Key};
 use kbl_core::work::{
     Actor, Assignee, FORMAT_V1, FORMAT_V15, FORMAT_V41, LANES, OVER_BUDGET, PrChecks, PrPhase,
-    REVIEW_LANES, ReadError, ReadyRecord, RefusalReason, ReleaseWhy, TIERS, USAGE_REPORT_EVERY_MS,
-    Usage, WORK_EVENTS, WorkKind, WorkLogged, WorkRecord, read, ready_stream, valid_review_tier,
+    REVIEW_LANES, ReadError, ReadyRecord, RefusalReason, ReleaseWhy, RunWanted, TIERS,
+    USAGE_REPORT_EVERY_MS, Usage, WORK_EVENTS, WorkKind, WorkLogged, WorkRecord, read,
+    ready_stream, valid_review_tier,
 };
 use kbl_core::work_fold::{Light, Reject, Stage, State};
 use serde::{Deserialize, Serialize};
@@ -41,8 +42,10 @@ mod architecture;
 pub(crate) mod code;
 mod doc_metrics;
 mod eligibility;
+mod fixes;
 mod holdouts;
 pub(crate) use architecture::{BackfillCommit, MAX_BACKFILL_BYTES};
+pub(crate) use fixes::FixOf;
 pub(crate) use holdouts::NewResult;
 mod pools;
 pub(crate) use pools::Poll;
@@ -1286,6 +1289,10 @@ impl<B: Broker> Tracker<B> {
                         });
                     }
                 }
+                // The claim stands: a stop takes no held work back.
+                if let Some(stop) = core.state.line_holds(item) {
+                    reply["line_stopped"] = json!({ "reason": stop.reason, "cause": stop.cause });
+                }
                 // The set may have moved since the claim. The agent can read
                 // it with `work_rulings`, and an ack moves the item's version up.
                 rulings_said(&core.state, item, &mut reply, true);
@@ -1373,12 +1380,27 @@ impl<B: Broker> Tracker<B> {
 
     /// Writes `done`, then acks the delivery. `usage` is what the agent
     /// reports; the fold prices it and charges at least the cost floor.
+    #[cfg(test)]
     pub(crate) async fn complete(
         &self,
         agent: &AgentName,
         item: &ItemId,
         which: Option<Which>,
         usage: Vec<Usage>,
+    ) -> Result<Value, Error> {
+        self.complete_on_runs(agent, item, which, usage, Vec::new())
+            .await
+    }
+
+    /// [`Self::complete`], with workflow runs the item waits on before it
+    /// moves on.
+    pub(crate) async fn complete_on_runs(
+        &self,
+        agent: &AgentName,
+        item: &ItemId,
+        which: Option<Which>,
+        usage: Vec<Usage>,
+        runs: Vec<RunWanted>,
     ) -> Result<Value, Error> {
         self.finish(
             agent,
@@ -1392,6 +1414,7 @@ impl<B: Broker> Tracker<B> {
                 cost_micros: 0,
                 usage,
                 floor_micros: self.floor(),
+                runs,
             },
             json!({ "item": item, "status": "done" }),
         )
@@ -1520,13 +1543,24 @@ impl<B: Broker> Tracker<B> {
         tools::check_sizes(&record)?;
         self.begin().await?;
         let kind = record.kind();
-        let offset = {
+        let (offset, waiting) = {
             let mut core = self.0.core.lock().await;
-            self.append(&mut core, Actor::Person, person, record)
-                .await?
+            // Counted before the restart, which leaves nothing waiting.
+            let waiting = match &record {
+                WorkRecord::LineRestarted { target, .. } => Some(core.state.line_waiting(target)),
+                _ => None,
+            };
+            let offset = self
+                .append(&mut core, Actor::Person, person, record)
+                .await?;
+            (offset, waiting)
         };
         self.sync_ready().await;
-        Ok(json!({ "kind": kind, "offset": offset }))
+        let mut reply = json!({ "kind": kind, "offset": offset });
+        if let Some(n) = waiting {
+            reply["waiting"] = n.into();
+        }
+        Ok(reply)
     }
 
     /// `person_record` for a `price_set` that replaces the price a person read:
@@ -4048,6 +4082,16 @@ const SEMANTIC_CONFLICT: &str = " Semantic conflict: the head was green before t
 /// What a `fix_check` for a flake suspect adds to its purpose (format 48).
 const FLAKE_SUSPECT: &str = " Flake suspect: this check has failed and then passed on the same commit before. Re-run the failed check once before changing code. If it passes, write that in a progress note and finish without a change; if it fails again, fix it as usual.";
 
+/// What a fix a person asked for with a note adds to its purpose (format 64).
+const ASKED: &str = " A person asked for this fix: read their note in context asked first.";
+
+/// What a `fix_check` with no recorded failure adds to its purpose: a person
+/// asked for it before ingest could report the check (format 64).
+const NO_LOG: &str = " No log of this failure is recorded, so there is no context check_log: open the failed job at fix_check.url, or the checks of the request's head commit.";
+
+/// What a `fix_check` opened for a failed run is for.
+const RUN_FIX_PURPOSE: &str = "Fix run: make the workflow run in fix_run pass, pushing to the root's pull request. Read context run-failure for its failing jobs. To show it passes, start the workflow again and complete with that run's link in `runs`.";
+
 /// What an `update_branch` opened because the default branch went green adds to its purpose.
 const MAIN_GREEN: &str = " The default branch is green again after a break this request's check inherited from it: merge it in so the check runs on the fix. If the check still fails after that, it is the request's own failure and becomes fix work.";
 
@@ -4066,6 +4110,9 @@ fn purpose_of(item: &kbl_core::work_fold::Item) -> Option<String> {
     if item.check.is_some() {
         return Some(CHECK_PURPOSE.to_owned());
     }
+    if item.fix_run.is_some() {
+        return Some(RUN_FIX_PURPOSE.to_owned());
+    }
     let p = purpose(item.work)?;
     let semantic = item.fix_check.as_ref().is_some_and(|f| f.semantic_conflict);
     let main_green = item.update_branch.as_ref().is_some_and(|u| u.main_green);
@@ -4079,6 +4126,13 @@ fn purpose_of(item: &kbl_core::work_fold::Item) -> Option<String> {
     };
     if suspect {
         out.push_str(FLAKE_SUSPECT);
+    }
+    let holds = |entry: &str| item.context.keys().any(|k| k.as_str() == entry);
+    if item.fix_check.is_some() && !holds("check_log") {
+        out.push_str(NO_LOG);
+    }
+    if (item.fix_check.is_some() || item.fix_main.is_some()) && holds("asked") {
+        out.push_str(ASKED);
     }
     Some(out)
 }
@@ -4096,7 +4150,12 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
                 || i.update_branch.is_some()
         })
         .and_then(|i| i.parent.as_ref())
-        .and_then(|p| state.items.get(p));
+        .and_then(|p| state.items.get(p))
+        // A failed run's fix pushes to the root's request, however deep it sits.
+        .or_else(|| {
+            item.filter(|i| i.fix_run.is_some())
+                .and_then(|i| state.items.get(&i.root))
+        });
     let pr_branch = match owner {
         Some(root) => kbl_core::work::pr_branch(&root.id),
         None => kbl_core::work::pr_branch(&delivery.item),
@@ -4127,6 +4186,8 @@ fn claimed(core: &Core, delivery: &Delivery, resumed: bool) -> Value {
             "finding": item.and_then(|i| i.finding),
             // The failed check to make pass; its log excerpt is context `check_log`.
             "fix_check": item.and_then(|i| i.fix_check.as_ref()),
+            // The failed run to make pass; its jobs are context `run-failure`.
+            "fix_run": item.and_then(|i| i.fix_run.as_ref()),
             // The red default branch to make green; its log excerpt is context `main_log`.
             "fix_main": item.and_then(|i| i.fix_main.as_ref()),
             // The conflicting request to bring up to date; its state is context `branch_conflict`.

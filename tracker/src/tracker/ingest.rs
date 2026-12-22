@@ -96,7 +96,7 @@ fn allowed(record: &WorkRecord) -> bool {
         // person's, and which roots caused it is a person's call.
         WorkRecord::Incident { source, .. } => *source != IncidentSource::Manual,
         // Whether it opens fix work is the tracker's call, under `auto_fix_tries`.
-        WorkRecord::CheckFailed { fix, .. } => !fix,
+        WorkRecord::CheckFailed { fix, .. } | WorkRecord::RunEnded { fix, .. } => !fix,
         // Upstream's labels and milestone and a rule's class; never a person's title or tier.
         WorkRecord::Edited { title, tier, .. } => title.is_none() && tier.is_none(),
         // The two items an admitted root starts with.
@@ -124,6 +124,7 @@ fn targets(record: &WorkRecord) -> Vec<&ItemId> {
         | WorkRecord::PrChanges { item, .. }
         | WorkRecord::FlakeRetried { item, .. }
         | WorkRecord::CheckFailed { item, .. }
+        | WorkRecord::RunEnded { item, .. }
         | WorkRecord::Reopened { item }
         | WorkRecord::Shipped { item, .. }
         | WorkRecord::Deployed { item, .. }
@@ -421,7 +422,14 @@ impl<B: Broker> Tracker<B> {
                             ))
                 }
             };
-            if !targets(&record).into_iter().all(reaches) {
+            // A run's wait may be on a child of an imported root.
+            let reached = match &record {
+                WorkRecord::RunEnded { item, .. } => {
+                    core.state.items.get(item).is_some_and(|i| reaches(&i.root))
+                }
+                _ => targets(&record).into_iter().all(reaches),
+            };
+            if !reached {
                 return Err(refused("not_imported"));
             }
             drop(sources);
@@ -578,6 +586,11 @@ impl<B: Broker> Tracker<B> {
                 *fix = tries < usize::from(self.0.settings.auto_fix_tries)
                     && !core.state.fix_check_open(item, pr, check);
             }
+            // A failed run becomes fix work while its chain of fixes has
+            // tries left; otherwise a person reads it.
+            if let WorkRecord::RunEnded { item, fix, .. } = &mut record {
+                *fix = core.state.run_fix_depth(item) < usize::from(self.0.settings.auto_fix_tries);
+            }
             let opened = match &record {
                 WorkRecord::PrStatus { item, status } if status.phase == PrPhase::Open => {
                     Some((item.clone(), status.pr.clone()))
@@ -681,6 +694,11 @@ impl<B: Broker> Tracker<B> {
                         "pr": it.pr,
                         "claimed_at_ms": it.first_claim_ms,
                         "pr_status": it.pr_status,
+                        "waiting_runs": core
+                            .state
+                            .waiting_runs(item)
+                            .map(|(item, url)| json!({ "item": item, "url": url }))
+                            .collect::<Vec<_>>(),
                         "merge_ready": core.state.merge_ready(item),
                         "release": it.release,
                         "awaits_release": core.state.awaits_release(item),
@@ -1125,6 +1143,87 @@ impl<B: Broker> Tracker<B> {
         }
     }
 
+    /// Removes the blob an older ingest kept under `name`, once it is split
+    /// into per-source entries.
+    pub(crate) async fn ingest_delete_old(&self, name: &str, version: u64) -> Result<Value, Error> {
+        let name = Key::new(name).map_err(|_| refused("invalid"))?;
+        match self.0.broker.cursor_delete(name.as_str(), version).await {
+            Ok(true) => Ok(json!({})),
+            Ok(false) => Err(refused("stale_state")),
+            Err(e) => Err(Error::Felix(e)),
+        }
+    }
+
+    /// Writes how a source's last poll went to `ingest/status/{source}`, with
+    /// the size of its state and whether that is past three quarters of the cap.
+    pub(crate) async fn ingest_status(
+        &self,
+        source: &str,
+        ok: bool,
+        items: u64,
+        worker: &Key,
+        at_ms: u64,
+    ) -> Result<Value, Error> {
+        if !is_source_id(source) {
+            return Err(refused("invalid"));
+        }
+        let state = self
+            .0
+            .broker
+            .cursor_get(&state_name(source)?)
+            .await
+            .map_err(Error::Felix)?;
+        let bytes = state.map_or(0, |(b, _)| b.len());
+        let near_cap = bytes >= MAX_STATE_BYTES / 4 * 3;
+        let status = json!({
+            "ok": ok,
+            "items": items,
+            "state_bytes": bytes,
+            "near_cap": near_cap,
+            "worker": worker,
+            "at_ms": at_ms,
+        });
+        let name = format!("ingest/status/{source}");
+        let version = self
+            .0
+            .broker
+            .cursor_get(&name)
+            .await
+            .map_err(Error::Felix)?
+            .map(|(_, v)| v);
+        // Only the lease holder writes it, so a lost race is its own retry.
+        self.0
+            .broker
+            .cursor_put(&name, status.to_string().into_bytes(), version)
+            .await
+            .map_err(Error::Felix)?;
+        Ok(json!({ "near_cap": near_cap }))
+    }
+
+    /// Whether `name`'s old blob is still there to be split.
+    pub(crate) async fn ingest_has_old(&self, name: &str) -> Result<bool, Error> {
+        let name = Key::new(name).map_err(|_| refused("invalid"))?;
+        let got = self.0.broker.cursor_get(name.as_str()).await;
+        Ok(got.map_err(Error::Felix)?.is_some())
+    }
+
+    /// The `vendor:repo` sources `record` is about: those of the items it
+    /// names, and the repos their issues were imported from.
+    pub(crate) async fn ingest_record_sources(
+        &self,
+        record: &WorkRecord,
+    ) -> Result<Vec<String>, Error> {
+        self.begin().await?;
+        let core = self.0.core.lock().await;
+        let mut ids = source_ids(&core.state, record);
+        let roots: BTreeSet<&ItemId> = targets(record)
+            .into_iter()
+            .filter_map(|item| core.state.items.get(item).map(|it| &it.root))
+            .collect();
+        ids.extend(core.state.upstream_repos(&roots));
+        Ok(ids)
+    }
+
     /// Saves ingest's state if nobody saved since `version`.
     pub(crate) async fn ingest_save(
         &self,
@@ -1166,7 +1265,22 @@ pub(super) fn doc_name(digest: &str) -> String {
     format!("doc:{digest}")
 }
 
+/// Whether `source` reads as `vendor:repo`.
+pub(crate) fn is_source_id(source: &str) -> bool {
+    source.split_once(':').is_some_and(|(vendor, repo)| {
+        Key::new(vendor).is_ok()
+            && !repo.is_empty()
+            && source.len() <= 300
+            && !repo.chars().any(|c| c.is_control() || c.is_whitespace())
+    })
+}
+
+/// The cursor name of a source's state: `ingest/state/{source}` for a source
+/// id, and the adapter's name for the blob older builds kept.
 fn state_name(source: &str) -> Result<String, Error> {
+    if is_source_id(source) {
+        return Ok(format!("ingest/state/{source}"));
+    }
     Key::new(source)
         .map(|k| k.as_str().to_owned())
         .map_err(|_| refused("invalid"))

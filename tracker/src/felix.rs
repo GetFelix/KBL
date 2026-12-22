@@ -40,8 +40,13 @@ pub(crate) enum Kind {
 }
 
 /// The key ingest's state for source `name` is kept under, in the lease cache.
+/// A per-source entry, such as `ingest/state/github:o/r`, is its own key.
 fn cursor_key(name: &str) -> String {
-    format!("ingest-{name}")
+    if name.starts_with("ingest/") {
+        name.to_owned()
+    } else {
+        format!("ingest-{name}")
+    }
 }
 
 /// The key of a source's ingest lease. A source id holds `:` and `/` and a
@@ -222,6 +227,16 @@ pub(crate) trait Broker: Clone + Send + Sync + 'static {
         _value: Vec<u8>,
         _expect: Option<u64>,
     ) -> impl Future<Output = Result<Option<u64>>> + Send {
+        async { bail!("this broker keeps no ingest cursors") }
+    }
+
+    /// Removes ingest's value under `name` if its version is still `version`.
+    /// Returns whether it did.
+    fn cursor_delete(
+        &self,
+        _name: &str,
+        _version: u64,
+    ) -> impl Future<Output = Result<bool>> + Send {
         async { bail!("this broker keeps no ingest cursors") }
     }
 
@@ -1077,6 +1092,26 @@ impl Broker for Felix {
         expect: Option<u64>,
     ) -> Result<Option<u64>> {
         self.cache_put_key(&cursor_key(name), value, expect).await
+    }
+
+    async fn cursor_delete(&self, name: &str, version: u64) -> Result<bool> {
+        let key = cursor_key(name);
+        let done = async {
+            let client = self.main().await?;
+            let gone = placed(|| {
+                client.cache_delete_if(
+                    self.tenant(),
+                    self.namespace(),
+                    self.lease_cache,
+                    &key,
+                    version,
+                )
+            })
+            .await?;
+            Ok(gone.applied)
+        }
+        .await;
+        self.forget_main(done).await
     }
 
     async fn check_acks(&self) -> Result<()> {

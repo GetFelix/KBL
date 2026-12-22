@@ -8,6 +8,7 @@ const REPO: &str = "GetFelix/felix";
 fn main_status(head: &str, state: MainState) -> WorkRecord {
     let red = state == MainState::Red;
     WorkRecord::MainStatus {
+        jobs: Vec::new(),
         source: "github".into(),
         repo: REPO.into(),
         head: head.into(),

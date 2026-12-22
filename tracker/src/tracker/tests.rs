@@ -796,6 +796,15 @@ impl Broker for Fake {
         Ok(Some(next))
     }
 
+    async fn cursor_delete(&self, name: &str, version: u64) -> anyhow::Result<bool> {
+        let mut net = self.net.lock().unwrap();
+        if net.cursors.get(name).map(|(_, v)| *v) != Some(version) {
+            return Ok(false);
+        }
+        net.cursors.remove(name);
+        Ok(true)
+    }
+
     async fn check_acks(&self) -> anyhow::Result<()> {
         if self.net.lock().unwrap().acks_weakened {
             anyhow::bail!("work.events is no longer durable");
@@ -2909,6 +2918,7 @@ mod retry;
 mod review;
 mod review_checks;
 mod review_limit;
+mod run_waits;
 mod selection;
 mod structure;
 mod sweep;

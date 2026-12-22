@@ -30,6 +30,7 @@ fn done_with(item: &str, usage: Vec<Usage>, floor_micros: u64) -> WorkRecord {
         cost_micros: 0,
         usage,
         floor_micros,
+        runs: Vec::new(),
     }
 }
 
@@ -192,6 +193,7 @@ fn from_format_8_a_reported_cost_is_refused() {
             cost_micros: 1,
             usage: Vec::new(),
             floor_micros: 0,
+            runs: Vec::new(),
         },
     );
     let s = fold(&l.0);

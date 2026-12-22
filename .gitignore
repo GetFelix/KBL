@@ -2,3 +2,4 @@
 /target
 dev/state/
 .mcp.json
+__pycache__/

@@ -121,7 +121,8 @@ person proof works. Anything not confirmed against vendor docs is listed under
    secret store. The App asks only for: Issues (read, or read and write when a rule comments or opens
    prerequisites), Pull requests (read, or read and write for the draft-on-drop write), Contents (read, for
    release compares), Checks and Commit statuses (read), Metadata (read, always granted). Administration (read)
-   is optional and only lets ingest read required checks on branch protection.
+   is optional and only lets ingest read required checks on branch protection; the ones a ruleset requires need
+   only Metadata.
 2. An org owner installs the App on **selected repositories**, never "all repositories" unless the team means
    it. GitHub shows the requested permissions on the install page; that page is the consent.
 3. The team admin creates a connection naming the installation (`installation_org` or `installation_id`).
@@ -663,6 +664,11 @@ before it.
    live workers and the local 60 s upstream fence. Rules stay in `ingest.json`.
 2. **Per-source state and fencing.** `ingest/state/{source}` with the blob split on first start, epoch
    fencing on state and records, per-source status keys, installation tokens in chunks of at most 500.
+   *Built in #342:* all four. A source is fenced once a worker has leased it, and an entry may be created without
+   a lease only while the old blob waits to be split. A request about a repo the worker holds no lease on, or about
+   no repo, uses a token for the whole installation. A state past 75% of the cap is logged and marked `near_cap` in
+   `ingest/status/{source}`. *Not yet:* the Sources page does not read `ingest/status`, so it shows no
+   "Needs attention" for it.
 3. **Request budget and adaptive polling.** The tracker's split per worker on the config route, token buckets
    charged what the vendor reports, an interval per source, shared `blocked_until` per pool, reconcile spread
    over polls, pull request and checks reads that follow change and stay within the share.
@@ -726,10 +732,15 @@ before it.
     poll say why in their heartbeat (`no_credential`, `no_worker_key`, `not_a_recipient`,
     `secret_unreadable`), get no leases, and the Sources page names the problem and the fix, or that no
     worker runs at all. The quick start runs its worker this way, so a token pasted in the dashboard reaches it
-    with no restart. *Not yet:* `trusted_keys` pinning and worker re-seal (a key added later shows as
-    "sealed to 1 of 2" and the secret is pasted again), the forced retirement's list, expiry warnings and
-    `kbl-tool` verbs. Keys are registered under `worker-keys`, not `ingest/{group}/keys`, so the route sits
-    with the team's other Sources routes.
+    with no restart. *Then:* `trusted_keys` pinning; worker re-seal through `PUT /v1/ingest/secrets/{name}`, asked for on the
+    config route, which carries an X25519 proof that the worker holds a key the secret is already sealed to
+    (the `challenge` in the request is the tracker's half); unpinned fingerprints in the heartbeat; a
+    fingerprint confirm before registering and before sealing; the forced retirement's list and "Needs
+    attention"; and expiry warnings from a date the org admin gives when pasting. The expiry and the forced
+    retirement's marks are kept beside the ciphertext in the team's cache, not on `connection_set` and
+    `ingest_key_retired`, so no format was raised and the log does not say a retirement was forced. Keys are
+    registered under `worker-keys`, not `ingest/{group}/keys`, so the route sits with the team's other
+    Sources routes. *Not yet:* `kbl-tool` verbs.
 13. **GitLab.** Credential and proof as above, with the adapter in #129.
 14. **KBL sign-in through the vendor's provider.** With #316, so a proof's subject can be matched to the person.
 
