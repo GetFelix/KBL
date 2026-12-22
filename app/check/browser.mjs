@@ -115,6 +115,34 @@ try {
       await shoot(`${name}-${theme}${accent === 'orange' ? '-orange' : ''}`);
     }
   }
+
+  // Replay: nothing is explained until the scrubber is let go, then only what was recorded.
+  await page.goto(`${server.origin}/index.html?item=gh-2226&as=gabriel`);
+  await page.waitFor(`!!document.querySelector('.replay input[type=range]')`, 60000);
+  await settled();
+  const explained = () => page.eval(`[...document.querySelectorAll('.replay h4')].map((h) => h.textContent).join(',')`);
+  check(await explained() === '', 'replay: nothing is explained before the scrubber moves');
+  await page.eval(`document.querySelector('.replay input[type=range]').focus()`);
+  const press = async (key, code) => {
+    for (const type of ['keyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code });
+    await settled();
+  };
+  const step = () => page.eval(`document.querySelector('.replay input[type=range]').value`);
+  const last = Number(await step());
+  await press('ArrowLeft', 37);
+  check(await explained() === 'So far,Right now,Why', 'replay: letting go explains the step');
+  check(Number(await step()) === last - 1, 'replay: the left arrow moves the scrubber back one step');
+  await press('Home', 36);
+  check(Number(await step()) === 0, 'replay: Home moves the scrubber to the first step');
+  await press('End', 35);
+  await press('ArrowLeft', 37);
+  // Up and down are also the page's keys for the next and previous item.
+  await press('ArrowUp', 38);
+  check(Number(await step()) === last, 'replay: the up arrow moves the scrubber on one step');
+  check(await page.eval(`new URLSearchParams(location.search).get('item')`) === 'gh-2226', 'replay: the arrow keys leave the open item open');
+  await axe('replay');
+  check(page.problems.length === 0, 'replay: no refusals or page errors');
+  await shoot('replay');
 } finally {
   await page.close();
   await server.close();
