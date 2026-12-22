@@ -43,6 +43,7 @@ pub const KEY_LINE_PREFIX: &str = "kbl-ingest-key";
 
 const WRAP_INFO: &[u8] = b"kbl sealed v1 wrap";
 const ID_DOMAIN: &[u8] = b"kbl ingest key v1";
+const RESEAL_INFO: &[u8] = b"kbl sealed v1 reseal";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SealError {
@@ -155,6 +156,12 @@ impl PublicKey {
             .map(|c| std::str::from_utf8(c).unwrap_or_default())
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// Whether `text` is this key's fingerprint, as a person copied it.
+    pub fn has_fingerprint(&self, text: &str) -> bool {
+        normalize_fingerprint(text).is_some()
+            && normalize_fingerprint(text) == normalize_fingerprint(&self.fingerprint())
     }
 
     /// The line `kbl-ingest key` prints and the dashboard takes.
@@ -395,6 +402,34 @@ pub fn seal(
         recipients,
         body: STANDARD.encode(body),
     })
+}
+
+/// A fingerprint as 32 lowercase hex digits, spaces dropped, or none when
+/// `text` is not one.
+pub fn normalize_fingerprint(text: &str) -> Option<String> {
+    let hex: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    (hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
+}
+
+/// What shows that whoever re-sealed `envelope` holds a private key: a MAC
+/// of the envelope under the exchange of `mine` with `theirs`. The worker
+/// makes it with its own key and the tracker's challenge; the tracker makes
+/// the same with the challenge's private half and the worker's public key.
+pub fn reseal_proof(mine: &SecretKey, theirs: &PublicKey, envelope: &Envelope) -> Option<String> {
+    let shared = mine.0.diffie_hellman(&XPublic::from(theirs.0));
+    if !shared.was_contributory() {
+        return None;
+    }
+    let digest = Sha256::digest(envelope.to_json().as_bytes());
+    let mut out = [0u8; 32];
+    Hkdf::<Sha256>::new(Some(&digest), shared.as_bytes())
+        .expand(RESEAL_INFO, &mut out)
+        .ok()?;
+    Some(STANDARD.encode(out))
 }
 
 /// The associated data of every seal in an envelope.

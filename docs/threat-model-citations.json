@@ -115,6 +115,9 @@
  "app/src/logic/sources.rs#sealed_body": [
   ".filter_map(|k| PublicKey::from_base64(&k.public).ok())"
  ],
+ "app/src/logic/sources.rs#worker_key": [
+  "fingerprint: key.fingerprint(),"
+ ],
  "app/src/native_sign_in.rs#draw": [
   "getrandom::fill(&mut v)",
   "Ok(Pkce::from_bytes(&v, &s))"
@@ -278,6 +281,9 @@
  "core/src/sealed.rs#Envelope::open": [
   ".ok_or(SealError::NotARecipient)?;",
   ".map_err(|_| SealError::Unopenable)?;"
+ ],
+ "core/src/sealed.rs#reseal_proof": [
+  "let shared = mine.0.diffie_hellman(&XPublic::from(theirs.0));"
  ],
  "core/src/spec_marks.rs#cover": [
   "return Err(\"That section is no longer in the text.\".into());",
@@ -1153,6 +1159,9 @@
  "ingest/src/managed.rs#Managed::open": [
   "envelope.connection == name && envelope.version == version,"
  ],
+ "ingest/src/managed.rs#Managed::pins": [
+  ".filter(|k| !self.cfg.trusted_keys.iter().any(|t| k.has_fingerprint(t)))"
+ ],
  "ingest/src/pagerduty.rs#Pagerduty::record": [
   "let title = if self.keep_titles {"
  ],
@@ -1770,6 +1779,9 @@
  "tracker/src/http/ingest.rs#pool_for": [
   "Err(Box::new(denied(POOL_OF_OTHER)))"
  ],
+ "tracker/src/http/ingest.rs#reseal_secret": [
+  "let worker = match call.worker() {"
+ ],
  "tracker/src/http/ingest.rs#sealed_secret": [
   ".filter(|c| worker.source.as_deref().is_none_or(|v| v == c.vendor))",
   ".filter(|c| c.secret.as_deref() == Some(reference.as_str()))"
@@ -1890,11 +1902,17 @@
   "let who = match who(app, team, req.headers(), Power::OrgAdmin) {",
   "let Ok(public) = PublicKey::parse(&b.key) else {"
  ],
+ "tracker/src/http/sources/secrets.rs#for_config": [
+  "if active.is_empty() || to == active {"
+ ],
  "tracker/src/http/sources/secrets.rs#put_secret": [
   "let who = match who(app, team, req.headers(), Power::OrgAdmin) {",
   "if b.envelope.team != who.team.as_str() || b.envelope.connection != name.as_str() {",
   "if b.envelope.version != next {",
   "\"recipients_changed\","
+ ],
+ "tracker/src/http/sources/secrets.rs#reseal": [
+  "if !proven || !old.contains(&b.key) {"
  ],
  "tracker/src/http/sources/secrets.rs#retire_key": [
   "let who = match who(app, team, req.headers(), Power::OrgAdmin) {",

@@ -102,6 +102,8 @@ pub(crate) struct Lessee {
     /// Why the worker cannot poll, as the heartbeat reports it. While it is
     /// set the tracker hands this worker no leases.
     problem: Mutex<Option<&'static str>>,
+    /// Fingerprints of the group's keys this worker would not re-seal to.
+    unpinned: Mutex<Vec<String>>,
     /// Wakes the heartbeat when the problem changes, so the Sources page
     /// hears of it before the next renew.
     problem_changed: Notify,
@@ -129,6 +131,7 @@ impl Lessee {
             wall,
             changed: Notify::new(),
             problem: Mutex::new(None),
+            unpinned: Mutex::default(),
             problem_changed: Notify::new(),
         })
     }
@@ -145,6 +148,20 @@ impl Lessee {
 
     pub(crate) fn problem(&self) -> Option<&'static str> {
         *self.problem.lock().expect("problem lock")
+    }
+
+    /// Sets the keys a re-seal waits for in `trusted_keys`, or clears them.
+    pub(crate) fn set_unpinned(&self, keys: Vec<String>) {
+        let mut u = self.unpinned.lock().expect("unpinned lock");
+        if *u != keys {
+            *u = keys;
+            drop(u);
+            self.problem_changed.notify_waiters();
+        }
+    }
+
+    pub(crate) fn unpinned(&self) -> Vec<String> {
+        self.unpinned.lock().expect("unpinned lock").clone()
     }
 
     /// The connection source naming `repo`, matched as the vendor compares
@@ -531,6 +548,7 @@ pub(crate) trait LeaseApi: Send + Sync {
         leave: bool,
         held: &[String],
         problem: Option<&str>,
+        unpinned: &[String],
     ) -> impl Future<Output = Result<Beat>> + Send;
 
     /// `GET /v1/ingest/secrets/{connection}?version=`: the sealed secret
@@ -540,6 +558,9 @@ pub(crate) trait LeaseApi: Send + Sync {
         connection: &str,
         version: u64,
     ) -> impl Future<Output = Result<kbl_core::sealed::Envelope>> + Send;
+
+    /// `PUT /v1/ingest/secrets/{connection}`: a re-seal of its secret.
+    fn reseal(&self, connection: &str, body: &Value) -> impl Future<Output = Result<()>> + Send;
 
     /// `GET /v1/ingest/config`: the answer and its `ETag`, or none when it did
     /// not change. `Ok(Some((Value::Null, _)))` means the tracker has no
@@ -567,7 +588,14 @@ pub(crate) async fn heartbeat_once<A: LeaseApi>(
     let held = lessee.held();
     let sent = lessee.sending();
     match api
-        .heartbeat(group, instance, false, &held, lessee.problem())
+        .heartbeat(
+            group,
+            instance,
+            false,
+            &held,
+            lessee.problem(),
+            &lessee.unpinned(),
+        )
         .await
     {
         Ok((leases, pool)) => lessee.renewed_in(sent, leases, pool),
@@ -619,7 +647,7 @@ pub(crate) async fn leave<A: LeaseApi>(
 ) {
     beating.abort();
     let _ = beating.await;
-    if let Err(e) = api.heartbeat(group, instance, true, &[], None).await {
+    if let Err(e) = api.heartbeat(group, instance, true, &[], None, &[]).await {
         eprintln!("kbl-ingest: could not release the leases: {e:#}");
     }
 }
@@ -671,6 +699,13 @@ pub(crate) async fn config_task<A: LeaseApi>(
                 lessee.configure(&body["connection"]);
                 lessee.configure_budget(&body);
                 etag = Some(tag);
+                if let Some(m) = &managed
+                    && !reseal_all(&*api, &lessee, m, &body).await
+                {
+                    // Without the tag the same answer comes back to try again.
+                    etag = None;
+                    tokio::time::sleep(CONFIG_RETRY).await;
+                }
             }
             Ok(None) => {}
             Err(e) => {
@@ -678,6 +713,62 @@ pub(crate) async fn config_task<A: LeaseApi>(
                 tokio::time::sleep(CONFIG_RETRY).await;
             }
         }
+    }
+}
+
+/// Seals again each secret the answer asks for, to keys this worker trusts,
+/// and notes the ones it does not for the heartbeat. False when one failed
+/// and is worth another try.
+pub(crate) async fn reseal_all<A: LeaseApi>(
+    api: &A,
+    lessee: &Lessee,
+    managed: &crate::managed::Managed,
+    answer: &Value,
+) -> bool {
+    use crate::managed::Pins;
+    let mut missing = BTreeSet::new();
+    let mut done = true;
+    for r in crate::managed::reseals(answer) {
+        match managed.pins(&r) {
+            Pins::NotMine => {}
+            Pins::Missing(keys) => missing.extend(keys),
+            Pins::Ready => {
+                if let Err(e) = reseal_one(api, managed, &r).await {
+                    eprintln!(
+                        "kbl-ingest: re-sealing the secret of {} failed: {e:#}",
+                        r.connection
+                    );
+                    done = false;
+                }
+            }
+        }
+    }
+    let missing: Vec<String> = missing.into_iter().collect();
+    if !missing.is_empty() && missing != lessee.unpinned() {
+        eprintln!(
+            "kbl-ingest: not re-sealing: add these fingerprints to trusted_keys once they match \
+             their workers' output: {}",
+            missing.join(", ")
+        );
+    }
+    lessee.set_unpinned(missing);
+    done
+}
+
+async fn reseal_one<A: LeaseApi>(
+    api: &A,
+    managed: &crate::managed::Managed,
+    r: &crate::managed::Reseal,
+) -> Result<()> {
+    use ring::rand::SecureRandom as _;
+    let envelope = api.sealed_secret(&r.connection, r.version).await?;
+    let random = ring::rand::SystemRandom::new();
+    let mut drawn = true;
+    let body = managed.reseal(r, &envelope, &mut |b| drawn &= random.fill(b).is_ok())?;
+    anyhow::ensure!(drawn, "drawing random bytes");
+    match body {
+        Some(body) => api.reseal(&r.connection, &body).await,
+        None => Ok(()),
     }
 }
 
@@ -699,11 +790,15 @@ impl LeaseApi for crate::tracker_api::Http {
         leave: bool,
         held: &[String],
         problem: Option<&str>,
+        unpinned: &[String],
     ) -> Result<Beat> {
         let mut body =
             json!({ "group": group, "instance": instance, "leave": leave, "held": held });
         if let Some(p) = problem {
             body["problem"] = json!(p);
+        }
+        if !unpinned.is_empty() {
+            body["unpinned"] = json!(unpinned);
         }
         let (status, body) = self.put_json("/v1/ingest/leases", &body).await?;
         if status != 200 {
@@ -739,6 +834,14 @@ impl LeaseApi for crate::tracker_api::Http {
             404 => Ok(Some((Value::Null, String::new()))),
             _ => bail!("the tracker answered {status} to the config poll: {body}"),
         }
+    }
+
+    async fn reseal(&self, connection: &str, body: &Value) -> Result<()> {
+        let (status, answer) = self.put_sealed_secret(connection, body).await?;
+        if status != 200 {
+            bail!("the tracker answered {status} to the re-seal: {answer}");
+        }
+        Ok(())
     }
 
     async fn sealed_secret(

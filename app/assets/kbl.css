@@ -618,6 +618,7 @@ table.numbers.src-table tr[data-current] { background: var(--accent-soft); }
 .src-keys li { display: flex; gap: var(--space-3); align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .src-keys li:last-child { border-bottom: 0; }
 .src-keys .btn { margin-left: auto; }
+.src-confirm { display: flex; gap: var(--space-3); align-items: center; margin: 8px 0; font-size: var(--text-sm); }
 .src-access .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .src-templates { list-style: none; margin: 0; padding: 0; }
 .src-templates li { padding: 10px 0; border-bottom: 1px solid var(--line); }
