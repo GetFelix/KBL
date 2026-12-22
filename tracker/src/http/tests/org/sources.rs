@@ -484,3 +484,57 @@ async fn a_check_goes_to_the_one_worker_holding_its_source() {
         assert_eq!(got, [h]);
     }
 }
+
+#[tokio::test]
+async fn a_leased_source_takes_writes_only_at_its_current_epoch() {
+    let o = sourced().await;
+    assert_eq!(
+        connect(&o, vec![bugs("github:o/a")]).await.0,
+        StatusCode::OK
+    );
+    let resume = bulk(&o, "resume", &["github:o/a"]).await;
+    assert_eq!(resume.0, StatusCode::OK);
+    let beat = json!({ "group": "g1", "instance": "a", "held": [] });
+    let (status, beat) = send(
+        &o.app,
+        Request::put("/v1/ingest/leases"),
+        Some("tok-i1"),
+        beat,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{beat}");
+    let epoch = beat["leases"][0]["epoch"].as_u64().unwrap();
+    let claim = |instance: &str, epoch: u64| json!({ "instance": instance, "epochs": { "github:o/a": epoch } });
+    let record = json!({ "kind": "imported", "item": "r1", "source": "github", "upstream_id": "o/a#1", "title": "t" });
+    let state = json!({ "items": {} });
+    let path = "/v1/ingest/state/github:o%2Fa";
+    for lease in [Value::Null, claim("b", epoch), claim("a", epoch + 1)] {
+        let body = json!({ "record": record, "lease": lease });
+        let (status, body) = call(&o.app, "/v1/ingest/records", Some("tok-i1"), body).await;
+        assert_eq!(
+            (status, why(&body)),
+            (StatusCode::CONFLICT, Some("stale_lease"))
+        );
+        let body = json!({ "state": state, "version": null, "lease": lease });
+        let (status, body) = send(&o.app, Request::put(path), Some("tok-i1"), body).await;
+        assert_eq!(
+            (status, why(&body)),
+            (StatusCode::CONFLICT, Some("stale_lease"))
+        );
+    }
+    let body = json!({ "record": record, "lease": claim("a", epoch) });
+    let (status, body) = call(&o.app, "/v1/ingest/records", Some("tok-i1"), body).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body = json!({ "state": state, "version": null, "lease": claim("a", epoch) });
+    let (status, body) = send(&o.app, Request::put(path), Some("tok-i1"), body).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, read) = get_json(&o.app, path, Some("tok-i1")).await;
+    assert_eq!((status, &read["state"]), (StatusCode::OK, &state));
+    let body = json!({ "ok": true, "items": 0, "lease": claim("a", epoch) });
+    let status_path = "/v1/ingest/status/github:o%2Fa";
+    let (status, body) = send(&o.app, Request::put(status_path), Some("tok-i1"), body).await;
+    assert_eq!(
+        (status, body["near_cap"].as_bool()),
+        (StatusCode::OK, Some(false))
+    );
+}

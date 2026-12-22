@@ -1159,7 +1159,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Keep the claim on the item you hold standing. For an item under a feature it also answers `rulings_moved` when a decider changed the set; call work_rulings to read what changed. work_next already does this every 30 seconds, with the latest `usage` you gave; call it only to check the claim. Once the root's cost budget is spent the tracker ends the claim (`over_budget`): stop, the item waits for a person."
+        description = "Keep the claim on the item you hold standing. For an item under a feature it also answers `rulings_moved` when a decider changed the set; call work_rulings to read what changed. work_next already does this every 30 seconds, with the latest `usage` you gave; call it only to check the claim. Once the root's cost budget is spent the tracker ends the claim (`over_budget`): stop, the item waits for a person. `line_stopped` means a person or a red default branch stopped the repo's line since your claim: you keep the item and may finish it."
     )]
     async fn work_extend(
         &self,

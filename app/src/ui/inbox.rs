@@ -5,7 +5,7 @@
 
 use dioxus::prelude::*;
 
-use super::actions::TierSelect;
+use super::actions::{FixForm, TierSelect};
 use crate::app::{self, ConfirmKind, Store, WriteDialog};
 use crate::logic::advice::{
     advice_changed, advice_text, can_advise, check_advice, parse_deps, parse_split,
@@ -166,6 +166,16 @@ pub fn Strip(item: ItemRow) -> Element {
         rsx! {
             if let Some(r) = reason {
                 p { class: "inbox-question", "{r}" }
+            }
+            if can(WriteKind::FixCheck, &item, now) {
+                FixForm {
+                    field: "inbox-fix-{item.id}",
+                    busy,
+                    onsend: {
+                        let id = id.clone();
+                        move |note| app::write(store, vec![id.clone()], WriteArgs::FixCheck { note })
+                    },
+                }
             }
             div { class: "inbox-row",
                 if block {

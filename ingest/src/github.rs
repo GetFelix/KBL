@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 
 use kbl_core::work::{
     CheckResult, CheckRun, FailedCheck, MAX_CHECK_LOG, MAX_CHECK_NAME, MAX_CHECK_URL,
-    MAX_EVIDENCE_CHECKS, MAX_HEAD, MAX_RUN_CONCLUSION, Mergeable, PrChecks, PrPhase, PrReview,
-    PrSnapshot, RUN_NOT_FOUND, RUN_SUCCESS,
+    MAX_EVIDENCE_CHECKS, MAX_FAILED_JOBS, MAX_HEAD, MAX_RUN_CONCLUSION, Mergeable, PrChecks,
+    PrPhase, PrReview, PrSnapshot, RUN_NOT_FOUND, RUN_SUCCESS,
 };
 
 use crate::source::{
@@ -54,6 +54,9 @@ const MAX_WAIT: Duration = Duration::from_secs(3600);
 /// How long to back off when GitHub says it is limiting us but not for how long.
 const SECONDARY_WAIT: Duration = Duration::from_secs(60);
 
+/// The names of the checks a branch requires; `None` when GitHub does not say.
+type RequiredChecks = Option<Vec<String>>;
+
 pub(crate) struct Github<T> {
     api: String,
     http: T,
@@ -64,6 +67,8 @@ pub(crate) struct Github<T> {
     unoffered: Mutex<BTreeSet<String>>,
     /// Whether a login may write to a repo, as answered this poll.
     writers: Mutex<BTreeMap<(String, String), bool>>,
+    /// The checks a repo's branch requires, as answered this poll.
+    required: Mutex<BTreeMap<(String, String), RequiredChecks>>,
 }
 
 impl<T: Transport> Github<T> {
@@ -75,6 +80,7 @@ impl<T: Transport> Github<T> {
             limited_until: Mutex::new(None),
             unoffered: Mutex::new(BTreeSet::new()),
             writers: Mutex::new(BTreeMap::new()),
+            required: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -575,36 +581,56 @@ impl<T: Transport> Github<T> {
         Ok(None)
     }
 
-    /// The checks the base branch requires, when the credential may read its
-    /// protection. `None` means unknown, and then every check counts.
+    /// The checks the base branch requires, by its protection or by the
+    /// rulesets that apply to it: GitHub enforces both. Asked once per poll.
+    /// `None` when neither can be read, and then every check counts.
     async fn required_checks(
         &self,
         repo: &str,
         base: Option<&str>,
-    ) -> Result<Option<Vec<String>>, SourceError> {
+    ) -> Result<RequiredChecks, SourceError> {
         let Some(base) = base else { return Ok(None) };
-        let url = format!(
-            "{}/repos/{repo}/branches/{base}/protection/required_status_checks",
-            self.api
-        );
-        let res = self.call(Req::get(url)).await?;
-        if res.status != 200 {
-            return Ok(None);
+        let key = (repo.to_owned(), base.to_owned());
+        if let Some(known) = self.required.lock().expect("required").get(&key) {
+            return Ok(known.clone());
         }
-        let mut names: Vec<String> = res.body["contexts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|c| c.as_str().map(str::to_owned))
-            .collect();
-        names.extend(
-            res.body["checks"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|c| c["context"].as_str().map(str::to_owned)),
-        );
-        Ok(Some(names))
+        let branch = percent_encode(base);
+        let protection = self
+            .call(Req::get(format!(
+                "{}/repos/{repo}/branches/{branch}/protection/required_status_checks",
+                self.api
+            )))
+            .await?;
+        let rules = self
+            .call(Req::get(format!(
+                "{}/repos/{repo}/rules/branches/{branch}?per_page=100",
+                self.api
+            )))
+            .await?;
+        let readable = protection.status == 200 || rules.status == 200;
+        let names = readable.then(|| {
+            let mut names = BTreeSet::new();
+            if protection.status == 200 {
+                let contexts = protection.body["contexts"].as_array();
+                names.extend(contexts.into_iter().flatten().filter_map(Value::as_str));
+                names.extend(check_contexts(&protection.body["checks"]));
+            }
+            if rules.status == 200 {
+                for rule in rules.body.as_array().into_iter().flatten() {
+                    if rule["type"] == "required_status_checks" {
+                        names.extend(check_contexts(
+                            &rule["parameters"]["required_status_checks"],
+                        ));
+                    }
+                }
+            }
+            names.into_iter().map(str::to_owned).collect::<Vec<_>>()
+        });
+        self.required
+            .lock()
+            .expect("required")
+            .insert(key, names.clone());
+        Ok(names)
     }
 }
 
@@ -629,8 +655,9 @@ impl<T: Transport> Source for Github<T> {
         repos: &[String],
         cursors: &BTreeMap<String, Cursor>,
     ) -> Result<Changes, SourceError> {
-        // A new poll: a login's access is asked again.
+        // A new poll: a login's access and the required checks are asked again.
         self.writers.lock().expect("writers").clear();
+        self.required.lock().expect("required").clear();
         let mut out = Changes::default();
         for repo in repos {
             let old = cursors.get(repo).cloned().unwrap_or_default();
@@ -875,8 +902,9 @@ impl<T: Transport> Source for Github<T> {
             let statuses = self.commit_statuses(&id.repo, sha).await?;
             // A call that failed is unknown, never "no checks".
             let runs = (runs.status == 200).then_some(&runs.body);
-            (status.checks, status.failing) =
-                check_state(runs, statuses.as_ref(), &self.own, required.as_ref());
+            let read = check_state(runs, statuses.as_ref(), &self.own, required.as_ref());
+            (status.checks, status.failing) = (read.checks, read.failing);
+            (failure.jobs, failure.settled) = (read.jobs, read.settled);
             failure.evidence =
                 check_evidence(runs, statuses.as_ref(), &self.own, required.as_ref())
                     .map(|checks| (sha.to_owned(), checks));
@@ -1444,16 +1472,19 @@ impl<T: Transport> Source for Github<T> {
             .await?;
         let statuses = self.commit_statuses(repo, &sha).await?;
         let runs = (runs.status == 200).then_some(&runs.body);
-        let (checks, failing) = check_state(runs, statuses.as_ref(), &self.own, required.as_ref());
-        let output = failing
+        let read = check_state(runs, statuses.as_ref(), &self.own, required.as_ref());
+        let output = read
+            .failing
             .as_ref()
             .map(|f| failing_output(runs, statuses.as_ref(), f))
             .unwrap_or_default();
         Ok(Some(MainRun {
             head: sha,
-            checks,
-            failing,
+            checks: read.checks,
+            failing: read.failing,
             output,
+            jobs: read.jobs,
+            settled: read.settled,
         }))
     }
 
@@ -2186,6 +2217,14 @@ fn review_state(reviews: &Value, author: &str, asked: bool) -> PrReview {
     }
 }
 
+/// The names in a list of `{ "context": name }` objects.
+fn check_contexts(list: &Value) -> impl Iterator<Item = &str> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["context"].as_str())
+}
+
 enum Outcome {
     Pass,
     Fail,
@@ -2199,19 +2238,55 @@ struct Counted {
     outcome: Outcome,
     url: String,
     ran: bool,
+    /// When a check run started and completed, in milliseconds.
+    started: Option<u64>,
+    completed: Option<u64>,
 }
 
-/// The check runs and commit statuses on the head commit that count, and
-/// whether the listing alone keeps it pending. Only the `required` names count
-/// when they are known; a required check not seen keeps it pending, and so
-/// does a listing longer than what was read.
+impl Counted {
+    fn failed(&self) -> bool {
+        matches!(self.outcome, Outcome::Fail)
+    }
+
+    /// Whether this failure was over before `later` began in the same
+    /// workflow run. A job that waits for others and fails with them (`needs`
+    /// with `if: always()`) began after them; GitHub does not say which jobs
+    /// it waited for.
+    fn failed_before(&self, later: &Counted) -> bool {
+        let run = |c: &Counted| {
+            let (run, _) = c.url.split_once("/job/")?;
+            run.contains("/actions/runs/").then(|| run.to_owned())
+        };
+        let in_order = match (self.completed, later.started) {
+            (Some(done), Some(began)) => done <= began,
+            _ => false,
+        };
+        self.failed() && in_order && run(self).is_some_and(|r| run(later) == Some(r))
+    }
+}
+
+/// What the checks on a head commit say.
+struct ChecksRead {
+    checks: PrChecks,
+    /// The check to look at first when red.
+    failing: Option<FailedCheck>,
+    /// Every job behind the red, sorted, up to the record's bound.
+    jobs: Vec<String>,
+    /// Every counted check has a result.
+    settled: bool,
+}
+
+/// The check runs and commit statuses on the head commit that count, the ones
+/// that do not, and whether the listing alone keeps it pending. Only the
+/// `required` names count when they are known; a required check not seen keeps
+/// it pending, and so does a listing longer than what was read.
 fn counted_checks(
     runs: Option<&Value>,
     statuses: Option<&Value>,
     own: &[String],
     required: Option<&Vec<String>>,
-) -> (Vec<Counted>, bool) {
-    // An empty list means the protection could not tell us, not "nothing needed".
+) -> (Vec<Counted>, Vec<Counted>, bool) {
+    // An empty list means no check is required by name, so every check counts.
     let required = required.filter(|r| !r.is_empty());
     let list = runs
         .and_then(|r| r["check_runs"].as_array())
@@ -2241,6 +2316,8 @@ fn counted_checks(
             outcome,
             url: r["html_url"].as_str().unwrap_or_default().to_owned(),
             ran: !matches!(conclusion, Some("neutral" | "skipped")),
+            started: r["started_at"].as_str().and_then(parse_utc_ms),
+            completed: r["completed_at"].as_str().and_then(parse_utc_ms),
         });
     }
     for st in statuses
@@ -2264,9 +2341,13 @@ fn counted_checks(
             outcome,
             url: st["target_url"].as_str().unwrap_or_default().to_owned(),
             ran: true,
+            started: None,
+            completed: None,
         });
     }
-    results.retain(|c| required.is_none_or(|req| req.contains(&c.name)));
+    let (results, others): (Vec<_>, Vec<_>) = results
+        .into_iter()
+        .partition(|c| required.is_none_or(|req| req.contains(&c.name)));
     // A listing that failed, or is longer than what was read, cannot show green.
     let mut pending = runs
         .is_none_or(|r| r["total_count"].as_u64().unwrap_or(0) > list.len() as u64)
@@ -2274,21 +2355,23 @@ fn counted_checks(
     if let Some(req) = required {
         pending |= req.iter().any(|n| !results.iter().any(|c| c.name == *n));
     }
-    (results, pending)
+    (results, others, pending)
 }
 
 /// Each counted check's result on the head commit, once every one of them has
 /// one: evidence KBL keeps that the author did not produce. None while any is
-/// pending, when none counts, or past the record's bound. A skipped or
-/// neutral check is `not_run`, never a pass. Sorted by name, so the same
-/// results read the same each poll.
+/// pending, when none counts, or past the record's bound. The checks that are
+/// not required follow as far as the bound allows, unless they failed or have
+/// no result: a rule may name one that passed, and one that failed does not
+/// make the head red. A skipped or neutral check is `not_run`, never a pass.
+/// Sorted by name, so the same results read the same each poll.
 fn check_evidence(
     runs: Option<&Value>,
     statuses: Option<&Value>,
     own: &[String],
     required: Option<&Vec<String>>,
 ) -> Option<Vec<CheckRun>> {
-    let (counted, pending) = counted_checks(runs, statuses, own, required);
+    let (mut counted, mut others, pending) = counted_checks(runs, statuses, own, required);
     if pending
         || counted.is_empty()
         || counted.len() > MAX_EVIDENCE_CHECKS
@@ -2298,6 +2381,10 @@ fn check_evidence(
     {
         return None;
     }
+    others.retain(|c| matches!(c.outcome, Outcome::Pass));
+    others.sort_by(|a, b| a.name.cmp(&b.name).then(a.url.cmp(&b.url)));
+    others.truncate(MAX_EVIDENCE_CHECKS - counted.len());
+    counted.extend(others);
     let mut checks: Vec<CheckRun> = counted
         .into_iter()
         .filter(|c| !c.name.is_empty())
@@ -2325,41 +2412,56 @@ fn check_evidence(
 /// commit. Only the `required` names count when they are known, and one with
 /// no result yet keeps the request pending. A listing longer than what was
 /// read is pending too, since green cannot be shown.
+///
+/// A required check may only sum up other jobs, so the failure is told by the
+/// jobs behind it: the counted checks that failed, and every job of the same
+/// workflow run that had failed before one of them began.
 fn check_state(
     runs: Option<&Value>,
     statuses: Option<&Value>,
     own: &[String],
     required: Option<&Vec<String>>,
-) -> (PrChecks, Option<FailedCheck>) {
-    let (counted, mut pending) = counted_checks(runs, statuses, own, required);
-    let mut failing: Option<FailedCheck> = None;
-    for Counted {
-        name, outcome, url, ..
-    } in &counted
-    {
-        match outcome {
-            Outcome::Fail => {
-                let name = cut_bytes(name, MAX_CHECK_NAME);
-                // The first by name, so the same failure reads the same each poll.
-                if failing.as_ref().is_none_or(|f| name < f.name) {
-                    failing = Some(FailedCheck {
-                        name,
-                        url: cut_bytes(url, MAX_CHECK_URL),
-                    });
-                }
-            }
-            Outcome::Pending => pending = true,
-            Outcome::Pass => {}
-        }
-    }
-    if failing.is_some() {
-        (PrChecks::Red, failing)
+) -> ChecksRead {
+    let (counted, others, unread) = counted_checks(runs, statuses, own, required);
+    let pending = unread
+        || counted
+            .iter()
+            .any(|c| matches!(c.outcome, Outcome::Pending));
+    let mut failed: Vec<&Counted> = counted.iter().filter(|c| c.failed()).collect();
+    let behind: Vec<&Counted> = others
+        .iter()
+        .filter(|o| failed.iter().any(|c| o.failed_before(c)))
+        .collect();
+    failed.extend(behind);
+    // The first by name of those no other failure came before, so the same
+    // failure reads the same each poll.
+    let failing = failed
+        .iter()
+        .filter(|c| !failed.iter().any(|o| o.failed_before(c)))
+        .map(|c| FailedCheck {
+            name: cut_bytes(&c.name, MAX_CHECK_NAME),
+            url: cut_bytes(&c.url, MAX_CHECK_URL),
+        })
+        .min_by(|a, b| a.name.cmp(&b.name));
+    let names: BTreeSet<String> = failed
+        .iter()
+        .filter(|c| !c.name.is_empty())
+        .map(|c| cut_bytes(&c.name, MAX_CHECK_NAME))
+        .collect();
+    let checks = if failing.is_some() {
+        PrChecks::Red
     } else if counted.is_empty() && !pending {
-        (PrChecks::NoChecks, None)
+        PrChecks::NoChecks
     } else if pending {
-        (PrChecks::Pending, None)
+        PrChecks::Pending
     } else {
-        (PrChecks::Green, None)
+        PrChecks::Green
+    };
+    ChecksRead {
+        checks,
+        failing,
+        jobs: names.into_iter().take(MAX_FAILED_JOBS).collect(),
+        settled: !pending,
     }
 }
 

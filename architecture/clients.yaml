@@ -48,12 +48,12 @@ elements:
     id: metrics
     name: Metrics views
     path: wasm/src/metrics.rs
-    about: Flow, rework, cost and supervision numbers.
+    about: Flow, rework, cost and supervision numbers, and the factory scorecard.
   - kind: component
     id: activity
     name: Item activity
     path: wasm/src/activity.rs
-    about: What happened on each item, in log order, for the panel's timeline.
+    about: What happened on each item, in log order, for the panel's timeline, and the newest events across items for Home.
   - kind: component
     id: intake
     name: Intake checks

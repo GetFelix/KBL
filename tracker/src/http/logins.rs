@@ -29,12 +29,8 @@ pub(super) struct MapBody {
 
 /// `POST /v1/work/logins`. For the caller's own login it starts a challenge
 /// and answers with the code once. With `person` it is an org admin's mapping.
-pub(super) async fn map<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Keyed(b, rk): Keyed<MapBody>,
-) -> Response {
-    let (me, role) = match role_of(&call, &headers) {
+pub(super) async fn map<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<MapBody>) -> Response {
+    let (me, role) = match role_of(&call) {
         Ok(found) => found,
         Err(res) => return *res,
     };
@@ -84,12 +80,8 @@ pub(super) struct RemoveBody {
 }
 
 /// `POST /v1/work/logins/remove`: the mapped person or an org admin.
-pub(super) async fn remove<B: Broker>(
-    call: Call<B>,
-    headers: HeaderMap,
-    Keyed(b, rk): Keyed<RemoveBody>,
-) -> Response {
-    let (me, role) = match role_of(&call, &headers) {
+pub(super) async fn remove<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<RemoveBody>) -> Response {
+    let (me, role) = match role_of(&call) {
         Ok(found) => found,
         Err(res) => return *res,
     };
@@ -115,8 +107,8 @@ pub(super) async fn remove<B: Broker>(
 }
 
 /// `POST /v1/work/logins/get`: the mappings, and the caller's pending challenges.
-pub(super) async fn list<B: Broker>(call: Call<B>, headers: HeaderMap) -> Response {
-    let (me, _) = match role_of(&call, &headers) {
+pub(super) async fn list<B: Broker>(call: Call<B>) -> Response {
+    let (me, _) = match role_of(&call) {
         Ok(found) => found,
         Err(res) => return *res,
     };

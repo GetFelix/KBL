@@ -12,6 +12,7 @@ use felix_client::{
     AckMode, BrokerError, ClientConfig, Connection, CursorErrorReason, RetryClass, StartPosition,
     SubscribeCursorError, quic_client_config, root_store_from_pem_file,
 };
+use kbl_core::org::TokenHash;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -41,6 +42,17 @@ const PLACEMENT_WAIT: Duration = Duration::from_secs(60);
 const LEADERLESS_WAIT: Duration = Duration::from_secs(120);
 /// The development stack's administrator, who may create runs.
 const ADMIN_SUBJECT: &str = "agents-admin";
+
+/// The id Felix keys a person or service on: sha256 of `issuer|subject`.
+pub(crate) fn principal(issuer: &str, subject: &str) -> String {
+    TokenHash::of(&format!("{issuer}|{subject}"))
+        .as_str()
+        .to_owned()
+}
+
+pub(crate) fn policy(subject: &str, object: &str, action: &str) -> Value {
+    json!({ "subject": subject, "object": object, "action": action })
+}
 
 /// How much of a create request was new.
 #[derive(Debug, PartialEq, Eq)]
@@ -218,6 +230,12 @@ pub(crate) struct Broker {
 }
 
 impl Broker {
+    /// The connection itself, for a test that tries what `kbl-tool` never does.
+    #[cfg(test)]
+    pub(crate) fn connection(&self) -> Arc<Connection> {
+        Arc::clone(&self.client)
+    }
+
     /// Creates `group` on a one-shard stream, reading from the first record, so
     /// a task posted before any worker joins is still handed out.
     pub(crate) async fn create_group(&self, stream: &str, group: &str) -> Result<()> {

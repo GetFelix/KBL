@@ -1,0 +1,1 @@
+A factory scorecard: merged fixes per day, person touches and waiting per merged fix, escaped defects and cost per merged fix, with counts and 95% intervals, by lane and by model. It is at the top of the Metrics page, and `kbl-tool work scorecard` exports it as JSON, Markdown or CSV, with `--at` to repeat a past export. No rate is shown under 20 merged fixes.

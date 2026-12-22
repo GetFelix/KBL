@@ -58,6 +58,8 @@ struct Quiet {
     /// The next read takes this long. With a record, another tracker meanwhile
     /// takes the lease and appends it.
     slow_read: Arc<StdMutex<Option<SlowRead>>>,
+    /// Ingest's state and status entries by name: value and version.
+    cursors: Arc<StdMutex<std::collections::HashMap<String, Versioned>>>,
     /// Ingest source leases by source: value and version.
     source_leases: Arc<StdMutex<std::collections::HashMap<String, Versioned>>>,
     /// Ingest worker groups' members by group: value and version.
@@ -276,6 +278,26 @@ impl Broker for Quiet {
     async fn source_checks_get(&self) -> anyhow::Result<Option<(Vec<u8>, u64)>> {
         Ok(self.source_checks.lock().unwrap().clone())
     }
+    async fn cursor_get(&self, name: &str) -> anyhow::Result<Option<(Vec<u8>, u64)>> {
+        Ok(self.cursors.lock().unwrap().get(name).cloned())
+    }
+
+    async fn cursor_put(
+        &self,
+        name: &str,
+        value: Vec<u8>,
+        expect: Option<u64>,
+    ) -> anyhow::Result<Option<u64>> {
+        let mut entries = self.cursors.lock().unwrap();
+        let now = entries.get(name).map(|(_, v)| *v);
+        if now != expect {
+            return Ok(None);
+        }
+        let next = now.unwrap_or(0) + 1;
+        entries.insert(name.to_owned(), (value, next));
+        Ok(Some(next))
+    }
+
     async fn source_checks_put(
         &self,
         value: Vec<u8>,
@@ -3014,4 +3036,25 @@ async fn only_a_person_tunes_and_decides_retros_and_only_an_agent_proposes() {
     let (status, reply) = call(&app, "/v1/work/retro/propose", Some("tok-w1"), propose).await;
     assert_eq!(status, StatusCode::CONFLICT, "{reply}");
     assert_eq!(reply["why"], "not_retro", "{reply}");
+}
+
+#[tokio::test]
+async fn only_a_person_asks_for_a_fix() {
+    let app = app().await;
+    call(&app, "/v1/work/records", Some("tok-gab"), imported("a1")).await;
+    let raise = json!({ "record": { "kind": "format_raised", "to": 64 } });
+    call(&app, "/v1/work/records", Some("tok-gab"), raise).await;
+    let main = json!({ "source": "github", "repo": "GetFelix/felix" });
+    for (path, body) in [
+        ("/v1/work/fix-check", json!({ "item": "a1" })),
+        ("/v1/work/fix-main", main),
+    ] {
+        let (status, _) = call(&app, path, Some("tok-w1"), body.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        let (status, _) = call(&app, path, None, body.clone()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+        let (status, reply) = call(&app, path, Some("tok-gab"), body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path} {reply}");
+        assert!(reply.to_string().contains("not_failing"), "{reply}");
+    }
 }

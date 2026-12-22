@@ -327,6 +327,7 @@ async fn a_closed_item_gets_the_folds_refusal_not_a_request_for_a_note() {
 
 fn check_failed(head: &str) -> WorkRecord {
     WorkRecord::CheckFailed {
+        jobs: Vec::new(),
         item: item("a1"),
         pr: PR.into(),
         check: "test".into(),

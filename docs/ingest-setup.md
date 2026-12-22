@@ -527,10 +527,27 @@ the system temporary directory), mode 700, one file per version at mode 600,
 keeps the last two and removes the directory when it stops. A new paste
 reaches running workers at their next config call, with no restart.
 
-A paste is sealed to the keys registered when it was made. A key added later
-cannot open it: Set access shows "sealed to 1 of 2 worker keys", and the fix is
-to paste the secret again. Retiring a key does not take back a copy a worker
-already opened, so after a key leaks, rotate the token upstream as well.
+A group may have several keys, so a second worker gives the connection
+failover. List the other workers' fingerprints in each worker's config, once
+you have compared them with what `kbl-ingest key` printed there:
+
+```json
+{ "trusted_keys": ["1f2e 3d4c 5b6a 7988 0011 2233 4455 6677"] }
+```
+
+A key added later cannot open a secret pasted before it, so a worker that holds
+a key the secret is already sealed to seals it again to the group's keys, with
+no paste. It does so only when every one of those keys is its own or listed in
+`trusted_keys`, so a tracker that adds a key of its own gets nothing. Otherwise
+Set access names the missing fingerprints and shows "sealed to 1 of 2 worker
+keys". Retiring a key is refused while no other active key can open a secret;
+once it is retired, a worker seals the secret again without it.
+
+A key that leaked can open every secret ever sealed to it, so sealing again
+does not help. Retire it with "Lost or leaked: retire now" (`?force=true`),
+rotate at the vendor each secret the confirm lists, and paste the new values.
+Those connections show "Needs attention" until then. The paste dialog also
+takes the day a credential expires and warns two weeks before it.
 
 A worker that cannot poll says why in its heartbeat and takes no sources until
 it can, and the Sources page names the problem:
@@ -539,7 +556,7 @@ it can, and the Sources page names the problem:
 |---|---|
 | `no_credential` | The connection has no secret and the worker's file names no credential. Paste one under Set access. |
 | `no_worker_key` | The secret is sealed but the worker has no `key_file`. |
-| `not_a_recipient` | The secret was sealed to other keys. Register this worker's key and paste again. |
+| `not_a_recipient` | The secret was sealed to other keys. Register this worker's key; a worker that can open the secret seals it again, or paste it again. |
 | `secret_unreadable` | The sealed copy could not be fetched or opened. The worker's log says which. |
 
 A team admin can ask for a check of a source from the dashboard, with its saved

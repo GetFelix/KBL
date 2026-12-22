@@ -12,6 +12,7 @@ mod features;
 mod intake;
 mod metrics;
 
+pub use activity::TAIL_LINES;
 pub use intake::{check_source_rules, check_template_rules, source_id_problem};
 /// Sealed secrets: the Sources page seals a pasted token to the worker keys in the browser.
 pub use kbl_core::sealed;
@@ -269,6 +270,8 @@ pub struct Folder {
     stories: RefCell<BTreeMap<ItemId, (u64, Option<String>)>>,
     /// What happened on each item, for the panel's timeline and history.
     activity: activity::Activity,
+    /// The newest events across items, for Home.
+    tail: activity::Tail,
     /// Flow, rework, cost and supervision, read from the accepted records.
     metrics: metrics::Metrics,
     /// When each root an `imported` record made arrived, in the tracker's clock.
@@ -291,6 +294,15 @@ pub struct Folder {
     graph_layouts: RefCell<BTreeMap<ItemId, GraphLayout>>,
     /// How many graph layouts were made, for the tests to count.
     graph_layout_builds: Cell<u32>,
+}
+
+/// Whether upstream says the request of `rec`'s item is merged.
+fn merged(state: &State, rec: &WorkLogged) -> bool {
+    rec.record
+        .item()
+        .and_then(|i| state.items.get(i))
+        .and_then(|i| i.pr_status.as_ref())
+        .is_some_and(|s| s.phase == PrPhase::Merged)
 }
 
 #[wasm_bindgen]
@@ -321,6 +333,7 @@ impl Folder {
                         .map_or(0, |i| i.cost_micros)
                 };
                 let cost_before = spent(&self.state);
+                let was_merged = merged(&self.state, &rec);
                 let new_import = match &rec.record {
                     WorkRecord::Imported {
                         item,
@@ -349,6 +362,10 @@ impl Folder {
                     .filter(|r| r.offset == offset)
                     .map(|r| r.why);
                 self.activity.note(offset, &rec, charged, refused);
+                if refused.is_none() {
+                    let just_merged = !was_merged && merged(&self.state, &rec);
+                    self.tail.note(offset, &rec, just_merged);
+                }
                 self.metrics.note(&self.state, &rec, refused.is_some());
                 self.keep_files(offset, &rec, before);
                 self.keep_check_log(offset, &rec);
@@ -391,6 +408,12 @@ impl Folder {
     /// The last offset applied, or -1 before the first.
     pub fn at(&self) -> f64 {
         self.state.at.map_or(-1.0, |at| at as f64)
+    }
+
+    /// The last [`TAIL_LINES`] events across items, oldest first:
+    /// `[{offset, at_ms, by, kind, item}]`.
+    pub fn tail_json(&self) -> String {
+        self.tail.json()
     }
 
     /// The whole state, as the tracker would serialize it.
@@ -534,6 +557,13 @@ impl Folder {
             row["stale"] = json!(self.state.is_stale(i).then_some(i.stale.as_ref()).flatten());
             row["rework_of"] = json!(i.rework_of);
             row["incidents"] = json!(i.incidents);
+            // The open fix for the check the request fails now, and whether a
+            // person may ask for one (format 64).
+            row["open_fix"] = json!(self.state.open_check_fix(&i.id).map(|f| &f.id));
+            let asks = i.closed.is_none()
+                && (i.fix_check.is_none() || self.state.fix_stopped(&i.id))
+                && self.state.may_ask_fix(self.state.fix_root(&i.id));
+            row["fix_ask"] = json!(asks);
             row["structure"] = json!(self.state.structure_view(&i.id));
             // A retro's repo, what its signals counted, the review comments' concern
             // that opened it, and its proposal's kind and decision (format 40).
@@ -988,6 +1018,16 @@ impl Folder {
             .to_string()
     }
 
+    /// The factory scorecard over the `days` before `now_ms`: `{days, from_ms, to_ms,
+    /// clock_behind, min_merged, overall, by_lane, by_model}`, over the fix roots merged in
+    /// the window. Counts are always given and rates are null under `min_merged` merged
+    /// fixes. See docs/flow-metrics.md#scorecard.
+    pub fn scorecard_json(&self, now_ms: f64, days: u32) -> String {
+        self.metrics
+            .scorecard(&self.state, now_ms as u64, days)
+            .to_string()
+    }
+
     /// Items open in each stage at the end of each of the `days` days up to `now_ms`, oldest
     /// first: `{days, partial, clock_behind, per_day: [{end_ms, counts: {stage: n}}]}`.
     /// A day's counts sum to the items open then. Derived from accepted records only.
@@ -1035,9 +1075,16 @@ impl Folder {
     /// Each followed repo's default branch as `{source, repo, state, head, check?, url?, since,
     /// merged, fix?}`, in the order ingest first reported them. `state` is `green` or `red`;
     /// `merged` lists `{item, pr, at, while_red?}` for the roots merged since it was last green,
-    /// and `while_red` marks one merged while it was red. `fix` is the `fix_main` item.
+    /// and `while_red` marks one merged while it was red. `fix` is the latest `fix_main` item,
+    /// `open_fix` the same while it is open, and `fix_ask` whether a person may ask for one.
     pub fn mains_json(&self) -> String {
-        serde_json::to_string(&self.state.mains).expect("plain data serializes")
+        let s = &self.state;
+        json_array(s.mains.iter().map(|m| {
+            let mut v = json!(m);
+            v["open_fix"] = json!(s.open_fix_main(m).map(|f| &f.id));
+            v["fix_ask"] = json!(s.may_ask_main_fix(m));
+            v
+        }))
     }
 
     /// The incidents the fold keeps, each with its suspects derived now (format 60).
@@ -1132,6 +1179,7 @@ impl Folder {
                     "head": f.head,
                     "url": f.url,
                     "fix": f.fix,
+                    "asked": f.asked,
                     "semantic_conflict": f.semantic_conflict,
                     "inherited": f.inherited,
                     "log": self.check_logs.get(&f.offset),

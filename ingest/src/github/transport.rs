@@ -99,9 +99,9 @@ pub(crate) enum Token {
 
 impl Token {
     /// Read for every request, so a refreshed App installation token is picked up.
-    async fn read(&self) -> Result<String> {
+    async fn read(&self, repo: Option<&str>) -> Result<String> {
         let token = match self {
-            Token::App(app) => return app.token().await,
+            Token::App(app) => return app.token_for(repo).await,
             Token::File(p) => std::fs::read_to_string(p)
                 .with_context(|| format!("read the GitHub token file {}", p.display()))?,
             Token::Env(name) => {
@@ -114,6 +114,14 @@ impl Token {
         }
         Ok(token)
     }
+}
+
+/// The `owner/name` a REST URL is about, under `/repos/`.
+fn repo_in(url: &str) -> Option<String> {
+    let (_, rest) = url.split_once("/repos/")?;
+    let mut parts = rest.split(['/', '?']);
+    let (owner, name) = (parts.next()?, parts.next()?);
+    (!owner.is_empty() && !name.is_empty()).then(|| format!("{owner}/{name}"))
 }
 
 pub(crate) struct Reqwest {
@@ -140,7 +148,8 @@ impl Transport for Reqwest {
         if req.anon {
             return self.send_with(&req, None).await;
         }
-        let token = self.token.read().await?;
+        let repo = repo_in(&req.url);
+        let token = self.token.read(repo.as_deref()).await?;
         let res = self.send_with(&req, Some(&token)).await?;
         let Token::App(app) = &self.token else {
             return Ok(res);
@@ -151,7 +160,7 @@ impl Transport for Reqwest {
         // The cached token may have been revoked or may have outlived its
         // clock: mint once more. A second 401 is the credential, not the cache.
         app.forget(&token).await;
-        let token = app.token().await?;
+        let token = app.token_for(repo.as_deref()).await?;
         let res = self.send_with(&req, Some(&token)).await?;
         if res.status == 401 {
             bail!(

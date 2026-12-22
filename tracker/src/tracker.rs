@@ -42,8 +42,10 @@ mod architecture;
 pub(crate) mod code;
 mod doc_metrics;
 mod eligibility;
+mod fixes;
 mod holdouts;
 pub(crate) use architecture::{BackfillCommit, MAX_BACKFILL_BYTES};
+pub(crate) use fixes::FixOf;
 pub(crate) use holdouts::NewResult;
 mod pools;
 pub(crate) use pools::Poll;
@@ -1287,6 +1289,10 @@ impl<B: Broker> Tracker<B> {
                         });
                     }
                 }
+                // The claim stands: a stop takes no held work back.
+                if let Some(stop) = core.state.line_holds(item) {
+                    reply["line_stopped"] = json!({ "reason": stop.reason, "cause": stop.cause });
+                }
                 // The set may have moved since the claim. The agent can read
                 // it with `work_rulings`, and an ack moves the item's version up.
                 rulings_said(&core.state, item, &mut reply, true);
@@ -1537,13 +1543,24 @@ impl<B: Broker> Tracker<B> {
         tools::check_sizes(&record)?;
         self.begin().await?;
         let kind = record.kind();
-        let offset = {
+        let (offset, waiting) = {
             let mut core = self.0.core.lock().await;
-            self.append(&mut core, Actor::Person, person, record)
-                .await?
+            // Counted before the restart, which leaves nothing waiting.
+            let waiting = match &record {
+                WorkRecord::LineRestarted { target, .. } => Some(core.state.line_waiting(target)),
+                _ => None,
+            };
+            let offset = self
+                .append(&mut core, Actor::Person, person, record)
+                .await?;
+            (offset, waiting)
         };
         self.sync_ready().await;
-        Ok(json!({ "kind": kind, "offset": offset }))
+        let mut reply = json!({ "kind": kind, "offset": offset });
+        if let Some(n) = waiting {
+            reply["waiting"] = n.into();
+        }
+        Ok(reply)
     }
 
     /// `person_record` for a `price_set` that replaces the price a person read:
@@ -4065,6 +4082,13 @@ const SEMANTIC_CONFLICT: &str = " Semantic conflict: the head was green before t
 /// What a `fix_check` for a flake suspect adds to its purpose (format 48).
 const FLAKE_SUSPECT: &str = " Flake suspect: this check has failed and then passed on the same commit before. Re-run the failed check once before changing code. If it passes, write that in a progress note and finish without a change; if it fails again, fix it as usual.";
 
+/// What a fix a person asked for with a note adds to its purpose (format 64).
+const ASKED: &str = " A person asked for this fix: read their note in context asked first.";
+
+/// What a `fix_check` with no recorded failure adds to its purpose: a person
+/// asked for it before ingest could report the check (format 64).
+const NO_LOG: &str = " No log of this failure is recorded, so there is no context check_log: open the failed job at fix_check.url, or the checks of the request's head commit.";
+
 /// What a `fix_check` opened for a failed run is for.
 const RUN_FIX_PURPOSE: &str = "Fix run: make the workflow run in fix_run pass, pushing to the root's pull request. Read context run-failure for its failing jobs. To show it passes, start the workflow again and complete with that run's link in `runs`.";
 
@@ -4102,6 +4126,13 @@ fn purpose_of(item: &kbl_core::work_fold::Item) -> Option<String> {
     };
     if suspect {
         out.push_str(FLAKE_SUSPECT);
+    }
+    let holds = |entry: &str| item.context.keys().any(|k| k.as_str() == entry);
+    if item.fix_check.is_some() && !holds("check_log") {
+        out.push_str(NO_LOG);
+    }
+    if (item.fix_check.is_some() || item.fix_main.is_some()) && holds("asked") {
+        out.push_str(ASKED);
     }
     Some(out)
 }

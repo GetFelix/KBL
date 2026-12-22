@@ -3235,6 +3235,7 @@ mod docs;
 mod features;
 mod fix_check;
 mod fix_main;
+mod fixes;
 mod flakes;
 mod flips;
 mod flows;

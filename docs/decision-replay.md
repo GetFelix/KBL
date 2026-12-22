@@ -85,6 +85,13 @@ design. Every line shows the offsets it rests on.
 Nothing appears while dragging, only on release, so scrubbing stays fast and
 the panel does not flicker.
 
+In the dashboard this is the item panel's Replay section. The scrubber stops at
+the item's records and at every decision. The page keeps an item's newest 500
+records, so in a longer item an older step is reachable only if it is a
+decision. Edits, flags and the item's present state are left out of the section,
+since they can hold what was recorded later. The rest of the panel still shows
+the item as it is now.
+
 **Ask.** A reviewer can post a question on the item ("why not fix it in the
 client?"). It is a work item of kind `question`. Any agent claims it, reads
 the item's log and completes it with an answer that cites offsets. The answer

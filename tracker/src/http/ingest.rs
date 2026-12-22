@@ -4,7 +4,7 @@
 //! person writes.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -59,10 +59,21 @@ pub(super) fn routes<B: Broker>() -> Router<Arc<App<B>>> {
         )
         .route("/v1/ingest/decide", post(decide::<B>))
         .route("/v1/ingest/logins/prove", post(prove_login::<B>))
-        .route("/v1/ingest/state/{source}", get(load::<B>).put(save::<B>))
+        .route(
+            "/v1/ingest/state/{source}",
+            get(load::<B>)
+                .put(save::<B>)
+                .delete(delete_old::<B>)
+                // 4 MiB of state, with room for the lease claim around it.
+                .layer(DefaultBodyLimit::max(5 << 20)),
+        )
+        .route("/v1/ingest/status/{source}", put(status::<B>))
         .route("/v1/ingest/config", get(config::<B>))
         .route("/v1/ingest/leases", put(leases::heartbeat::<B>))
-        .route("/v1/ingest/secrets/{name}", get(sealed_secret::<B>))
+        .route(
+            "/v1/ingest/secrets/{name}",
+            get(sealed_secret::<B>).put(reseal_secret::<B>),
+        )
         .route(
             "/v1/ingest/checks/{id}",
             put(super::sources::checks::report::<B>),
@@ -73,6 +84,7 @@ pub(super) fn routes<B: Broker>() -> Router<Arc<App<B>>> {
         )
 }
 
+mod fence;
 pub(super) mod leases;
 
 /// Config long polls held at once across the tracker. One per worker; well
@@ -113,6 +125,8 @@ struct BackoffBody {
 #[derive(Deserialize)]
 struct RecordBody {
     record: WorkRecord,
+    #[serde(default)]
+    lease: Option<fence::Claim>,
 }
 
 #[derive(Deserialize)]
@@ -120,6 +134,22 @@ struct SaveBody {
     state: serde_json::Value,
     /// The version the state was read at; none when it was absent.
     version: Option<u64>,
+    #[serde(default)]
+    lease: Option<fence::Claim>,
+}
+
+#[derive(Deserialize)]
+struct DeleteQuery {
+    version: u64,
+}
+
+#[derive(Deserialize)]
+struct StatusBody {
+    ok: bool,
+    #[serde(default)]
+    items: u64,
+    #[serde(default)]
+    lease: Option<fence::Claim>,
 }
 
 const STATE_OF_OTHER: super::Denied = (
@@ -154,6 +184,15 @@ async fn record<B: Broker>(
             None => return super::org_unavailable(),
         },
     };
+    if call.teams.org().is_some() {
+        let sources = match call.tracker().ingest_record_sources(&body.record).await {
+            Ok(s) => s,
+            Err(e) => return reply(Err(e)),
+        };
+        if let Err(res) = fence::check(&call, &w.key, body.lease.as_ref(), &sources).await {
+            return *res;
+        }
+    }
     reply(
         call.tracker()
             .ingest_record_checked(w.key, w.source.as_deref(), body.record, closed.as_deref())
@@ -528,15 +567,71 @@ async fn save<B: Broker>(
     Path(source): Path<String>,
     Json(body): Json<SaveBody>,
 ) -> Response {
+    let w = match call.worker() {
+        Ok(w) if w.may_keep(&source) => w,
+        Ok(_) => return denied(STATE_OF_OTHER),
+        Err(d) => return denied(d),
+    };
+    // Splitting the old blob creates entries for sources other workers hold.
+    let split = match source.split_once(':') {
+        Some((vendor, _)) if body.version.is_none() => {
+            match call.tracker().ingest_has_old(vendor).await {
+                Ok(has) => has,
+                Err(e) => return reply(Err(e)),
+            }
+        }
+        _ => false,
+    };
+    if !split {
+        let sources = std::slice::from_ref(&source);
+        if let Err(res) = fence::check(&call, &w.key, body.lease.as_ref(), sources).await {
+            return *res;
+        }
+    }
+    reply(
+        call.tracker()
+            .ingest_save(&source, &body.state, body.version)
+            .await,
+    )
+}
+
+/// `DELETE /v1/ingest/state/{source}?version=`: removes the blob an older
+/// build kept under an adapter's name.
+async fn delete_old<B: Broker>(
+    call: Call<B>,
+    Path(source): Path<String>,
+    Query(q): Query<DeleteQuery>,
+) -> Response {
     match call.worker() {
         Ok(w) if !w.may_keep(&source) => denied(STATE_OF_OTHER),
-        Ok(_) => reply(
-            call.tracker()
-                .ingest_save(&source, &body.state, body.version)
-                .await,
-        ),
+        Ok(_) => reply(call.tracker().ingest_delete_old(&source, q.version).await),
         Err(d) => denied(d),
     }
+}
+
+/// `PUT /v1/ingest/status/{source}`: how the holder's last poll went.
+async fn status<B: Broker>(
+    call: Call<B>,
+    Path(source): Path<String>,
+    Json(body): Json<StatusBody>,
+) -> Response {
+    let w = match call.worker() {
+        Ok(w) if w.may_keep(&source) => w,
+        Ok(_) => return denied(STATE_OF_OTHER),
+        Err(d) => return denied(d),
+    };
+    let sources = std::slice::from_ref(&source);
+    if let Err(res) = fence::check(&call, &w.key, body.lease.as_ref(), sources).await {
+        return *res;
+    }
+    let at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    reply(
+        call.tracker()
+            .ingest_status(&source, body.ok, body.items, &w.key, at_ms)
+            .await,
+    )
 }
 
 const POOL_OF_OTHER: super::Denied = (
@@ -693,6 +788,76 @@ async fn sealed_secret<B: Broker>(
     }
 }
 
+/// `PUT /v1/ingest/secrets/{name}` `{envelope, key, proof}`: a worker's
+/// re-seal of the connection's current secret to its group's active keys.
+/// The ciphertext alone changes; nothing goes on the log.
+async fn reseal_secret<B: Broker>(
+    call: Call<B>,
+    Path(name): Path<String>,
+    Json(body): Json<super::sources::secrets::Reseal>,
+) -> Response {
+    let worker = match call.worker() {
+        Ok(w) => w,
+        Err(d) => return denied(d),
+    };
+    let Ok(name) = Key::new(name) else {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            "a connection name is a key",
+            "invalid",
+        );
+    };
+    if let Err(e) = body.envelope().check() {
+        return refused(StatusCode::BAD_REQUEST, &e.to_string(), "bad_envelope");
+    }
+    let team = call.team.name().clone();
+    if body.envelope().team != team.as_str() || body.envelope().connection != name.as_str() {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            "the secret was sealed for another team or connection",
+            "bad_envelope",
+        );
+    }
+    let Some(org) = call.teams.org().map(|o| o.org.clone()) else {
+        return refused(
+            StatusCode::NOT_FOUND,
+            "this tracker runs without teams: set KBL_ORG_NAMESPACE",
+            "teams_off",
+        );
+    };
+    let reference = super::sources::secrets::sealed_ref(&name);
+    let current = org.with_view(|state, _| {
+        state
+            .connection(&team, &name)
+            .filter(|c| worker.source.as_deref().is_none_or(|v| v == c.vendor))
+            .filter(|c| c.secret.as_deref() == Some(reference.as_str()))
+            .map(|c| (c.secret_version, group_keys(state, &team, &c.group)))
+    });
+    let (version, keys) = match current {
+        None => return super::org_unavailable(),
+        Some(None) => {
+            return refused(
+                StatusCode::NOT_FOUND,
+                "the team has no connection of that name with a pasted secret",
+                "unknown_connection",
+            );
+        }
+        Some(Some(c)) => c,
+    };
+    match super::sources::secrets::reseal(call.tracker(), &name, version, &keys, &body).await {
+        Ok(()) => Json(json!({ "resealed": true })).into_response(),
+        Err(res) => *res,
+    }
+}
+
+/// The group's active keys, each id with its public key.
+fn group_keys(state: &OrgState, team: &TeamName, group: &Key) -> Vec<(String, String)> {
+    state
+        .group_keys(team, group)
+        .map(|(id, public)| (id.as_str().to_owned(), public.to_owned()))
+        .collect()
+}
+
 /// `GET /v1/ingest/config?group=&wait=`: the connection the org log gives the
 /// worker's group in its team, the sources it serves and the pool's budget.
 /// With `If-None-Match` set to the last `ETag`, the call is held until the
@@ -760,6 +925,18 @@ async fn config<B: Broker>(
         changes.borrow_and_update();
         queued.borrow_and_update();
         let checks = super::sources::checks::pending(&tracker, app.leases.now_ms()).await;
+        let Some((pasted, keys)) = org.with_view(|state, _| {
+            let tied = worker.source.as_deref();
+            let pasted = match connection_for(state, &team, &group, tied) {
+                Some(_) => super::sources::secrets::pasted_in(state, &team, &group, tied),
+                None => Vec::new(),
+            };
+            (pasted, group_keys(state, &team, &group))
+        }) else {
+            return super::org_unavailable();
+        };
+        let (sealed_to, reseal) =
+            super::sources::secrets::for_config(&tracker, pasted, &keys).await;
         // Leases change without an org record, so a held poll also wakes on
         // the group's heartbeats.
         let Some((body, moved)) = org.with_view(|state, _| {
@@ -806,6 +983,14 @@ async fn config<B: Broker>(
                     .map(|k| json!({ "id": k.id, "source": k.source, "rules": k.rules }))
                     .collect();
                 body["checks"] = json!(mine);
+            }
+            if let Some(to) = connection_for(state, &team, &group, worker.source.as_deref())
+                .and_then(|(n, _)| sealed_to.get(n))
+            {
+                body["connection"]["sealed_to"] = json!(to);
+            }
+            if !reseal.is_empty() {
+                body["reseal"] = json!(reseal);
             }
             (body, moved)
         }) else {

@@ -93,7 +93,7 @@ enum Command {
     /// Add, list and revoke a team's agents on the tracker.
     #[command(subcommand)]
     Agent(agents::AgentCommand),
-    /// Grant or revoke a team member's decider role on the tracker.
+    /// Give or take a team member's role on the tracker.
     #[command(subcommand)]
     Member(members::MemberCommand),
     /// Set up an upstream source for the ingest worker.
@@ -148,6 +148,8 @@ enum WorkCommand {
     Digest(backup::DigestArgs),
     /// Print the Metrics tab's numbers for a window as JSON or CSV. Read-only.
     Metrics(experiment::MetricsArgs),
+    /// Print the factory scorecard for a window as JSON, Markdown or CSV. Read-only.
+    Scorecard(experiment::scorecard::ScorecardArgs),
     /// Print the KBL builds KBL pilot's criteria for a window: raw counts, percentages, untested ones. Read-only.
     Pilot(pilot::PilotArgs),
     /// Replay a candidate policy over the log and print what would have differed. Read-only.
@@ -177,6 +179,12 @@ struct CreateArgs {
     /// How many workers the run lists, named w1, w2 and so on.
     #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=run::MAX_WORKERS as i64))]
     workers: u32,
+    /// The OIDC issuer the run's identities sign in with. Defaults to --idp.
+    #[arg(long)]
+    issuer: Option<String>,
+    /// The subject, at that issuer, of a person who may watch the run. Repeatable.
+    #[arg(long = "viewer", value_name = "SUBJECT")]
+    viewers: Vec<String>,
 }
 
 fn main() -> Result<()> {
@@ -211,6 +219,9 @@ async fn serve() -> Result<()> {
             backup::import(backup::Log::Work, target, args).await
         }
         Command::Work(WorkCommand::Metrics(args)) => experiment::metrics(target, args).await,
+        Command::Work(WorkCommand::Scorecard(args)) => {
+            experiment::scorecard::scorecard(target, args).await
+        }
         Command::Work(WorkCommand::Pilot(args)) => pilot::pilot(target, args).await,
         Command::Work(WorkCommand::Replay(args)) => replay::replay(target, args).await,
         Command::Work(WorkCommand::Digest(args)) => {
@@ -247,7 +258,14 @@ async fn create(target: Target, args: CreateArgs) -> Result<()> {
     };
     let resources = run.resources();
     let started = run.started(now_ms()).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let roles = run::grants::roles(&target.tenant, &target.namespace, &run)?;
+    let issuer = args
+        .issuer
+        .unwrap_or_else(|| target.idp.clone())
+        .trim_end_matches('/')
+        .to_owned();
 
+    let target_namespace = target.namespace.clone();
     let session = Session::sign_in(target).await?;
     // Connect first: creating the resources spends the run id, so every
     // failure we can see coming has to happen before it.
@@ -266,6 +284,9 @@ async fn create(target: Target, args: CreateArgs) -> Result<()> {
     broker
         .create_group(&resources.tasks(), WORKERS_GROUP)
         .await?;
+    run::grants::grant(&session, &roles, &issuer, &args.viewers)
+        .await
+        .context("the run's resources exist, but its roles are incomplete. Pick another id")?;
     let offset = broker
         .publish(&resources.log(), started.encode())
         .await
@@ -281,6 +302,13 @@ async fn create(target: Target, args: CreateArgs) -> Result<()> {
         resources.log()
     );
     println!("  tasks    {} (group {WORKERS_GROUP})", resources.tasks());
+    let names: Vec<_> = roles.iter().map(|role| role.name.as_str()).collect();
+    println!(
+        "  roles    {}, each for subject {}/{}/<role> at {issuer}",
+        names.join(", "),
+        target_namespace,
+        args.run
+    );
     Ok(())
 }
 

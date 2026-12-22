@@ -13,7 +13,8 @@ use super::metrics::{AgeTone, Baseline, Baselines, age_tone, dur, slowest_stage,
 use super::plural;
 use super::stages::stage_label;
 use super::workers::{WorkerState, state_of};
-use crate::model::{ItemRow, LineRow, MainRow, WorkerRow};
+use crate::logic::writes::MAX_LINE_REASON;
+use crate::model::{ItemRow, LineRow, MainRow, RepoRef, WorkerRow};
 
 /// The stages work moves through, left to right, then the two where it waits on someone.
 pub const FLOW: [&str; 5] = ["triage", "proposed", "ready", "held", "in_review"];
@@ -411,6 +412,63 @@ pub fn restart_request(l: &LineRow) -> crate::logic::features::Request {
     }
 }
 
+/// The request that has an agent fix the red default branch `m`.
+pub fn fix_main_request(m: &MainRow, note: &str) -> crate::logic::features::Request {
+    let mut body = serde_json::json!({ "source": m.source, "repo": m.repo });
+    let note = note.trim();
+    if !note.is_empty() {
+        body["note"] = serde_json::json!({ "text": note });
+    }
+    crate::logic::features::Request {
+        path: "/v1/work/fix-main".into(),
+        body,
+    }
+}
+
+/// The repos a person can stop from here: those the board shows work or a default branch for,
+/// less the ones already stopped.
+pub fn stoppable_repos(items: &[ItemRow], mains: &[MainRow], lines: &[LineRow]) -> Vec<RepoRef> {
+    let mut out: Vec<RepoRef> = mains
+        .iter()
+        .map(|m| (&m.source, &m.repo))
+        .chain(
+            items
+                .iter()
+                .filter_map(|i| Some((i.source.as_ref()?, i.repo.as_ref()?))),
+        )
+        .map(|(source, repo)| RepoRef {
+            source: source.clone(),
+            repo: repo.clone(),
+        })
+        .filter(|r| !stopped_lines(lines).iter().any(|l| l.target == *r))
+        .collect();
+    out.sort_by(|a, b| (&a.repo, &a.source).cmp(&(&b.repo, &b.source)));
+    out.dedup();
+    out
+}
+
+/// A person's stop of `repo`'s line, or why it cannot be sent.
+pub fn stop_request(
+    repo: &RepoRef,
+    reason: &str,
+) -> Result<crate::logic::features::Request, &'static str> {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Err("Say why the line is stopping.");
+    }
+    if reason.len() > MAX_LINE_REASON {
+        return Err("The reason is too long.");
+    }
+    Ok(crate::logic::features::Request {
+        path: "/v1/work/line/stop".into(),
+        body: serde_json::json!({
+            "source": repo.source,
+            "repo": repo.repo,
+            "reason": reason,
+        }),
+    })
+}
+
 /// The default branches that are red: one blocks every merge into its repo.
 pub fn red_mains(rows: &[MainRow]) -> Vec<&MainRow> {
     rows.iter().filter(|m| m.state == "red").collect()
@@ -601,6 +659,44 @@ mod tests {
     }
 
     #[test]
+    fn a_person_stops_a_running_repo_with_a_reason() {
+        use crate::model::{LineStopRow, RepoRef};
+        let repo = |name: &str| RepoRef {
+            source: "github".into(),
+            repo: name.into(),
+        };
+        let mut a = item("a", "ready", 0.0);
+        a.source = Some("github".into());
+        a.repo = Some("o/b".into());
+        let main = MainRow {
+            source: "github".into(),
+            repo: "o/a".into(),
+            ..MainRow::default()
+        };
+        let items = [a.clone(), a, item("local", "ready", 0.0)];
+        let mains = [main];
+        assert_eq!(
+            stoppable_repos(&items, &mains, &[]),
+            [repo("o/a"), repo("o/b")]
+        );
+        let stopped = LineRow {
+            target: repo("o/a"),
+            stop: Some(LineStopRow::default()),
+            waiting: 0,
+        };
+        assert_eq!(stoppable_repos(&items, &mains, &[stopped]), [repo("o/b")]);
+
+        let r = stop_request(&repo("o/b"), " main is broken ").unwrap();
+        assert_eq!(r.path, "/v1/work/line/stop");
+        assert_eq!(
+            r.body,
+            serde_json::json!({"source": "github", "repo": "o/b", "reason": "main is broken"})
+        );
+        assert!(stop_request(&repo("o/b"), "  ").is_err());
+        assert!(stop_request(&repo("o/b"), &"x".repeat(MAX_LINE_REASON + 1)).is_err());
+    }
+
+    #[test]
     fn a_stopped_line_says_why_and_what_waits() {
         use crate::model::{LineStopRow, RepoRef};
         let mut l = LineRow {
@@ -633,5 +729,22 @@ mod tests {
         let r = restart_request(&l);
         assert_eq!(r.path, "/v1/work/line/restart");
         assert_eq!(r.body["repo"], "GetFelix/KBL");
+    }
+
+    #[test]
+    fn a_fix_of_a_red_default_branch_names_the_repo_and_any_note() {
+        let m = MainRow {
+            source: "github".into(),
+            repo: "GetFelix/KBL".into(),
+            ..MainRow::default()
+        };
+        let r = fix_main_request(&m, "  ");
+        assert_eq!(r.path, "/v1/work/fix-main");
+        assert_eq!(
+            r.body,
+            serde_json::json!({ "source": "github", "repo": "GetFelix/KBL" })
+        );
+        let r = fix_main_request(&m, " revert the bump ");
+        assert_eq!(r.body["note"]["text"], "revert the bump");
     }
 }

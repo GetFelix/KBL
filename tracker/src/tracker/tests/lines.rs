@@ -79,15 +79,33 @@ async fn a_stopped_line_holds_its_repos_fixes_until_a_restart() {
     // Another repo's fix is handed out.
     seed_in(&t, "b", "GetFelix/kbl").await;
     assert_eq!(claimed_id(&claim(&t, "w2").await).as_deref(), Some("b"));
+    // Work already held is kept, and its extend says the line stopped.
+    let held = t.extend_with(&agent("w2"), &item("b"), None).await.unwrap();
+    assert!(held["line_stopped"].is_null());
     t.person_record(
         key("gab"),
-        WorkRecord::LineRestarted {
-            target: repo("GetFelix/felix"),
-            why: "reverted the bad merge".into(),
+        WorkRecord::LineStopped {
+            target: repo("GetFelix/kbl"),
+            reason: "kbl is broken too".into(),
+            fix: None,
         },
     )
     .await
     .unwrap();
+    let held = t.extend_with(&agent("w2"), &item("b"), None).await.unwrap();
+    assert_eq!(held["line_stopped"]["reason"], "kbl is broken too");
+    assert_eq!(held["line_stopped"]["cause"], "person");
+    let restarted = t
+        .person_record(
+            key("gab"),
+            WorkRecord::LineRestarted {
+                target: repo("GetFelix/felix"),
+                why: "reverted the bad merge".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(restarted["waiting"], 1);
     assert_eq!(claimed_id(&claim(&t, "w3").await).as_deref(), Some("a"));
     let lines = t.lines().await.unwrap();
     assert!(lines["lines"][0]["stop"].is_null());

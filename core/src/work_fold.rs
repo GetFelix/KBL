@@ -28,9 +28,9 @@ use crate::work::{
 };
 use crate::work::{
     CheckResult, CheckRun, ClassDim, DEFAULT_SIZES, MAX_BRANCH_UPDATES, MAX_CHECK_LOG,
-    MAX_CHECK_NAME, MAX_CHECK_URL, MAX_EVIDENCE_CHECKS, MAX_FLAKE_ISSUE, MAX_FLAKE_PATTERN,
-    MAX_FLAKES, MAX_HEAD, MAX_LABEL_LEN, MAX_LABELS, MAX_MILESTONE_LEN, MAX_NEEDS, Vocabulary,
-    WorkerEnvironment, plain_class_value,
+    MAX_CHECK_NAME, MAX_CHECK_URL, MAX_EVIDENCE_CHECKS, MAX_FAILED_JOBS, MAX_FLAKE_ISSUE,
+    MAX_FLAKE_PATTERN, MAX_FLAKES, MAX_HEAD, MAX_LABEL_LEN, MAX_LABELS, MAX_MILESTONE_LEN,
+    MAX_NEEDS, Vocabulary, WorkerEnvironment, plain_class_value,
 };
 
 mod architecture;
@@ -45,6 +45,7 @@ mod decide;
 mod deploys;
 mod docs;
 mod feature;
+mod fixes;
 mod flows;
 mod graph;
 mod holdouts;
@@ -1560,6 +1561,13 @@ pub struct CheckFailure {
     /// flips in its repo. Format 48.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub flips: u32,
+    /// Every job behind the failure, `check` among them. Format 64.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<String>,
+    /// The `fix_check` a person last asked for. It uses no automatic try.
+    /// Format 64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<ItemId>,
 }
 
 /// A root's pull request that upstream showed conflicting with its base
@@ -1590,6 +1598,13 @@ pub struct MainBranch {
     pub url: Option<String>,
     /// The offset of the `main_status` that set `state`.
     pub since: u64,
+    /// Every job behind the red, `check` among them. Format 64.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<String>,
+    /// The latest `main_status`, when it came after `since` because the red's
+    /// jobs changed: it holds the log of `check`. Format 64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_at: Option<u64>,
     /// Roots whose pull request merged since the branch was last green,
     /// oldest first, at most `MAX_MAIN_SUSPECTS`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2071,6 +2086,20 @@ impl State {
 
     /// The source each imported root came from, as its `imported` record named it.
     /// Built in one pass, so a caller asking for every item does not scan per item.
+    /// The `source:owner/repo` each of `roots` was imported from. A Jira
+    /// issue names no repo, so it has none.
+    pub fn upstream_repos(&self, roots: &BTreeSet<&ItemId>) -> Vec<String> {
+        self.upstream
+            .iter()
+            .filter(|(_, item)| roots.contains(item))
+            .filter_map(|(up, _)| {
+                let (source, id) = up.split_once('\n')?;
+                let (repo, _) = id.split_once('#')?;
+                repo.contains('/').then(|| format!("{source}:{repo}"))
+            })
+            .collect()
+    }
+
     pub fn imported_sources(&self) -> BTreeMap<&ItemId, &str> {
         let mut sources = BTreeMap::new();
         for (key, root) in &self.upstream {
@@ -5196,13 +5225,21 @@ impl State {
                 log,
                 fix,
                 semantic_conflict,
+                jobs,
             } => self.check_failed(
                 offset,
                 rec,
                 item,
                 [pr, check, url, head, log],
                 [*fix, *semantic_conflict],
+                jobs,
             )?,
+            WorkRecord::FixAsked { item, note } => {
+                self.fix_asked(offset, rec, item, note.is_some())?;
+            }
+            WorkRecord::MainFixAsked { target, note } => {
+                self.main_fix_asked(offset, rec, target, note.is_some())?;
+            }
             WorkRecord::CheckEvidence {
                 item,
                 pr,
@@ -5394,12 +5431,14 @@ impl State {
                 check,
                 url,
                 log,
+                jobs,
             } => self.main_status(
                 offset,
                 rec,
                 [source, repo, head],
                 *state,
                 [check.as_ref(), url.as_ref(), log.as_ref()],
+                jobs,
             )?,
             WorkRecord::SourceStalled {
                 source,
@@ -5757,16 +5796,17 @@ impl State {
 
     /// Whether an open `fix_check` works on the check the root's request fails now.
     fn fixing_check(&self, root: &ItemId) -> bool {
-        let Some((pr, name)) = self.items.get(root).and_then(|r| {
-            let s = r.pr_status.as_ref()?;
-            Some((s.pr.as_str(), s.failing.as_ref()?.name.as_str()))
-        }) else {
-            return false;
-        };
-        self.open_fix_checks(root).any(|c| {
+        self.open_check_fix(root).is_some()
+    }
+
+    /// The open `fix_check` for the check the root's request fails now.
+    pub fn open_check_fix(&self, root: &ItemId) -> Option<&Item> {
+        let s = self.items.get(root)?.pr_status.as_ref()?;
+        let name = &s.failing.as_ref()?.name;
+        self.open_fix_checks(root).find(|c| {
             c.fix_check
                 .as_ref()
-                .is_some_and(|f| f.pr == pr && f.check == name)
+                .is_some_and(|f| f.pr == s.pr && f.check == *name)
         })
     }
 
@@ -6086,6 +6126,7 @@ impl State {
         item: &ItemId,
         [pr, check, url, head, log]: [&String; 5],
         [fix, semantic_conflict]: [bool; 2],
+        jobs: &[String],
     ) -> Result<(), Reject> {
         if rec.actor != Actor::Tracker {
             return Err(Reject::ActorNotAllowed);
@@ -6101,6 +6142,7 @@ impl State {
         {
             return Err(Reject::TooLong);
         }
+        fixes::jobs_ok(jobs)?;
         let it = self.upstream_sync(item, rec)?;
         if it.pr.as_deref() != Some(pr.as_str()) {
             return Err(Reject::WrongPr);
@@ -6113,22 +6155,27 @@ impl State {
         if !failing {
             return Err(Reject::NotFailing);
         }
-        if it
+        let known = it
             .check_failures
             .iter()
-            .any(|f| f.pr == *pr && f.check == *check && f.head == *head)
+            .position(|f| f.pr == *pr && f.check == *check && f.head == *head);
+        // A failure that waits on the default branch is read again when more
+        // jobs of the same head fail: one of them may be the request's own.
+        if let Some(f) = known.and_then(|i| it.check_failures.get(i))
+            && (f.inherited.is_none() || jobs.is_empty() || f.jobs == jobs)
         {
             return Err(Reject::Duplicate);
         }
-        if it.check_failures.len() >= MAX_CHECK_FAILURES {
+        if known.is_none() && it.check_failures.len() >= MAX_CHECK_FAILURES {
             return Err(Reject::LimitReached);
         }
-        let n = it.check_failures.len() + 1;
+        let asked = known.and_then(|i| it.check_failures[i].asked.clone());
+        let n = known.unwrap_or(it.check_failures.len()) + 1;
         let (depth, tier) = (it.depth.saturating_add(1), it.tier);
         let id = fix_check_id(item, pr, check, head);
         // From format 45 a check the default branch fails too is not this
         // request's to fix: it waits on the `fix_main` that owns the break.
-        let inherited = self.inherited_from_main(item, check);
+        let inherited = self.inherited_from_main(item, check, jobs);
         // One fix at a time per check. Checked before anything changes, so a
         // refused record leaves no trace.
         let want = fix && inherited.is_none() && !self.fix_check_open(item, pr, check);
@@ -6160,24 +6207,20 @@ impl State {
             flips: self
                 .repo_of(item)
                 .map_or(0, |t| self.suspect_flips(t, check)),
+            jobs: jobs.to_vec(),
+            asked,
         };
         if open {
-            let title: String = format!("Fix check {check}: {pr}")
-                .chars()
-                .take(200)
-                .collect();
-            let mut f = Self::blank(&id, WorkKind::FixCheck, &title);
-            f.parent = Some(item.clone());
-            f.root = item.clone();
-            f.depth = depth;
-            f.accepted = true;
-            f.tier = tier;
+            let mut f = Self::blank_fix_check(&id, item, depth, tier, &failure);
             f.context.insert(check_log_entry(), offset);
-            f.fix_check = Some(failure.clone());
             failure.fix = Some(id);
             self.new_item(f);
         }
-        self.item_mut(item)?.check_failures.push(failure);
+        let failures = &mut self.item_mut(item)?.check_failures;
+        match known.and_then(|i| failures.get_mut(i)) {
+            Some(f) => *f = failure,
+            None => failures.push(failure),
+        }
         Ok(())
     }
 
@@ -6308,8 +6351,11 @@ impl State {
 
     /// From format 45, the open `fix_main` of `item`'s repo when its default
     /// branch is red on `check`: a failure of that check on the item's
-    /// request is the branch's, not the request's.
-    fn inherited_from_main(&self, item: &ItemId, check: &str) -> Option<ItemId> {
+    /// request is the branch's, not the request's. Where both name the jobs
+    /// behind their failure (format 64), every job that failed on the request
+    /// must have failed on the branch: a check that only sums up other jobs
+    /// fails under one name whatever broke.
+    fn inherited_from_main(&self, item: &ItemId, check: &str, jobs: &[String]) -> Option<ItemId> {
         if self.format() < FORMAT_V45 {
             return None;
         }
@@ -6317,7 +6363,12 @@ impl State {
         let main = self.mains.iter().find(|m| {
             m.source == target.source && m.repo == target.repo && m.state == MainState::Red
         })?;
-        if main.check.as_deref() != Some(check) {
+        let same = if jobs.is_empty() || main.jobs.is_empty() {
+            main.check.as_deref() == Some(check)
+        } else {
+            jobs.len() < MAX_FAILED_JOBS && jobs.iter().all(|j| main.jobs.contains(j))
+        };
+        if !same {
             return None;
         }
         self.open_fix_main(main).map(|f| f.id.clone())
@@ -6450,7 +6501,7 @@ impl State {
     }
 
     /// The `fix_main` item still open for `main`, if any.
-    fn open_fix_main(&self, main: &MainBranch) -> Option<&Item> {
+    pub fn open_fix_main(&self, main: &MainBranch) -> Option<&Item> {
         let it = self.items.get(main.fix.as_ref()?)?;
         it.closed.is_none().then_some(it)
     }
@@ -6467,6 +6518,7 @@ impl State {
         [source, repo, head]: [&String; 3],
         state: MainState,
         [check, url, log]: [Option<&String>; 3],
+        jobs: &[String],
     ) -> Result<(), Reject> {
         if rec.actor != Actor::Tracker {
             return Err(Reject::ActorNotAllowed);
@@ -6483,10 +6535,13 @@ impl State {
         {
             return Err(Reject::TooLong);
         }
+        fixes::jobs_ok(jobs)?;
         // Red names its failing check; green names none.
         let consistent = match state {
             MainState::Red => check.is_some_and(|c| !c.is_empty()),
-            MainState::Green => check.is_none() && url.is_none() && log.is_none(),
+            MainState::Green => {
+                check.is_none() && url.is_none() && log.is_none() && jobs.is_empty()
+            }
         };
         if !consistent {
             return Err(Reject::MissingField);
@@ -6496,7 +6551,12 @@ impl State {
             .iter()
             .position(|m| m.source == *source && m.repo == *repo);
         match at {
-            Some(i) if self.mains[i].state == state => return Err(Reject::NoChange),
+            Some(i) if self.mains[i].state == state => {
+                if jobs.is_empty() || self.mains[i].jobs == jobs {
+                    return Err(Reject::NoChange);
+                }
+                return self.main_still_red(offset, i, head, [check, url], jobs);
+            }
             None if self.mains.len() >= MAX_MAIN_REPOS => return Err(Reject::LimitReached),
             _ => {}
         }
@@ -6513,6 +6573,8 @@ impl State {
                 check: None,
                 url: None,
                 since: offset,
+                jobs: Vec::new(),
+                log_at: None,
                 merged: Vec::new(),
                 fix: None,
             });
@@ -6525,6 +6587,8 @@ impl State {
         m.check = check.cloned();
         m.url = url.cloned();
         m.since = offset;
+        m.jobs = jobs.to_vec();
+        m.log_at = None;
         match state {
             MainState::Green => {
                 m.merged.clear();
@@ -6539,35 +6603,7 @@ impl State {
                 }
             }
             MainState::Red if open.is_some() => {}
-            MainState::Red => {
-                let check = check.cloned().unwrap_or_default();
-                let failure = MainFailure {
-                    source: source.clone(),
-                    repo: repo.clone(),
-                    head: head.clone(),
-                    check: check.clone(),
-                    url: url.cloned().unwrap_or_default(),
-                    offset,
-                    suspects: m.merged.iter().map(|x| x.item.clone()).collect(),
-                };
-                m.fix = Some(id.clone());
-                let title: String = format!("Fix main: {check} on {repo}")
-                    .chars()
-                    .take(200)
-                    .collect();
-                let mut f = Self::blank(&id, WorkKind::FixMain, &title);
-                f.accepted = true;
-                // A red default branch holds every merge back: the first tier.
-                f.tier = Some(0);
-                f.target = Some(Target {
-                    source: source.clone(),
-                    repo: repo.clone(),
-                });
-                f.context.insert(main_log_entry(), offset);
-                f.fix_main = Some(failure);
-                self.budgets.insert(id.clone(), Budget::for_new_root());
-                self.new_item(f);
-            }
+            MainState::Red => self.open_main_fix(i, id, None),
         }
         if state == MainState::Red {
             let sole = self.mains.get(i).and_then(|m| match m.merged.as_slice() {

@@ -3,7 +3,7 @@
 //! shows on the Sources page.
 
 use kbl_core::org::{Role, TokenHash};
-use kbl_core::sealed::{Envelope, SecretKey, seal};
+use kbl_core::sealed::{Envelope, PublicKey, SecretKey, reseal_proof, seal};
 
 use super::*;
 
@@ -380,4 +380,155 @@ async fn the_sources_page_says_when_no_worker_can_poll() {
     )
     .await;
     assert_eq!(detail["workers"]["ready"], 1);
+}
+
+async fn retire(o: &OrgApp, key: &SecretKey, force: bool) -> (StatusCode, Value) {
+    let q = if force { "?force=true" } else { "" };
+    send(
+        &o.app,
+        Request::delete(format!("{T}/worker-keys/g1/{}{q}", key.public().id())),
+        Some("tok-ops"),
+        json!({}),
+    )
+    .await
+}
+
+async fn asked_config(o: &OrgApp) -> Value {
+    let (status, body) = get_json(&o.app, "/v1/ingest/config?group=g1", Some("tok-i1")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+async fn reseal(
+    o: &OrgApp,
+    by: &SecretKey,
+    proof_of: &SecretKey,
+    to: &Envelope,
+) -> (StatusCode, Value) {
+    let asked = asked_config(o).await;
+    let challenge = asked["reseal"][0]["challenge"].as_str().unwrap();
+    let challenge = PublicKey::from_base64(challenge).unwrap();
+    let body = json!({
+        "envelope": to,
+        "key": by.public().id(),
+        "proof": reseal_proof(proof_of, &challenge, to).unwrap(),
+    });
+    send(
+        &o.app,
+        Request::put("/v1/ingest/secrets/gh"),
+        Some("tok-i1"),
+        body,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_worker_holding_the_secret_seals_it_to_the_keys_the_group_now_has() {
+    let o = setup(5).await;
+    let [one, two] = [worker(1), worker(2)];
+    add_key(&o, "tok-ops", &one.public().line()).await;
+    let (status, _) = paste(
+        &o,
+        "tok-ops",
+        json!({ "envelope": sealed(&[&one], 2, b"t") }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // Sealed to the group's keys: nothing to do.
+    assert!(asked_config(&o).await["reseal"].is_null());
+
+    add_key(&o, "tok-ops", &two.public().line()).await;
+    let asked = asked_config(&o).await;
+    assert_eq!(asked["connection"]["sealed_to"], json!([one.public().id()]));
+    assert_eq!(asked["reseal"][0]["connection"], "gh");
+    assert_eq!(asked["reseal"][0]["version"], 2);
+    assert_eq!(asked["reseal"][0]["keys"].as_array().unwrap().len(), 2);
+
+    let both = sealed(&[&one, &two], 2, b"t");
+    // The new key's holder cannot open the secret yet, and naming another
+    // worker's key without holding it proves nothing.
+    for (by, proof_of) in [(&two, &two), (&one, &two)] {
+        let (status, body) = reseal(&o, by, proof_of, &both).await;
+        assert_eq!(
+            (status, why(&body)),
+            (StatusCode::FORBIDDEN, Some("not_a_holder"))
+        );
+    }
+    let (status, body) = reseal(&o, &one, &one, &sealed(&[&two], 2, b"t")).await;
+    assert_eq!(
+        (status, why(&body)),
+        (StatusCode::CONFLICT, Some("recipients_changed"))
+    );
+    let (status, body) = reseal(&o, &one, &one, &both).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(asked_config(&o).await["reseal"].is_null());
+    let (_, got) = get_json(&o.app, "/v1/ingest/secrets/gh", Some("tok-i1")).await;
+    assert_eq!(serde_json::from_value::<Envelope>(got).unwrap(), both);
+    assert_eq!(connection(&o).await["secret_version"], 2);
+
+    // Another key can open it now, so the first retires without force, and
+    // the secret is to be sealed again without it.
+    assert_eq!(retire(&o, &one, false).await.0, StatusCode::OK);
+    assert_eq!(
+        asked_config(&o).await["reseal"][0]["keys"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let (status, body) = reseal(&o, &two, &two, &sealed(&[&two], 2, b"t")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(connection(&o).await["rotate_at_vendor"], false);
+}
+
+#[tokio::test]
+async fn a_forced_retirement_marks_what_the_key_could_read_until_it_is_pasted_again() {
+    let o = setup(5).await;
+    let [one, two] = [worker(1), worker(2)];
+    add_key(&o, "tok-ops", &one.public().line()).await;
+    add_key(&o, "tok-ops", &two.public().line()).await;
+    let body = json!({ "envelope": sealed(&[&one, &two], 2, b"t"), "expires": "soon" });
+    assert_eq!(paste(&o, "tok-ops", body).await.0, StatusCode::BAD_REQUEST);
+    let body = json!({ "envelope": sealed(&[&one, &two], 2, b"t"), "expires": "2027-01-31" });
+    assert_eq!(paste(&o, "tok-ops", body).await.0, StatusCode::OK);
+    assert_eq!(connection(&o).await["expires"], "2027-01-31");
+    let (_, keys) = get_json(&o.app, &format!("{T}/worker-keys/g1"), Some("tok-ops")).await;
+    assert_eq!(keys["keys"][0]["opens"], json!(["gh"]));
+
+    assert_eq!(retire(&o, &one, true).await.0, StatusCode::OK);
+    assert_eq!(connection(&o).await["rotate_at_vendor"], true);
+    // Sealing it again does not take back what the key already read.
+    let (status, body) = reseal(&o, &two, &two, &sealed(&[&two], 2, b"t")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(connection(&o).await["rotate_at_vendor"], true);
+    let body = json!({ "envelope": sealed(&[&two], 3, b"new") });
+    assert_eq!(paste(&o, "tok-ops", body).await.0, StatusCode::OK);
+    assert_eq!(connection(&o).await["rotate_at_vendor"], false);
+}
+
+#[tokio::test]
+async fn the_sources_page_names_the_keys_a_worker_would_not_re_seal_to() {
+    let o = setup(5).await;
+    let fingerprint = worker(2).public().fingerprint();
+    let beat = |unpinned: Value| {
+        let app = o.app.clone();
+        async move {
+            let body = json!({ "group": "g1", "instance": "a", "unpinned": unpinned });
+            send(
+                &app,
+                Request::put("/v1/ingest/leases"),
+                Some("tok-i1"),
+                body,
+            )
+            .await
+        }
+    };
+    assert_eq!(beat(json!(["not one"])).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(beat(json!([fingerprint])).await.0, StatusCode::OK);
+    assert_eq!(
+        connection(&o).await["workers"]["unpinned"],
+        json!([fingerprint])
+    );
+    assert_eq!(beat(json!([])).await.0, StatusCode::OK);
+    assert!(connection(&o).await["workers"]["unpinned"].is_null());
 }

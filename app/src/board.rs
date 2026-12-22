@@ -15,7 +15,7 @@ use crate::logic::story::Stories;
 use crate::logic::writes::Answered;
 use crate::model::{
     BlockedRow, CumulativeFlow, FeatureSpecRow, ItemRow, LineRow, MainRow, MetricsHead, ReviewLoad,
-    Sources, StageTime, WaitOnPerson, WorkerRow,
+    Sources, StageTime, TailRow, WaitOnPerson, WorkerRow,
 };
 
 /// Days the cumulative flow covers.
@@ -48,6 +48,8 @@ pub struct Snapshot {
     /// What each item's latest finished attempt handed off.
     pub handoffs: Handoffs,
     pub workers: Vec<WorkerRow>,
+    /// The newest events across items, oldest first, every project's.
+    pub tail: Vec<TailRow>,
     pub mains: Vec<MainRow>,
     /// Each repo's line, stopped or running.
     pub lines: Vec<LineRow>,
@@ -171,6 +173,11 @@ impl Board {
         crate::logic::numbers::parse_report(&self.folder.metrics_json(now_ms, days))
     }
 
+    /// The factory scorecard over the last `days`, or None when the fold's answer does not read.
+    pub fn scorecard(&self, now_ms: f64, days: u32) -> Option<crate::logic::scorecard::Scorecard> {
+        crate::logic::scorecard::parse(&self.folder.scorecard_json(now_ms, days))
+    }
+
     /// What claims cost and every price set, from the fold.
     pub fn spend(&self) -> Option<crate::logic::spend::Spend> {
         crate::logic::spend::parse_spend(&self.folder.spend_json())
@@ -287,6 +294,7 @@ impl Board {
             stories: serde_json::from_str(&self.folder.stories_json()).unwrap_or_default(),
             handoffs: serde_json::from_str(&self.folder.handoffs_json()).unwrap_or_default(),
             workers: parse(&self.folder.workers_json()),
+            tail: parse(&self.folder.tail_json()),
             mains: parse(&self.folder.mains_json()),
             lines: parse(&self.folder.lines_json()),
             incidents: parse(&self.folder.incidents_json()),

@@ -11,6 +11,8 @@ use kbl_core::work::{Actor, ReleaseWhy, WorkLogged, WorkRecord};
 use kbl_core::work_fold::{Stage, State};
 use serde_json::{Value, json};
 
+mod scorecard;
+
 const DAY_MS: u64 = 86_400_000;
 /// Longest window the report answers for.
 const MAX_DAYS: u32 = 365;
@@ -48,12 +50,20 @@ struct Facts {
     wait_ms: u64,
     /// When it last entered Done; none while it is not done.
     done_ms: Option<u64>,
+    /// When it first closed as merged, kept through a reopen.
+    merged_ms: Option<u64>,
+    /// The first reopen, revert, rollback or sole blame for a red branch after that.
+    escaped_ms: Option<u64>,
+    /// The models of the workers that claimed it.
+    models: BTreeSet<String>,
 }
 
 #[derive(Default)]
 pub(crate) struct Metrics {
     facts: BTreeMap<ItemId, Facts>,
     visits: VecDeque<Visit>,
+    /// The `fix_main` items already read for blame.
+    main_fixes: BTreeSet<ItemId>,
     /// Items in Blocked now, which a record on any tree can free.
     blocked: BTreeSet<ItemId>,
     /// When the newest dropped visit ended. Windows reaching back to it are partial.
@@ -119,6 +129,7 @@ impl Metrics {
         if refused || matches!(rec.record, WorkRecord::Unknown) {
             return;
         }
+        self.follow(state, rec);
         let Some(item) = rec.record.item() else {
             return;
         };

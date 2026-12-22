@@ -589,6 +589,7 @@ fn reverts_and_rollbacks_count_in_the_lane_the_root_merged_in() {
 fn main_status(head: &str, state: crate::work::MainState) -> WorkRecord {
     let red = state == crate::work::MainState::Red;
     WorkRecord::MainStatus {
+        jobs: Vec::new(),
         source: "github".into(),
         repo: "GetFelix/felix".into(),
         head: head.into(),

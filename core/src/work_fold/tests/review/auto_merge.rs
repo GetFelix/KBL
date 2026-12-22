@@ -343,6 +343,7 @@ fn a_rollback_or_a_red_main_from_an_auto_merge_trips_it() {
     // Green, the auto-merge alone, then red.
     let mut l = on_with_ready();
     l.tracker(WorkRecord::MainStatus {
+        jobs: Vec::new(),
         source: "github".into(),
         repo: "GetFelix/felix".into(),
         head: "a1".into(),
@@ -354,6 +355,7 @@ fn a_rollback_or_a_red_main_from_an_auto_merge_trips_it() {
     l.tracker(started(100));
     merge(&mut l, 100);
     l.tracker(WorkRecord::MainStatus {
+        jobs: Vec::new(),
         source: "github".into(),
         repo: "GetFelix/felix".into(),
         head: "b2".into(),

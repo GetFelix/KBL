@@ -1,0 +1,1 @@
+Stop a repo's line from the dashboard, with Home's **Stop a line** button or the command palette. An agent holding work in a stopped repo is told by its next `work_extend` (`line_stopped`), and `POST /v1/work/line/restart` answers how many items were `waiting`.

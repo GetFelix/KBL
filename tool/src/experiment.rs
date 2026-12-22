@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 use crate::felix::{Session, Target};
 
+pub(crate) mod scorecard;
+
 #[derive(Clone, Copy, ValueEnum)]
 pub(crate) enum Format {
     Json,
