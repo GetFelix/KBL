@@ -209,6 +209,8 @@ elements:
     uses:
       - to: ingest/gitlab
       - to: ingest/source
+      - to: ingest/pagerduty
+        about: Checks the pagerduty block when the config is read.
   - kind: component
     id: managed
     name: Managed rules
