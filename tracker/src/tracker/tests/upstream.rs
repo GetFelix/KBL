@@ -194,6 +194,7 @@ async fn a_worker_tied_to_another_source_or_a_closed_repo_writes_nothing() {
         .await;
     assert_eq!(refusal(e), "wrong_source");
     let closed = BTreeSet::from(["github:o/r".to_owned()]);
+    let closed = crate::tracker::Shut::new(std::sync::Arc::new(closed), None);
     let e = t
         .ingest_record_checked(key("ingest-gh"), Some("github"), rec.clone(), Some(&closed))
         .await;
@@ -285,10 +286,10 @@ async fn a_spec_copy_must_be_one_ingest_stored_and_names_a_published_commit() {
     // Named but never stored: the page would point at nothing.
     let e = t.ingest_record(key("ingest-gh"), rec.clone()).await;
     assert_eq!(refusal(e), "no_such_copy");
-    let stored = t.ingest_spec_put("the spec").await.unwrap();
+    let stored = t.ingest_spec_put("the spec", None).await.unwrap();
     assert_eq!(stored["digest"], json!(digest));
     // Twice stores once.
-    t.ingest_spec_put("the spec").await.unwrap();
+    t.ingest_spec_put("the spec", None).await.unwrap();
     // The listing asks for the commit until a copy is recorded.
     let listed = t
         .ingest_features(Some("github"), None, &FeatureWant::default())
@@ -338,7 +339,7 @@ async fn the_page_reads_a_stored_copy_of_a_published_commit_and_nothing_else() {
     // Published, not yet copied.
     assert_eq!(refusal(t.feature_spec_copy(&f, COMMIT).await), "no_copy");
     let stored = t
-        .ingest_spec_put("# Spec\n<!-- kbl: D1 -->\n")
+        .ingest_spec_put("# Spec\n<!-- kbl: D1 -->\n", None)
         .await
         .unwrap();
     let digest = stored["digest"].as_str().unwrap().to_owned();
@@ -371,7 +372,7 @@ async fn a_spec_copy_over_the_cap_is_not_stored() {
     let fake = Fake::default();
     let (t, _) = featured(&fake).await;
     let big = "x".repeat(kbl_core::work::MAX_SPEC_BYTES + 1);
-    let e = t.ingest_spec_put(&big).await;
+    let e = t.ingest_spec_put(&big, None).await;
     assert_eq!(refusal(e), "too_big");
 }
 
@@ -412,6 +413,7 @@ async fn the_listing_shows_a_worker_its_own_source_and_what_it_read() {
         .unwrap();
     assert_eq!(theirs["features"], json!([]));
     let closed = BTreeSet::from(["github:o/r".to_owned()]);
+    let closed = crate::tracker::Shut::new(std::sync::Arc::new(closed), None);
     let shut = t
         .ingest_features(Some("github"), Some(&closed), &FeatureWant::default())
         .await
@@ -439,12 +441,13 @@ async fn a_spec_in_a_repo_the_team_closed_is_neither_listed_nor_recorded() {
     .unwrap();
     // The feature's own repo stays open; only the spec's is closed.
     let closed = BTreeSet::from(["github:o/specs".to_owned()]);
+    let closed = crate::tracker::Shut::new(std::sync::Arc::new(closed), None);
     let listed = t
         .ingest_features(Some("github"), Some(&closed), &FeatureWant::default())
         .await
         .unwrap();
     assert_eq!(listed["features"][0]["spec"], Value::Null);
-    let stored = t.ingest_spec_put("the spec").await.unwrap();
+    let stored = t.ingest_spec_put("the spec", None).await.unwrap();
     let rec = WorkRecord::SpecFetched {
         item: f.clone(),
         commit: COMMIT.into(),
@@ -584,7 +587,7 @@ async fn a_spec_copy_is_stored_only_while_a_published_commit_waits_for_one() {
     let fake = Fake::default();
     let (t, f) = featured(&fake).await;
     // Nothing published: nothing to copy.
-    let e = t.ingest_spec_put("the spec").await;
+    let e = t.ingest_spec_put("the spec", None).await;
     assert_eq!(refusal(e), "not_wanted");
     let digest = ArtifactId::of(b"the spec").as_str().to_owned();
     t.feature_act(
@@ -613,7 +616,7 @@ async fn a_spec_copy_is_stored_only_while_a_published_commit_waits_for_one() {
     .await
     .unwrap();
     assert_eq!(
-        t.ingest_spec_put("the spec").await.unwrap()["digest"],
+        t.ingest_spec_put("the spec", None).await.unwrap()["digest"],
         json!(digest)
     );
     t.ingest_record(
@@ -627,7 +630,7 @@ async fn a_spec_copy_is_stored_only_while_a_published_commit_waits_for_one() {
     .await
     .unwrap();
     // The commit has its copy: nothing waits again.
-    let e = t.ingest_spec_put("other bytes").await;
+    let e = t.ingest_spec_put("other bytes", None).await;
     assert_eq!(refusal(e), "not_wanted");
 }
 
@@ -713,6 +716,7 @@ async fn ingest_settles_a_write_back_but_never_retries_one_and_a_tied_worker_sta
         .await;
     assert_eq!(refusal(e), "wrong_source");
     let closed = BTreeSet::from(["github:o/r".to_owned()]);
+    let closed = crate::tracker::Shut::new(std::sync::Arc::new(closed), None);
     let e = t
         .ingest_record_checked(
             key("ingest-gh"),

@@ -536,6 +536,14 @@ impl OrgState {
             .collect()
     }
 
+    /// Source ids, in lower case, that are `team`'s: all an ingest token bound
+    /// to the team may reach. [`Self::closed_to`] leaves an unowned source
+    /// open, which only a token-file worker gets.
+    pub fn owned_by(&self, team: &TeamName) -> BTreeSet<String> {
+        let own = self.sources.iter().filter(|(_, t)| *t == team);
+        own.map(|(s, _)| s.to_ascii_lowercase()).collect()
+    }
+
     /// The connection's sources that are not paused: the ones its workers
     /// lease and poll.
     pub fn active_sources(&self, c: &Connection) -> Vec<String> {

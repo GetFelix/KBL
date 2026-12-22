@@ -35,7 +35,7 @@ impl<B: Broker> Tracker<B> {
         state: &State,
         repo: &str,
         source: Option<&str>,
-        closed: Option<&BTreeSet<String>>,
+        closed: Option<&Shut>,
     ) -> bool {
         state.format() >= kbl_core::work::FORMAT_V62
             && state.architecture_histories.iter().any(|h| {
@@ -43,9 +43,7 @@ impl<B: Broker> Tracker<B> {
                 t.repo == repo
                     && h.digest.is_some()
                     && source.is_none_or(|s| s == t.source)
-                    && !closed.is_some_and(|c| {
-                        c.contains(&format!("{}:{repo}", t.source).to_ascii_lowercase())
-                    })
+                    && !closed.is_some_and(|c| c.contains(&format!("{}:{repo}", t.source)))
             })
     }
 
