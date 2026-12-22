@@ -11,9 +11,9 @@ use crate::app::{self, Auth, Conn, Overlay, Store};
 use crate::logic::card::lead;
 use crate::logic::charts::{AGING_DOTS, FLOW_MIN_DAYS, aging_points, cap_aging, flow_window};
 use crate::logic::home::{
-    FLEET_TOP, QUEUE_TOP, STUCK_TOP, fleet, flow_segments, next_up, queue_top, red_mains,
-    restart_request, root_blockers, stoppable_repos, stopped_lines, stopped_text, stuck_items,
-    wait_summary,
+    FLEET_TOP, QUEUE_TOP, STUCK_TOP, fix_main_request, fleet, flow_segments, next_up, queue_top,
+    red_mains, restart_request, root_blockers, stoppable_repos, stopped_lines, stopped_text,
+    stuck_items, wait_summary,
 };
 use crate::logic::metrics::{AgeTone, baselines, binding_stage, dur, slowest_stage};
 use crate::logic::moving::{ChainRow, Inputs, RowState, diagnose, first_problem};
@@ -476,6 +476,9 @@ pub fn Home() -> Element {
             for l in stopped.iter() {
                 StoppedLine { key: "{l.target.repo}", line: (*l).clone() }
             }
+            for m in red.iter().filter(|m| m.fix_ask || m.open_fix.is_some()) {
+                RedMain { key: "red-{m.source}-{m.repo}", main: (*m).clone() }
+            }
 
             if !holding.is_empty() {
                 section { class: "surface span-12 alert",
@@ -933,6 +936,49 @@ mod tests {
         );
         assert_eq!(units("45s"), vec![("45".into(), "s".into())]);
         assert!(units("On time").iter().any(|(n, _)| n.is_empty()));
+    }
+}
+
+/// A red default branch: the fix that is open for it, or the way to have an agent fix it.
+#[component]
+fn RedMain(main: crate::model::MainRow) -> Element {
+    let store: Store = use_context();
+    let mut sending = use_signal(|| false);
+    let mut said = use_signal(|| None::<String>);
+    let signed_in = app::signed_in(store).is_some();
+    let busy = *sending.read();
+    let repo = main.repo.clone();
+    let failed = main
+        .check
+        .as_deref()
+        .map(|c| format!("{c} failed. "))
+        .unwrap_or_default();
+    let field = format!("home-fix-{}", repo.replace('/', "-"));
+    let ask = main.fix_ask;
+    let open = main.open_fix.clone();
+    let send = move |note: String| {
+        let r = fix_main_request(&main, &note);
+        sending.set(true);
+        said.set(None);
+        spawn(async move {
+            if let Err((why, _)) = app::feature_send(store, r).await {
+                said.set(Some(why));
+            }
+            sending.set(false);
+        });
+    };
+    rsx! {
+        section { class: "surface span-12 alert",
+            p { class: "title", "The default branch of {repo} is red" }
+            p { class: "note", "{failed}Merges into this repo wait until it is green again." }
+            if let Some(f) = open {
+                super::actions::OpenFix { fix: f }
+            }
+            if ask && signed_in {
+                super::actions::FixForm { field, busy, onsend: send }
+            }
+            p { class: "note", role: "status", "{said.read().clone().unwrap_or_default()}" }
+        }
     }
 }
 

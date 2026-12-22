@@ -31,6 +31,7 @@ fn restart(why: &str) -> WorkRecord {
 fn main_status(head: &str, state: MainState) -> WorkRecord {
     let red = state == MainState::Red;
     WorkRecord::MainStatus {
+        jobs: Vec::new(),
         source: "github".into(),
         repo: "GetFelix/felix".into(),
         head: head.into(),

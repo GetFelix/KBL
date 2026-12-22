@@ -44,7 +44,7 @@ use crate::tracker::ExpectedPrice;
 use crate::tracker::NewWorker;
 use crate::tracker::selection::{Facets, Filter, FitHold};
 use crate::tracker::{
-    Decide, Error, NewFinding, Post, Prereq, Reply, Tracker, TriageAnswer, Which,
+    Decide, Error, FixOf, NewFinding, Post, Prereq, Reply, Tracker, TriageAnswer, Which,
 };
 
 mod agents;
@@ -456,6 +456,8 @@ fn work_routes<B: Broker>() -> Router<Arc<App<B>>> {
         .route("/v1/work/flag", post(flag::<B>))
         .route("/v1/work/unflag", post(unflag::<B>))
         .route("/v1/work/retry", post(retry::<B>))
+        .route("/v1/work/fix-check", post(fix_check::<B>))
+        .route("/v1/work/fix-main", post(fix_main::<B>))
         .route("/v1/work/redo", post(redo::<B>))
         .route("/v1/work/snooze", post(snooze::<B>))
         .route("/v1/work/park", post(park::<B>))
@@ -1377,6 +1379,25 @@ struct AutoMergeBody {
     source: String,
     repo: String,
     on: bool,
+}
+
+/// A person asks for a fix of an item's failed check. Format 64.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FixCheckBody {
+    item: ItemId,
+    #[serde(default)]
+    note: Option<Content>,
+}
+
+/// A person asks for a fix of a repo's red default branch. Format 64.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FixMainBody {
+    source: String,
+    repo: String,
+    #[serde(default)]
+    note: Option<Content>,
 }
 
 /// A person stops a repo's line. Format 56.
@@ -2902,6 +2923,36 @@ async fn unflag<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<ItemBody>) -> Resp
 
 async fn retry<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<ItemBody>) -> Response {
     as_person(&call, rk, WorkRecord::Retried { item: b.item }).await
+}
+
+/// A person asks for an agent to fix the check that fails on an item's
+/// request. Answers with the fix, the open one when there is one.
+async fn fix_check<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<FixCheckBody>) -> Response {
+    ask_fix(&call, rk, FixOf::Check(b.item), b.note).await
+}
+
+/// The same for a repo's red default branch.
+async fn fix_main<B: Broker>(call: Call<B>, Keyed(b, rk): Keyed<FixMainBody>) -> Response {
+    let target = Target {
+        source: b.source,
+        repo: b.repo,
+    };
+    ask_fix(&call, rk, FixOf::Main(target), b.note).await
+}
+
+async fn ask_fix<B: Broker>(
+    call: &Call<B>,
+    rk: Option<RequestKey>,
+    what: FixOf,
+    note: Option<Content>,
+) -> Response {
+    match call.person() {
+        Ok(p) => reply(
+            call.keyed(rk, call.tracker().person_fix(p, what, note))
+                .await,
+        ),
+        Err(d) => denied(d),
+    }
 }
 
 /// A redo from a recorded decision. The fold checks the attempt, the decision,

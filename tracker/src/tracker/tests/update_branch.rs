@@ -100,6 +100,7 @@ async fn a_semantic_conflict_shows_on_the_fix_an_agent_claims() {
     t.ingest_record(
         ingest,
         WorkRecord::CheckFailed {
+            jobs: Vec::new(),
             item: item("a1"),
             pr: PR.into(),
             check: "test".into(),

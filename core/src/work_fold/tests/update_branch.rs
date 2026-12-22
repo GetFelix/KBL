@@ -192,6 +192,7 @@ fn a_root_opens_at_most_16_updates() {
 
 fn failed(semantic_conflict: bool) -> WorkRecord {
     WorkRecord::CheckFailed {
+        jobs: Vec::new(),
         item: id("r1"),
         pr: PR.into(),
         check: "lint".into(),
