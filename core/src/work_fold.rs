@@ -1339,7 +1339,7 @@ pub enum Reject {
     /// A `check_failed` for a check the item's last status does not show failing.
     NotFailing,
     /// A run to wait on that is not a distinct Actions run of the item's
-    /// repo, or a `run_ended` for a run the item does not wait on. Format 64.
+    /// repo, or a `run_ended` for a run the item does not wait on. Format 65.
     BadRun,
     /// A verdict on a head commit other than the one CI last settled on for
     /// the request.

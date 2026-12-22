@@ -1,7 +1,7 @@
-//! An attempt that waits on workflow runs (format 64).
+//! An attempt that waits on workflow runs (format 65).
 
 use super::*;
-use crate::work::{FORMAT_V63, FORMAT_V64, RunWanted};
+use crate::work::{FORMAT_V63, FORMAT_V65, RunWanted};
 
 fn run(n: u32) -> String {
     format!("https://github.com/GetFelix/felix/actions/runs/{n}")
@@ -50,7 +50,7 @@ fn held(format: u32) -> Log {
 }
 
 fn waiting() -> Log {
-    let mut l = held(FORMAT_V64);
+    let mut l = held(FORMAT_V65);
     l.agent("w1", done_on("r1", &[run(1), run(2)]));
     l
 }
@@ -65,7 +65,7 @@ fn fixes(s: &State) -> Vec<&Item> {
 }
 
 #[test]
-fn a_wait_needs_format_64() {
+fn a_wait_needs_format_65() {
     let mut l = held(FORMAT_V63);
     l.agent("w1", done_on("r1", &[run(1)]));
     assert_eq!(last_rejection(&l), Some(Reject::Format));
@@ -79,7 +79,7 @@ fn only_distinct_runs_of_the_items_repo_are_taken() {
         vec!["https://github.com/GetFelix/felix/actions/runs/1/job/2".to_owned()],
         vec![run(1), run(1)],
     ] {
-        let mut l = held(FORMAT_V64);
+        let mut l = held(FORMAT_V65);
         l.agent("w1", done_on("r1", &bad));
         assert_eq!(last_rejection(&l), Some(Reject::BadRun), "{bad:?}");
     }

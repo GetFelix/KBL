@@ -607,7 +607,7 @@ pub const FORMAT_V63: u32 = 63;
 /// The highest record format this build reads and writes.
 /// The format of a wait on workflow runs: `runs` on `done`, and ingest's
 /// `run_ended`, which says how one of them ended.
-pub const FORMAT_V64: u32 = 64;
+pub const FORMAT_V65: u32 = 65;
 
 /// Runs one completion may wait on, and the longest note on what each must
 /// show, in bytes. A run's link is at most [`MAX_CHECK_URL`] bytes.
@@ -646,7 +646,7 @@ pub fn is_run_url(repo: &str, url: &str) -> bool {
         && id.is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
-pub const FORMAT: u32 = FORMAT_V64;
+pub const FORMAT: u32 = FORMAT_V65;
 
 /// The most links one `structure_approved` names, and its longest reason.
 pub const MAX_APPROVED_EDGES: usize = 20;
@@ -2116,7 +2116,7 @@ pub enum WorkRecord {
         #[serde(default, skip_serializing_if = "is_zero")]
         floor_micros: u64,
         /// Workflow runs whose success the item waits on before it moves on.
-        /// Format 64.
+        /// Format 65.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         runs: Vec<RunWanted>,
     },
@@ -2587,7 +2587,7 @@ pub enum WorkRecord {
     /// `head` is the commit it ran on and `failed` names its failing jobs
     /// with a bounded excerpt of a log. With `fix` the fold opens a
     /// `fix_check` child for a failure; the tracker sets it under the team's
-    /// `auto_fix_tries`. Format 64.
+    /// `auto_fix_tries`. Format 65.
     RunEnded {
         item: ItemId,
         url: String,
@@ -3722,8 +3722,8 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
-            WorkRecord::RunEnded { .. } => FORMAT_V64,
-            WorkRecord::Done { runs, .. } if !runs.is_empty() => FORMAT_V64,
+            WorkRecord::RunEnded { .. } => FORMAT_V65,
+            WorkRecord::Done { runs, .. } if !runs.is_empty() => FORMAT_V65,
             WorkRecord::ReviewComments { .. }
             | WorkRecord::RetroSet {
                 comments: Some(_), ..

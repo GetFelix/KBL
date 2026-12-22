@@ -1,6 +1,6 @@
 //! A completion that waits on workflow runs, and ingest's word on them.
 
-use kbl_core::work::{FORMAT_V64, RunWanted};
+use kbl_core::work::{FORMAT_V65, RunWanted};
 use kbl_core::work_fold::Stage;
 
 use super::*;
@@ -23,7 +23,7 @@ async fn a_failed_run_ingest_reports_becomes_work_the_tracker_decides_on() {
     let fake = Fake::default();
     let t = start(&fake).await;
     seed_in_felix(&t, "a1").await;
-    t.person_record(key("gab"), WorkRecord::FormatRaised { to: FORMAT_V64 })
+    t.person_record(key("gab"), WorkRecord::FormatRaised { to: FORMAT_V65 })
         .await
         .unwrap();
     claim(&t, "w1").await;

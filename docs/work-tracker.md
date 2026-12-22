@@ -1305,7 +1305,7 @@ fixes follow one another; past that, when the budget cannot pay, or when the run
 is not found, the item goes to Needs you. An item with a failed run is never
 merged by its lane: a person merges it. A redo or a reopen drops the wait.
 
-This needs log format 64, and a root imported from GitHub.
+This needs log format 65, and a root imported from GitHub.
 
 ### Running the ingest worker
 
