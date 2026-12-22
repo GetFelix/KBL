@@ -110,12 +110,11 @@ async fn a_team_token_reaches_only_the_sources_its_team_owns() {
     let (_, roots) = get_json(&o.app, "/v1/ingest/roots", Some("tok-i1")).await;
     assert_eq!(root_items(&roots).len(), 2);
 
-    // Saved state is kept for a vendor the team owns a source of. This fake
-    // keeps no cursors, so a read that is let through fails there.
+    // Saved state is kept for a vendor the team owns a source of.
     for (token, vendor, expected) in [
-        (one.as_str(), "github", StatusCode::BAD_GATEWAY),
+        (one.as_str(), "github", StatusCode::OK),
         (one.as_str(), "jira", StatusCode::FORBIDDEN),
-        ("tok-i1", "jira", StatusCode::BAD_GATEWAY),
+        ("tok-i1", "jira", StatusCode::OK),
     ] {
         let path = format!("/v1/ingest/state/{vendor}");
         let (status, body) = get_json(&o.app, &path, Some(token)).await;
@@ -142,7 +141,7 @@ async fn a_team_token_reaches_only_the_sources_its_team_owns() {
     }
     let own = "/v1/ingest/state/github:o%2Fone";
     let (status, body) = get_json(&o.app, own, Some(&one)).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
 
     // The token is its team's: the other team's path does not know it.
     let (status, body) = get_json(&o.app, "/v1/teams/other/ingest/roots", Some(&one)).await;
