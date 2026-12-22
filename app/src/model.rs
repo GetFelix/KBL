@@ -134,6 +134,9 @@ pub struct CheckTry {
     pub url: String,
     #[serde(default)]
     pub fix: Option<String>,
+    /// The fix a person last asked for.
+    #[serde(default)]
+    pub asked: Option<String>,
     #[serde(default)]
     pub semantic_conflict: Option<bool>,
     /// The `fix_main` it waits on: the default branch fails the same check.
@@ -194,6 +197,10 @@ pub struct ItemRow {
     pub pr_checks: Option<String>,
     pub pr_mergeable: Option<String>,
     pub failing_check: Option<String>,
+    /// The open fix for that check.
+    pub open_fix: Option<String>,
+    /// Whether a person may ask for an agent to fix it.
+    pub fix_ask: bool,
     pub pr_review: Option<String>,
     pub pr_waits: Option<String>,
     pub holds_up: Option<u32>,
@@ -278,6 +285,10 @@ pub struct MainRow {
     pub url: Option<String>,
     pub merged: Vec<Merged>,
     pub fix: Option<String>,
+    /// The fix, while it is open.
+    pub open_fix: Option<String>,
+    /// Whether a person may ask for an agent to fix it.
+    pub fix_ask: bool,
 }
 
 /// A repo a line belongs to.

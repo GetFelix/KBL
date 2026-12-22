@@ -1,13 +1,14 @@
 //! A red default branch, reported by ingest, becomes one `fix_main` item an
 //! agent claims with the log.
 
-use kbl_core::work::{FORMAT_V28, MainState, WorkKind};
+use kbl_core::work::{FORMAT, FORMAT_V28, MainState, WorkKind};
 
 use super::*;
 
 fn main_status(head: &str, state: MainState) -> WorkRecord {
     let red = state == MainState::Red;
     WorkRecord::MainStatus {
+        jobs: Vec::new(),
         source: "github".into(),
         repo: "GetFelix/felix".into(),
         head: head.into(),
@@ -65,4 +66,41 @@ async fn a_red_main_opens_one_fix_an_agent_claims_with_the_log() {
     let it = &core.state.items[&fix];
     assert_eq!(it.work, WorkKind::FixMain);
     assert!(it.closed.is_some());
+}
+
+#[tokio::test]
+async fn a_person_has_an_agent_fix_a_main_left_red() {
+    let fake = Fake::default();
+    let t = start(&fake).await;
+    t.person_record(key("gab"), WorkRecord::FormatRaised { to: FORMAT })
+        .await
+        .unwrap();
+    let felix = || kbl_core::work::Target {
+        source: "github".into(),
+        repo: "GetFelix/felix".into(),
+    };
+    let ask = |n| t.person_fix(key("gab"), FixOf::Main(felix()), n);
+    let e = ask(None).await;
+    assert!(matches!(e, Err(Error::Refused { why }) if why == "not_failing"));
+    t.ingest_record(key("ingest-gh"), main_status("a1", MainState::Red))
+        .await
+        .unwrap();
+    let first = claim(&t, "w2").await;
+    let first = ItemId::new(first["item"]["id"].as_str().unwrap()).unwrap();
+    let got = ask(None).await.unwrap();
+    assert_eq!(got, json!({ "fix": first, "opened": false }));
+    t.complete(&agent("w2"), &first, None, Vec::new())
+        .await
+        .unwrap();
+    let got = ask(Some(Content::Text("the yaml is tabbed".into())))
+        .await
+        .unwrap();
+    assert_eq!(got["opened"], true, "{got}");
+    let held = claim(&t, "w3").await;
+    assert_eq!(held["item"]["id"], got["fix"], "{held}");
+    let fix = ItemId::new(got["fix"].as_str().unwrap()).unwrap();
+    let ctx = t.context_read(&agent("w3"), &fix).await.unwrap();
+    let ctx = ctx.to_string();
+    assert!(ctx.contains("the yaml is tabbed"), "{ctx}");
+    assert!(ctx.contains("ci.yml does not parse"), "{ctx}");
 }

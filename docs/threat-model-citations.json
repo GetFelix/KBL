@@ -398,7 +398,7 @@
  ],
  "core/src/work_fold.rs#main_status": [
   "if rec.actor != Actor::Tracker {",
-  "Some(i) if self.mains[i].state == state => return Err(Reject::NoChange),"
+  "if jobs.is_empty() || self.mains[i].jobs == jobs {"
  ],
  "core/src/work_fold.rs#may_answer": [
   ".filter(|q| q.work == WorkKind::Question)"
@@ -1034,7 +1034,7 @@
   "fn check_gitlab(&self, g: &GitlabConfig) -> Result<()> {"
  ],
  "ingest/src/github.rs#check_evidence": [
-  "let (counted, pending) = counted_checks(runs, statuses, own, required);",
+  "others.retain(|c| matches!(c.outcome, Outcome::Pass));",
   "(_, false) => CheckResult::NotRun,"
  ],
  "ingest/src/github.rs#command_thread": [
@@ -2524,6 +2524,29 @@
  ],
  "tracker/src/http/agents.rs#add_ingest": [
   "let caller = match who(app, team, req.headers(), Power::TeamAdmin) {"
+ ],
+ "core/src/work_fold/fixes.rs#State::fix_asked": [
+  "if rec.actor != Actor::Person {",
+  "if self.open_check_fix(&root).is_some() {",
+  "budget.items_left -= 1;"
+ ],
+ "core/src/work_fold/fixes.rs#State::main_fix_asked": [
+  "if rec.actor != Actor::Person {",
+  "if self.open_fix_main(&self.mains[i]).is_some() {"
+ ],
+ "core/src/work_fold/fixes.rs#State::main_still_red": [
+  "if more && self.open_fix_main(&self.mains[i]).is_none() {"
+ ],
+ "core/src/work_fold/fixes.rs#jobs_ok": [
+  "if jobs.len() > MAX_FAILED_JOBS {",
+  "if jobs.iter().any(|j| j.len() > MAX_CHECK_NAME) {"
+ ],
+ "tracker/src/http.rs#ask_fix": [
+  "match call.person() {"
+ ],
+ "tracker/src/tracker/fixes.rs#Tracker::person_fix": [
+  "kbl_core::redact::redact_record(&mut ask);",
+  "tools::check_sizes(&ask)?;"
  ],
  "tracker/src/tracker/ingest.rs#state_name": [
   "return Ok(format!(\"ingest/state/{source}\"));"

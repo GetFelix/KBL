@@ -5,6 +5,7 @@ use crate::work::FORMAT_V23;
 
 fn failed(head: &str, fix: bool) -> WorkRecord {
     WorkRecord::CheckFailed {
+        jobs: Vec::new(),
         item: id("r1"),
         pr: "GetFelix/felix#9".into(),
         check: "lint".into(),

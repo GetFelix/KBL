@@ -9,6 +9,7 @@ const PR: &str = "GetFelix/felix#9";
 fn main_status(head: &str, state: MainState, check: &str) -> WorkRecord {
     let red = state == MainState::Red;
     WorkRecord::MainStatus {
+        jobs: Vec::new(),
         source: "github".into(),
         repo: "GetFelix/felix".into(),
         head: head.into(),
@@ -21,6 +22,7 @@ fn main_status(head: &str, state: MainState, check: &str) -> WorkRecord {
 
 fn failed(head: &str) -> WorkRecord {
     WorkRecord::CheckFailed {
+        jobs: Vec::new(),
         item: id("r1"),
         pr: PR.into(),
         check: "lint".into(),

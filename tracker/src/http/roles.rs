@@ -144,6 +144,8 @@ pub(super) fn need(method: &Method, path: &str) -> Option<Need> {
         | "unflag"
         | "retry"
         | "redo"
+        | "fix-check"
+        | "fix-main"
         | "snooze"
         | "park"
         | "unpark"

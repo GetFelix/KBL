@@ -604,8 +604,18 @@ pub const FORMAT_V62: u32 = 62;
 /// (docs/work-tracker.md#retro).
 pub const FORMAT_V63: u32 = 63;
 
+/// The format of fixes a person asks for (`fix_asked`, `main_fix_asked`) and
+/// of the jobs behind a failure: `jobs` on `check_failed` and `main_status`,
+/// which decide whether a request inherited its failure from the default branch
+/// (docs/work-tracker.md#asking-for-a-fix).
+pub const FORMAT_V64: u32 = 64;
+
+/// Most failed jobs one `check_failed` or `main_status` names. A full list
+/// may be cut, so a failure with one is never read as inherited.
+pub const MAX_FAILED_JOBS: usize = 50;
+
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V63;
+pub const FORMAT: u32 = FORMAT_V64;
 
 /// The most links one `structure_approved` names, and its longest reason.
 pub const MAX_APPROVED_EDGES: usize = 20;
@@ -2537,6 +2547,26 @@ pub enum WorkRecord {
         fix: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         semantic_conflict: bool,
+        /// Every job behind the failure, sorted, `check` among them: the
+        /// required checks that failed and the jobs that failed before them in
+        /// the same run. Format 64.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        jobs: Vec<String>,
+    },
+    /// A person asks for an agent to fix the check that fails on the item's
+    /// open request, whatever the automatic tries left. The fold opens a
+    /// `fix_check` that carries the note. Format 64.
+    FixAsked {
+        item: ItemId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<Content>,
+    },
+    /// A person asks for an agent to fix a repo's red default branch. The
+    /// fold opens a `fix_main` that carries the note. Format 64.
+    MainFixAsked {
+        target: Target,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<Content>,
     },
     /// Ingest saw every counted check on the head commit `head` of the item's
     /// pull request `pr` settle, and records each one's result. Written once
@@ -2797,7 +2827,7 @@ pub enum WorkRecord {
     /// Ingest saw the checks on the head commit `head` of `repo`'s default
     /// branch settle `state`. A red one names the first failing `check`, its
     /// `url` and a bounded excerpt of its `log`. Written only when the state
-    /// changes. Format 28.
+    /// changes, or a red one's `jobs` do. Format 28.
     MainStatus {
         source: String,
         repo: String,
@@ -2809,6 +2839,9 @@ pub enum WorkRecord {
         url: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         log: Option<String>,
+        /// Every job behind a red one, as on `check_failed`. Format 64.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        jobs: Vec<String>,
     },
     /// A person creates a feature: a root of kind `feature` in `repo` with its
     /// own work budget. Never claimed. `upstream` names an issue that seeded
@@ -3302,6 +3335,8 @@ impl WorkRecord {
             WorkRecord::FlakeCleared { .. } => "flake_cleared",
             WorkRecord::FlakeRetried { .. } => "flake_retried",
             WorkRecord::CheckFailed { .. } => "check_failed",
+            WorkRecord::FixAsked { .. } => "fix_asked",
+            WorkRecord::MainFixAsked { .. } => "main_fix_asked",
             WorkRecord::CheckEvidence { .. } => "check_evidence",
             WorkRecord::ScenariosSet { .. } => "scenarios_set",
             WorkRecord::ScenarioResult { .. } => "scenario_result",
@@ -3452,6 +3487,7 @@ impl WorkRecord {
             | WorkRecord::PrStatus { item, .. }
             | WorkRecord::FlakeRetried { item, .. }
             | WorkRecord::CheckFailed { item, .. }
+            | WorkRecord::FixAsked { item, .. }
             | WorkRecord::CheckEvidence { item, .. }
             | WorkRecord::ScenariosSet { item, .. }
             | WorkRecord::ScenarioResult { item, .. }
@@ -3541,6 +3577,7 @@ impl WorkRecord {
             | WorkRecord::FlakeSet { .. }
             | WorkRecord::FlakeCleared { .. }
             | WorkRecord::MainStatus { .. }
+            | WorkRecord::MainFixAsked { .. }
             | WorkRecord::CodeIndexRead { .. }
             | WorkRecord::Unknown => None,
         }
@@ -3659,6 +3696,12 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
+            WorkRecord::FixAsked { .. } | WorkRecord::MainFixAsked { .. } => FORMAT_V64,
+            WorkRecord::CheckFailed { jobs, .. } | WorkRecord::MainStatus { jobs, .. }
+                if !jobs.is_empty() =>
+            {
+                FORMAT_V64
+            }
             WorkRecord::ReviewComments { .. }
             | WorkRecord::RetroSet {
                 comments: Some(_), ..

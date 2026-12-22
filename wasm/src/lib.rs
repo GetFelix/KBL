@@ -556,6 +556,13 @@ impl Folder {
             row["stale"] = json!(self.state.is_stale(i).then_some(i.stale.as_ref()).flatten());
             row["rework_of"] = json!(i.rework_of);
             row["incidents"] = json!(i.incidents);
+            // The open fix for the check the request fails now, and whether a
+            // person may ask for one (format 64).
+            row["open_fix"] = json!(self.state.open_check_fix(&i.id).map(|f| &f.id));
+            let asks = i.closed.is_none()
+                && (i.fix_check.is_none() || self.state.fix_stopped(&i.id))
+                && self.state.may_ask_fix(self.state.fix_root(&i.id));
+            row["fix_ask"] = json!(asks);
             row["structure"] = json!(self.state.structure_view(&i.id));
             // A retro's repo, what its signals counted, the review comments' concern
             // that opened it, and its proposal's kind and decision (format 40).
@@ -1067,9 +1074,16 @@ impl Folder {
     /// Each followed repo's default branch as `{source, repo, state, head, check?, url?, since,
     /// merged, fix?}`, in the order ingest first reported them. `state` is `green` or `red`;
     /// `merged` lists `{item, pr, at, while_red?}` for the roots merged since it was last green,
-    /// and `while_red` marks one merged while it was red. `fix` is the `fix_main` item.
+    /// and `while_red` marks one merged while it was red. `fix` is the latest `fix_main` item,
+    /// `open_fix` the same while it is open, and `fix_ask` whether a person may ask for one.
     pub fn mains_json(&self) -> String {
-        serde_json::to_string(&self.state.mains).expect("plain data serializes")
+        let s = &self.state;
+        json_array(s.mains.iter().map(|m| {
+            let mut v = json!(m);
+            v["open_fix"] = json!(s.open_fix_main(m).map(|f| &f.id));
+            v["fix_ask"] = json!(s.may_ask_main_fix(m));
+            v
+        }))
     }
 
     /// The incidents the fold keeps, each with its suspects derived now (format 60).
@@ -1164,6 +1178,7 @@ impl Folder {
                     "head": f.head,
                     "url": f.url,
                     "fix": f.fix,
+                    "asked": f.asked,
                     "semantic_conflict": f.semantic_conflict,
                     "inherited": f.inherited,
                     "log": self.check_logs.get(&f.offset),

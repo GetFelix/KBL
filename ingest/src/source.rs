@@ -203,6 +203,11 @@ pub(crate) struct PullRequest {
 pub(crate) struct Failure {
     /// The failed check's output: its title, summary and text.
     pub(crate) output: String,
+    /// Every job behind the failure, the failing check among them, sorted:
+    /// empty when the source cannot tell.
+    pub(crate) jobs: Vec<String>,
+    /// Every counted check has a result, so `jobs` is the whole list.
+    pub(crate) settled: bool,
     /// The head commit the checks ran on.
     pub(crate) head: String,
     /// The commit upstream made to test the head merged into its base branch,
@@ -310,6 +315,10 @@ pub(crate) struct MainRun {
     pub(crate) failing: Option<FailedCheck>,
     /// The failing check's own output, read when its job log cannot be.
     pub(crate) output: String,
+    /// Every job behind the red, as on [`Failure`].
+    pub(crate) jobs: Vec<String>,
+    /// Every counted check has a result.
+    pub(crate) settled: bool,
 }
 
 /// A published release.

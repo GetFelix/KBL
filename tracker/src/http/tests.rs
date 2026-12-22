@@ -3037,3 +3037,24 @@ async fn only_a_person_tunes_and_decides_retros_and_only_an_agent_proposes() {
     assert_eq!(status, StatusCode::CONFLICT, "{reply}");
     assert_eq!(reply["why"], "not_retro", "{reply}");
 }
+
+#[tokio::test]
+async fn only_a_person_asks_for_a_fix() {
+    let app = app().await;
+    call(&app, "/v1/work/records", Some("tok-gab"), imported("a1")).await;
+    let raise = json!({ "record": { "kind": "format_raised", "to": 64 } });
+    call(&app, "/v1/work/records", Some("tok-gab"), raise).await;
+    let main = json!({ "source": "github", "repo": "GetFelix/felix" });
+    for (path, body) in [
+        ("/v1/work/fix-check", json!({ "item": "a1" })),
+        ("/v1/work/fix-main", main),
+    ] {
+        let (status, _) = call(&app, path, Some("tok-w1"), body.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        let (status, _) = call(&app, path, None, body.clone()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+        let (status, reply) = call(&app, path, Some("tok-gab"), body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path} {reply}");
+        assert!(reply.to_string().contains("not_failing"), "{reply}");
+    }
+}

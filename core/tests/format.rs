@@ -3582,3 +3582,46 @@ fn the_sixty_third_format_holds_review_comments() {
             .any(|i| i.parent.as_ref() == Some(&r4) && i.check.is_some())
     );
 }
+
+/// The sixty-fourth format holds fixes a person asks for, and compares a
+/// request's failure with the default branch's by the jobs behind them. An
+/// ask is refused before the raise, from an agent, and while a fix is open.
+/// The request first fails what main fails and waits on it; a job of its own
+/// then fails with no automatic try left, and the person's ask opens the fix
+/// with their note. The fix of main ends with main still red, and the next ask
+/// opens another. Its folded state is pinned in
+/// `wasm/golden/format_64.state.json`.
+const FORMAT_64_LOG: &str = include_str!("work_format_64.jsonl");
+
+#[test]
+fn the_sixty_fourth_format_holds_fixes_a_person_asks_for() {
+    use kbl_core::work::WorkKind;
+    assert_eq!(kbl_core::work::FORMAT_V64, 64);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V64) };
+    let log = entries(FORMAT_64_LOG);
+    for (_, r) in &log {
+        assert!(r.v >= r.min_format(), "{}", r.record.kind());
+    }
+    let s = fold(&log);
+    let whys: Vec<Reject> = s.rejections.iter().map(|r| r.why).collect();
+    assert_eq!(
+        whys,
+        [
+            Reject::Format,
+            Reject::ActorNotAllowed,
+            Reject::NoChange,
+            Reject::NoChange
+        ]
+    );
+    let of = |k| s.items.values().filter(move |i| i.work == k);
+    let check = of(WorkKind::FixCheck).next().unwrap();
+    assert!(check.context.keys().any(|k| k.as_str() == "asked"));
+    assert_eq!(
+        check.fix_check.as_ref().unwrap().jobs,
+        ["CI ok", "dev stack", "rust"]
+    );
+    let mains: Vec<_> = of(WorkKind::FixMain).collect();
+    assert_eq!(mains.len(), 2);
+    let open = s.open_fix_main(&s.mains[0]).unwrap();
+    assert_eq!(open.fix_main.as_ref().unwrap().head, "c3c3c3");
+}
