@@ -198,6 +198,9 @@ impl<S: Source, T: Tracker> Ingest<S, T> {
         );
         let result = self.poll_once(reconcile).instrument(span.clone()).await;
         span.record("outcome", if result.is_ok() { "ok" } else { "failed" });
+        if let Err(e) = self.tracker.status(result.is_ok()).await {
+            eprintln!("kbl-ingest: {e:#}");
+        }
         crate::metrics::poll_finished(self.source.name(), started.elapsed(), &result);
         result
     }

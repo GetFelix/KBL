@@ -2045,6 +2045,20 @@ impl State {
 
     /// The source each imported root came from, as its `imported` record named it.
     /// Built in one pass, so a caller asking for every item does not scan per item.
+    /// The `source:owner/repo` each of `roots` was imported from. A Jira
+    /// issue names no repo, so it has none.
+    pub fn upstream_repos(&self, roots: &BTreeSet<&ItemId>) -> Vec<String> {
+        self.upstream
+            .iter()
+            .filter(|(_, item)| roots.contains(item))
+            .filter_map(|(up, _)| {
+                let (source, id) = up.split_once('\n')?;
+                let (repo, _) = id.split_once('#')?;
+                repo.contains('/').then(|| format!("{source}:{repo}"))
+            })
+            .collect()
+    }
+
     pub fn imported_sources(&self) -> BTreeMap<&ItemId, &str> {
         let mut sources = BTreeMap::new();
         for (key, root) in &self.upstream {

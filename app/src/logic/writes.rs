@@ -94,6 +94,10 @@ pub const ASSIGN_FORMAT: u32 = 12;
 pub const BLOCK_FORMAT: u32 = 16;
 /// The first log format that takes `needs` on an item.
 pub const NEEDS_FORMAT: u32 = 20;
+/// The first log format that takes `line_stopped` and `line_restarted` records.
+pub const LINE_FORMAT: u32 = 56;
+/// The longest reason a line's stop takes, as the fold counts it.
+pub const MAX_LINE_REASON: usize = 500;
 /// Most needs one item carries, as the fold counts them.
 pub const MAX_NEEDS: usize = 8;
 /// The longest reason and resource name a block takes, and how far ahead it may end.

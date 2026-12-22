@@ -318,6 +318,8 @@ pub enum Overlay {
     SaveView(Option<String>),
     /// Queue triage for existing issues, for the shown project.
     QueueTriage,
+    /// Stopping a repo's line.
+    StopLine,
 }
 
 /// Where this browser keeps saved views and the child-cards choice: the same keys as the
@@ -619,6 +621,14 @@ pub fn metrics(store: Store, days: u32) -> Option<crate::logic::numbers::Metrics
     let now = *store.now.read();
     let fold = store.fold.peek().clone()?;
     fold.borrow().metrics(now, days)
+}
+
+/// The factory scorecard over the last `days`, from the fold, read as [`metrics`] is.
+pub fn scorecard(store: Store, days: u32) -> Option<crate::logic::scorecard::Scorecard> {
+    let _ = store.snap.read();
+    let now = *store.now.read();
+    let fold = store.fold.peek().clone()?;
+    fold.borrow().scorecard(now, days)
 }
 
 /// What claims cost and every price set, from the fold. Reading the snapshot ties the page to
@@ -2433,7 +2443,9 @@ fn send(mut store: Store, kind: WriteKind, jobs: Vec<Job>) {
     for w in &list {
         put(store, w.clone());
     }
-    spawn(async move {
+    // On the root scope: a dialog closes itself as it sends, and `spawn` would drop the request
+    // with it and leave the item pending for good.
+    dioxus::dioxus_core::spawn_forever(async move {
         for (w, j) in list.into_iter().zip(jobs) {
             let req = match j.req {
                 Ok(r) => r,

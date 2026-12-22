@@ -154,18 +154,21 @@ fn member_commands_name_the_decider_role_and_its_repos() {
         "t",
     ];
     assert!(Cli::try_parse_from(rm).is_ok());
-    // Only the decider role is written here, so a ladder role is refused up front.
+    // `org_admin` is outside any team, so it is not written here.
     let other = [
         "kbl-tool",
         "member",
         "add",
         "bo",
         "--role",
-        "admin",
+        "org_admin",
         "--tracker-token",
         "t",
     ];
     assert!(Cli::try_parse_from(other).is_err());
+    // Without a role, `remove` takes the person out of the team.
+    let out = ["kbl-tool", "member", "remove", "bo", "--tracker-token", "t"];
+    assert!(Cli::try_parse_from(out).is_ok());
 }
 
 #[test]

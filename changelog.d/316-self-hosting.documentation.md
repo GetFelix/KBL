@@ -1,0 +1,1 @@
+A self-hosting page says what a deployment with a real identity provider needs and what is not built yet. The deploy page no longer suggests pointing `felix.idp` at your provider, which only works with the development stand-in.

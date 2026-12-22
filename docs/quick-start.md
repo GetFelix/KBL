@@ -9,7 +9,7 @@ instead of building, keeping an installation between starts, and what to check w
 `dev/quickstart.sh` runs KBL on one machine: Felix, felix-gateway, the work tracker, the ingest worker and the dashboard, each in a
 container built from this checkout. It is a local, single-user stack, **not a deployment**: the stand-in identity provider signs in anyone
 who asks, the tracker speaks plain HTTP, and nothing keeps its data between starts. Every port is bound to `127.0.0.1`.
-Self-hosting with a real identity provider is tracked in [issue 316](https://github.com/GetFelix/KBL/issues/316).
+For a real deployment, see [self-hosting](self-hosting.md).
 
 You need Git, curl, Node 22 or later, Rust 1.97 or later (to build `kbl-mcp`), and Docker (Compose v2) or Podman (with podman-compose 1.4 or later). The first start
 builds the tracker and the dashboard from source and takes about 10 minutes (CI allows 15); later starts reuse the build cache.

@@ -2,7 +2,9 @@
 
 This page covers running KBL on Kubernetes with the published images and the
 Helm chart in `deploy/helm/kbl`. For a single-machine trial, use the
-[quick start](../README.md#quick-start) instead.
+[quick start](../README.md#quick-start) instead. Before you deploy, read
+[self-hosting](self-hosting.md): what to set up in Felix and your identity
+provider, and what does not work yet.
 
 The chart installs the work tracker, the dashboard and, if you ask for it, the
 ingest worker. It does **not** install Felix. KBL keeps all its state in Felix,
@@ -45,10 +47,11 @@ engine). The tracker refuses to serve any other setting. The reasoning is in
 [What Felix must guarantee](work-tracker.md#what-felix-must-guarantee). The
 chart cannot check this, so its install notes repeat it.
 
-The tracker also needs an identity: either an identity provider it can ask for
-a token (`felix.idp`), or a ready ID token in a Secret
-(`felix.idTokenSecret`). A fixed ID token is not renewed, so it only suits
-short-lived tests.
+The tracker also needs an identity: a ready ID token from your identity
+provider, in a Secret (`felix.idTokenSecret`). It is read once at start and not
+renewed, so replace it and restart the tracker before it expires. `felix.idp`
+works only with the development stand-in provider
+([not built yet](self-hosting.md#not-built-yet)).
 
 ## Install
 
@@ -58,6 +61,9 @@ Create the Secrets first. Nothing secret goes in `values.yaml`.
 # The token file: agents and people, as in docs/work-tracker.md.
 kubectl create secret generic kbl-tracker-tokens --from-file=tokens.json
 
+# The tracker's ID token from your identity provider.
+kubectl create secret generic kbl-id-token --from-file=id-token
+
 # The CA that signed the broker's certificate. It is public, so a ConfigMap.
 kubectl create configmap felix-ca --from-file=ca.crt=broker-cert.pem
 
@@ -65,7 +71,7 @@ helm install kbl deploy/helm/kbl \
   --set felix.controlPlane=https://controlplane.felix.svc:8443 \
   --set felix.broker=broker.felix.svc:5000 \
   --set felix.brokerName=broker.felix.svc \
-  --set felix.idp=https://idp.example.com \
+  --set felix.idTokenSecret.name=kbl-id-token \
   --set felix.ca.existingConfigMap=felix-ca \
   --set tracker.tokensSecret.name=kbl-tracker-tokens
 ```

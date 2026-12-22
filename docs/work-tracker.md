@@ -369,9 +369,11 @@ Each session needs a token of its own; `kbl-tool agent add` makes one
 | `POST /v1/ingest/specs` `{text}` | ingest | Stores a spec copy, at most 256 KiB, under the hash of its bytes and answers `{digest}`. The same bytes store once. It stores only while an open feature has a published commit still waiting for a copy; otherwise it answers `not_wanted`. A `spec_fetched` record may name only a digest stored here |
 | `POST /v1/ingest/callgraphs?repo=&commit=` with the file as the body | ingest | Checks a [call-graph file](design/spec-editor.md#call-graph) again with the core's `callgraph::parse` (at most 16 MiB, `413` past it; a refusal names the code, such as `bad_syntax` or `wrong_commit`), stores it in the team cache under the hash of its bytes, and answers `{digest, symbols, edges}`. Only for a repo an open feature of the worker's source names as its own or links code in (`not_wanted`). A `code_index_read` must name a file stored here with its commit and counts (`no_such_index`) |
 | `POST /v1/ingest/slices` with the slice as the body | ingest | Stores the slice of a call graph an analysis names, at most 1 MiB, checked by `callgraph::parse_slice` (`bad_slice`), for a feature of the worker's source and a stored index (`no_such_index`), and answers `{digest}`. A `code_analysis_read` must name a slice stored here whose feature, repo, index and call paths are its own (`no_such_slice`, `slice_mismatch`) |
-| `GET`, `PUT /v1/ingest/state/{source}` | ingest | Ingest's saved state (cursor and bookkeeping), kept in the `work.tracker` cache. A `PUT` names the version it read and is refused with `stale_state` if another save came first |
+| `GET`, `PUT /v1/ingest/state/{source}` | ingest | Ingest's saved state (cursor and bookkeeping) of one source, such as `github:o/r`, kept in the `work.tracker` cache. A `PUT` names the version it read and is refused with `stale_state` if another save came first, and with `stale_lease` if the source is leased and the caller does not hold its current epoch |
+| `DELETE /v1/ingest/state/{adapter}` | ingest | Removes the one blob an older ingest kept, once it is split by source |
+| `PUT /v1/ingest/status/{source}` | ingest | How the last poll of a source went, kept at `ingest/status/{source}` with the size of its state |
 | `GET`, `PUT /v1/ingest/backoff/{pool}` | ingest | A budget pool's shared backoff, kept in the org's cache. `PUT {"wait_s": 120}` holds every worker of the pool off for that long (the later time wins, at most an hour); both answer `{"remaining_ms"}`. Refused with 403 unless one of the caller's team's connections spends the pool |
-| `GET /v1/me` | person | The person's teams and role in each. A person in the token file is an org admin: `{"person": "gabriel", "org_admin": true, "current_format": 24, "teams": [{"team": "default", "role": "admin", "review_limit": 3, "log_format": 24}]}`. `log_format` is the format the team's log is at, null while the team is not serving; `current_format` is the highest this build writes ([formats](upgrades.md#formats)) |
+| `GET /v1/me` | person | The person's teams and role in each. A person in the token file is an org admin: `{"person": "gabriel", "org_admin": true, "current_format": 24, "teams": [{"team": "default", "role": "admin", "review_limit": 3, "log_format": 24}]}`. `log_format` is the format the team's log is at, null while the team is not serving; `current_format` is the highest this build writes ([formats](upgrades.md#formats)). `role` is the person's role in the team (`admin` for an org admin), `repos` is there when it is narrowed, and a team where they have no role is left out |
 
 A call that ends a claim (`complete`, `release`, `give_up`, and a
 `prerequisite` post that ends it) can be retried safely when its answer was
@@ -625,7 +627,7 @@ proposals. These calls need a person's token and a log at [format 30](upgrades.m
 role before it writes, and a refused call writes nothing: `403` with `why` naming what the call needs, or `409` with the
 fold's reason. The caller's role is their grant on the org log, or `org_admin` for an org admin's token. A person of
 the team's token file with no grant is `org_admin` when the tracker runs without an org log, as `/v1/me` says, and
-`admin` when it has one.
+has no role when it has one.
 
 | Call | Records | Who |
 |---|---|---|
@@ -1660,7 +1662,7 @@ With [teams](#teams), each row holds per team: the tracker publishes to a team's
 
 ### Teams
 
-Partly built: the `org.events` records and fold exist in `kbl-core`. The tracker keeps a team table and serves the `/v1/teams/{team}/` paths and `GET /v1/me`. With `KBL_ORG_NAMESPACE` set it reads `org.events`, and `POST /v1/org/teams` (with `kbl-tool team create`) adds a team while it runs. Agents can be added and revoked on `org.events` ([One agent token per session](#one-agent-token-per-session)). Members, sources, ingest tokens and grants are not on `org.events` yet: the token file's people are the org admins, and its agents and ingest workers belong to `KBL_NAMESPACE`. This is the sketch for [Teams in design.md](design.md#teams)
+Partly built: the `org.events` records and fold exist in `kbl-core`. The tracker keeps a team table and serves the `/v1/teams/{team}/` paths and `GET /v1/me`. With `KBL_ORG_NAMESPACE` set it reads `org.events`, and `POST /v1/org/teams` (with `kbl-tool team create`) adds a team while it runs. Agents can be added and revoked on `org.events` ([One agent token per session](#one-agent-token-per-session)). Members are added with `member add` ([Roles inside a team](design.md#roles-inside-a-team)); every person route checks their role. Ingest tokens and grants are not on `org.events` yet: the token file's people are the org admins, and its agents and ingest workers belong to `KBL_NAMESPACE`. This is the sketch for [Teams in design.md](design.md#teams)
 ([#185](https://github.com/GetFelix/KBL/issues/185)). One tracker serves
 several teams, each in its own Felix namespace with its own `work.events`.
 
@@ -1705,9 +1707,9 @@ with the record's offset.
 | `GET /v1/me` | Any person | Nothing. Answers the person's teams and role in each |
 | `GET /v1/org/teams` | `org_admin` | Nothing. Every team, whether it was adopted, and whether it is serving. Also `org_writable`, see below. Built |
 | `POST /v1/org/teams` `{team, display_name?}` | `org_admin` | `team_created`. The tracker then creates the team's streams and group if they are missing, takes its lease and serves it. Answers `{team, created, offset, serving}`; a team already on the log answers `created: false`. Built |
-| `POST /v1/teams/{team}/members` `{person, role, repos?, subject?}` | Team `admin` | `person_added` for a new person, with a new token answered once; then `role_granted`. `repos` narrows the role to some of the team's repos |
-| `DELETE /v1/teams/{team}/members/{person}` | Team `admin` | `role_revoked` |
-| `POST /v1/teams/{team}/members` `{person, role: "decider", repos?}` | Team `admin`, `org_admin`. Built for `decider` only | `role_granted` with role `decider` for a person who is already a member, with `repos` as sources the team owns. Answers `{changed, offset}`. `409` with `why: format` until the org is at format 4, `not_member`, `unknown_person` or `unknown_source` as the log refuses. Any other `role` is `400` `role_not_supported` for now |
+| `POST /v1/teams/{team}/members` `{person, role, repos?}` | Team `admin`, `org_admin`. Built | `person_added` for a new person, with a new token answered once; then `role_granted`. `role` is `viewer`, `reviewer`, `triager` or `admin`, and `repos` narrows it to some of the team's sources (not `admin`). Answers `{changed, offset, token?}`. `409` with `why: unknown_source` or `role_scope` as the log refuses |
+| `DELETE /v1/teams/{team}/members/{person}` | Team `admin`, `org_admin`. Built | `role_revoked`. The last admin of a team stays |
+| `POST /v1/teams/{team}/members` `{person, role: "decider", repos?}` | Team `admin`, `org_admin`. Built for `decider` only | `role_granted` with role `decider` for a person who is already a member, with `repos` as sources the team owns. Answers `{changed, offset}`. `409` with `why: format` until the org is at format 4, `not_member`, `unknown_person` or `unknown_source` as the log refuses. Any other `role` is `400` `role_not_supported` |
 | `DELETE /v1/teams/{team}/members/{person}/decider` | Team `admin`, `org_admin`. Built | `role_revoked` with role `decider`. The member keeps their role. Answers `{changed, offset}` |
 | `POST /v1/teams/{team}/agents` `{agent}` | `org_admin` today; team `triager` once roles exist | `agent_added`, with a new token answered once: `{team, agent, token, offset}`. Built |
 | `GET /v1/teams/{team}/agents` | `org_admin` today; team `viewer` once roles exist | Nothing. Names, who added each, whether each is revoked, and what each holds. Token-file agents are listed with `token_file: true`; one whose name was revoked while minted carries `revoked_minted: true` instead of a second row. Built |
@@ -1720,6 +1722,9 @@ with the record's offset.
 | `POST /v1/teams/{team}/connections` `{name, vendor, group, pool, secret}` | Team `admin` | `connection_set`. `secret` is `none` or `file:<name>`, a file the worker's `allowed_secrets` must list. Sources already connected through it are kept. Built |
 | `DELETE /v1/teams/{team}/connections/{name}` | Team `admin` | `connection_removed`, refused with `connection_in_use` while it serves sources. Built |
 | `POST /v1/teams/{team}/connections/{name}/rotate` | `org_admin` | `connection_rotated` with the next secret version. Built |
+| `PUT /v1/teams/{team}/connections/{name}/secret` `{envelope, app?, expires?}` | `org_admin` | Takes a secret sealed in the browser to exactly the group's active keys; `expires` is `YYYY-MM-DD`. Built |
+| `GET`, `POST /v1/teams/{team}/worker-keys/{group}`, `DELETE .../{id}?force=true` | Any person to list, `org_admin` to change | The group's worker keys, each with the connections it could read. `force` retires a lost or leaked key and marks those connections for rotation. Built |
+| `GET`, `PUT /v1/ingest/secrets/{name}` | Ingest | Reads the sealed secret; re-seals it to the group's keys, from a worker that proves it holds one. Built |
 | `GET /v1/teams/{team}/sources?limit=&after=`, `GET /v1/teams/{team}/sources/{source}` | Any person of the team | Nothing. A page of connected sources with connection, level and paused; one source with its rules as saved and as its worker reads them (`effective`). A source id holds `:` and `/`, so percent-encode it in the path. Built |
 | `POST /v1/teams/{team}/sources` `{connection, sources: [{source, level?, template?, overrides?, rules?}]}` | `org_admin` (no person proof yet) | `sources_connected`: 1 to 100 sources, saved paused. Each rule's `repo` is the source's own or left out; a template's rules name none. `400` `bad_rules` with the problem in `error` when a rule fails the same checks ingest runs. Built |
 | `PUT /v1/teams/{team}/sources/{source}/rules` `{template?, overrides?, rules?}` | Team `admin` | `rules_set`, checked the same way. Built |
@@ -2054,7 +2059,7 @@ would push to the repo waits until a person restarts it.
 
 - **Who stops it.** A person at any time, with `POST /v1/work/line/stop`
   (`line_stopped`, a reason of up to 500 bytes and an optional `fix` item), or
-  from Home. A repo opted in with `POST /v1/work/line/settings
+  from Home's **Stop a line** button or the command palette. A repo opted in with `POST /v1/work/line/settings
   {on_main_red: true}` (`line_set`, off by default) is stopped by the fold
   itself when it applies a red `main_status`, with cause `main_red`, naming
   the `fix_main` the red opened or found. The stop is part of folding that
@@ -2067,7 +2072,9 @@ would push to the repo waits until a person restarts it.
   tree, any `fix_main`, and a review's fix on a request that is already open,
   which would strand the request. Triage, questions, reviews, analysis,
   architecture and retro carry on. A held item stays Ready; it is not Blocked
-  and does not go to Needs you. Work an agent already holds is not taken back.
+  and does not go to Needs you. Work an agent already holds is not taken back:
+  its next `work_extend` answers with `line_stopped` (the reason and cause),
+  and it may finish.
 - **Where it shows.** Eligibility names `line_stopped` for an agent whose
   only Ready work is held, and `work_next` answers an agent that found
   nothing with `lines_stopped`: each stopped repo holding Ready work, with
@@ -2077,7 +2084,7 @@ would push to the repo waits until a person restarts it.
 - **Restart.** A person writes `line_restarted` with why, from
   `POST /v1/work/line/restart` or Home. A green default branch does not
   restart a line on its own: a green after a flaky failure may not mean the
-  cause is gone. The line keeps its last 20 stops with when and why each
+  cause is gone. The reply says how many items were `waiting`. The line keeps its last 20 stops with when and why each
   ended (`GET /v1/work/lines`).
 
 KBL does not control git: a person can still merge in GitHub while the line

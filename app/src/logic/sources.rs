@@ -66,6 +66,10 @@ pub struct Connection {
     pub app: Option<ConnectionApp>,
     /// The worker keys registered for its group, which a paste is sealed to.
     pub keys: Vec<WorkerKey>,
+    /// A key that could read the pasted secret was retired by force.
+    pub rotate_at_vendor: bool,
+    /// The day the pasted credential stops working, `YYYY-MM-DD`.
+    pub expires: Option<String>,
     /// How its group's workers stand, when the tracker could tell.
     pub workers: Option<Workers>,
     /// The key ids its pasted secret is sealed to, when it is sealed.
@@ -96,12 +100,38 @@ pub struct Workers {
     pub ready: u32,
     /// Why the others cannot, by the name the worker reports, with a count.
     pub problems: Vec<(String, u32)>,
+    /// Fingerprints a worker would not re-seal to: its `trusted_keys` lacks them.
+    pub unpinned: Vec<String>,
 }
 
 impl Connection {
     /// The secret was pasted on this page and sealed to worker keys.
     pub fn sealed(&self) -> bool {
         self.secret.starts_with("sealed:")
+    }
+
+    /// What a person has to do about the pasted secret, if anything, at `now_ms`.
+    pub fn attention(&self, now_ms: f64) -> Option<String> {
+        if !self.sealed() {
+            return None;
+        }
+        let vendor = self.vendor.label();
+        if self.rotate_at_vendor {
+            return Some(format!(
+                "Needs attention: a worker key that could read this secret was retired by force. Rotate it at {vendor} and paste the new one."
+            ));
+        }
+        let date = self.expires.as_deref()?;
+        let left = days_of(date)? - (now_ms / 86_400_000.0).floor() as i64;
+        match left {
+            ..0 => Some(format!(
+                "Needs attention: the credential expired on {date}. Make a new one at {vendor} and paste it."
+            )),
+            0..=EXPIRY_WARNING_DAYS => Some(format!(
+                "The credential expires on {date}. Make a new one at {vendor} and paste it before then."
+            )),
+            _ => None,
+        }
     }
 
     /// How the secret reads in the table: never a secret, only where it lives.
@@ -264,6 +294,62 @@ fn next_of(b: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// A worker key from its public half alone. The id and the fingerprint a person compares are
+/// worked out here, so a tracker cannot show one key's fingerprint beside another's bytes.
+fn worker_key(public: &str) -> Option<WorkerKey> {
+    let key = kbl_wasm::sealed::PublicKey::from_base64(public).ok()?;
+    Some(WorkerKey {
+        id: key.id(),
+        public: public.to_string(),
+        fingerprint: key.fingerprint(),
+    })
+}
+
+/// The connections each key of `GET .../worker-keys/{group}` could read, by key id. None for a
+/// key when the tracker did not say.
+pub fn parse_opens(body: &Value) -> std::collections::BTreeMap<String, Vec<String>> {
+    objs(body.get("keys"))
+        .iter()
+        .filter_map(|k| {
+            let names = k.get("opens")?.as_array()?;
+            Some((
+                k.get("id")?.as_str()?.to_string(),
+                names
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect(),
+            ))
+        })
+        .collect()
+}
+
+/// The fingerprint of a typed key line, or none while it is not one.
+pub fn key_line_fingerprint(line: &str) -> Option<String> {
+    kbl_wasm::sealed::PublicKey::parse(line.trim())
+        .ok()
+        .map(|k| k.fingerprint())
+}
+
+/// Days of warning before a pasted credential stops working.
+const EXPIRY_WARNING_DAYS: i64 = 14;
+
+/// Days from 1970-01-01 to a `YYYY-MM-DD` date.
+fn days_of(date: &str) -> Option<i64> {
+    let mut parts = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    if parts.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // Years that start in March put the leap day last.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
 pub fn parse_connections(body: &Value) -> Page<Connection> {
     let rows = objs(body.get("connections"))
         .into_iter()
@@ -282,14 +368,10 @@ pub fn parse_connections(body: &Value) -> Page<Connection> {
                 app: c.get("app").and_then(app_of),
                 keys: objs(c.get("keys"))
                     .iter()
-                    .filter_map(|k| {
-                        Some(WorkerKey {
-                            id: k.get("id")?.as_str()?.to_string(),
-                            public: str_of(k.get("public")),
-                            fingerprint: str_of(k.get("fingerprint")),
-                        })
-                    })
+                    .filter_map(|k| worker_key(k.get("public")?.as_str()?))
                     .collect(),
+                rotate_at_vendor: c.get("rotate_at_vendor").and_then(Value::as_bool) == Some(true),
+                expires: c.get("expires").and_then(Value::as_str).map(str::to_string),
                 workers: c.get("workers").and_then(workers_of),
                 sealed_to: c.get("sealed_to").and_then(Value::as_array).map(|a| {
                     a.iter()
@@ -334,6 +416,14 @@ fn workers_of(w: &Value) -> Option<Workers> {
         live: count_of(o.get("live")),
         ready: count_of(o.get("ready")),
         problems,
+        unpinned: o
+            .get("unpinned")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
     })
 }
 
@@ -594,10 +684,10 @@ impl Blocked {
                 "Open Connections, choose Set access on this connection and paste a token, or set up a GitHub App.".into()
             }
             Blocked::NoWorkerKey => {
-                "Set key_file in the worker's config, run kbl-ingest key, register the line it prints under Connections, then paste the secret again.".into()
+                "Set key_file in the worker's config, run kbl-ingest key and register the line it prints under Connections. Then a worker that can open the secret re-seals it, or paste it again.".into()
             }
             Blocked::NotARecipient => {
-                "Register the worker's key under Connections (kbl-ingest key prints it), then paste the secret again.".into()
+                "Register the worker's key under Connections (kbl-ingest key prints it). A worker that can open the secret re-seals it once the new key is in its trusted_keys; with no such worker, paste the secret again.".into()
             }
             Blocked::SecretUnreadable => {
                 "Paste the secret again under Connections.".into()
@@ -1375,6 +1465,7 @@ mod tests {
             live: 2,
             ready: 1,
             problems: vec![("no_credential".into(), 1)],
+            unpinned: Vec::new(),
         };
         assert_eq!(blocked_of(Some(&ok)), None, "one ready worker polls it");
         assert_eq!(blocked_of(None), None, "unknown is not claimed");
@@ -1461,5 +1552,40 @@ mod tests {
         assert_eq!(c.secret_text(), "Token pasted, sealed to 1 of 1 worker key");
         c.sealed_to = Some(vec![]);
         assert_eq!(c.secret_text(), "Token pasted, sealed to 0 of 1 worker key");
+    }
+
+    #[test]
+    fn a_key_is_shown_by_the_fingerprint_of_its_bytes_not_the_one_claimed() {
+        let k = kbl_wasm::sealed::SecretKey::from_bytes([1; 32]).public();
+        let body = json!({ "connections": [{
+            "name": "gh", "vendor": "github",
+            "keys": [{ "id": "kother", "public": k.to_base64(), "fingerprint": "0000" }],
+        }] });
+        let c = parse_connections(&body).rows.remove(0);
+        assert_eq!(c.keys[0].id, k.id());
+        assert_eq!(c.keys[0].fingerprint, k.fingerprint());
+        assert_eq!(key_line_fingerprint(&k.line()), Some(k.fingerprint()));
+    }
+
+    #[test]
+    fn a_pasted_secret_asks_for_attention_when_exposed_or_expiring() {
+        assert_eq!(days_of("1970-01-01"), Some(0));
+        assert_eq!(days_of("2024-03-01"), Some(19_783));
+        let mut c = github_conn(&[]);
+        c.secret = "sealed:gh".into();
+        let now = days_of("2027-01-01").unwrap() as f64 * 86_400_000.0;
+        assert_eq!(c.attention(now), None);
+        c.expires = Some("2027-01-16".into());
+        assert_eq!(c.attention(now), None);
+        c.expires = Some("2027-01-15".into());
+        assert!(
+            c.attention(now)
+                .unwrap()
+                .starts_with("The credential expires")
+        );
+        c.expires = Some("2026-12-31".into());
+        assert!(c.attention(now).unwrap().contains("expired on 2026-12-31"));
+        c.rotate_at_vendor = true;
+        assert!(c.attention(now).unwrap().contains("retired by force"));
     }
 }

@@ -83,6 +83,11 @@ pub(crate) struct Config {
     /// line to register for the worker group.
     #[serde(default)]
     pub(crate) key_file: Option<std::path::PathBuf>,
+    /// The fingerprints of the group's worker keys, as `kbl-ingest key`
+    /// prints them. This worker re-seals a pasted secret only to these and
+    /// its own.
+    #[serde(default)]
+    pub(crate) trusted_keys: Vec<String>,
 }
 
 fn default_poll() -> u64 {
@@ -352,6 +357,12 @@ impl Config {
             ensure!(
                 is_secret_name(name),
                 "allowed_secrets: {name:?} is a plain file name"
+            );
+        }
+        for f in &cfg.trusted_keys {
+            ensure!(
+                kbl_core::sealed::normalize_fingerprint(f).is_some(),
+                "trusted_keys: {f:?} is not a fingerprint as `kbl-ingest key` prints one"
             );
         }
         ensure!(

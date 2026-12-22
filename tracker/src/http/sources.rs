@@ -397,7 +397,11 @@ async fn list_connections<B: Broker>(app: &Arc<App<B>>, team: &str, req: Request
             row["workers"] = json!(super::ingest::leases::workers(&tracker, &group, now).await);
             if row["secret"].as_str() == Some(secrets::sealed_ref(&name).as_str()) {
                 let version = row["secret_version"].as_u64().unwrap_or(0);
-                row["sealed_to"] = json!(secrets::sealed_to(&tracker, &name, version).await);
+                if let Some(s) = secrets::standing(&tracker, &name, version).await {
+                    row["sealed_to"] = json!(s.sealed_to);
+                    row["rotate_at_vendor"] = json!(s.exposed);
+                    row["expires"] = json!(s.expires);
+                }
             }
         }
     }

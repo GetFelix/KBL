@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "kbl": {
+      "command": "${KBL_MCP:-kbl-mcp}",
+      "env": {
+        "KBL_RUN": "${KBL_RUN}",
+        "KBL_AGENT": "${KBL_AGENT}",
+        "KBL_FELIX_TOKEN": "${KBL_FELIX_TOKEN}",
+        "KBL_FELIX_CA_FILE": "${KBL_FELIX_CA_FILE:-dev/state/broker-cert.pem}",
+        "KBL_FELIX_BROKER": "${KBL_FELIX_BROKER:-127.0.0.1:5000}"
+      }
+    }
+  }
+}
