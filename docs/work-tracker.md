@@ -2741,7 +2741,7 @@ child pipeline, and ingest reads its `kbl-revert:` jobs when the head pipeline
 has a `kbl-revert-list` job.
 
 **Requiring it.** A person sets, per repo, the lanes whose requests need it
-(format 64):
+(format 66):
 
 ```json
 POST /v1/work/verification

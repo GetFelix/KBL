@@ -607,10 +607,10 @@ pub const FORMAT_V63: u32 = 63;
 /// The format of tracker-verified test checks: a person's `verification_set`
 /// says which lanes' requests need their revert checks confirmed by CI, and
 /// which a mutation check (docs/work-tracker.md#verified-tests).
-pub const FORMAT_V64: u32 = 64;
+pub const FORMAT_V66: u32 = 66;
 
 /// The highest record format this build reads and writes.
-pub const FORMAT: u32 = FORMAT_V64;
+pub const FORMAT: u32 = FORMAT_V66;
 
 /// What a CI check that verifies one revert check is named, before the test's
 /// name.
@@ -1263,7 +1263,7 @@ impl RevertCheck {
 }
 
 /// The lanes whose requests are `merge_ready` only once CI confirmed every
-/// revert check their decisions claim. Format 64.
+/// revert check their decisions claim. Format 66.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifyRevert {
@@ -1271,7 +1271,7 @@ pub struct VerifyRevert {
 }
 
 /// The CI check that holds a repo's mutation score on changed lines, and the
-/// lanes whose requests need it passed to be `merge_ready`. Format 64.
+/// lanes whose requests need it passed to be `merge_ready`. Format 66.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifyMutation {
@@ -2737,7 +2737,7 @@ pub enum WorkRecord {
     AutoMergeSet { target: Target, on: bool },
     /// A person sets which lanes' requests in `target` need CI to confirm
     /// their tests. The latest record for a repo replaces the earlier;
-    /// neither field removes it. Format 64.
+    /// neither field removes it. Format 66.
     VerificationSet {
         target: Target,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3697,7 +3697,7 @@ impl WorkRecord {
         // which only review catches (docs/upgrades.md).
         match self {
             WorkRecord::FormatRaised { to } => (*to).max(FORMAT_V2),
-            WorkRecord::VerificationSet { .. } => FORMAT_V64,
+            WorkRecord::VerificationSet { .. } => FORMAT_V66,
             WorkRecord::ReviewComments { .. }
             | WorkRecord::RetroSet {
                 comments: Some(_), ..

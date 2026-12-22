@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::work::{
-    FORMAT_V64, Lane, LaneRule, MAX_CHECK_NAME, Phase, Target, VerifyMutation, VerifyRevert,
+    FORMAT_V66, Lane, LaneRule, MAX_CHECK_NAME, Phase, Target, VerifyMutation, VerifyRevert,
 };
 
 const TEST: &str = "reads_see_a_fresh_write";
@@ -97,7 +97,7 @@ fn changes(head: &str, paths: &[&str]) -> WorkRecord {
 /// its changes read and a merge verdict on `HEAD`. CI has no revert check yet.
 fn fix_with(claims: &[(&str, bool)]) -> Log {
     let mut l = Log::default();
-    l.person(WorkRecord::FormatRaised { to: FORMAT_V64 });
+    l.person(WorkRecord::FormatRaised { to: FORMAT_V66 });
     l.tracker(WorkRecord::Imported {
         item: id("r1"),
         source: "github".into(),

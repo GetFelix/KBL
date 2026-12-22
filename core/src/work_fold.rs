@@ -1686,7 +1686,7 @@ pub struct State {
     /// Each repo's risk lane rules, the latest record per repo. Format 38.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lanes: Vec<LaneRules>,
-    /// Each repo's `verification_set`, the latest record per repo. Format 64.
+    /// Each repo's `verification_set`, the latest record per repo. Format 66.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verifications: Vec<Verification>,
     /// A replay's candidate lane rules, in force over `lanes` for their repo.

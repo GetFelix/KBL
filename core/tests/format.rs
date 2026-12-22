@@ -3583,18 +3583,18 @@ fn the_sixty_third_format_holds_review_comments() {
     );
 }
 
-/// The sixty-fourth format holds verified tests. A `verification_set` is
+/// The sixty-sixth format holds verified tests. A `verification_set` is
 /// refused before the raise and from an agent. Of three fixes that claim a
 /// revert check, the one CI confirmed is `merge_ready`; one that changes CI
 /// verifies nothing, and one with no check waits. Its folded state is pinned in
-/// `wasm/golden/format_64.state.json`.
-const FORMAT_64_LOG: &str = include_str!("work_format_64.jsonl");
+/// `wasm/golden/format_66.state.json`.
+const FORMAT_66_LOG: &str = include_str!("work_format_66.jsonl");
 
 #[test]
-fn the_sixty_fourth_format_holds_verified_tests() {
-    assert_eq!(kbl_core::work::FORMAT_V64, 64);
-    const { assert!(FORMAT >= kbl_core::work::FORMAT_V64) };
-    let log = entries(FORMAT_64_LOG);
+fn the_sixty_sixth_format_holds_verified_tests() {
+    assert_eq!(kbl_core::work::FORMAT_V66, 66);
+    const { assert!(FORMAT >= kbl_core::work::FORMAT_V66) };
+    let log = entries(FORMAT_66_LOG);
     for (_, r) in &log {
         assert!(r.v >= r.min_format(), "{}", r.record.kind());
     }

@@ -1351,7 +1351,7 @@ struct AutoMergeBody {
 }
 
 /// A person sets which lanes' requests in a repo need CI to confirm their
-/// tests. Format 64.
+/// tests. Format 66.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VerificationBody {
