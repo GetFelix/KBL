@@ -40,6 +40,7 @@ pub mod pools;
 pub mod projects;
 pub mod replay;
 pub mod retro;
+pub mod scorecard;
 pub mod seen;
 pub mod signin;
 pub mod sources;

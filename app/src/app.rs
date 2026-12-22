@@ -623,6 +623,14 @@ pub fn metrics(store: Store, days: u32) -> Option<crate::logic::numbers::Metrics
     fold.borrow().metrics(now, days)
 }
 
+/// The factory scorecard over the last `days`, from the fold, read as [`metrics`] is.
+pub fn scorecard(store: Store, days: u32) -> Option<crate::logic::scorecard::Scorecard> {
+    let _ = store.snap.read();
+    let now = *store.now.read();
+    let fold = store.fold.peek().clone()?;
+    fold.borrow().scorecard(now, days)
+}
+
 /// What claims cost and every price set, from the fold. Reading the snapshot ties the page to
 /// new records.
 pub fn spend(store: Store) -> Option<crate::logic::spend::Spend> {

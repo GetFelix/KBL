@@ -148,6 +148,8 @@ enum WorkCommand {
     Digest(backup::DigestArgs),
     /// Print the Metrics tab's numbers for a window as JSON or CSV. Read-only.
     Metrics(experiment::MetricsArgs),
+    /// Print the factory scorecard for a window as JSON, Markdown or CSV. Read-only.
+    Scorecard(experiment::scorecard::ScorecardArgs),
     /// Print the KBL builds KBL pilot's criteria for a window: raw counts, percentages, untested ones. Read-only.
     Pilot(pilot::PilotArgs),
     /// Replay a candidate policy over the log and print what would have differed. Read-only.
@@ -217,6 +219,9 @@ async fn serve() -> Result<()> {
             backup::import(backup::Log::Work, target, args).await
         }
         Command::Work(WorkCommand::Metrics(args)) => experiment::metrics(target, args).await,
+        Command::Work(WorkCommand::Scorecard(args)) => {
+            experiment::scorecard::scorecard(target, args).await
+        }
         Command::Work(WorkCommand::Pilot(args)) => pilot::pilot(target, args).await,
         Command::Work(WorkCommand::Replay(args)) => replay::replay(target, args).await,
         Command::Work(WorkCommand::Digest(args)) => {

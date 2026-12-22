@@ -987,6 +987,16 @@ impl Folder {
             .to_string()
     }
 
+    /// The factory scorecard over the `days` before `now_ms`: `{days, from_ms, to_ms,
+    /// clock_behind, min_merged, overall, by_lane, by_model}`, over the fix roots merged in
+    /// the window. Counts are always given and rates are null under `min_merged` merged
+    /// fixes. See docs/flow-metrics.md#scorecard.
+    pub fn scorecard_json(&self, now_ms: f64, days: u32) -> String {
+        self.metrics
+            .scorecard(&self.state, now_ms as u64, days)
+            .to_string()
+    }
+
     /// Items open in each stage at the end of each of the `days` days up to `now_ms`, oldest
     /// first: `{days, partial, clock_behind, per_day: [{end_ms, counts: {stage: n}}]}`.
     /// A day's counts sum to the items open then. Derived from accepted records only.

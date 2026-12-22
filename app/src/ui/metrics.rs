@@ -12,6 +12,7 @@ use crate::logic::lanes::{
     lane_name, root_signals, share_text, station_name,
 };
 use crate::logic::numbers::{Row, WINDOWS, metrics_text, trust_text};
+use crate::logic::scorecard::{HEAD, Line, scorecard_text};
 use crate::tracker::Outcome;
 
 #[component]
@@ -58,6 +59,7 @@ pub fn Metrics() -> Element {
                         p { class: "metrics-note", "{n}" }
                     }
                     div { class: "grid metrics",
+                        ScorecardSection { days: d }
                         section { class: "surface span-4",
                             div { class: "row", span { class: "title", "Done" } }
                             div { class: "num", "{t.done}" }
@@ -118,6 +120,70 @@ pub fn Metrics() -> Element {
                         section { class: "surface span-6",
                             div { class: "row", span { class: "title", "Supervision" } }
                             Table { head: vec!["".into(), "".into(), "".into()], rows: t.supervision.clone(), empty: "" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The factory scorecard for the window: merged fixes, by lane and by model.
+#[component]
+fn ScorecardSection(days: u32) -> Element {
+    let store: Store = use_context();
+    let Some(s) = app::scorecard(store, days) else {
+        return rsx! {};
+    };
+    let t = scorecard_text(&s);
+    rsx! {
+        section { class: "surface span-12",
+            div { class: "row", span { class: "title", "Scorecard" } }
+            p { class: "metrics-lead", "{t.summary}" }
+            ScoreTable { group: "Fixes", lines: vec![t.overall.clone()] }
+            if !t.lanes.is_empty() {
+                ScoreTable { group: "Lane", lines: t.lanes.clone() }
+                ScoreTable { group: "Model", lines: t.models.clone() }
+            }
+            if let Some(n) = t.marked.clone() {
+                p { class: "note", "{n}" }
+            }
+            if let Some(n) = t.recent.clone() {
+                p { class: "note", "{n}" }
+            }
+            p { class: "note",
+                "Person minutes are not in the log, so this shows person touches and waiting. Escaped defects are only those KBL sees: a revert, a rollback, a reopen or a red default branch with one suspect."
+            }
+        }
+    }
+}
+
+/// A row per group and a column per measure. It scrolls sideways on a narrow screen, so it
+/// takes focus for a keyboard to scroll it.
+#[component]
+fn ScoreTable(group: &'static str, lines: Vec<Line>) -> Element {
+    rsx! {
+        div {
+            class: "table-wrap",
+            role: "region",
+            tabindex: "0",
+            aria_label: "Scorecard by {group}",
+            table { class: "numbers scorecard",
+                thead {
+                    tr {
+                        th { scope: "col", "{group}" }
+                        for h in HEAD {
+                            th { key: "{h}", scope: "col", "{h}" }
+                        }
+                    }
+                }
+                tbody {
+                    for l in lines.iter() {
+                        tr { key: "{l.name}",
+                            th { scope: "row", "{l.name}" }
+                            for (i , c) in l.cells.iter().enumerate() {
+                                td { key: "{i}", "{c}" }
+                            }
                         }
                     }
                 }

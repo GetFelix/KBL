@@ -48,7 +48,7 @@ elements:
     id: metrics
     name: Metrics views
     path: wasm/src/metrics.rs
-    about: Flow, rework, cost and supervision numbers.
+    about: Flow, rework, cost and supervision numbers, and the factory scorecard.
   - kind: component
     id: activity
     name: Item activity
