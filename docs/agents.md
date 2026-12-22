@@ -76,6 +76,45 @@ cargo build -p kbl-mcp -p kbl-tool
 node dev/check-tasks.mjs
 ```
 
+## Claude Code as a worker in a run
+
+[dev/claude-code.mcp.json](../dev/claude-code.mcp.json) is the config that has Claude Code join a run as a worker.
+It holds no secrets: Claude Code fills each `${VAR}` from its environment.
+
+| Variable | What |
+|---|---|
+| `KBL_RUN` | The run to join |
+| `KBL_AGENT` | The worker's name in the run, such as `w1` |
+| `KBL_FELIX_TOKEN` | The worker's Felix token |
+| `KBL_MCP` | The `kbl-mcp` binary (default: `kbl-mcp` on your `PATH`) |
+| `KBL_FELIX_CA_FILE` | The broker's certificate (default: `dev/state/broker-cert.pem`, from the checkout) |
+| `KBL_FELIX_BROKER` | The broker's address (default: `127.0.0.1:5000`) |
+
+To try it on the [dev stack](dev-stack.md#running-felix-locally), from the checkout:
+
+```bash
+dev/up.sh
+cargo build -p kbl-mcp -p kbl-tool
+target/debug/kbl-tool run create demo --goal "Try Claude Code" --budget-usd 1 --workers 1
+
+# No agent identities exist yet, so the tenant's administrator stands in for the worker.
+field() { node -pe "JSON.parse(require('fs').readFileSync(0)).$1"; }
+id=$(curl -fsS 'http://127.0.0.1:9400/token?sub=agents-admin&aud=kbl' | field id_token)
+export KBL_FELIX_TOKEN=$(curl -fsS -X POST http://127.0.0.1:8443/v1/tenants/agents/token/exchange \
+  -H "authorization: Bearer $id" -H 'content-type: application/json' -d '{"audience":"felix-broker"}' | field felix_token)
+
+export KBL_RUN=demo KBL_AGENT=w1 KBL_MCP="$PWD/target/debug/kbl-mcp"
+claude --mcp-config dev/claude-code.mcp.json --strict-mcp-config
+```
+
+Ask it to post a task with `task_post`, then to claim it with `task_claim` and finish it with `task_complete`.
+The Felix token is not renewed; for a longer session, replace `KBL_FELIX_TOKEN` in a copy of the config with
+`KBL_FELIX_ID_TOKEN_FILE` and `KBL_FELIX_CONTROL_PLANE`, which `kbl-mcp` renews it from.
+
+`node dev/check-claude-code.mjs` checks this end to end: it posts a task, runs `claude -p` with that config and reads
+the run's log to see that `w1` claimed the task and finished it with the right answer. It calls a model, so CI runs the
+same check with a scripted stand-in for Claude Code.
+
 ## Running agents in a loop
 
 A host such as Claude Code usually stops after one item unless it is told to keep going. This prompt makes it take
