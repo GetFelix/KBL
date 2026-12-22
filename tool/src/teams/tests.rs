@@ -1,4 +1,5 @@
 use super::*;
+use kbl_core::org::TokenHash;
 
 #[test]
 fn the_principal_is_the_hex_sha256_of_issuer_and_subject() {

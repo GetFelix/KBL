@@ -49,6 +49,10 @@ board, leases, presence, results, artifacts and spend caches (the nine in [docs/
 spend is a cache used as counters). It then writes `run_started` to the log with the goal, the budget and the agents.
 The run's id must be new, and creating one that exists is refused.
 
+It also creates the run's [Felix roles](design.md#grants) and assigns each to the run's own identity at `--issuer`
+(by default `--idp`). `--viewer <subject>` lets a person at that issuer watch the run. Whoever runs the command needs
+the right to manage the tenant's RBAC policies and assignments.
+
 With the [dev stack](#running-felix-locally) running:
 
 ```bash
@@ -59,6 +63,7 @@ cargo run -p kbl-tool -- run create demo --goal "Review PR 12" --budget-usd 5 --
 created run demo (9 resources)
   log      agents.log.demo (run_started at offset 1)
   tasks    agents.tasks.demo (group workers)
+  roles    planner, w1, w2, w3, w4, runtime, viewer, each for subject default/demo/<role> at http://127.0.0.1:9400
 ```
 
 The run lists a `planner` and the workers `w1` to `w4`. `--budget-usd` is in dollars (`5` or `0.25`), and a run can

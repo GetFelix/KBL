@@ -5,7 +5,9 @@ elements:
     id: run
     name: Runs
     path: tool/src/run.rs
-    about: What a new run is, its agents and resources, and its run_started record.
+    about: What a new run is, its agents, resources and Felix roles, and its run_started record.
+    uses:
+      - to: tool/felix
   - kind: component
     id: felix
     name: Felix setup

@@ -1441,6 +1441,13 @@
  "tool/src/arch.rs#files_at": [
   "if at.is_empty() || at.starts_with('-') || at.contains(\"..\") || at.contains(':') {"
  ],
+ "tool/src/run/grants.rs#grants": [
+  "(group(VIEWER_GROUP), CONSUME),",
+  "Kind::Planner => vec!["
+ ],
+ "tool/src/run/grants/live.rs#each_identity_can_do_exactly_what_the_table_says": [
+  "if allowed(&session, *op).await != expected {"
+ ],
  "tracker/src/auth.rs#SignIn::agent_token": [
   "\"iat\": now, \"exp\": now + AGENT_TOKEN_SECS, \"jti\": draw().ok()?, \"team\": team,"
  ],

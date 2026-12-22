@@ -237,18 +237,25 @@ Felix losing an acknowledged write. The rules and the startup check are in
 
 ### Grants
 
-Each agent's principal gets a role made for the run:
+`kbl-tool run create` makes a role for each agent, one for the runtime and one for viewers, and assigns each to the
+run's own identity at `--issuer`, with the subject `<namespace>/<run>/<planner, wN, runtime or viewer>`. `--viewer
+<subject>` gives the viewers' role to a person as well.
 
-| Resource | Planner | Worker `wN` | Runtime | Dashboard |
+| Resource | Planner | Worker `wN` | Runtime | Viewer |
 |---|---|---|---|---|
 | Run log | publish | publish | publish | subscribe |
 | Tasks | publish | group consume | | subscribe |
 | Messages | publish, subscribe | publish, subscribe | | subscribe |
 | Board | write `plan-*`, read all | write `wN-*` and `shared-*`, read all | | read, watch |
 | Leases | write | write | | read, watch |
-| Results | read | write | | read |
+| Presence | read, watch | | write | read, watch |
+| Results | read | read, write | | read |
 | Artifacts | write, read | write, read | write, read | read |
 | Spend | read | read | add | read |
+
+Felix lets `stream.subscribe` work a stream's consumer groups, so the viewers' role also names a group of the tasks
+stream that no worker reads. That keeps a viewer out of `workers`. `tool/src/run/grants/live.rs` tries every cell on a
+running Felix.
 
 Cache grants go down to one key or a key prefix
 (`crates/server/felix-authz/src/matcher.rs:83-93` in Felix), which is what lets
