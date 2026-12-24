@@ -325,7 +325,7 @@ EOF
     have="$(felix_line "$stack/compose.yml")"
     want="$(felix_line "$checkout/compose.yml")"
     if [[ "$have" != "$want" ]]; then
-      echo "installation $name runs Felix $have and this checkout needs Felix $want; upgrade does not move Felix, so nothing changed. See docs/quick-start.md." >&2
+      echo "installation $name runs Felix $have and this checkout needs Felix $want; upgrade does not move Felix, so nothing changed. The board cannot be moved to another Felix release yet: stay on your KBL release and do not reset it. See docs/quick-start.md." >&2
       exit 1
     fi
     compose_for

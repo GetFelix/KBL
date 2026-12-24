@@ -23,4 +23,6 @@ test("upgrade refuses an installation on another Felix release line", () => {
   });
   assert.equal(run.status, 1, run.stderr);
   assert.match(run.stderr, /runs Felix 0\.7 and this checkout needs Felix 0\.8/);
+  // A restore cannot move the board, so reset would lose it.
+  assert.match(run.stderr, /cannot be moved.*do not reset it/);
 });

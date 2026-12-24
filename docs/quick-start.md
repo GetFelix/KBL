@@ -168,19 +168,14 @@ been raised it refuses: going back would mean restoring a backup and discarding 
 to you ([upgrades.md](upgrades.md#go-back)). `node dev/check-local-upgrade.mjs --name N --to vX.Y.Z` is the
 upgrade drill.
 
-### Move an installation to another Felix release
+### Installations on Felix 0.7
 
 `upgrade` switches the tracker and dashboard images and keeps the installation's Felix. Felix 0.8 cannot talk to 0.7
-or read its data, so `upgrade` refuses an installation on another Felix release and changes nothing. The work moves
-through a backup instead. This starts a new installation: the tokens are new, and run logs and long step output do not
-carry over ([what a backup covers](backup-restore.md#what-a-backup-covers)).
+or read its data, so `upgrade` from a checkout on Felix 0.8 refuses an installation on 0.7 and changes nothing.
 
-1. With the old installation running, stop its tracker and export with the `kbl-tool` of the old release. `reset`
-   deletes the installation's directory, so write the file somewhere else. A team organization has more logs to
-   export; see [backup and restore](backup-restore.md).
-2. Copy what you want to keep from the installation's `stack/state`, then `dev/local.sh reset --name N` with the new
-   checkout. This deletes the old data.
-3. `dev/local.sh init --name N`, stop the tracker, and [restore](backup-restore.md#restore) with the new `kbl-tool`.
+A 0.7 board cannot be moved to 0.8 yet. A backup taken on 0.7 does not restore into 0.8, where a new log starts at a
+different offset ([#847](https://github.com/GetFelix/KBL/issues/847)). Stay on the current KBL release, v0.7.0, and
+keep the installation's volumes. Do not `reset` it: that deletes the board.
 
 ## Troubleshooting
 
