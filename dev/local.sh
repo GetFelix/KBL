@@ -15,7 +15,8 @@
 #   dev/local.sh rollback [--name N]                          back to the build before the last upgrade
 #
 # init pins the published images of --tag (default: this checkout's version), or
-# with --build the tracker and dashboard built from this checkout now. It shares
+# with --build the tracker and dashboard built from this checkout now. Images of
+# another Felix release line than this checkout's stack are refused. It shares
 # the quick start's host ports, so only one of the two runs at a time.
 #
 # upgrade pauses new claims and waits up to --drain seconds (default 300) for
@@ -29,6 +30,8 @@
 set -euo pipefail
 
 checkout="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib/felix-line.sh
+source "$checkout/lib/felix-line.sh"
 home_root="${KBL_LOCAL_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/kbl}"
 cmd="${1:-}"
 [[ $# -gt 0 ]] && shift
@@ -82,11 +85,6 @@ ports_taken() {
     if (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then echo "$p"; return 0; fi
   done
   return 1
-}
-
-# The major.minor of the broker image a compose file pins.
-felix_line() {
-  sed -n 's|.*ghcr.io/getfelix/felix-broker:\([0-9]*\.[0-9]*\).*|\1|p' "$1"
 }
 
 wait_ready() {
@@ -210,6 +208,16 @@ case "$cmd" in
       echo "--tag and --build are exclusive" >&2
       exit 2
     fi
+    version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$checkout/../Cargo.toml" | head -n1)"
+    if [[ -z "$build" ]]; then
+      # Checked before anything is created: the copied stack keeps this checkout's Felix.
+      want="$(tag_felix_line "${tag:-v$version}" "$checkout/compose.yml")"
+      have="$(felix_line "$checkout/compose.yml")"
+      if [[ "$want" != "$have" ]]; then
+        echo "the KBL ${tag:-v$version} images need Felix $want and this checkout's stack is Felix $have, so nothing was created. Use dev/local.sh init --build, or run it from a checkout of ${tag:-v$version}." >&2
+        exit 1
+      fi
+    fi
     mkdir -p "$stack/state" "$stack/lib"
     # A copy, so editing or checking out another branch here does not change it.
     cp "$checkout"/{compose.yml,compose.sh,local.yml,seed.mjs,idp.mjs,finalize.mjs,scope.toml,scope-work.toml} "$stack/"
@@ -229,7 +237,6 @@ case "$cmd" in
       rm -rf "$dir"
       exit 1
     fi
-    version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$checkout/../Cargo.toml" | head -n1)"
     commit="$(git -C "$checkout" rev-parse --short HEAD)"
     if [[ -n "$build" ]]; then
       echo "building the tracker and dashboard from this checkout ($commit)"
@@ -323,9 +330,15 @@ EOF
     # upgrade keeps the installation's Felix, and a client refuses a broker of
     # another release line, so the new tracker would never start.
     have="$(felix_line "$stack/compose.yml")"
-    want="$(felix_line "$checkout/compose.yml")"
+    if [[ -n "$build" ]]; then
+      target="this checkout"
+      want="$(felix_line "$checkout/compose.yml")"
+    else
+      target="KBL $tag"
+      want="$(tag_felix_line "$tag" "$checkout/compose.yml")"
+    fi
     if [[ "$have" != "$want" ]]; then
-      echo "installation $name runs Felix $have and this checkout needs Felix $want; upgrade does not move Felix, so nothing changed. The board cannot be moved to another Felix release yet: stay on your KBL release and do not reset it. See docs/quick-start.md." >&2
+      echo "installation $name runs Felix $have and $target needs Felix $want; upgrade does not move Felix, so nothing changed. The board cannot be moved to another Felix release yet: stay on your KBL release and do not reset it. See docs/quick-start.md." >&2
       exit 1
     fi
     compose_for
@@ -411,7 +424,7 @@ EOF
     echo "installation $name deleted"
     ;;
   *)
-    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
