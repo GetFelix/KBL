@@ -1757,7 +1757,16 @@ impl<B: Broker> Tracker<B> {
         }
         let applied = core.state.at;
         core.state = trial;
-        let payloads = logged.iter().map(WorkLogged::encode).collect();
+        let payloads: Vec<Vec<u8>> = logged.iter().map(WorkLogged::encode).collect();
+        // A parked accept is looked for where its latest try was sent, which
+        // is past the first when empty offsets refused that one.
+        for u in core
+            .unfinished
+            .iter_mut()
+            .filter(|u| u.accepted == payloads[0])
+        {
+            u.at = guess;
+        }
         // As in `append`: a caller that drops this mid-write leaves the state stale.
         let mut unanswered = Unanswered {
             lease: &self.0.lease,
@@ -1854,10 +1863,8 @@ impl<B: Broker> Tracker<B> {
         let page = self
             .io(None, self.0.broker.read_page(WORK_EVENTS, u.at))
             .await;
-        // Not necessarily at `u.at`: a write sent again over offsets with no
-        // record lands after it. The bytes name this accept.
         let ours = match page {
-            Ok((records, _)) => records.iter().any(|(_, p)| *p == u.accepted),
+            Ok((records, _)) => records.iter().any(|(o, p)| *o == u.at && *p == u.accepted),
             Err(e) => {
                 eprintln!("kbl-tracker: reading a lost accept back failed: {e:#}");
                 return Settled::Kept;

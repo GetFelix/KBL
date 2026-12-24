@@ -10,8 +10,8 @@
 //     the log not moved. If the new build writes no newer format, it checks
 //     instead that rollback goes back to the old pins and loses nothing.
 //
-//   dev/local.sh init --name drill --tag v0.3.0
-//   KBL_TOOL=target/debug/kbl-tool node dev/check-local-upgrade.mjs --name drill --to v0.4.2 --hand-off
+//   dev/local.sh init --name drill --build      (in a checkout of the build to start from)
+//   KBL_TOOL=target/debug/kbl-tool node dev/check-local-upgrade.mjs --name drill --build --hand-off
 //
 // --to vX.Y.Z or --build picks the new build; --hand-off goes on with the held
 // item still held (needed when the running build cannot pause claims). When the
