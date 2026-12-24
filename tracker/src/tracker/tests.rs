@@ -4202,6 +4202,21 @@ async fn refusals_that_burn_offsets_in_a_row_each_settle_on_the_next_write() {
     assert_eq!(imports_of(&fake, "c2"), 1);
 }
 
+/// A Raft shard forming under the tracker writes entries of its own. They
+/// take offsets and hold no record, so the caller must not see a refusal.
+#[tokio::test]
+async fn offsets_with_no_record_under_a_write_do_not_reach_the_caller() {
+    let fake = Fake::default();
+    fake.raft_blanks();
+    let t = start(&fake).await;
+    seed(&t, "a1", 2).await;
+    fake.blank(WORK_EVENTS);
+    assert_eq!(claimed_id(&claim(&t, "w1").await).as_deref(), Some("a1"));
+    fake.blank(WORK_EVENTS);
+    t.person_record(key("gab"), imported("c1")).await.unwrap();
+    assert_eq!(imports_of(&fake, "c1"), 1);
+}
+
 #[tokio::test]
 async fn history_pages_over_a_run_of_blanks() {
     let fake = Fake::default();

@@ -1731,7 +1731,22 @@ impl<B: Broker> Tracker<B> {
 
     /// Writes `logged` in one conditional append at the next offsets, folding
     /// every record first on a copy of the state, so a refusal changes nothing.
+    /// Offsets with no record that take the write's place are passed over.
     async fn write_logged(&self, core: &mut Core, logged: &[WorkLogged]) -> Result<u64, Error> {
+        for _ in 1..WORK_WRITE_TRIES {
+            if let Some(offset) = self.write_once(core, logged).await? {
+                return Ok(offset);
+            }
+        }
+        self.write_once(core, logged).await?.ok_or_else(moved_under)
+    }
+
+    /// One try at `write_logged`; `None` as for `append_once`.
+    async fn write_once(
+        &self,
+        core: &mut Core,
+        logged: &[WorkLogged],
+    ) -> Result<Option<u64>, Error> {
         self.writable()?;
         let guess = Self::next_offset(core);
         let mut trial = core.state.clone();
@@ -1740,6 +1755,7 @@ impl<B: Broker> Tracker<B> {
                 .try_apply(at, l)
                 .map_err(|why| refusal(&trial, why, l))?;
         }
+        let applied = core.state.at;
         core.state = trial;
         let payloads = logged.iter().map(WorkLogged::encode).collect();
         // As in `append`: a caller that drops this mid-write leaves the state stale.
@@ -1769,13 +1785,15 @@ impl<B: Broker> Tracker<B> {
                         self.note_landed(core, at, l);
                     }
                 }
-                Ok(offset)
+                Ok(Some(offset))
             }
             Ok(ConditionalWrite::Refused { .. }) => {
                 self.lease().refused();
-                Err(Error::Unavailable(format!(
-                    "{WORK_EVENTS} moved under this write; try again"
-                )))
+                if self.catch_up_past_blanks(core, applied, guess).await {
+                    Ok(None)
+                } else {
+                    Err(moved_under())
+                }
             }
             Err(e) => {
                 self.lease().refused();
@@ -1836,8 +1854,10 @@ impl<B: Broker> Tracker<B> {
         let page = self
             .io(None, self.0.broker.read_page(WORK_EVENTS, u.at))
             .await;
+        // Not necessarily at `u.at`: a write sent again over offsets with no
+        // record lands after it. The bytes name this accept.
         let ours = match page {
-            Ok((records, _)) => records.iter().any(|(o, p)| *o == u.at && *p == u.accepted),
+            Ok((records, _)) => records.iter().any(|(_, p)| *p == u.accepted),
             Err(e) => {
                 eprintln!("kbl-tracker: reading a lost accept back failed: {e:#}");
                 return Settled::Kept;
