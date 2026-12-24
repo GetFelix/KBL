@@ -84,6 +84,11 @@ ports_taken() {
   return 1
 }
 
+# The major.minor of the broker image a compose file pins.
+felix_line() {
+  sed -n 's|.*ghcr.io/getfelix/felix-broker:\([0-9]*\.[0-9]*\).*|\1|p' "$1"
+}
+
 wait_ready() {
   local state="$stack/state" tries=450
   for _ in $(seq 1 "$tries"); do
@@ -315,6 +320,14 @@ EOF
       exit 2
     fi
     [[ "$drain" =~ ^[0-9]+$ ]] || { echo "--drain takes whole seconds" >&2; exit 2; }
+    # upgrade keeps the installation's Felix, and a client refuses a broker of
+    # another release line, so the new tracker would never start.
+    have="$(felix_line "$stack/compose.yml")"
+    want="$(felix_line "$checkout/compose.yml")"
+    if [[ "$have" != "$want" ]]; then
+      echo "installation $name runs Felix $have and this checkout needs Felix $want; upgrade does not move Felix, so nothing changed. See docs/quick-start.md." >&2
+      exit 1
+    fi
     compose_for
     curl -fsS http://127.0.0.1:8790/healthz >/dev/null 2>&1 \
       || { echo "installation $name is not running; dev/local.sh start --name $name first" >&2; exit 1; }

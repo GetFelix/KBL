@@ -168,6 +168,20 @@ been raised it refuses: going back would mean restoring a backup and discarding 
 to you ([upgrades.md](upgrades.md#go-back)). `node dev/check-local-upgrade.mjs --name N --to vX.Y.Z` is the
 upgrade drill.
 
+### Move an installation to another Felix release
+
+`upgrade` switches the tracker and dashboard images and keeps the installation's Felix. Felix 0.8 cannot talk to 0.7
+or read its data, so `upgrade` refuses an installation on another Felix release and changes nothing. The work moves
+through a backup instead. This starts a new installation: the tokens are new, and run logs and long step output do not
+carry over ([what a backup covers](backup-restore.md#what-a-backup-covers)).
+
+1. With the old installation running, stop its tracker and export with the `kbl-tool` of the old release. `reset`
+   deletes the installation's directory, so write the file somewhere else. A team organization has more logs to
+   export; see [backup and restore](backup-restore.md).
+2. Copy what you want to keep from the installation's `stack/state`, then `dev/local.sh reset --name N` with the new
+   checkout. This deletes the old data.
+3. `dev/local.sh init --name N`, stop the tracker, and [restore](backup-restore.md#restore) with the new `kbl-tool`.
+
 ## Troubleshooting
 
 - **See what is running.** `dev/ps.sh` lists the containers and their state; `dev/logs.sh [service]` prints their logs
