@@ -520,6 +520,7 @@ impl Fake {
             payload: Bytes::from(payload),
             attempts: n,
             skipped_before: 0,
+            skipped_reason: None,
             publisher: None,
             timestamp_micros: None,
             term: None,
