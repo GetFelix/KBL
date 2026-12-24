@@ -126,6 +126,8 @@ KBL_IMAGE_TAG=v0.7.0 dev/quickstart.sh
 
 With `KBL_IMAGE_TAG` set, the script never builds. It refuses a checkout whose version differs from the tag
 ("check out v0.7.0, or unset KBL_IMAGE_TAG to build") and prints at the start whether it is pulling or building.
+It also refuses a checkout whose stack runs another Felix release than the images need. The v0.7.0 images need
+Felix 0.7, so run this from the v0.7.0 tag: a newer checkout that still reads version 0.7.0 is on Felix 0.8.
 
 Download `kbl-mcp`, `kbl-tool` and `kbl-ingest` from the same release ([Getting the binaries](agents.md#getting-the-binaries)).
 The images exist only after the first tag. The tracker, dashboard and every `dev/*.mjs` script need only Node and the
@@ -143,9 +145,13 @@ dev/local.sh stop                 # keeps everything
 dev/local.sh start                # the same team and log, and how far the tracker replayed it
 dev/local.sh status
 dev/local.sh reset --name default # deletes it, after you type its name
-dev/local.sh upgrade --tag v0.7.0 # or --build: pause claims, drain, back up, switch the pins
+dev/local.sh upgrade --build      # or --tag vX.Y.Z: pause claims, drain, back up, switch the pins
 dev/local.sh rollback             # back to the build before, if it reads the log's format
 ```
+
+`init` without `--build` refuses when this checkout's release images need another Felix release than its stack
+runs. That is the case between the move to Felix 0.8 and the first KBL release on it, so use `init --build` there,
+or run `init` from the v0.7.0 tag to stay on Felix 0.7.
 
 `--name N` picks another installation (default `default`). Its files live in `~/.local/share/kbl/N` (or
 `$KBL_LOCAL_HOME/N`): a copy of the stack's compose files and scripts, so editing or switching branches in the checkout
@@ -167,6 +173,17 @@ before the last upgrade, but first compares the log's format with the one that b
 been raised it refuses: going back would mean restoring a backup and discarding the work written since, which is left
 to you ([upgrades.md](upgrades.md#go-back)). `node dev/check-local-upgrade.mjs --name N --to vX.Y.Z` is the
 upgrade drill.
+
+### Installations on Felix 0.7
+
+`upgrade` switches the tracker and dashboard images and keeps the installation's Felix. Felix 0.8 cannot talk to 0.7
+or read its data. `upgrade` compares the installation's Felix with what the target needs (`--build`: this checkout;
+`--tag`: that release, where v0.7.0 and older need 0.7 or earlier) and changes nothing when they differ. So it
+refuses `--build` from a Felix 0.8 checkout on a 0.7 installation, and `--tag v0.7.0` on a 0.8 one.
+
+A 0.7 board cannot be moved to 0.8 yet. A backup taken on 0.7 does not restore into 0.8, where a new log starts at a
+different offset ([#847](https://github.com/GetFelix/KBL/issues/847)). Stay on the current KBL release, v0.7.0, and
+keep the installation's volumes. Do not `reset` it: that deletes the board.
 
 ## Troubleshooting
 

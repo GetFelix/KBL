@@ -103,3 +103,6 @@ the second team's item.
 A restore into a fresh Felix gives every record the offset it had, because the
 import places each one and checks it. Restoring into a log that holds records
 the backup does not is not supported: restore into a fresh one.
+
+A backup taken on Felix 0.7 cannot be restored into Felix 0.8 yet: a new log on
+0.8 starts at offset 2, not 0 ([#847](https://github.com/GetFelix/KBL/issues/847)).

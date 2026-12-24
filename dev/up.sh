@@ -5,6 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./compose.sh
+source ./lib/felix-line.sh
 
 # With KBL_IMAGE_TAG the stack runs published images, so the checkout's scripts
 # and record formats must be that release. Checked before anything is torn down.
@@ -14,6 +15,12 @@ if [[ -n "${KBL_QUICKSTART:-}" && -n "${KBL_IMAGE_TAG:-}" ]]; then
   if [[ "$here" != "$tag" ]]; then
     echo "KBL_IMAGE_TAG=$KBL_IMAGE_TAG is for KBL $tag, but this checkout is $here." >&2
     echo "Check out v$tag, or unset KBL_IMAGE_TAG to build from this checkout." >&2
+    exit 1
+  fi
+  # The same version number can still be another Felix than this checkout's broker.
+  if [[ "$(tag_felix_line "$tag" compose.yml)" != "$(felix_line compose.yml)" ]]; then
+    echo "The KBL $tag images need Felix $(tag_felix_line "$tag" compose.yml) and this checkout's stack is Felix $(felix_line compose.yml)." >&2
+    echo "Check out the v$tag tag itself, or unset KBL_IMAGE_TAG to build from this checkout." >&2
     exit 1
   fi
   echo "quick start: pulling ghcr.io/getfelix/kbl-tracker:$tag (tracker and ingest) and kbl-dashboard:$tag (no build)"

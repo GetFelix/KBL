@@ -16,15 +16,11 @@ node dev/check.mjs   # create a run's log, subscribe to it through the gateway, 
 dev/down.sh          # stop it and delete its data
 ```
 
-It runs Felix 0.8.0-preview.3 (a control plane and one broker, with the fleet features that store each record's publisher and allow atomic commits turned on) and
-felix-gateway 0.11.0, plus a stand-in identity provider. The broker acknowledges a record only once it is written and
+It runs Felix 0.8.1 (a control plane and one broker, with the fleet features that store each record's publisher and allow atomic commits turned on) and
+felix-gateway 0.11.1, plus a stand-in identity provider. The broker acknowledges a record only once it is written and
 fsynced, which the tracker requires of `work.events`: it refuses to start on a stream a failover could cut
 ([What Felix must guarantee](work-tracker.md#what-felix-must-guarantee)). The stack keeps nothing between starts, so every `up.sh`
 begins with a new tenant and an empty log.
-
-Felix 0.8 keeps each stream shard in a Raft group, which forms when the stream is first used and writes entries of its own that
-take offsets. The tracker's first write to a new log can therefore be refused with `work.events moved under this write; try
-again`. Nothing was stored, and sending the request again works.
 
 | What | Where |
 |---|---|

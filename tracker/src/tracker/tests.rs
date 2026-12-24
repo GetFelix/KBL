@@ -62,6 +62,9 @@ struct Net {
     /// Every broker call that changes something, in order.
     calls: Vec<String>,
     fail_publish_on: Option<String>,
+    /// The next conditional publish to this stream that would be taken stays
+    /// in flight, its first record only, and is never answered.
+    strand_publish: Option<String>,
     /// The next conditional publish to this stream lands, and its reply is lost.
     lose_publish_reply: Option<String>,
     /// That lost write is also cut, as by a failover before a quorum held it.
@@ -277,6 +280,18 @@ impl Fake {
 
     fn fail_publishes_to_after(&self, stream: &str, ok: u32) {
         self.net.lock().unwrap().publish_budget = Some((stream.to_owned(), ok));
+    }
+
+    fn strand_next_publish(&self, stream: &str) {
+        self.net.lock().unwrap().strand_publish = Some(stream.to_owned());
+    }
+
+    /// Another tracker holds the writer lease.
+    fn take_lease_elsewhere(&self) {
+        let mut net = self.net.lock().unwrap();
+        net.lease_versions += 1;
+        let v = net.lease_versions;
+        net.lease = Some((b"another tracker".to_vec(), v));
     }
 
     pub(super) fn lose_next_publish_reply(&self, stream: &str) {
@@ -520,6 +535,7 @@ impl Fake {
             payload: Bytes::from(payload),
             attempts: n,
             skipped_before: 0,
+            skipped_reason: None,
             publisher: None,
             timestamp_micros: None,
             term: None,
@@ -566,6 +582,11 @@ impl Broker for Fake {
                 return Ok(ConditionalWrite::Refused { tail: tail + 1 });
             }
             return Ok(ConditionalWrite::Refused { tail });
+        }
+        let strand = (self.net.lock().unwrap().strand_publish).take_if(|s| s == stream);
+        if strand.is_some() {
+            self.claim_in_flight(stream, payload);
+            anyhow::bail!("Felix did not answer in time");
         }
         let offset = self.publish(stream, payload.clone()).await?;
         let mut net = self.net.lock().unwrap();
@@ -4199,6 +4220,35 @@ async fn refusals_that_burn_offsets_in_a_row_each_settle_on_the_next_write() {
         assert!(landed, "write {i} never landed past the blank");
     }
     assert_eq!(imports_of(&fake, "c2"), 1);
+}
+
+/// A Raft shard forming under the tracker writes entries of its own. They
+/// take offsets and hold no record, so the caller must not see a refusal.
+#[tokio::test]
+async fn offsets_with_no_record_under_a_write_do_not_reach_the_caller() {
+    let fake = Fake::default();
+    fake.raft_blanks();
+    let t = start(&fake).await;
+    seed(&t, "a1", 2).await;
+    fake.blank(WORK_EVENTS);
+    assert_eq!(claimed_id(&claim(&t, "w1").await).as_deref(), Some("a1"));
+    fake.blank(WORK_EVENTS);
+    t.person_record(key("gab"), imported("c1")).await.unwrap();
+    assert_eq!(imports_of(&fake, "c1"), 1);
+}
+
+#[tokio::test]
+async fn a_refused_write_is_not_sent_again_after_another_tracker_took_the_lease() {
+    let fake = Fake::default();
+    fake.raft_blanks();
+    let t = start(&fake).await;
+    seed(&t, "a1", 2).await;
+    fake.take_lease_elsewhere();
+    fake.blank(WORK_EVENTS);
+    let err = t.person_record(key("gab"), imported("c1")).await;
+    assert!(matches!(err, Err(Error::Unavailable(_))), "{err:?}");
+    assert!(t.lease().fenced);
+    assert_eq!(imports_of(&fake, "c1"), 0);
 }
 
 #[tokio::test]

@@ -779,6 +779,11 @@ record is written only if nothing landed after the state's end. The read sees
 where the log ends, not what it holds, which is why the tracker needs
 acknowledged records to stay put ([What Felix must guarantee](#what-felix-must-guarantee)).
 
+A Raft shard also writes entries of its own as it forms or changes leader. They take offsets and hold no record, so
+a conditional publish can be refused with nothing new on the log. The tracker then reads the log again, renews its
+lease and sends the write again, up to three tries in all. If the read shows a record it did not have, the call
+fails with `work.events moved under this write; try again`.
+
 When Felix answers an extend with `stale_claim` (it no longer has the
 delivery), the tracker renews its lease by version before it answers `lost`.
 Felix runs the lease out by its own clock, so a broker whose clock runs fast

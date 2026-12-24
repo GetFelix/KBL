@@ -145,6 +145,47 @@ async fn an_accept_whose_reply_was_lost_after_its_first_record_gets_its_ruling()
 }
 
 #[tokio::test]
+async fn an_accept_passes_over_offsets_with_no_record_and_a_lost_reply_after_that() {
+    let fake = Fake::default();
+    fake.raft_blanks();
+    let (t, f) = featured(&fake).await;
+    act(&t, Role::Reviewer, &f, propose("P1")).await.unwrap();
+    let v = version(&t, &f).await;
+    // The blank refuses the first try; the second lands past the offset the
+    // accept was parked at, and its reply is lost.
+    fake.blank(WORK_EVENTS);
+    fake.lose_next_publish_reply(WORK_EVENTS);
+    let err = act(&t, Role::OrgAdmin, &f, accept(1, v)).await.unwrap_err();
+    assert!(matches!(err, Error::Felix(_)), "{err}");
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["light"]["reserved"], Value::Null, "{page}");
+    assert_eq!(page["rulings"][0]["from_proposal"], 1);
+}
+
+#[tokio::test]
+async fn an_accept_sent_again_and_still_in_flight_at_the_rebuild_gets_its_ruling() {
+    let fake = Fake::default();
+    fake.raft_blanks();
+    let (t, f) = featured(&fake).await;
+    act(&t, Role::Reviewer, &f, propose("P1")).await.unwrap();
+    let v = version(&t, &f).await;
+    fake.blank(WORK_EVENTS);
+    fake.strand_next_publish(WORK_EVENTS);
+    let err = act(&t, Role::OrgAdmin, &f, accept(1, v)).await.unwrap_err();
+    assert!(matches!(err, Error::Felix(_)), "{err}");
+    // The rebuild's tip is past the first try's offset; the second has not committed.
+    t.feature_get(&f).await.unwrap();
+    fake.land_in_flight(WORK_EVENTS);
+    // A refused write is how the tracker hears of it.
+    t.person_record(key("gab"), imported("z1"))
+        .await
+        .unwrap_err();
+    let page = t.feature_get(&f).await.unwrap();
+    assert_eq!(page["light"]["reserved"], Value::Null, "{page}");
+    assert_eq!(page["rulings"][0]["from_proposal"], 1);
+}
+
+#[tokio::test]
 async fn an_accept_that_failed_before_anything_landed_leaves_the_proposal_open() {
     let fake = Fake::default();
     let (t, f) = featured(&fake).await;

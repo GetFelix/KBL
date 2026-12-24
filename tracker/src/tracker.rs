@@ -85,6 +85,8 @@ const FELIX_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long one lease put or read may take. Short so that one hung put still
 /// leaves two more renewals inside the lease.
 const LEASE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Tries of one `work.events` write that offsets with no record keep refusing.
+const WORK_WRITE_TRIES: usize = 3;
 const DEFAULT_TIER: u8 = 2;
 /// An item to publish: its tier, the record it had, and whether that record lapsed.
 type Want = (ItemId, u8, Option<(u8, u64)>, bool);
@@ -215,6 +217,15 @@ impl std::fmt::Display for Error {
             Error::Forbidden { why } => write!(f, "not allowed: {why}"),
         }
     }
+}
+
+/// What `read_state` gives: the fold, what it recalls, the committed tip and
+/// the snapshot under way.
+type Rebuilt = (State, Recall, u64, Option<snapshots::Periodic>);
+
+/// The error for a write Felix refused and the tracker could not send again.
+fn moved_under() -> Error {
+    Error::Unavailable(format!("{WORK_EVENTS} moved under this write; try again"))
 }
 
 /// The error for a record the fold refused: `why` in snake case, or the
@@ -3366,9 +3377,32 @@ impl<B: Broker> Tracker<B> {
         core: &mut Core,
         actor: Actor,
         by: Key,
-        mut record: WorkRecord,
+        record: WorkRecord,
         expected: Option<ExpectedPrice>,
     ) -> Result<u64, Error> {
+        for _ in 1..WORK_WRITE_TRIES {
+            let sent = self
+                .append_once(core, actor, by.clone(), record.clone(), expected)
+                .await?;
+            if let Some(offset) = sent {
+                return Ok(offset);
+            }
+        }
+        self.append_once(core, actor, by, record, expected)
+            .await?
+            .ok_or_else(moved_under)
+    }
+
+    /// One try at `append_expecting`. `None`: Felix refused the write over
+    /// offsets that hold no record, and the state is ready for another try.
+    async fn append_once(
+        &self,
+        core: &mut Core,
+        actor: Actor,
+        by: Key,
+        mut record: WorkRecord,
+        expected: Option<ExpectedPrice>,
+    ) -> Result<Option<u64>, Error> {
         self.writable()?;
         // Under this lock, so nothing this tracker writes lands between an
         // accept and its ruling. A failed finish leaves the state stale.
@@ -3415,6 +3449,7 @@ impl<B: Broker> Tracker<B> {
         .entered();
         // Applied before the write: a refusal changes nothing, and a failed write
         // marks the state stale so the next call rebuilds it from the log.
+        let applied = core.state.at;
         if let Err(why) = core.state.try_apply(guess, &logged) {
             return Err(refusal(&core.state, why, &logged));
         }
@@ -3460,15 +3495,17 @@ impl<B: Broker> Tracker<B> {
                 if logged.req.is_some() {
                     request_keys::landed();
                 }
-                Ok(offset)
+                Ok(Some(offset))
             }
             // The record was applied above, so the state is rebuilt, and the
             // lease checked with Felix, before the next write.
             Ok(ConditionalWrite::Refused { .. }) => {
                 self.lease().refused();
-                Err(Error::Unavailable(format!(
-                    "{WORK_EVENTS} moved under this write; try again"
-                )))
+                if self.catch_up_past_blanks(core, applied, guess).await {
+                    Ok(None)
+                } else {
+                    Err(moved_under())
+                }
             }
             // A lost reply may have been a refusal: check the lease too.
             Err(e) => {
@@ -3608,8 +3645,41 @@ impl<B: Broker> Tracker<B> {
         };
         // Built beside the live state and swapped in on success, so a failed read
         // leaves the tracker refusing to serve rather than serving nothing.
+        let read = self.read_to_rebuild().await?;
+        let mut core = self.0.core.lock().await;
+        self.install(&mut core, read, retakes);
+        Ok(())
+    }
+
+    /// After a refused write, under its core lock: reads the log again. A Raft
+    /// shard writes entries of its own as it forms or changes leader, and they
+    /// take offsets without holding a record. When the log holds no record the
+    /// state lacks, takes the new tip, confirms the lease and returns true:
+    /// the write can be sent again. `applied` is `state.at` before the write.
+    async fn catch_up_past_blanks(
+        &self,
+        core: &mut Core,
+        applied: Option<u64>,
+        guess: u64,
+    ) -> bool {
+        let retakes = self.lease().retakes;
+        let Ok(read) = self.read_to_rebuild().await else {
+            return false;
+        };
+        let (state, _, tail, _) = &read;
+        if state.at != applied || *tail <= guess {
+            return false;
+        }
+        self.install(core, read, retakes);
+        // After the read, as in `begin`: no one else wrote since it.
+        self.renew_lease().await;
+        self.writable().is_ok()
+    }
+
+    /// The log read afresh, on a stream still fit to write to.
+    async fn read_to_rebuild(&self) -> Result<Rebuilt, Error> {
         let rebuilt_at = Instant::now();
-        let (state, recall, tail, snap) = self
+        let read = self
             .read_state()
             .instrument(tracing::info_span!(
                 "tracker.fold.rebuild",
@@ -3628,7 +3698,13 @@ impl<B: Broker> Tracker<B> {
         metrics::counter!("kbl_tracker_fold_rebuilds_total", "team" => team.clone()).increment(1);
         metrics::histogram!("kbl_tracker_fold_rebuild_seconds", "team" => team)
             .record(rebuilt_at.elapsed().as_secs_f64());
-        let mut core = self.0.core.lock().await;
+        Ok(read)
+    }
+
+    /// Swaps in a state read by `read_to_rebuild`. `retakes` is the lease's
+    /// count from before the read.
+    fn install(&self, core: &mut Core, read: Rebuilt, retakes: u64) {
+        let (state, recall, tail, snap) = read;
         core.state = state;
         self.refresh_workers(&core.state);
         core.recall = recall;
@@ -3641,13 +3717,10 @@ impl<B: Broker> Tracker<B> {
             lease.stale = false;
             lease.retaken = false;
         }
-        Ok(())
     }
 
     /// The fold of every record in `work.events`, and the committed tip.
-    async fn read_state(
-        &self,
-    ) -> anyhow::Result<(State, Recall, u64, Option<snapshots::Periodic>)> {
+    async fn read_state(&self) -> anyhow::Result<Rebuilt> {
         let mut entries = Vec::new();
         let (records, tail) = self
             .io(None, self.0.broker.read_to_tip(WORK_EVENTS, 0))
