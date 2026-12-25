@@ -48,7 +48,6 @@ code, .mono { font-family: var(--font-mono); }
 .hero { color: var(--on-hero); border-color: transparent; position: relative; overflow: hidden; min-height: 200px; }
 .hero[data-hero=primary] { background: var(--grad-primary); }
 .hero[data-hero=secondary] { background: var(--grad-secondary); }
-.hero::after { content: ''; position: absolute; width: 180px; height: 180px; right: -60px; bottom: -90px; border-radius: 50%; background: var(--hero-circle); pointer-events: none; }
 .hero .label { font-size: var(--text-sm); color: var(--on-hero); opacity: .92; }
 .hero .foot { font-size: var(--text-sm); color: var(--on-hero); opacity: .92; margin-top: var(--space-3); position: relative; z-index: 1; max-width: 85%; }
 .big { font-size: var(--text-display); font-weight: var(--weight-bold); letter-spacing: var(--tracking-number); line-height: var(--line-tight); margin-top: 10px; font-variant-numeric: tabular-nums; }
