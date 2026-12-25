@@ -174,7 +174,13 @@ still does for the app: `app/check/browser.mjs` opens the release-shaped web bui
 - **Tokens.** `src/ui/tokens.css` holds every colour, space, type size and radius, for dark and light.
   Accent is KBL amber `#C86A1E` per [brand/story.md](../brand/story.md), with Inter and JetBrains Mono. Views
   use tokens only.
-- **Motion.** None needed to understand anything; `prefers-reduced-motion` turns transitions off.
+- **Shape.** Corners are small, and larger only on a larger surface: 2 px where two parts of one control meet, 4 px
+  for a tag in a row, 6 px for controls and rows, 8 px for tiles and menus, 10 px for cards. Only what is round is
+  round: a dot, a face, a meter. A button, field, chip or tab is never a pill. Shape also says what a control is
+  doing: tabs and choices sit together as one control in parts, the chosen part takes its full corners and the
+  accent, and a pressed control tightens at its corners. A selected row is filled and bold, with no stripe.
+- **Motion.** None needed to understand anything; `prefers-reduced-motion` turns transitions off. Changes of colour
+  and shape use Material 3's standard springs, without a bounce.
 
 ## The Artifacts tab
 
