@@ -169,14 +169,21 @@ svg .age-line-label { font-size: 10px; fill: var(--subtle); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .toolbar { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; margin-bottom: var(--space-4); }
 /* One control in parts: they meet at tight corners, and the chosen one stands alone. */
-.toolbar .chips { flex-wrap: nowrap; gap: var(--join); }
-.toolbar .chips .chip { border-color: transparent; border-radius: var(--radius-xs); background: var(--raised); }
-.toolbar .chips .chip:first-child { border-top-left-radius: var(--radius-md); border-bottom-left-radius: var(--radius-md); }
-.toolbar .chips .chip:last-child { border-top-right-radius: var(--radius-md); border-bottom-right-radius: var(--radius-md); }
-.toolbar .chips .chip[data-on] { border-radius: var(--radius-md); background: var(--accent); }
+.toolbar .chips { flex-wrap: nowrap; }
+:is(.toolbar .chips, .src-tabs, .metrics-window, .chips[role=radiogroup]) { gap: var(--join); }
+:is(.toolbar .chips, .src-tabs, .metrics-window, .chips[role=radiogroup]) .chip { border-color: transparent; border-radius: var(--radius-xs); background: var(--inset-strong); }
+:is(.toolbar .chips, .src-tabs, .metrics-window, .chips[role=radiogroup]) .chip:first-child { border-top-left-radius: var(--radius-md); border-bottom-left-radius: var(--radius-md); }
+:is(.toolbar .chips, .src-tabs, .metrics-window, .chips[role=radiogroup]) .chip:last-child { border-top-right-radius: var(--radius-md); border-bottom-right-radius: var(--radius-md); }
+:is(.toolbar .chips, .src-tabs, .metrics-window, .chips[role=radiogroup]) .chip[data-on] { border-radius: var(--radius-md); background: var(--accent); }
+:is(.toolbar .chips, .src-tabs, .metrics-window, .chips[role=radiogroup]) .chip:hover:not([data-on]) { background: var(--hover); }
+:is(.toolbar .chips, .src-tabs, .metrics-window, .chips[role=radiogroup]) .chip:active { border-radius: var(--radius-xs); }
 /* A pressed control tightens at its corners, on a spring. */
 .btn, .nav a, .wrow, .palette-row, .id-copy, .since-link, button.chip { transition: background-color var(--speed) var(--ease-fade), color var(--speed) var(--ease-fade), border-radius var(--speed-move) var(--ease-move); }
-.btn:not(:disabled):active, .id-copy:active, .since-link:active, button.chip:active { border-radius: var(--radius-xs); }
+.btn:not(:disabled, [aria-disabled=true]):active, .id-copy:active, .since-link:active, button.chip:active { border-radius: var(--radius-xs); }
+/* Forced colours drop every fill, so what is chosen gets a line. */
+@media (forced-colors: active) {
+  :is(.nav a[aria-current], .chip[data-on], .wrow[data-selected], .wrow-item[data-marked] > .wrow, .palette-row[aria-selected=true]):not(:focus-visible) { outline: 2px solid Highlight; outline-offset: -2px; }
+}
 button.chip { font: inherit; font-size: var(--text-xs); cursor: pointer; }
 button.chip:hover:not([data-on]) { background: var(--hover); }
 .search { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-md); padding: 0 6px 0 12px; border-radius: var(--radius-md); border: 1px solid var(--line-strong); background: var(--inset); flex: 1 1 220px; max-width: 360px; }
@@ -419,7 +426,8 @@ svg.defs { position: absolute; }
 .wrow-item > .wrow { margin-left: 0; width: calc(100% + var(--space-3)); }
 .wrow-item > .child-strip, .wrow-item > .inbox-act { grid-column: 2; }
 .row-mark { width: 16px; height: 16px; margin: 0 auto; accent-color: var(--accent); cursor: pointer; }
-.wrow-item[data-marked] > .wrow { box-shadow: inset 3px 0 0 var(--accent); }
+.wrow-item[data-marked] > .wrow { background: var(--accent-soft); }
+.wrow-item[data-marked] .wrow-title { font-weight: var(--weight-bold); }
 .card[data-marked] { border-color: var(--accent); }
 .card-mark { justify-self: start; min-height: 22px; padding: 0 8px; background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent); }
 .kinds .chip .count { color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -452,6 +460,8 @@ svg.defs { position: absolute; }
 .kinds .chip[data-on] .count { color: inherit; opacity: .8; }
 .toolbar .kinds { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
 .toolbar .kinds .chip { flex-shrink: 0; white-space: nowrap; }
+.toolbar .kinds .chip:focus-visible { outline-offset: -2px; }
+.toolbar .kinds .chip[data-on]:focus-visible { outline-color: var(--on-accent); }
 
 /* Part 6b: Home's own queue and since you were last here. */
 .since { margin-bottom: var(--surface-gap); }
