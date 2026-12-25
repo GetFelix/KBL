@@ -182,7 +182,7 @@ svg .age-line-label { font-size: 10px; fill: var(--subtle); }
 .btn:not(:disabled, [aria-disabled=true]):active, .id-copy:active, .since-link:active, button.chip:active { border-radius: var(--radius-xs); }
 /* Forced colours drop every fill, so what is chosen gets a line. */
 @media (forced-colors: active) {
-  :is(.nav a[aria-current], .chip[data-on], .wrow[data-selected], .wrow-item[data-marked] > .wrow, .palette-row[aria-selected=true]):not(:focus-visible) { outline: 2px solid Highlight; outline-offset: -2px; }
+  :is(.nav a[aria-current], .chip[data-on], .btn[aria-pressed=true], .card[data-selected], .card[data-marked], .wrow[data-selected], .wrow-item[data-marked] > .wrow, .palette-row[aria-selected=true]):not(:focus-visible) { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 button.chip { font: inherit; font-size: var(--text-xs); cursor: pointer; }
 button.chip:hover:not([data-on]) { background: var(--hover); }
